@@ -905,6 +905,8 @@ export type RunStepsReport = {
   code: RunDetail["publicId"];
   purpose: string;
   status: string;
+  /** Whether this viewer controls the Run. */
+  canRetry: boolean;
   steps: RunStepRead[];
   input?: unknown;
 };
@@ -1011,7 +1013,9 @@ export function runStepsBlocks(report: RunStepsReport): ReportBlock[] {
         },
       }),
       actions:
-        !running && (step.failed > 0 || step.state === "failed")
+        report.canRetry &&
+        !running &&
+        (step.failed > 0 || step.state === "failed")
           ? [
               {
                 id: `retry:${step.key}`,

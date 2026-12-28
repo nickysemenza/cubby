@@ -1,4 +1,5 @@
 import { actionAvailabilityRules } from "@cubby/schemas/action-availability";
+import { entitySummary } from "@cubby/schemas/entity-summary";
 import { describe, expect, it } from "vite-plus/test";
 
 import { listEntities } from "~/entity/model/list-contracts";
@@ -7,6 +8,7 @@ import { ENTITY_REPOSITORY_READ_SCHEMAS } from "~/server/generated/entity-bindin
 import {
   entityActionReadFields,
   entityActionStates,
+  recordPageActionStates,
 } from "./entity-action-states";
 
 const stateOf = (
@@ -28,6 +30,29 @@ describe("entityActionStates", () => {
       stateOf("vendor", { website: "https://shop.example" }, "fetchLogo"),
     ).toEqual({ id: "fetchLogo", enabled: true, reason: null });
     expect(stateOf("vendor", { website: null }, "edit")?.enabled).toBe(true);
+  });
+
+  it("answers for every Add a record page declares, refusing one the write would refuse", () => {
+    const add = (groupOnly: boolean) =>
+      recordPageActionStates("productCategory", { groupOnly }).find(
+        ({ id }) => id === "create:product",
+      );
+    expect(add(false)).toEqual({
+      id: "create:product",
+      enabled: true,
+      reason: null,
+    });
+    expect(add(true)).toMatchObject({ enabled: false });
+    expect(add(true)?.reason).toBeTruthy();
+    for (const entity of listEntities) {
+      const answered = new Set(
+        recordPageActionStates(entity, {}).map(({ id }) => id),
+      );
+      const declared = entitySummary[entity].page.sections
+        .flatMap(({ empty }) => [empty.keep, ...empty.offer])
+        .filter((action) => action?.startsWith("create:"));
+      for (const action of declared) expect(answered).toContain(action);
+    }
   });
 
   it("refuses a preset write the record already carries", () => {

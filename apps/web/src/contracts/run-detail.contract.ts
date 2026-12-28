@@ -33,6 +33,8 @@ const runDetailStepsOut = z.object({
   input: sweepRunInput.nullable().optional(),
   purpose: z.string(),
   status: z.string(),
+  /** Whether this viewer controls the Run, so may retry its failed steps. */
+  canRetrySteps: z.boolean(),
   steps: z.array(runDetailStep),
 });
 export type RunDetailStepsOut = z.infer<typeof runDetailStepsOut>;

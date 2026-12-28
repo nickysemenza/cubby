@@ -28,7 +28,10 @@ import {
   type RunReportSlot,
 } from "~/domains/run/server/repo/report-run";
 import { runResultsBlocks } from "~/domains/run/server/repo/report-run-results";
-import { readRunCommands } from "~/domains/run/server/repo/run-commands";
+import {
+  readRunCommands,
+  readRunStepRetryRefusal,
+} from "~/domains/run/server/repo/run-commands";
 import {
   loadRunDetail,
   loadRunLog,
@@ -277,6 +280,12 @@ export const RUN_REPORTS = {
         code,
         purpose,
         status,
+        canRetry:
+          (await readRunStepRetryRefusal(
+            execution.request.db,
+            await execution.read(runId),
+            execution.request.actor,
+          )) === null,
         steps: await execution.read(runSteps),
       }),
     };

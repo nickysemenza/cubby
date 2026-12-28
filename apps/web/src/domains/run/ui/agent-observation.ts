@@ -49,14 +49,17 @@ const INITIAL_SNAPSHOT: AgentConversationObservationSnapshot = {
   phase: "connecting",
 };
 
-/** Every event's `data` is a full snapshot; a malformed one is dropped, not applied. */
-function parseSnapshotData(data: string): AgentConversation | undefined {
+/**
+ * Every event's `data` is a full snapshot. Undefined is an event that carries
+ * none; null is one that cannot be read, so what the agent now asks is unknown.
+ */
+function parseSnapshotData(data: string): AgentConversation | null | undefined {
   if (!data || data === "[DONE]") return undefined;
   try {
     const parsed = agentConversationSchema.safeParse(JSON.parse(data));
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? parsed.data : null;
   } catch {
-    return undefined;
+    return null;
   }
 }
 
@@ -125,8 +128,9 @@ export const latestObservationRequest = () => requests;
  *
  * Responses arrive in any order and carry no version, so each is dated by
  * when it was requested, and one requested before `floor` is never applied.
- * An applied refresh raises the floor to itself, and a held stream that ends
- * raises it past everything requested so far. A stream the floor has passed
+ * A refresh raises the floor to itself, whether it applied or failed, and a
+ * held stream that ends or sends an unreadable update raises it past
+ * everything requested so far. A stream the floor has passed
  * reconnects: its events may predate what the page already knows.
  */
 export function openAgentObservation(
@@ -197,11 +201,16 @@ export function openAgentObservation(
       const held =
         response.headers.get(AGENT_OBSERVATION_HEADER) !== "snapshot";
       let passed = false;
+      let unreadable = false;
       const broken = await readEvents(
         response.body,
         (data) => {
           const conversation = parseSnapshotData(data);
-          if (!conversation) return true;
+          if (conversation === undefined) return true;
+          if (conversation === null) {
+            unreadable = true;
+            return false;
+          }
           if (requestedAt < floor) {
             passed = true;
             return false;
@@ -223,6 +232,7 @@ export function openAgentObservation(
         return "passed";
       }
       if (broken) return broken;
+      if (unreadable) return new Error("Agent conversation update was invalid");
       // Nobody reports the agent until the next connection. A retained
       // snapshot always ends at once and stands until the next one.
       if (held) withdraw({ phase: "connecting", error: undefined });
@@ -313,7 +323,10 @@ export function openAgentObservation(
         },
         (error) => {
           if (passed() || overtaken()) return;
+          floor = requestedAt;
           setSnapshot({ ...snapshot, phase: "error", error: toError(error) });
+          // The open stream predates the failure; a new one vouches again.
+          connection?.abort();
         },
       );
     },

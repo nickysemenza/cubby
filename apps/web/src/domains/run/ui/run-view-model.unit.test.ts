@@ -22,7 +22,12 @@ it("retains elapsed steps from an earlier plan without duplicating their lanes",
     meta: null,
   };
   const overview = runOverview(
-    { status: "completed", purpose: "sweep", steps: [sample] },
+    {
+      status: "completed",
+      purpose: "sweep",
+      canRetrySteps: true,
+      steps: [sample],
+    },
     null,
     Date.parse(sample.endedAt),
     null,

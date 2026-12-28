@@ -23,7 +23,6 @@ export interface ResolvePageActionInput {
   action: string;
   entity: Entity;
   record: PageActionRecord;
-  pageActions: readonly string[];
   onEdit: (() => void) | null;
   registeredActions: readonly ResolvedEntityRecordAction[];
   sectionActions: ReturnType<typeof sectionActionsFor>;
@@ -48,7 +47,6 @@ export const permittedEdit = (
 export function resolvePageActionAllowed({
   action,
   record,
-  pageActions,
   onEdit,
   registeredActions,
   sectionActions,
@@ -64,13 +62,8 @@ export function resolvePageActionAllowed({
     ) {
       return false;
     }
-    const explicit = serverActionState(record, action);
-    if (explicit !== undefined) return explicit.enabled;
-    // Without the server's word, a member who may edit this record may add to
-    // it. On a record nobody edits, the answer is unknown, so it is no.
-    return (
-      pageActions.includes("edit") && permittedEdit(record, onEdit) !== null
-    );
+    // The detail read answers for every Add its page declares, so silence is no.
+    return serverActionState(record, action)?.enabled === true;
   }
   if (Object.hasOwn(sectionActions, action)) {
     return serverActionState(record, action)?.enabled !== false;

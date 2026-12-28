@@ -50,7 +50,7 @@ Output keys are `field:`, `relation:`, `records:`, `chart:`, `report:` and `view
 | `rows`      | 6 rows, or 10 lines for a custom section          | An `answer` section's own limit. Other weights cannot set it. A custom `answer` or workflow has no limit by default |
 | `whenEmpty` | none                                              | The action that keeps the section in place at zero: a section action id or `create:<entity>`                        |
 
-`whenEmpty: "create:<entity>"` works on a table that can add that entity and on a custom section. A custom section's slot supplies the form request as `create(record)`, and the page draws Add. Never draw your own: the page offers it in the heading, at zero and in More, and only to a member who may create one.
+`whenEmpty: "create:<entity>"` works on a table that can add that entity and on a custom section. A custom section's slot supplies the form request as `create(record)`, and the page draws Add. Never draw your own: the page offers it in the heading, at zero and in More, and only to a member who may create one. The detail read answers that: its `actions` carry a verdict for every `create:<entity>` the page declares, and a client treats a missing one as no. Declare a record that cannot take the new one in `createAvailabilityRules` (`action-availability.ts`), with the reason a member reads.
 
 Relation tables that can create a record or include descendants offer that from More when empty, so most need no `whenEmpty`. Fact groups with an editable field do the same with `edit`.
 

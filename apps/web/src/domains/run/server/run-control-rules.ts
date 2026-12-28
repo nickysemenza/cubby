@@ -225,6 +225,14 @@ function accessRefusal(
     : null;
 }
 
+/** Why this viewer cannot retry one step of the Run, or null when they can. */
+export const runStepRetryRefusal = ({
+  retired,
+  access,
+}: Pick<RunCommandFacts, "retired" | "access">): string | null =>
+  accessRefusal("retry_failed_slice", access) ??
+  (retired ? "This Run was retired and cannot run again." : null);
+
 /** Why `run.command` refuses `id`, or null when it runs. */
 export function runCommandRefusal(
   id: RunCommandId,

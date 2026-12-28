@@ -1,5 +1,6 @@
 import {
   actionAvailabilityRuleFor,
+  createAvailabilityRuleFor,
   type EntityActionState,
 } from "@cubby/schemas/action-availability";
 import type { Entity } from "@cubby/schemas/entity";
@@ -90,6 +91,43 @@ const domainRefusals = (
   );
 };
 
+const ruleReason = (
+  rule: ReturnType<typeof actionAvailabilityRuleFor>,
+  record: unknown,
+): string | null =>
+  rule?.requires && !present(readPathValue(record, rule.requires.path))
+    ? rule.requires.reason
+    : rule?.unlessValue &&
+        readPathValue(record, rule.unlessValue.path) === rule.unlessValue.value
+      ? rule.unlessValue.reason
+      : null;
+
+/**
+ * The page's own answer: every roster verb, then whether each related record
+ * its sections can add (`create:<entity>`) may be added to this one. A client
+ * shows Add only on an explicit yes.
+ */
+export const recordPageActionStates = (
+  entity: Entity,
+  record: unknown,
+): EntityActionState[] => [
+  ...entityActionStates(entity, record),
+  ...[
+    ...new Set(
+      entitySummary[entity].page.sections
+        .flatMap(({ empty }): readonly (string | null)[] => [
+          empty.keep,
+          ...empty.offer,
+        ])
+        .filter((action) => action !== null)
+        .filter((action) => action.startsWith("create:")),
+    ),
+  ].map((id) => {
+    const reason = ruleReason(createAvailabilityRuleFor(entity, id), record);
+    return { id, enabled: reason === null, reason };
+  }),
+];
+
 /** Every roster verb's state for one public (enveloped) record. */
 export const entityActionStates = (
   entity: Entity,
@@ -101,15 +139,7 @@ export const entityActionStates = (
       const reason = ported[id] ?? null;
       return { id, enabled: reason === null, reason };
     }
-    const rule = actionAvailabilityRuleFor(id);
-    const reason =
-      rule?.requires && !present(readPathValue(record, rule.requires.path))
-        ? rule.requires.reason
-        : rule?.unlessValue &&
-            readPathValue(record, rule.unlessValue.path) ===
-              rule.unlessValue.value
-          ? rule.unlessValue.reason
-          : null;
+    const reason = ruleReason(actionAvailabilityRuleFor(id), record);
     return { id, enabled: reason === null, reason };
   });
 };

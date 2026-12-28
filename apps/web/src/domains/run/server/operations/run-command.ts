@@ -10,9 +10,13 @@ import type { z } from "zod";
 import { lockMailDiscoveryRunAdmission } from "~/domains/purchase-import/server/repo/gmail/discovery-admission";
 import type { runContract } from "~/domains/run/run.contract";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
-import { loadRunCommandStates } from "~/domains/run/server/repo/run-commands";
+import {
+  loadRunCommandStates,
+  readRunStepRetryRefusal,
+} from "~/domains/run/server/repo/run-commands";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import type { FailedStepSignature } from "~/domains/run/server/repo/run-step";
+import { retryRunStep } from "~/domains/run/server/service/step-run";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -134,6 +138,26 @@ const commandInTransaction = (
       state.failedSteps,
     );
   });
+
+/**
+ * `run.retryStep`: one step's failures, under the same control rule and Run
+ * lock as `run.command`. Reopening and relaunching commit together.
+ */
+export async function retryRunStepOperation(
+  { db, actorContext: actor }: AuthenticatedRequestContext,
+  input: z.output<typeof runContract.ops.retryStep.input>,
+) {
+  requireMemberControl(actor);
+  const target = await readTarget(db, input.runId);
+  await withTransactionDatabase(db, async (tx) => {
+    await lockRun(tx, target, "retry");
+    // Read again under the lock: a deleted Run is refused here.
+    await readTarget(tx, input.runId);
+    const refusal = await readRunStepRetryRefusal(tx, target.id, actor);
+    if (refusal) throw refused(refusal);
+    await retryRunStep(tx, target.id, input.stepKey);
+  });
+}
 
 /** `run.command`: the one way to act on a Run's lifecycle. */
 export async function runCommandOperation(

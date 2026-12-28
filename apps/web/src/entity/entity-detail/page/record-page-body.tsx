@@ -484,7 +484,6 @@ function PageSheet<E extends GenericDetailEntity>({
         action,
         entity,
         record,
-        pageActions: page.actions,
         onEdit,
         registeredActions,
         sectionActions,

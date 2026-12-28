@@ -25,6 +25,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
+import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
 
 import {
   type DetailSlotComponent,
@@ -125,80 +126,90 @@ const photo = (index: number) => {
   };
 };
 
+/** The record with the server's own answer for each of its actions. */
+const answered = <T extends object>(record: T): T => ({
+  ...record,
+  actions: recordPageActionStates("productCategory", record),
+});
+
 const fullCategory = (description = "Couplings kept for repairs.") =>
-  mock(categoryDetail, {
-    seed: 7,
-    overrides: {
-      id: FULL,
-      name: "Synthetic fittings",
-      description,
-      aliases: ["pipe parts"],
-      parentId: PARENT,
-      sortOrder: 0,
-      groupOnly: false,
-      spendingCategoryMode: "inherit",
-      spendingCategoryName: null,
-      spendingCategoryEmoji: null,
-      spendingCategoryMapping: {
-        state: "inherited",
-        category: { id: REPAIR, name: "Synthetic repair", emoji: null },
-        source: { id: PARENT, name: "Synthetic supplies" },
-        path: "Synthetic supplies > Synthetic fittings",
+  answered(
+    mock(categoryDetail, {
+      seed: 7,
+      overrides: {
+        id: FULL,
+        name: "Synthetic fittings",
+        description,
+        aliases: ["pipe parts"],
+        parentId: PARENT,
+        sortOrder: 0,
+        groupOnly: false,
+        spendingCategoryMode: "inherit",
+        spendingCategoryName: null,
+        spendingCategoryEmoji: null,
+        spendingCategoryMapping: {
+          state: "inherited",
+          category: { id: REPAIR, name: "Synthetic repair", emoji: null },
+          source: { id: PARENT, name: "Synthetic supplies" },
+          path: "Synthetic supplies > Synthetic fittings",
+        },
+        displayCover: { image: photo(0), count: 0, coverMode: "auto" },
+        displayFallbacks: Array.from({ length: 6 }, (_, index) => photo(index)),
+        attachments: [],
+        fields: {
+          displayImages: computed(
+            Array.from({ length: 6 }, (_, index) => photo(index)),
+          ),
+          emoji: unset(),
+          feature: unset(),
+          commodity: unset(),
+          stockTracked: own(true),
+          spendingCategoryId: computed(null),
+          parentName: computed("Synthetic supplies"),
+          productCount: computed(17),
+          dataQuality: computed(null),
+        },
       },
-      displayCover: { image: photo(0), count: 0, coverMode: "auto" },
-      displayFallbacks: Array.from({ length: 6 }, (_, index) => photo(index)),
-      attachments: [],
-      fields: {
-        displayImages: computed(
-          Array.from({ length: 6 }, (_, index) => photo(index)),
-        ),
-        emoji: unset(),
-        feature: unset(),
-        commodity: unset(),
-        stockTracked: own(true),
-        spendingCategoryId: computed(null),
-        parentName: computed("Synthetic supplies"),
-        productCount: computed(17),
-        dataQuality: computed(null),
-      },
-    },
-  });
+    }),
+  );
 
 const sparseCategory = () =>
-  mock(categoryDetail, {
-    seed: 7,
-    overrides: {
-      id: SPARSE,
-      name: "Synthetic netting",
-      description: null,
-      aliases: [],
-      parentId: null,
-      sortOrder: 0,
-      groupOnly: false,
-      spendingCategoryMode: "inherit",
-      spendingCategoryName: null,
-      spendingCategoryEmoji: null,
-      spendingCategoryMapping: {
-        state: "unmapped",
-        category: null,
-        source: null,
-        path: "Synthetic netting",
+  answered(
+    mock(categoryDetail, {
+      seed: 7,
+      overrides: {
+        id: SPARSE,
+        name: "Synthetic netting",
+        description: null,
+        aliases: [],
+        parentId: null,
+        sortOrder: 0,
+        groupOnly: false,
+        spendingCategoryMode: "inherit",
+        spendingCategoryName: null,
+        spendingCategoryEmoji: null,
+        spendingCategoryMapping: {
+          state: "unmapped",
+          category: null,
+          source: null,
+          path: "Synthetic netting",
+        },
+        displayCover: { image: null, count: 0, coverMode: "auto" },
+        displayFallbacks: [],
+        attachments: [],
+        fields: {
+          emoji: unset(),
+          feature: unset(),
+          commodity: unset(),
+          stockTracked: unset(),
+          spendingCategoryId: computed(null),
+          parentName: computed(null),
+          productCount: computed(0),
+          dataQuality: computed(null),
+        },
       },
-      displayCover: { image: null, count: 0, coverMode: "auto" },
-      displayFallbacks: [],
-      attachments: [],
-      fields: {
-        emoji: unset(),
-        feature: unset(),
-        commodity: unset(),
-        stockTracked: unset(),
-        spendingCategoryId: computed(null),
-        parentName: computed(null),
-        productCount: computed(0),
-        dataQuality: computed(null),
-      },
-    },
-  });
+    }),
+  );
 
 const catalogRows = Array.from({ length: 14 }, (_, index) => ({
   id: testShortcode("product", `page-row-${index}`),
@@ -871,12 +882,12 @@ it("links Category's missing spending category gap to its Spending section, not 
 it("gates More Add actions on member permission and executes edit/create actions", async () => {
   const onEdit = vi.fn();
   const sparse = sparseCategory();
-  // Read-only member (onEdit = null): no Add actions offered in More.
+  // Neither an editor nor the server's yes: no Add actions offered in More.
   const first = render(
     <div className="min-h-screen bg-canvas text-foreground">
       <RecordPageBody
         entity="productCategory"
-        record={sparse}
+        record={Object.assign({ ...sparse }, { actions: [] })}
         onEdit={null}
         surface="page"
       />

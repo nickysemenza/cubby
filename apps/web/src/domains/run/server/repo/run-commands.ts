@@ -40,6 +40,7 @@ import { SHOP_RATE_LIMIT_WAIT } from "../../shop-rate-limit-wait";
 import {
   runCommandCopy,
   runCommandRefusal,
+  runStepRetryRefusal,
   type RunCommandFacts,
 } from "../run-control-rules";
 import { workflowRunControlledBy } from "./control-scope";
@@ -406,4 +407,14 @@ export async function readRunCommands(
       }),
     ),
   );
+}
+
+/** Why this viewer cannot retry one of the Run's steps, or null when they can. */
+export async function readRunStepRetryRefusal(
+  db: Database,
+  id: RunId,
+  viewer: ActorContext,
+): Promise<string | null> {
+  const state = (await loadRunCommandStates(db, [id], viewer)).get(id);
+  return state ? runStepRetryRefusal(state.facts) : "Run was not found";
 }

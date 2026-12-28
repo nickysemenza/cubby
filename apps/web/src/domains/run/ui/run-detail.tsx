@@ -293,7 +293,9 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
         breakdownOf={breakdownOf}
         linksOf={linksOf}
         actionsOf={(step) =>
-          !runIsActive && (step.failed > 0 || step.phase === "failed") ? (
+          !runIsActive &&
+          steps.data.canRetrySteps &&
+          (step.failed > 0 || step.phase === "failed") ? (
             <Button
               type="button"
               size="sm"

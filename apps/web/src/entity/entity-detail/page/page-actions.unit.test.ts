@@ -9,7 +9,6 @@ describe("resolvePageActionAllowed", () => {
         action: "totally-unknown-action",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -24,7 +23,6 @@ describe("resolvePageActionAllowed", () => {
         action: "edit",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit"],
         onEdit: null,
         registeredActions: [],
         sectionActions: {},
@@ -35,7 +33,6 @@ describe("resolvePageActionAllowed", () => {
         action: "create:product",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit"],
         onEdit: null,
         registeredActions: [],
         sectionActions: {},
@@ -51,7 +48,6 @@ describe("resolvePageActionAllowed", () => {
           id: "CAT-TEST",
           actions: [{ id: "edit", enabled: false, reason: "Read-only" }],
         },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -64,7 +60,6 @@ describe("resolvePageActionAllowed", () => {
         action: "create:run",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -78,9 +73,8 @@ describe("resolvePageActionAllowed", () => {
         entity: "productCategory",
         record: {
           id: "CAT-TEST",
-          actions: [{ id: "edit", enabled: true, reason: null }],
+          actions: [{ id: "create:product", enabled: true, reason: null }],
         },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -88,7 +82,7 @@ describe("resolvePageActionAllowed", () => {
     ).toBe(true);
   });
 
-  it("denies create when nothing says whether the member may", () => {
+  it("denies create when the server says nothing, even to a member who may edit", () => {
     const create = (
       record: Parameters<typeof resolvePageActionAllowed>[0]["record"],
     ) =>
@@ -96,7 +90,6 @@ describe("resolvePageActionAllowed", () => {
         action: "create:product",
         entity: "productCategory",
         record,
-        pageActions: ["delete"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -124,7 +117,6 @@ describe("resolvePageActionAllowed", () => {
         action: "matchStatement",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: {},
@@ -136,7 +128,6 @@ describe("resolvePageActionAllowed", () => {
         action: "matchStatement",
         entity: "purchase",
         record: { id: "PUR-TEST" },
-        pageActions: ["edit"],
         onEdit: () => {},
         registeredActions: [],
         sectionActions: { matchStatement: (() => null) as never },
@@ -148,7 +139,6 @@ describe("resolvePageActionAllowed", () => {
         action: "delete",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit", "delete"],
         onEdit: () => {},
         registeredActions: [
           {
@@ -167,7 +157,6 @@ describe("resolvePageActionAllowed", () => {
         action: "delete",
         entity: "productCategory",
         record: { id: "CAT-TEST" },
-        pageActions: ["edit", "delete"],
         onEdit: () => {},
         registeredActions: [
           {

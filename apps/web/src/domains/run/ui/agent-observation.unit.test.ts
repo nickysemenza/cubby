@@ -632,6 +632,54 @@ describe("openAgentObservation question authority", () => {
     observation.close();
   });
 
+  it("keeps a question withdrawn when an older refresh lands after a newer one failed", async () => {
+    const { streams, reads } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    observation.refresh();
+    observation.refresh();
+    await settle();
+    reads[1]!.answer({}, 503);
+    await settle();
+    expect(pending(observation)).toBeNull();
+    reads[0]!.answer(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(traceText(observation)).toEqual(["Trace line"]);
+
+    // A connection requested after the failure vouches again.
+    streams.at(-1)!.open();
+    streams.at(-1)!.push(payload("int-2"));
+    await settle();
+    expect(streams.length).toBeGreaterThan(1);
+    expect(pending(observation)).toBe("int-2");
+    observation.close();
+  });
+
+  it("withdraws the question when the stream sends an unreadable update", async () => {
+    const { streams } = agentServer();
+    const observation = openAgentObservation("/api/agent");
+    await settle();
+    streams[0]!.open();
+    streams[0]!.push(payload("int-1"));
+    await settle();
+    streams[0]!.push({ status: "not a status" });
+    await settle();
+    expect(pending(observation)).toBeNull();
+    expect(observation.getSnapshot().error).toBeTruthy();
+    expect(traceText(observation)).toEqual(["Trace line"]);
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    streams[1]!.open();
+    streams[1]!.push(payload("int-1"));
+    await settle();
+    expect(pending(observation)).toBe("int-1");
+    observation.close();
+  });
+
   it("asks again when a refresh and a push that overtook it disagree", async () => {
     const { streams, reads } = agentServer();
     const observation = openAgentObservation("/api/agent");

@@ -38,6 +38,7 @@ import { readMailRunRoster } from "~/domains/purchase-import/server/repo/mail-ru
 import {
   loadRunCommandStates,
   readRunCommands,
+  readRunStepRetryRefusal,
 } from "~/domains/run/server/repo/run-commands";
 import {
   recordRunStepPage,
@@ -64,7 +65,7 @@ import { createOperationDispatch } from "~/server/operation-runtime/operation-di
 import { withTestRunExecution } from "~/server/testing/background-queue";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
-import { runCommandOperation } from "./run-command";
+import { retryRunStepOperation, runCommandOperation } from "./run-command";
 
 type Offered = z.infer<typeof runCommand>;
 class Rollback extends Error {}
@@ -616,6 +617,82 @@ describe("run.command", () => {
           },
       )
       .filter((message) => message?.kind === "run_step");
+
+  describe("run.retryStep", () => {
+    const stopped = async (people: Members) => {
+      const id = await plainRun(people, "maintenance");
+      await getDb(ctx.db).insert(runStep).values({
+        runId: id,
+        key: "exif",
+        label: "EXIF backfill",
+        position: 0,
+        state: "failed",
+        failed: 2,
+      });
+      return id;
+    };
+    const retry = async (id: RunId, db: Database = ctx.db) =>
+      retryRunStepOperation(contextOn(db), {
+        runId: runShortcode.parse((await rowOf(id)).shortcode),
+        stepKey: "exif",
+      });
+    const step = async (id: RunId) =>
+      (
+        await getDb(ctx.db).select().from(runStep).where(eq(runStep.runId, id))
+      )[0]!;
+
+    it("refuses another member's, a retired and a deleted Run, leaving the failures", async () => {
+      const people = await members();
+      const foreign = await stopped(people);
+      await set(foreign, {
+        ledgerPartyId: people.other.id,
+        actorUserId: people.otherUserId,
+      });
+      const retired = await stopped(people);
+      await set(retired, { retiredAt: new Date() });
+      const deleted = await stopped(people);
+      await set(deleted, { deletedAt: new Date() });
+      for (const id of [foreign, retired])
+        await expect(retry(id)).rejects.toMatchObject({
+          reason: "RUN_CONTROL_REFUSED",
+        });
+      await expect(retry(deleted)).rejects.toMatchObject({
+        reason: "RUN_NOT_FOUND",
+      });
+      for (const id of [foreign, retired, deleted]) {
+        expect(await step(id)).toMatchObject({ state: "failed", failed: 2 });
+        expect((await rowOf(id)).status).toBe("completed");
+      }
+      expect(
+        await readRunStepRetryRefusal(ctx.db, foreign, ctx.actor),
+      ).toBeTruthy();
+    });
+
+    it("reopens and relaunches the member's own Run once under a double submit", async () => {
+      const id = await stopped(await members());
+      expect(await readRunStepRetryRefusal(ctx.db, id, ctx.actor)).toBeNull();
+      const results = await Promise.allSettled([retry(id), retry(id)]);
+      expect(results.map(({ status }) => status).sort()).toEqual([
+        "fulfilled",
+        "rejected",
+      ]);
+      expect(await step(id)).toMatchObject({ state: "queued", failed: 0 });
+      expect((await step(id)).meta?.retriedFailures).toBe(2);
+      expect((await rowOf(id)).status).toBe("running");
+    });
+
+    it("keeps the failures when the relaunch does not commit", async () => {
+      const id = await stopped(await members());
+      await expect(
+        withTransactionDatabase(ctx.db, async (tx) => {
+          await retry(id, tx);
+          throw new Rollback();
+        }),
+      ).rejects.toBeInstanceOf(Rollback);
+      expect(await step(id)).toMatchObject({ state: "failed", failed: 2 });
+      expect((await rowOf(id)).status).toBe("completed");
+    });
+  });
 
   it("reopens failed steps on retry_failed_slice, guards its revision, and refuses replay", async () => {
     const people = await members();

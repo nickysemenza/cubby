@@ -127,7 +127,6 @@ import {
   commitPreparedRunImport,
 } from "~/server/workflows/runs/run-purposes";
 
-import { retryRunStep } from "../service/step-run";
 import {
   startSweep,
   estimateSweep,
@@ -139,7 +138,7 @@ import {
   searchInvestigationMail,
 } from "./investigation-mail";
 import { repairContextPage } from "./repair-context-page";
-import { runCommandOperation } from "./run-command";
+import { retryRunStepOperation, runCommandOperation } from "./run-command";
 
 /** Import runs belong to a household member's ledger party. */
 async function memberParty(context: AuthenticatedRequestContext) {
@@ -864,17 +863,10 @@ export const runHandlers = implementOperationDomain(runContract, {
       families: await estimateSweep(context, sweepScopes(input)),
     };
   },
-  retryStep: async (context, { runId, stepKey }) => {
-    requireMemberControl(context.actorContext);
+  retryStep: async (context, input) => {
     await memberParty(context);
-    const [target] = await getDb(context.db)
-      .select({ id: runTable.id })
-      .from(runTable)
-      .where(eq(runTable.shortcode, runShortcode.parse(runId)))
-      .limit(1);
-    if (!target) throw new Error(`Run ${runId} was not found`);
-    await retryRunStep(context.db, target.id, stepKey);
-    return { run: await loadRunDetail(context.db, runId) };
+    await retryRunStepOperation(context, input);
+    return { run: await loadRunDetail(context.db, input.runId) };
   },
   logs: async (context, input) => {
     await memberParty(context);

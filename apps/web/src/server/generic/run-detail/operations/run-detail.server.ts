@@ -5,7 +5,8 @@ import { readRunDecisions, readRunDetailSteps } from "../repo/run-detail";
 import { readRunEvaluationsByCode } from "../repo/run-evaluations";
 
 export const runDetailHandlers = implementOperationDomain(runDetailContract, {
-  steps: (context, input) => readRunDetailSteps(context.db, input.runId),
+  steps: (context, input) =>
+    readRunDetailSteps(context.db, input.runId, context.actorContext),
   evaluations: (context, input) =>
     readRunEvaluationsByCode(context.db, input.runId, input.failedOnly),
   decisions: (context, input) =>

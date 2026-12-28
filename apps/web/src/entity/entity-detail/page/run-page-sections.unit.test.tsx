@@ -2,6 +2,7 @@ import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   afterEach,
+  beforeAll,
   beforeEach,
   describe,
   expect,
@@ -10,8 +11,10 @@ import {
 } from "vite-plus/test";
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
 import { RunChildrenSection } from "~/domains/run/ui/run-children";
 import type { SectionLoadReport } from "~/entity/entity-detail/detail-slots";
+import { preloadEntityWebPlugin } from "~/entity/plugin-loader-core";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
@@ -41,6 +44,12 @@ describe("RunChildrenSection paging and state reporting", () => {
     pageIndex: number;
     pageSize: number;
   }>;
+
+  // The Run page has always loaded its list renderers before it mounts.
+  beforeAll(async () => {
+    registerFeaturePluginLoader();
+    await preloadEntityWebPlugin("run");
+  });
 
   beforeEach(() => {
     listCalls = [];

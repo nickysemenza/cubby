@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import { sweepRunInput } from "@cubby/schemas/run-fields";
 import type { SuggestionFamily } from "@cubby/schemas/suggestion";
 import { eq } from "drizzle-orm";
@@ -18,20 +19,23 @@ const iso = (date: Date | null) => date?.toISOString() ?? null;
 export async function readRunDetailSteps(
   db: Database,
   code: string,
+  viewer: ActorContext,
 ): Promise<RunDetailStepsOut> {
   const runId = await resolveOrThrow(db, "run", code);
-  const { readRunSteps } = await loadRunDetailHooks();
-  const [owner, steps] = await Promise.all([
+  const { readRunSteps, readRunStepRetryRefusal } = await loadRunDetailHooks();
+  const [owner, steps, refusal] = await Promise.all([
     getDb(db)
       .select({ purpose: run.purpose, status: run.status, input: run.input })
       .from(run)
       .where(eq(run.id, runId)),
     readRunSteps(db, runId),
+    readRunStepRetryRefusal(db, runId, viewer),
   ]);
   if (!owner[0]) throw new Error(`Run ${code} does not exist`);
   return {
     purpose: owner[0].purpose,
     status: owner[0].status,
+    canRetrySteps: refusal === null,
     input:
       owner[0].purpose === "sweep"
         ? (sweepRunInput.safeParse(owner[0].input).data ?? null)
