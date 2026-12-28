@@ -79,7 +79,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "evidence",
           title: "Evidence",
-          fields: ["evidenceTransactionIds", "sourceClaims"],
+          fields: ["sourceClaims"],
         },
       ],
     },
@@ -300,7 +300,6 @@ const { definition, readSchemas } = defineEntityModel({
           "date",
           "notes",
           "sourceClaims",
-          "evidenceTransactionIds",
         ],
       },
       create: ["full"],
