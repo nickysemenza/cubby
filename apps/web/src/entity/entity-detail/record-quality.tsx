@@ -54,14 +54,17 @@ const placementOf = (check: RecordQualityCheck) => {
 
 /**
  * One check's result. `aside` sets an open check's state at the row's end
- * instead of after its label.
+ * instead of after its label. `mark` leaves only the icon in view, beside an
+ * empty value that already says the fact is missing.
  */
 export function QualityResult({
   check,
   aside = false,
+  mark = false,
 }: {
   check: RecordQualityCheck;
   aside?: boolean;
+  mark?: boolean;
 }) {
   const Icon = check.state === "excepted" ? ExcludedIcon : ErrorIcon;
   // A diagnostic gap stays quiet beside its evidence.
@@ -88,9 +91,12 @@ export function QualityResult({
       title={`${check.label} · ${check.stateLabel}`}
     >
       <Icon aria-hidden className="mt-0.5 size-3.5 shrink-0" />
-      <span data-quality-label className={aside ? "min-w-0 flex-1" : undefined}>
+      <span
+        data-quality-label
+        className={mark ? "sr-only" : aside ? "min-w-0 flex-1" : undefined}
+      >
         {check.label}
-        {!aside && state ? ` · ${state}` : null}
+        {!aside && !mark && state ? ` · ${state}` : null}
         <span className="sr-only"> · {check.stateLabel}</span>
       </span>
       {aside && state ? (

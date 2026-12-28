@@ -652,7 +652,23 @@ export function EntityBasicInfo<TRecord extends object>({
           ) : undefined;
         // Keep suggestion and resolution with the value; the fact list's separate
         // action rail owns the controls regardless of caption wrapping.
-        const decoratedValue = rendered.value ?? <NotRecordedValue />;
+        const bareValue = rendered.value ?? <NotRecordedValue />;
+        // The row's label and its empty value already say this fact is missing.
+        const said = checks.find(
+          (check) =>
+            check.state === "gap" &&
+            check.kind === "missing" &&
+            check.label === field.label,
+        );
+        const decoratedValue = said ? (
+          <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+            {bareValue}
+            <QualityResult check={said} mark />
+          </span>
+        ) : (
+          bareValue
+        );
+        const spelled = checks.filter((check) => check !== said);
         return [
           {
             label: field.label,
@@ -676,9 +692,9 @@ export function EntityBasicInfo<TRecord extends object>({
               ? `${quality.prefix}-field-${field.key}`
               : undefined,
             quality:
-              checks.length > 0 ? (
+              spelled.length > 0 ? (
                 <span className="flex flex-wrap items-start gap-x-2">
-                  {checks.map((check) => (
+                  {spelled.map((check) => (
                     <QualityResult key={check.check} check={check} />
                   ))}
                 </span>

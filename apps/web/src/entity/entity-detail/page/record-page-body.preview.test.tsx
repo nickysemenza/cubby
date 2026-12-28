@@ -446,6 +446,45 @@ it("keeps a sparse category short and offers what it hides from More", async () 
     .toBeVisible();
 });
 
+it("names a missing fact once in its row and once in Gaps", async () => {
+  const sparse = sparseCategory();
+  open({
+    ...sparse,
+    fields: {
+      ...sparse.fields,
+      dataQuality: computed({
+        status: "needs_data",
+        score: 0,
+        passed: 0,
+        missing: 1,
+        exempt: 0,
+        facets: [],
+        gaps: [
+          {
+            check: "category_description",
+            facet: "content",
+            kind: "missing",
+            targetType: "productCategory",
+            targetId: SPARSE,
+            message: "No description is recorded.",
+          },
+        ],
+        exceptions: [],
+        relatedGaps: [],
+        relatedExceptions: [],
+      }),
+    },
+  });
+  const about = section("about");
+  expect(about.textContent?.match(/Description/gu)).toHaveLength(2);
+  const mark = about.querySelector('[data-quality-state="gap"]');
+  expect(mark).toHaveTextContent("Description · Missing data");
+  expect(
+    mark?.querySelector("[data-quality-label]")?.getBoundingClientRect().width,
+  ).toBeLessThanOrEqual(1);
+  expect(screen.getByRole("link", { name: "Description" })).toBeVisible();
+});
+
 it("holds places while reads run, then says what failed and retries it", async () => {
   answers["entity.connectedRecordsPreview"] = never;
   let failing = true;
