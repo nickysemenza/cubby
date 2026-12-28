@@ -373,16 +373,12 @@ struct RecordBreadcrumb: View {
     let links: [RecordReference]
 
     init(row: EntityRow) {
-        #if os(iOS)
-            links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
-                guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
-                    let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
-                else { return nil }
-                return RecordReference(entity: key, id: id, title: name)
-            }
-        #else
-            links = []
-        #endif
+        links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
+            guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
+                let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
+            else { return nil }
+            return RecordReference(entity: key, id: id, title: name)
+        }
     }
 
     var body: some View {
@@ -397,7 +393,7 @@ struct RecordBreadcrumb: View {
                         // A List row can activate every NavigationLink in the breadcrumb.
                         // Give each plain button its own destination.
                         RecordReferenceLink(ref: link, style: .field) {
-                            app.navigator.push(link.route)
+                            app.navigator.openRecord(RecordSelection(key: link.entity, id: link.targetID))
                         }
                         .font(.footnote)
                     }
