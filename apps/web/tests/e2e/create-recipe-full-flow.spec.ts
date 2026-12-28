@@ -76,10 +76,15 @@ test.describe("Create Recipe - Full Flow", () => {
       page.getByText(`Whisk the ${ingredientName} until smooth.`),
     ).toBeVisible();
 
-    const summary = page.getByRole("region", { name: "Recipe summary" });
-    await expect(summary.getByText("Cost: $5", { exact: true })).toBeVisible();
+    // The cost figure carries the weight it was worked out from.
     await expect(
-      summary.getByText("Weight: 333 g", { exact: true }),
+      page.getByText(/^Total weight 333 g/).filter({ visible: true }),
+    ).toBeVisible();
+    await expect(
+      page
+        .getByRole("table", { name: "Recipe Ingredients Table" })
+        .getByText(/^\$5(\.00)?$/)
+        .first(),
     ).toBeVisible();
 
     // Leaving the editor with unsaved edits asks first; there is no undo.

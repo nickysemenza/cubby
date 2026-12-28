@@ -324,7 +324,7 @@ export async function recipeCostingCoverageReport(
           icon: "calories",
           value: gaps.length,
           format: "text",
-          text: gaps.length === 0 ? "Complete" : `${gaps.length} block totals`,
+          text: gaps.length === 0 ? "Complete" : `${gaps.length} missing`,
           tone: gaps.length === 0 ? "positive" : "warning",
         },
         ...counts.map((entry) => ({

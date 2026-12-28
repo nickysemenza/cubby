@@ -476,6 +476,10 @@ export const nativeCoverage = {
       { section: "evidence", label: "Review repair evidence on web" },
       "The pages, photos and quotes a browser repair captured are inspected on web or in the Chrome Side Panel.",
     ),
+    "recipe.nutrition": handoff(
+      { section: "nutrition", label: "Open nutrition on web" },
+      "The label follows the scale and choices made on web; the app's workflow shows amounts and cost.",
+    ),
     // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
     // change are reviewed beside the line evidence web draws.
     "purchase.reconciliation": handoff(
@@ -585,7 +589,7 @@ export const nativeCoverage = {
       "Meal recipe composition is edited on web.",
     ),
     "recipe.meta": handoff(
-      { section: "overview", label: "Edit recipe metadata on web" },
+      { section: "about", label: "Edit recipe metadata on web" },
       "Recipe source metadata and timing are edited on web.",
     ),
     "recipe.sections": handoff(
@@ -593,7 +597,7 @@ export const nativeCoverage = {
       "Recipe ingredients and instructions are edited on web.",
     ),
     "recipe.yield": handoff(
-      { section: "overview", label: "Edit recipe yield on web" },
+      { section: "about", label: "Edit recipe yield on web" },
       "Recipe yield is edited on web.",
     ),
     "vendor.agentHints": handoff(

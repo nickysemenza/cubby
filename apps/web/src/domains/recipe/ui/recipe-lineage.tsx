@@ -8,6 +8,7 @@ import { servingYieldWarnings } from "~/lib/serving-yield-warnings";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+/** Recipes forked from this one, and servings that don't fit the yield. */
 export function RecipeLineage({
   recipe,
 }: {
@@ -17,24 +18,10 @@ export function RecipeLineage({
     servings: recipeServingsForRead(recipe),
     yieldGrams: recipeYieldGrams(recipe.yield ?? null),
   });
-  const { variants, forkedFromRecipeId, forkedFromRecipeName } = recipe;
-  if (!variants?.length && !forkedFromRecipeId && !warnings.length) return null;
+  const { variants } = recipe;
+  if (!variants?.length && !warnings.length) return null;
   return (
     <Stack gap="xs" className="print:hidden">
-      {forkedFromRecipeId && (
-        <Row gap="xs" align="center" wrap>
-          <span className="text-xs font-medium text-muted-foreground">
-            Forked from
-          </span>
-          <EntityRefLink
-            entity="recipe"
-            data={{
-              id: forkedFromRecipeId,
-              name: forkedFromRecipeName ?? "Source recipe",
-            }}
-          />
-        </Row>
-      )}
       {!!variants?.length && (
         <Row gap="xs" align="center" wrap>
           <span className="text-xs font-medium text-muted-foreground">
