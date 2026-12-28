@@ -305,7 +305,7 @@ describe("Browser Companion", () => {
     expect(refused).toMatchObject({
       stage: "needs_review",
       entity: null,
-      reviewReasons: ["does_not_add_up"],
+      reviewReasons: ["claim_mismatch"],
     });
     const read = await printedReceiptReader(t.printed)({
       pageUrl: "https://shop.example.test/orders/SYN-1002",

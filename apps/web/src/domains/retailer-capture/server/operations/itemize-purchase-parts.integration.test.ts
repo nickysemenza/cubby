@@ -479,7 +479,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await importOrder(home, { ...claimAsExtraction(tipped), orderId: null });
       expect(await liveBooks()).toEqual(before);
       expect(await refusal(() => itemize({ requestKey: "third" }))).toBe(
-        "several_matches",
+        "unclear_evidence",
       );
     });
 
@@ -573,7 +573,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const before = await liveBooks();
       vi.useFakeTimers({ now: new Date("2026-02-16"), toFake: ["Date"] });
       try {
-        expect(await refusal(() => itemize())).toBe("total_differs");
+        expect(await refusal(() => itemize())).toBe("unclear_evidence");
       } finally {
         vi.useRealTimers();
       }
@@ -785,22 +785,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it.each<[string, string, (made: Tipped) => Promise<unknown>]>([
       [
         "two equal tip charges",
-        "several_matches",
+        "unclear_evidence",
         ({ home }) => chargedPart(home, 2),
       ],
       [
         "an equal charge from the day before the order",
-        "several_matches",
+        "unclear_evidence",
         ({ home }) => chargedPart(home, 2, { date: "2026-02-02" }),
       ],
       [
         "a charge for the whole total",
-        "several_matches",
+        "unclear_evidence",
         ({ home }) => chargedPart(home, 22),
       ],
       [
         "charges that only add up to the total",
-        "total_differs",
+        "unclear_evidence",
         async ({ order, tip }) => {
           for (const [part, cost] of [
             [order, 1500n],
@@ -823,7 +823,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a tip on another card",
-        "total_differs",
+        "unclear_evidence",
         async ({ home, tip }) => {
           await moveToCard(home, tip, "7777");
         },
@@ -845,7 +845,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           (made: Tipped) => Promise<unknown>,
         ] => [
           `another ${what}`,
-          "several_matches",
+          "unclear_evidence",
           ({ home }) => otherOrder(home, total, amount),
         ],
       ),
@@ -1057,7 +1057,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           (made: Tipped) => Promise<unknown>,
         ] => [
           `another order with this tip ${what}`,
-          "several_matches",
+          "unclear_evidence",
           async ({ home }) => {
             await otherOrder(home, 32, 2);
             await change();
@@ -1144,7 +1144,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a tip with an order number of its own",
-        "total_differs",
+        "unclear_evidence",
         ({ tip }) =>
           q()
             .update(purchase)
@@ -1153,7 +1153,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a tip that is not posted",
-        "total_differs",
+        "unclear_evidence",
         ({ tip }) =>
           q()
             .update(financialTransaction)
@@ -1162,7 +1162,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a tip without a bank status beside a posted one",
-        "several_matches",
+        "unclear_evidence",
         async ({ home, tip }) => {
           await q()
             .update(financialTransaction)

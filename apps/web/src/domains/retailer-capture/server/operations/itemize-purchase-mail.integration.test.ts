@@ -351,7 +351,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ])("refuses %s", async (_what, stored) => {
         const { itemize } = await observed(stored);
         expect(await refusal(itemize)).toBe(
-          "on" in stored ? "several_matches" : "account_conflict",
+          "on" in stored ? "unclear_evidence" : "account_conflict",
         );
       });
     });
@@ -725,7 +725,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const before = await evidence();
         const { itemize } = await repairRun(home, target);
         expect(await refusal(() => itemize(mail.cite))).toBe(
-          options?.status ? "needs_member" : "different_purchase",
+          options?.status ? "needs_member" : "wrong_target",
         );
         expect(await evidence()).toEqual(before);
       });
@@ -837,7 +837,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           lines: [{ ...claim.lines[0]!, title }, claim.lines[1]!],
         };
         expect(await refusal(() => itemize({ ...mail.cite, order }))).toBe(
-          "order_unclear",
+          "unclear_evidence",
         );
       },
     );
@@ -899,7 +899,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       const run = await repairRun(home, unknown, { reading });
       expect(await refusal(() => run.itemize(other.cite))).toBe(
-        "readings_disagree",
+        "unclear_evidence",
       );
     });
 
@@ -933,7 +933,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { warnings: ["Order number is missing and an item is cut off"] },
       ],
       [
-        "order_unclear",
+        "unclear_evidence",
         "another doubt",
         numbered(`Invoice # ${ORDER}`),
         { warnings: [...NO_NUMBER, "Order pending"] },
@@ -951,9 +951,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           "123456789012",
         ),
       ],
-      ["not_printed", "only a longer number", numbered(`Invoice # ${ORDER}-2`)],
       [
-        "readings_disagree",
+        "claim_mismatch",
+        "only a longer number",
+        numbered(`Invoice # ${ORDER}-2`),
+      ],
+      [
+        "unclear_evidence",
         "a number the purchase lacks",
         numbered(`Invoice # ${ORDER}`),
         { orderId: null },
@@ -1476,7 +1480,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { shape: { sender: "orders@forged.example" } },
         ],
         [
-          "order_unclear",
+          "unclear_evidence",
           "the store cancelled that order",
           {
             more: async (home, target) => {
@@ -1562,13 +1566,13 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["needs_member", "its own day", "March 5", nothing],
       ["needs_member", "no day", null, nothing],
       [
-        "several_matches",
+        "unclear_evidence",
         "the first one's day, its own purchase recorded",
         "February 3",
         beside({ date: MONTH_LATER }),
       ],
       [
-        "several_matches",
+        "unclear_evidence",
         "the first one's day, as its own purchase does",
         "February 3",
         beside({ paidOn: MONTH_LATER }),
@@ -1661,18 +1665,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       };
     it.each<[string, string, (home: Household) => unknown]>([
       [
-        "several_matches",
+        "unclear_evidence",
         "an unnumbered purchase",
         beside({ date: WEEK_LATER }),
       ],
       [
-        "several_matches",
+        "unclear_evidence",
         "a sister store's purchase with the same number",
         atSisterStore,
       ],
-      ["several_matches", "a purchase nobody owns", ownedBy("nobody")],
+      ["unclear_evidence", "a purchase nobody owns", ownedBy("nobody")],
       [
-        "several_matches",
+        "unclear_evidence",
         "another member's purchase",
         ownedBy("another member"),
       ],
@@ -1720,10 +1724,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it.each<[string, string, string[], string?]>([
       ["applied", "another order's number", ["TEST-1002"]],
-      ["several_matches", "this number too", ["TEST-1002", ORDER]],
-      ["several_matches", "no number", []],
+      ["unclear_evidence", "this number too", ["TEST-1002", ORDER]],
+      ["unclear_evidence", "no number", []],
       [
-        "several_matches",
+        "unclear_evidence",
         "a number read from older text",
         ["TEST-1002"],
         "c".repeat(64),
@@ -1839,12 +1843,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         text: pageText().replace(ORDER, "TEST-1002"),
       });
       const { itemize } = await repairRun(home, target);
-      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+      expect(await refusal(() => itemize(mail.cite))).toBe("unclear_evidence");
     });
 
     it.each([
       ["applied", "with an order number", ORDER],
-      ["several_matches", "without one", undefined],
+      ["unclear_evidence", "without one", undefined],
     ])(
       "answers %s for a purchase %s whose store sent thirteen mails",
       async (answer, _what, orderId) => {
@@ -1870,7 +1874,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { orderId?: string; amount?: number; claim?: Partial<Claim> }?,
       ]
     >([
-      ["page_unusable", "a mail without its time", { receivedAt: null }],
+      ["source_unusable", "a mail without its time", { receivedAt: null }],
       [
         "needs_member",
         "a mail that announces a later charge",
@@ -1899,10 +1903,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { linked: false, stored: { orderKeys: ["TEST-1002"] } },
         { orderId: ORDER },
       ],
-      ["page_unusable", "a mail without text", { text: " " }],
-      ["not_printed", "another printed total", { text: pageText("21.00") }],
+      ["source_unusable", "a mail without text", { text: " " }],
+      ["claim_mismatch", "another printed total", { text: pageText("21.00") }],
       ["needs_member", "another recorded amount", {}, { amount: 21 }],
-      ["different_purchase", "another order number", {}, { orderId: "OTHER" }],
+      ["wrong_target", "another order number", {}, { orderId: "OTHER" }],
     ])(
       "answers %s for %s and writes nothing",
       async (reason, _what, shape, options = {}) => {
@@ -1999,8 +2003,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     );
 
     it.each<[string, string, Parameters<typeof bankPurchase>[1], boolean?]>([
-      ["several_matches", "of the same amount", { date: "2026-02-16" }],
-      ["several_matches", "of another member", { date: "2026-02-16" }, true],
+      ["unclear_evidence", "of the same amount", { date: "2026-02-16" }],
+      ["unclear_evidence", "of another member", { date: "2026-02-16" }, true],
       ["applied", "of another amount", { date: "2026-02-16", amount: 21 }],
       ["applied", "of the same amount weeks later", { date: "2026-02-20" }],
       [
@@ -2055,7 +2059,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
       it.each([
         ["applied", "of another amount", { orderId: "TEST-1002", amount: 21 }],
-        ["several_matches", "with its own number", { orderId: "TEST-1002" }],
+        ["unclear_evidence", "with its own number", { orderId: "TEST-1002" }],
       ])(
         "answers %s without a number beside a purchase %s",
         async (answer, _what, options) => {
@@ -2073,7 +2077,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { itemize } = await repairRun(home, first);
         applied(await itemize());
         expect(await answerOf(home, target, NUMBERLESS, null)).toBe(
-          "several_matches",
+          "unclear_evidence",
         );
       });
 
@@ -2086,10 +2090,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { orderId?: string; key?: string }?,
         ]
       >([
-        ["order_unclear", "cancelled", "an unlinked mail", UNLINKED],
-        ["order_unclear", "refunded", "an unlinked mail", UNLINKED],
+        ["unclear_evidence", "cancelled", "an unlinked mail", UNLINKED],
+        ["unclear_evidence", "refunded", "an unlinked mail", UNLINKED],
         [
-          "order_unclear",
+          "unclear_evidence",
           "cancelled",
           "a numbered purchase",
           UNLINKED,
@@ -2259,8 +2263,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       );
 
       it.each([
-        ["several_matches", "pending"],
-        ["several_matches", "researching"],
+        ["unclear_evidence", "pending"],
+        ["unclear_evidence", "researching"],
         ["applied", "completed"],
       ] as const)(
         "answers %s beside the purchase's own mail that is %s",
@@ -2288,7 +2292,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           "came well before the charge",
           { receivedAt: new Date("2026-01-10T20:00:00Z") },
         ],
-        ["not_printed", "prints another total", { text: pageText("21.00") }],
+        ["claim_mismatch", "prints another total", { text: pageText("21.00") }],
       ])("answers %s for a mail that %s", async (reason, _what, shape) => {
         const home = await household();
         const target = await bankPurchase(home);
@@ -2320,7 +2324,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           proposedBy: "member",
         });
         const { itemize } = await repairRun(home, target);
-        expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+        expect(await refusal(() => itemize(mail.cite))).toBe(
+          "unclear_evidence",
+        );
       });
 
       it("books beside a free mail of that address with the same total", async () => {
@@ -2385,7 +2391,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           })
           .returning({ id: orderMailEvent.id });
         const { itemize, reads } = await repairRun(home, target);
-        expect(await refusal(() => itemize(mail.cite))).toBe("order_unclear");
+        expect(await refusal(() => itemize(mail.cite))).toBe(
+          "unclear_evidence",
+        );
         expect(reads).toEqual([]);
         await q()
           .update(orderMailEvent)
@@ -2447,7 +2455,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           .set({ orderMailId: null })
           .where(eq(email.id, rival.emailId));
       const { itemize } = await repairRun(home, target);
-      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+      expect(await refusal(() => itemize(mail.cite))).toBe("unclear_evidence");
     });
 
     const PAID = `Your payment\nTotal $20.00\nOrder ${ORDER}`;
@@ -2455,12 +2463,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["applied", "a copy of it", {}, null],
       ["applied", "one that prints its number", { text: PAID }],
       [
-        "several_matches",
+        "unclear_evidence",
         "a refund that prints its number",
         { text: PAID, subject: "Your refund" },
       ],
       [
-        "several_matches",
+        "unclear_evidence",
         "one that prints a longer number",
         { text: PAID.replace(ORDER, `${ORDER}-2`) },
       ],
@@ -2500,7 +2508,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         itemize({ ...mail.cite, order: { ...claim, ...order }, requestKey });
       const refused = await itemize(mail.cite);
       expect(refused).toMatchObject({
-        reason: "readings_disagree",
+        reason: "unclear_evidence",
         field: "orderId",
       });
       expect("detail" in refused && refused.detail).toContain("null orderId");
@@ -2508,7 +2516,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await refusal(() =>
           again({ orderId: null, orderedAt: "2026-02-04" }, "second"),
         ),
-      ).toBe("already_answered");
+      ).toBe("already_done");
       applied(await again({ orderId: null }, "third"));
       expect(reads).toHaveLength(1);
     });
@@ -2518,16 +2526,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         string,
         string,
         (home: Household, target: { id: PurchaseId }) => Promise<unknown>,
+        boolean?,
       ]
     >([
       ["applied", "nothing else", async () => {}],
       [
-        "readings_disagree",
+        "unclear_evidence",
         "another purchase of that number",
         (home) => bankPurchase(home, { orderId: ORDER, amount: 21 }),
+        true,
       ],
       [
-        "order_unclear",
+        "unclear_evidence",
         "a mail that the order of that number was refunded",
         async (home, target) => {
           const notice = await receive(home, target, {
@@ -2562,14 +2572,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
     ])(
       "answers %s to a claim without the number the second reader finds, beside %s",
-      async (answer, _what, prepare) => {
+      async (answer, _what, prepare, omitStoredOrderKeys) => {
         const home = await household();
         const target = await bankPurchase(home);
         await prepare(home, target);
         const mail = await receive(
           home,
           target,
-          answer === "readings_disagree"
+          omitStoredOrderKeys
             ? { ...UNLINKED, stored: { ...UNLINKED.stored, orderKeys: [] } }
             : UNLINKED,
         );
@@ -2590,7 +2600,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         text: pageText().replace(ORDER, "TEST-1002"),
       });
       const { itemize } = await repairRun(home, target);
-      expect(await refusal(() => itemize(mail.cite))).toBe("several_matches");
+      expect(await refusal(() => itemize(mail.cite))).toBe("unclear_evidence");
     });
 
     it.each([
@@ -2631,7 +2641,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return readingOf();
       };
       expect(await itemize(mail.cite, {}, { read })).toMatchObject({
-        reason: "page_unusable",
+        reason: "source_unusable",
       });
       expect(await stateOf()).toEqual(before);
       await setRepairWritesSwitch(ctx.db, { enabled: false });
@@ -2831,7 +2841,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
           }),
         ),
-      ).toBe("different_purchase");
+      ).toBe("wrong_target");
 
       const cancelled = await receive(home, target, {
         mark: "o3",
@@ -2854,7 +2864,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
           }),
         ),
-      ).toBe("order_unclear");
+      ).toBe("unclear_evidence");
     });
 
     it("refuses multi-email itemization for unauthenticated parcels, numberless parcels, or unindexed sibling cancellations", async () => {
@@ -2893,7 +2903,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
           }),
         ),
-      ).toBe("sender_unproven");
+      ).toBe("wrong_store");
 
       expect(
         await refusal(() =>
@@ -2905,7 +2915,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
           }),
         ),
-      ).toBe("order_unclear");
+      ).toBe("unclear_evidence");
 
       // A sibling email with empty orderKeys but an active cancelled OrderMailEvent
       // for this order number still blocks multi-email itemization.
@@ -2930,7 +2940,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
           }),
         ),
-      ).toBe("order_unclear");
+      ).toBe("unclear_evidence");
     });
 
     it("links previously unlinked offered multi-parcel emails without OrderMailEvents and cleanly unlinks them on undo", async () => {
@@ -3552,7 +3562,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
         // 2. Counterexample: even if a caller fabricates a balanced missing item
         // on a 3-email subset (confirm + ship1 + deliv1, parcel 2 absent),
-        // deterministic `not_printed` refuses it before spending model tokens,
+        // deterministic `claim_mismatch` refuses it before spending model tokens,
         // and the real blind second reader also extracts only the 1 printed item
         // without inventing the missing parcel (`listsEveryItem: "no"`).
         const targetMissing = await bankPurchase(home, {
@@ -3657,7 +3667,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
         expect(missingOutcome).toMatchObject({
           status: "refused",
-          reason: "not_printed",
+          reason: "claim_mismatch",
         });
         // Also invoke the real blind second reader directly on the 3-email
         // missing-parcel bundle to prove it extracts only the 1 printed item

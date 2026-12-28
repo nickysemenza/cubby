@@ -312,13 +312,18 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
 
     it.each<[string, Parameters<typeof buy>[0], Reading, string]>([
-      ["the page prints another", { printed: "TEST-2002" }, {}, "not_printed"],
-      ["a reader gives another", {}, { orderId: "2002" }, "readings_disagree"],
+      [
+        "the page prints another",
+        { printed: "TEST-2002" },
+        {},
+        "claim_mismatch",
+      ],
+      ["a reader gives another", {}, { orderId: "2002" }, "unclear_evidence"],
       [
         "a reader has another doubt",
         {},
         { ...unnumbered, warnings: ["The total may not be final."] },
-        "order_unclear",
+        "unclear_evidence",
       ],
     ])("refuses it when %s", async (_, page, read, reason) => {
       const send = await buy({ orderId: ORDER, ...page }, read);
@@ -330,11 +335,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     it.each<[string, string, string, string?]>([
       ["applied", "its own query", `/purchase?id=${ORDER}`],
       ["applied", "its own path, encoded", "/purchases/TEST%2D1001/"],
-      ["readings_disagree", "the list of two", "/purchases", TWO],
-      ["readings_disagree", "another's", "/purchases/TEST-2002", ELSEWHERE],
-      ["readings_disagree", "a longer number's", `/purchases/${ORDER}-2`],
-      ["readings_disagree", "a longer value's", `/purchase?id=a${ORDER}`],
-      ["readings_disagree", "a fragment's", `/purchases#${ORDER}`],
+      ["unclear_evidence", "the list of two", "/purchases", TWO],
+      ["unclear_evidence", "another's", "/purchases/TEST-2002", ELSEWHERE],
+      ["unclear_evidence", "a longer number's", `/purchases/${ORDER}-2`],
+      ["unclear_evidence", "a longer value's", `/purchase?id=a${ORDER}`],
+      ["unclear_evidence", "a fragment's", `/purchases#${ORDER}`],
     ])(
       "answers %s without the reader's number at this address: %s",
       async (answer, _, path, printed) => {
@@ -365,8 +370,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it("needs both readings to give a number nobody recorded", async () => {
       const send = await buy({}, unnumbered);
-      expect(await send()).toEqual(["readings_disagree", "orderId"]);
-      expect(await send({ orderId: null })).toEqual(["not_printed", "orderId"]);
+      expect(await send()).toEqual(["unclear_evidence", "orderId"]);
+      expect(await send({ orderId: null })).toEqual([
+        "claim_mismatch",
+        "orderId",
+      ]);
     });
   });
 
@@ -419,7 +427,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).rejects.toThrow("already used");
       expect(await itemize({ requestKey: "second" })).toMatchObject({
         status: "refused",
-        reason: "already_itemized",
+        reason: "already_done",
       });
 
       expect(await undo(target.id, receipt.receiptRef)).toEqual({
@@ -1814,21 +1822,23 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const target = await bankPurchase(home);
     await bankPurchase(home);
     const { itemize } = await repairRun(home, target);
-    expect(await refusal(() => itemize())).toBe("several_matches");
+    expect(await refusal(() => itemize())).toBe("unclear_evidence");
   });
 
   it("refuses a page whose total is a cent off, and a claim that hides it", async () => {
     const home = await household();
     const target = await bankPurchase(home, { amount: 20.01 });
     const { itemize } = await repairRun(home, target);
-    expect(await refusal(() => itemize())).toBe("total_differs");
+    expect(await refusal(() => itemize())).toBe("unclear_evidence");
     const order = {
       ...claim,
       total: 20.01,
       lines: [claim.lines[0]!, { ...claim.lines[1]!, amount: 8.01 }],
     };
     const again = await repairRun(home, target);
-    expect(await refusal(() => again.itemize({ order }))).toBe("not_printed");
+    expect(await refusal(() => again.itemize({ order }))).toBe(
+      "claim_mismatch",
+    );
   });
 
   it("never matches on the amount alone", async () => {
@@ -1869,7 +1879,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         return readingOf({ answers: { ...YES, stands: isOff ? "no" : "yes" } });
       };
       expect(await itemize({}, {}, { read })).toMatchObject({
-        reason: "order_unclear",
+        reason: "unclear_evidence",
         field: "answers",
       });
       expect(await lines(target.id)).toHaveLength(1);
@@ -1894,11 +1904,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         { ...tray!, amount: 7 },
       ],
     ])
-      expect(await answer({ lines: stated }, 0)).toBe("not_printed");
-    expect(await answer({ orderId: "TEST-9999" }, 0)).toBe("order_unclear");
+      expect(await answer({ lines: stated }, 0)).toBe("claim_mismatch");
+    expect(await answer({ orderId: "TEST-9999" }, 0)).toBe("unclear_evidence");
     // A count has no label of its own, so only the second reading settles it.
     const miscounted = [{ ...mug!, quantity: 5 }, tray!];
-    expect(await answer({ lines: miscounted }, 1)).toBe("readings_disagree");
+    expect(await answer({ lines: miscounted }, 1)).toBe("unclear_evidence");
   });
 
   /** A receipt around these items, in the wording most stores share. */
@@ -2036,7 +2046,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const claimed = { ...item("Crew tee", 20), color: "Navy" };
     expect(
       await refusal(() => itemize({ order: { ...claim, lines: [claimed] } })),
-    ).toBe("readings_disagree");
+    ).toBe("unclear_evidence");
   });
 
   it.each([
@@ -2123,7 +2133,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
   it("refuses two printed colors for one item under two titles", async () => {
     expect(await refusal(await looselyTitled("Black"))).toBe(
-      "readings_disagree",
+      "unclear_evidence",
     );
   });
 
@@ -2145,7 +2155,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     honest?: Partial<Claim>;
   };
   const disagree = (field: string, where?: string) => ({
-    reason: "readings_disagree",
+    reason: "unclear_evidence",
     field,
     ...(where && { detail: expect.stringContaining(`agree on ${where}.`) }),
   });
@@ -2210,7 +2220,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: receipt("Pine mug\nQty: 2\n$20.00"),
       reading: { lines: [read("Pine mug", 20, 2)] },
       wrong: { lines: [item("Pine mug Qty: 2", 20)] },
-      refused: { reason: "not_printed", field: "lines" },
+      refused: { reason: "claim_mismatch", field: "lines" },
       honest: { lines: [item("Pine mug", 20, 2)] },
     },
     "the cheaper of two items for the whole total": {
@@ -2245,19 +2255,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       page: receipt("Pine mug lid\n$20.00"),
       reading: { lines: [read("Pine mug", 20)] },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "lines" },
+      refused: { reason: "claim_mismatch", field: "lines" },
     },
     "a page's name joined past one of its lines": {
       page: receipt("Mug Warmer\nMug\nLarge\n$20.00"),
       reading: { lines: [read("Mug Warmer Large", 20)] },
       wrong: { lines: [item("Mug Warmer Large", 20)] },
-      refused: { reason: "not_printed", field: "lines" },
+      refused: { reason: "claim_mismatch", field: "lines" },
     },
     "a weight without its number": {
       page: receipt("Pine nuts\n1 kg\n$20.00"),
       reading: { lines: [{ ...read("Pine nuts", 20, 1), unit: "kg" }] },
       wrong: { lines: [{ ...item("Pine nuts", 20), unit: "kg" }] },
-      refused: { reason: "not_printed", field: "lines" },
+      refused: { reason: "claim_mismatch", field: "lines" },
       honest: { lines: [{ ...item("Pine nuts", 20, 1), unit: "kg" }] },
     },
     "an item's name on a charge": {
@@ -2285,7 +2295,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: "2025-02-03" },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "orderedAt" },
+      refused: { reason: "claim_mismatch", field: "orderedAt" },
     },
     ...Object.fromEntries(
       [
@@ -2317,7 +2327,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)] },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "orderedAt" },
+      refused: { reason: "claim_mismatch", field: "orderedAt" },
     },
     "an item's name that starts like the charge": {
       page: receipt("Shipping boxes\n$12.00\nShipping & handling\n$8.00"),
@@ -2384,7 +2394,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: "2026-02-01" },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "orderedAt" },
+      refused: { reason: "claim_mismatch", field: "orderedAt" },
       honest: { ...ONE_MUG, orderedAt: "2026-02-01" },
     },
     "a confirmed delivery as the order date": {
@@ -2393,7 +2403,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)], orderedAt: null },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "orderedAt" },
+      refused: { reason: "claim_mismatch", field: "orderedAt" },
     },
     "a shipping day that both readers and the charge give": {
       page: receipt("Pine mug\n$20.00", {
@@ -2402,7 +2412,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       reading: { lines: [read("Pine mug", 20)] },
       wrong: ONE_MUG,
-      refused: { reason: "not_printed", field: "orderedAt" },
+      refused: { reason: "claim_mismatch", field: "orderedAt" },
     },
     "the subtotal as the total": {
       page: receipt("Pine mug\n$20.00", {
@@ -2443,7 +2453,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         lines: [item("Pine mug", 14)],
         charges: [charge("discount", "Shipping", -6)],
       },
-      refused: { reason: "does_not_add_up", field: "total" },
+      refused: { reason: "claim_mismatch", field: "total" },
       honest: {
         lines: [item("Pine mug", 14)],
         charges: [charge("shipping", "Shipping", 6)],
@@ -2463,7 +2473,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { tender: "bank", label: "Cash", amount: 20, cardLastFour: null },
         ],
       },
-      refused: { reason: "order_unclear", field: "payments" },
+      refused: { reason: "unclear_evidence", field: "payments" },
     },
   };
   it.each(Object.entries(MISREADINGS))(
@@ -2508,28 +2518,28 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       }),
       ONE_MUG,
       25,
-      "total_differs",
+      "unclear_evidence",
     ],
     [
       "one item missing",
       pageText(),
       { lines: [item("Pine mug", 12, 2)] },
       20,
-      "does_not_add_up",
+      "claim_mismatch",
     ],
     [
       "a title nobody printed",
       pageText(),
       { lines: [item("Birch bowl", 20)] },
       20,
-      "not_printed",
+      "claim_mismatch",
     ],
     [
       "a second order",
       `${pageText()}\nOrder # TEST-2002`,
       {},
       20,
-      "order_unclear",
+      "unclear_evidence",
     ],
     [
       "a card on two lines",
@@ -2641,7 +2651,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         }),
         () => itemize({}, {}, { read: undefined }),
       );
-      expect(result).toMatchObject({ reason: "reader_unavailable" });
+      expect(result).toMatchObject({ reason: "unavailable" });
       return routes;
     };
 
@@ -2683,7 +2693,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         .mockResolvedValue(readingOf().order);
       const answer = () => itemize({}, {}, { read: undefined });
       expect(await answer()).toMatchObject({
-        reason: "readings_disagree",
+        reason: "unclear_evidence",
         field: "orderId",
       });
       expect(await answer()).toMatchObject({ field: "orderId" });
@@ -2826,7 +2836,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           },
         ),
       ),
-    ).toBe("reader_unavailable");
+    ).toBe("unavailable");
     applied(await itemize());
   });
 
@@ -3064,7 +3074,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it("refuses with another doubt beside it", async () => {
       const { itemize } = await estimated([...LABEL, "Not yet shipped"]);
-      expect(await refusal(itemize)).toBe("order_unclear");
+      expect(await refusal(itemize)).toBe("unclear_evidence");
     });
 
     async function charged(target: { id: PurchaseId }, status: BankStatus) {
@@ -3110,7 +3120,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         .update(financialTransactionAllocation)
         .set({ amountMinor: 1999n })
         .where(allocated(target));
-      expect(await refusal(itemize)).toBe("total_differs");
+      expect(await refusal(itemize)).toBe("unclear_evidence");
       await q().delete(financialTransactionAllocation).where(allocated(target));
       expect(await refusal(itemize)).toBe("needs_member");
     });
@@ -3122,7 +3132,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     const { run: active, itemize, reads } = await repairRun(home, target);
     const wrong = { ...claim, lines: [{ ...claim.lines[1]!, amount: 20 }] };
     expect(await refusal(() => itemize({ order: wrong }))).toBe(
-      "readings_disagree",
+      "unclear_evidence",
     );
     const [first] = await q()
       .select()
@@ -3138,7 +3148,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await refusal(() =>
         itemize({ order: wrong, requestKey: "second", pageRef }),
       ),
-    ).toBe("readings_disagree");
+    ).toBe("unclear_evidence");
     expect(reads).toHaveLength(1);
   });
 
@@ -3176,7 +3186,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const before = await evidence();
       const order = reader === "claim" ? { ...claim, answers } : claim;
       expect(await itemize({ order })).toMatchObject({
-        reason: "order_unclear",
+        reason: "unclear_evidence",
         field: "answers",
       });
       expect(reads).toHaveLength(reader === "claim" ? 0 : 1);
@@ -3189,7 +3199,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const { itemize } = await repairRun(home, target, {
         reading: { answers: undefined },
       });
-      expect(await refusal(() => itemize())).toBe("not_printed");
+      expect(await refusal(() => itemize())).toBe("claim_mismatch");
     });
 
     it("can be answered in a correction of the claim", async () => {
@@ -3198,7 +3208,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       const { itemize, reads } = await repairRun(home, target);
       const bare = { ...claim, answers: undefined };
       expect(await itemize({ order: bare })).toMatchObject({
-        reason: "not_printed",
+        reason: "claim_mismatch",
         field: "answers",
       });
       expect(reads).toEqual([]);
@@ -3233,11 +3243,11 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       } = await repairRun(home, target, {
         reading: { answers: { ...YES, stands: "unsure" } },
       });
-      expect(await refusal(() => itemize())).toBe("order_unclear");
+      expect(await refusal(() => itemize())).toBe("unclear_evidence");
       await alsoRead(active.id, refunded);
       const read = async () => readingOf();
       expect(await itemize({}, {}, { read })).toMatchObject({
-        reason: "already_answered",
+        reason: "already_done",
       });
       expect(reads).toHaveLength(1);
       expect(await lines(target.id)).toHaveLength(1);
@@ -3251,7 +3261,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         throw new Error("unavailable");
       };
       expect(await itemize({}, {}, { read })).toMatchObject({
-        reason: "reader_unavailable",
+        reason: "unavailable",
       });
       expect(await lines(target.id)).toHaveLength(1);
       await alsoRead(active.id, `${pageText()}\nReturns & Orders`);
@@ -3313,7 +3323,7 @@ Visa ending in 4242 $61.39`;
       const before = await evidence();
       const refused = await itemize({ order: saved });
       expect(refused).toMatchObject({
-        reason: "does_not_add_up",
+        reason: "claim_mismatch",
         field: "charges",
       });
       expect("detail" in refused && refused.detail).toContain(
@@ -3333,14 +3343,14 @@ Visa ending in 4242 $61.39`;
         lines: [{ ...honest.lines[0]!, title: "Birch bowl" }, honest.lines[1]!],
       };
       expect(await refusal(() => itemize({ order: birch }))).toBe(
-        "not_printed",
+        "claim_mismatch",
       );
       expect(await refusal(() => itemize(claims(saved)))).toBe(
-        "does_not_add_up",
+        "claim_mismatch",
       );
       for (const order of [honest, birch])
         expect(await refusal(() => itemize(claims(order, "third")))).toBe(
-          "already_answered",
+          "already_done",
         );
       expect(reads).toEqual([]);
       applied(await (await begin()).itemize({ order: honest }));
@@ -3354,9 +3364,7 @@ Visa ending in 4242 $61.39`;
         refusal(() => itemize(claims(other))),
         refusal(() => itemize(claims({ ...other, subtotal: 1 }, "third"))),
       ]);
-      expect(answers.filter((one) => one === "already_answered")).toHaveLength(
-        1,
-      );
+      expect(answers.filter((one) => one === "already_done")).toHaveLength(1);
       expect(reads).toEqual([]);
     });
 
@@ -3375,36 +3383,36 @@ Visa ending in 4242 $61.39`;
         .returning({ id: browserAgentCommand.id });
       const pageRef = await browserPageReference(again!.id);
       expect(await refusal(() => itemize({ ...claims(honest), pageRef }))).toBe(
-        "already_answered",
+        "already_done",
       );
     });
 
     it.each<[string, string, Partial<Claim>, object?]>([
       [
         "a count only the second reader settles",
-        "readings_disagree",
+        "unclear_evidence",
         {
           lines: [{ ...honest.lines[0]!, quantity: 5 }, honest.lines[1]!],
         },
       ],
-      ["another order's number", "order_unclear", { orderId: "TEST-9999" }],
+      ["another order's number", "unclear_evidence", { orderId: "TEST-9999" }],
       [
         "a card the page does not print",
-        "readings_disagree",
+        "unclear_evidence",
         {
           payments: [{ ...honest.payments[0]!, cardLastFour: "9999" }],
         },
       ],
       [
         "a payment the page does not print",
-        "not_printed",
+        "claim_mismatch",
         {
           payments: [{ ...honest.payments[0]!, amount: 60 }],
         },
       ],
       [
         "a refund that explains the sum",
-        "readings_disagree",
+        "unclear_evidence",
         {
           charges: saved.charges,
           refunds: [{ label: "You saved", amount: 3 }],
@@ -3415,9 +3423,7 @@ Visa ending in 4242 $61.39`;
       expect(
         await refusal(() => itemize({ order: { ...honest, ...wrong } })),
       ).toBe(reason);
-      expect(await refusal(() => itemize(claims(honest)))).toBe(
-        "already_answered",
-      );
+      expect(await refusal(() => itemize(claims(honest)))).toBe("already_done");
     });
   });
 
@@ -3531,18 +3537,18 @@ Visa ending in 4242 $61.39`;
         order([saved]),
         books("3.00 USD"),
       ],
-      ["the claim twice", order([row, saved]), order([]), "does_not_add_up"],
+      ["the claim twice", order([row, saved]), order([]), "claim_mismatch"],
       [
         "the reader twice",
         order([row]),
         order([row, saved]),
-        "readings_disagree",
+        "unclear_evidence",
       ],
       [
         "a claim without the subtotal",
         bare([row]),
         order([row]),
-        "does_not_add_up",
+        "claim_mismatch",
       ],
       [
         "a reader without the subtotal",
@@ -3560,7 +3566,7 @@ Visa ending in 4242 $61.39`;
         "only the reader, and no subtotal at all",
         bare([]),
         bare([row]),
-        "readings_disagree",
+        "unclear_evidence",
       ],
     ])(
       "settles a discount listed by %s",
@@ -3605,7 +3611,7 @@ Visa ending in 4242 $61.39`;
           text: page("Discount -$3.00", "58.39"),
           claimed: order([], less),
           read: order([real], less),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3614,7 +3620,7 @@ Visa ending in 4242 $61.39`;
           text: page("Discount -$3.00", "58.39"),
           claimed: order([real], less),
           read: order([], less),
-          result: "readings_disagree",
+          result: "unclear_evidence",
         },
       ],
       [
@@ -3623,7 +3629,7 @@ Visa ending in 4242 $61.39`;
           text: page("Discount -$3.00", "58.39"),
           claimed: order([real, saved], less),
           read: order([real], less),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3639,7 +3645,7 @@ Visa ending in 4242 $61.39`;
         {
           text: page(`Spring sale -$5.00\n${ROW}`),
           claimed: order([spring, row]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3683,7 +3689,7 @@ Visa ending in 4242 $61.39`;
           {
             text: page(`${missed}\nDiscount -$3.00`),
             claimed: order([real]),
-            result: "does_not_add_up",
+            result: "claim_mismatch",
           },
         ],
       ),
@@ -3692,7 +3698,7 @@ Visa ending in 4242 $61.39`;
         {
           text: MAIL.replace("Subtotal $51.40\n", ""),
           claimed: order([row]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3700,7 +3706,7 @@ Visa ending in 4242 $61.39`;
         {
           text: page("Subtotal before discount $54.40\nDiscount -$3.00"),
           claimed: order([real]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3708,7 +3714,7 @@ Visa ending in 4242 $61.39`;
         {
           text: MAIL,
           claimed: order([{ ...row, kind: "fee" }]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3716,7 +3722,7 @@ Visa ending in 4242 $61.39`;
         {
           text: page("Points -$3.00"),
           claimed: order([charge("Points", -3, "discount")]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
       [
@@ -3724,7 +3730,7 @@ Visa ending in 4242 $61.39`;
         {
           text: page("Voucher -$3.00"),
           claimed: order([charge("Voucher", -3, "discount")]),
-          result: "does_not_add_up",
+          result: "claim_mismatch",
         },
       ],
     ])("%s", async (_what, { text, claimed, read = claimed, result }) => {
@@ -3791,7 +3797,7 @@ Visa ending in 4242 $61.39`;
           reading: claimAsExtraction(claimed),
         });
         expect(await itemize({ order: claimed })).toMatchObject({
-          reason: "does_not_add_up",
+          reason: "claim_mismatch",
           detail: expect.stringContaining(says),
         });
       },
@@ -3804,8 +3810,8 @@ Visa ending in 4242 $61.39`;
     const part = (label: string, amount: number) =>
       charge(label, amount, "discount");
     const PARTS = "Item discount -$10.00\nMember discount -$4.60";
-    const unclear = "order_unclear";
-    const differs = "readings_disagree";
+    const unclear = "unclear_evidence";
+    const differs = "unclear_evidence";
     it.each<[string, Claim, unknown, string?]>([
       ["the subtotal", order([], early), unclear],
       ["the discount and the subtotal", order([cut], early), differs],
@@ -3884,7 +3890,7 @@ Visa ending in 4242 $61.39`;
       const read = order([cut], { total: 46.79 });
       const text = page("Item discount -$14.60", "46.79");
       const claimed = { ...read, subtotal: null, charges: [shipping] };
-      expect(await answer(claimed, read, text)).toBe("does_not_add_up");
+      expect(await answer(claimed, read, text)).toBe("claim_mismatch");
     });
 
     it("asks the reader once, and undoes the booking exactly", async () => {
@@ -3903,7 +3909,7 @@ Visa ending in 4242 $61.39`;
 
     it("refuses when the bank charged the total less the discount", async () => {
       expect(await answer(order([row]), order([row]), MAIL, 58.39)).toBe(
-        "total_differs",
+        "unclear_evidence",
       );
     });
   });
@@ -4034,7 +4040,7 @@ Visa ending in 4242 $61.39`;
           },
         ),
       ),
-    ).toBe("different_purchase");
+    ).toBe("wrong_target");
   });
 
   it("files the evidence under the Run and its receipt under the page read", async () => {

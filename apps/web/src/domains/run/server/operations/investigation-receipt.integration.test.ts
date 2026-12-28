@@ -1829,7 +1829,7 @@ describe("one-off investigation receipts", () => {
       const result = await itemize();
       expect(result).toMatchObject(
         cancellation
-          ? { status: "refused", reason: "order_unclear" }
+          ? { status: "refused", reason: "unclear_evidence" }
           : { status: "applied" },
       );
       expect(getContent.mock.calls).toEqual([[original!.contentObjectKey]]);

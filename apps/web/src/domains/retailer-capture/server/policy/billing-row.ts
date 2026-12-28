@@ -101,11 +101,11 @@ export function citedCharge(
     page.challenge.detected
   )
     return {
-      reason: "page_unusable" as const,
+      reason: "source_unusable" as const,
       doubt: "The page has no table of charges with a date and an amount.",
     };
   const unclear = (doubt: string) => ({
-    reason: "row_unclear" as const,
+    reason: "unclear_evidence" as const,
     doubt,
   });
   const found = tables.flatMap((rows, table) =>

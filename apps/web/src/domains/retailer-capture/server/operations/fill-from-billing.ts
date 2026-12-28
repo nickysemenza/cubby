@@ -160,12 +160,12 @@ async function readOnce(
   } catch (error) {
     if (appErrorFromUnknown(error)?.reason === "RUN_OPERATION_REPLAY_CONFLICT")
       return refuse(
-        "row_unclear",
+        "unclear_evidence",
         "Cubby already answered this Run about this purchase and takes no other row. Report that answer.",
       );
     log.warn("second reading unavailable", { runId, error });
     return refuse(
-      "failed",
+      "unavailable",
       "The row could not be read a second time, so nothing was saved. Try the same request again later.",
     );
   }
@@ -237,7 +237,7 @@ async function checkFill(
   const [line] = await openCharges(tx, eq(purchase.id, target.id));
   if (!line)
     return refuse(
-      "not_one_charge",
+      "unclear_evidence",
       "This purchase already has its items, or is not one charge in US dollars, paid at once and without an order number.",
     );
   const { date, amountMinor } = line;
@@ -289,7 +289,7 @@ async function writeFill(
 ): Promise<FillFromBillingResult> {
   if (!row.isConfirmed(answers))
     refuse(
-      "row_unclear",
+      "unclear_evidence",
       "A second reader of the page did not find the same name in a paid charge of the plan's own price.",
     );
   const { target, loaded, generation } = scope;

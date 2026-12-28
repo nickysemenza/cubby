@@ -3,6 +3,7 @@ import {
   type BrowserCommandObservation,
   type SavedPageRunInput,
 } from "@cubby/schemas/browser-repair";
+import type { CaptureRefusal } from "@cubby/schemas/capture-refusal";
 import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
@@ -10,7 +11,6 @@ import {
   type PurchaseId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type { RepairRefusal } from "@cubby/schemas/repair-writes";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 
@@ -67,7 +67,7 @@ export const repairUnauthorized = (message: string) =>
 /** A refusal the caller can act on. Throwing it rolls its write back. */
 export class RepairRefused extends Error {
   constructor(
-    readonly reason: RepairRefusal,
+    readonly reason: CaptureRefusal,
     readonly detail: string,
   ) {
     super(detail);
@@ -85,7 +85,7 @@ export class RepairDoubt extends RepairRefused {
     /** What the question rests on besides its own words. */
     facts: unknown,
   ) {
-    super("needs_choice", ask.reason);
+    super("needs_member", ask.reason);
     const { target, loaded, generation, shared } = scope;
     const { id, shortcode, vendorId, orderId, date, displayLabel } = target;
     const total = String(target.statedTotal);
@@ -128,7 +128,7 @@ export async function askAfter(tx: Database, error: RepairRefused) {
   }
   return { status: "refused" as const, reason, detail };
 }
-export function refuse(reason: RepairRefusal, detail: string): never {
+export function refuse(reason: CaptureRefusal, detail: string): never {
   throw new RepairRefused(reason, detail);
 }
 
@@ -468,7 +468,7 @@ export async function readOrderPage(
     supportsOrderFinding(pages, url, { orderId }, "complete_detail", isOwn);
   if (!url || !proves([read.page]) || !proves(read.pages))
     return refuse(
-      "page_unusable",
+      "source_unusable",
       "The page is not one complete order with this purchase's order number.",
     );
   // The proof stands for the payment or mail it was made on, whatever is read
@@ -481,7 +481,7 @@ export async function readOrderPage(
     )
   )
     refuse(
-      "page_unusable",
+      "source_unusable",
       "The page does not show the total, or the card, this purchase was itemized from.",
     );
   const [other] = await repositoryQueries(tx)
@@ -502,9 +502,6 @@ export async function readOrderPage(
     )
     .limit(1);
   if (other)
-    refuse(
-      "different_purchase",
-      "This order page belongs to another purchase.",
-    );
+    refuse("wrong_target", "This order page belongs to another purchase.");
   return { ...read, url, vendor };
 }

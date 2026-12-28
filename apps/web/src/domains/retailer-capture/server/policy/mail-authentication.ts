@@ -55,7 +55,7 @@ export function senderDoubt(
   >,
   text: string,
   mayBeShared = false,
-): [reason: "sender_unproven" | "wrong_store", detail: string] | null {
+): string | null {
   // Only the full stored copy keeps the provider's result.
   const headers = mail.contentObjectKey ? (mail.content.headers ?? {}) : {};
   // On a forwarded copy the result speaks for the forwarder.
@@ -67,24 +67,15 @@ export function senderDoubt(
       htmlText: text,
     })
   )
-    return ["sender_unproven", "This mail is a forwarded copy."];
+    return "This mail is a forwarded copy.";
   const address = senderAddress(mail.sender);
   if (!address || !(mayBeShared || distinctSenderDomain(address)))
-    return [
-      "sender_unproven",
-      "The mail came through a service that many senders share.",
-    ];
+    return "The mail came through a service that many senders share.";
   switch (senderAuthentication(headers, address)) {
     case "missing":
-      return [
-        "sender_unproven",
-        "The stored mail has no result from the member's mail provider about who sent it.",
-      ];
+      return "The stored mail has no result from the member's mail provider about who sent it.";
     case "fail":
-      return [
-        "wrong_store",
-        "The member's mail provider could not confirm that the store sent this mail.",
-      ];
+      return "The member's mail provider could not confirm that the store sent this mail.";
     case "pass":
       return null;
   }

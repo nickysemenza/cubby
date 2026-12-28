@@ -117,7 +117,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       const given = { answers: { ...YES, [question]: answer } };
       const { target, result, reads, before } =
         reader === "claim" ? await send({}, given) : await send({}, {}, given);
-      expect(outcome(result)).toEqual(["order_unclear", "answers"]);
+      expect(outcome(result)).toEqual(["unclear_evidence", "answers"]);
       expect(result).toMatchObject({
         detail: expect.stringContaining(`"${answer}"`),
       });
@@ -151,7 +151,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     const mail = await receive(home, target);
     const { itemize } = await repairRun(home, target);
     const bare = { ...mail.cite, order: { ...claim, answers: undefined } };
-    expect(outcome(await itemize(bare))).toEqual(["not_printed", "answers"]);
+    expect(outcome(await itemize(bare))).toEqual(["claim_mismatch", "answers"]);
     applied(await itemize({ ...mail.cite, requestKey: "second" }));
     expect(await lines(target.id)).toMatchObject(ITEMS);
   });
@@ -162,7 +162,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ["second reading", {}, unsure],
   ])("asks the %s about a mail that nothing links", async (_, ...given) => {
     const { result } = await send(UNLINKED, ...given);
-    expect(outcome(result)).toEqual(["order_unclear", "answers"]);
+    expect(outcome(result)).toEqual(["unclear_evidence", "answers"]);
   });
 
   it.each(WRONG_READINGS)("refuses a mail that $name", async (shape) => {
@@ -171,7 +171,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       ...readAs(shape.order),
       answers: no,
     });
-    expect(outcome(sent.result)).toEqual(["order_unclear", "answers"]);
+    expect(outcome(sent.result)).toEqual(["unclear_evidence", "answers"]);
     expect(await stateOf(sent.target.id)).toEqual(sent.before);
   });
 
@@ -180,7 +180,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       name.includes("gift card"),
     )!;
     const { result } = await send({ text }, order, readAs(order));
-    expect(outcome(result)).toEqual(["order_unclear", undefined]);
+    expect(outcome(result)).toEqual(["unclear_evidence", undefined]);
   });
 
   it("refuses a tax that both readers worked out", async () => {
@@ -190,7 +190,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     };
     const text = `Order number ${ORDER}\nPine mug $18.00\nPlus tax\nTotal $20.00`;
     const { result } = await send({ text }, order, readAs(order));
-    expect(outcome(result)).toEqual(["not_printed", "charges"]);
+    expect(outcome(result)).toEqual(["claim_mismatch", "charges"]);
   });
 
   it.each(RIGHT_READINGS)("books a mail that $name", async (shape) => {
@@ -267,7 +267,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     "books nothing for its %s when the second reader %s",
     async (field, _what, reading) => {
       const { result } = await send({}, {}, reading);
-      expect(outcome(result)).toEqual(["readings_disagree", field]);
+      expect(outcome(result)).toEqual(["unclear_evidence", field]);
     },
   );
 
@@ -276,9 +276,9 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ["applied", "month", null],
     ["applied", "room(s) x 1 night(s)", 1],
     ["applied", "lb", null],
-    ["readings_disagree", "month", 2],
-    ["readings_disagree", "lb", 1],
-    ["readings_disagree", "ft.", 1],
+    ["unclear_evidence", "month", 2],
+    ["unclear_evidence", "lb", 1],
+    ["unclear_evidence", "ft.", 1],
   ])("gives %s when only one reader has the unit %s, %s", async (...given) => {
     const [status, unit, quantity] = given;
     const order = {
@@ -308,11 +308,11 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       "has a name that is cut off",
       { warnings: ["An item is cut off"] },
     ],
-    ["order_unclear", "was cancelled", { warnings: ["Item cancelled"] }],
-    ["order_unclear", "was returned", { warnings: ["One item returned"] }],
-    ["order_unclear", "used credit", { warnings: ["Store credit applied"] }],
+    ["unclear_evidence", "was cancelled", { warnings: ["Item cancelled"] }],
+    ["unclear_evidence", "was returned", { warnings: ["One item returned"] }],
+    ["unclear_evidence", "used credit", { warnings: ["Store credit applied"] }],
     [
-      "order_unclear",
+      "unclear_evidence",
       "has a doubt of the claim itself",
       {},
       { warnings: ["not yet shipped"], confidence: "low" },
@@ -462,15 +462,15 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
 
   it.each([
     ["applied", "the opening of its number", "58b1c904", "58b1c904"],
-    ["readings_disagree", "too short an opening", "58b1c90", "58b1c90"],
+    ["unclear_evidence", "too short an opening", "58b1c90", "58b1c90"],
     [
-      "readings_disagree",
+      "unclear_evidence",
       "another number that opens alike",
       "58b1c90f",
       "58b1c90f",
     ],
     [
-      "readings_disagree",
+      "unclear_evidence",
       "an opening the mail does not print",
       "58b1c904",
       "7001",
@@ -499,7 +499,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ["a split tender", { tender: "split_or_stored_value" }],
     ["a note of a gift card", { tenderNotes: ["Gift card applied"] }],
   ])("refuses %s in the claim", async (_what, paid) => {
-    expect(outcome((await send({}, paid)).result)[0]).toBe("order_unclear");
+    expect(outcome((await send({}, paid)).result)[0]).toBe("unclear_evidence");
   });
   it.each<[string, Reading]>([
     [
@@ -527,7 +527,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     ["a note of a gift card", { tenderNotes: ["Gift card applied"] }],
   ])("refuses %s that only the second reader sees", async (_what, reading) => {
     expect(outcome((await send({}, {}, reading)).result)[0]).toBe(
-      "order_unclear",
+      "unclear_evidence",
     );
   });
 
@@ -538,7 +538,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     };
     const text = `Order number ${ORDER}\nPine mug $12.00\nShipping $8.00\nTotal $20.00`;
     const { result } = await send({ text }, order, readAs(order));
-    expect(outcome(result)).toEqual(["not_printed", "charges"]);
+    expect(outcome(result)).toEqual(["claim_mismatch", "charges"]);
   });
 
   it("refuses a short number that is another purchase's own", async () => {
@@ -551,36 +551,36 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
         prepare: (home) => bankPurchase(home, { orderId: "58b1c904" }),
       },
     );
-    expect(outcome(result)).toEqual(["readings_disagree", "orderId"]);
+    expect(outcome(result)).toEqual(["unclear_evidence", "orderId"]);
   });
 
   it.each<[string, string, MailShape, Partial<Claim>]>([
     [
-      "not_printed",
+      "claim_mismatch",
       "has another order's number",
       { text: pageText().replace(ORDER, "TEST-1002") },
       {},
     ],
     [
-      "not_printed",
+      "claim_mismatch",
       "prints no total",
       { text: pageText().replaceAll("$20.00", "") },
       {},
     ],
     [
-      "not_printed",
+      "claim_mismatch",
       "names none of a claimed item's words",
       {},
       { lines: [{ ...claim.lines[0]!, title: "Cedar lamp" }, claim.lines[1]!] },
     ],
     [
-      "order_unclear",
+      "unclear_evidence",
       "says it was cancelled",
       { subject: "Your order has been cancelled" },
       {},
     ],
     [
-      "page_unusable",
+      "source_unusable",
       "is cut short",
       { text: `${pageText()}\n${"More about us. ".repeat(20_000)}` },
       {},
@@ -714,7 +714,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     const before = await stateOf(target.id);
     for (const _try of ["first", "again"])
       expect(outcome(await itemize(mail.cite))).toEqual([
-        "readings_disagree",
+        "unclear_evidence",
         "lines",
       ]);
     expect(await stateOf(target.id)).toEqual(before);
@@ -814,7 +814,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       { text: `Order # ${ORDER}\nPine mug $10.00 each\nTotal $20.00` },
       { lines: [{ ...claim.lines[0]!, ...loose, unitPrice: 10 }] },
     );
-    expect(outcome(result)[0]).toBe("does_not_add_up");
+    expect(outcome(result)[0]).toBe("claim_mismatch");
   });
 
   describe("without an order number", () => {
@@ -985,16 +985,16 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     });
 
     it.each<[string, string, string, Partial<Claim>, Reading, string | null]>([
-      ["not_printed", "Pi gives one of its own", text, {}, none, null],
+      ["claim_mismatch", "Pi gives one of its own", text, {}, none, null],
       [
-        "readings_disagree",
+        "unclear_evidence",
         "the second reader finds one",
         pageText(),
         {},
         none,
         null,
       ],
-      ["different_purchase", "the purchase has one", text, none, none, ORDER],
+      ["wrong_target", "the purchase has one", text, none, none, ORDER],
     ])(
       "answers %s when %s",
       async (reason, _what, printed, order, reading, orderId) => {
@@ -1068,7 +1068,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       reading,
       { pairs },
     );
-    expect(outcome(result)).toEqual(["readings_disagree", "lines"]);
+    expect(outcome(result)).toEqual(["unclear_evidence", "lines"]);
     expect(await stateOf(target.id)).toEqual(before);
   });
 
@@ -1097,7 +1097,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
     const pair = () => Promise.reject(new Error("no model"));
     const read = async () => readingOf({ answers: YES, ...renamed });
     expect(outcome(await itemize(mail.cite, {}, { read, pair }))[0]).toBe(
-      "reader_unavailable",
+      "unavailable",
     );
   });
 
@@ -1169,7 +1169,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
 
   it.each([
     ["applied", "one decimal", ["12.0", "8.0", "20.0"]],
-    ["not_printed", "another amount", ["12.0", "8.0", "21.0"]],
+    ["claim_mismatch", "another amount", ["12.0", "8.0", "21.0"]],
   ])(
     "answers %s for a mail that prints money with %s",
     async (answer, _what, [first, second, total]) => {
@@ -1257,7 +1257,7 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       ["is no PDF", async () => null, "image/png"],
     ])("books nothing when the attachment %s", async (_, readPdf, type) => {
       const { result } = await invoice({ text: BODY }, readPdf, type);
-      expect(outcome(result)[0]).toBe("not_printed");
+      expect(outcome(result)[0]).toBe("claim_mismatch");
     });
 
     it("reads the PDF of a mail that nothing links", async () => {

@@ -3118,7 +3118,7 @@ describe("Browser Companion guards", () => {
       expect(clip.body).toMatchObject({
         stage: "needs_review",
         entity: null,
-        reviewReasons: ["not_printed", "missing_order_number"],
+        reviewReasons: ["claim_mismatch", "missing_order_number"],
       });
       const [held] = await repositoryQueries(db)
         .select({ id: sourceOrderObservation.id })

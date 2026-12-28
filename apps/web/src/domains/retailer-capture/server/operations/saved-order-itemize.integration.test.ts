@@ -688,19 +688,19 @@ describe("itemizing a saved order page that names no purchase", () => {
       "the second reader reads other money",
       {},
       { reading: { total: 21 } },
-      "readings_disagree",
+      "unclear_evidence",
     ],
     [
       "the second reader says that some was cancelled",
       {},
       { reading: { answers: { ...YES, stands: "no" } } },
-      "order_unclear",
+      "unclear_evidence",
     ],
     [
       "the page was cut",
       {},
       { authority: "member", page: { truncated: true } },
-      "page_unusable",
+      "source_unusable",
     ],
   ])(
     "keeps the order and moves no money when %s",
@@ -732,7 +732,7 @@ describe("itemizing a saved order page that names no purchase", () => {
           lines: [{ ...claim.lines[0]!, title: "Cedar bowl" }, claim.lines[1]!],
         },
       }),
-    ).toMatchObject({ status: "refused", reason: "not_printed" });
+    ).toMatchObject({ status: "refused", reason: "claim_mismatch" });
     expect(await evidence()).toEqual(before);
     expect(read).not.toHaveBeenCalled();
   });
@@ -941,7 +941,7 @@ describe("itemizing a saved order page that names no purchase", () => {
     });
     expect(await second.itemize()).toMatchObject({
       status: "refused",
-      reason: "already_itemized",
+      reason: "already_done",
     });
     expect(await stateOf(known.id)).toEqual(booked);
     await second.finish();
@@ -1038,7 +1038,7 @@ describe("itemizing a saved order page that names no purchase", () => {
       const { home, known, before } = await booked();
       expect(
         await visit(home, "b", { ...taxed, ...change }, page),
-      ).toMatchObject({ status: "refused", reason: "already_itemized" });
+      ).toMatchObject({ status: "refused", reason: "already_done" });
       expect(await money()).toEqual(before);
       expect(await holds()).toEqual([]);
       expect(await links()).toEqual([

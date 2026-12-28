@@ -476,7 +476,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "a page that is not this purchase's order",
-        "page_unusable",
+        "source_unusable",
         "order number",
         fresh,
         [undefined, { page: orderPage("", goods, "TEST-2002") }],
@@ -491,7 +491,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       // The listing is the one destination the page gives that title.
       [
         "two listings under one title, named by nobody",
-        "needs_choice",
+        "needs_member",
         "more than one listing",
         existing("Pine mug", { seen: LISTING }),
         [
@@ -505,7 +505,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a second listing on a host the Run may not open",
-        "needs_choice",
+        "needs_member",
         "more than one listing",
         fresh,
         [
@@ -522,7 +522,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a listing another read of the page contradicts",
-        "needs_choice",
+        "needs_member",
         "more than one listing",
         async ({ run }) => {
           await readAgain(run, { links: [listed(`${LISTING}-blue`)] });
@@ -561,7 +561,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [undefined, object],
         ] => [
           `a Product with ${key}`,
-          "needs_choice",
+          "needs_member",
           ["the printed barcode", "a word of the address as its SKU"].includes(
             key,
           )
@@ -573,7 +573,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "a Product whose code is filed under a former name of the store",
-        "needs_choice",
+        "needs_member",
         "does not have the listing",
         async ({ home }) => {
           const known = await stocked(home, "Pine mug", { sku: "MUG-1" });
@@ -590,7 +590,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a listing two Products have",
-        "needs_choice",
+        "needs_member",
         "More than one Product",
         async ({ home }) => {
           await stocked(home, "Red cup", { sku: "CUP-9" });
@@ -603,7 +603,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a page another purchase has",
-        "different_purchase",
+        "wrong_target",
         "another purchase",
         async ({ home }) => {
           const other = await bankPurchase(home, {
@@ -627,21 +627,21 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       // The exact listing does not outweigh what else the page prints.
       [
         "a Product with another SKU than the printed one",
-        "needs_choice",
+        "needs_member",
         "prints another code",
         existing("Pine mug", { sku: "MUG-RED", seen: `${LISTING}/MUG-RED` }),
         [undefined, mugRow("SKU MUG-BLUE", `${LISTING}/MUG-RED`)],
       ],
       [
         "a Product with another barcode than the printed one",
-        "needs_choice",
+        "needs_member",
         "prints another code",
         existing("Pine mug", { ...MUG_GTIN, seen: LISTING }),
         [undefined, mugRow("UPC 012345678905")],
       ],
       [
         "a Product of another size",
-        "needs_choice",
+        "needs_member",
         "another size than",
         existing("Pine syrup 16 oz", { seen: LISTING }),
         [["Pine syrup 8 oz"], mugRow("Qty: 1", LISTING, "Pine syrup 8 oz")],
@@ -663,7 +663,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [undefined, object],
         ] => [
           `another ${what} on a read before the Run restarted`,
-          "needs_choice",
+          "needs_member",
           detail,
           async (item) => {
             await readAgain(item.run, {
@@ -732,7 +732,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [string[], object],
         ] => [
           what,
-          "needs_choice",
+          "needs_member",
           detail,
           existing("Pine mug", { sku: "MUG-RED", seen: LISTING }),
           [
@@ -748,7 +748,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "the SKU of another listing of the same Product",
-        "needs_choice",
+        "needs_member",
         "prints another code",
         async (item) => {
           const choices = await existing("Pine mug", {
@@ -778,7 +778,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [string[], object],
         ] => [
           `a Product of another variant than ${JSON.stringify(text)}`,
-          "needs_choice",
+          "needs_member",
           "another version than",
           existing("Fruit yogurt Strawberry", { seen: LISTING }),
           [
@@ -802,7 +802,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [undefined, object],
         ] => [
           `a new Product whose reads name two ${what}`,
-          "needs_choice",
+          "needs_member",
           "The page shows two",
           async ({ run }) => {
             await readAgain(run, orderPage(second));
@@ -813,7 +813,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "a listing a Product has under another spelling",
-        "needs_choice",
+        "needs_member",
         "already has this item's listing",
         async ({ home }) => {
           await stocked(home, "Red cup", { sku: "CUP-9" });
@@ -835,7 +835,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [undefined, object],
         ] => [
           `a new Product beside another one's SKU ${sku}`,
-          "needs_choice",
+          "needs_member",
           ALIKE,
           async ({ home }) => {
             await stocked(home, "Red cup", { sku });
@@ -846,7 +846,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "another Product's code on a page that only links the title",
-        "needs_choice",
+        "needs_member",
         OTHER,
         async ({ home }) => {
           await stocked(home, "Red cup", { sku: "MUG-RED" });
@@ -856,7 +856,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "another Product's code on another read of the page",
-        "needs_choice",
+        "needs_member",
         OTHER,
         async ({ home, run }) => {
           await stocked(home, "Red cup", { sku: "MUG-RED" });
@@ -883,7 +883,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [string[], object],
         ] => [
           `another Product's code ${where}`,
-          "needs_choice",
+          "needs_member",
           OTHER,
           async (item) => {
             await stocked(item.home, "Red cup", { sku: "MUG-RED" });
@@ -897,7 +897,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "another Product's barcode",
-        "needs_choice",
+        "needs_member",
         OTHER,
         async ({ home }) => {
           await stocked(home, "Red cup", { gtin: "00036000291452" });
@@ -914,7 +914,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a new Product whose printed code another Product owns",
-        "needs_choice",
+        "needs_member",
         ALIKE,
         async ({ home }) => {
           await stocked(home, "Red cup", { sku: "MUG-1" });
@@ -923,7 +923,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "a listing that another Product owns",
-        "needs_choice",
+        "needs_member",
         "already has this item's listing",
         async ({ home }) => {
           await stocked(home, "Red cup", { seen: LISTING });
@@ -940,7 +940,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           return [
             [
               `a new Product whose listing another one has as ${how} elsewhere`,
-              "needs_choice",
+              "needs_member",
               "Red cup already has this item's listing",
               async (item) => {
                 await claimed(item);
@@ -949,7 +949,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             ],
             [
               `a listing another Product also has as ${how} elsewhere`,
-              "needs_choice",
+              "needs_member",
               "More than one Product",
               async (item) => {
                 await claimed(item);
@@ -961,7 +961,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "a new Product with the name of another",
-        "needs_choice",
+        "needs_member",
         "with this name",
         async ({ home }) => {
           await stocked(home, "Pine-Mug");
@@ -970,7 +970,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "several choices",
-        "needs_choice",
+        "needs_member",
         "Several Products",
         async ({ home }) => [
           newMug,
@@ -999,7 +999,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "another item with the same title",
-        "needs_choice",
+        "needs_member",
         "same title",
         fresh,
         [["Pine mug", "Pine, Mug"]],
@@ -1018,7 +1018,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           [string[], object],
         ] => [
           `"${title}" where only "${known}" is known`,
-          "needs_choice",
+          "needs_member",
           "does not settle",
           existing(known!),
           [[title!], { page: orderPage(title!) }],
@@ -1064,7 +1064,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ),
       [
         "a service, which calls for no Product",
-        "not_expected",
+        "wrong_target",
         "does not call",
         async ({ code }) => {
           await q()
@@ -1087,7 +1087,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       [
         "an item that has a Product",
-        "already_linked",
+        "already_done",
         "already has",
         async ({ home, code }) => {
           const known = await stocked(home, "Pine mug", { seen: LISTING });
@@ -1185,7 +1185,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           },
         ],
       ])("asks when it %s", async (_, name, arrange) => {
-        expect(reasons(await beside(name, arrange))).toEqual(["needs_choice"]);
+        expect(reasons(await beside(name, arrange))).toEqual(["needs_member"]);
       });
     });
 
@@ -1313,7 +1313,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const { home, run: active, fill } = await linkedMug(...args);
         await arrange?.(home);
         const before = await everything();
-        expect(reasons(await fill())).toEqual(["already_linked"]);
+        expect(reasons(await fill())).toEqual(["already_done"]);
         expect(await everything()).toEqual(before);
         expect(await readRunAsks(ctx.db, active.id)).toEqual([]);
       });
@@ -1389,9 +1389,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           );
         expect(reasons(await link(all))).toEqual([
           "applied",
-          "failed",
+          "unavailable",
           "applied",
-          "not_on_purchase",
+          "wrong_target",
         ]);
       }
       expect(await q().$count(product)).toBe(2);
@@ -1399,7 +1399,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "applied",
         "applied",
         "applied",
-        "not_on_purchase",
+        "wrong_target",
       ]);
       expect(await q().$count(product)).toBe(3);
       const [counted] = await q()
@@ -1424,7 +1424,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         replayed: true,
         undone: true,
       });
-      expect(reasons(await link(asked, "again"))).toEqual(["needs_choice"]);
+      expect(reasons(await link(asked, "again"))).toEqual(["needs_member"]);
       // The older proposal path and Capture read the same hold.
       const [line] = await q()
         .select({ expected: captureProductExpectedSql() })
@@ -1748,7 +1748,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
 
     it.each([
       ["Ship to\n10 Example St 00000-1237\nPine mug", "applied"],
-      ["Pine mug\nItem # 1237", "needs_choice"],
+      ["Pine mug\nItem # 1237", "needs_member"],
     ])("reads another store's short number in %j", async (text, expected) => {
       const { home, code, link } = await itemized(undefined, {
         page: orderPage(text, { links: [listed()] }),
@@ -1814,7 +1814,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         reasons(
           await link([{ expenseShortcode: code, choices: [{ existing }] }]),
         ),
-      ).toEqual(["needs_choice"]);
+      ).toEqual(["needs_member"]);
     });
   });
 });

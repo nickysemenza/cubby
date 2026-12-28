@@ -29,7 +29,7 @@ const applied = {
   replayed: false,
   undone: false,
 };
-const refused = { status: "refused", reason: "not_printed", detail: "x" };
+const refused = { status: "refused", reason: "claim_mismatch", detail: "x" };
 
 type Call = { name: string; args?: object; answer?: unknown };
 const fill = (source: object, answer: object = applied): Call => ({

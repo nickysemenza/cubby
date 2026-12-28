@@ -875,14 +875,13 @@ saved for a discount. Its claim then misses its own total, and Cubby answered
 only that a charge was not printed. Cubby now says which sum is off and by how
 much, from the claim alone, and takes one correction for the same page or mail.
 It counts claims itself and gives no second try once the second reader has been
-asked. That also ends the correction after `readings_disagree`, which the
-instructions allowed and nothing counted.
+asked. The instructions had allowed a correction when the two readings disagreed.
 [Integration tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
 cover both claims, the third, two at once and each refusal without a second try.
 
 **Proof gap.** No model has run with the new wording. Live Runs must show how
 often Pi corrects the right value, and how many orders the end of corrections
-after `readings_disagree` leaves unfinished.
+after the two readings disagree leaves unfinished.
 
 ### A discount the prices already contain · J1, G1
 
@@ -2968,7 +2967,7 @@ Local proof (`72fa64c`, 27 December 2026):
     overlap with 3 repeated order-level tax totals and waived shipping (7.96 s,
     14,613 input / 251 output tokens, deduplicated to exact 2 items and single
     tax, `itemize_purchase` applied), 3-email missing-parcel counterexample
-    (deterministic `not_printed` refused a fabricated missing item at 0 model
+    (the printed evidence check refused a fabricated missing item at 0 model
     tokens; direct blind-reader call took 7.90 s, 14,389 input / 215 output
     tokens, extracted only the 1 printed item, invented nothing, and answered
     `listsEveryItem: "no"`), and 3-email genuine repeated item across two
