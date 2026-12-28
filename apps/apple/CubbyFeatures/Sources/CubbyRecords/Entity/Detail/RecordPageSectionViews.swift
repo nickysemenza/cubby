@@ -183,6 +183,7 @@ struct RecordPageFiguresView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
+                    .fixedSize(horizontal: false, vertical: true)
                 } else {
                     ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
                         if index > 0 {
