@@ -102,78 +102,84 @@ const { definition, readSchemas } = defineEntityModel({
       rail: [{ field: "rowCountStored" }, { field: "observedAt" }],
       savedViews: [],
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "source",
-          title: "Source",
-          fields: ["source"],
-        },
-        {
-          kind: "fields",
-          id: "intake-counts",
-          title: "Rows",
-          fields: ["rowCountStored"],
-        },
-        {
-          kind: "records",
-          id: "retained-records",
-          title: "Retained records",
-          viewKey: "relation:records",
-        },
-        {
-          kind: "records",
-          id: "first-seen-records",
-          title: "First-seen records",
-          viewKey: "relation:firstRecords",
-        },
-        {
-          kind: "records",
-          id: "withdrawn-records",
-          title: "Withdrawn records",
-          viewKey: "relation:withdrawnRecords",
-        },
-        {
-          kind: "report",
-          id: "reconciliation",
-          title: "Reconciliation coverage",
-          slot: "transactionImport.reconciliation-summary",
-        },
-      ],
-
-      relationFilterOverrides: {
-        records: { descriptor: "importId" },
-        firstRecords: { descriptor: "batchId" },
-        withdrawnRecords: { descriptor: "withdrawalImportId" },
+    sections: [
+      {
+        kind: "report",
+        id: "reconciliation",
+        title: "Reconciliation",
+        report: "transactionImport.reconciliation-summary",
+        weight: "answer",
       },
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "id",
-            "source",
-            "label",
-            "fingerprint",
-            "dateKind",
-            "rowCountDeclared",
-            "observedAt",
-            "completedAt",
-            "notes",
-            "createdAt",
-            "updatedAt",
-            "rowCountStored",
-          ],
-        },
-      ],
-    },
+      {
+        kind: "relation",
+        id: "records",
+        title: "Source transaction records",
+        relation: "records",
+        weight: "answer",
+        filter: { descriptor: "importId" },
+        columns: ["amount", "statementDate", "matchState", "transactionId"],
+      },
+      {
+        // Usually the same rows as above, less any seen in an earlier import.
+        kind: "relation",
+        id: "first-records",
+        title: "First recorded here",
+        relation: "firstRecords",
+        filter: { descriptor: "batchId" },
+        columns: ["amount", "statementDate", "matchState", "transactionId"],
+        tab: "always",
+        selfReporting: true,
+      },
+      {
+        kind: "relation",
+        id: "withdrawn-records",
+        title: "Withdrawn by this import",
+        relation: "withdrawnRecords",
+        filter: { descriptor: "withdrawalImportId" },
+        columns: ["amount", "statementDate", "withdrawnAt", "matchState"],
+      },
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Rows", show: "field:rowCountStored", jump: "records" },
+        ],
+      },
+      {
+        kind: "facts",
+        id: "import",
+        title: "Import",
+        fields: [
+          "source",
+          "observedAt",
+          "completedAt",
+          "rowCountDeclared",
+          "dateKind",
+          "notes",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "technical",
+        title: "Technical",
+        fields: ["fingerprint"],
+        weight: "evidence",
+      },
+    ],
+    leftOut: [
+      {
+        output: "timeline",
+        surfaces: ["page", "inspector", "native"],
+        reason: "One event on the import date, which the facts already state.",
+      },
+    ],
+    detail: {},
   },
   model: {
     fields: [
       readField("id", "identifier", shortcodeSchema("transactionImport"), {
-        display: { list: false },
+        display: { detail: false, list: false },
       }),
       readField("source", "text", z.string(), {
         column: {
