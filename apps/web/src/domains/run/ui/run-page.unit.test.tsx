@@ -1,7 +1,7 @@
 import { auditLogListOut } from "@cubby/schemas/audit";
 import type { EntityReportOut, ReportSlot } from "@cubby/schemas/entity-report";
 import { runShortcode } from "@cubby/schemas/identifiers";
-import type { RunCommand } from "@cubby/schemas/run-commands";
+import { type RunCommand, runCommandId } from "@cubby/schemas/run-commands";
 import { runPurpose } from "@cubby/schemas/run-fields";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
@@ -25,12 +25,19 @@ import {
 
 import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
 import type { RunDetail } from "~/domains/run/run.contract";
+import {
+  runCommandCopy,
+  type RunCommandFacts,
+  runCommandRefusal,
+} from "~/domains/run/server/run-control-rules";
+import { entityMetadata } from "~/entity/metadata";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { authClient } from "~/lib/auth-client";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
+import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 
 import {
   agentSnapshot,
@@ -504,6 +511,13 @@ describe("Changes tab on the Run page", () => {
     expect(await within(changes).findByText(/Synthetic saw/u)).toBeVisible();
     expect(within(changes).queryByRole("button", { name: "Retry" })).toBeNull();
     expect(reads.at(-1)).toMatchObject({ runId: currentRun.publicId });
+    // The page declares the read this tab draws, not the unread report.
+    const declared = entityMetadata(
+      harness.queryClient,
+      "run",
+    ).summary.page.sections.find((section) => section.id === "changes");
+    expect(declared?.draws).toContain("view:run-audit-log");
+    expect(declared?.draws).not.toContain("report:run.changes");
   });
 });
 
@@ -569,5 +583,186 @@ describe("Telemetry tab on the Run page", () => {
     // One source: the page's own reports, never a second read of the log.
     expect(operations).not.toContain("run.logs");
     expect(operations).not.toContain("entityReport.get");
+  });
+});
+
+describe("Run state and recovery on the page", () => {
+  const id = runShortcode.parse(testShortcode("run", "recovery-run"));
+  const member = {
+    access: { member: true, controls: true, ownsAgent: true, pi: null },
+    hosted: true,
+    waiting: false,
+    failedSteps: 0,
+    blockedTargets: { retry: 0, restart: 0 },
+    hasSuccessor: false,
+  };
+  /** What the server offers for `run`, by the rule its commands refuse with. */
+  const offered = (
+    run: RunDetail,
+    facts: Partial<RunCommandFacts> = {},
+  ): RunCommand[] => {
+    const all = {
+      ...member,
+      purpose: run.purpose,
+      status: run.status,
+      failureCode: run.failureCode,
+      ...facts,
+    };
+    return runCommandId.options
+      .filter((command) => runCommandRefusal(command, all) === null)
+      .map((command) => ({
+        id: command,
+        revision: `rev-${command}`,
+        ...runCommandCopy(command, all),
+      }));
+  };
+  const withCommands = (run: RunDetail, facts?: Partial<RunCommandFacts>) => ({
+    ...run,
+    availableCommands: offered(run, facts),
+  });
+  const verbs = () =>
+    screen.getAllByRole("button").map((button) => button.textContent);
+
+  beforeEach(() => {
+    vi.spyOn(window, "fetch").mockImplementation(async () =>
+      Response.json(null),
+    );
+  });
+
+  it("explains an erased retired run and offers no retry or restart", async () => {
+    const run = makeRunDetail({
+      publicId: id,
+      status: "needs_review",
+      endedAt: at(-60),
+      retirementReason: "unrelated_source",
+      restartInputs: null,
+      targets: [],
+    });
+    // The same Run with its inputs would offer both.
+    expect(offered(run).map((command) => command.id)).toEqual(
+      expect.arrayContaining(["retry", "restart"]),
+    );
+    renderPage(
+      withCommands(run, { unresolvedTargets: 0, hasOwnedInputs: false }),
+    );
+    expect(
+      await screen.findByText(/inputs and targets were erased/u),
+    ).toBeVisible();
+    await settled();
+    expect(
+      verbs().filter((label) => /retry|start (new|another) run/iu.test(label)),
+    ).toEqual([]);
+  });
+
+  it("counts down a Shop retry without offering Wake now", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    const start = Date.now();
+    const run = makeRunDetail({
+      publicId: id,
+      purpose: "shop_sync",
+      failureCode: "rate_limited",
+      health: {
+        ...syntheticEndedRunHealth,
+        verdict: "waiting",
+        waitingOn: {
+          cause: "shop_rate_limited",
+          until: new Date(start + 12_000).toISOString(),
+          detail: "Waiting for Shop",
+        },
+      },
+    });
+    // A timer or a hold would offer it; the Shop wait is neither.
+    expect(offered(run, { waiting: true }).map(({ id }) => id)).toContain(
+      "wake_now",
+    );
+    renderPage(withCommands(run));
+    const alert = await screen.findByTestId("run-wait-alert");
+    expect(alert.textContent).toMatch(/Retry at .+ \(\+12 s\)/u);
+    act(() => void vi.advanceTimersByTime(5_000));
+    expect(alert.textContent).toMatch(/Retry at .+ \(\+7 s\)/u);
+    expect(verbs()).toContain("Stop run");
+    expect(verbs()).not.toContain("Wake now");
+    vi.useRealTimers();
+  });
+
+  it("states the hold, liveness, cost and a confirmed recovery together", async () => {
+    const executed: unknown[] = [];
+    read = (operation, input) => {
+      if (operation !== "run.command") return undefined;
+      executed.push(input);
+      return {
+        run: {
+          publicId: id,
+          status: "running",
+          failureCode: null,
+          endedAt: null,
+        },
+        successor: null,
+      };
+    };
+    const run = makeRunDetail({
+      publicId: id,
+      purpose: "shop_sync",
+      health: {
+        ...syntheticEndedRunHealth,
+        verdict: "held",
+        waitingOn: { cause: "quiet_hours", until: at(38), detail: "shop_sync" },
+        heartbeatAgeS: 12,
+        lastProgressAgeS: 240,
+        lease: { executor: "shop_sync", deadline: at(-60), expired: true },
+        nextWakeAt: at(38),
+        wakeSource: "cron",
+        cost: {
+          micros: 420_000,
+          tokensIn: 12_000,
+          tokensOut: 3_400,
+          byTier: { standard: 420_000, flex: 0 },
+        },
+        lastWatchdogNudgeAt: at(-180),
+        externalGate: {
+          gateKey: "shop:synthetic",
+          provider: "shop",
+          label: "Shop · Synthetic Member",
+          connected: true,
+          status: "rate_limited",
+          blockedUntil: at(38),
+          streak: 3,
+          upstream429Count: 3,
+          localDeferralCount: 2,
+          lastErrorDetail: "Synthetic 429",
+          waitingRunCount: 1,
+          updatedAt: at(-10),
+        },
+      },
+    });
+    renderPage(withCommands(run, { waiting: true }));
+
+    const alert = await screen.findByTestId("run-wait-alert");
+    expect(alert.textContent).toMatch(
+      /quiet hours · shop_sync until .+ \(\+\d+ s\)/iu,
+    );
+    expect(alert).toHaveTextContent(
+      "External gate: Shop · Synthetic Member · Rate limited · 3× 429",
+    );
+    expect(alert.textContent).toMatch(/Nudged/u);
+
+    // The first click asks; only the confirmation wakes the Run.
+    fireEvent.click(await screen.findByRole("button", { name: "Wake now" }));
+    expect(executed).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Confirm wake now" }));
+    await waitFor(() =>
+      expect(executed).toEqual([
+        { runId: id, command: "wake_now", revision: "rev-wake_now" },
+      ]),
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: "Telemetry" }));
+    const band = await screen.findByTestId("run-annunciator-band");
+    expect(band).toHaveTextContent("Held");
+    expect(band).toHaveTextContent("12 s ago");
+    expect(band).toHaveTextContent("Progress 4 min ago");
+    expect(band).toHaveTextContent("Expired");
+    expect(band).toHaveTextContent("cron");
+    expect(band).toHaveTextContent("$0.42");
   });
 });
