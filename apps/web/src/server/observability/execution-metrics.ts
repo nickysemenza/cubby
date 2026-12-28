@@ -71,6 +71,8 @@ export async function readExecutionMetrics(now = new Date()) {
     laneContention: [],
     quietWakes: [],
     queueWorkloads: [],
+    jobWorkloads: [],
+    expensiveQueries: [],
     derivedDrains: null,
   };
   if (!getTelemetryDataset()) return empty;
@@ -85,6 +87,8 @@ export async function readExecutionMetrics(now = new Date()) {
     quietNoProgressHours,
     quietWakes,
     queueWorkloads,
+    jobWorkloads,
+    expensiveQueries,
     derivedDrains,
   ] = await Promise.all([
     queryAnalyticsEngineSql(
@@ -164,6 +168,32 @@ export async function readExecutionMetrics(now = new Date()) {
       }),
     ),
     queryAnalyticsEngineSql(
+      `SELECT blob1 AS job,SUM(_sample_interval) AS runs,SUM(double2*_sample_interval) AS queries,
+      SUM(double3*_sample_interval) AS totalQueryMs ${lastDay("dbJob")} GROUP BY job ORDER BY totalQueryMs DESC LIMIT 25`,
+      executionMetrics.shape.jobWorkloads.unwrap().element.extend({
+        runs: count,
+        queries: count,
+        totalQueryMs: count,
+      }),
+    ),
+    // Counters reset when Postgres restarts, so keep each statement's heaviest reading, not its latest.
+    queryAnalyticsEngineSql(
+      `SELECT blob1 AS queryId,blob2 AS role,argMax(blob3,double3) AS query,argMax(double1,double3) AS calls,
+      argMax(double2,double3) AS pagesPerCall,MAX(double3) AS totalPages,argMax(double4,double3) AS share,
+      argMax(double5,double3) AS meanMs,MAX(timestamp) AS lastFlaggedAt ${lastDay("expensiveQuery")}
+      GROUP BY queryId,role ORDER BY totalPages DESC LIMIT 20`,
+      executionMetrics.shape.expensiveQueries.unwrap().element.extend({
+        calls: count,
+        pagesPerCall: count,
+        totalPages: count,
+        share: z.coerce.number(),
+        meanMs: count,
+        lastFlaggedAt: z
+          .string()
+          .transform((at) => parseAnalyticsTimestamp(at).toISOString()),
+      }),
+    ),
+    queryAnalyticsEngineSql(
       `SELECT SUM(_sample_interval) AS batches,SUM(double2*_sample_interval) AS rows,
       quantileExactWeighted(0.5)(double1,_sample_interval) AS lagMsP50,
       quantileExactWeighted(0.95)(double1,_sample_interval) AS lagMsP95,
@@ -218,6 +248,8 @@ export async function readExecutionMetrics(now = new Date()) {
       routine: routineFlag === "routine",
     })),
     queueWorkloads: queueWorkloads ?? [],
+    jobWorkloads: jobWorkloads ?? [],
+    expensiveQueries: expensiveQueries ?? [],
     derivedDrains: derivedDrains?.[0]?.batches ? derivedDrains[0] : null,
   };
 }

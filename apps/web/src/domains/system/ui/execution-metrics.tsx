@@ -15,7 +15,7 @@ import {
 } from "~/lib/chart-theme";
 import { formatInstant } from "~/lib/date-format";
 import { formatDuration } from "~/lib/format-duration";
-import { formatCount } from "~/lib/number-format";
+import { formatCount, formatPercent } from "~/lib/number-format";
 import {
   ChartInlineLegend,
   type ChartRowsDatum,
@@ -589,6 +589,83 @@ function QueueWorkloads({
   );
 }
 
+/** The queue's database load split by job, heaviest first. */
+function JobWorkloads({ jobs }: { jobs: ExecutionMetrics["jobWorkloads"] }) {
+  return (
+    <Section
+      headingAs="h3"
+      compact
+      title="Background jobs by database time"
+      count={jobs.length}
+      caption="Last 24 hours. Splits the queue rows above by job, so don't add the two."
+    >
+      <StaticTable
+        rows={jobs}
+        rowKey={(row) => row.job}
+        emptyMessage="No background job used the database in this window."
+        columns={(col) => [
+          col.text("Job", (row) => row.job, {
+            rowHeader: true,
+            cellClassName: "font-mono",
+          }),
+          col.number("Runs", (row) => formatCount(row.runs)),
+          col.number("Queries", (row) => formatCount(row.queries)),
+          col.number("Queries per run", (row) =>
+            formatCount(row.runs ? row.queries / row.runs : 0),
+          ),
+          col.number("Total query time", (row) =>
+            formatDuration(row.totalQueryMs),
+          ),
+        ]}
+      />
+    </Section>
+  );
+}
+
+/** Postgres pages are 8 KiB. */
+const pagesToMb = (pages: number) => (pages * 8_192) / 1_000_000;
+
+/** Statements the daytime check flagged for reading the most data. */
+function ExpensiveQueries({
+  queries,
+}: {
+  queries: ExecutionMetrics["expensiveQueries"];
+}) {
+  return (
+    <Section
+      headingAs="h3"
+      compact
+      title="Expensive queries"
+      count={queries.length}
+      caption="Flagged in the last 24 hours for reading the most data, cached or not. Counts run since Postgres last restarted."
+    >
+      <StaticTable
+        rows={queries}
+        rowKey={(row) => `${row.queryId}:${row.role}`}
+        emptyMessage="No query was flagged in this window."
+        columns={(col) => [
+          col.text("Query", (row) => row.query, {
+            rowHeader: true,
+            truncate: true,
+            cellClassName: "max-w-48 font-mono text-xs md:max-w-80",
+          }),
+          col.text("Role", (row) => row.role, { cellClassName: "font-mono" }),
+          col.number("Calls", (row) => formatCount(row.calls)),
+          col.number(
+            "Read per call",
+            (row) => `${formatCount(pagesToMb(row.pagesPerCall))} MB`,
+          ),
+          col.number("Share of reads", (row) => formatPercent(row.share)),
+          col.number("Average time", (row) => formatDuration(row.meanMs)),
+          col.text("Last flagged", (row) =>
+            formatInstant(row.lastFlaggedAt, "dateShortTime"),
+          ),
+        ]}
+      />
+    </Section>
+  );
+}
+
 function AskTiers({ asks }: { asks: ExecutionMetrics["asks"] }) {
   const rows = asks.toSorted((a, b) => b.calls - a.calls);
   return (
@@ -842,6 +919,8 @@ export function ExecutionMetricsSection() {
           <NeonTimeline timeline={data.neonTimeline} />
           <QuietWakes wakes={data.quietWakes} />
           <QueueWorkloads workloads={data.queueWorkloads} />
+          <JobWorkloads jobs={data.jobWorkloads} />
+          <ExpensiveQueries queries={data.expensiveQueries} />
           <Disclosure
             summary={`Scheduler internals (${formatCount(data.passes.length)} passes · ${formatCount(data.wakes.length)} wake sources · ${formatCount(data.asks.length)} ask tiers)`}
           >
