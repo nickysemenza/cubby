@@ -90,7 +90,12 @@ describe("native presentation coverage", () => {
     const sectionIds = new Map<string, readonly string[]>(
       entityKeys.map((key) => [
         key,
-        entitySummary[key].page.sections.map((section) => section.id),
+        [
+          "overview",
+          ...entitySummary[key].page.sections.map((section) => section.id),
+          // SECTIONS-SHIM: unmigrated entities still open old detail sections.
+          ...entitySummary[key].detail.sections.map((section) => section.id),
+        ],
       ]),
     );
     const anySection = new Set([...sectionIds.values()].flat());

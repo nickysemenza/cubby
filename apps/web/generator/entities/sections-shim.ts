@@ -13,6 +13,8 @@ import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import {
   PAGE_LIMITS,
   PAGE_SURFACES,
+  RESERVED_SECTION_IDS,
+  type FigureOutputKey,
   type OutputKey,
   type PageSurface,
 } from "@cubby/schemas/record-page";
@@ -83,12 +85,16 @@ export const sectionsFromOldDetail = (
     surfaces: surfacesOf(item),
   });
 
+  const reservedIds = new Set<string>(RESERVED_SECTION_IDS);
+  const safeId = (id: string, fallback = `record-${id}`) =>
+    reservedIds.has(id) ? fallback : id;
+
   const figures: Extract<DeclaredSection, { kind: "figures" }>["figures"] = [];
   const rest: DeclaredSection[] = [];
-  const ids = new Set(detail.sections.map(({ id }) => id));
+  const ids = new Set(detail.sections.map(({ id }) => safeId(id)));
   for (const slot of detail.summary) {
     const surfaces = surfacesOf(slot);
-    const show: OutputKey =
+    const show: FigureOutputKey =
       slot.kind === "fields"
         ? `field:${slot.fields[0]!}`
         : slot.kind === "report"
@@ -104,17 +110,23 @@ export const sectionsFromOldDetail = (
         : section.kind === "relation" &&
           show === `relation:${section.relation}`,
     )?.id;
+    const safeJump = jump === undefined ? undefined : safeId(jump);
     // A web-only or native-only cell stays its own section: one figures
     // section has one set of surfaces.
     if (figures.length < PAGE_LIMITS.figures && surfaces === undefined) {
-      if (jump === undefined && !take(show)) continue;
-      figures.push({ title: slot.title, show, jump });
+      if (safeJump === undefined && !take(show)) continue;
+      figures.push({ title: slot.title, show, jump: safeJump });
       continue;
     }
-    if (jump !== undefined || slot.kind === "records" || slot.kind === "fields")
+    if (
+      safeJump !== undefined ||
+      slot.kind === "records" ||
+      slot.kind === "fields"
+    )
       continue;
     if (!take(show, surfaces)) continue;
-    const id = ids.has(slot.id) ? `${slot.id}-figure` : slot.id;
+    const baseId = safeId(slot.id);
+    const id = ids.has(baseId) ? `${baseId}-figure` : baseId;
     rest.push(
       slot.kind === "report"
         ? {
@@ -141,8 +153,11 @@ export const sectionsFromOldDetail = (
               {
                 kind: "facts",
                 ...base(section),
-                // The page now has a generic Details of its own.
-                id: section.id === "details" ? "record-facts" : section.id,
+                // Avoid reserved section ids in shimmed old declarations.
+                id:
+                  section.id === "details"
+                    ? "record-facts"
+                    : safeId(section.id),
                 weight,
                 fields,
               },
@@ -153,6 +168,7 @@ export const sectionsFromOldDetail = (
         return [
           {
             ...relation,
+            id: safeId(relation.id),
             surfaces,
             weight,
             contextFields: facts(section.contextFields, surfaces),
@@ -161,14 +177,23 @@ export const sectionsFromOldDetail = (
       }
       case "timeline":
         return [
-          { kind: "timeline", ...base(section), weight, mode: section.mode },
+          {
+            kind: "timeline",
+            ...base({ ...section, id: safeId(section.id) }),
+            weight,
+            mode: section.mode,
+          },
         ];
       case "slot": {
         const report = slotReport(section);
         return [
           {
             kind: "custom",
-            ...base({ ...section, title: section.title ?? "Details" }),
+            ...base({
+              ...section,
+              id: safeId(section.id),
+              title: section.title ?? "Details",
+            }),
             weight,
             draws: [report ? `report:${report}` : `view:${section.id}`],
             reads: [],

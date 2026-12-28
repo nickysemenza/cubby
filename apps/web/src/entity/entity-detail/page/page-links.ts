@@ -1,6 +1,8 @@
-import type {
-  PageSurface,
-  ResolvedRecordPage,
+import {
+  PAGE_MACHINERY_IDS,
+  RETAINED_SECTION_ALIASES,
+  type PageSurface,
+  type ResolvedRecordPage,
 } from "@cubby/schemas/record-page";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import {
@@ -18,13 +20,10 @@ import { landOn } from "~/ui/data-ink/table/indexed-sections";
 export const TAB_PREFIX = "tab:";
 
 /** Fragments written before the generic sections took their own ids. */
-const RENAMED: Readonly<Record<string, string>> = {
-  images: "photos",
-  relations: "connected",
-};
+const RENAMED: Readonly<Record<string, string>> = RETAINED_SECTION_ALIASES;
 
 /** What "How Cubby knows this" holds; a link to either opens it. */
-const MACHINERY_IDS: ReadonlySet<string> = new Set(["provenance", "operator"]);
+const MACHINERY_IDS: ReadonlySet<string> = new Set(PAGE_MACHINERY_IDS);
 
 /** What a fragment asks for. `section` waits for the plan to say which tab. */
 export type PageVisit =
