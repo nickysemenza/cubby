@@ -143,77 +143,56 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "Uploading an image schedules its subject lift, description and identification.",
     },
+    sameOutput: [["field:leaseDeviceId", "relation:lease-device"]],
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Attempts", show: "field:attempts", jump: "attempts" },
+          { title: "Duration", show: "field:durationMs" },
+          { title: "AI cost", show: "field:chargedCost" },
+        ],
+      },
+      {
+        kind: "report",
+        id: "attempts",
+        title: "Attempts and events",
+        weight: "answer",
+        report: "imageJob.attempts",
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: [
+          "kind",
+          "imageId",
+          "runId",
+          "waitingOn",
+          "lastError",
+          "lastExecutor",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "execution",
+        title: "Execution",
+        fields: [
+          "leaseDeviceId",
+          "leaseExpiresAt",
+          "dispatchedAt",
+          "completedAt",
+          "standardCost",
+          "processorRevision",
+        ],
+      },
+    ],
     detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "waiting-on",
-          title: "Waiting on",
-          fields: ["waitingOn"],
-        },
-        {
-          kind: "fields",
-          id: "last-error",
-          title: "Last error",
-          fields: ["lastError"],
-        },
-        {
-          kind: "records",
-          id: "image",
-          title: "Image",
-          viewKey: "relation:image",
-        },
-        {
-          kind: "records",
-          id: "requesting-run",
-          title: "Requesting Run",
-          viewKey: "relation:run",
-        },
-        {
-          kind: "fields",
-          id: "attempts",
-          title: "Attempts",
-          fields: ["attempts"],
-        },
-        {
-          kind: "fields",
-          id: "latest-executor",
-          title: "Latest executor",
-          fields: ["lastExecutor"],
-        },
-      ],
-
       hero: {
         chip: "state",
       },
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "kind",
-            "state",
-            "imageId",
-            "runId",
-            "attempts",
-            "lastExecutor",
-            "lastError",
-            "waitingOn",
-            "leaseDeviceId",
-            "leaseExpiresAt",
-            "durationMs",
-            "chargedCost",
-            "standardCost",
-            "processorRevision",
-            "dispatchedAt",
-            "completedAt",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-        { kind: "slot", id: "attempts", title: "Attempts and events" },
-      ],
     },
     list: {
       rail: [{ field: "createdAt" }],

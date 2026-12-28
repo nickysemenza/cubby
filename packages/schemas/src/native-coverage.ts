@@ -441,7 +441,6 @@ export const nativeCoverage = {
       "product.cookbooks",
       "product.recipe-appearances",
       "image.associations",
-      "imageJob.attempts",
       "shipment.tracking",
       "purchase.runs",
       "location.ai-description",
