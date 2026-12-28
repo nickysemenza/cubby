@@ -450,7 +450,7 @@ const { definition, readSchemas } = defineEntityModel({
         id: "totals",
         title: "Totals",
         figures: [
-          { title: "Budget", show: "report:project.budget", jump: "analytics" },
+          { title: "Spent", show: "report:project.budget", jump: "analytics" },
           { title: "Progress", show: "field:taskProgress", jump: "tasks" },
           {
             title: "Spend, 12 mo",
@@ -500,7 +500,7 @@ const { definition, readSchemas } = defineEntityModel({
       {
         kind: "facts",
         id: "estimate",
-        title: "Estimate",
+        title: "This project's own estimate",
         fields: ["costEstimate", "costEstimateUpper", "estimateMode"],
       },
       {
@@ -867,6 +867,7 @@ Rules:
         display: {
           columnGroup: "Plan",
           columnBar: true,
+          format: "currency",
           mobile: { slot: "trailing", priority: 10 },
           columnLabel: "Estimate",
           preview: true,
@@ -896,6 +897,7 @@ Rules:
         display: {
           columnGroup: "Plan",
           columnLabel: "Upper estimate",
+          format: "currency",
           listHidden: true,
         },
         validation: {

@@ -619,24 +619,6 @@ function VendorRows({ analytics }: { analytics: ExpenseAnalyticsOut }) {
   );
 }
 
-function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
-  if (analytics.byVendor.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3" aria-label="Where the money went">
-      <SectionHeading
-        aside={
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {money(analytics.summary.net)} net
-          </span>
-        }
-      >
-        Where the money went
-      </SectionHeading>
-      <VendorRows analytics={analytics} />
-    </section>
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Financials mode: the precision brief
 // ---------------------------------------------------------------------------
@@ -759,52 +741,6 @@ function SubFact({ label, value }: { label: string; value: ReactNode }) {
       <dt className="text-2xs text-muted-foreground">{label}</dt>
       <dd className="font-mono tabular-nums">{value}</dd>
     </div>
-  );
-}
-
-function CostTypeBars({ analytics }: { analytics: ExpenseAnalyticsOut }) {
-  const rows = costTypeSegments(analytics);
-  const peak = Math.max(0, ...rows.map((row) => row.value + row.committed));
-  if (rows.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3" aria-label="By cost type">
-      <SectionHeading>By cost type</SectionHeading>
-      <div className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 text-sm">
-        {rows.map((row) => (
-          <div
-            key={row.id}
-            className="col-span-3 grid grid-cols-subgrid items-center"
-          >
-            <span className="truncate">{row.label}</span>
-            <span className="flex h-1.5 overflow-hidden rounded-[1.5px] bg-progress-track">
-              <span
-                className="h-full"
-                style={{
-                  width: `${peak > 0 ? (row.value / peak) * 100 : 0}%`,
-                  backgroundColor: row.color,
-                }}
-              />
-              <span
-                className="h-full opacity-45"
-                style={{
-                  width: `${peak > 0 ? (row.committed / peak) * 100 : 0}%`,
-                  backgroundColor: row.color,
-                }}
-              />
-            </span>
-            <span className="text-right font-mono tabular-nums">
-              {columnMoney(row.value)}
-              {row.committed > 0 && (
-                <span className="text-muted-foreground">
-                  {" "}
-                  + {columnMoney(row.committed)}
-                </span>
-              )}
-            </span>
-          </div>
-        ))}
-      </div>
-    </section>
   );
 }
 
@@ -961,13 +897,11 @@ function FinancialsMode({
   budgetNotes,
   model,
   analytics,
-  contribution,
 }: {
   budget: BudgetFigures | null;
   budgetNotes: ReactNode;
   model: ScheduleModel | null;
   analytics: ExpenseAnalyticsOut | undefined;
-  contribution: ProjectContributionOut | undefined;
 }) {
   const [axis, setAxis] = useState<BreakdownAxis>(
     model && model.subProjects.length > 0 ? "phase" : "costType",
@@ -1162,14 +1096,6 @@ function FinancialsMode({
           </EntityDisplayImagesProvider>
         </section>
       )}
-
-      {analytics && (
-        <div className="grid gap-8 md:grid-cols-2">
-          <CostTypeBars analytics={analytics} />
-          <VendorBreakdown analytics={analytics} />
-        </div>
-      )}
-      {contribution && <ContributionTable data={contribution} />}
     </div>
   );
 }
@@ -1343,7 +1269,7 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
       </div>
     );
   }
-  if (!report.data) return <QueryError query={report} />;
+  if (!report.data) return <QueryError query={report} title="project report" />;
 
   const meta = (
     <>
@@ -1364,34 +1290,43 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
   );
 
   return (
-    <ProjectReport
-      projectId={record.id}
-      name={record.name}
-      meta={meta}
-      report={report.data}
-      budget={budget}
-      budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
-      recordedRows={timelineRows}
-      photos={photos}
-      notes={notes}
-      decisionDelta={(value) => <DecisionDelta value={value} />}
-      vendors={
-        paid.data && paid.data.byVendor.length > 0 ? (
-          <VendorRows analytics={paid.data} />
-        ) : null
-      }
-      funding={
-        contribution.data && contribution.data.funders.length > 0 ? (
-          <FundedSplit data={contribution.data} />
-        ) : null
-      }
-      residence={null}
-      expenseCount={paid.data?.summary.count ?? 0}
-      taskCount={model?.tasksTotal ?? 0}
-      onOpenPhotos={() =>
-        void navigate(recordSectionLink("project", record.id, "photos"))
-      }
-    />
+    <div className="flex min-w-0 flex-col gap-4">
+      {reports.isError ? (
+        <QueryError query={reports} title="project budget and schedule" />
+      ) : null}
+      <ProjectReport
+        projectId={record.id}
+        name={record.name}
+        meta={meta}
+        report={report.data}
+        budget={budget}
+        budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
+        recordedRows={timelineRows}
+        photos={photos}
+        notes={notes}
+        decisionDelta={(value) => <DecisionDelta value={value} />}
+        vendors={
+          paid.isError ? (
+            <QueryError query={paid} title="vendor spend" />
+          ) : paid.data && paid.data.byVendor.length > 0 ? (
+            <VendorRows analytics={paid.data} />
+          ) : null
+        }
+        funding={
+          contribution.isError ? (
+            <QueryError query={contribution} title="household funding" />
+          ) : contribution.data && contribution.data.funders.length > 0 ? (
+            <FundedSplit data={contribution.data} />
+          ) : null
+        }
+        residence={null}
+        expenseCount={paid.data?.summary.count ?? 0}
+        taskCount={model?.tasksTotal ?? 0}
+        onOpenPhotos={() =>
+          void navigate(recordSectionLink("project", record.id, "photos"))
+        }
+      />
+    </div>
   );
 };
 
@@ -1424,7 +1359,25 @@ export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-8">
-      {analytics.data && analytics.data.summary.count > 0 ? (
+      {reports.isError ? (
+        <QueryError query={reports} title="project budget" />
+      ) : (
+        <FinancialsMode
+          budget={budget}
+          budgetNotes={budgetNotes}
+          model={model}
+          analytics={analytics.data}
+        />
+      )}
+      {analytics.isPending ? (
+        <Skeleton
+          aria-busy
+          aria-label="Loading expense timeline"
+          className="h-48 w-full"
+        />
+      ) : analytics.isError ? (
+        <QueryError query={analytics} title="expense timeline" />
+      ) : analytics.data.summary.count > 0 ? (
         <ProjectFinance
           data={analytics.data}
           id={record.id}
@@ -1432,13 +1385,17 @@ export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
           linked
         />
       ) : null}
-      <FinancialsMode
-        budget={budget}
-        budgetNotes={budgetNotes}
-        model={model}
-        analytics={analytics.data}
-        contribution={contribution.data}
-      />
+      {contribution.isPending ? (
+        <Skeleton
+          aria-busy
+          aria-label="Loading household contributions"
+          className="h-32 w-full"
+        />
+      ) : contribution.isError ? (
+        <QueryError query={contribution} title="household contributions" />
+      ) : (
+        <ContributionTable data={contribution.data} />
+      )}
       <section className="flex flex-col gap-3" aria-label="Expense analytics">
         <SectionHeading>Expense analytics</SectionHeading>
         <ProjectExpenseAnalytics projectId={record.id} />
