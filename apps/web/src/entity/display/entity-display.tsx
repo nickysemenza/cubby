@@ -669,15 +669,22 @@ export function EntityBasicInfo<TRecord extends object>({
           bareValue
         );
         const spelled = checks.filter((check) => check !== said);
+        const labelHidden =
+          fields.length === 1 &&
+          field.label === sectionTitle &&
+          isProseField(field.key, field.control);
         return [
           {
             label: field.label,
             icon: <AttributeIcon name={field.icon} />,
-            fullWidth: isProseField(field.key, field.control),
-            labelHidden:
-              fields.length === 1 &&
-              field.label === sectionTitle &&
-              isProseField(field.key, field.control),
+            // Only written prose needs the full width; an empty value sits
+            // beside its label like every other fact.
+            fullWidth:
+              isProseField(field.key, field.control) &&
+              (labelHidden ||
+                readScalarField(queryClient, entity, record, field).kind !==
+                  "empty"),
+            labelHidden,
             ...rendered,
             value: (
               <FieldRecordValue

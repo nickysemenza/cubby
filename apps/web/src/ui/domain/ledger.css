@@ -202,12 +202,12 @@
 }
 
 .ledger[data-ledger="facts"]
-  > .ledger-row[data-full-width="true"]
+  > .ledger-row:is([data-full-width="true"], :has(textarea))
   > [data-ledger-slot="primary"] {
   grid-column: 1 / 3;
 }
 .ledger[data-ledger="facts"]
-  > .ledger-row[data-full-width="true"]
+  > .ledger-row:is([data-full-width="true"], :has(textarea))
   > [data-ledger-slot="secondary"] {
   grid-column: 1 / -1;
   grid-row: 2;

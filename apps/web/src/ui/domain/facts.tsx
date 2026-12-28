@@ -107,7 +107,11 @@ export function useFactsAdd() {
 
 /** The one spelling of a value nobody recorded. */
 export function NotRecordedValue() {
-  return <span className="text-muted-foreground">Not recorded</span>;
+  return (
+    <span className="whitespace-nowrap text-muted-foreground">
+      Not recorded
+    </span>
+  );
 }
 
 /** The quiet value an empty editable fact shows. */
@@ -265,7 +269,7 @@ function FactRow({ fact }: { fact: Fact }) {
       </LedgerCell>
       {(fact.filterAction || fact.explanation) && (
         <LedgerCell as="dd" slot="actions">
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="relative flex items-center justify-end gap-1 max-md:-my-2.5">
             {fact.filterAction}
             {fact.explanation ? (
               <Popover>

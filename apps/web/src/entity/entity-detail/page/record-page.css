@@ -74,6 +74,20 @@
   border-top: 0;
   align-items: baseline;
 }
+/* The column is narrow: an explanation shown only on hover floats over the row
+   instead of holding width its value needs. */
+@media (hover: hover) {
+  .record-page-side [data-slot="fact-explain"] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    margin-block: auto;
+    background-color: var(--card);
+  }
+  .record-page-side [data-slot="fact-explain"]:not(:only-child) {
+    inset-inline-end: 100%;
+  }
+}
 /* Beside so few rows, each inherited or stale value's own mark says it. */
 .record-page-side [data-unconfirmed-count] {
   display: none;

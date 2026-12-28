@@ -78,7 +78,9 @@ const pencilVariants = cva(
     variants: {
       surface: {
         inline: "",
-        ledger: "",
+        // Out of flow, so an unseen pencil never narrows a fact's value.
+        ledger:
+          "absolute inset-y-0 left-full my-auto -ml-2 pointer-coarse:static pointer-coarse:ml-0",
         table:
           "absolute inset-y-0 right-0.5 my-auto bg-sheet/95 pointer-coarse:static pointer-coarse:bg-transparent",
       },
