@@ -1,4 +1,5 @@
 import { billingLookup } from "@cubby/schemas/testing/capture";
+import { BROWSER_COMMAND_NAVIGATION_LINKS } from "@cubby/schemas/values/browser-capture";
 import {
   connect,
   fireAlarm,
@@ -4436,11 +4437,43 @@ for (const [name, host, href, row = itemRow(href)] of [
         url,
       ),
     );
-    expect(links[0]).toMatchObject({ href, text: "Sample Kettle" });
+    expect(links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS)).toContainEqual(
+      expect.objectContaining({ href, text: "Sample Kettle" }),
+    );
     expect(safeOrderDetailUrl(href, url, undefined, listingScope(url))).toBe(
       true,
     );
   });
+
+test("a long order keeps its way back to the order history", async ({
+  page,
+}) => {
+  const url = "https://www.shop.example/orders/100200";
+  const rows = Array.from({ length: 45 }, (_, i) =>
+    itemRow(
+      `/products/sample-kettle-${"abcdefghi"[i % 9]!}${"klmno"[Math.floor(i / 9)]!}`,
+    ),
+  ).join("");
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<p>Total $450.00</p></main>
+      <nav><a href="/account/orders">Order history</a></nav>`,
+    }),
+  );
+  await page.goto(url);
+  const { links } = await page.evaluate(
+    compactPageBundle,
+    bundleLimits(
+      "investigation",
+      { fields: {}, aliases: {}, implied: {} },
+      url,
+    ),
+  );
+  const sent = links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS);
+  expect(sent.map((link) => link.text)).toContain("Order history");
+  expect(sent.filter((link) => link.text === "Sample Kettle").length).toBe(39);
+});
 
 test("one order still refuses links that are not the store's listings", async ({
   page,

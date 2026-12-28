@@ -1348,7 +1348,8 @@ export function compactPageBundle(
       ) &&
       !EVIDENCE_ACTION_SEGMENT.test(url.pathname) &&
       !anchor.closest(SITE_CHROME);
-    // Links beside a price go first, so a long menu can't crowd out an item.
+    // Links beside a price precede other content, so a long menu can't crowd
+    // out an item.
     const items = new Map<string, BundleLink>();
     const besidePrice = (anchor: HTMLAnchorElement) => {
       if (!oneOrder || anchor.closest(SITE_CHROME)) return false;
@@ -1507,7 +1508,7 @@ export function compactPageBundle(
         }
       }
       // Keep one path out of each landmark and a page continuation before
-      // the order rows.
+      // the order rows and items.
       // Additional menu entries and page numbers can follow those rows.
       const pagination = [...pages.values()];
       const navigationLinks = [...menuLinks, ...pagination];
@@ -1518,11 +1519,11 @@ export function compactPageBundle(
       const priority = new Set(menuLinks.slice(0, menus.size));
       if (continuation) priority.add(continuation);
       const ranked = [
-        ...items.values(),
-        ...(details.size
+        ...(details.size || items.size
           ? [
               ...priority,
               ...details.values(),
+              ...items.values(),
               ...navigationLinks.filter((link) => !priority.has(link)),
             ]
           : navigationLinks),

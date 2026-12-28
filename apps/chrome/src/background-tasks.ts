@@ -1338,7 +1338,7 @@ function canonicalAgentHref(
   return verifiedPageUrl(rawHref);
 }
 
-function agentLinksFromBundle(bundle: PageBundle) {
+function agentLinksFromBundle(bundle: PageBundle, isList: boolean) {
   const seen = new Set<string>();
   // Document citations may include collapsed content. Only the visible
   // navigation reader checks interactivity and can grant a follow reference.
@@ -1353,7 +1353,7 @@ function agentLinksFromBundle(bundle: PageBundle) {
       bundle.orderRows.find(
         (row) => !row.conflictingDetail && row.detailUrl === link.href,
       )?.orderId,
-      bundle.orderRows.length < 2 ? listingScope(bundle.pageUrl) : undefined,
+      isList ? undefined : listingScope(bundle.pageUrl),
     );
     if (!cleanHref || seen.has(cleanHref)) continue;
     seen.add(cleanHref);
@@ -1429,7 +1429,10 @@ function observationContent(
     BROWSER_COMMAND_MAX_TEXT_CHARS,
   );
   const jsonLdSummary = browserJsonLdSummary(bundle.jsonLd, kind === "order");
-  const { links, linkRefs } = agentLinksFromBundle(bundle);
+  const { links, linkRefs } = agentLinksFromBundle(
+    bundle,
+    kind === "order_list",
+  );
   const visibleOrders = pairVisibleOrderLinks(
     inspection,
     links,
