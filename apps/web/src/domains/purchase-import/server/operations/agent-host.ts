@@ -50,6 +50,7 @@ import { createLogger } from "~/server/observability/log";
 import { activeWorkerTrace } from "~/server/observability/tracing";
 import { workerSentryOptions } from "~/server/observability/worker-sentry";
 import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
+import { forwardMemberRunStep } from "~/server/workflows/runs/run-actor";
 
 import {
   CoordinatorTurnBoundary,
@@ -1227,6 +1228,16 @@ class PurchaseImportRunAgentHost
     if (this.claimToken !== token) return;
     this.claimToken = undefined;
     this.claimGeneration = undefined;
+  }
+
+  async startNow(): Promise<void> {
+    const name = this.ctx.id.name;
+    if (!name?.startsWith("purchase-repair:") || isMaintenanceMode(this.env))
+      return;
+    const runId = parseImportRunAgentIdentity(name);
+    // The placed step calls back into this object, so leave it outside the RPC.
+    if (runId)
+      forwardMemberRunStep(this.env, this.ctx, runId, "purchase_repair");
   }
 
   async dispatch(
