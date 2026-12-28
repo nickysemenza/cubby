@@ -128,7 +128,7 @@ export function PhotoGalleryPreview({
             <Image
               preview={false}
               src={src}
-              alt=""
+              alt={derived ? `Derived cutout of ${title}` : title}
               displayWidth={displayWidth}
               fit={derived ? "contain" : fit}
               className="h-full w-full transition-transform duration-150 group-hover:scale-[1.02]"
