@@ -258,17 +258,17 @@ struct RecordPageReadTests {
         let client = try makeClient()
         let vendor = try row(.vendor, ["id": "VEN-2222", "name": "Synthetic"])
         let store = RecordPageLoadStore(descriptor: EntityCatalog[.vendor], recordID: vendor.id)
-        func spend() -> DetailPagePlanner.PlannedSection? {
+        func totals() -> DetailPagePlanner.PlannedSection? {
             DetailPagePlanner.plan(
                 page: EntityCatalog[.vendor].presentation.page, actions: [],
                 loadOf: { load(store, $0, vendor) }, can: { _ in false }
-            ).main.first { $0.id == "monthly-spend" }
+            ).side.first { $0.id == "totals" }
         }
         await store.loadChart(viewKey: "relation:expenses", client: client)
-        #expect(spend() == nil)
+        #expect(totals() == nil)
         down.isOn = true
         await store.loadChart(viewKey: "relation:expenses", client: client)
-        let failed = try #require(spend())
+        let failed = try #require(totals())
         #expect(failed.state == .error)
         #expect(failed.retry == ["chart:relation:expenses"])
     }
@@ -334,12 +334,12 @@ struct RecordPageReadTests {
             return (200, Self.data(["targetEntity": "product", "totalCount": 3, "items": []]))
         }
         let client = try makeClient()
-        let device = try row(.device, ["id": "DEV-2222", "name": "Synthetic"])
-        let store = RecordPageLoadStore(descriptor: EntityCatalog[.device], recordID: device.id)
-        #expect(load(store, "relation:installs", device) == .pending)
+        let meal = try row(.meal, ["id": "MEAL-2222", "name": "Synthetic"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.meal], recordID: meal.id)
+        #expect(load(store, "relation:eaters", meal) == .pending)
         await store.loadSecondary(client: client, relationSections: [], replacing: true)
-        for relation in ["owner", "hardware", "installs"] {
-            #expect(load(store, "relation:\(relation)", device) == .ready(count: 3))
+        for relation in ["eaters", "recipes", "food-products"] {
+            #expect(load(store, "relation:\(relation)", meal) == .ready(count: 3))
             #expect(asked.all.contains { $0["viewKey"] == .string("relation:\(relation)") })
         }
     }
