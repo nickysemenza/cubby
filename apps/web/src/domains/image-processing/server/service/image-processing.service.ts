@@ -403,6 +403,11 @@ export async function pullCompanionImageProcessing(
   const hello = input.hello;
   const automaticWork = hello.participation.automaticWork;
   const capabilities = companionClaimCapabilities(hello);
+  // A device whose lifts are all running can still take other work, and says
+  // nothing about whether lifts are left.
+  const claimableKinds = capabilities.kinds.filter(
+    (kind) => kind !== "subject_lift" || input.maxSubjectLifts !== 0,
+  );
   // Everything the Device/DeviceInstall row and the claim read from a hello,
   // except the name, which a household edit owns after creation.
   const fingerprint = JSON.stringify([
@@ -420,7 +425,7 @@ export async function pullCompanionImageProcessing(
       installationId: hello.deviceId,
       fingerprint,
       automaticWork,
-      capableKinds: capabilities.kinds,
+      capableKinds: claimableKinds,
     }),
   );
   if (idle?.skip)
@@ -460,13 +465,14 @@ export async function pullCompanionImageProcessing(
     userId,
     leaseMs: input.leaseSeconds * 1000,
     maxCommands: input.maxCommands ?? 1,
+    maxSubjectLifts: input.maxSubjectLifts,
   });
   // Only an empty claim proves nothing was claimable; a ring since `idle`
   // was read keeps its kinds open.
   if (idle && drained && !commands.length)
     await callCompanionDoorbell("markKindsDrained", (doorbell) =>
       doorbell.markKindsDrained({
-        kinds: capabilities.kinds,
+        kinds: claimableKinds,
         expectedEpoch: idle.workEpoch,
       }),
     );
@@ -494,10 +500,17 @@ type CompanionImageClaimInput = {
  */
 export async function claimCompanionImageCommands(
   db: Database,
-  input: CompanionImageClaimInput & { maxCommands: number },
+  input: CompanionImageClaimInput & {
+    maxCommands: number;
+    maxSubjectLifts?: number;
+  },
 ): Promise<{ commands: ImageProcessingCommand[]; drained: boolean }> {
   const { device } = input;
-  const { revisions, kinds } = companionClaimCapabilities(device);
+  const { maxSubjectLifts = input.maxCommands } = input;
+  const { revisions, kinds: capableKinds } = companionClaimCapabilities(device);
+  const kinds = capableKinds.filter(
+    (kind) => kind !== "subject_lift" || maxSubjectLifts > 0,
+  );
   if (!kinds.length) return { commands: [], drained: true };
   const batch = await withImageProcessingTransaction(db, async (tx) => {
     await lockDevicePulls(tx);
@@ -587,6 +600,15 @@ export async function claimCompanionImageCommands(
         }
         commands.push(command);
         claimBatch.handedOffIds.push(claimed.id);
+        if (
+          command.kind === "subject_lift" &&
+          commands.filter(({ kind }) => kind === "subject_lift").length >=
+            maxSubjectLifts
+        ) {
+          // Rank again without lifts: the ranked page may hold nothing else.
+          claimBatch.subjectLiftFull = true;
+          claimBatch.candidateIds = undefined;
+        }
         tries = 0;
       } catch (error) {
         await release(safeImageProcessingError(error), HANDOFF_RETRY_MS);

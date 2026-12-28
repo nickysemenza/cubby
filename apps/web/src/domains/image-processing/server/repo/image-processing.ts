@@ -916,6 +916,22 @@ export async function replaceOutdatedSubjectLifts(
       if (!replacement) throw new Error("Subject lift was not replaced");
       replacements.set(job.id, parseEntityId("imageJob", replacement.id));
     }
+    // Every submission that asked for the lift follows it to its new job, whose
+    // attempts start again, and keeps the retired one as history.
+    const memberships = await tx
+      .select({
+        submissionId: imageProcessingSubmissionJob.submissionId,
+        jobId: imageProcessingSubmissionJob.jobId,
+        disposition: imageProcessingSubmissionJob.disposition,
+      })
+      .from(imageProcessingSubmissionJob)
+      .where(inArray(imageProcessingSubmissionJob.jobId, ids));
+    const moved = memberships.flatMap((membership) => {
+      const jobId = replacements.get(membership.jobId);
+      return jobId ? [{ ...membership, jobId, baselineAttempts: 0 }] : [];
+    });
+    if (moved.length)
+      await tx.insert(imageProcessingSubmissionJob).values(moved);
     const change = await imageProcessingRecordChanges(tx, {
       jobIds: [...ids, ...replacements.values()],
       statusImageIds: jobs.map((job) => parseEntityId("image", job.imageId)),

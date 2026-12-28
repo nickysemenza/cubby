@@ -247,27 +247,27 @@ enum SubjectMatte {
     }
 
     /// Vision sometimes leaves out a panel in the middle of the item, such as the footbed of a
-    /// shoe. One that the item's segmentation claims right up to the subject on every side counts
-    /// as subject. Things lying apart from the subject still do not.
+    /// shoe. A gap the subject encloses on every side counts as subject when the item's
+    /// segmentation claims nearly all of it. Anything beside the subject, touching it or not, is
+    /// part of the space that reaches the photo's border, and a thing lying inside a loop leaves
+    /// table showing around it.
     private static func fillHoles(_ nearSubject: inout MattePlane, item: MattePlane) {
         let width = item.width
-        var claimed = item
-        for i in item.values.indices where nearSubject.values[i] >= 0.5 { claimed.values[i] = 0 }
-        let outside = nearSubject
-        forEachRegion(in: claimed, above: 0.5) { region in
-            var open = 0
-            for pixel in region {
+        var gaps = nearSubject
+        for i in gaps.values.indices { gaps.values[i] = nearSubject.values[i] < 0.5 ? 1 : 0 }
+        forEachRegion(in: gaps, above: 0.5) { gap in
+            var claimed = 0
+            for pixel in gap {
                 let i = Int(pixel)
                 let (y, x) = i.quotientAndRemainder(dividingBy: width)
                 guard x > 0, x + 1 < width, y > 0, y + 1 < item.height else { return }
-                let reachesPast = [i - 1, i + 1, i - width, i + width].contains {
-                    claimed.values[$0] <= 0.5 && outside.values[$0] < 0.5
-                }
-                if reachesPast { open += 1 }
+                if item.values[i] > 0.5 { claimed += 1 }
             }
-            // Specks the segmentation misses inside the panel are not a way out.
-            guard open * 20 < region.count else { return }
-            for i in region { nearSubject.values[Int(i)] = 1 }
+            // The segmentation misses specks inside a panel.
+            guard claimed * 20 > gap.count * 19 else { return }
+            for pixel in gap where item.values[Int(pixel)] > 0.5 {
+                nearSubject.values[Int(pixel)] = 1
+            }
         }
     }
 

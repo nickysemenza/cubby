@@ -313,9 +313,16 @@ export async function beginImageRetrySubmission(
     .from(imageProcessingSubmission)
     .where(eq(imageProcessingSubmission.id, operationId));
   if (!submission) throw new Error("Image retry submission is unavailable");
+  // A retired job and its replacement are one retried piece of work.
   const [result] = await q
-    .select({ retried: count() })
+    .select({
+      retried: sql<number>`count(DISTINCT (${imageProcessingJob.imageId}, ${imageProcessingJob.kind}, ${imageProcessingJob.lane}))::int`,
+    })
     .from(imageProcessingSubmissionJob)
+    .innerJoin(
+      imageProcessingJob,
+      eq(imageProcessingJob.id, imageProcessingSubmissionJob.jobId),
+    )
     .where(eq(imageProcessingSubmissionJob.submissionId, operationId));
   return { submission, retried: result?.retried ?? 0 };
 }

@@ -165,6 +165,10 @@ struct CompanionImageCommandClaim: Sendable, Equatable {
 }
 
 extension ImageProcessingCommand {
+    var isSubjectLift: Bool {
+        if case .subjectLift = self { true } else { false }
+    }
+
     /// What a refusal reports: the identity and revision fields the guards read, in wire shape
     /// without the signed URLs. A command this build cannot recognize is its raw JSON.
     var diagnosticJSON: JSONValue {

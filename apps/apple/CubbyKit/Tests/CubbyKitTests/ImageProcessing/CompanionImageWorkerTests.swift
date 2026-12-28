@@ -373,6 +373,42 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
+    /// Regression: a phone claimed a lift for every slot but ran one at a time, so the rest waited
+    /// out their upload URLs and kept other devices from the work.
+    @Test func claimsNoMoreLiftsThanItCanRun() async throws {
+        let lift = Gate()
+        let description = Gate()
+        let first = try ImageProcessingCommand.syntheticLift(1)
+        let transport = QueuedCompanionTransport(commands: [
+            first, try .syntheticLift(2), try describeCommand(),
+        ])
+        let worker = CompanionImageWorker(
+            baseURL: Self.unreachable, credentials: try credentials(bearer: "tok"),
+            deviceID: UUID(), deviceName: "Synthetic phone", foreground: true,
+            maximumConcurrentCommands: 3, outbox: try outbox(), transport: transport,
+            maximumConcurrentLifts: 1,
+            execute: { command in
+                try await (command.isSubjectLift ? lift : description).pass()
+                return try Self.failedResult(command)
+            })
+        await worker.start()
+        await worker.requestDrain()
+        await lift.arrivals(1)
+        await description.arrivals(1)
+        await worker.drainIdle()
+        // The free slot still asks for other work.
+        #expect(await transport.requestedSlots == [3, 1])
+        #expect(await transport.requestedLifts == [1, 0])
+        #expect(lift.arrived == 1)
+
+        lift.open()
+        await lift.arrivals(2)
+        #expect(await transport.requestedLifts.contains(1))
+        description.open()
+        await worker.commandsIdle()
+        await worker.stop()
+    }
+
     /// Regression: a pull in flight when the subscription ended (iOS backgrounding, or here
     /// participation turning off) still started its job outside the window that asked for it.
     @Test func aBatchPulledAfterTheSubscriptionEndsIsReleased() async throws {
@@ -803,7 +839,7 @@ struct CompanionImageWorkerTests {
         await worker.stop()
     }
 
-    fileprivate static func failedResult(_ command: ImageProcessingCommand) throws -> ImageProcessingResult {
+    static func failedResult(_ command: ImageProcessingCommand) throws -> ImageProcessingResult {
         .init(
             jobId: try CompanionImageCommandMetadata(command).jobID,
             attemptId: try CompanionImageCommandMetadata(command).attemptID, completedAt: .now,
@@ -850,6 +886,7 @@ private actor QueuedCompanionTransport: CompanionImageBackgroundTransport {
     private let renewal: CompanionLeaseRenewal
     private(set) var pulls = 0
     private(set) var requestedSlots: [Int] = []
+    private(set) var requestedLifts: [Int] = []
     private(set) var released: [CompanionImageCommandClaim] = []
     private(set) var delivered: [String] = []
     nonisolated let completions = Gate()
@@ -875,14 +912,14 @@ private actor QueuedCompanionTransport: CompanionImageBackgroundTransport {
         self.renewal = renewal
     }
 
-    func pull(hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int) async throws
-        -> PullCompanionImageProcessingOutput
-    {
+    func pull(
+        hello: ImageProcessingHello, leaseSeconds: Int, maxCommands: Int, maxSubjectLifts: Int
+    ) async throws -> PullCompanionImageProcessingOutput {
         pulls += 1
         if let pullError { throw pullError }
         requestedSlots.append(maxCommands)
-        let batch = Array(commands.prefix(maxCommands))
-        commands.removeFirst(batch.count)
+        requestedLifts.append(maxSubjectLifts)
+        let batch = commands.takeBatch(maxCommands: maxCommands, maxSubjectLifts: maxSubjectLifts)
         try await pullGate?.pass()
         var output: PullCompanionImageProcessingOutput = try JSONValue.object([
             "command": .null, "commands": [], "remotePaused": false,
@@ -931,5 +968,30 @@ private final class ActivityRecorder: Sendable {
 
     func record(_ activity: CompanionImageWorkerActivity) {
         latest.withLock { $0 = activity }
+    }
+}
+
+extension ImageProcessingCommand {
+    /// A subject lift whose job and attempt are numbered `index`.
+    static func syntheticLift(_ index: Int) throws -> Self {
+        let value = """
+            {"kind":"subject_lift","jobId":"00000000-0000-4000-8000-00000000010\(index)","attemptId":"00000000-0000-4000-8000-00000000020\(index)","deadline":"2099-01-01T00:00:00Z","source":{"url":"https://example.test/panel.jpg","sha256":"\(String(repeating: "a", count: 64))","contentType":"image/jpeg"},"output":{"key":"synthetic-cutout.png","uploadUrl":"https://example.test/cutout.png","contentType":"image/png"}}
+            """
+        return try JSONDecoder.companionImageProcessing.decode(Self.self, from: Data(value.utf8))
+    }
+}
+
+extension [ImageProcessingCommand] {
+    /// Removes the next batch the way the server hands it out, with no more lifts than asked for.
+    mutating func takeBatch(maxCommands: Int, maxSubjectLifts: Int) -> [ImageProcessingCommand] {
+        var batch: [ImageProcessingCommand] = []
+        var rest: [ImageProcessingCommand] = []
+        for command in self {
+            let liftsFull =
+                command.isSubjectLift && batch.count(where: \.isSubjectLift) >= maxSubjectLifts
+            if batch.count < maxCommands, !liftsFull { batch.append(command) } else { rest.append(command) }
+        }
+        self = rest
+        return batch
     }
 }

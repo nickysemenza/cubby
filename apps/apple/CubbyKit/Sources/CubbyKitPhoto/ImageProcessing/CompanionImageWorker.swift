@@ -202,6 +202,9 @@ public actor CompanionImageWorker {
     /// own lease deadline still applies. Changing it takes effect on the next pull.
     private var maximumConcurrentCommands: Int
     private var commandTasks: [String: Task<Void, Never>] = [:]
+    /// The entries of `commandTasks` that are subject lifts, which have a bound of their own.
+    private var liftKeys: Set<String> = []
+    private let maximumConcurrentLifts: Int
     /// Accepted commands whose result is not yet recorded: exactly the claims a stop releases.
     /// A command leaves it when it commits to recording, or when its lease is refused.
     private var inFlight: [String: CompanionImageCommandClaim] = [:]
@@ -292,11 +295,13 @@ public actor CompanionImageWorker {
         failureObserver: FailureObserver? = nil,
         activityObserver: ActivityObserver? = nil,
         jobObserver: JobObserver? = nil,
+        maximumConcurrentLifts: Int = PhotoVisionGate.subjectLifts.permits,
         execute: @escaping @Sendable (ImageProcessingCommand) async throws -> ImageProcessingResult,
         recordResult: (@Sendable (ImageProcessingResult, String) async throws -> Void)? = nil,
         heartbeatPause: (@Sendable () async throws -> Void)? = nil,
         now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
     ) {
+        self.maximumConcurrentLifts = maximumConcurrentLifts
         self.baseURL = baseURL
         self.credentials = credentials
         self.deviceID = deviceID
@@ -738,7 +743,8 @@ public actor CompanionImageWorker {
                 pulled = try await transport.pull(
                     hello: sent,
                     leaseSeconds: CompanionImageProcessingProtocol.residentLeaseSeconds,
-                    maxCommands: maximumConcurrentCommands - commandTasks.count)
+                    maxCommands: maximumConcurrentCommands - commandTasks.count,
+                    maxSubjectLifts: max(0, maximumConcurrentLifts - liftKeys.count))
             }
             syncedHello = (sent, now())
             reportActivity()
@@ -896,6 +902,7 @@ public actor CompanionImageWorker {
         let claim = CompanionImageCommandClaim(jobID: metadata.jobID, attemptID: metadata.attemptID)
         inFlight[key] = claim
         beginQueueSession()
+        if command.isSubjectLift { liftKeys.insert(key) }
         commandTasks[key] = Task { [weak self] in
             await self?.run(command, metadata: metadata, claim: claim, key: key)
         }
@@ -988,6 +995,7 @@ public actor CompanionImageWorker {
     ) async {
         defer {
             commandTasks[key] = nil
+            liftKeys.remove(key)
             inFlight[key] = nil
             requestDrain()
             reportActivity()

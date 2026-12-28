@@ -524,6 +524,8 @@ export const evaluateAppleImageDescriptionOutput = z.object({
 export const pullCompanionImageProcessingInput = z.object({
   hello: imageProcessingHello,
   maxCommands: z.int().min(1).max(16).optional(),
+  /** How many of those may be subject lifts: a phone runs fewer than it has slots. */
+  maxSubjectLifts: z.int().min(0).max(16).optional(),
   leaseSeconds: z.int().min(20).max(300).default(60),
 });
 export const pullCompanionImageProcessingOutput = z.object({

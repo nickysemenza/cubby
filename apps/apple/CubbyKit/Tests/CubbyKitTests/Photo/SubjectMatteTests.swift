@@ -72,16 +72,31 @@ struct SubjectMatteTests {
     }
 
     /// Vision leaves a hole over the middle of a shoe that the item's segmentation claims. The
-    /// same claim on something lying apart from the shoe does not bring it in.
-    @Test func fillsAPanelVisionMissedOnlyInsideTheItem() {
+    /// same claim on something beside the shoe does not bring it in, even one that touches it.
+    @Test(arguments: [40, 85])
+    func fillsAPanelVisionMissedOnlyInsideTheItem(neighborWidth: Int) {
         let panel = CGRect(x: 150, y: 150, width: 100, height: 100)
-        let neighbor = CGRect(x: 20, y: 150, width: 40, height: 100)
+        let neighbor = CGRect(x: 20, y: 150, width: neighborWidth, height: 100)
         let result = Self.refine(
             vision: { Self.item.contains($0) && !panel.contains($0) ? 1 : 0 },
             item: { Self.item.contains($0) || neighbor.contains($0) ? 1 : 0 },
             surroundings: { Self.item.contains($0) || neighbor.contains($0) ? 0 : 1 })
         #expect(Self.alpha(result, 200, 200) == 255)
         #expect(Self.alpha(result, 40, 200) == 0)
+    }
+
+    /// Something lying on the table inside a coiled belt is enclosed too, but table shows around it.
+    @Test func leavesOutAThingLyingInsideALoop() {
+        let opening = CGRect(x: 120, y: 120, width: 160, height: 160)
+        let thing = CGRect(x: 120, y: 120, width: 110, height: 160)
+        let result = Self.refine(
+            vision: { Self.item.contains($0) && !opening.contains($0) ? 1 : 0 },
+            item: { Self.item.contains($0) && !opening.contains($0) || thing.contains($0) ? 1 : 0 },
+            surroundings: {
+                !Self.item.contains($0) || opening.contains($0) && !thing.contains($0) ? 1 : 0
+            })
+        #expect(Self.alpha(result, 180, 200) == 0)
+        #expect(Self.alpha(result, 105, 200) == 255)
     }
 
     /// A pale garment on a pale table: neither segmentation is sure of part of it.

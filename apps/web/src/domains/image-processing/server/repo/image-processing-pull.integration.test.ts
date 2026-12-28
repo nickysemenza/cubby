@@ -50,6 +50,7 @@ import {
 } from "./image-processing";
 import {
   assignImageProcessingExecutor,
+  beginImageRetrySubmission,
   createImageProcessingSubmission,
   findImageProcessingDeviceAssignment,
 } from "./image-processing-history";
@@ -270,7 +271,11 @@ describe("background companion leases", () => {
     expect(leased.every((row) => row.attemptId && row.leaseUntil)).toBe(true);
   });
 
-  const pullLifts = async (revision: number, maxCommands = 1) => {
+  const pullLiftCommands = async (
+    revision: number,
+    maxCommands = 1,
+    maxSubjectLifts?: number,
+  ) => {
     const device = hello();
     const pulled = await pullCompanionImageProcessing(
       ctx.db,
@@ -284,11 +289,16 @@ describe("background companion leases", () => {
         },
         leaseSeconds: 60,
         maxCommands,
+        maxSubjectLifts,
       },
       userId,
     );
-    return pulled.commands.map((command) => command.jobId);
+    return pulled.commands;
   };
+  const pullLifts = async (revision: number, maxCommands = 1) =>
+    (await pullLiftCommands(revision, maxCommands)).map(
+      (command) => command.jobId,
+    );
   async function lift(
     processorRevision: number = IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
   ) {
@@ -322,6 +332,36 @@ describe("background companion leases", () => {
     const { jobId } = await lift();
     expect(await pullLifts(1)).toEqual([]);
     expect(await pullLifts(2)).toEqual([jobId]);
+  });
+
+  // A phone lifts one photo at a time. Lifts it held in a queue would keep other
+  // devices from them while their upload grants ran out.
+  it("hands off no more lifts than the client can run, and fills up on other work", async () => {
+    const lifts: string[] = [];
+    for (let index = 0; index < 12; index++) lifts.push((await lift()).jobId);
+    const descriptions = [
+      await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION),
+      await job(IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION),
+    ];
+    const pull = async (maxSubjectLifts: number) =>
+      (await pullLiftCommands(2, 3, maxSubjectLifts)).map(
+        (command) => command.jobId,
+      );
+    expect(await pull(1)).toEqual([lifts[0], ...descriptions]);
+    expect(await pull(0)).toEqual([]);
+    expect(await pull(1)).toEqual([lifts[1]]);
+  });
+
+  // Heartbeats extend the lease but not the URLs a command already carries.
+  it("signs transfers that outlast the lease a heartbeat keeps renewing", async () => {
+    await lift();
+    const [command] = await pullLiftCommands(2);
+    if (command?.kind !== "subject_lift") throw new Error("Expected a lift");
+    for (const url of [command.source.url, command.output.uploadUrl]) {
+      const expires = Number(new URL(url).searchParams.get("exp")) * 1000;
+      expect(expires - Date.now()).toBeGreaterThan(280_000);
+      expect(expires - Date.now()).toBeLessThanOrEqual(300_000);
+    }
   });
 
   // No client runs an earlier lift revision, so work left open at a revision
@@ -436,6 +476,42 @@ describe("background companion leases", () => {
         expect(orphans).toContainEqual({ key: attempt.derivativeKey });
       },
     );
+
+    it("keeps a replacement in the submissions that asked for the lift", async () => {
+      const old = await lift(EARLIER);
+      await setJob(old.jobId, { attempts: 2 });
+      const [first, retry] = [
+        await createImageProcessingSubmission(ctx.db),
+        await createImageProcessingSubmission(ctx.db),
+      ];
+      const history = [
+        { submissionId: first.id, disposition: "new", baselineAttempts: 0 },
+        { submissionId: retry.id, disposition: "retry", baselineAttempts: 2 },
+      ];
+      await getDb(ctx.db)
+        .insert(imageProcessingSubmissionJob)
+        .values(history.map((row) => ({ ...row, jobId: old.jobId })));
+      const [replacement] = await pullLifts(2);
+      if (!replacement) throw new Error("Expected a replacement");
+      const memberships = async (jobId: ImageJobId) =>
+        await getDb(ctx.db)
+          .select({
+            submissionId: imageProcessingSubmissionJob.submissionId,
+            disposition: imageProcessingSubmissionJob.disposition,
+            baselineAttempts: imageProcessingSubmissionJob.baselineAttempts,
+          })
+          .from(imageProcessingSubmissionJob)
+          .where(eq(imageProcessingSubmissionJob.jobId, jobId))
+          .orderBy(imageProcessingSubmissionJob.disposition);
+      expect(await memberships(old.jobId)).toEqual(history);
+      expect(await memberships(replacement)).toEqual(
+        history.map((row) => ({ ...row, baselineAttempts: 0 })),
+      );
+      // Replaying the retry still reports the one job it retried.
+      expect((await beginImageRetrySubmission(ctx.db, retry.id)).retried).toBe(
+        1,
+      );
+    });
 
     it("retries failed work as a current job in the same submission", async () => {
       const old = await lift(EARLIER);
