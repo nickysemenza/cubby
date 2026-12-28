@@ -6,10 +6,8 @@ import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo } from "react";
 
-import { captureRequest } from "~/entity/editing/editor-requests";
-import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
 import type {
   CustomSectionPlace,
   DetailSlotComponent,
@@ -17,8 +15,6 @@ import type {
 import { useEntityPreview } from "~/entity/hooks/use-entity-preview";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
 import { formatCount } from "~/lib/number-format";
-import { AddIcon } from "~/ui/icons/add.gen";
-import { Button } from "~/ui/primitives/button";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
@@ -225,34 +221,5 @@ export const ProductCategoryCatalogSlot: DetailSlotComponent<
         </Link>
       ) : null}
     </Stack>
-  );
-};
-
-/** Adds a product already filed in this category. */
-export const ProductCategoryCatalogAction: DetailSlotComponent<
-  "productCategory"
-> = ({ record }) => {
-  const [adding, setAdding] = useState(false);
-  return (
-    <>
-      <Button
-        type="button"
-        variant="ghost"
-        size="xs"
-        aria-label="Add product"
-        className="text-xs text-link"
-        onClick={() => setAdding(true)}
-      >
-        <AddIcon aria-hidden />
-        Add
-      </Button>
-      {adding ? (
-        <EntityEditDialog
-          open
-          onOpenChange={setAdding}
-          request={captureRequest("product", { categoryId: record.id })}
-        />
-      ) : null}
-    </>
   );
 };

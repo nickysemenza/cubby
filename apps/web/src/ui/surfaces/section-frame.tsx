@@ -26,11 +26,16 @@ export interface SectionFrameProps {
   loading?: boolean;
   /** A failed read. It shows above whatever did load. */
   failure?: { error: unknown; onRetry: () => void } | null;
-  /** Folds the body under its heading. */
+  /**
+   * Folds the body under its heading. Pass it for as long as the section can
+   * fold: `pinned` holds it open without a trigger, so the body stays the same
+   * instance where the fold does not apply.
+   */
   fold?: {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     keepMounted?: boolean;
+    pinned?: boolean;
   };
   /** The body draws its own heading, so the frame only names the region. */
   untitled?: boolean;
@@ -59,6 +64,7 @@ export function SectionFrame({
 }: SectionFrameProps) {
   const titleId = useId();
   const Heading = place === "main" ? "h2" : "h3";
+  const open = fold === undefined || fold.pinned === true || fold.open;
   const heading = (
     <div
       data-slot="section-frame-heading"
@@ -71,7 +77,11 @@ export function SectionFrame({
           place === "main" ? "text-base/5" : "text-sm/5",
         )}
       >
-        {fold ? <DisclosureTrigger>{title}</DisclosureTrigger> : title}
+        {fold && !fold.pinned ? (
+          <DisclosureTrigger>{title}</DisclosureTrigger>
+        ) : (
+          title
+        )}
       </Heading>
       {count != null ? (
         <span className="-ms-1 font-mono text-xs/5 text-muted-foreground tabular-nums">
@@ -116,9 +126,9 @@ export function SectionFrame({
       className="section-frame"
     >
       {fold ? (
-        <DisclosureRoot state={fold}>
-          {heading}
-          {!fold.open && failure ? (
+        <DisclosureRoot state={{ ...fold, open }}>
+          {untitled && fold.pinned ? null : heading}
+          {!open && failure ? (
             <div
               className={cn("min-w-0", place === "main" ? "mt-2.5" : "mt-2")}
             >

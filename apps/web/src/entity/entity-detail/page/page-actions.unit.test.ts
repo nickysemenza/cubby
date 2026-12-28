@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolvePageActionAllowed } from "./page-actions";
+import { createActionOf, resolvePageActionAllowed } from "./page-actions";
 
 describe("resolvePageActionAllowed", () => {
   it("denies unknown actions by default", () => {
@@ -86,6 +86,36 @@ describe("resolvePageActionAllowed", () => {
         sectionActions: {},
       }),
     ).toBe(true);
+  });
+
+  it("denies create when nothing says whether the member may", () => {
+    const create = (
+      record: Parameters<typeof resolvePageActionAllowed>[0]["record"],
+    ) =>
+      resolvePageActionAllowed({
+        action: "create:product",
+        entity: "productCategory",
+        record,
+        pageActions: ["delete"],
+        onEdit: () => {},
+        registeredActions: [],
+        sectionActions: {},
+      });
+    expect(create({ id: "CAT-TEST" })).toBe(false);
+    expect(
+      create({
+        id: "CAT-TEST",
+        actions: [{ id: "create:product", enabled: true, reason: null }],
+      }),
+    ).toBe(true);
+  });
+
+  it("finds the one create action among a section's permitted actions", () => {
+    expect(createActionOf([])).toBeUndefined();
+    expect(createActionOf(["include-descendants"])).toBeUndefined();
+    expect(createActionOf(["include-descendants", "create:product"])).toBe(
+      "create:product",
+    );
   });
 
   it("checks registered entity actions and section actions", () => {

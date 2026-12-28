@@ -6,6 +6,7 @@ import {
   useRef,
 } from "react";
 
+import type { EntityEditDialogRequest } from "~/entity/editing/entity-edit-dialog";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -93,8 +94,14 @@ export interface DetailSlot<E extends GenericDetailEntity> {
   ): boolean;
   /** The body draws headed parts of its own, so the page only names the region. */
   untitled?: boolean;
-  /** Quiet commands in the section's heading: Add, Change…. */
+  /** Quiet commands in the section's heading, such as Change…. Never Add: see `create`. */
   headerAction?: LazyExoticComponent<DetailSlotComponent<E>>;
+  /**
+   * The request that adds a record here, for a section declaring
+   * `whenEmpty: "create:<entity>"`. The page draws Add wherever this member
+   * may create one.
+   */
+  create?(record: DetailRecordOf<E>): EntityEditDialogRequest;
   /** Band title for a slot whose declared section has no title of its own. */
   indexTitle?: string;
 }

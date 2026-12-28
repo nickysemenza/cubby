@@ -4,6 +4,7 @@ import { type BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import {
+  useInfiniteQuery,
   useQueries,
   useSuspenseInfiniteQuery,
   type UseQueryResult,
@@ -22,7 +23,10 @@ import {
 
 import { entityRowActionReadFields } from "~/entity/actions/entity-actions";
 import { createEntityDisplayColumns } from "~/entity/display/entity-display";
-import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
+import {
+  EntityEditDialog,
+  type EntityEditDialogRequest,
+} from "~/entity/editing/entity-edit-dialog";
 import type {
   EditableEntity,
   EntityMutationPort,
@@ -80,7 +84,7 @@ import { useEntityFieldSave } from "../hooks/use-update-mutation";
 import { ListQueryProvider } from "../table/list-query-context";
 import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
-import { useReportSectionLoad } from "./detail-slots";
+import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
 import { usePageSectionReporter } from "./page/page-loads-context";
 import { RelationScopeContext } from "./relation-scope";
 import {
@@ -194,43 +198,24 @@ const productionOperations: EntityRelationTableOperations = {
   list: entityList.list,
 };
 
-/**
- * Shared create-dialog state for a relation section's "+ Add"/"New <thing>"
- * triggers — the header action and the empty state each mount their own
- * instance (only one is ever visible at a time), so neither has to reach
- * into the other's state.
- */
-export function useRelationCreateDialog(
+/** The dialog request that adds a record to this relation; null when it cannot. */
+export const relationCreateRequest = (
   plan: RelationSectionPlan,
   recordId: string,
-  startOpen: boolean | number = false,
-) {
-  const [creating, setCreating] = useState(Boolean(startOpen));
-  useEffect(() => {
-    if (startOpen) setCreating(true);
-  }, [startOpen]);
-  const dialog =
-    plan.seed !== null ? (
-      <EntityEditDialog
-        open={creating}
-        onOpenChange={setCreating}
-        // SAFETY: `seed.intent` is the compiler-selected create intent and
-        // `seed.field` one of that intent's declared fields; the generic
-        // dialog resolves both at runtime through the registry.
-        request={
-          {
-            entity: plan.target as EditableEntity,
-            operation: "create",
-            intent: plan.seed.intent,
-            seed: {
-              [plan.seed.field]: plan.seedMultiple ? [recordId] : recordId,
-            },
-          } as never
-        }
-      />
-    ) : null;
-  return { creating, setCreating, dialog };
-}
+): EntityEditDialogRequest | null =>
+  plan.seed === null
+    ? null
+    : // SAFETY: `seed.intent` is the compiler-selected create intent and
+      // `seed.field` one of that intent's declared fields; the generic
+      // dialog resolves both at runtime through the registry.
+      ({
+        entity: plan.target as EditableEntity,
+        operation: "create",
+        intent: plan.seed.intent,
+        seed: {
+          [plan.seed.field]: plan.seedMultiple ? [recordId] : recordId,
+        },
+      } as never);
 
 /**
  * A relation section's header-row actions: "+ Add" (or a declared
@@ -252,13 +237,14 @@ export function RelationSectionActions({
 }) {
   // Header labels must not admit the target's full metadata before its table.
   const { singular } = entityRoster[plan.target];
-  const { setCreating, dialog } = useRelationCreateDialog(plan, recordId);
+  const [creating, setCreating] = useState(false);
+  const request = relationCreateRequest(plan, recordId);
   // A ghost band offers Add alone: there is nothing to open.
   const ghost = useBand()?.empty === true;
 
   return (
     <div className="flex items-center gap-1">
-      {plan.seed !== null ? (
+      {request !== null ? (
         <Button
           variant="ghost"
           size="sm"
@@ -290,7 +276,13 @@ export function RelationSectionActions({
           <OpenIcon />
         </Button>
       )}
-      {dialog}
+      {request !== null ? (
+        <EntityEditDialog
+          open={creating}
+          onOpenChange={setCreating}
+          request={request}
+        />
+      ) : null}
     </div>
   );
 }
@@ -531,11 +523,35 @@ export function EntityRelationTable(props: EntityRelationTableProps) {
     () => ({ source: props.plan.source, recordId: props.recordId }),
     [props.plan.source, props.recordId],
   );
+  const reporter = usePageSectionReporter();
+  // Each recovery resets the table's error boundary, so the rows take its place.
+  const [firstRead, setFirstRead] = useState({ failed: false, recoveries: 0 });
+  const onFailed = useCallback(
+    (failed: boolean) =>
+      setFirstRead((current) =>
+        current.failed === failed
+          ? current
+          : { failed, recoveries: current.recoveries + (failed ? 0 : 1) },
+      ),
+    [],
+  );
   return (
     <RelationScopeContext.Provider value={scope}>
+      {reporter ? (
+        // Its own boundary: the table's already says what went wrong.
+        <QuerySection title="" fallback={null} errorFallback={() => null}>
+          <FirstReadReport
+            {...props}
+            reportLoad={reporter.reportLoad}
+            onFailed={onFailed}
+          />
+        </QuerySection>
+      ) : null}
       <QuerySection
         title={props.title}
-        resetKey={`${props.recordId}:${props.plan.relation}`}
+        resetKey={`${props.recordId}:${props.plan.relation}:${firstRead.recoveries}`}
+        // The section above already shows this failure and its Retry.
+        errorFallback={firstRead.failed ? () => null : undefined}
         fallback={
           <RelationStaticSkeleton
             rows={relationSkeletonRows(props.plan, props.expectedRows)}
@@ -551,47 +567,83 @@ export function EntityRelationTable(props: EntityRelationTableProps) {
   );
 }
 
-function StreamedEntityRelationTable(props: EntityRelationTableProps) {
-  const {
-    plan,
-    recordId,
-    overviewLimit = null,
-    operations = productionOperations,
-  } = props;
+/**
+ * The first page uses exactly the embedded table's opening filters and key.
+ * Its ordinary observer then owns edits, grouping and retained refresh state.
+ */
+function useFirstPageOptions({
+  plan,
+  recordId,
+  overviewLimit = null,
+  operations = productionOperations,
+}: EntityRelationTableProps) {
   const effectivePageSize = overviewLimit ?? plan.pageSize;
   const queryClient = useQueryClient();
   useEntityMetadata(plan.target);
   const projection = useMemo(() => relationReadProjection(plan), [plan]);
-  // The first page uses exactly the embedded table's opening filters and key.
-  // Its ordinary observer then owns edits, grouping and retained refresh state.
-  useSuspenseInfiniteQuery(
-    entityListFor(plan.target, operations.list).browserInfiniteQueryOptions(
-      entityListParamsFromParsed(
-        plan.target,
-        parseEntityListInput(plan.target, {
-          entity: plan.target,
-          includeCount: true,
-          includeTotals: true,
-          fields: projection(queryClient, plan.target, listReadVisibility({})),
-          filters: {
-            ...buildFiltersFromManifest(
-              getEntityFilters(queryClient, plan.target),
-              () => undefined,
-            ),
-            [plan.filterKey]: recordId,
-            ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
-          },
-          pagination: {
-            pageIndex: 0,
-            pageSize: effectivePageSize,
-          },
-          sort: [{ orderBy: plan.sort.field, direction: plan.sort.direction }],
-          ...(plan.groupBy ? { groupBy: [{ key: plan.groupBy }] } : {}),
-        }),
-      ),
+  return entityListFor(
+    plan.target,
+    operations.list,
+  ).browserInfiniteQueryOptions(
+    entityListParamsFromParsed(
+      plan.target,
+      parseEntityListInput(plan.target, {
+        entity: plan.target,
+        includeCount: true,
+        includeTotals: true,
+        fields: projection(queryClient, plan.target, listReadVisibility({})),
+        filters: {
+          ...buildFiltersFromManifest(
+            getEntityFilters(queryClient, plan.target),
+            () => undefined,
+          ),
+          [plan.filterKey]: recordId,
+          ...(plan.subtree === null ? {} : { [plan.subtree]: false }),
+        },
+        pagination: {
+          pageIndex: 0,
+          pageSize: effectivePageSize,
+        },
+        sort: [{ orderBy: plan.sort.field, direction: plan.sort.direction }],
+        ...(plan.groupBy ? { groupBy: [{ key: plan.groupBy }] } : {}),
+      }),
     ),
   );
+}
+
+function StreamedEntityRelationTable(props: EntityRelationTableProps) {
+  useSuspenseInfiniteQuery(useFirstPageOptions(props));
   return <LiveEntityRelationTable {...props} />;
+}
+
+/**
+ * Tells the page when the table's first read fails. The table cannot: it does
+ * not exist until that read succeeds. It starts no read of its own, and stays
+ * mounted through the failure so a retry from the page is seen to work.
+ */
+function FirstReadReport({
+  reportLoad,
+  onFailed,
+  ...props
+}: EntityRelationTableProps & {
+  reportLoad: (load: SectionLoadReport) => void;
+  onFailed: (failed: boolean) => void;
+}) {
+  const { data, error, isError, refetch } = useInfiniteQuery({
+    ...useFirstPageOptions(props),
+    enabled: false,
+  });
+  const failed = isError && data === undefined;
+  useReportSectionLoad(
+    { reportLoad },
+    failed ? { state: "error", error, retry: () => void refetch() } : null,
+  );
+  const loaded = data !== undefined;
+  useEffect(() => {
+    // While a retry runs it is neither, and the failure stays on screen.
+    if (failed || loaded) onFailed(failed);
+  }, [failed, loaded, onFailed]);
+  return null;
 }
 
 function useRelationSectionReport({
@@ -904,6 +956,7 @@ function LiveEntityRelationTable({
   )
     setDirectCount(list.totalCount);
   useSectionCount(directCount);
+  const sectionReporter = usePageSectionReporter();
   // Report the list's own total and hasNextPage to the page planner so overridden
   // and non-local relations (without graph counts) still get a full View all tab.
   useRelationSectionReport({
@@ -930,7 +983,7 @@ function LiveEntityRelationTable({
   );
 
   if (!fillViewport && list.workbench.error && list.data.length === 0) {
-    return (
+    return sectionReporter?.handledFailure === true ? null : (
       <ErrorDisplay
         title={title.toLocaleLowerCase()}
         error={list.workbench.error}

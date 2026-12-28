@@ -1,9 +1,14 @@
 import type { ProductCatalogOut } from "@cubby/schemas/catalog-table";
 import type { ConnectedRecordsPreviewOutput } from "@cubby/schemas/connected-records";
 import type { EntityGraphOutput } from "@cubby/schemas/entity-graph";
+import type {
+  ResolvedRecordPage,
+  ResolvedSection,
+} from "@cubby/schemas/record-page";
 import type { SpendingClassificationReviewPreview } from "@cubby/schemas/spending-classification-review";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import { lazy, useEffect, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -11,12 +16,20 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { finalizeCatalogTableSection } from "~/domains/product/server/repo/catalog-table-finalize";
 import { installFeatures } from "~/domains/registry";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
-import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
+import {
+  ensureAllEntityWebPlugins,
+  getEntityWebPlugin,
+} from "~/entity/plugin-registry";
+import { implemented } from "~/entity/presentation-coverage";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { getEntityDetailOutputSchema } from "~/server/entity-reads/detail-contracts";
 import { getEntityListItemSchema } from "~/server/entity-reads/list-contracts";
 
+import {
+  type DetailSlotComponent,
+  useReportSectionLoad,
+} from "../detail-slots";
 import { RecordPageBody } from "./record-page-body";
 
 installFeatures();
@@ -1109,3 +1122,558 @@ async function waitForReady(element: HTMLElement) {
   await waitFor(() => expect(element).toBeEnabled());
   return element;
 }
+
+/** Rewrites the summary this page is drawn from, for one test. */
+type Summary = NonNullable<
+  ReturnType<typeof readSummary>
+>["primary"]["summary"];
+const readSummary = () =>
+  harness.queryClient.getQueryData(
+    entityMetadataQueryOptions("productCategory").queryKey,
+  );
+function editSummary(edit: (summary: Summary) => Summary) {
+  const { queryKey } = entityMetadataQueryOptions("productCategory");
+  const metadata = readSummary();
+  if (!metadata) throw new Error("Category metadata is missing");
+  harness.queryClient.setQueryData(queryKey, {
+    ...metadata,
+    primary: {
+      ...metadata.primary,
+      summary: edit(metadata.primary.summary),
+    },
+  });
+}
+const editPage = (edit: (page: ResolvedRecordPage) => ResolvedRecordPage) =>
+  editSummary((summary) => ({ ...summary, page: edit(summary.page) }));
+const editSection = (
+  id: string,
+  edit: (section: ResolvedSection) => ResolvedSection,
+) =>
+  editPage((resolved) => ({
+    ...resolved,
+    sections: resolved.sections.map((entry) =>
+      entry.id === id ? edit(entry) : entry,
+    ),
+  }));
+/** The graph cannot count subcategories: only their own table can. */
+const uncountChildren = () =>
+  editSummary((summary) => ({
+    ...summary,
+    detail: {
+      ...summary.detail,
+      relationFilterOverrides: { children: { descriptor: "parentId" } },
+    },
+  }));
+
+/** Draws a test component as one of the category's custom sections. */
+function drawAs(
+  id: "catalog" | "spending-classification",
+  Body: DetailSlotComponent<"productCategory">,
+) {
+  const slots = getEntityWebPlugin("productCategory")?.detailSlots as Record<
+    string,
+    unknown
+  >;
+  const original = slots[id];
+  slots[id] = implemented({
+    component: lazy(async () => ({ default: Body })),
+  });
+  undoSlots.push(() => {
+    slots[id] = original;
+  });
+}
+const undoSlots: (() => void)[] = [];
+afterEach(() => {
+  for (const undo of undoSlots.splice(0)) undo();
+});
+
+/** The failure a section says in its own frame, above whatever loaded. */
+const retryButton = (id: string) =>
+  [
+    ...section(id).querySelectorAll<HTMLElement>(
+      ':is(output, [role="status"], [aria-live="polite"]) button',
+    ),
+  ].find((button) => button.getClientRects().length > 0);
+const failureOn = (id: string) =>
+  waitFor(() => expect(retryButton(id)).toBeDefined());
+const retryOn = (id: string) => {
+  const button = retryButton(id);
+  if (!button) throw new Error(`#${id} offers no Retry`);
+  button.click();
+};
+// `userEvent` finds a button by part of its name, which "Show 3 more" shares.
+const openMore = () => screen.getByRole("button", { name: "More" }).click();
+const chooseFromMore = async (name: RegExp | string) => {
+  openMore();
+  await userEvent.click(await screen.findByRole("menuitem", { name }));
+};
+const childList = (total: number) => (input: unknown) => {
+  const { entity, fields, pagination } = input as {
+    entity: string;
+    fields?: string[];
+    pagination: { pageIndex: number; pageSize: number };
+  };
+  if (entity !== "productCategory") return never();
+  const start = pagination.pageIndex * pagination.pageSize;
+  const rows = Array.from({ length: total }, (_, index) => index).slice(
+    start,
+    start + pagination.pageSize,
+  );
+  return {
+    selectedFields: fields,
+    items: rows.map((index) => ({
+      ...mock(categoryItem, {
+        seed: index + 1,
+        overrides: {
+          id: testShortcode("productCategory", `listed-child-${index}`),
+          name: `Synthetic branch ${index + 1}`,
+        },
+      }),
+      actions: [],
+    })),
+    meta: {
+      hasNextPage: start + rows.length < total,
+      pageIndex: pagination.pageIndex,
+      pageSize: pagination.pageSize,
+      totalCount: total,
+      sums: {},
+    },
+  };
+};
+
+it("keeps one instance of a folded workflow, and its draft, through All and tabs", async () => {
+  let mounts = 0;
+  drawAs("spending-classification", ({ place }) => {
+    useEffect(() => {
+      mounts += 1;
+    }, []);
+    // More than the overview holds, so the section has a tab of its own too.
+    useReportSectionLoad(place, { state: "ready", count: 40, hasMore: true });
+    const [draft, setDraft] = useState("");
+    return (
+      <input
+        aria-label="Synthetic draft"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+      />
+    );
+  });
+  editSection("spending-classification", (entry) => ({
+    ...entry,
+    weight: "evidence",
+    folded: true,
+    draws: ["view:synthetic-work"],
+    body: { kind: "custom", workflow: true, explains: null },
+  }));
+  open(fullCategory());
+  (await screen.findByRole("button", { name: "Spending" })).click();
+  await userEvent.type(
+    await screen.findByRole("textbox", { name: "Synthetic draft" }),
+    "half a sentence",
+  );
+  const kept = () => {
+    const drafts = document.querySelectorAll<HTMLInputElement>(
+      '[aria-label="Synthetic draft"]',
+    );
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0]).toHaveValue("half a sentence");
+    expect(mounts).toBe(1);
+  };
+  await chooseFromMore("All sections");
+  await waitFor(() => expect(selected()).toBe("All sections"));
+  kept();
+  await userEvent.click(tab(/^Spending/u));
+  await waitFor(() => expect(selected()).toMatch(/^Spending/u));
+  expect(visible("spending-classification")).toBe(true);
+  kept();
+  await userEvent.click(tab(/^Photos/u));
+  await waitFor(() => expect(visible("spending-classification")).toBe(false));
+  kept();
+  await userEvent.click(tab(/^Overview/u));
+  await waitFor(() => expect(visible("spending-classification")).toBe(true));
+  kept();
+});
+
+it("leaves a closed section unread unless it reports for itself", async () => {
+  let mounts = 0;
+  const Counted: DetailSlotComponent<"productCategory"> = ({ place }) => {
+    useEffect(() => {
+      mounts += 1;
+    }, []);
+    useReportSectionLoad(place, { state: "empty" });
+    return <p>Synthetic log</p>;
+  };
+  drawAs("spending-classification", Counted);
+  const close = (selfReporting: boolean) =>
+    editSection("spending-classification", (entry) => ({
+      ...entry,
+      weight: "evidence",
+      folded: true,
+      selfReporting,
+      draws: ["view:synthetic-log"],
+      body: { kind: "custom", workflow: false, explains: null },
+    }));
+  close(false);
+  const first = open(fullCategory());
+  await screen.findByRole("table", { name: /Elbows/u });
+  expect(visible("spending-classification")).toBe(true);
+  expect(mounts).toBe(0);
+  screen.getByRole("button", { name: "Spending" }).click();
+  await waitFor(() => expect(mounts).toBe(1));
+  first.unmount();
+
+  // Opted in, the same section reads while closed and hides when it is empty.
+  mounts = 0;
+  close(true);
+  open(fullCategory());
+  await waitFor(() => expect(mounts).toBe(1));
+  await waitFor(() => expect(visible("spending-classification")).toBe(false));
+});
+
+it("loads what a section only reads", async () => {
+  editSection("catalog", (entry) => ({
+    ...entry,
+    reads: [
+      "report:vendor.email-summary",
+      "records:relation:children",
+      "chart:relation:products",
+    ],
+  }));
+  open(fullCategory());
+  await waitFor(() =>
+    expect(calls).toContainEqual({
+      operation: "entityReport.getMany",
+      input: expect.objectContaining({ slots: ["vendor.email-summary"] }),
+    }),
+  );
+  expect(
+    calls
+      .filter(({ operation }) =>
+        ["entity.connectedRecords", "entity.monthlyExpenseSpend"].includes(
+          operation,
+        ),
+      )
+      .map(({ input }) => (input as { viewKey: string }).viewKey),
+  ).toEqual(expect.arrayContaining(["relation:children", "relation:products"]));
+});
+
+it("clears a failed first read once Retry works", async () => {
+  uncountChildren();
+  let failing = true;
+  const list = childList(2);
+  answers["entity.list"] = (input) => {
+    if (failing) throw new Error("Synthetic outage");
+    return list(input);
+  };
+  open(fullCategory());
+  const children = () => within(section("subcategories"));
+  await failureOn("subcategories");
+  // One failure, said once.
+  expect(
+    children().getAllByRole("button", { name: /retry|try again/iu }),
+  ).toHaveLength(1);
+  failing = false;
+  retryOn("subcategories");
+  await children().findByRole("link", { name: "Synthetic branch 1" });
+  await waitFor(() =>
+    expect(
+      children().queryByRole("button", { name: /retry|try again/iu }),
+    ).toBeNull(),
+  );
+  expect(section("subcategories").textContent).toMatch(/^Subcategories\s*2/u);
+});
+
+it("clears a failed report of its own after Retry, on a closed section too", async () => {
+  let failing = true;
+  drawAs("spending-classification", ({ place }) => {
+    const [state, setState] = useState<"error" | "ready">("error");
+    useReportSectionLoad(place, {
+      state,
+      error: state === "error" ? new Error("Synthetic outage") : undefined,
+      retry: () => setState(failing ? "error" : "ready"),
+    });
+    return <p>Synthetic {state}</p>;
+  });
+  editSection("spending-classification", (entry) => ({
+    ...entry,
+    weight: "evidence",
+    folded: true,
+    draws: ["view:synthetic-log"],
+    body: { kind: "custom", workflow: false, explains: null },
+  }));
+  open(fullCategory());
+  const toggle = await screen.findByRole("button", { name: "Spending" });
+  toggle.click();
+  await screen.findByText("Synthetic error");
+  toggle.click();
+  await waitFor(() =>
+    expect(screen.getByText("Synthetic error")).not.toBeVisible(),
+  );
+  failing = false;
+  retryOn("spending-classification");
+  await waitFor(() =>
+    expect(
+      within(section("spending-classification")).queryByRole("button", {
+        name: /retry|try again/iu,
+      }),
+    ).toBeNull(),
+  );
+});
+
+/** Puts a report that loads a page at a time where the subcategories were. */
+const pagedReport = () =>
+  editSection("subcategories", (entry) => ({
+    ...entry,
+    title: "Synthetic changes",
+    draws: ["report:run.changes"],
+    body: { kind: "report", report: "run.changes", explains: null },
+  }));
+const changePage = (input: unknown) => {
+  const second = (input as { cursor?: string }).cursor !== undefined;
+  return {
+    blocks: [
+      {
+        kind: "records",
+        title: "Changes",
+        rows: [
+          {
+            entity: null,
+            id: null,
+            title: second ? "Second change" : "First change",
+            trailing: null,
+          },
+        ],
+        empty: "None",
+      },
+    ],
+    ...(second ? {} : { nextCursor: "synthetic-next" }),
+  };
+};
+
+it("clears a paged report's failed first read once Retry works", async () => {
+  pagedReport();
+  let failing = true;
+  answers["entityReport.get"] = (input) => {
+    if (failing) throw new Error("Synthetic outage");
+    return changePage(input);
+  };
+  open(fullCategory());
+  await failureOn("subcategories");
+  failing = false;
+  retryOn("subcategories");
+  await within(section("subcategories")).findByText("First change");
+  await waitFor(() => expect(retryButton("subcategories")).toBeUndefined());
+});
+
+it("keeps a paged report's full view open once every page is loaded", async () => {
+  pagedReport();
+  answers["entityReport.get"] = changePage;
+  open(fullCategory());
+  await within(section("subcategories")).findByText("First change");
+  await userEvent.click(await waitFor(() => tab(/^Synthetic changes/u)));
+  await waitFor(() => expect(selected()).toMatch(/^Synthetic changes/u));
+  await userEvent.click(
+    within(section("subcategories")).getByRole("button", {
+      name: "Load more",
+    }),
+  );
+  await within(section("subcategories")).findByText("Second change");
+  expect(selected()).toMatch(/^Synthetic changes/u);
+});
+
+it("keeps the open full view of a section that starts a new read for it", async () => {
+  const limits: (number | null | undefined)[] = [];
+  drawAs("spending-classification", ({ place }) => {
+    const rows = place?.rows;
+    useEffect(() => {
+      limits.push(rows);
+    }, [rows]);
+    useReportSectionLoad(
+      place,
+      rows === null ? { state: "pending" } : { state: "ready", hasMore: true },
+    );
+    return <p>Synthetic rows</p>;
+  });
+  editSection("spending-classification", (entry) => ({
+    ...entry,
+    weight: "content",
+    limit: 6,
+    draws: ["view:synthetic-list"],
+    body: { kind: "custom", workflow: false, explains: null },
+  }));
+  open(fullCategory());
+  await userEvent.click(await waitFor(() => tab(/^Spending/u)));
+  await waitFor(() => expect(selected()).toMatch(/^Spending/u));
+  // Its rows are on the way. Falling back to the overview would find the
+  // overflow again, and swap between the two for good.
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(limits).toEqual([6, null]);
+  expect(selected()).toMatch(/^Spending/u);
+  expect(visible("subcategories")).toBe(false);
+});
+
+it("keeps the open full view while its larger page loads, and after it fails", async () => {
+  uncountChildren();
+  const list = childList(10);
+  const larger: { resolve: () => void; reject: () => void }[] = [];
+  answers["entity.list"] = (input) => {
+    const { entity, pagination } = input as {
+      entity: string;
+      pagination: { pageSize: number };
+    };
+    return entity !== "productCategory" || pagination.pageSize === 6
+      ? list(input)
+      : new Promise((resolve, reject) => {
+          larger.push({
+            resolve: () => resolve(list(input)),
+            reject: () => reject(new Error("Synthetic outage")),
+          });
+        });
+  };
+  open(fullCategory());
+  await userEvent.click(
+    await within(section("subcategories")).findByRole("button", {
+      name: /view all subcategories/iu,
+    }),
+  );
+  await waitFor(() => expect(larger).toHaveLength(1));
+  expect(selected()).toMatch(/^Subcategories/u);
+  larger[0]?.reject();
+  await failureOn("subcategories");
+  expect(selected()).toMatch(/^Subcategories/u);
+  retryOn("subcategories");
+  await waitFor(() => expect(larger).toHaveLength(2));
+  larger[1]?.resolve();
+  await within(section("subcategories")).findByRole("link", {
+    name: "Synthetic branch 10",
+  });
+  // Every row is loaded now, and the tab that holds them stays.
+  expect(selected()).toMatch(/^Subcategories/u);
+  await userEvent.click(tab(/^Overview/u));
+  await within(section("subcategories")).findByRole("button", {
+    name: /view all subcategories/iu,
+  });
+});
+
+it("says when Connected could not load, with Retry and the graph", async () => {
+  // Only a direct relation is left to Connected, and the graph can count it.
+  editPage((resolved) => ({
+    ...resolved,
+    sections: resolved.sections
+      .filter(({ id }) => id !== "subcategories")
+      .map((entry) =>
+        entry.id === "connected" ? { ...entry, draws: [] } : entry,
+      ),
+    remainder: {
+      ...resolved.remainder,
+      page: {
+        ...resolved.remainder.page,
+        relations: ["children"],
+        indirect: [],
+      },
+    },
+  }));
+  const read = answers["entity.connectedRecordsPreview"];
+  let failing = true;
+  answers["entity.connectedRecordsPreview"] = (input) => {
+    if (failing) throw new Error("Synthetic outage");
+    return read?.(input);
+  };
+  open(fullCategory());
+  const connected = await waitFor(() => section("connected"));
+  await failureOn("connected");
+  expect(connected.querySelector('a[href^="/graph"]')).toBeVisible();
+  failing = false;
+  retryOn("connected");
+  await within(section("connected")).findByRole("link", {
+    name: /Synthetic repair/u,
+  });
+  expect(
+    within(section("connected")).queryByRole("button", {
+      name: /retry|try again/iu,
+    }),
+  ).toBeNull();
+});
+
+it("never draws a count nobody knows as 0", async () => {
+  editSection("totals", (entry) => ({
+    ...entry,
+    body: {
+      kind: "figures",
+      figures: [
+        {
+          title: "Branches",
+          output: "relation:children",
+          qualifier: null,
+          jump: "subcategories",
+        },
+      ],
+    },
+  }));
+  answers["entity.graph"] = () => ({
+    nodes: [],
+    edges: [],
+    branches: [],
+    truncated: false,
+  });
+  open(fullCategory());
+  await waitFor(() => expect(section("totals")).toHaveTextContent("—"));
+  expect(section("totals").textContent).not.toMatch(/0/u);
+});
+
+it("offers no Add anywhere to a member who may not create", async () => {
+  const locked = {
+    ...fullCategory(),
+    actions: [{ id: "edit", enabled: false, reason: "Read-only" }],
+  } as ReturnType<typeof fullCategory>;
+  const first = open(locked);
+  await screen.findByRole("table", { name: /Elbows/u });
+  await screen.findByRole("link", { name: "Synthetic branch 1" });
+  const adds = () =>
+    screen.queryAllByRole("button", { name: /^(?:Add|New) /iu });
+  expect(adds()).toEqual([]);
+  first.unmount();
+
+  // Empty, and revealed by a link while empty.
+  await harness.router.navigate({ to: ".", hash: "subcategories" });
+  open({
+    ...sparseCategory(),
+    actions: [{ id: "edit", enabled: false, reason: "Read-only" }],
+  } as ReturnType<typeof sparseCategory>);
+  await waitFor(() => expect(visible("subcategories")).toBe(true));
+  expect(adds()).toEqual([]);
+  openMore();
+  await screen.findByRole("menuitem", { name: "All sections" });
+  expect(screen.queryByRole("menuitem", { name: /^Add /iu })).toBeNull();
+});
+
+it("adds a first record from the empty section, a revealed one, and More", async () => {
+  open(sparseCategory());
+  const dialogFor = async (name: RegExp) => {
+    const dialog = await screen.findByRole("dialog", { name });
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    return dialog;
+  };
+  // The empty catalog keeps its place, with the one Add it has.
+  const adds = await within(section("catalog")).findAllByRole("button", {
+    name: /^Add /iu,
+  });
+  expect(adds.map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Add product",
+  ]);
+  await userEvent.click(adds[0]!);
+  await dialogFor(/product/iu);
+
+  // More reveals the empty table and opens its dialog; the heading reopens it.
+  await waitFor(() => expect(visible("subcategories")).toBe(false));
+  await chooseFromMore(/Add subcategor/iu);
+  await dialogFor(/categor/iu);
+  expect(visible("subcategories")).toBe(true);
+  await userEvent.click(
+    within(section("subcategories")).getByRole("button", {
+      name: /add subcategories/iu,
+    }),
+  );
+  await dialogFor(/categor/iu);
+});
