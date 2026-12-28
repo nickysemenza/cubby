@@ -27,7 +27,16 @@ import {
 describe("search with stopwords in a name", () => {
   const ctx = withTestDb();
 
-  const records = [
+  type SyntheticRecord = {
+    name: string;
+    brand?: string;
+    notes?: string;
+    model?: string;
+    aliases?: string[];
+    body?: string;
+    imageText?: string;
+  };
+  const records: SyntheticRecord[] = [
     { name: "Wool blanket", brand: "The Loom" },
     { name: "The Loom apron" },
     { name: "Peg board", notes: "Two looms of small studs near the buckle" },
@@ -37,16 +46,28 @@ describe("search with stopwords in a name", () => {
     { name: "Belt with silver buckle" },
     { name: "Down puffer jacket" },
     { name: "The Who poster" },
+    // Stored vectors concatenate each field's two halves and then the fields,
+    // so these put a stopword next to a word it is nowhere near.
+    { name: "Seed tray", body: "Looms of studs near the" },
+    { name: "Quilt", body: "Jacket is filled with down" },
+    { name: "Spare pegs", aliases: ["Peg for the", "Loom parts"] },
+    { name: "Rack", body: "Hung by the", imageText: "loom" },
+    // Both words are name fields' own, in different fields.
+    { name: "The coat", model: "Loom" },
+    { name: "Heather grey relaxed crew neck T-shirt" },
+    { name: "Heather grey relaxed crew neck shirt" },
+    { name: "Basket for the berry patch" },
+    { name: "Crate of the berries" },
+    { name: "Berry bowl" },
   ];
   const branded = ["Wool blanket", "The Loom apron"];
 
-  beforeEach(async () => {
-    for (const { name, brand, notes, imageText } of records) {
+  const index = async (added: readonly SyntheticRecord[]) => {
+    for (const { brand, body, imageText, ...fields } of added) {
       const item = await createProductIdentityFixture(
         ctx.db,
         makeProductInput({
-          name,
-          notes,
+          ...fields,
           brandId: brand ? await findOrCreateVendor(ctx.db, brand) : undefined,
         }),
         ctx.actor,
@@ -58,11 +79,13 @@ describe("search with stopwords in a name", () => {
         ...prepared,
         entries: prepared.entries.map((entry) => ({
           ...entry,
+          body: body ?? entry.body,
           imageText: imageText ?? entry.imageText,
         })),
       });
     }
-  });
+  };
+  beforeEach(() => index(records));
 
   const input = (query: string) => ({
     query,
@@ -109,6 +132,15 @@ describe("search with stopwords in a name", () => {
     // "down" is an English stopword and also a jacket filling.
     ["down jacket", ["Down puffer jacket"]],
     ["the who", ["The Who poster"]],
+    // "Wool blanket" holds its words in two fields. With two content words the
+    // apron is an ordinary trigram neighbour of either query.
+    ["wool the loom", branded],
+    ["the loom blan", branded],
+    // "t" is a stopword, so English stemming never sees the plural.
+    ["t shirt", ["Heather grey relaxed crew neck T-shirt"]],
+    ["t shirts", ["Heather grey relaxed crew neck T-shirt"]],
+    ["the berry", ["Basket for the berry patch", "Crate of the berries"]],
+    ["the berries", ["Basket for the berry patch", "Crate of the berries"]],
   ])("%s agrees across search and lists", async (query, expected) => {
     const sorted = [...expected].sort();
     expect(await flat(query)).toEqual(sorted);
@@ -126,7 +158,11 @@ describe("search with stopwords in a name", () => {
     expect(await flat("loom")).toEqual([
       "Looms",
       "Peg board",
+      "Rack",
+      "Seed tray",
+      "Spare pegs",
       "The Loom apron",
+      "The coat",
       "Wall hook",
       "Wool blanket",
     ]);
@@ -147,6 +183,27 @@ describe("search with stopwords in a name", () => {
     expect(await reasons("down jacket")).toEqual({
       "Down puffer jacket": ["title", "Title text match"],
     });
+  });
+
+  it("labels notes and captions by the field holding the phrase", async () => {
+    await index([
+      { name: "Shelf", body: "Stored beside the\nloom" },
+      // The body ends with the stopword, so only the caption has the phrase.
+      { name: "Poster", body: "Pinned by the", imageText: "beside the loom" },
+    ]);
+    for (const search of [
+      async () => await findLexicalSearchCandidates(ctx.db, input("the loom")),
+      async () =>
+        (await findGroupedSearchHits(ctx.db, input("the loom"))).groups.map(
+          (group) =>
+            group.kind === "product" ? group.bestMatch : group.primary,
+        ),
+    ]) {
+      const fields = Object.fromEntries(
+        (await search()).map((hit) => [hit.title, hit.matchField]),
+      );
+      expect(fields).toMatchObject({ Shelf: "body", Poster: "imageCaption" });
+    }
   });
 
   it("treats query punctuation as text, not tsquery syntax", async () => {

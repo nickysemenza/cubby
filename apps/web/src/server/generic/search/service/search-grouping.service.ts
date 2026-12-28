@@ -36,9 +36,10 @@ import {
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
-  buildLexicalTsQuerySql,
   cleanSnippet,
   fuzzyEntityKindSql,
+  documentMatchSql,
+  lexicalQuerySql,
   matchClassificationSql,
   matchSnippetSql,
   nameTierSql,
@@ -224,7 +225,7 @@ async function findGroupedLexicalCandidates(
         db,
         groupedLexicalBatchSchema,
         sql`
-    WITH q AS (SELECT ${buildLexicalTsQuerySql(input.query)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix),
+    WITH q AS (${lexicalQuerySql(input.query)}),
     -- Single-pass index-driven UNION arms: project ranking columns directly from
     -- each SearchDocument index scan and join Entity only for the final top-N rows.
     prefix_hits AS MATERIALIZED (
@@ -259,7 +260,7 @@ async function findGroupedLexicalCandidates(
       FROM "SearchDocument" sd CROSS JOIN q
       WHERE ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND sd."searchVector" @@ q.query
+        AND ${documentMatchSql}
       ORDER BY tier ASC, text_rank DESC, sd."updatedAt" DESC
       LIMIT ${ftsLimit}
     ),

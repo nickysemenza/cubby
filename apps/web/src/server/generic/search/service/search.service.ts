@@ -44,10 +44,11 @@ import {
 } from "~/server/generic/search/repo/search-document";
 import {
   buildPrefixTsQuery,
-  buildLexicalTsQuerySql,
   cleanSnippet,
   fuzzyEntityKindSql,
   lexicalTierSql,
+  documentMatchSql,
+  lexicalQuerySql,
   matchClassificationSql,
   matchSnippetSql,
   snippetTextSql,
@@ -253,7 +254,7 @@ export async function findLexicalSearchCandidates(
         db,
         projectedCandidateRowSchema,
         sql`
-    WITH q AS (SELECT ${buildLexicalTsQuerySql(input.query)} AS query, to_tsquery('simple', ${tsQuery}) AS prefix),
+    WITH q AS (${lexicalQuerySql(input.query)}),
     prefix_hits AS MATERIALIZED (
       SELECT sd.id
       FROM "SearchDocument" sd
@@ -279,7 +280,7 @@ export async function findLexicalSearchCandidates(
       WHERE (SELECT count(*) FROM prefix_hits) < ${offset + limit}
         AND ${liveAliasSql("sd")}
         AND ${searchDocumentKindsSql("sd", entityKinds)}
-        AND sd."searchVector" @@ q.query
+        AND ${documentMatchSql}
       ORDER BY ts_rank_cd(sd."searchVector", q.query) DESC, sd."updatedAt" DESC
       LIMIT ${ftsLimit}
     ),
