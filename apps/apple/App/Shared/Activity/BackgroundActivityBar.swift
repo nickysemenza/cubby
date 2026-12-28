@@ -75,7 +75,8 @@ struct BackgroundActivityBar: View {
                 .cubbyIconSlot(width: 28)
                 .animation(reduceMotion ? nil : .default, value: aggregateProgress)
         } else {
-            ProgressView().cubbyIconSlot(width: 28)
+            LoadingIndicator.spinner(label: "Activity in progress", controlSize: .regular)
+                .cubbyIconSlot(width: 28)
         }
     }
 

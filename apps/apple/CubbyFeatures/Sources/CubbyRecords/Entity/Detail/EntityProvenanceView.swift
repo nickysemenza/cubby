@@ -91,7 +91,7 @@ struct EntityProvenanceView: View {
                         Task { await model.loadMore() }
                     } label: {
                         if model.isLoadingMore {
-                            ProgressView().controlSize(.small)
+                            LoadingIndicator.spinner(label: "Loading more facts")
                         } else {
                             Text("Load more facts (\(model.facts.count)/\(graph.page.totalFacts))")
                                 .font(.caption.weight(.medium))

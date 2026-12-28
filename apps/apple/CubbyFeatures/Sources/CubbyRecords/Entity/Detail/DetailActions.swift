@@ -117,6 +117,7 @@ struct DetailActionBar: View {
     /// 44pt target on the control radius, so the bar reads as part of the record, not a banner.
     private struct DetailActionTileStyle: ButtonStyle {
         let filled: Bool
+        @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
         func makeBody(configuration: Configuration) -> some View {
             let shape = RoundedRectangle(cornerRadius: CubbyTokens.Radius.control, style: .continuous)
@@ -133,7 +134,7 @@ struct DetailActionBar: View {
                 .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
                 .contentShape(Rectangle())
                 .opacity(configuration.isPressed ? 0.75 : 1)
-                .animation(.snappy(duration: 0.12), value: configuration.isPressed)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.12), value: configuration.isPressed)
         }
     }
 #endif
@@ -179,17 +180,13 @@ struct RelationRowCommand: View {
         if let command = ActionPlacement(entity: EntityCatalog[entity], row: row).rowCommand,
             case .plan(let plan) = command.kind
         {
-            Button {
+            LeadingRowCommand(
+                action: command,
+                busy: presenter?.isBusy == true,
+                accessibilityIdentifier: "relation.command.\(entity.rawValue).\(row.id)"
+            ) {
                 presenter?.start(plan, row: row, appModel: appModel) { _, _ in onChanged() }
-            } label: {
-                RowCommandGlyph(action: command)
             }
-            .buttonStyle(.borderless)
-            .disabled(!command.enabled || presenter?.isBusy == true)
-            .accessibilityLabel(command.label)
-            .accessibilityValue(command.isApplied ? "Done" : "")
-            .accessibilityHint(RowCommandGlyph.hint(command))
-            .accessibilityIdentifier("relation.command.\(entity.rawValue).\(row.id)")
             .recordActionPresentation(
                 presenter, onFinished: { _, _ in onChanged() }, onEditorSaved: onChanged
             )

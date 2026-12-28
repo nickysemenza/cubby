@@ -55,7 +55,7 @@ extension DeviceWorkPresentation {
         } else if let progress {
             Text(progress, format: .percent.precision(.fractionLength(0)))
         } else if isRunning {
-            ProgressView()
+            ProgressView("In progress").labelsHidden()
         }
     }
 

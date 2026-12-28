@@ -93,7 +93,8 @@ struct RecipeWorkflowView: View {
                 RecipeCoverageSection(
                     recipeID: recipeID, baseWeight: $baseWeight,
                     loaded: $coverageLoaded)
-                OpenDetailGroup(title: "AI walkthrough") {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader("AI walkthrough", style: .group)
                     ReportDetailSlot(slot: .recipeWalkthrough, id: recipeID)
                         .transformPreference(DetailSectionEmpty.self) { $0 = false }
                 }
@@ -206,7 +207,8 @@ private struct RecipeCoverageSection: View {
     @State private var model: ReportSlotModel?
 
     var body: some View {
-        OpenDetailGroup(title: "Totals coverage") {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            CubbySectionHeader("Totals coverage", style: .group)
             if let presentation = model?.presentation {
                 ReportBlocksView(report: presentation, host: nil, model: model)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }

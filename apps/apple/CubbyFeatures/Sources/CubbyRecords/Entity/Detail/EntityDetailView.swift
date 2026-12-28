@@ -252,7 +252,9 @@ package struct EntityDetailView: View {
             }
         }
         let shareGroup = groups.firstIndex { $0.contains { $0.kind == .copyLink } }
-        ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+        ForEach(groups.stableKeyed { $0.map(\.id).joined(separator: ",") }) { entry in
+            let index = entry.position
+            let group = entry.value
             let isShare = index == shareGroup
             if isShare, createGroup == nil {
                 Section { createItems(row: row) }

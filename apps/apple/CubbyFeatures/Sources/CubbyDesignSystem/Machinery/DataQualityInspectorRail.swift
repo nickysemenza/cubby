@@ -101,7 +101,7 @@ package struct DataQualityInspectorRail<Header: View>: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Data quality").cubbyEyebrow()
                 Spacer()
-                if isLoading { ProgressView().controlSize(.small) }
+                if isLoading { LoadingIndicator.spinner(label: "Loading data quality") }
             }
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                 Text(score.map { "\(Int($0.rounded()))" } ?? "—")

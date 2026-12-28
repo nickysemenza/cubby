@@ -231,7 +231,9 @@ private struct CalendarContent: View {
         if let window = model.window {
             periodBody(window)
                 .overlay(alignment: .top) {
-                    if case .loading = model.phase { ProgressView().controlSize(.small).padding(.top, 6) }
+                    if case .loading = model.phase {
+                        LoadingIndicator.spinner(label: "Loading calendar").padding(.top, 6)
+                    }
                 }
         } else if case .failed(let message) = model.phase {
             ContentUnavailableView {

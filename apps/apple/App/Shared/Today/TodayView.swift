@@ -691,11 +691,12 @@ struct TodayContent: View {
         /// Needs you: a few priority action cards under the heading, with the full queue in Work.
         private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                TodayGroupHeader(title: TodaySection.needsYou.rawValue) {
+                CubbySectionHeader(TodaySection.needsYou.rawValue) {
                     if let count = needsYou.badgeCount, count > 0 {
                         LiveCountBadge(count: count, attention: true)
                     }
                 }
+                .padding(.horizontal, CubbyTokens.Space.xs)
                 TodayNeedsYouRows(
                     model: needsYou, style: .cards,
                     maxPriorityGroups: Self.todayPriorityLimit,
@@ -1376,25 +1377,6 @@ extension View {
 }
 
 #if os(iOS)
-    /// One iPhone and iPad Today section heading: a plain title on the canvas with an optional
-    /// trailing count or action.
-    private struct TodayGroupHeader<Accessory: View>: View {
-        let title: String
-        @ViewBuilder var accessory: Accessory
-
-        var body: some View {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Text(title)
-                    .font(.cubbyTitle)
-                    .foregroundStyle(CubbyTokens.foreground)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: CubbyTokens.Space.sm)
-                accessory
-            }
-            .padding(.horizontal, CubbyTokens.Space.xs)
-        }
-    }
-
     /// One iPhone and iPad Today section: a plain heading over a single zero-padding sheet whose
     /// rows part on hairlines, sitting directly on the canvas (no tray around the sheet).
     private struct TodayGroup<Content: View>: View {
@@ -1405,9 +1387,10 @@ extension View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                TodayGroupHeader(title: section.rawValue) {
+                CubbySectionHeader(section.rawValue) {
                     if let orders { OrderScopePicker(selection: orders) }
                 }
+                .padding(.horizontal, CubbyTokens.Space.xs)
                 SheetCard(padding: 0, spacing: 0) {
                     Group(subviews: content) { rows in
                         let firstID = rows.first?.id

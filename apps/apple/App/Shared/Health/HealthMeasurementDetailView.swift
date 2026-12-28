@@ -129,7 +129,7 @@ struct HealthMeasurementDetailView: View {
             LabeledContent("Status") {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if rowState.isSyncing {
-                        ProgressView().controlSize(.small).accessibilityHidden(true)
+                        LoadingIndicator.spinner(label: "Syncing", hiddenFromAccessibility: true)
                     }
                     StatusPill(text: rowState.label, tone: rowState.tone)
                 }

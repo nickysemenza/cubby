@@ -160,10 +160,10 @@ struct ExplanationEvidenceValue: View {
             if values.isEmpty { return AnyView(Text("None").foregroundStyle(.secondary)) }
             return AnyView(
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    ForEach(Array(values.enumerated()), id: \.offset) { index, item in
-                        if index > 0 { Divider() }
+                    ForEach(values.stableKeyed { String(describing: $0) }) { entry in
+                        if entry.position > 0 { Divider() }
                         ExplanationEvidenceValue(
-                            value: item, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey)
+                            value: entry.value, hidesByteIdentity: hidesByteIdentity, subjectKey: subjectKey)
                     }
                 })
         case .object(let values):

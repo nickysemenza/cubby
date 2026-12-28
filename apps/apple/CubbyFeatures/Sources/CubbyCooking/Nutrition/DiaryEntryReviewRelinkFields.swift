@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import SwiftUI
@@ -78,8 +79,7 @@ struct DiaryEntryReviewRelinkFields: View {
             } else {
                 TextField("Search products or ingredients", text: $query)
                 if isSearching {
-                    ProgressView()
-                        .accessibilityLabel("Searching catalog")
+                    LoadingIndicator(label: "Searching catalog")
                 }
                 if let searchMessage {
                     Text(searchMessage)
@@ -124,8 +124,7 @@ struct DiaryEntryReviewRelinkFields: View {
                     }
                 }
                 if isLoadingHistory {
-                    ProgressView()
-                        .accessibilityLabel("Searching diary history")
+                    LoadingIndicator(label: "Searching diary history")
                 } else if !draft.searchedHistory || draft.nextCursor != nil {
                     Button(draft.searchedHistory ? "Load next page" : "Search history") {
                         Task { await loadHistory() }

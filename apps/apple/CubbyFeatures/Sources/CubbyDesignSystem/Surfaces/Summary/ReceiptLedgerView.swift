@@ -72,7 +72,9 @@ package struct ReceiptLedgerView<Value: View>: View {
     package var body: some View {
         if !lines.isEmpty || stamp != nil {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                if let title { SummaryBlockHeader(title).padding(.bottom, CubbyTokens.Space.xs) }
+                if let title {
+                    CubbySectionHeader(title, style: .editorial).padding(.bottom, CubbyTokens.Space.xs)
+                }
                 ForEach(lines) { line in
                     if line.kind == .subtotal { SummaryRule() }
                     if line.kind == .total { SummaryRule(strong: true) }

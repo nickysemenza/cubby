@@ -73,21 +73,25 @@ package struct CookbookContentsSlot: View {
                 LoadingIndicator(label: "Loading contents")
             }
             if hasReadableExtraction == true {
-                OpenDetailGroup(title: "Extraction report") {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader("Extraction report", style: .group)
                     ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
                         .transformPreference(DetailSectionEmpty.self) { $0 = false }
                 }
                 .accessibilityIdentifier("cookbook.extractionReport")
             } else if hasReadableExtraction == false {
-                OpenDetailGroup(title: "Extraction report") {
-                    Text("Empty").font(.caption).foregroundStyle(.secondary)
-                    Text("No readable extraction report").foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader("Extraction report", style: .group)
+                    CubbyEmptyState("No readable extraction report", style: .inline)
                 }
             } else {
-                OpenDetailGroup(title: "Extraction report") {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader("Extraction report", style: .group)
                     if let field = EntityCatalog[.cookbook].field("needsReextract") {
-                        Text(FieldEnvelopePresentation.emptyLabel(extraction, field: field))
-                            .font(.caption).foregroundStyle(.secondary)
+                        CubbyEmptyState(
+                            FieldEnvelopePresentation.emptyLabel(extraction, field: field),
+                            style: .inline
+                        )
                     }
                 }
             }

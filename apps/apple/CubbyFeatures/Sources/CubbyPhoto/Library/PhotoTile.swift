@@ -224,7 +224,8 @@ struct PhotoTileBadge: View {
                 if let progress {
                     ProgressView(value: progress).progressViewStyle(.circular)
                 } else {
-                    ProgressView().progressViewStyle(.circular)
+                    LoadingIndicator.spinner(label: "Uploading photo", controlSize: .regular)
+                        .progressViewStyle(.circular)
                 }
             }
             .controlSize(.mini)

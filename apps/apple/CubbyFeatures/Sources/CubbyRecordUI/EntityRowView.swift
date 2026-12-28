@@ -239,7 +239,7 @@ package struct EntityRowView: View {
                         .accessibilityLabel(value.spokenValue)
                 }
                 if let date = layout.date?.dateValue {
-                    RelativeDateDisplay(value: date)
+                    DateDisplay(date, relativeOnly: true)
                 }
             }
         } supplement: {
@@ -372,25 +372,5 @@ package struct EntityRowView: View {
             parts.append("\(label(date.id)): \(value)")
         }
         return parts.joined(separator: ", ")
-    }
-}
-
-package struct RelativeDateDisplay: View {
-    package init(value: String) { self.value = value }
-
-    let value: String
-    @Environment(\.locale) private var locale
-
-    package var body: some View {
-        TimelineView(.periodic(from: .now, by: 60)) { context in
-            if let display = DatePresentation.value(value, now: context.date, compact: true, locale: locale) {
-                Text(display.relative)
-                    .monospacedDigit()
-                    .help(display.exact)
-                    .accessibilityLabel(display.text)
-            } else {
-                Text(value)
-            }
-        }
     }
 }

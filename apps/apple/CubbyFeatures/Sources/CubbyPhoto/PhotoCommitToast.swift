@@ -102,7 +102,7 @@ private struct PhotoCommitToast: View {
                 if let progress = upload.progress {
                     ProgressView(value: progress).progressViewStyle(.circular).controlSize(.small)
                 } else {
-                    ProgressView().controlSize(.small)
+                    LoadingIndicator.spinner(label: "Uploading", hiddenFromAccessibility: true)
                 }
                 Text(upload.title).lineLimit(1)
                 Spacer(minLength: 0)

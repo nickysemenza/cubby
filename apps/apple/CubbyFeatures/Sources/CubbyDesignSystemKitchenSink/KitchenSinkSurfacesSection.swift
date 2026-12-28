@@ -31,6 +31,14 @@ enum KitchenSinkSurfacesSection {
                 "Recessed 6pt Well fill (no stroke) inside sheets for quoted evidence, payloads, and grouped facts."
         ) { WellInsetSpecimen(config: $0) },
         .rendered(
+            "cubbyEmptyState",
+            layer: .surfaces,
+            title: "CubbyEmptyState",
+            files: ["Surfaces/CubbyEmptyState.swift"],
+            summary:
+                "Shared empty state: one quiet muted line inline, or a ContentUnavailableView wrapper for full pages."
+        ) { CubbyEmptyStateSpecimen(config: $0) },
+        .rendered(
             "screenStyle",
             layer: .surfaces,
             title: "ScreenStyle: Tiles, Loading & Failure States",
@@ -156,6 +164,33 @@ private struct WellInsetSpecimen: View {
                 LabeledContent("Storage") { Text("Pantry Shelf B").font(.subheadline) }
                 LabeledContent("Par level") { Text("2 bottles").font(.subheadline).monospacedDigit() }
             }
+        }
+    }
+}
+
+private struct CubbyEmptyStateSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            Text("Inline empty state").cubbyEyebrow()
+            WellInset {
+                CubbyEmptyState(
+                    config.pick("Nothing recorded.", "No matching items recorded for this period."),
+                    style: .inline
+                )
+            }
+            Text("Page empty state").cubbyEyebrow()
+            CubbyEmptyState(
+                config.pick("No records yet", "No pantry records match these filters"),
+                icon: .product,
+                description: "Add an item or clear the active filter to browse everything.",
+                style: .page
+            ) {
+                CubbyButton("Clear filters", role: .secondary) {}
+            }
+            .frame(maxWidth: .infinity, minHeight: 180)
+            .sunroomSurface(.well)
         }
     }
 }

@@ -195,7 +195,7 @@ struct QualityExplanationView: View {
                 ForEach(groups, id: \.key) { group in
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            InspectorSectionLabel(group.title)
+                            CubbySectionHeader(group.title, style: .inspector)
                             Spacer(minLength: 0)
                             let passedCount = group.items.filter { $0.state == .satisfied }.count
                             Text("\(ValueFormat.count(passedCount))/\(ValueFormat.count(group.items.count))")
@@ -222,7 +222,7 @@ struct QualityExplanationView: View {
             .foregroundStyle(CubbyTokens.graphiteSecondary)
         } else {
             VStack(alignment: .leading, spacing: 0) {
-                InspectorSectionLabel("Defect gates · 0 pts")
+                CubbySectionHeader("Defect gates · 0 pts", style: .inspector)
                 ForEach(defects, id: \.check) { row($0) }
             }
         }
@@ -263,7 +263,7 @@ struct CurrentQualityControls: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            InspectorSectionLabel("Current exception controls")
+            CubbySectionHeader("Current exception controls", style: .inspector)
             ForEach(checks, id: \.check) { check in
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(check.label).font(.callout)
@@ -493,7 +493,7 @@ private struct QualityExceptionControl: View {
             if let error = inspection.exceptionErrors[check.check] {
                 ActionFailureNotice(title: "Couldn’t update exception", diagnostic: error)
             }
-            if saving { ProgressView().controlSize(.small).accessibilityLabel("Saving exception") }
+            if saving { LoadingIndicator.spinner(label: "Saving exception") }
         }
         .font(.callout)
         .buttonStyle(.borderless)
@@ -537,19 +537,6 @@ private struct QualityExceptionControl: View {
             Button("Cancel") { inspection.exceptionDrafts[check.check] = nil }.disabled(saving)
         }
         .frame(minHeight: CubbyTokens.hitTarget)
-    }
-}
-
-/// The small heading every inspector section uses.
-struct InspectorSectionLabel: View {
-    private let text: String
-
-    init(_ text: String) { self.text = text }
-
-    var body: some View {
-        Text(text.uppercased()).font(.caption2.weight(.semibold)).tracking(0.6)
-            .foregroundStyle(CubbyTokens.graphiteSecondary)
-            .accessibilityAddTraits(.isHeader)
     }
 }
 

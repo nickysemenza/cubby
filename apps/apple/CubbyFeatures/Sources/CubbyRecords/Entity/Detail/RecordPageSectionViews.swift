@@ -286,8 +286,7 @@ struct RecordPageFiguresView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             if reading.isLoading {
-                ProgressView()
-                    .controlSize(.small)
+                LoadingIndicator.spinner(label: "Loading \(figure.title)")
                     .frame(minHeight: 20, alignment: .leading)
             } else if isLiveWallTime(figure) {
                 RunLiveWallTimeText(row: row, font: .headline, color: CubbyTokens.foreground)

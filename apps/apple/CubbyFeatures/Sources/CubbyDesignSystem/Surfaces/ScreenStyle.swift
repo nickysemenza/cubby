@@ -281,6 +281,62 @@ package struct LoadingIndicator: View {
         ProgressView(label)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+
+    /// A compact spinner without visible text for tight slots (toolbars, inline badges, button
+    /// overlays) that still speaks a label to VoiceOver (or stays hidden when sibling text names
+    /// the work).
+    package static func spinner(
+        label: String = "Loading",
+        controlSize: ControlSize = .small,
+        hiddenFromAccessibility: Bool = false
+    ) -> some View {
+        ProgressView()
+            .controlSize(controlSize)
+            .accessibilityLabel(label)
+            .accessibilityHidden(hiddenFromAccessibility)
+    }
+
+    /// An indeterminate linear progress bar with an explicit VoiceOver label.
+    package static func linear(label: String, value: String? = nil) -> some View {
+        ProgressView()
+            .progressViewStyle(.linear)
+            .accessibilityLabel(label)
+            .accessibilityValue(value ?? "")
+    }
+}
+
+/// Content-based stable identity for `ForEach` over sequences without a unique `Identifiable` key
+/// (prose lines, badge lists, table cells). Keys each element by its semantic key plus per-key
+/// occurrence count so sibling identities survive insertions without colliding on equal values.
+package struct StableItem<Element>: Identifiable {
+    package struct StableID: Hashable {
+        let key: AnyHashable
+        let occurrence: Int
+    }
+
+    package let id: StableID
+    package let value: Element
+    package let position: Int
+}
+
+package extension Sequence {
+    func stableKeyed<Key: Hashable>(by key: (Element) -> Key) -> [StableItem<Element>] {
+        var counts: [Key: Int] = [:]
+        var result: [StableItem<Element>] = []
+        for (position, element) in enumerated() {
+            let semantic = key(element)
+            let occurrence = counts[semantic, default: 0]
+            counts[semantic] = occurrence + 1
+            result.append(
+                StableItem(
+                    id: .init(key: AnyHashable(semantic), occurrence: occurrence),
+                    value: element,
+                    position: position
+                )
+            )
+        }
+        return result
+    }
 }
 
 /// A shared shortcut: a compact horizontal label on Mac and a touch-sized tile on iOS.

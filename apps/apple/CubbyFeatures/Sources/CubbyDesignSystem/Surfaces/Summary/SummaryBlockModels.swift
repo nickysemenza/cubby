@@ -82,34 +82,6 @@ package struct SummaryFloorMarker: View {
     }
 }
 
-/// The quiet title over one Summary block, with an optional trailing control or count.
-package struct SummaryBlockHeader<Trailing: View>: View {
-    private let title: String
-    private let trailing: Trailing
-
-    package init(_ title: String, @ViewBuilder trailing: () -> Trailing) {
-        self.title = title
-        self.trailing = trailing()
-    }
-
-    package var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            Text(title)
-                .font(.cubbyEditorialHeadline)
-                .foregroundStyle(CubbyTokens.foreground)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: CubbyTokens.Space.sm)
-            trailing
-        }
-    }
-}
-
-package extension SummaryBlockHeader where Trailing == EmptyView {
-    init(_ title: String) {
-        self.init(title) { EmptyView() }
-    }
-}
-
 /// A full-width hairline that parts two Summary blocks without boxing either.
 package struct SummaryRule: View {
     package var strong = false

@@ -124,7 +124,7 @@ private struct PhotoPreviewPage: View {
                 } else if let failure {
                     Text(failure).font(.callout).foregroundStyle(.white.opacity(0.8)).padding()
                 } else {
-                    ProgressView().tint(.white)
+                    LoadingIndicator.spinner(label: "Loading photo", controlSize: .regular).tint(.white)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)

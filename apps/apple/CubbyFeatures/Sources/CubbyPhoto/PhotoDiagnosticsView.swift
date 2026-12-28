@@ -156,8 +156,8 @@ private struct EvidenceSection: View {
             if items.isEmpty {
                 Text("None").foregroundStyle(.secondary)
             }
-            ForEach(Array(items.enumerated()), id: \.offset) { _, item in
-                EvidenceRow(label: item.label, confidence: item.confidence)
+            ForEach(items.stableKeyed { "\($0.label):\($0.confidence)" }) { entry in
+                EvidenceRow(label: entry.value.label, confidence: entry.value.confidence)
             }
         }
     }
@@ -253,7 +253,10 @@ private struct FoundationModelsSection: View {
             LabeledContent("Availability", value: report.semanticModel)
             if let semantic = report.semantic {
                 LabeledContent("Status", value: semantic.status)
-                ForEach(Array(semantic.decisions.enumerated()), id: \.offset) { _, decision in
+                ForEach(
+                    semantic.decisions.stableKeyed { "\($0.routeID ?? ""):\($0.explanation)" }
+                ) { entry in
+                    let decision = entry.value
                     VStack(alignment: .leading, spacing: 2) {
                         Text(decision.routeID ?? "No route").font(.subheadline)
                         Text(decision.explanation).font(.caption).foregroundStyle(.secondary)

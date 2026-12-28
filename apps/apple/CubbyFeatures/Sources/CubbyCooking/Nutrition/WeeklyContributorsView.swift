@@ -14,7 +14,7 @@ struct WeeklyContributorsView: View {
     var body: some View {
         let contributors = DiaryWeekContributors(days: days, basis: basis)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader("Where calories came from")
+            CubbySectionHeader("Where calories came from", style: .editorial)
             ChoiceStrip(
                 "Count", selection: $basis, options: DiaryIntakeBasis.allCases.map { ($0, $0.title) })
             if contributors.isEmpty {

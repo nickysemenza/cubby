@@ -242,7 +242,8 @@ struct CalendarWeekGrid: View {
 
     private var weekdayHeader: some View {
         HStack(spacing: 0) {
-            ForEach(Array(CalendarStyle.weekdaySymbols(short: false).enumerated()), id: \.offset) { _, name in
+            ForEach(CalendarStyle.weekdaySymbols(short: false).stableKeyed { $0 }) { entry in
+                let name = entry.value
                 Text(name.uppercased())
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foregroundSecondary)

@@ -24,7 +24,7 @@ struct DiaryCompletenessSection: View {
     var body: some View {
         let counts = DiaryCompleteness(dates: dates, days: days, today: today)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader("Diary completeness")
+            CubbySectionHeader("Diary completeness", style: .editorial)
             Text(summary(counts))
                 .font(.subheadline)
                 .foregroundStyle(CubbyTokens.foregroundSecondary)
@@ -93,10 +93,14 @@ struct DiaryCompletenessSection: View {
                 }
             }
             .accessibilityHidden(true)
-            ForEach(Array(weeks.enumerated()), id: \.offset) { _, week in
+            ForEach(
+                weeks.stableKeyed { week in week.compactMap { $0 }.first ?? "empty" }
+            ) { weekEntry in
                 GridRow {
-                    ForEach(Array(week.enumerated()), id: \.offset) { _, date in
-                        if let date {
+                    ForEach(
+                        weekEntry.value.stableKeyed { $0 ?? "pad" }
+                    ) { dayEntry in
+                        if let date = dayEntry.value {
                             cell(date)
                         } else {
                             Color.clear.frame(maxWidth: .infinity, minHeight: CubbyTokens.hitTarget)

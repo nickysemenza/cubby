@@ -83,8 +83,15 @@ struct RecordRowView: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .center, spacing: 0) {
                 if let leading, let model {
-                    LeadingReportCommand(
-                        command: leading.command, symbol: leading.symbol, title: row.title, model: model)
+                    LeadingRowCommand(
+                        symbol: leading.symbol,
+                        busy: model.busyActionID != nil,
+                        help: "\(leading.command.label): \(row.title)",
+                        accessibilityLabel: "\(leading.command.label): \(row.title)",
+                        accessibilityIdentifier: "report.command.\(leading.command.id)"
+                    ) {
+                        Task { await model.run(leading.command, confirmed: false) }
+                    }
                 }
                 if let destination = links.destination {
                     NavigationLink(value: destination) { content(linked: true) }
@@ -172,12 +179,12 @@ struct RecordRowView: View {
                     StatusPill(text: badge.label, tone: badge.tone?.chipTone ?? .neutral)
                     if let first = row.lines.first { lineView(first, linked: linked) }
                 }
-                ForEach(Array(row.lines.dropFirst().enumerated()), id: \.offset) { _, line in
-                    lineView(line, linked: linked)
+                ForEach(row.lines.dropFirst().stableKeyed(by: \.text)) { item in
+                    lineView(item.value, linked: linked)
                 }
             } else {
-                ForEach(Array(row.lines.enumerated()), id: \.offset) { _, line in
-                    lineView(line, linked: linked)
+                ForEach(row.lines.stableKeyed(by: \.text)) { item in
+                    lineView(item.value, linked: linked)
                 }
             }
         } rail: {
@@ -232,9 +239,9 @@ struct RecordRowView: View {
         if row.badges.count > 1 {
             // One line, then "+N more" naming the rest, as web's badge clusters.
             ChipCluster(
-                items: Array(row.badges.enumerated()), id: \.offset, label: \.element.label
+                row.badges.stableKeyed(by: \.label), label: \.value.label
             ) { entry in
-                StatusPill(text: entry.element.label, tone: entry.element.tone?.chipTone ?? .neutral)
+                StatusPill(text: entry.value.label, tone: entry.value.tone?.chipTone ?? .neutral)
             }
         }
         if !informational, let label = row.detailLabel, let text = row.detailText {
@@ -270,44 +277,6 @@ private struct OverdueTone: ViewModifier {
         } else {
             content
         }
-    }
-}
-
-/// A row's one-tap command leading its link (Reminders' completion circle): the declared verb's
-/// glyph in ink, a 44-point target on iPhone, and a label naming the row it acts on.
-private struct LeadingReportCommand: View {
-    let command: ReportCommand
-    let symbol: CubbyIcon
-    let title: String
-    let model: ReportSlotModel
-
-    var body: some View {
-        Button {
-            Task { await model.run(command, confirmed: false) }
-        } label: {
-            Image(symbol)
-                .font(.title3)
-                // A List row or toolbar can hand down `.fill`; an open task's circle stays empty.
-                .symbolVariant(.none)
-                .foregroundStyle(model.busyActionID == nil ? CubbyTokens.interaction : Color.secondary)
-                .frame(width: target, height: target)
-                .contentShape(Rectangle())
-        }
-        // Borderless so the List row fires only this control, never the adjacent link.
-        .buttonStyle(.borderless)
-        .disabled(model.busyActionID != nil)
-        .help("\(command.label): \(title)")
-        // Names the row it acts on, so VoiceOver never hears a bare "Done".
-        .accessibilityLabel("\(command.label): \(title)")
-        .accessibilityIdentifier("report.command.\(command.id)")
-    }
-
-    private var target: CGFloat {
-        #if os(iOS)
-            CubbyTokens.touchTarget
-        #else
-            24
-        #endif
     }
 }
 
@@ -593,7 +562,7 @@ struct RecordsBlockView: View {
                         } else if let error = state.error {
                             Text(error.userMessage)
                         } else {
-                            ProgressView()
+                            LoadingIndicator(label: "Loading capture")
                         }
                     }.frame(maxWidth: .infinity, maxHeight: 500)
                         .accessibilityLabel(selected.title)
@@ -626,8 +595,7 @@ struct RecordsBlockView: View {
                 actionButton(id, plan, itemID: nil)
             }
             if records.rows.isEmpty {
-                Text(records.empty.isEmpty ? "No items" : records.empty)
-                    .font(.callout).foregroundStyle(.secondary)
+                CubbyEmptyState(records.empty.isEmpty ? "No items" : records.empty, style: .inline)
             }
             if records.filmstrip { captureFilmstrip }
             ForEach(records.filmstrip ? [] : records.rows) { row in

@@ -233,8 +233,8 @@ private struct PhotoTab: View {
                 Text("No AI history").foregroundStyle(.secondary)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
-            ForEach(Array(history.prefix(10).enumerated()), id: \.offset) { _, entry in
-                ImageAnalysisHistoryRow(entry: entry)
+            ForEach(history.prefix(10).stableKeyed { String(describing: $0) }) { item in
+                ImageAnalysisHistoryRow(entry: item.value)
             }
             if totalAnalyses > 10 {
                 Button("View all \(totalAnalyses)") { showingAllAnalyses = true }
@@ -265,7 +265,12 @@ private struct PhotoTab: View {
                     Text("No library sightings").foregroundStyle(.secondary)
                         .preference(key: DetailSectionEmpty.self, value: true)
                 }
-                ForEach(Array(sightings.enumerated()), id: \.offset) { _, sighting in
+                ForEach(
+                    sightings.stableKeyed {
+                        "\($0.ownerName ?? ""):\($0.deviceName ?? ""):\(($0.capturedAt ?? $0.observedAt).timeIntervalSinceReferenceDate)"
+                    }
+                ) { item in
+                    let sighting = item.value
                     VStack(alignment: .leading, spacing: 2) {
                         Text(
                             "\(sighting.ownerName ?? "Unknown owner") · \(sighting.deviceName ?? "Unknown device")"
@@ -434,8 +439,8 @@ private struct ImageAnalysisHistoryView: View {
 
     var body: some View {
         List {
-            ForEach(Array(model.entries.enumerated()), id: \.offset) { _, entry in
-                ImageAnalysisHistoryRow(entry: entry)
+            ForEach(model.entries.stableKeyed { String(describing: $0) }) { item in
+                ImageAnalysisHistoryRow(entry: item.value)
             }
             if model.nextCursor != nil {
                 Button("Load more") {

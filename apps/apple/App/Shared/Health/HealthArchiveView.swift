@@ -402,7 +402,8 @@ private struct HealthSyncStatusBlock: View {
                 }
                 if let nowLine = story.nowLine {
                     HStack(spacing: CubbyTokens.Space.xs) {
-                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        LoadingIndicator.spinner(
+                            label: "Syncing", controlSize: .mini, hiddenFromAccessibility: true)
                         Text(nowLine)
                             .lineLimit(2)
                     }
@@ -522,7 +523,8 @@ private struct HealthMeasurementRow: View {
 
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if rowState.isSyncing {
-                        ProgressView().controlSize(.mini).accessibilityHidden(true)
+                        LoadingIndicator.spinner(
+                            label: "Syncing", controlSize: .mini, hiddenFromAccessibility: true)
                     }
                     Text(statusLine(rowState, now: context.date))
                         .font(.caption)

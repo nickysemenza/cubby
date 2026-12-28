@@ -244,7 +244,7 @@ private struct StandingRuleRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                 if isPending {
-                    ProgressView().controlSize(.small)
+                    LoadingIndicator.spinner(label: "Updating rule")
                 } else if rule.status == .proposed {
                     Button("Approve", action: onApprove)
                         .buttonStyle(.borderedProminent)

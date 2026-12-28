@@ -146,7 +146,8 @@ struct PhotoLibraryStatusRing: View {
                 case .determinate(let value):
                     ProgressView(value: value).progressViewStyle(.circular)
                 case .indeterminate:
-                    ProgressView().progressViewStyle(.circular)
+                    LoadingIndicator.spinner(label: "Working", controlSize: .regular)
+                        .progressViewStyle(.circular)
                 case .warning:
                     Image(.warning).foregroundStyle(CubbyTokens.warning)
                 case .none:
@@ -328,7 +329,7 @@ struct PhotoLibraryStagePanel: View {
         case .none:
             EmptyView()
         case .indeterminate:
-            ProgressView().controlSize(.small)
+            LoadingIndicator.spinner(label: "Working")
         case .determinate(let value):
             ProgressView(value: value)
                 .frame(width: barWidth)
@@ -374,7 +375,7 @@ struct PhotoLibraryStagePanel: View {
                     .frame(width: barWidth)
                     .animation(reduceMotion ? nil : .default, value: value)
             } else {
-                ProgressView().controlSize(.small)
+                LoadingIndicator.spinner(label: "Working")
             }
         case .waiting:
             Image(.pending).foregroundStyle(.secondary)

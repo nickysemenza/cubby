@@ -437,9 +437,8 @@ private struct SidebarWorkingSection: View {
                                     .progressViewStyle(.circular)
                                     .controlSize(.small)
                             } else {
-                                ProgressView()
+                                LoadingIndicator.spinner(label: "Activity in progress")
                                     .progressViewStyle(.circular)
-                                    .controlSize(.small)
                             }
                             Text(activity.title).lineLimit(1)
                         }
@@ -472,7 +471,7 @@ private struct DispatchStatusCard: View {
                         Image(.automation).font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     } else {
-                        ProgressView().controlSize(.mini)
+                        LoadingIndicator.spinner(label: "Working", controlSize: .mini)
                     }
                 }
                 .frame(width: 24, height: 24)

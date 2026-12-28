@@ -191,7 +191,7 @@ package struct CameraCaptureTrayView: View {
             ZStack {
                 Circle().strokeBorder(CubbyTokens.foreground, lineWidth: 3)
                 Circle().fill(CubbyTokens.surface).padding(6)
-                if isCapturing { ProgressView() }
+                if isCapturing { LoadingIndicator.spinner(label: "Capturing photo", controlSize: .regular) }
             }
             .frame(width: 68, height: 68)
             .contentShape(Circle())

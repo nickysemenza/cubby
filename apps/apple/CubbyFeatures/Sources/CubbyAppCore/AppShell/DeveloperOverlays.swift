@@ -36,8 +36,8 @@ package struct DevOverlayText: View {
             // One `Text` per line, so each line truncates on its own instead of a long label
             // wrapping mid-word into the next.
             VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(text.split(separator: "\n").enumerated()), id: \.offset) { _, line in
-                    Text(line).lineLimit(1).minimumScaleFactor(0.6)
+                ForEach(text.split(separator: "\n").stableKeyed { String($0) }) { entry in
+                    Text(entry.value).lineLimit(1).minimumScaleFactor(0.6)
                 }
             }
             .font(.cubbyCode)

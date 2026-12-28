@@ -400,7 +400,8 @@ struct FieldLedgerRow: View {
             }
             if !badges.isEmpty {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    ForEach(Array(badges.enumerated()), id: \.offset) { _, badge in
+                    ForEach(badges.stableKeyed(by: \.label)) { entry in
+                        let badge = entry.value
                         Text(badge.label)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(Self.toneColor(badge.tone))

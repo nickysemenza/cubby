@@ -248,8 +248,7 @@ package struct WhyThisValueView: View {
                     if let resolved {
                         content(resolved)
                     } else if inspection.loadError == nil {
-                        ProgressView().controlSize(.small)
-                            .accessibilityLabel("Loading explanation")
+                        LoadingIndicator.spinner(label: "Loading explanation")
                     }
                 }
             }
@@ -289,7 +288,7 @@ package struct WhyThisValueView: View {
                 Text("Why this value · \(resolved?.label ?? field.label)").font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 if inspection.isLoading, resolved != nil {
-                    ProgressView().controlSize(.mini).accessibilityLabel("Refreshing explanation")
+                    LoadingIndicator.spinner(label: "Refreshing explanation", controlSize: .mini)
                 }
                 Spacer()
                 if let onPin {
@@ -559,7 +558,12 @@ package struct WhyThisValueView: View {
                 .font(.caption)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
-        ForEach(Array(explanation.actions.enumerated()), id: \.offset) { _, action in
+        ForEach(
+            explanation.actions.stableKeyed {
+                "\($0.kind):\($0.target.entityKind.rawValue):\($0.target.entityId):\($0.label)"
+            }
+        ) { entry in
+            let action = entry.value
             if action.kind == "editSource" {
                 NavigationLink(
                     value: Route.entityDetail(action.target.entityKind, id: action.target.entityId)
@@ -1064,7 +1068,7 @@ package struct WhyThisValueView: View {
         .font(.callout)
     }
 
-    private func sectionLabel(_ text: String) -> some View { InspectorSectionLabel(text) }
+    private func sectionLabel(_ text: String) -> some View { CubbySectionHeader(text, style: .inspector) }
 }
 
 /// Separate card for `origin.guess` so an unapplied prediction stays distinct from the
@@ -1074,7 +1078,7 @@ struct ReviewPredictionCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            InspectorSectionLabel(prediction.heading)
+            CubbySectionHeader(prediction.heading, style: .inspector)
             Group {
                 switch prediction.displayValue {
                 case .reference(let entity, let id, let label):
@@ -1356,7 +1360,8 @@ struct FieldResolutionLedgerView: View {
                 AllocationShareSummaryWell(shares: allocationShares, referenceName: referenceName)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    InspectorSectionLabel(evidence.chain.title ?? "All sources in priority order")
+                    CubbySectionHeader(
+                        evidence.chain.title ?? "All sources in priority order", style: .inspector)
                     Spacer(minLength: 0)
                     outcomeBadge
                 }
@@ -1370,10 +1375,16 @@ struct FieldResolutionLedgerView: View {
             }
             if let contributors = evidence.contributors, !contributors.isEmpty {
                 Divider()
-                InspectorSectionLabel("Contributing records (\(contributors.count))")
+                CubbySectionHeader("Contributing records (\(contributors.count))", style: .inspector)
                 if FieldLedgerEntry.flattensContributors(contributors) {
                     VStack(alignment: .leading, spacing: 0) {
-                        ForEach(Array(contributors.enumerated()), id: \.offset) { index, contributor in
+                        ForEach(
+                            contributors.stableKeyed {
+                                $0.chain.title ?? $0.chain.rows.first?.title ?? ""
+                            }
+                        ) { entry in
+                            let index = entry.position
+                            let contributor = entry.value
                             let entries = FieldLedgerEntry.entries(
                                 block: contributor.chain, steps: nil, offset: index,
                                 referenceName: referenceName)
@@ -1385,7 +1396,13 @@ struct FieldResolutionLedgerView: View {
                     }
                 } else {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                        ForEach(Array(contributors.enumerated()), id: \.offset) { index, contributor in
+                        ForEach(
+                            contributors.stableKeyed {
+                                $0.chain.title ?? $0.chain.rows.first?.title ?? ""
+                            }
+                        ) { entry in
+                            let index = entry.position
+                            let contributor = entry.value
                             if index > 0 { Divider() }
                             contributorLedger(contributor)
                         }
@@ -1457,7 +1474,8 @@ struct FieldResolutionLedgerView: View {
 
     private func chainLinks(_ links: [ReportRecordsBlockLinksItem]) -> some View {
         HStack(spacing: CubbyTokens.Space.md) {
-            ForEach(Array(links.enumerated()), id: \.offset) { _, link in
+            ForEach(links.stableKeyed { "\($0.href)|\($0.label)" }) { entry in
+                let link = entry.value
                 if let url = URL(string: link.href) {
                     Link(link.label, destination: url).font(.caption)
                 }
@@ -1510,7 +1528,8 @@ struct FieldResolutionLedgerView: View {
             }
             if !summary.lines.isEmpty {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(Array(summary.lines.enumerated()), id: \.offset) { _, line in
+                    ForEach(summary.lines.stableKeyed(by: \.text)) { entry in
+                        let line = entry.value
                         if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
                             RecordReferenceLink(
                                 ref: RecordReference(entity: entity, id: ref.id, title: line.text))
@@ -1621,7 +1640,8 @@ struct FieldResolutionLedgerView: View {
                     Text(timestamp).foregroundStyle(.secondary)
                 }
                 if !lines.isEmpty {
-                    ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    ForEach(lines.stableKeyed(by: \.text)) { entry in
+                        let line = entry.value
                         if let ref = line.ref, let entity = EntityKey(rawValue: ref.entity) {
                             RecordReferenceLink(
                                 ref: RecordReference(entity: entity, id: ref.id, title: line.text))
@@ -1638,11 +1658,11 @@ struct FieldResolutionLedgerView: View {
                 } else if let fallbackReason {
                     Text(fallbackReason).foregroundStyle(.secondary)
                 }
-                ForEach(Array(observations.enumerated()), id: \.offset) { _, observation in
-                    observationView(observation, row: row)
+                ForEach(observations.stableKeyed { String(describing: $0) }) { entry in
+                    observationView(entry.value, row: row)
                 }
-                ForEach(Array(coverageSteps.enumerated()), id: \.offset) { _, step in
-                    coverage(step.coverage, noun: "inputs")
+                ForEach(coverageSteps.stableKeyed { String(describing: $0.coverage) }) { entry in
+                    coverage(entry.value.coverage, noun: "inputs")
                 }
                 if let detailText = row?.detailText {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1926,7 +1946,7 @@ package struct DisplayImageChainView: View {
                 } else if let loadError {
                     InlineLoadFailure(diagnostic: loadError) { await load() }
                 } else {
-                    ProgressView().controlSize(.small).accessibilityLabel("Loading image sources")
+                    LoadingIndicator.spinner(label: "Loading image sources")
                 }
             }
             .padding(CubbyTokens.Space.md)

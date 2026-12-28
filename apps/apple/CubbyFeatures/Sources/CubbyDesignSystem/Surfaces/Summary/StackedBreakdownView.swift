@@ -66,7 +66,7 @@ package struct StackedBreakdownView: View {
     package var body: some View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if let title { SummaryBlockHeader(title) }
+                if let title { CubbySectionHeader(title, style: .editorial) }
                 AllocationBar(
                     segments: rows.map {
                         SummarySplitSegment(

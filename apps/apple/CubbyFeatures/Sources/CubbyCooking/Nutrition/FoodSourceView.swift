@@ -25,7 +25,7 @@ struct FoodSourceView: View {
                 evidence
                 if let totals = food.totals {
                     SheetCard {
-                        SummaryBlockHeader("All nutrients")
+                        CubbySectionHeader("All nutrients", style: .editorial)
                         NutrientCatalogRows { MeasuredAmount(totals.nutrition[$0.key]) }
                     }
                 }
@@ -80,7 +80,7 @@ struct FoodSourceView: View {
     // MARK: - Source
 
     @ViewBuilder private var source: some View {
-        SummaryBlockHeader("Source")
+        CubbySectionHeader("Source", style: .editorial)
         Text(sourceText)
             .font(.subheadline)
             .foregroundStyle(CubbyTokens.foreground)
@@ -116,7 +116,7 @@ struct FoodSourceView: View {
 
     @ViewBuilder private func coverage(_ totals: MealTotals) -> some View {
         let coverage = FoodCoverage { MeasuredAmount(totals.nutrition[$0]) }
-        SummaryBlockHeader("Coverage")
+        CubbySectionHeader("Coverage", style: .editorial)
         if coverage.isComplete {
             Text("Every nutrient has a figure.")
                 .font(.subheadline)
@@ -179,7 +179,7 @@ struct FoodSourceView: View {
             }
             if let comparison = model.comparison {
                 SheetCard {
-                    SummaryBlockHeader("Products behind this ingredient")
+                    CubbySectionHeader("Products behind this ingredient", style: .editorial)
                     IngredientNutritionFacts(
                         comparison: comparison, quantity: comparedQuantity(comparison) ?? 100,
                         estimated: food.isEstimate)
@@ -202,8 +202,8 @@ struct FoodSourceView: View {
     }
 
     @ViewBuilder private func ingredients(_ model: FoodSourceModel) -> some View {
-        SummaryBlockHeader("Ingredients in this recipe") {
-            if model.isLoading { ProgressView().controlSize(.small) }
+        CubbySectionHeader("Ingredients in this recipe", style: .editorial) {
+            if model.isLoading { LoadingIndicator.spinner(label: "Loading ingredients") }
         }
         ForEach(model.ranked) { item in
             NavigationLink(

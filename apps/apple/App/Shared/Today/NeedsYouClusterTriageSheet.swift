@@ -569,7 +569,7 @@ struct NeedsYouClusterTriageSheet: View {
                         .disabled(!model.hasPreviousPage || !model.canInteract)
                     Spacer(minLength: 0)
                     if model.isLoading {
-                        ProgressView().controlSize(.small).accessibilityLabel("Loading page")
+                        LoadingIndicator.spinner(label: "Loading page")
                     } else if let range = model.pageRange {
                         Text(range).monospacedDigit().accessibilityLabel("Questions \(range)")
                     }
@@ -880,7 +880,9 @@ struct NeedsYouClusterTriageSheet: View {
                 confirmingGroup = true
             } label: {
                 HStack(spacing: CubbyTokens.Space.xs) {
-                    if model.isApplyingGroup { ProgressView().controlSize(.small) }
+                    if model.isApplyingGroup {
+                        LoadingIndicator.spinner(label: "Applying answers", hiddenFromAccessibility: true)
+                    }
                     Text("Answer \(selectedCountText)")
                 }
                 .frame(maxWidth: .infinity)
@@ -990,7 +992,7 @@ private struct NeedsYouQuestionCard: View {
             }
             .disabled(isAnswering || disabled)
             .overlay(alignment: .trailing) {
-                if isAnswering { ProgressView().controlSize(.small) }
+                if isAnswering { LoadingIndicator.spinner(label: "Saving answer") }
             }
         }
         .padding(CubbyTokens.Space.md)

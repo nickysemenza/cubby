@@ -60,8 +60,7 @@ struct DiaryEntryReviewSheet: View {
                     editorSections
                 }
                 if isWorking {
-                    ProgressView()
-                        .accessibilityLabel("Updating review")
+                    LoadingIndicator(label: "Updating review")
                 }
             }
             .scrollDismissesKeyboard(.interactively)

@@ -387,7 +387,7 @@ private struct LocalActivityRow: View {
                 if let progress = activity.progress {
                     ProgressView(value: progress)
                 } else {
-                    ProgressView()
+                    LoadingIndicator.spinner(label: "\(activity.title) in progress", controlSize: .regular)
                 }
             }
             .cubbyIconSlot(width: 22)
@@ -440,7 +440,7 @@ struct LocalActivityDetailView: View {
                                     .monospacedDigit()
                             }
                         } else {
-                            ProgressView().controlSize(.small)
+                            LoadingIndicator.spinner(label: "In progress")
                         }
                     }
                 }
@@ -455,7 +455,7 @@ struct LocalActivityDetailView: View {
         }
         .overlay {
             if activity == nil {
-                ContentUnavailableView("Finished", systemImage: CubbyIcon.approve.systemName)
+                CubbyEmptyState("Finished", icon: .approve, style: .page)
             }
         }
         .cubbySectionStyle()
@@ -486,7 +486,7 @@ struct LocalActivityDetailView: View {
                         Text(progress.label)
                     }
                     if let start = row.raw["startedAt"]?.stringValue {
-                        RelativeDateDisplay(value: start)
+                        DateDisplay(start, relativeOnly: true)
                     }
                 }
                 .font(.footnote)

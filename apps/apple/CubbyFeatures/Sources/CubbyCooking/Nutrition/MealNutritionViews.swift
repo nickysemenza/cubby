@@ -82,7 +82,11 @@ struct MealNutritionPeopleView: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         } else {
-            ForEach(Array(person.foods.enumerated()), id: \.offset) { index, food in
+            ForEach(
+                person.foods.stableKeyed { "\($0.meal?.id ?? ""):\($0.name)" }
+            ) { entry in
+                let index = entry.position
+                let food = entry.value
                 if layout == .panels, index > 0 { Divider() }
                 if showMealHeadings, let meal = food.meal,
                     index == 0 || person.foods[index - 1].meal?.id != meal.id

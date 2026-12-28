@@ -162,9 +162,8 @@ struct PhotoImportProgressiveImage: View {
                 .scaleEffect(zoomScale)
                 .accessibilityHidden(true)
             if loadsImmediately, image == nil, !failed {
-                ProgressView()
+                LoadingIndicator.spinner(label: "Loading full-resolution photo", controlSize: .regular)
                     .tint(.white)
-                    .accessibilityLabel("Loading full-resolution photo")
             } else if failed {
                 Label("Preview unavailable", icon: .brokenImage)
                     .font(.caption)

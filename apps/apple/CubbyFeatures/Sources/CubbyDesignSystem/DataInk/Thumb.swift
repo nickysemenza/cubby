@@ -100,8 +100,7 @@ package struct Thumb: View {
                 if isUploading {
                     ZStack {
                         Color.black.opacity(0.28)
-                        ProgressView()
-                            .controlSize(.small)
+                        LoadingIndicator.spinner(label: "Loading image")
                             .tint(.white)
                     }
                 }

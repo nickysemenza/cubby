@@ -71,15 +71,11 @@ struct PhotoEntityChooser: View {
             if let importManifest {
                 if developerOverlays { PhotoAnalysisDisclosure(manifest: importManifest) }
                 if importManifest.isResolvingSourceRecord {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text("Finding existing…")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
-                    .padding(.top, 4)
-                    .accessibilityIdentifier("photos.manifest.resolvingSource")
+                    LoadingIndicator(label: "Finding existing…")
+                        .font(.caption)
+                        .padding(.horizontal)
+                        .padding(.top, 4)
+                        .accessibilityIdentifier("photos.manifest.resolvingSource")
                 }
             }
             if let proposedSource {

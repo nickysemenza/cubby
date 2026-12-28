@@ -571,8 +571,8 @@ struct CalendarMonthDots: View {
         let placement = CalendarLayout.placeWeeks(model.range.visible, weeksPerRow: 1)
         return VStack(spacing: 0) {
             HStack(spacing: 0) {
-                ForEach(Array(CalendarStyle.weekdaySymbols(short: true).enumerated()), id: \.offset) {
-                    _, name in
+                ForEach(CalendarStyle.weekdaySymbols(short: true).stableKeyed { $0 }) { entry in
+                    let name = entry.value
                     Text(name).font(.caption2.weight(.semibold)).foregroundStyle(
                         CubbyTokens.foregroundSecondary
                     )

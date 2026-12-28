@@ -62,7 +62,7 @@ struct CompanionWorkerStatusRow: View {
                     .font(.headline)
                     .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warning : .primary)
                 if activity.phase == .connecting || activity.phase == .pulling {
-                    ProgressView().controlSize(.small)
+                    LoadingIndicator.spinner(label: "Working")
                 }
             }
             if activity.phase == .connecting {

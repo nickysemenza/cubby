@@ -100,7 +100,8 @@ struct DetailNeedsRow: View {
     }
 
     @ViewBuilder private var items: some View {
-        ForEach(Array(needs.enumerated()), id: \.offset) { _, item in
+        ForEach(needs.stableKeyed { "\($0.entity?.rawValue ?? ""):\($0.id ?? ""):\($0.title)" }) { entry in
+            let item = entry.value
             if let entity = item.entity, let id = item.id {
                 let ref = RecordReference(entity: entity, id: id, title: item.title)
                 NavigationLink(value: ref.route) { needLabel(item, linked: true) }

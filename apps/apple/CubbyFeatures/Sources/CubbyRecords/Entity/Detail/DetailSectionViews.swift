@@ -858,7 +858,8 @@ struct FieldsSectionView: View {
         } else if field.detailRenderer == .productExternalIds {
             let identifiers = IdentifierPresentation.grouped(
                 field.surfaceValue(in: row.raw, surface: "detail") ?? .null)
-            ForEach(Array(identifiers.enumerated()), id: \.offset) { _, identifier in
+            ForEach(identifiers.stableKeyed(by: \.text)) { entry in
+                let identifier = entry.value
                 if let url = identifier.url {
                     Link(identifier.text, destination: url)
                         .font(.cubbyBody).fixedSize(horizontal: false, vertical: true)
@@ -1053,6 +1054,7 @@ struct FieldsSectionView: View {
                 if let cookbookID {
                     RecordReferenceLink(
                         ref: RecordReference(entity: .cookbook, id: cookbookID, title: title),
+                        style: .field,
                         showsMark: true,
                         alignment: .trailing, hasMenu: false)
                 } else {
@@ -1144,9 +1146,13 @@ struct RelationSectionView: View {
                 // The heading alone owns the loads: a modifier on the group would repeat them
                 // once per row.
                 loading(
-                    RelationGroupHeading(
-                        title: model.title, count: model.list.meta?.totalCount.map(ValueFormat.count),
-                        icon: model.relationIcon))
+                    CubbySectionHeader(
+                        model.title,
+                        count: model.list.meta?.totalCount.map(ValueFormat.count),
+                        icon: model.relationIcon,
+                        style: .group
+                    )
+                    .frame(minHeight: CubbyTokens.touchTarget))
                 if fields.hasVisibleRows { fields }
                 content
             }
@@ -1548,7 +1554,8 @@ struct DetailDisplayRows: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             AttributeLabel(field.label, icon: field.icon).font(.cubbyLabel)
-            ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+            ForEach(rows.stableKeyed { "\($0.entity?.rawValue ?? ""):\($0.id ?? ""):\($0.title)" }) { entry in
+                let item = entry.value
                 if let entity = item.entity, let id = item.id {
                     NavigationLink(value: Route.entityDetail(entity, id: id)) { content(item) }
                 } else {
@@ -1591,13 +1598,18 @@ private struct ResolvedListRows: View {
                 if items.isEmpty, let emptyLabel = field.emptyLabel {
                     Text(emptyLabel).foregroundStyle(.secondary)
                 }
-                ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+                ForEach(
+                    items.stableKeyed {
+                        "\($0.reference?.entity.rawValue ?? ""):\($0.reference?.id ?? ""):\($0.label)"
+                    }
+                ) { entry in
+                    let item = entry.value
                     if let reference = item.reference {
                         HStack(spacing: CubbyTokens.Space.xs) {
                             RecordReferenceLink(
                                 ref: RecordReference(
                                     entity: reference.entity, id: reference.id, title: item.label),
-                                alignment: .trailing, hasMenu: false)
+                                style: .field, alignment: .trailing, hasMenu: false)
                             if item.inherited { InheritedMarker() }
                         }
                     } else {
@@ -1650,13 +1662,16 @@ private struct RecordReferenceList: View {
                 VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                     let limit = expanded ? items.count : field.referencePreviewLimit ?? items.count
                     let shown = Array(items.prefix(limit))
-                    ForEach(Array(shown.enumerated()), id: \.offset) { _, item in
+                    ForEach(
+                        shown.stableKeyed { $0["id"]?.stringValue ?? $0.stringValue ?? "" }
+                    ) { entry in
+                        let item = entry.value
                         if let id = item["id"]?.stringValue ?? item.stringValue {
                             let emoji = item["emoji"]?.stringValue
                             RecordReferenceLink(
                                 ref: RecordReference(
                                     entity: target, id: id, title: item["name"]?.stringValue, emoji: emoji),
-                                showsMark: emoji != nil, alignment: .trailing, hasMenu: false
+                                style: .field, showsMark: emoji != nil, alignment: .trailing, hasMenu: false
                             )
                             .fixedSize(horizontal: false, vertical: true)
                         }

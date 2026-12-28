@@ -18,7 +18,9 @@ package struct PeopleMark: View {
                 disc(people[0], size: size)
             } else {
                 let discSize = size * 0.66
-                ForEach(Array(people.prefix(2).enumerated()), id: \.offset) { index, person in
+                ForEach(people.prefix(2).stableKeyed { $0 }) { entry in
+                    let index = entry.position
+                    let person = entry.value
                     disc(person, size: discSize)
                         .overlay(Circle().strokeBorder(CubbyTokens.surface, lineWidth: 1.5))
                         .frame(
