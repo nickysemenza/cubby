@@ -38,8 +38,9 @@
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(2...4)
                     let photoLabel = photo == nil ? "Choose inspiration photo" : "Change inspiration photo"
+                    let icon = CubbyIcon.image
                     PhotosPicker(selection: $photo, matching: .images) {
-                        Label(photoLabel, icon: .image)
+                        Label(photoLabel, systemImage: icon.systemName)
                     }
                     if let photoMessage {
                         HStack {
