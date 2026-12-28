@@ -1,11 +1,23 @@
 import {
   derivedCaptureTables,
   membershipKey,
+  type DerivedCaptureTable,
 } from "../../src/server/db/derived-capture";
 import { DERIVED_BROAD_ENTITY_ID } from "../../src/server/db/derived-write-schema";
 
+const textArray = (values: readonly string[]) =>
+  `{${values.map((value) => `"${value}"`).join(",")}}`;
+
 /** Past this many rows one statement records its table broadly instead of by ID. */
 const DERIVED_CAPTURE_MAX_IDS = 1000;
+/**
+ * A bulk update proven to leave every row's owner in place is still recorded
+ * by ID up to this many rows. Each pending row lengthens the digest every
+ * publication checks, and a drain takes 1,000 of them, so a larger one sweeps.
+ */
+const DERIVED_CAPTURE_MAX_OWNED_IDS = 10_000;
+/** The columns such an update may change. */
+const OWNER_STABLE_COLUMNS = ["reason", "updatedAt"];
 
 /**
  * Statement-level capture of writes to declared derived inputs. Each
@@ -13,6 +25,11 @@ const DERIVED_CAPTURE_MAX_IDS = 1000;
  * `"DerivedDirtyTarget"` by PK `(compute, entityId)` in the writer's own
  * transaction, preventing append-only queue flooding while retaining merged
  * changed-column lists and prior match-column values for reparenting.
+ * A table with `ownerKinds` also records a bulk update by ID when the
+ * transition rows prove it moved no owner: only owner-stable columns changed,
+ * no row changed its `id`, and every owner is of a declared kind. Its rows
+ * carry no prior values, because their current owner is their only one, and
+ * a `DerivedWriteReceipt` tracks what refreshing the owners does.
  * Derived publishers turn capture off (`cubby.derived_capture = 'off'`);
  * every value they change is reached through `dependsOn` instead.
  */
@@ -45,6 +62,10 @@ DECLARE
   watched text[] := CASE WHEN TG_ARGV[0] = '*' THEN NULL ELSE TG_ARGV[0]::text[] END;
   ignored text[] := TG_ARGV[1]::text[];
   matched text[] := TG_ARGV[2]::text[];
+  owner_kinds text[] := TG_ARGV[3]::text[];
+  by_owner boolean := false;
+  moved_ids boolean := false;
+  known_owners boolean;
   written uuid[];
   changed text[];
   prior jsonb;
@@ -72,12 +93,23 @@ BEGIN
     )
     SELECT array_agg(DISTINCT diff.id), array_agg(DISTINCT diff.key)
     INTO written, changed FROM diff;
+    IF owner_kinds IS NOT NULL THEN
+      -- An aggregate encourages a hash join of the transition tables.
+      SELECT count(o.id) <> count(*), bool_and(n."entityKind" = ANY(owner_kinds))
+      INTO moved_ids, known_owners
+      FROM derived_new n LEFT JOIN derived_old o ON o.id = n.id;
+    END IF;
   END IF;
-  IF written IS NULL THEN
+  IF written IS NULL AND NOT moved_ids THEN
     RETURN NULL;
   END IF;
   PERFORM pg_advisory_xact_lock_shared(hashtext('cubby:derived-src:' || TG_TABLE_NAME));
-  IF TG_OP <> 'INSERT' AND cardinality(matched) > 0 THEN
+  IF known_owners AND NOT moved_ids
+    AND cardinality(written) BETWEEN ${DERIVED_CAPTURE_MAX_IDS + 1} AND ${DERIVED_CAPTURE_MAX_OWNED_IDS}
+    AND 'reason' = ANY(changed) AND changed <@ '${textArray(OWNER_STABLE_COLUMNS)}'::text[] THEN
+    by_owner := true;
+  END IF;
+  IF NOT by_owner AND TG_OP <> 'INSERT' AND cardinality(matched) > 0 THEN
     SELECT jsonb_object_agg(seen.key, seen.values) INTO prior FROM (
       SELECT m.key, jsonb_agg(DISTINCT v.value #>> '{}') AS values
       FROM derived_old o CROSS JOIN unnest(matched) AS m(key)
@@ -86,7 +118,21 @@ BEGIN
       GROUP BY m.key
     ) seen;
   END IF;
-  IF cardinality(written) > ${DERIVED_CAPTURE_MAX_IDS} THEN
+  IF by_owner THEN
+    WITH owner AS MATERIALIZED (
+      SELECT DISTINCT n."entityId" AS id, n."entityKind" AS kind
+      FROM derived_new n JOIN unnest(written) AS w(id) ON w.id = n.id
+    ), receipt AS (
+      INSERT INTO "DerivedWriteReceipt" ("table", columns, xid, rows, owners, affected)
+      SELECT TG_TABLE_NAME, changed, pg_current_xact_id(), cardinality(written),
+        jsonb_object_agg(k.kind, k.owners), sum(k.owners)
+      FROM (SELECT kind, count(*) AS owners FROM owner GROUP BY kind) k
+      RETURNING id
+    )
+    INSERT INTO "DerivedWriteReceiptTarget" ("entityId", "receiptId", kind)
+    SELECT owner.id, receipt.id, owner.kind FROM owner CROSS JOIN receipt;
+  END IF;
+  IF moved_ids OR (cardinality(written) > ${DERIVED_CAPTURE_MAX_IDS} AND NOT by_owner) THEN
     INSERT INTO "DerivedDirtyTarget" (compute, "entityId", op, columns, previous, "dirtyAt")
     VALUES (
       target_compute,
@@ -129,9 +175,6 @@ BEGIN
   RETURN NULL;
 END $$;`;
 
-const textArray = (values: readonly string[]) =>
-  `{${values.map((value) => `"${value}"`).join(",")}}`;
-
 /** Every receipt with its counts so far; `pending` owners still hold a target row. */
 const receiptStatusDdl =
   () => `CREATE OR REPLACE VIEW "DerivedWriteReceiptStatus" AS
@@ -149,9 +192,7 @@ FROM "DerivedWriteReceipt" r CROSS JOIN LATERAL (
 
 const triggerDdl = (
   table: string,
-  watched: readonly string[] | null,
-  ignored: readonly string[],
-  previous: readonly string[],
+  { watched, ignored, previous, ownerKinds }: DerivedCaptureTable,
 ) => {
   const args = `'${watched ? textArray(watched) : "*"}', '${textArray(ignored)}', '${textArray(previous)}'`;
   const events = [
@@ -162,25 +203,23 @@ const triggerDdl = (
   return events
     .map(
       ([suffix, event, referencing]) =>
-        `CREATE OR REPLACE TRIGGER "${table}_derived_capture_${suffix}" AFTER ${event} ON "${table}" REFERENCING ${referencing} FOR EACH STATEMENT EXECUTE FUNCTION derived_capture(${args});`,
+        `CREATE OR REPLACE TRIGGER "${table}_derived_capture_${suffix}" AFTER ${event} ON "${table}" REFERENCING ${referencing} FOR EACH STATEMENT EXECUTE FUNCTION derived_capture(${args}${ownerKinds && event === "UPDATE" ? `, '${textArray(ownerKinds)}'` : ""});`,
     )
     .join("\n");
 };
 
 /**
- * The capture function and one trigger per event on every SQL-captured input
- * table. Membership tables (currently `"TransactionImportRecord"`) are
- * captured directly by their AST-guarded application writer rather than
- * `derived_membership_*` SQL triggers.
+ * The capture function, one trigger per event on every SQL-captured input
+ * table, and the receipt view. Membership tables (currently
+ * `"TransactionImportRecord"`) are captured directly by their AST-guarded
+ * application writer rather than `derived_membership_*` SQL triggers.
  */
 export function derivedCaptureDdl(): string {
   return [
     captureFunctionDdl(),
     ...[...derivedCaptureTables()]
       .filter(([table]) => !membershipKey(table))
-      .map(([table, capture]) =>
-        triggerDdl(table, capture.watched, capture.ignored, capture.previous),
-      ),
+      .map(([table, capture]) => triggerDdl(table, capture)),
     receiptStatusDdl(),
   ].join("\n\n");
 }
