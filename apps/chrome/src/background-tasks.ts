@@ -1129,9 +1129,17 @@ async function readReadyBundle(
   let bundle = await read();
   for (let attempt = 0; attempt < 2; attempt++) {
     const maxWaitMs = Math.floor(deadline - performance.now());
+    // A heading alone, with nothing to follow, can still wait for its items.
+    const bare =
+      attempt === 0 &&
+      bundle !== null &&
+      bundle.kind !== "pdf" &&
+      bundle.compactText.length < 200 &&
+      !bundle.positions?.length &&
+      !bundle.tables.length;
     if (
       !bundle?.readiness ||
-      bundle.readiness.ready ||
+      (bundle.readiness.ready && !bare) ||
       bundle.challenge ||
       maxWaitMs < 500
     )
@@ -1141,7 +1149,7 @@ async function readReadyBundle(
       {
         quietMs: 350,
         maxWaitMs,
-        stillMs: 1_500,
+        stillMs: bare ? 2_500 : 1_500,
         waitForMutation: true,
         previousSignature: bundle.domSignature,
       },

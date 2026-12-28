@@ -768,6 +768,38 @@ for (const busy of [true, false]) {
   });
 }
 
+for (const { shows, script, text } of [
+  {
+    shows: "is read once its items come",
+    script: `setTimeout(() => document.querySelector("main").insertAdjacentHTML("beforeend", "<ul><li>Glass Kettle Qty 1 $32.00</li></ul>"), 1800)`,
+    text: "Glass Kettle",
+  },
+  { shows: "has no more is read as it is", script: "", text: "Delivered" },
+])
+  test(`an order page with only a heading that ${shows}`, async () => {
+    const harness = await launch("consented");
+    const url = "https://shop.example.com/orders/item-details";
+    try {
+      harness.mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await harness.serve(
+        url,
+        `<title>Order Details</title><main><p>Your Account > Your Orders > Order Details</p><h1>Synthetic Market delivery</h1><p>Delivered December 15</p></main><script>${script}</script>`,
+      );
+      queueRead(harness.mock, url, "shop.example.com");
+      await connect(harness);
+      await expect
+        .poll(() => harness.mock.results[0], { timeout: 10_000 })
+        .toMatchObject({
+          outcome: "completed",
+          observation: { text: expect.stringContaining(text) },
+        });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+
 test("Pi picks up sequential listing reads promptly after each report", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
