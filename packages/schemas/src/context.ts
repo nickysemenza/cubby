@@ -22,15 +22,21 @@ export type AuditChannel = z.infer<typeof auditChannelSchema>;
 
 /** Which workflow produced the write. Independent of identity and permissions. */
 export const writeSourceSchema = z.enum([
+  "chrome_capture",
+  "native_capture",
   "capture",
   "pi_repair",
+  "approved_repair",
   "repair_undo",
   "bank_booking",
 ]);
 export type WriteSource = z.infer<typeof writeSourceSchema>;
 export const writeSourceLabels: Record<WriteSource, string> = {
+  chrome_capture: "Chrome Capture",
+  native_capture: "Native Capture",
   capture: "Cubby Capture",
   pi_repair: "Pi automatic repair",
+  approved_repair: "Member-approved repair",
   repair_undo: "Repair undo",
   bank_booking: "Booked from bank charge",
 };

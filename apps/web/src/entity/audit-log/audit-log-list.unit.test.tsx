@@ -73,10 +73,10 @@ describe("AuditLogList", () => {
     const { entries } = auditLogListOut.parse({
       entries: [
         null,
-        "capture",
-        "capture",
+        "chrome_capture",
+        "chrome_capture",
         "pi_repair",
-        "bank_booking",
+        "approved_repair",
         "repair_undo",
       ].map((writeSource, index) => ({
         ...base,
@@ -95,9 +95,9 @@ describe("AuditLogList", () => {
       </>,
       { wrapper: harness.wrapper },
     );
-    expect(screen.getAllByText("Cubby Capture")).toHaveLength(2);
+    expect(screen.getAllByText("Chrome Capture")).toHaveLength(2);
     expect(screen.getByText("Pi automatic repair")).toBeVisible();
-    expect(screen.getByText("Booked from bank charge")).toBeVisible();
+    expect(screen.getByText("Member-approved repair")).toBeVisible();
     expect(screen.getByText("Repair undo")).toBeVisible();
     expect(screen.getByText("api")).toBeVisible();
   });

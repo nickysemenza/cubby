@@ -129,7 +129,7 @@ import { attachStagedMedia, kernelContext, kernelCreate } from "./staged-media";
 
 const gapLog = createLogger("purchase-gap");
 
-const actorFor = (member: CaptureMember, _request: Request) =>
+const actorFor = (member: CaptureMember) =>
   buildActorContext(member.userId, "api", {
     writeSource: "capture",
   });
@@ -710,9 +710,9 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    clip: async (grant, input, request) => {
+    clip: async (grant, input) => {
       const timing = phaseLog("clip");
-      const actor = actorFor(grant.member, request);
+      const actor = actorFor(grant.member);
       const handedOver = new Set<string>();
       try {
         return await handleClip(
@@ -837,8 +837,8 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    quickAction: async (grant, input, request) => {
-      const actor = actorFor(grant.member, request);
+    quickAction: async (grant, input) => {
+      const actor = actorFor(grant.member);
       if (input.action === "fill_charges") {
         const timing = phaseLog("fill charges");
         const work = fillCharges(db, grant, input, timing).finally(() =>

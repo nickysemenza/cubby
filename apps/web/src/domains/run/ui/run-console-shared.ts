@@ -163,7 +163,9 @@ export function unifiedRunCommands(
       controlAction: "cancel",
       label: "Stop run",
       preflight:
-        "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
+        run.status === "dispatch_failed"
+          ? "Cancels this Run permanently before the coordinator starts. Finished writes stay recorded."
+          : "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
       tone: "destructive",
       armed: true,
     });
