@@ -58,7 +58,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
     }
 
     private var headerRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             Text(section.title)
                 .font(place == .side ? .subheadline.weight(.semibold) : .headline)
                 .foregroundStyle(CubbyTokens.foreground)
@@ -71,6 +71,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
             Spacer(minLength: CubbyTokens.Space.xs)
             actions
         }
+        .frame(minHeight: 24)
     }
 
     private func foldedHeader(isExpanded: Binding<Bool>) -> some View {
@@ -566,6 +567,7 @@ struct RecordPageSectionView: View {
                 exactKeys: true,
                 rowSlice: factSlice,
                 showsUnrecordedSummary: showsUnrecordedSummary,
+                showsFieldIcons: false,
                 missingFieldChecks: missingFieldChecks
             )
             RecordPageSectionFrame(
@@ -745,7 +747,8 @@ struct RecordPageSectionView: View {
                             row: row,
                             keys: spec.contextFields,
                             exactKeys: true,
-                            showsUnrecordedSummary: false
+                            showsUnrecordedSummary: false,
+                            showsFieldIcons: false
                         )
                     }
                     relationRows(model: model)
@@ -998,13 +1001,36 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private var runWorkSection: some View {
         let purpose = row.raw["purpose"]?.stringValue ?? ""
-        let failureCode = row.raw["failureCode"]?.stringValue
-        let dispatchError = row.raw["dispatchError"]?.stringValue
-        let slots = orderedRunWorkSlots()
-        let visibleSlots = slots.filter { slot in
+        let isLive = section.opening == .live
+        let isEnded = RunWorkPresentation.isEnded(in: row.raw)
+        let failureNotice = RunWorkPresentation.failureNotice(in: row.raw)
+        let stallNotice = RunFieldPresentation.stallNotice(in: row.raw)
+        let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
+            in: row.raw, review: runSession?.review)
+        let showsRepairLink = purpose == "purchase_repair"
+        let declaredDraws =
+            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
+        let orderedSlots = RunWorkPresentation.orderedWorkSlots(
+            declaredDraws: declaredDraws, isLive: isLive)
+        let visibleSlots = orderedSlots.filter { slot in
             guard let presentation = reportBatch?.presentation(for: slot) else { return false }
-            return !presentation.blocks.isEmpty
+            let filtered = RunWorkPresentation.filterWorkReport(
+                slot: slot, report: presentation, isLive: isLive, isEnded: isEnded)
+            return !filtered.blocks.isEmpty
         }
+        let openWorkSlots = visibleSlots.filter { $0 == .runOpenWork }
+        let currentWorkSlots = visibleSlots.filter { $0 != .runOpenWork }
+        let directPurchases = RecordPageLoadStore.directRunPurchases(
+            from: connectedRecords?.preview)
+        let isStillLoading =
+            reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false
+        let hasWorkContent =
+            failureNotice != nil
+            || stallNotice != nil
+            || showsPhotoProgress
+            || showsRepairLink
+            || !visibleSlots.isEmpty
+            || !directPurchases.isEmpty
 
         RecordPageSectionFrame(
             section: section,
@@ -1019,34 +1045,14 @@ struct RecordPageSectionView: View {
             EmptyView()
         } content: {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                if let stallNotice = RunFieldPresentation.stallNotice(in: row.raw) {
-                    RunStallBannerView(notice: stallNotice)
-                }
-
-                if purpose == "photo_inventory" {
-                    if let runSession {
-                        RunPhotoProgressContent(runID: row.id, session: runSession)
-                    }
-                    handoffRow(
-                        label: "Review photo groups on web",
-                        sectionKey: RecordSectionKey.Run.work
-                    )
-                }
-
-                if (failureCode != nil && !(failureCode?.isEmpty ?? true))
-                    || (dispatchError != nil && !(dispatchError?.isEmpty ?? true))
-                {
+                // 1. Needs you: failure notice first (sentence case), then stuck/waiting, then open work.
+                if let failureNotice {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        if let failureCode, !failureCode.isEmpty {
-                            Label(
-                                failureCode.replacingOccurrences(of: "_", with: " ").capitalized,
-                                icon: .warning
-                            )
+                        Label(failureNotice.title, icon: .warning)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(CubbyTokens.destructive)
-                        }
-                        if let dispatchError, !dispatchError.isEmpty {
-                            Text(dispatchError)
+                        if let detail = failureNotice.detail {
+                            Text(detail)
                                 .font(.caption)
                                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                                 .textSelection(.enabled)
@@ -1058,40 +1064,76 @@ struct RecordPageSectionView: View {
                         RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
                             .fill(CubbyTokens.destructiveSurface)
                     )
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("run.work.failureNotice")
                 }
 
-                if purpose == "purchase_repair" {
+                if let stallNotice {
+                    RunStallBannerView(notice: stallNotice)
+                }
+
+                ForEach(openWorkSlots, id: \.self) { slot in
+                    ReportDetailSlot(
+                        slot: slot,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue,
+                        hidesWhenEmpty: true,
+                        transform: {
+                            RunWorkPresentation.filterWorkReport(
+                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                        }
+                    )
+                }
+
+                // 2. Current work: photo processing (only when active or has photos), repair link,
+                // and filtered work slots (never `run.results`, execution IDs, or empty states).
+                if showsPhotoProgress {
+                    if let runSession {
+                        RunPhotoProgressContent(runID: row.id, session: runSession)
+                    }
+                    handoffRow(
+                        label: "Review photo groups on web",
+                        sectionKey: RecordSectionKey.Run.work
+                    )
+                }
+
+                if showsRepairLink {
                     handoffRow(
                         label: "Open browser repair on web",
                         sectionKey: RecordSectionKey.Run.work
                     )
                 }
 
-                if !visibleSlots.isEmpty {
-                    ForEach(visibleSlots, id: \.self) { slot in
-                        ReportDetailSlot(
-                            slot: slot,
-                            id: row.id,
-                            host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                            shownStatus: row.raw["status"]?.stringValue
-                        )
-                    }
-                } else if let reportBatch, !reportBatch.isLoaded && reportBatch.loadError == nil {
-                    LoadingIndicator(label: "Loading run work")
-                } else if purpose != "photo_inventory"
-                    && purpose != "purchase_repair"
-                    && (failureCode?.isEmpty ?? true)
-                    && (dispatchError?.isEmpty ?? true)
-                    && RunFieldPresentation.stallNotice(in: row.raw) == nil
-                    && RecordPageLoadStore.directRunPurchases(from: connectedRecords?.preview).isEmpty
-                {
-                    emptyLine("No work recorded for this run yet.")
+                ForEach(currentWorkSlots, id: \.self) { slot in
+                    ReportDetailSlot(
+                        slot: slot,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue,
+                        hidesWhenEmpty: true,
+                        transform: {
+                            RunWorkPresentation.filterWorkReport(
+                                slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                        }
+                    )
                 }
 
-                let directPurchases = RecordPageLoadStore.directRunPurchases(
-                    from: connectedRecords?.preview)
+                if !hasWorkContent && isStillLoading {
+                    LoadingIndicator(label: "Loading run work")
+                }
+
+                // 3. Outcome: affected purchases, or one-line outcome when finished work is empty.
                 if !directPurchases.isEmpty {
                     RunAffectedPurchasesView(purchases: directPurchases)
+                } else if !hasWorkContent && !isStillLoading,
+                    let outcome = RunWorkPresentation.emptyWorkOutcome(in: row.raw)
+                {
+                    Text(outcome)
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("run.work.outcome")
                 }
             }
         }
@@ -1193,7 +1235,8 @@ struct RecordPageSectionView: View {
                         slot: .runDiagnostics,
                         id: row.id,
                         host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue
+                        shownStatus: row.raw["status"]?.stringValue,
+                        transform: RunTelemetryPresentation.formatDiagnostics
                     )
                 }
                 ReportDetailSlot(
@@ -1222,42 +1265,12 @@ struct RecordPageSectionView: View {
                         row: row,
                         keys: fieldKeys,
                         exactKeys: true,
-                        showsUnrecordedSummary: false
+                        showsUnrecordedSummary: false,
+                        showsFieldIcons: false
                     )
                 }
             }
         }
-    }
-
-    private func orderedRunWorkSlots() -> [ReportSlot] {
-        let declared =
-            descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
-        let declaredSlots = declared.compactMap { output -> ReportSlot? in
-            guard output.hasPrefix("report:") else { return nil }
-            let raw = String(output.dropFirst("report:".count))
-            guard !raw.isEmpty else { return nil }
-            return ReportSlot(rawValue: raw)
-        }
-        let preferredOrder: [ReportSlot] =
-            if section.opening == .live {
-                [
-                    .runOpenWork, .runLiveProgress, .runImportProgressLive, .runSteps,
-                    .runResults, .runImportStats, .runImportPurchases, .runImportPreparedOrders,
-                    .runImportTargets,
-                ]
-            } else {
-                [
-                    .runResults, .runOpenWork, .runImportStats, .runImportPurchases,
-                    .runImportPreparedOrders, .runImportTargets, .runImportProgressStopped,
-                    .runSteps, .runLiveProgress,
-                ]
-            }
-        let declaredSet = Set(declaredSlots)
-        var ordered = preferredOrder.filter { declaredSet.contains($0) }
-        for slot in declaredSlots where !ordered.contains(slot) {
-            ordered.append(slot)
-        }
-        return ordered
     }
 
     private func firstReportSlot(in section: DetailPagePlanner.PlannedSection) -> ReportSlot? {
@@ -1300,7 +1313,6 @@ struct RecordPageSectionView: View {
                 RecordPageLoadStore.filterConnectedPreviewViews(descriptor: descriptor, preview: $0)
             } ?? []
         let total = filteredViews.reduce(0) { $0 + $1.totalCount }
-        let graphTotal = (connectedRecords?.preview?.views ?? []).reduce(0) { $0 + $1.totalCount }
         let countSummary: String? =
             total > 0
             ? "\(ValueFormat.count(total)) · \(ValueFormat.count(filteredViews.count)) \(filteredViews.count == 1 ? "type" : "types")"
@@ -1329,24 +1341,25 @@ struct RecordPageSectionView: View {
                     )
                 }
             }
-            if sampleItems.isEmpty {
+            let visibleItems = Array(sampleItems.prefix(8))
+            if visibleItems.isEmpty {
                 emptyLine("No direct connections outside existing sections.")
             } else {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        ForEach(Array(sampleItems.prefix(8)), id: \.self) { ref in
+                        ForEach(visibleItems, id: \.self) { ref in
                             RecordReferenceLink(ref: ref, style: .chip)
                                 .font(.caption)
                         }
                     }
-                    if graphTotal > 0 {
+                    if total > visibleItems.count {
                         Button {
                             onOpenConnections()
                         } label: {
-                            Text("All \(ValueFormat.count(graphTotal)) in graph →")
+                            Text("All \(ValueFormat.count(total)) →")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(CubbyTokens.interaction)
-                                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                .padding(.vertical, 2)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -1381,7 +1394,7 @@ struct RecordPageSectionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTokens.interaction)
                 .buttonStyle(.plain)
-                .frame(minHeight: CubbyTokens.hitTarget)
+                .padding(.vertical, 2)
                 .accessibilityIdentifier("recordPage.photos.showAll")
             }
         } content: {
@@ -1515,7 +1528,7 @@ struct RecordPageSectionView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .frame(minHeight: CubbyTokens.hitTarget)
+            .padding(.vertical, 2)
             .accessibilityLabel("View all \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
         }

@@ -294,7 +294,7 @@ struct RecordPageTests {
         let notice = try #require(RunFieldPresentation.stallNotice(in: zeroRaw))
         #expect(notice.title == "Run is stuck")
         #expect(notice.reason.contains("15 minutes"))
-        #expect(notice.nextStep?.contains("Pause or Wake now") == true)
+        #expect(notice.nextStep?.contains("Pause or Wake now above") == true)
 
         let pricedRaw: JSONValue = [
             "id": "RUN-COST1",
@@ -307,6 +307,188 @@ struct RecordPageTests {
         #expect(RunFieldPresentation.hasAiCost(in: pricedRaw) == true)
         #expect(RunFieldPresentation.aiCostLabel(in: pricedRaw) == "$0.0042")
         #expect(RunFieldPresentation.purchaseRef(in: pricedRaw)?.id == "PUR-4444")
+    }
+
+    @Test("Run Work excludes results, execution IDs, loose stop buttons, empty lines, and unknown ETA noise")
+    func runWorkFiltersOutNoiseAndDuplicates() throws {
+        let slots = RunWorkPresentation.orderedWorkSlots(
+            declaredDraws: [
+                "report:run.results",
+                "report:run.open-work",
+                "report:run.live-progress",
+                "report:run.steps",
+            ],
+            isLive: true
+        )
+        #expect(!slots.contains(.runResults))
+        #expect(slots.first == .runOpenWork)
+
+        let livePayload = Data(
+            """
+            {
+              "blocks": [
+                {
+                  "kind": "progress",
+                  "label": "Reviewing images",
+                  "processed": 0,
+                  "total": 3,
+                  "summary": "0 / 3 images · 0 failed",
+                  "detail": "Running · 0% · 3 images left · Active work remaining unknown · collecting progress intervals"
+                },
+                { "kind": "note", "text": "Working…", "strong": true },
+                { "kind": "note", "text": "Updating live" },
+                {
+                  "kind": "records",
+                  "title": "Execution",
+                  "rows": [{
+                    "entity": null,
+                    "id": "exec-1",
+                    "title": "Attempt 1 · run:6e7b3d10-6f1b-4b14-b486-7be6d65c8029",
+                    "trailing": null,
+                    "commands": [{
+                      "id": "cancel",
+                      "label": "Stop run",
+                      "prominent": false,
+                      "confirm": "Stop this run?",
+                      "request": {
+                        "kind": "operation",
+                        "operation": "run.command",
+                        "body": {}
+                      }
+                    }]
+                  }],
+                  "empty": "None"
+                },
+                {
+                  "kind": "records",
+                  "rows": [],
+                  "empty": "Waiting for the first progress update…"
+                },
+                {
+                  "kind": "stats",
+                  "title": "Changed by this Run",
+                  "figures": [{ "label": "Records", "value": 0, "format": "count", "text": "0" }]
+                }
+              ],
+              "live": true,
+              "status": "running"
+            }
+            """.utf8)
+        let liveReport = ReportPresentation(try JSONDecoder().decode(EntityReportOut.self, from: livePayload))
+        let filteredLive = RunWorkPresentation.filterWorkReport(
+            slot: .runLiveProgress, report: liveReport, isLive: true, isEnded: false)
+        #expect(filteredLive.blocks.count == 1)
+        if case .progress(let progress) = filteredLive.blocks.first {
+            #expect(progress.label == "Reviewing images")
+            #expect(!progress.detail.contains("Active work remaining unknown"))
+            #expect(!progress.detail.contains("collecting progress intervals"))
+            #expect(progress.detail == "0% · 3 images left")
+        } else {
+            Issue.record("Expected single cleaned progress block")
+        }
+
+        let finishedZeroPayload = Data(
+            """
+            {
+              "blocks": [
+                {
+                  "kind": "progress",
+                  "label": "Purchase repair",
+                  "processed": 0,
+                  "total": 0,
+                  "summary": "0 / 0 operations · 0 failed",
+                  "detail": "Completed · Phase complete"
+                },
+                { "kind": "note", "text": "Run completed", "strong": true },
+                {
+                  "kind": "records",
+                  "rows": [],
+                  "empty": "No retained import reviews."
+                }
+              ],
+              "live": false,
+              "status": "completed"
+            }
+            """.utf8)
+        let finishedReport = ReportPresentation(
+            try JSONDecoder().decode(EntityReportOut.self, from: finishedZeroPayload))
+        let filteredFinished = RunWorkPresentation.filterWorkReport(
+            slot: .runLiveProgress, report: finishedReport, isLive: false, isEnded: true)
+        #expect(filteredFinished.blocks.isEmpty)
+
+        let finishedRow: JSONValue = [
+            "id": "RUN-DONE1",
+            "status": "completed",
+            "outcomeLine": "3 orders imported · 1 updated",
+        ]
+        #expect(RunWorkPresentation.emptyWorkOutcome(in: finishedRow) == "3 orders imported · 1 updated")
+    }
+
+    @Test("Run failure uses sentence case and suppresses empty photo upload counts on failed runs")
+    func runFailureSentenceCaseAndPhotoSuppression() throws {
+        let failedRaw: JSONValue = [
+            "id": "RUN-FAIL1",
+            "purpose": "photo_inventory",
+            "status": "failed",
+            "failureCode": "agent_failed",
+            "dispatchError": "Synthetic failure",
+        ]
+        let notice = try #require(RunWorkPresentation.failureNotice(in: failedRaw))
+        #expect(notice.title == "Agent stopped with an error")
+        #expect(notice.detail == "Synthetic failure")
+        #expect(RunWorkPresentation.shouldShowPhotoProgress(in: failedRaw, review: nil) == false)
+
+        let unknownCodeRaw: JSONValue = [
+            "id": "RUN-FAIL2",
+            "status": "failed",
+            "failureCode": "custom_worker_timeout",
+        ]
+        #expect(
+            RunWorkPresentation.failureNotice(in: unknownCodeRaw)?.title
+                == "Custom worker timeout")
+
+        let activePhotoRaw: JSONValue = [
+            "id": "RUN-LIVE1",
+            "purpose": "photo_inventory",
+            "status": "running",
+        ]
+        #expect(RunWorkPresentation.shouldShowPhotoProgress(in: activePhotoRaw, review: nil) == true)
+    }
+
+    @Test("Run commands appear in exactly one place: action bar first, overflow and cancel in More")
+    func runCommandPlacementPartitionsWithoutDuplicates() throws {
+        let commands: [RunCommand] = [
+            RunCommand(
+                id: "pause", label: "Pause", description: "Pause", tone: .outline, confirm: false,
+                revision: "r1"),
+            RunCommand(
+                id: "wake_now", label: "Wake now", description: "Wake", tone: .outline,
+                confirm: true, revision: "r1"),
+            RunCommand(
+                id: "retry_dispatch", label: "Retry dispatch", description: "Retry",
+                tone: .primary, confirm: true, revision: "r1"),
+            RunCommand(
+                id: "restart", label: "Restart", description: "Restart", tone: .outline,
+                confirm: true, revision: "r1"),
+            RunCommand(
+                id: "cancel", label: "Stop run", description: "Stop", tone: .destructive,
+                confirm: true, revision: "r1"),
+        ]
+        let partition = RunCommandPlacement.partition(commands, barLimit: 3)
+        #expect(partition.bar.map(\.id) == ["pause", "wake_now", "retry_dispatch"])
+        #expect(partition.menu.map(\.id) == ["restart", "cancel"])
+        #expect(Set(partition.bar.map(\.id)).isDisjoint(with: Set(partition.menu.map(\.id))))
+        #expect(
+            Set(partition.bar.map(\.id) + partition.menu.map(\.id)) == Set(commands.map(\.id)))
+    }
+
+    @Test("Telemetry humanizes raw log event names and source labels")
+    func telemetryHumanizesEventNamesAndSources() throws {
+        #expect(RunTelemetryPresentation.humanizeEventName("run.started") == "Run started")
+        #expect(RunTelemetryPresentation.humanizeEventName("agent.ai_call_failed") == "Agent AI call failed")
+        #expect(RunTelemetryPresentation.humanizeSource("run") == "Run log")
+        #expect(RunTelemetryPresentation.humanizeSource("server") == "Server log")
+        #expect(RunTelemetryPresentation.humanizeSource("mac") == "Mac log")
     }
 
     @Test("Run poll tick does not refetch the whole record when status is unchanged")

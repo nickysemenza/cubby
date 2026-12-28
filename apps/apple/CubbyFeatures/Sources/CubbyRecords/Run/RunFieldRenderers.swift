@@ -129,14 +129,21 @@ enum RunFieldPresentation {
 
         let nextStep: String?
         if stalled {
-            let commands = RunCommand.decodeList(from: raw)
+            let partition = RunCommandPlacement.partition(RunCommand.decodeList(from: raw))
+            let barCommands = partition.bar
                 .filter { stallHeaderCommandIDs.contains($0.id) }
                 .map(\.label)
-            if commands.isEmpty {
-                nextStep = "Open Telemetry to inspect the last recorded step."
-            } else {
+            let menuCommands = partition.menu
+                .filter { stallHeaderCommandIDs.contains($0.id) }
+                .map(\.label)
+            if !barCommands.isEmpty {
                 nextStep =
-                    "Use \(commands.joined(separator: " or ")) in the header, or open Telemetry to inspect the last recorded step."
+                    "Use \(barCommands.joined(separator: " or ")) above, or open Telemetry to inspect the last recorded step."
+            } else if !menuCommands.isEmpty {
+                nextStep =
+                    "Use \(menuCommands.joined(separator: " or ")) in the More menu, or open Telemetry to inspect the last recorded step."
+            } else {
+                nextStep = "Open Telemetry to inspect the last recorded step."
             }
         } else {
             nextStep = nil

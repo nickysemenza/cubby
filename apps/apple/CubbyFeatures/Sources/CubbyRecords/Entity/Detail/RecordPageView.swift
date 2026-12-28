@@ -395,11 +395,11 @@ struct RecordPageContent: View {
         .id(DetailPagePlanner.headerID)
     }
 
-    /// Run's action bar drawn strictly from server-provided `availableCommands` (non-destructive
-    /// commands in the bar; destructive commands live in More).
+    /// Run's action bar drawn strictly from server-provided `availableCommands` via
+    /// `RunCommandPlacement.partition` so bar buttons are never repeated in the More menu.
     @ViewBuilder
     private var runActionBar: some View {
-        let barCommands = Array(runCommands.filter { $0.tone != .destructive }.prefix(4))
+        let barCommands = RunCommandPlacement.partition(runCommands).bar
         if !barCommands.isEmpty {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(barCommands) { command in

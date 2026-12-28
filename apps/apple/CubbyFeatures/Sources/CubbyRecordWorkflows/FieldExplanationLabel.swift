@@ -4,6 +4,18 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
+private struct ShowsFieldLabelIconsKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False in narrow side-column fact cards where decorative per-field icons add visual noise.
+    package var showsFieldLabelIcons: Bool {
+        get { self[ShowsFieldLabelIconsKey.self] }
+        set { self[ShowsFieldLabelIconsKey.self] = newValue }
+    }
+}
+
 /// A manifest-owned explanation affordance shared by every generated detail field. On Mac,
 /// resting the pointer on it reads the value and where it came from, and a click opens the
 /// inspector; on touch the row's long press does.
@@ -18,6 +30,7 @@ package struct FieldExplanationLabel: View {
     var raw: JSONValue? = nil
     /// False where the label already has a click of its own (a disclosure).
     var opensOnClick = true
+    @Environment(\.showsFieldLabelIcons) private var showsFieldLabelIcons
     package init(
         field: FieldDescriptor, subject: EntityRef, labelOverride: String? = nil, emptyLabel: Bool = false,
         surface: String = "detail", iconOnly: Bool = false, raw: JSONValue? = nil,
@@ -38,8 +51,10 @@ package struct FieldExplanationLabel: View {
         Group {
             if iconOnly {
                 Text("")
-            } else {
+            } else if showsFieldLabelIcons {
                 AttributeLabel(labelOverride ?? field.label, icon: field.icon)
+            } else {
+                Text(labelOverride ?? field.label)
             }
         }
         .foregroundStyle(emptyLabel ? .secondary : .primary)

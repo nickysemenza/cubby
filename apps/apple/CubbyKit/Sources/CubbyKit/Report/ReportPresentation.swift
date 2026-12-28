@@ -80,7 +80,7 @@ public struct ReportPresentation: Hashable, Sendable {
         public var id: Int
         public let entity: EntityKey?
         public let recordID: String?
-        public let title: String
+        public var title: String
         public let trailing: String?
         public let imageURL: URL?
         public let at: Date?
@@ -99,7 +99,7 @@ public struct ReportPresentation: Hashable, Sendable {
         /// The row's state, then its toned chips (a run's approvals, findings and operations).
         public let badges: [Status]
         /// The row's text: an untoned line is its result, `muted` lines are evidence.
-        public let lines: [Line]
+        public var lines: [Line]
         /// Raw material kept out of the way (an operation's arguments).
         public let detailLabel: String?
         public let detailText: String?
@@ -209,10 +209,17 @@ public struct ReportPresentation: Hashable, Sendable {
     }
 
     public struct Line: Hashable, Sendable {
-        public let text: String
+        public var text: String
         public let tone: Tone?
         public var ref: Ref? = nil
         public var url: URL? = nil
+
+        public init(text: String, tone: Tone? = nil, ref: Ref? = nil, url: URL? = nil) {
+            self.text = text
+            self.tone = tone
+            self.ref = ref
+            self.url = url
+        }
     }
 
     public struct ListLink: Hashable, Sendable {
@@ -236,7 +243,7 @@ public struct ReportPresentation: Hashable, Sendable {
         public var listLink: ListLink? = nil
         public var connectionSource: EntityRef? = nil
         public var connectionViewKey: String? = nil
-        public let rows: [RecordRow]
+        public var rows: [RecordRow]
         public let empty: String
         public let actions: [CollectionActionID]
         /// Large for evidence photos that must stay legible (a package label).
@@ -286,8 +293,18 @@ public struct ReportPresentation: Hashable, Sendable {
         public let label: String
         public let processed: Double
         public let total: Double?
-        public let summary: String
-        public let detail: String
+        public var summary: String
+        public var detail: String
+
+        public init(
+            label: String, processed: Double, total: Double?, summary: String, detail: String
+        ) {
+            self.label = label
+            self.processed = processed
+            self.total = total
+            self.summary = summary
+            self.detail = detail
+        }
     }
 
     public enum Block: Hashable, Sendable {
@@ -301,6 +318,13 @@ public struct ReportPresentation: Hashable, Sendable {
     }
 
     public private(set) var blocks: [Block]
+
+    /// Returns a copy of this presentation with `blocks` replaced (preserving status/live/glance).
+    public func replacingBlocks(_ newBlocks: [Block]) -> ReportPresentation {
+        var copy = self
+        copy.blocks = newBlocks
+        return copy
+    }
 
     /// The number behind the stats figure the server named `key` (nil when absent or unknown).
     public func figureValue(_ key: String) -> Double? {

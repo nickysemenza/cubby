@@ -31,6 +31,10 @@ package struct ReportDetailSlot: View {
     package var shownStatus: String?
     /// Set when the slot draws as one cell of the record's glance grid.
     package var glance: Glance?
+    /// Optional pure presentation transform (e.g. Run Work filtering or Telemetry wording).
+    package var transform: ((ReportPresentation) -> ReportPresentation)?
+    /// When true, renders nothing instead of an "Empty / No items" placeholder when no blocks remain.
+    package var hidesWhenEmpty: Bool
 
     package struct Glance {
         package let cellID: String
@@ -52,20 +56,27 @@ package struct ReportDetailSlot: View {
         id: String,
         host: ReportHost? = nil,
         shownStatus: String? = nil,
-        glance: Glance? = nil
+        glance: Glance? = nil,
+        hidesWhenEmpty: Bool = false,
+        transform: ((ReportPresentation) -> ReportPresentation)? = nil
     ) {
         self.slot = slot
         self.id = id
         self.host = host
         self.shownStatus = shownStatus
         self.glance = glance
+        self.hidesWhenEmpty = hidesWhenEmpty
+        self.transform = transform
     }
 
     package var body: some View {
         Group {
             if let model {
-                ReportSlotContent(model: model, host: host, glance: glance)
-                    .id("\(slot.rawValue)|\(id)")
+                ReportSlotContent(
+                    model: model, host: host, glance: glance,
+                    hidesWhenEmpty: hidesWhenEmpty, transform: transform
+                )
+                .id("\(slot.rawValue)|\(id)")
             } else if let glance {
                 GlanceCell(label: glance.label, icon: .breakdown) {
                     LoadingIndicator(label: "Loading \(glance.label)")
@@ -111,6 +122,8 @@ private struct ReportSlotContent: View {
     let model: ReportSlotModel
     let host: ReportHost?
     var glance: ReportDetailSlot.Glance?
+    var hidesWhenEmpty = false
+    var transform: ((ReportPresentation) -> ReportPresentation)?
     @Environment(AppModel.self) private var appModel
 
     /// A report the server gave no figure for keeps its informational blocks and a full row.
@@ -161,7 +174,10 @@ private struct ReportSlotContent: View {
                         CompactReportBlocksView(report: presentation)
                     }
                 } else {
-                    ReportBlocksView(report: presentation, host: host, model: model)
+                    let displayReport = transform?(presentation) ?? presentation
+                    if !hidesWhenEmpty || !displayReport.blocks.isEmpty {
+                        ReportBlocksView(report: displayReport, host: host, model: model)
+                    }
                 }
                 if let failure = model.failure {
                     InlineLoadFailure(message: failure) { await model.refresh() }

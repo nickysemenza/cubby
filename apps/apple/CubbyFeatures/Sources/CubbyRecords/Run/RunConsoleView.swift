@@ -300,8 +300,9 @@ package struct RunConsoleView: View {
 
     @ViewBuilder
     private func moreMenu(row: EntityRow, commands: [RunCommand]) -> some View {
-        let nonDestructive = commands.filter { $0.tone != .destructive }
-        let destructive = commands.filter { $0.tone == .destructive }
+        let menuCommands = RunCommandPlacement.partition(commands).menu
+        let nonDestructive = menuCommands.filter { $0.tone != .destructive }
+        let destructive = menuCommands.filter { $0.tone == .destructive }
 
         if !nonDestructive.isEmpty {
             Section {

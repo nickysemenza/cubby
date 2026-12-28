@@ -83,7 +83,7 @@ struct CategorySpendingSection: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(CubbyTokens.interaction)
         .buttonStyle(.plain)
-        .frame(minHeight: CubbyTokens.hitTarget)
+        .padding(.vertical, 2)
         .contentShape(Rectangle())
         .accessibilityLabel("Change spending")
         .accessibilityIdentifier("detail.productCategory.spending.change")

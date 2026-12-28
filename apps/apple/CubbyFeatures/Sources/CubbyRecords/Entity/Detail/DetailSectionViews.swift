@@ -105,9 +105,13 @@ struct EntityHeroView<Actions: View>: View {
     }
 
     /// Without a photo, the iPhone title leads unless the record has an image or emoji of its
-    /// own; iPad and Mac keep the entity glyph beside the title.
+    /// own; iPad and Mac keep the entity glyph beside the title, except on Runs which lead with
+    /// their purpose pill instead of a generic box placeholder.
     private var showsPlaceholder: Bool {
-        media == .side || row.imageURL != nil || descriptor.recordEmoji(in: row) != nil
+        if descriptor.key == .run && row.imageURL == nil && descriptor.recordEmoji(in: row) == nil {
+            return false
+        }
+        return media == .side || row.imageURL != nil || descriptor.recordEmoji(in: row) != nil
     }
 
     /// The empty hero's quiet invitation: a dashed tile with the camera glyph, opening the picker.
@@ -497,6 +501,8 @@ struct FieldsSectionView: View {
     var rowSlice: Range<Int>? = nil
     /// Whether to show the folded "N not recorded" disclosure after visible rows.
     var showsUnrecordedSummary = true
+    /// Whether to show decorative per-field label icons (false in side-column fact cards).
+    var showsFieldIcons = true
     /// Open quality checks keyed by field key so missing facts show once in their own row.
     var missingFieldChecks: [String: DetailQualityModel.Check] = [:]
     @Environment(AppModel.self) private var appModel
@@ -525,10 +531,11 @@ struct FieldsSectionView: View {
                         }
                         fieldRowWithResolutionActions(field)
                             .font(.subheadline)
-                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .padding(.vertical, CubbyTokens.Space.sm)
                             .navigationLinkIndicatorVisibility(.hidden)
                     }
                 }
+                .environment(\.showsFieldLabelIcons, showsFieldIcons)
             } else {
                 ForEach(rows, id: \.key) { field in
                     if isCompact(field) {
@@ -601,7 +608,10 @@ struct FieldsSectionView: View {
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
             }
-            .frame(minHeight: isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
+            .frame(
+                minHeight: exactKeys
+                    ? 24 : (isInteractive(field) ? CubbyTokens.touchTarget : listRowMinimumHeight)
+            )
             .modifier(inlineEntry(field))
             .modifier(
                 FieldExplanationPresenter(
@@ -771,13 +781,21 @@ struct FieldsSectionView: View {
             LabeledContent {
                 OpenOnWebButton(target: handoff.target(key: descriptor.key, id: row.id), label: handoff.label)
             } label: {
-                AttributeLabel(field.label, icon: field.icon)
+                if showsFieldIcons {
+                    AttributeLabel(field.label, icon: field.icon)
+                } else {
+                    Text(field.label)
+                }
             }
         } else if let reason = field.displayApplicabilityRefusal(in: row.raw) {
             LabeledContent {
                 inapplicableValue(field, reason: reason)
             } label: {
-                AttributeLabel(field.label, icon: field.icon)
+                if showsFieldIcons {
+                    AttributeLabel(field.label, icon: field.icon)
+                } else {
+                    Text(field.label)
+                }
             }
         } else if field.reference?.multiple == true {
             RecordReferenceList(
