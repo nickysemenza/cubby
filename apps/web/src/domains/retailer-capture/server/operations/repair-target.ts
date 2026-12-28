@@ -152,6 +152,8 @@ export type RepairDispatch = {
   confirmed?: "check" | "save";
   /** Another part of the question links the same address. */
   shared?: boolean;
+  /** The question was raised because another item on the purchase shared its title. */
+  sameTitle?: boolean;
 };
 /**
  * Authorize the caller's private repair in a transaction and work inside it.
@@ -199,7 +201,13 @@ export const namesNoPurchase = (
 export async function lockRepairRun(
   tx: Database,
   actor: ActorContext,
-  { runId, generation, confirmed, shared = false }: RepairDispatch,
+  {
+    runId,
+    generation,
+    confirmed,
+    shared = false,
+    sameTitle = false,
+  }: RepairDispatch,
   {
     capability,
     byReceipt = false,
@@ -236,7 +244,7 @@ export async function lockRepairRun(
       (saved.enrichOnly && saved.targets.length > 0))
   )
     throw repairUnauthorized("A saved page does not allow this change.");
-  return { loaded, generation, confirmed, shared };
+  return { loaded, generation, confirmed, shared, sameTitle };
 }
 
 /** {@link lockRepairRun} with the target Purchase, also under lock. */

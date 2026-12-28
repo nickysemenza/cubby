@@ -188,6 +188,9 @@ const write = (
     runId: parseEntityId("run", ask.runId),
     generation: ask.generation,
     shared: ask.shared,
+    sameTitle: ask.reason.includes(
+      "Another item on this purchase has the same title.",
+    ),
     confirmed,
   };
   const request = {

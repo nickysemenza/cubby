@@ -366,14 +366,17 @@ async function linkLine(
   const saved = await openLine(tx, target.id, line);
   const others = saved.others.map(({ name }) => name);
   // The line keeps its cut name, by which the order's next mail finds it.
-  // Keep same-title doubt active even after the twin item is linked, so
-  // answering the first twin does not invalidate the sibling's question digest.
+  // Keep same-title doubt active only while re-checking an ask raised with it,
+  // so answering the first twin does not invalidate the sibling's digest
+  // without changing what repair Runs do on already-linked twins.
   const item = {
     ...saved,
     name: uncutTitle(cited.page, saved.name, others),
     doubt:
       saved.doubt ??
-      (saved.others.some(
+      (scope.sameTitle &&
+      !saved.productId &&
+      saved.others.some(
         (other) => foldTitle(other.name) === foldTitle(saved.name),
       )
         ? "Another item on this purchase has the same title."

@@ -1417,6 +1417,57 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         expect(await q().$count(browserProductEvidence)).toBe(0);
       });
 
+      it("still links the second twin automatically once the first twin has a Product", async () => {
+        const { home, codes, link } = await itemized(["Pine mug", "Pine mug"], {
+          page: orderPage("Pine mug\nPine mug", { links: [] }),
+        });
+        const cup = await stocked(home, "Pine mug");
+        await updateExpense(ctx.db, codes[0]!, { productId: cup }, ctx.actor);
+        expect(
+          reasons(
+            await link([
+              { expenseShortcode: codes[1]!, choices: [{ existing: cup }] },
+            ]),
+          ),
+        ).toEqual(["applied"]);
+        expect(await linkOf(codes[1]!)).toBe(cup);
+        expect(await questions(home)).toEqual([]);
+      });
+
+      it("clears the shared flag when a later Run asks about a different listing", async () => {
+        const item = await itemized(["Pine mug", "Oak tray"], {
+          page: orderPage("Pine mug", { links: [listed()] }),
+        });
+        const { home, target } = item;
+        const [mug, tray] = item.codes;
+        const cup = await stocked(home, "Blue mug");
+        const board = await stocked(home, "Red cup");
+        await item.link([
+          { expenseShortcode: mug!, choices: [{ existing: cup }] },
+        ]);
+        await over(item);
+        const sharedRun = await repairRun(home, target, {
+          page: orderPage("Oak tray", {
+            links: [listed(LISTING, "Oak tray")],
+          }),
+        });
+        await sharedRun.link([
+          { expenseShortcode: tray!, choices: [{ existing: board }] },
+        ]);
+        await over(sharedRun);
+        const moved = `${LISTING}-unique`;
+        const movedRun = await repairRun(home, target, {
+          page: orderPage("Pine mug", { links: [listed(moved)] }),
+        });
+        await movedRun.link([
+          { expenseShortcode: mug!, choices: [{ existing: cup }] },
+        ]);
+        const mugQ = byTitle(await questions(home, target), "Pine mug")!;
+        await answer(home, mugQ.id, choiceOf(mugQ, "Use Blue mug"));
+        expect(await linkOf(mug!)).toBe(cup);
+        expect(await q().$count(browserProductEvidence)).toBe(1);
+      });
+
       it("states another Product's code when both Products are offered", async () => {
         const { home, code, link } = await itemized(
           undefined,

@@ -150,10 +150,7 @@ export async function askMember(
   )
     return true;
   const siblings = memberRows.filter(({ ask: one }) => one.slot !== ask.slot);
-  const incoming: RepairAsk = sameSlot.some(({ ask: one }) => one.shared)
-    ? { ...ask, shared: true }
-    : ask;
-  const all = markShared([...siblings.map(({ ask: one }) => one), incoming]);
+  const all = markShared([...memberRows.map(({ ask: one }) => one), ask]);
   const bySlot = new Map(all.map((one) => [one.slot, one]));
   for (const { row, ask: prev } of siblings) {
     const updated = bySlot.get(prev.slot);

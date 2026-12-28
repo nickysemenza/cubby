@@ -72,8 +72,10 @@ FROM "NeedsYouQuestion" q
 CROSS JOIN LATERAL jsonb_array_elements(q."metadata"->'repairAsks') AS ask
 WHERE q."status" = 'open'
   AND jsonb_typeof(q."metadata"->'repairAsks') = 'array'
-  AND jsonb_typeof(ask->'choices') = 'array'
-  AND jsonb_array_length(ask->'choices') > 0;
+  AND CASE
+    WHEN jsonb_typeof(ask->'choices') = 'array' THEN jsonb_array_length(ask->'choices') > 0
+    ELSE false
+  END;
 --> statement-breakpoint
 UPDATE "NeedsYouQuestion"
 SET "status" = 'dismissed', "updatedAt" = now()
