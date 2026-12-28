@@ -1087,7 +1087,7 @@ export function MealDependencyTree({
           {table.getRowModel().rows.map((row) => {
             const drawn = (id: string) => {
               const cell = row
-                .getAllCells()
+                .getVisibleCells()
                 .find(({ column }) => column.id === id);
               return cell
                 ? flexRender(cell.column.columnDef.cell, cell.getContext())
