@@ -299,7 +299,7 @@ package struct PhotoBatch: View {
 package struct PhotoPreview: View {
     package let photos: [PhotoAttachment]
     @State private var index: Int
-    @State private var showCutout = false
+    @State private var showCutout: Bool
     @State private var zoomScale: CGFloat = 1
     @State private var steadyZoomScale: CGFloat = 1
     @State private var showingImageChain = false
@@ -308,12 +308,13 @@ package struct PhotoPreview: View {
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
-    package init(photos: [PhotoAttachment], selectedID: String) {
+    package init(photos: [PhotoAttachment], selectedID: String, initialCutout: Bool = false) {
         self.photos = photos
         // Presented via `.photoPreviewPresentation(item:)`, whose item id IS `selectedID` — the
         // presentation identity and the value seeding `index` are the same value, so they can't
         // diverge across a re-presentation.
         _index = State(initialValue: photos.firstIndex(where: { $0.id == selectedID }) ?? 0)  // state-init-ok
+        _showCutout = State(initialValue: initialCutout)  // state-init-ok
     }
 
     private var currentPhoto: PhotoAttachment? {

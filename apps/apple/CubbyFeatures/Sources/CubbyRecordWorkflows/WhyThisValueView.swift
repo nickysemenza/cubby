@@ -1837,8 +1837,9 @@ struct DisplayImageChainStack: View {
                         let displayURL = DisplayMediaRepresentation.url(
                             original: original,
                             transparent: transparent,
-                            preferred: URL(string: item.url),
-                            surface: .strip,
+                            preferred: item.representations.flatMap { URL(string: $0.preferred) }
+                                ?? URL(string: item.url),
+                            surface: item.chosen ? .hero : .strip,
                             entityKind: subject?.entity)
                         return .init(
                             id: item.id,

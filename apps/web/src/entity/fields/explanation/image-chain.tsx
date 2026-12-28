@@ -2,6 +2,7 @@ import type { Entity } from "@cubby/schemas/entity";
 import type { imageChainExplanation } from "@cubby/schemas/field-explanation";
 import {
   selectImageRepresentationUrl,
+  type ImageUrlSummary,
   type ImageDisplaySourceClass,
 } from "@cubby/schemas/image-summary";
 import { useQuery } from "@tanstack/react-query";
@@ -34,6 +35,57 @@ const SOURCE_CLASS_LABEL: Record<ImageDisplaySourceClass, string> = {
   context: "Context",
   "brand-mark": "Brand",
 };
+
+function CoverChainThumbnail({
+  src,
+  alt,
+  chosen,
+  hidden,
+  contain,
+  label,
+}: {
+  src: string;
+  alt: string;
+  chosen?: boolean;
+  hidden?: boolean;
+  contain?: boolean;
+  label?: string;
+}) {
+  return (
+    <div className="w-16 shrink-0">
+      <Image
+        src={src}
+        alt={alt}
+        displayWidth={64}
+        fit={contain ? "contain" : "cover"}
+        className={cn(
+          "size-16 rounded-md bg-well",
+          contain ? "object-contain" : "object-cover",
+          chosen && "outline-2 outline-offset-2 outline-info",
+          hidden && "opacity-40 grayscale",
+        )}
+      />
+      {label && (
+        <div className="mt-1 text-2xs leading-tight text-muted-foreground">
+          {label}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function coverThumbnails(image: ImageUrlSummary, entity?: Entity) {
+  const original = selectImageRepresentationUrl(image, { surface: "strip" });
+  const cutout = image.representations?.transparent;
+  const cover = selectImageRepresentationUrl(image, {
+    surface: "hero",
+    entityKind: entity,
+  });
+  return {
+    original,
+    cutout: cutout === cover && cutout !== original ? cutout : undefined,
+  };
+}
 
 export function ImageChain({
   chain,
@@ -120,54 +172,64 @@ export function ImageChain({
           children:
             level.images.length > 0 ? (
               <div className="flex gap-2 overflow-x-auto p-1">
-                {level.images.map((image) => (
-                  <figure key={image.id} className="w-16 shrink-0">
-                    <Image
-                      src={selectImageRepresentationUrl(image, {
-                        surface: "strip",
-                      })}
-                      alt={
-                        image.chosen
-                          ? `Chosen cover from ${level.label}`
-                          : `${level.label} photo`
-                      }
-                      displayWidth={64}
-                      fit="cover"
+                {level.images.map((image) => {
+                  const { original, cutout } = coverThumbnails(image, entity);
+                  const chosenCutout = image.chosen ? cutout : undefined;
+                  return (
+                    <figure
+                      key={image.id}
                       className={cn(
-                        "size-16 rounded-md object-cover",
-                        image.chosen &&
-                          "outline-2 outline-offset-2 outline-info",
-                        image.hidden && "opacity-40 grayscale",
+                        "shrink-0",
+                        chosenCutout && "rounded-md bg-well/55 p-1.5",
                       )}
-                    />
-                    <figcaption className="mt-1 flex flex-col gap-0.5 text-2xs leading-tight text-muted-foreground">
-                      {image.pinned ? (
-                        <span className="font-medium text-foreground">
-                          Pinned
-                        </span>
-                      ) : image.chosen ? (
-                        <span className="font-medium text-foreground">
-                          Cover
-                        </span>
-                      ) : null}
-                      {image.hidden && entity && id ? (
-                        <button
-                          type="button"
-                          className="text-left text-link hover:underline"
-                          onClick={() =>
-                            unhideImage.mutate({
-                              entity: { entityKind: entity, entityId: id },
-                              imageId: image.id,
-                              hidden: false,
-                            })
+                    >
+                      <div className="flex items-start gap-2">
+                        {chosenCutout && (
+                          <CoverChainThumbnail
+                            src={chosenCutout}
+                            alt={`Chosen cover from ${level.label}`}
+                            chosen
+                            contain
+                            label="Cutout · Derived"
+                          />
+                        )}
+                        <CoverChainThumbnail
+                          src={original}
+                          alt={
+                            image.chosen && !chosenCutout
+                              ? `Chosen cover from ${level.label}`
+                              : `${level.label} photo`
                           }
-                        >
-                          Restore
-                        </button>
-                      ) : null}
-                    </figcaption>
-                  </figure>
-                ))}
+                          chosen={image.chosen && !chosenCutout}
+                          hidden={image.hidden}
+                          label={chosenCutout ? "Original" : undefined}
+                        />
+                      </div>
+                      <figcaption className="mt-1 flex flex-col gap-0.5 text-2xs leading-tight text-muted-foreground">
+                        {image.chosen && (
+                          <span className="font-medium text-foreground">
+                            {image.pinned ? "Pinned" : "Cover"}
+                          </span>
+                        )}
+                        {image.hidden && entity && id && (
+                          <button
+                            type="button"
+                            className="text-left text-link hover:underline"
+                            onClick={() =>
+                              unhideImage.mutate({
+                                entity: { entityKind: entity, entityId: id },
+                                imageId: image.id,
+                                hidden: false,
+                              })
+                            }
+                          >
+                            Restore
+                          </button>
+                        )}
+                      </figcaption>
+                    </figure>
+                  );
+                })}
               </div>
             ) : null,
         }))}

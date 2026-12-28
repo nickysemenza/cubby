@@ -164,7 +164,10 @@ struct SourceStackImageStrip: View {
     let images: [Item]
     var subject: EntityRef? = nil
     @State private var selectedImageID: Selection?
-    private struct Selection: Identifiable { let id: String }
+    private struct Selection: Identifiable {
+        let id: String
+        var cutout = false
+    }
 
     private var attachments: [PhotoAttachment] {
         images.compactMap { image in
@@ -204,47 +207,91 @@ struct SourceStackImageStrip: View {
                             (image.marks
                             + ["Original", image.captureDeviceLabel].compactMap { $0 })
                             .filter { !$0.isEmpty }.joined(separator: " · ")
-                        Button {
-                            selectedImageID = Selection(id: image.id)
-                        } label: {
+                        let coverCutout =
+                            image.chosen && image.transparentURL != nil
+                            && image.url == image.transparentURL && image.url != displayURL
+                        if coverCutout {
                             VStack(alignment: .leading, spacing: 4) {
-                                Thumb(url: displayURL, width: 88, height: 80, contentMode: .fill)
-                                    .overlay(alignment: .topLeading) {
-                                        if image.chosen {
-                                            PhotoCornerPill(text: "Cover", prominent: true).padding(4)
-                                        } else if image.isBorrowed {
-                                            PhotoCornerPill(text: "Borrowed").padding(4)
-                                        }
-                                    }
-                                    .overlay {
-                                        if image.chosen {
-                                            RoundedRectangle(
-                                                cornerRadius: CubbyTokens.radiusControl, style: .continuous
-                                            )
-                                            .strokeBorder(CubbyTokens.info, lineWidth: 2)
-                                        }
-                                    }
-                                PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)
+                                HStack(alignment: .top, spacing: CubbyTokens.Space.xs) {
+                                    versionButton(image, url: image.transparentURL, cutout: true)
+                                    versionButton(image, url: displayURL, cutout: false)
+                                }
+                                PhotoMetadataFooter(
+                                    primary: primaryLine,
+                                    secondary: (image.marks + [image.captureDeviceLabel].compactMap { $0 })
+                                        .joined(separator: " · "))
                             }
-                            .frame(width: 88, alignment: .leading)
+                            .frame(width: 180, alignment: .leading)
+                            .padding(4)
+                            .background(
+                                CubbyTokens.well, in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well)
+                            )
+                            .accessibilityElement(children: .contain)
+                        } else {
+                            Button {
+                                selectedImageID = Selection(id: image.id)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    thumbnail(displayURL, isCover: image.chosen, isBorrowed: image.isBorrowed)
+                                    PhotoMetadataFooter(primary: primaryLine, secondary: secondaryLine)
+                                }
+                                .frame(width: 88, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(
+                                ([image.chosen ? "Chosen cover" : "\(label) image"] + image.marks
+                                    + [image.caption ?? "", primaryLine])
+                                    .filter { !$0.isEmpty }.joined(separator: ", ")
+                            )
+                            .help(image.caption ?? primaryLine)
+                            .accessibilityHint("Opens photo preview")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(
-                            ([image.chosen ? "Chosen cover" : "\(label) image"] + image.marks
-                                + [image.caption ?? "", primaryLine])
-                                .filter { !$0.isEmpty }.joined(separator: ", ")
-                        )
-                        .help(image.caption ?? primaryLine)
-                        .accessibilityHint("Opens photo preview")
                     }
                 }
                 .padding(2)
             }
             .scrollIndicators(.hidden)
             .photoPreviewPresentation(item: $selectedImageID) { selection in
-                PhotoPreview(photos: attachments, selectedID: selection.id)
+                PhotoPreview(photos: attachments, selectedID: selection.id, initialCutout: selection.cutout)
             }
         }
     }
+
+    private func versionButton(_ image: Item, url: URL?, cutout: Bool) -> some View {
+        let version = cutout ? "Cutout · Derived" : "Original"
+        return Button {
+            selectedImageID = Selection(id: image.id, cutout: cutout)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                thumbnail(url, isCover: cutout, isBorrowed: false, contentMode: .fit)
+                Text(version).font(.caption2).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(width: 88, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(cutout ? "Chosen cover, derived cutout" : "Original photo")
+        .accessibilityHint("Opens photo preview")
+    }
+
+    private func thumbnail(
+        _ url: URL?, isCover: Bool, isBorrowed: Bool, contentMode: ContentMode = .fill
+    ) -> some View {
+        Thumb(url: url, width: 88, height: 80, contentMode: contentMode)
+            .overlay(alignment: .topLeading) {
+                if isCover {
+                    PhotoCornerPill(text: "Cover", prominent: true).padding(4)
+                } else if isBorrowed {
+                    PhotoCornerPill(text: "Borrowed").padding(4)
+                }
+            }
+            .overlay {
+                if isCover {
+                    RoundedRectangle(cornerRadius: CubbyTokens.radiusControl, style: .continuous)
+                        .strokeBorder(CubbyTokens.info, lineWidth: 2)
+                }
+            }
+    }
+
 }
