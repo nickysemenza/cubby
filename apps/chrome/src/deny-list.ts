@@ -1,6 +1,8 @@
 import {
+  browserHostMatchesDomain,
   MARKETPLACE_DOMAINS,
   SHARED_COMMERCE_PLATFORM_DOMAINS,
+  TENANT_HOST_DOMAINS,
 } from "@cubby/schemas/values/browser-domains";
 import {
   decodedForms,
@@ -111,23 +113,7 @@ const COUNTRY_SECOND_LEVEL =
 const MULTI_MERCHANT: ReadonlySet<string> = new Set([
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
   ...MARKETPLACE_DOMAINS,
-  "appspot.com",
-  "azurewebsites.net",
-  "firebaseapp.com",
-  "fly.dev",
-  "gitlab.io",
-  "herokuapp.com",
-  "medium.com",
-  "netlify.app",
-  "notion.site",
-  "onrender.com",
-  "r2.dev",
-  "railway.app",
-  "substack.com",
-  "tumblr.com",
-  "vercel.app",
-  "web.app",
-  "workers.dev",
+  ...TENANT_HOST_DOMAINS,
 ]);
 
 /**
@@ -196,6 +182,8 @@ export function safeOrderDetailUrl(
   rawUrl: string,
   listUrl: string,
   printedOrderId?: string,
+  /** The store's site, only where the page is one order and not a list. */
+  listingDomain?: string,
 ): boolean {
   if (!URL.canParse(rawUrl) || !URL.canParse(listUrl)) return false;
   const url = new URL(rawUrl);
@@ -213,9 +201,14 @@ export function safeOrderDetailUrl(
     url.password ||
     url.port ||
     isDeniedUrl(url.href) ||
-    // Only a paired order reference from a commanded read may cross hosts.
-    // This never extends the store scope for unattended checks.
-    (url.origin !== list.origin && !pairedDetail) ||
+    // Only a paired order reference from a commanded read may cross hosts, or a
+    // link of one order to its own store. This never extends the store scope
+    // for unattended checks.
+    (url.origin !== list.origin &&
+      !pairedDetail &&
+      !(
+        listingDomain && browserHostMatchesDomain(url.hostname, listingDomain)
+      )) ||
     (storeSite(url.hostname) === null &&
       !MULTI_MERCHANT.has(normalizedDomain(url.hostname)))
   )

@@ -1,10 +1,16 @@
 import { type BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import type { NeedsYouQuestionWire } from "@cubby/schemas/needs-you";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
+import { z } from "zod";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { answerNeedsYouQuestion } from "~/domains/needs-you/server/repo/answer-needs-you";
@@ -14,6 +20,7 @@ import { resolveProductIdentifierSource } from "~/domains/product/server/repo/pr
 import { reconcileSettledRun } from "~/domains/purchase-import/server/operations/run-review";
 import { updatePurchase } from "~/domains/purchase/server/repo/purchase";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
   browserOrderLocator,
@@ -24,6 +31,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
+  deviceAlertDelivery,
   entityExternalId,
   expense,
   externalSource,
@@ -34,6 +42,19 @@ import {
   vendor as vendorTable,
 } from "~/server/db/schema";
 import { needsYouQuestion } from "~/server/db/tables/needs-you";
+import { admitDailyQuestions } from "~/server/generic/push/repo/admission";
+import { dispatchBackgroundAlerts } from "~/server/generic/push/repo/delivery";
+import {
+  givePhone,
+  syntheticApnsCredentials,
+} from "~/server/generic/push/repo/delivery.fixtures";
+import type { Principal } from "~/server/http/authenticate";
+import {
+  createCubbyEventsExtension,
+  encodeEventCursor,
+} from "~/server/mcp/events";
+import { withMcpPrincipal } from "~/server/mcp/principal-context";
+import { createMcpClientValidator } from "~/server/mcp/validation";
 
 import { readRunAsks } from "../repo/repair-ask";
 import { readRunRepairWrites } from "../repo/repair-writes";
@@ -46,6 +67,7 @@ import {
   HOST,
   type Household,
   type Item,
+  partyOf,
   itemizePurchaseFixture,
   ORDER,
   productLinkFixture,
@@ -113,7 +135,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           { questionId, actionId: ids[0]! },
           {
             memberPartyId: party.id,
-            answer: (tx, row) => answerRepairQuestion(tx, ctx.actor, row, ids),
+            answer: (tx, row) =>
+              answerRepairQuestion(tx, ctx.actor, partyOf({ party }), row, ids),
           },
         );
       const linkOf = async (code: string) => {
@@ -219,37 +242,31 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         [
           "a new Product",
           "Add it as a new Product",
-          ["Pine mug", "Pine mug tall"],
+          ["Pine mug", "Pine mug tall blue"],
         ],
-        ["one it has", "Use Pine mug tall", ["Pine mug tall"]],
+        ["one it has", "Use Pine mug tall blue", ["Pine mug tall blue"]],
       ])(
-        "asks for an item that a transaction page does not link, then saves %s",
+        "asks when only a Product with another name is offered, then saves %s",
         async (_, label, names) => {
           const item = await itemized(["Pine mug"], {
             page: transactionPage(),
           });
-          const existing = await stocked(item.home, "Pine mug tall");
-          const products = async () =>
-            (await q().select({ name: product.name }).from(product))
-              .map(({ name }) => name)
-              .toSorted();
-          // Neither a new Product nor a likely one is taken without an answer.
-          for (const choice of [newMug, { existing }]) {
-            const asked = await item.link(
-              [{ expenseShortcode: item.code, choices: [choice] }],
-              JSON.stringify(choice).slice(0, 20),
-            );
-            expect(asked).toMatchObject({
-              lines: [
-                {
-                  reason: "needs_choice",
-                  detail: expect.stringContaining("links no listing"),
-                },
-              ],
-            });
-          }
+          const existing = await stocked(item.home, "Pine mug tall blue");
+          expect(
+            await item.link([
+              { expenseShortcode: item.code, choices: [{ existing }] },
+            ]),
+          ).toMatchObject({
+            lines: [
+              {
+                reason: "needs_choice",
+                detail: expect.stringContaining(
+                  "does not settle that it is Pine mug tall blue",
+                ),
+              },
+            ],
+          });
           expect(await linkOf(item.code)).toBeNull();
-          expect(await products()).toEqual(["Pine mug tall"]);
 
           await over(item);
           const [question] = await questions(item.home);
@@ -257,10 +274,284 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
             choiceOf(question, "Pine mug", label),
           ]);
           expect(await linkOf(item.code)).not.toBeNull();
-          expect(await products()).toEqual(names);
+          expect(
+            (await q().select({ name: product.name }).from(product))
+              .map(({ name }) => name)
+              .toSorted(),
+          ).toEqual(names);
           expect(await q().$count(browserProductEvidence)).toBe(0);
         },
       );
+
+      it.each([
+        ["Pine mug", "Use Pine mug", 1],
+        ["a new Product", "Add it as a new Product", 2],
+      ])(
+        "takes %s for one of two items with one title, at the first answer",
+        async (_, label, count) => {
+          const item = await itemized(["Pine mug", "Pine, Mug"], {
+            page: transactionPage(),
+          });
+          await stocked(item.home, "Pine mug");
+          const asked = [{ expenseShortcode: item.code, choices: [newMug] }];
+          expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            question!.parts![0]!.choices.find((one) =>
+              one.label.startsWith(label),
+            )!.id,
+          ]);
+          expect(await linkOf(item.code)).not.toBeNull();
+          expect(await q().$count(product)).toBe(count);
+        },
+      );
+
+      it("makes the new Product a member asks for, also beside its namesake", async () => {
+        const item = await itemized(["Pine mug"], { page: transactionPage() });
+        const existing = await stocked(item.home, "Pine mug tall blue");
+        const namesake = await stocked(item.home, "Pine mug");
+        const asked = [
+          { expenseShortcode: item.code, choices: [{ existing }] },
+        ];
+        expect(reasons(await item.link(asked))).toEqual(["needs_choice"]);
+        await over(item);
+        const [question] = await questions(item.home);
+        await answer(item.home, question!.id, [
+          question!.parts![0]!.choices.find(({ label }) =>
+            label.startsWith("Add it as a new Product"),
+          )!.id,
+        ]);
+        const linked = await linkOf(item.code);
+        expect(linked).not.toBeNull();
+        expect([existing, namesake]).not.toContain(linked);
+      });
+
+      it.each<[string, string[], "create" | "existing", string]>([
+        ["a new Product", [], "create", "Pine mug"],
+        [
+          "the Product that already has its name",
+          ["Pine Mug"],
+          "create",
+          "Pine Mug",
+        ],
+        [
+          "a Product with the same words",
+          ["Mug, pine"],
+          "existing",
+          "Mug, pine",
+        ],
+      ])(
+        "saves %s for an item the page links nowhere, and asks nobody",
+        async (_, known, choice, name) => {
+          const item = await itemized(["Pine mug"], {
+            page: transactionPage(),
+          });
+          const codes = [];
+          for (const one of known) codes.push(await stocked(item.home, one));
+          expect(
+            reasons(
+              await item.link([
+                {
+                  expenseShortcode: item.code,
+                  choices: [
+                    choice === "create" ? newMug : { existing: codes[0]! },
+                  ],
+                },
+              ]),
+            ),
+          ).toEqual(["applied"]);
+          expect(
+            await q()
+              .select({ name: product.name, code: product.shortcode })
+              .from(product),
+          ).toEqual([{ name, code: await linkOf(item.code) }]);
+          expect(await questions(item.home)).toEqual([]);
+          // A page without its listing teaches none.
+          expect(await q().$count(browserProductEvidence)).toBe(0);
+        },
+      );
+
+      describe("telling the member's phone", () => {
+        /** Sends what is due, and returns what this member's phone shows. */
+        const send = async (token: string) => {
+          await q()
+            .update(deviceAlertDelivery)
+            .set({ availableAt: new Date(0) });
+          const sent: { title: string; body: string; entityId?: string }[] = [];
+          await dispatchBackgroundAlerts(ctx.db, {
+            credentials: await syntheticApnsCredentials(),
+            transport: async ({ pushToken, body }) => {
+              expect(pushToken).toBe(token);
+              const { aps, entityId } = JSON.parse(body);
+              sent.push({ ...aps.alert, entityId });
+              return { status: 200, reason: null };
+            },
+          });
+          return sent;
+        };
+        const withPhone = async (item: Pick<Item, "home">) => {
+          const { userId } = ctx.actor;
+          await q()
+            .insert(user)
+            .values({ id: userId, name: "Member", email: "m@example.test" })
+            .onConflictDoNothing();
+          await insert(ctx.db, "ledgerParty", {
+            kind: "member",
+            name: "Synthetic housemate",
+          });
+          const { party } = item.home;
+          return (await givePhone(ctx.db, { party, userId }, "a")).pushToken;
+        };
+
+        it("tells once what a Run its member started has asked", async () => {
+          const item = await unsure();
+          const token = await withPhone(item);
+          await item.link(item.asked, "again");
+          await item.link(item.asked, "and again");
+          expect(await send(token)).toEqual([
+            {
+              title: "Cubby has a question",
+              body: expect.stringContaining(
+                "Cubby could not decide 2 things about this purchase",
+              ),
+              entityId: item.target.shortcode,
+            },
+          ]);
+          await item.link(item.asked, "once more");
+          expect(await send(token)).toEqual([]);
+        });
+
+        it("names several purchases in one notice, and tells an MCP client of each", async () => {
+          const first = await itemized(["Pine mug", "Oak tray"], {
+            page: orderPage("Pine mug\nOak tray", { links: [] }),
+          });
+          const { home } = first;
+          const second = await itemized(["Pine mug"], {
+            home,
+            orderId: "1002",
+            page: orderPage("Pine mug", { links: [] }, "1002"),
+          });
+          const token = await withPhone(first);
+          const existing = await stocked(home, "Pine mug tall");
+          for (const { link, code } of [first, second])
+            await link([{ expenseShortcode: code, choices: [{ existing }] }]);
+          await q().delete(deviceAlertDelivery);
+          expect(await admitDailyQuestions(ctx.db)).toBe(true);
+          expect(await send(token)).toEqual([
+            {
+              title: "Cubby has questions about 2 purchases",
+              body: expect.any(String),
+              entityId: undefined,
+            },
+          ]);
+
+          let cursor = encodeEventCursor(
+            "cubby.needs_you.opened",
+            new Date(0),
+            "",
+          );
+          const poll = async (id: string) => {
+            const server = new McpServer(
+              { name: "synthetic", version: "1.0.0" },
+              { extensions: [createCubbyEventsExtension()] },
+            );
+            const handler = createMcpHandler(() => server, {
+              legacy: "reject",
+              responseMode: "json",
+            });
+            const client = new Client(
+              { name: "synthetic", version: "1.0.0" },
+              {
+                versionNegotiation: { mode: { pin: "2026-07-28" } },
+                jsonSchemaValidator: createMcpClientValidator(),
+              },
+            );
+            await client.connect(
+              new StreamableHTTPClientTransport(
+                new URL("https://cubby.test/api/mcp"),
+                {
+                  fetch: (input, init) =>
+                    handler.fetch(new Request(input, init)),
+                },
+              ),
+            );
+            const principal = fromPartial<Principal>({
+              channel: "mcp",
+              context: {
+                db: ctx.db,
+                actorContext: ctx.actor,
+                currentParty: async () => ({ id }),
+              },
+            });
+            const read = await withMcpPrincipal(principal, () =>
+              client.request(
+                {
+                  method: "events/poll",
+                  params: {
+                    name: "cubby.needs_you.opened",
+                    cursor,
+                  },
+                },
+                z.looseObject({
+                  cursor: z.string(),
+                  events: z.array(
+                    z.looseObject({
+                      data: z.object({
+                        prompt: z.string(),
+                        primaryShortcode: z.string(),
+                      }),
+                    }),
+                  ),
+                }),
+              ),
+            );
+            await client.close();
+            cursor = read.cursor;
+            return read.events.map(({ data }) => data);
+          };
+          expect(await poll(crypto.randomUUID())).toEqual([]);
+          expect(await poll(home.party.id)).toEqual(
+            [first, second].map(({ target }) => ({
+              prompt: "Which Product is \u201CPine mug\u201D?",
+              primaryShortcode: target.shortcode,
+            })),
+          );
+          // Each comes once, and a purchase asked about again is news.
+          expect(await poll(home.party.id)).toEqual([]);
+          const { codes, code, link, target } = first;
+          await updateExpense(ctx.db, code, { productId: existing }, ctx.actor);
+          const tray = await stocked(home, "Oak tray tall");
+          await link([
+            { expenseShortcode: codes[1]!, choices: [{ existing: tray }] },
+          ]);
+          expect(await poll(home.party.id)).toEqual([
+            {
+              prompt: "Which Product is \u201COak tray\u201D?",
+              primaryShortcode: target.shortcode,
+            },
+          ]);
+        });
+
+        it("says nothing about a question that was answered meanwhile", async () => {
+          const item = await unsure();
+          const token = await withPhone(item);
+          await item.link(item.asked, "again");
+          await over(item);
+          const [question] = await questions(item.home);
+          await answer(item.home, question!.id, [
+            choiceOf(question, "Pine mug", "Use Blue mug"),
+            choiceOf(question, "Oak tray", "Use Oak tray"),
+          ]);
+          expect(await send(token)).toEqual([]);
+          expect(
+            await q().$count(
+              deviceAlertDelivery,
+              isNull(deviceAlertDelivery.acceptedAt),
+            ),
+          ).toBe(0);
+        });
+      });
 
       it("asks once for several items, and saves the answers together", async () => {
         const item = await unsure();
@@ -408,7 +699,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         "asks about a new Product of %s with only a brand it would get",
         async (brand, kept) => {
           const name = `${brand} pine mug`;
-          const page = orderPage(name);
+          const page = orderPage(name, {
+            links: [listed(LISTING, name), listed(`${LISTING}-2`, name, "l2")],
+          });
           const item = await itemized([name], { page });
           const { home, target, code } = item;
           const ask = (
@@ -1576,7 +1869,27 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         const [yes] = question!.parts![0]!.choices;
         const before = await stateOf(target.id);
         await over(active);
-        await answer(home, question!.id, [yes!.id]);
+        const followUps = () =>
+          q()
+            .select({ input: run.input, trigger: run.trigger })
+            .from(run)
+            .where(ne(run.id, active.run.id));
+        expect(await answer(home, question!.id, [yes!.id])).toMatchObject({
+          notice: "Saved 1 answer. Cubby is reading the order for its items.",
+        });
+        const [followUp, ...more] = await followUps();
+        expect(more).toEqual([]);
+        expect(followUp).toMatchObject({
+          trigger: "manual",
+          input: {
+            mode: "repair",
+            purchaseShortcode: target.shortcode,
+            initialUrl: expect.stringContaining(HOST),
+          },
+        });
+        await expect(answer(home, question!.id, [yes!.id])).rejects.toThrow(
+          "already been answered",
+        );
         const orderId = async () => {
           const [row] = await q()
             .select({ orderId: purchase.orderId })
@@ -1602,6 +1915,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         await answer(home, again!.id, [no]);
         expect(await readRunAsks(ctx.db, active.run.id)).toHaveLength(1);
         expect(await save("after no")).toMatchObject({ reason: "held" });
+        expect(await followUps()).toHaveLength(1);
         expect(await questions(home)).toEqual([]);
       });
 

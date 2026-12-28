@@ -11,9 +11,8 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { expect, it } from "vite-plus/test";
+import { expect, it, vi } from "vite-plus/test";
 
 import {
   createPurchaseEventRecord,
@@ -21,12 +20,12 @@ import {
 } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadRecordParties } from "~/domains/ledger-party/server/repo/record-party";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
+import { admissionClockOffset, householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { session, user } from "~/server/db/auth.schema";
+import { user } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   deviceAlertDelivery,
-  deviceInstall,
   shipmentObservation,
   shipmentObservationCapture,
   shipmentSourceCapture,
@@ -35,9 +34,10 @@ import {
 } from "~/server/db/schema";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
-import { SHIPMENT_MILESTONE_KEY_PREFIX } from "./admission";
+import { admitRunQuestions, SHIPMENT_MILESTONE_KEY_PREFIX } from "./admission";
 import type { ApnsTransport } from "./apns";
 import { dispatchBackgroundAlerts } from "./delivery";
+import { givePhone, syntheticApnsCredentials } from "./delivery.fixtures";
 
 const ctx = withTestDb();
 
@@ -186,57 +186,17 @@ async function addEmailCapture(owner: MemberPhone) {
 
 async function memberWithPhone(name: string, login: string, token: string) {
   const memberUserId = userId.parse(login);
-  const sessionId = randomUUID();
   await getDb(ctx.db)
     .insert(user)
     .values({ id: memberUserId, name, email: `${login}@example.test` })
     .onConflictDoNothing();
-  await getDb(ctx.db)
-    .insert(session)
-    .values({
-      id: sessionId,
-      token: randomUUID(),
-      userId: memberUserId,
-      expiresAt: new Date(Date.now() + 86_400_000),
-      updatedAt: new Date(),
-    });
   const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
     name,
     kind: "member",
     userId: memberUserId,
   });
-  const phone = await insertFieldsFixture(ctx.db, "device", {
-    name: `${name} phone`,
-    platform: "ios",
-    ledgerPartyId: party.id,
-  });
-  const install = await insertFieldsFixture(ctx.db, "deviceInstall", {
-    deviceId: phone.id,
-    installationId: randomUUID(),
-  });
-  const generation = randomUUID();
-  const pushToken = token.repeat(64);
-  await getDb(ctx.db)
-    .update(deviceInstall)
-    .set({
-      backgroundAlerts: true,
-      pushRegistration: {
-        token: pushToken,
-        userId: memberUserId,
-        sessionId,
-        generation,
-        environment: "development",
-        appIdentity: "production",
-      },
-    })
-    .where(eq(deviceInstall.id, install.id));
-  return {
-    party,
-    userId: memberUserId,
-    installId: install.id,
-    generation,
-    pushToken,
-  };
+  const phone = await givePhone(ctx.db, { party, userId: memberUserId }, token);
+  return { party, userId: memberUserId, ...phone };
 }
 
 async function household() {
@@ -311,19 +271,7 @@ async function household() {
         })),
       );
 
-  const key = await crypto.subtle.generateKey(
-    { name: "ECDSA", namedCurve: "P-256" },
-    true,
-    ["sign"],
-  );
-  const der = Buffer.from(
-    await crypto.subtle.exportKey("pkcs8", key.privateKey),
-  ).toString("base64");
-  const credentials = {
-    keyId: "SYNTHPUSH1",
-    teamId: "SYNTHPUSH1",
-    privateKey: `-----BEGIN PRIVATE KEY-----\n${der}\n-----END PRIVATE KEY-----`,
-  };
+  const credentials = await syntheticApnsCredentials();
   /** Makes every pending row due, dispatches once, and returns what each phone was sent. */
   const dispatch = async (status = 200) => {
     await getDb(ctx.db)
@@ -732,4 +680,25 @@ it("handles shared evidence, unlinked milestones, run-fallback milestones, and u
     alertEntityId(unknownDel.other),
   ]).toEqual([unknownBox.shortcode, unknownBox.shortcode]);
   expect(await unsettled()).toBe(0);
+});
+
+it("tells what a Run asked by day, and admits nothing in the quiet hours", async () => {
+  const { buyer } = await household();
+  const asked = { runId: randomUUID(), memberPartyId: buyer.party.id };
+  const admitAt = (hour: number) => {
+    const at = householdDateTime("2026-12-02", hour * 60);
+    vi.useFakeTimers({
+      now: at.getTime() - admissionClockOffset(),
+      toFake: ["Date"],
+    });
+    return admitRunQuestions(ctx.db, asked);
+  };
+  try {
+    expect(await admitAt(2)).toBe(false);
+    expect(await admitAt(23)).toBe(false);
+    expect(await admitAt(10)).toBe(true);
+    expect(await admitAt(11)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
 });

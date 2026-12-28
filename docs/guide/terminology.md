@@ -957,8 +957,12 @@ An Email or record that stays open until a fact nobody has yet arrives, and reop
 _Avoid_: Hold, parked, deferred
 
 **Member hold**:
-An answerable choice about likely duplicates, a settlement conflict, or an identity ambiguity.
-_Avoid_: Hold, held for review
+An answerable choice about likely duplicates, a settlement conflict, or an identity ambiguity, including whose a purchase is. It belongs to its record and outlives the Run that raised it.
+_Avoid_: Hold, held for review, intervention, clarification
+
+**Site stop**:
+A sign-in or bot check that only the member can clear, in the browser. A store stays stopped until that member is signed in there again.
+_Avoid_: intervention, Member hold
 
 ### Decisions
 

@@ -8,7 +8,6 @@ import {
   type LedgerPartyId,
   type RunShortcode,
 } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, inArray, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -385,7 +384,7 @@ describe("a repair Run that Cubby starts by itself", () => {
     expect(await home.admit()).toBeNull();
   });
 
-  it("stops at the switch, the quiet hours and the sample limits", async () => {
+  it("stops at the switch and the quiet hours, and has no limit of its own", async () => {
     const home = await household();
     for (const n of [1, 2, 3, 4])
       await home.order(`SYN-100${n}`, { daysAgo: 5 - n });
@@ -404,46 +403,64 @@ describe("a repair Run that Cubby starts by itself", () => {
     setHouseholdClock("2026-01-15T12:00:00-08:00");
 
     const newestFirst = [];
-    for (let i = 0; i < 4; i++) {
-      const code = await home.admit();
-      if (!code) break;
+    for (let code = await home.admit(); code; code = await home.admit()) {
       newestFirst.push((await load(code)).input);
+      // One at a time.
+      expect(await home.admit()).toBeNull();
       await finish(code);
     }
     expect(newestFirst).toMatchObject(
-      ["SYN-1004", "SYN-1003", "SYN-1002"].map((orderId) => ({
+      ["SYN-1004", "SYN-1003", "SYN-1002", "SYN-1001"].map((orderId) => ({
         initialUrl: pageOf(orderId),
       })),
     );
-    // A new day admits the fourth, until the whole sample is spent.
-    await q()
-      .update(run)
-      .set({ createdAt: sql`${run.createdAt} - interval '2 days'` })
-      .where(eq(run.trigger, "scheduled"));
-    const spend = async (total: number) => {
-      const used = await repairs();
-      for (let i = used; i < total; i++)
-        await insert(ctx.db, "run", {
-          actorUserId: ctx.actor.userId,
-          actorName: "Synthetic member",
-          actorEmail: "",
-          actorLedgerPartyShortcode: home.party.shortcode,
-          actorLedgerPartyName: home.party.name,
-          actorLedgerPartyKind: "person",
-          ledgerPartyId: home.party.id,
-          purpose: "purchase_repair",
-          coordinatorModel: coordinatorModelFor("purchase_repair"),
-          trigger: "scheduled",
-          status: "completed",
-          clientKey: `purchase-gap:synthetic-${i}`,
-          createdAt: new Date(Date.now() - 3 * 86_400_000),
-        });
-    };
-    await spend(40);
-    expect(await home.admit()).toBeNull();
-    await q().delete(run).where(eq(run.clientKey, "purchase-gap:synthetic-39"));
-    expect(await home.admit()).not.toBeNull();
   });
+
+  it.each([
+    ["failed", { status: "failed", failureCode: "agent_failed" }],
+    [
+      "ran out of allowance",
+      { status: "paused_auth", failureCode: "execution_limit" },
+    ],
+    ["was left for review", { status: "needs_review" }],
+  ] as const)(
+    "waits a day after two in a row that %s",
+    async (_name, outcome) => {
+      const home = await household();
+      for (const n of [1, 2, 3, 4, 5, 6])
+        await home.order(`SYN-100${n}`, { daysAgo: 7 - n });
+      await home.payAll();
+      const stop = async () => {
+        const { id } = await load(await home.admit());
+        await q().update(run).set(outcome).where(eq(run.id, id));
+        return id;
+      };
+
+      // One that finishes in between starts the count again.
+      await stop();
+      await finish(await home.admit());
+      await stop();
+      const last = await stop();
+      expect(await home.admit()).toBeNull();
+
+      await q()
+        .update(run)
+        .set({ status: "completed" })
+        .where(eq(run.id, last));
+      const resumed = await home.admit();
+      expect(resumed).not.toBeNull();
+      await q()
+        .update(run)
+        .set(outcome)
+        .where(eq(run.id, (await load(resumed)).id));
+      await q().update(run).set(outcome).where(eq(run.id, last));
+      expect(await home.admit()).toBeNull();
+      await q()
+        .update(run)
+        .set({ createdAt: sql`${run.createdAt} - interval '1 day'` });
+      expect(await home.admit()).not.toBeNull();
+    },
+  );
 
   describe("a Run no browser took a page of", () => {
     type Home = Awaited<ReturnType<typeof household>>;
@@ -661,15 +678,13 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await home.admit()).not.toBeNull();
     });
 
-    it("uses one of the day's three and of the forty", async () => {
+    it("starts the next purchase while the newest waits", async () => {
       const home = await household();
-      const [older, newest] = [
-        await home.order("SYN-1002", { daysAgo: 2 }),
-        await home.order("SYN-1001"),
-      ];
+      const older = await home.order("SYN-1002", { daysAgo: 2 });
+      await home.order("SYN-1001");
       await home.payAll();
-      // The newest twice, then the older one while the newest waits.
-      for (const orderId of ["SYN-1001", "SYN-1001", "SYN-1002"]) {
+      // The newest twice, then the older one twice.
+      for (const orderId of ["SYN-1001", "SYN-1001", "SYN-1002", "SYN-1002"]) {
         const code = await home.admit();
         expect((await orderOf(code)).orderId).toBe(orderId);
         await lose(code);
@@ -679,25 +694,6 @@ describe("a repair Run that Cubby starts by itself", () => {
 
       await aDayPasses();
       expect(await work(home, older)).toMatch(SOON);
-      for (let i = 0; i < 37; i++)
-        await insert(ctx.db, "run", {
-          actorUserId: ctx.actor.userId,
-          actorName: "Synthetic member",
-          actorEmail: "",
-          actorLedgerPartyShortcode: home.party.shortcode,
-          actorLedgerPartyName: home.party.name,
-          actorLedgerPartyKind: "person",
-          ledgerPartyId: home.party.id,
-          purpose: "purchase_repair",
-          coordinatorModel: coordinatorModelFor("purchase_repair"),
-          trigger: "scheduled",
-          status: "completed",
-          clientKey: `purchase-gap:synthetic-${i}`,
-          createdAt: new Date(Date.now() - 3 * 86_400_000),
-        });
-      expect(await home.admit()).toBeNull();
-      expect(await work(home, older)).toMatch(NEVER);
-      expect(await work(home, newest)).toMatch(NEVER);
     });
   });
 
@@ -1741,53 +1737,55 @@ describe("a repair Run that Cubby starts by itself", () => {
       expect(await home.admit()).toBeNull();
     });
 
-    it.each([3, 40])(
-      "gives the last of %s starts to one of two members",
-      async (cap) => {
-        const home = await household();
-        await home.order("SYN-1001");
-        await home.payAll();
-        const partner = await partnerOf(home);
-        await setRepairWritesSwitch(
-          ctx.db,
-          { enabled: true, unattended: true },
-          partner.party.id,
-        );
-        await insert(ctx.db, "purchase", {
-          date: today(),
-          displayLabel: "Synthetic order",
-          vendorId: home.vendor.id,
-          vendorAccountId: partner.account.id,
-          orderId: "SYN-1002",
-          itemizationExpectation: "required",
-        });
-        expect(await home.payAll(partner.primary, partner.account)).toContain(
-          "SYN-1002",
-        );
-        for (let i = 0; i < cap - 1; i++)
-          await insert(ctx.db, "run", {
-            actorUserId: ctx.actor.userId,
-            actorName: "Synthetic",
-            actorEmail: "",
-            actorLedgerPartyShortcode: home.party.shortcode,
-            actorLedgerPartyName: home.party.name,
-            actorLedgerPartyKind: "person",
-            ledgerPartyId: home.party.id,
-            purpose: "purchase_repair",
-            coordinatorModel: coordinatorModelFor("purchase_repair"),
-            trigger: "scheduled",
-            status: "completed",
-            clientKey: "purchase-gap:other-" + i,
-            createdAt: new Date(Date.now() - (cap === 3 ? 0 : 3 * 86400000)),
-          });
-        const results = await Promise.all([
-          home.admit(),
-          home.admit(partner.primary),
-        ]);
-        expect(results.filter(Boolean)).toHaveLength(1);
-        expect(await repairs()).toBe(cap);
-      },
-    );
+    it("waits a day once a store sent two orders to another page", async () => {
+      const home = await household();
+      for (const n of [1, 2, 3, 4])
+        await home.order(`SYN-100${n}`, { daysAgo: 5 - n });
+      await home.payAll();
+      for (const [orderId, text] of [
+        ["SYN-1004", "Welcome back"],
+        ["SYN-1003", "Order SYN-1003"],
+        ["SYN-1002", "Welcome back"],
+        ["SYN-1001", "Welcome back"],
+      ] as const) {
+        const code = await home.admit();
+        await visit(code, pageOf(orderId));
+        await report(home.primary, await claimed(home.primary), { text });
+        await finish(code);
+      }
+      await home.order("SYN-1005");
+      await home.payAll();
+      expect(await home.admit()).toBeNull();
+      await q()
+        .update(run)
+        .set({ createdAt: sql`${run.createdAt} - interval '1 day'` });
+      expect(await home.admit()).not.toBeNull();
+    });
+
+    it("starts another member's while this member's kept stopping", async () => {
+      const home = await household();
+      for (const n of [1, 2, 3]) await home.order(`SYN-100${n}`);
+      await home.payAll();
+      const partner = await partnerOf(home);
+      await setRepairWritesSwitch(
+        ctx.db,
+        { enabled: true, unattended: true },
+        partner.party.id,
+      );
+      await insert(ctx.db, "purchase", {
+        date: today(),
+        displayLabel: "Synthetic order",
+        vendorId: home.vendor.id,
+        vendorAccountId: partner.account.id,
+        orderId: "SYN-1004",
+        itemizationExpectation: "required",
+      });
+      await home.payAll(partner.primary, partner.account);
+      await finish(await home.admit(), "failed");
+      await finish(await home.admit(), "failed");
+      expect(await home.admit()).toBeNull();
+      expect(await home.admit(partner.primary)).not.toBeNull();
+    });
 
     it("does not ask a store again after a sign-in page", async () => {
       const { home, code } = await started();

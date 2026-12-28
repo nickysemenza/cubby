@@ -25,11 +25,17 @@ import {
 } from "~/domains/run/server/repo/purpose-policy-rules";
 import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { purchase, run as runTable, vendorAccount } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { admitRunQuestions } from "~/server/generic/push/repo/admission";
+import {
+  BACKGROUND_JOB_MESSAGE_VERSION,
+  enqueueBackgroundJob,
+} from "~/server/worker/background-jobs";
 
 import { pageRouteOf } from "../policy/browser-policy";
 import { supportsOrderFinding } from "../policy/order-finding";
@@ -112,9 +118,24 @@ export async function askAfter(tx: Database, error: RepairRefused) {
   if (error instanceof RepairDoubt) {
     const { target, loaded } = error.scope;
     const { ledgerPartyId } = loaded.member;
-    if (await askMember(tx, target, ledgerPartyId, error.ask))
+    if (await askMember(tx, target, ledgerPartyId, error.ask)) {
       detail = `${detail} Cubby has asked the member.`;
-    else {
+      // What Cubby asked by itself waits for the daily notice.
+      if (
+        !isUnattended(loaded.run) &&
+        (await admitRunQuestions(tx, {
+          runId: loaded.run.id,
+          memberPartyId: ledgerPartyId,
+        }))
+      )
+        await runAfterCommit(tx, async () => {
+          await enqueueBackgroundJob(
+            { version: BACKGROUND_JOB_MESSAGE_VERSION, kind: "push_deliver" },
+            // A little after it is due.
+            { delaySeconds: 125 },
+          );
+        });
+    } else {
       reason = "held";
       detail = "A member chose to leave this as it is, so nobody was asked.";
     }

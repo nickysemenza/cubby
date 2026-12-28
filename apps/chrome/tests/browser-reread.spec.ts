@@ -1,4 +1,5 @@
 import { billingLookup } from "@cubby/schemas/testing/capture";
+import { BROWSER_COMMAND_NAVIGATION_LINKS } from "@cubby/schemas/values/browser-capture";
 import {
   connect,
   fireAlarm,
@@ -15,6 +16,8 @@ import {
   type PageProbe,
   waitForStableDom,
 } from "../src/compact-bundle.ts";
+import { bundleLimits } from "../src/bundle-limits.ts";
+import { safeOrderDetailUrl } from "../src/deny-list.ts";
 
 function queueRead(
   mock: MockCubby,
@@ -4380,4 +4383,185 @@ test("investigation lines follow rendered text while keeping title conflicts and
     <main><section><h1>Order</h1><p>Placed Oct 12, 2026</p><p>#SYN-1042</p><p>Order total: $32.00</p></section></main>`,
   );
   expect(split.lines).toContain("Order #SYN-1042");
+});
+
+const menuLinks = Array.from({ length: 60 }, (_, i) => {
+  const name = "abcdefghij"[i % 10]! + "klmnop"[Math.floor(i / 10)]!;
+  return `<div><a href="/c/topic-${name}">Topic ${name}</a></div>`;
+}).join("");
+const commandedLinks = async (page: Page, url: string) => {
+  const { links } = await page.evaluate(
+    compactPageBundle,
+    bundleLimits(
+      "investigation",
+      { fields: {}, aliases: {}, implied: {} },
+      url,
+      null,
+      "shop.example",
+    ),
+  );
+  return links;
+};
+const itemRow = (href: string, attributes = "") =>
+  `<div ${attributes}><div><a href="${href}">Sample Kettle</a></div><p>Qty 1</p><p>$10.00</p></div>`;
+
+for (const [name, host, href, row = itemRow(href)] of [
+  [
+    "on another host of the store",
+    "account",
+    "https://shop.example/products/sample-kettle?variant=42",
+  ],
+  [
+    "named with capitals and numbers",
+    "www",
+    "https://www.shop.example/p/Sample-Co-12-cup-Enamel-Stovetop-Kettle-00000000001234/100000001",
+  ],
+  [
+    "named with repeated hyphens",
+    "www",
+    "https://www.shop.example/p/sample---enamel-stovetop-kettle--blue-/-/A-10000001",
+  ],
+  [
+    "in a row with its own handler",
+    "www",
+    "https://www.shop.example/products/sample-kettle",
+    itemRow(
+      "https://www.shop.example/products/sample-kettle",
+      'onclick="open()"',
+    ),
+  ],
+] as const)
+  test(`one order keeps its listing ${name}, past a long menu`, async ({
+    page,
+  }) => {
+    const url = `https://${host}.shop.example/orders/100200`;
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<title>Order</title>${menuLinks}<main><h1>Order #: 100200</h1>${row}<p>Thank you for your order</p><p>2026-04-12 Delivered</p><p>Total $10.00</p></main>`,
+      }),
+    );
+    await page.goto(url);
+    const links = await commandedLinks(page, url);
+    expect(links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS)).toContainEqual(
+      expect.objectContaining({ href, text: "Sample Kettle" }),
+    );
+    expect(safeOrderDetailUrl(href, url, undefined, "shop.example")).toBe(true);
+  });
+
+test("a long order keeps its way back to the order history", async ({
+  page,
+}) => {
+  const url = "https://www.shop.example/orders/100200";
+  const rows = Array.from({ length: 45 }, (_, i) =>
+    itemRow(
+      `/products/sample-kettle-${"abcdefghi"[i % 9]!}${"klmno"[Math.floor(i / 9)]!}`,
+    ),
+  ).join("");
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>Order</title><main><h1>Order #100200</h1>${rows}<div><p>Total $450.00</p><a href="/account/orders">Order history</a><a href="/orders/100200?page=2">Page 2</a></div></main>`,
+    }),
+  );
+  await page.goto(url);
+  const links = await commandedLinks(page, url);
+  const sent = links.slice(0, BROWSER_COMMAND_NAVIGATION_LINKS);
+  expect(sent.map((link) => link.text)).toEqual(
+    expect.arrayContaining(["Order history", "Page 2"]),
+  );
+  expect(sent.filter((link) => link.text === "Sample Kettle").length).toBe(38);
+});
+
+test("one order still refuses links that are not the store's listings", async ({
+  page,
+}) => {
+  const url = "https://account.shop.example/orders/100200";
+  const refused = [
+    "https://other.example/products/sample-kettle",
+    "https://shop.example.other.example/products/sample-kettle",
+    "https://shop.example:8443/products/sample-kettle",
+    "https://shop.example/orders/show?orderId=100201",
+    "https://shop.example/products/sample-kettle?token=secret",
+    "https://shop.example/share/AbCdEfGh1234567890AbCdEfGh",
+    "https://shop.example/share/AbCdEf-GhIjKl-MnOpQr-StUvWx",
+    "https://shop.example/share/550e8400-e29b-41d4-a716-446655440000",
+    "https://shop.example/share/deadbeef-cafe-4123-89ab-123456789012",
+    "https://shop.example/share/AbCdef-GhIjkl-MnOpqr-StUvwx-YzAbcd",
+    "https://shop.example/share/XKCDQWERTYUI-ASDFGHJKLZXC",
+    "https://shop.example/share/receipt_a1b2_c3d4_e5f6_g7h8.html",
+    "https://shop.example/orders/100201",
+    "https://shop.example/%6Frders/100201",
+    "https://shop.example/order-details/100201",
+    "https://orders.shop.example/100201",
+    "https://m.logout.shop.example/done",
+    "https://returns-portal.shop.example/100200",
+    "https://shop.example/my-account/view-order/100201",
+    "https://shop.example/order_details/100201",
+    "https://shop.example/cart/remove/sample-kettle",
+  ];
+  await page.route("**/*", (route) =>
+    route.fulfill({
+      contentType: "text/html",
+      body: `<title>Order</title><main><h1>Order #100200</h1>${refused.map((href) => itemRow(href)).join("")}
+      <div><a href="/products/sample-kettle" onclick="buy()">Sample Kettle</a><p>$10.00</p></div></main>`,
+    }),
+  );
+  await page.goto(url);
+  const links = await commandedLinks(page, url);
+  expect(links.map((link) => link.href)).toEqual([]);
+});
+
+for (const [name, printed] of [
+  ["several orders", "<h2>Order #100200</h2><h2>Order #100201</h2>"],
+  ["no order", "<p>Track your order</p><p>100% total satisfaction</p>"],
+] as const)
+  test(`a page that prints ${name} never links to another host`, async ({
+    page,
+  }) => {
+    const url = "https://account.shop.example/orders";
+    await page.route("**/*", (route) =>
+      route.fulfill({
+        contentType: "text/html",
+        body: `<title>Orders</title><main>${printed}${itemRow("https://shop.example/products/sample-kettle")}</main>`,
+      }),
+    );
+    await page.goto(url);
+    expect(await commandedLinks(page, url)).toEqual([]);
+  });
+
+test("Cubby names the site an order's listings may be on", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const listing = "https://shop.example/products/sample-kettle";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await connect(harness);
+    for (const [index, listingDomain] of [
+      "shop.example",
+      "account.shop.example",
+    ].entries()) {
+      const url = `https://account.shop.example/orders/10020${index}`;
+      await harness.serve(
+        url,
+        `<title>Order</title><main><h1>Order #10020${index}</h1><p>Placed Oct 12, 2026</p>${itemRow(listing)}<p>Order total $10.00</p></main>`,
+      );
+      queueRead(mock, url, "account.shop.example", { listingDomain });
+      if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
+      await expect
+        .poll(() => mock.results.length, { timeout: 20_000 })
+        .toBe(index + 1);
+    }
+    expect(
+      mock.results.map(
+        (result) =>
+          result.outcome === "completed" &&
+          result.observation.links.map((link) => link.href),
+      ),
+    ).toEqual([[listing], []]);
+  } finally {
+    await harness.cleanup();
+  }
 });

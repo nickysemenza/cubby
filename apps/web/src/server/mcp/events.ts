@@ -33,10 +33,8 @@ import {
   shipment,
   shipmentReadSnapshot,
 } from "~/server/db/schema";
-import {
-  openQuestionForMember,
-  needsYouQuestionUrgency,
-} from "~/server/db/tables/needs-you";
+import { needsYouQuestionUrgency } from "~/server/db/tables/needs-you";
+import { loadQuestionHooks } from "~/server/entity-kernel/plugins";
 import type { Principal } from "~/server/http/authenticate";
 import { createLogger } from "~/server/observability/log";
 
@@ -295,8 +293,12 @@ export function createCubbyEventsExtension(): EventsExtension {
     check: async (ctx, args, cursor) => {
       const principal = requireEventsPrincipal();
       const db = getDb(principal.context.db);
+      const { needsYouQuestionNow, openNeedsYouInScope, repairQuestionView } =
+        await loadQuestionHooks();
       const basePredicates = [
-        openQuestionForMember((await principal.context.currentParty())?.id),
+        openNeedsYouInScope({
+          memberPartyId: (await principal.context.currentParty())?.id,
+        }),
         ...(args.urgency ? [eq(needsYouQuestion.urgency, args.urgency)] : []),
         ...(args.kind ? [eq(needsYouQuestion.kind, args.kind)] : []),
       ];
@@ -328,12 +330,12 @@ export function createCubbyEventsExtension(): EventsExtension {
       const decoded = decodeEventCursor(cursor, "cubby.needs_you.opened");
       const limit = effectiveLimit(ctx);
       const floor = maxAgeFloor(ctx);
+      // A cursor keeps no microseconds, so neither does what it is compared to.
+      const openedAt = sql`date_trunc('milliseconds', ${needsYouQuestion.createdAt})`;
+      const since = sql.param(decoded.timestamp, needsYouQuestion.createdAt);
       const cursorPredicate = or(
-        gt(needsYouQuestion.createdAt, decoded.timestamp),
-        and(
-          eq(needsYouQuestion.createdAt, decoded.timestamp),
-          gt(needsYouQuestion.dedupeKey, decoded.key),
-        ),
+        gt(openedAt, since),
+        and(eq(openedAt, since), gt(needsYouQuestion.dedupeKey, decoded.key)),
       );
       const [rows, skipped] = await Promise.all([
         db
@@ -342,6 +344,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             kind: needsYouQuestion.kind,
             urgency: needsYouQuestion.urgency,
             prompt: needsYouQuestion.prompt,
+            metadata: needsYouQuestionNow().metadata,
             primaryEntity: needsYouQuestion.primaryEntity,
             primaryShortcode: needsYouQuestion.primaryShortcode,
             secondaryEntity: needsYouQuestion.secondaryEntity,
@@ -356,10 +359,7 @@ export function createCubbyEventsExtension(): EventsExtension {
               ...(floor ? [gte(needsYouQuestion.createdAt, floor)] : []),
             ),
           )
-          .orderBy(
-            asc(needsYouQuestion.createdAt),
-            asc(needsYouQuestion.dedupeKey),
-          )
+          .orderBy(asc(openedAt), asc(needsYouQuestion.dedupeKey))
           .limit(limit + 1),
         floor && floor.getTime() > decoded.timestamp.getTime()
           ? db
@@ -388,7 +388,7 @@ export function createCubbyEventsExtension(): EventsExtension {
             dedupeKey: row.dedupeKey,
             kind: row.kind,
             urgency: row.urgency,
-            prompt: row.prompt,
+            prompt: repairQuestionView(row.metadata)?.prompt ?? row.prompt,
             primaryEntity: row.primaryEntity,
             primaryShortcode: row.primaryShortcode,
             secondaryEntity: row.secondaryEntity,

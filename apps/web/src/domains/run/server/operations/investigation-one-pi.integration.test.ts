@@ -804,7 +804,7 @@ describe("one Pi receipt investigation", () => {
     expect(await liveItems()).toEqual(before);
     expect(await finances()).toEqual(bookedFacts);
     expect((await link("product-held")).structuredOutput).toMatchObject({
-      lines: [{ status: "refused", reason: "needs_choice" }],
+      lines: [{ status: "refused", reason: "held" }],
     });
     const verifyHeld = async () =>
       expect(

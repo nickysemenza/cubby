@@ -12,7 +12,10 @@ function processAlive(pid: number): boolean {
 function attachDevLifecycle(server: ViteDevServer | PreviewServer): void {
   const supervisorPid = Number(process.env.CUBBY_DEV_SUPERVISOR_PID);
   if (!supervisorPid) return;
-  const idleMinutes = Number(process.env.CUBBY_DEV_IDLE_MINUTES || 15);
+  // Agents use previews and forget them; a member's HMR session waits longer.
+  const idleMinutes = Number(
+    process.env.CUBBY_DEV_IDLE_MINUTES || ("watcher" in server ? 15 : 5),
+  );
   let lastActivity = Date.now();
   const touch = () => {
     lastActivity = Date.now();
@@ -46,7 +49,7 @@ function attachDevLifecycle(server: ViteDevServer | PreviewServer): void {
     ) {
       clearInterval(timer);
       server.config.logger.warn(
-        `[dev] No requests${"watcher" in server ? " or file changes" : ""} for ${idleMinutes} min; stopping. pnpm dev starts it again.`,
+        `[dev] No requests${"watcher" in server ? " or file changes" : ""} for ${idleMinutes} min; stopping. pnpm dev${"watcher" in server ? "" : " preview"} starts it again.`,
       );
       process.kill(supervisorPid, "SIGTERM");
     }

@@ -23,7 +23,7 @@ Run `pnpm install`, `node tools/ensure.ts web`, then `pnpm --filter @cubby/web e
 
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration. `packages/schemas` has no `test` script: run `pnpm --dir packages/schemas exec vp test run`.
+In a fresh checkout, run `node tools/ensure.ts web`. Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Local `pnpm check` lints only files changed from `origin/main` (`node tools/lint.ts web --full` for all). A `[queue]` line means another worktree is busy; wait. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration. `packages/schemas` has no `test` script: run `pnpm --dir packages/schemas exec vp test run`.
 
 ## Launch
 
@@ -33,17 +33,17 @@ Run `pnpm --dir apps/chrome test tests/browser-evidence.spec.ts --workers=1 -g "
 
 ### Local web
 
-From the repo root isolate the Worker, database and port with a unique slug (1–24 lowercase letters, digits or underscores).
+From the repo root, isolate each instance with a unique slug (1–24 lowercase letters, digits or underscores).
 
 ```sh
-CUBBY_DEV_INSTANCE=verify pnpm dev
+CUBBY_DEV_INSTANCE=verify pnpm dev preview
 ```
 
-`pnpm dev` starts a private PostgreSQL 17 database `cubby_dev_<hash>`, prepares generated inputs, migrates, seeds synthetic fixtures and USDA release `2000-01`, and serves Vite with workerd on port 3000 or the next free port.
+This builds the Worker, seeds a private PostgreSQL database and serves on the next free port from 3000. After an edit, run `pnpm dev down` and start it again. It stops after 5 idle minutes, keeping its data.
 
-Wait until stdout prints `[dev] Startup phases (ms):` and the session file `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`. Read the chosen `origin` URL from that manifest.
+Use `pnpm dev` (HMR, twice the memory) only for long UI editing or `integrations`.
 
-For a built Cloudflare Worker check instead of Vite HMR, run `CUBBY_DEV_INSTANCE=verify pnpm --dir apps/web run preview:cf`.
+Wait until `.cubby-dev/<instance>/session.json` reports `"readiness": "ready"`, then read its `origin` URL.
 
 Sign in locally through `GET <origin>/__dev/login?next=/`, which authenticates the synthetic dev user (`dev@cubby.localhost`) and sets a real session cookie. Native clients and CLI requests can call `GET <origin>/__dev/login?native=true` to receive a signed `set-auth-token` header.
 

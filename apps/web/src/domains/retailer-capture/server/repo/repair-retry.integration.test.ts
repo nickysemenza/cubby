@@ -26,9 +26,7 @@ import { reviewedProposal } from "./browser-repair-state";
 import { setRepairWritesSwitch } from "./itemization-switch";
 import {
   BROWSER_AWAY,
-  DAILY_LIMIT,
   KEY_PREFIX,
-  TOTAL_LIMIT,
   waitingForChrome,
   waitingForChromeFor,
 } from "./repair-retry";
@@ -342,36 +340,25 @@ describe("repair-retry scoped waitingForChrome and reviewedProposal", () => {
     expect(await w.workReason(orderRecovered)).not.toMatch(/Chrome/u);
     expect(await w.workReason(orderHealthy)).not.toMatch(/Chrome/u);
 
-    // 8. Household-wide sample counts stay household-wide when scoped to orderSingleLost
-    const otherOrder = await w.makeOrder("SYNTH-SAMPLE-OTHER");
-    for (let i = 0; i < DAILY_LIMIT; i += 1) {
-      await w.makeRepairRun({
+    // 8. Any number that finished holds nothing back, two that stopped do
+    const otherOrder = await w.makeOrder("SYNTH-OTHER");
+    const start = (key: string) =>
+      w.makeRepairRun({
         purchaseId: otherOrder.id,
         trigger: "scheduled",
         lost: false,
-        clientKey: `${KEY_PREFIX}daily-${i}`,
+        clientKey: `${KEY_PREFIX}${key}`,
       });
-    }
-    expect(
+    const summary = async () =>
       (await reviewedProposal(ctx.db, singleLostRun.id, "gen-1", ORIGINAL))
-        .summary,
-    ).toMatch(TOMORROW);
-
-    const threeDaysAgo = new Date(Date.now() - 3 * 86_400_000);
-    for (let i = DAILY_LIMIT; i < TOTAL_LIMIT; i += 1) {
-      await w.makeRepairRun({
-        purchaseId: otherOrder.id,
-        trigger: "scheduled",
-        lost: false,
-        createdAt: threeDaysAgo,
-        endedAt: threeDaysAgo,
-        clientKey: `${KEY_PREFIX}total-${i}`,
-      });
+        .summary;
+    for (let i = 0; i < 45; i += 1) await start(`finished-${i}`);
+    expect(await summary()).toMatch(SOON);
+    for (const key of ["stopped-1", "stopped-2"]) {
+      const { id } = await start(key);
+      await w.q.update(run).set({ status: "failed" }).where(eq(run.id, id));
     }
-    expect(
-      (await reviewedProposal(ctx.db, singleLostRun.id, "gen-1", ORIGINAL))
-        .summary,
-    ).toMatch(NEVER);
+    expect(await summary()).toMatch(TOMORROW);
   });
 
   it("reads far fewer buffers when scoped to a single purchase on a populated Run table", async () => {

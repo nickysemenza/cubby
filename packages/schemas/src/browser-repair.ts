@@ -334,6 +334,9 @@ const browserAgentCommandClaim = z.object({
   expectedHost: z.string().min(1).max(255),
   /** The store's own approved domain. The page may move to any host of it. */
   storeDomain: z.string().min(1).max(255).optional(),
+  /** The Run's approved site here. One order may link to listings on any host
+   * of it. Unlike `storeDomain` it never lets the page itself move. */
+  listingDomain: z.string().min(1).max(255).optional(),
   sectionHint: z.string().max(200).nullable(),
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */

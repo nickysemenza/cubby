@@ -560,6 +560,16 @@ item's title. The proof is one listing at the Purchase's store that the page
 links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
+If the page links no listing at the store for an item, the names decide and nobody is asked. One
+Product is linked when its name is the same words, numbers and sizes as the title, in any order.
+Otherwise Cubby
+makes a new Product when the page prints the title by itself and it says what the thing is, in at
+least two words besides sizes and numbers. A cut, general or longer line, a free item, a service or a gift card
+is `held`: the item stays without a Product until a page says more. A printed weight, as in
+"(0.92 lb)", is no part of a new Product's name. Cubby still asks when the Run names a Product with
+another name, or several, or when the page speaks against the choice. A Product linked this way
+gains no listing.
+
 Some mails cut an item's name short and end it in dots. The page's title then
 stands for it, if that is the one thing the page prints that starts with the
 name, and no other item could be it. A new Product gets the full title. The item
@@ -625,7 +635,13 @@ and Today. Only the owner sees the question and can answer it. A Purchase has
 one open question at most, with one part for each item and one for the order
 page. A later Run updates the part it asks about again. The Run does not wait
 for the answer. A part closes by itself once the item has a Product, the page
-is saved, or the Purchase stops needing it.
+is saved, or the Purchase stops needing it. When the owner says the order is
+right, Cubby saves it and, if its items are missing, starts one repair Run to read them.
+
+The owner's Apple devices with background alerts on are told. If the owner started the Run,
+that is once, two minutes after its first question. Everything else, and what was asked in the
+quiet hours, comes in one notice at the first daytime check. A question settled before then is
+left out. An MCP client reads the same questions from `cubby.needs_you.opened`.
 
 These four are every change a repair Run makes by itself. A member can make
 each of them for the Run too. The list is `PURCHASE_REPAIR_WRITES`. The Run's
@@ -817,9 +833,11 @@ no other Purchase, and one final charge must have paid the whole order and
 nothing else, with a card that no other member alone uses. The Run saves items only. Their
 Products stay open.
 
-Cubby starts at most three Runs that open a page a day and forty in total. No Run starts close to or in quiet
-hours, and Cubby tries a Purchase again only when its evidence changes or no browser
-took its page. A Purchase whose items a member took back is never tried again.
+Cubby starts Runs that open a page one after another, and none for a member while another of theirs
+is running. When two in a row stop before they finish, or get only wrong or slow pages, Cubby starts
+the next one the day after, or once one of them finishes. No Run starts close to or in quiet hours,
+and the same browser tries a Purchase again only when its evidence changes or no browser took its
+page. A Purchase whose items a member took back is never tried again.
 
 A repair whose page no browser took ends with "Chrome was away" as its reason,
 in the popup, on its Run page and in Work. If it read no page, saved nothing and
@@ -827,7 +845,7 @@ asked nothing, Cubby starts another at the browser's next idle poll and one more
 on a later day. That also holds for a repair the member started, but not for one
 that only investigates, was stopped or came after another the member started.
 A repair started in one browser is tried again only by that browser. All the
-rules above still apply, and each new try counts toward the three and the ten.
+rules above still apply.
 Work says when Cubby tries again, or that it will not and what to choose instead.
 
 Two cases are left out. A search of an order history that no browser took waits
