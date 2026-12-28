@@ -422,9 +422,9 @@ export function QualityCalculation({
           className="flex flex-wrap items-center justify-between gap-2 rounded-well border border-destructive/30 bg-destructive-surface px-3 py-2 text-xs text-destructive"
         >
           <span>
-            Defect gate: {openDefects.map((check) => check.label).join(", ")}
+            Problem: {openDefects.map((check) => check.label).join(", ")}
           </span>
-          <span className="font-mono font-medium">Band → Defect</span>
+          <span className="font-mono font-medium">Band → Problem</span>
         </div>
       ) : isHalved && counted > 0 ? (
         <div
@@ -543,10 +543,10 @@ export function QualityCalculation({
             openDefects.length > 0 ||
             defects.some((check) => check.check === focusCheck)
           }
-          summary={`Defect gates · 0 pts · ${countLabel(defects.length, "gate")}${openDefects.length > 0 ? ` · ${openDefects.length} open` : " · all clean"}`}
+          summary={`Problem checks · 0 pts · ${countLabel(defects.length, "gate")}${openDefects.length > 0 ? ` · ${openDefects.length} open` : " · all clean"}`}
         >
           <ContributionLedger
-            label="Defect gates"
+            label="Problem checks"
             headings={LEDGER_HEADINGS}
             className={FLUSH_LEDGER}
           >

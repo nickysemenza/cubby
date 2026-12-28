@@ -39,7 +39,7 @@ import JsonRenderer from "~/ui/primitives/json-renderer";
 import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
-import type { SectionLoadReport } from "../detail-slots";
+import { detailSlotsFor, type SectionLoadReport } from "../detail-slots";
 import { fieldRecorded } from "../entity-record-fields";
 import { OperatorSection } from "../operator-section";
 import {
@@ -73,6 +73,7 @@ import { type PageVisit, TAB_PREFIX, usePageLinks } from "./page-links";
 import { usePageLoads } from "./page-loads";
 import { PageLoadsProvider } from "./page-loads-context";
 import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
+import { PageNoticeProvider } from "./page-notice";
 import type { PageOperations } from "./page-operations";
 import { PageSection } from "./page-section";
 
@@ -407,6 +408,7 @@ function PageSheet<E extends GenericDetailEntity>({
   const workspaceRef = useRef<HTMLDivElement>(null);
   const mainRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
+  const [noticeHost, setNoticeHost] = useState<HTMLElement | null>(null);
   const assessment = useQualityAssessment();
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
 
@@ -636,6 +638,30 @@ function PageSheet<E extends GenericDetailEntity>({
     </div>
   ));
 
+  // A check drawn beside its evidence is not repeated under Gaps. A section
+  // that may draw nothing, or sits folded or out of view, does not count.
+  const inView = new Set(
+    [...placed.main, ...placed.side]
+      .filter(({ section, full, hidden }) => {
+        if (hidden) return false;
+        const fold = foldOf(section.id, full);
+        if (fold && !fold.open && !fold.pinned) return false;
+        if (section.body.kind !== "custom") return true;
+        const slot = detailSlotsFor(entity)?.[section.id];
+        return (
+          slot?.useVisible === undefined &&
+          slot?.applies?.(record as never, opening) !== false
+        );
+      })
+      .map(({ section }) => section.id),
+  );
+  const gapsShown = new Set(
+    Object.entries(page.quality).flatMap(([check, owner]) => {
+      const section = owner[surface];
+      return section && inView.has(section) ? [check] : [];
+    }),
+  );
+
   const tabs = buildDossierTabs(plan, fullViews, view);
 
   const fine = useFineDesktop();
@@ -679,126 +705,132 @@ function PageSheet<E extends GenericDetailEntity>({
             {identity}
           </div>
         ) : null}
-        <div className="record-page-columns">
-          <aside
-            aria-label="Record details"
-            className="record-page-side"
-            data-collapsed={detailsOpen ? undefined : ""}
-          >
-            {figures.map((group) => (
-              <div
-                key={group.id}
-                id={domId(group.id)}
-                tabIndex={-1}
-                className="record-page-figures"
-              >
-                <PageFigures
-                  entity={entity}
-                  record={record}
-                  title={group.title}
-                  figures={group.figures}
-                  loadOf={loadOf}
-                  failureOf={failureOf}
-                  onJump={open}
-                />
-              </div>
-            ))}
-            <div className="record-page-side-block">
-              <RailNeeds entity={entity} record={record} />
-            </div>
-            <div id={sideId} className="contents">
-              {sideSections}
-              <div
-                className="record-page-side-block"
-                data-phone-facts={0}
-                data-side-gaps
-              >
-                <RecordGapsSection />
-              </div>
-              <div className="record-page-side-item" data-phone-facts={0}>
-                <MachineryFold
-                  entity={entity}
-                  record={record}
-                  domId={domId}
-                  open={machineryOpen}
-                  onOpenChange={setMachineryOpen}
-                  onOpenTrace={() => open("provenance")}
-                />
-              </div>
-            </div>
-            <button
-              type="button"
-              className="record-page-details-toggle"
-              aria-expanded={detailsOpen}
-              aria-controls={sideId}
-              onClick={() => setDetailsOpen((value) => !value)}
+        <PageNoticeProvider value={noticeHost}>
+          <div className="record-page-columns">
+            <div ref={setNoticeHost} className="record-page-notices" />
+            <aside
+              aria-label="Record details"
+              className="record-page-side"
+              data-collapsed={detailsOpen ? undefined : ""}
             >
-              <ChevronRightIcon aria-hidden className="size-3" />
-              {detailsOpen ? "Fewer details" : "All details"}
-            </button>
-          </aside>
-          <div ref={mainRef} className="record-page-main">
-            {owner ? (
-              <div className="record-tabs-slot record-page-tabs">
-                <DossierTabs
-                  tabs={tabs}
-                  active={view}
-                  tabId={tabId}
-                  panelId={panelId}
-                  onSelect={(tab, how) =>
-                    open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
-                      focus: false,
-                      replace: how === "keys",
-                    })
-                  }
-                />
-                <PageMoreMenu
-                  entity={entity}
-                  recordId={id}
-                  items={plan.more}
-                  similar={similar !== null}
-                  onOpen={open}
-                  onAdd={onAdd}
-                />
+              {/* First, so a phone and a screen reader meet it before the facts. */}
+              <div className="record-page-side-block record-page-needs">
+                <RailNeeds entity={entity} record={record} />
               </div>
-            ) : null}
-            <div
-              {...(owner
-                ? {
-                    role: "tabpanel" as const,
-                    id: panelId,
-                    "aria-labelledby": tabId(view),
-                    tabIndex: -1,
-                  }
-                : {})}
-              className="min-w-0 outline-none"
-            >
-              {summary && (view === OVERVIEW || view === ALL) ? (
-                <div className="record-page-summary">
-                  <RecordAiSummary
-                    text={summary.text}
-                    attribution={
-                      summary.writtenAt
-                        ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
-                        : "Summary by Cubby"
+              {figures.map((group) => (
+                <div
+                  key={group.id}
+                  id={domId(group.id)}
+                  tabIndex={-1}
+                  className="record-page-figures"
+                >
+                  <PageFigures
+                    entity={entity}
+                    record={record}
+                    title={group.title}
+                    figures={group.figures}
+                    loadOf={loadOf}
+                    failureOf={failureOf}
+                    onJump={open}
+                  />
+                </div>
+              ))}
+              <div id={sideId} className="contents">
+                {sideSections}
+                <div
+                  className="record-page-side-block"
+                  data-phone-facts={0}
+                  data-side-gaps
+                >
+                  <RecordGapsSection
+                    shownElsewhere={(check) => gapsShown.has(check)}
+                  />
+                </div>
+                <div className="record-page-side-item" data-phone-facts={0}>
+                  <MachineryFold
+                    entity={entity}
+                    record={record}
+                    domId={domId}
+                    open={machineryOpen}
+                    onOpenChange={setMachineryOpen}
+                    onOpenTrace={() => open("provenance")}
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                className="record-page-details-toggle"
+                aria-expanded={detailsOpen}
+                aria-controls={sideId}
+                onClick={() => setDetailsOpen((value) => !value)}
+              >
+                <ChevronRightIcon aria-hidden className="size-3" />
+                {detailsOpen ? "Fewer details" : "All details"}
+              </button>
+            </aside>
+            <div ref={mainRef} className="record-page-main">
+              {owner ? (
+                <div className="record-tabs-slot record-page-tabs">
+                  <DossierTabs
+                    tabs={tabs}
+                    active={view}
+                    tabId={tabId}
+                    panelId={panelId}
+                    onSelect={(tab, how) =>
+                      open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
+                        focus: false,
+                        replace: how === "keys",
+                      })
                     }
+                  />
+                  <PageMoreMenu
+                    entity={entity}
+                    recordId={id}
+                    items={plan.more}
+                    similar={similar !== null}
+                    onOpen={open}
+                    onAdd={onAdd}
                   />
                 </div>
               ) : null}
-              {mainSections}
-              {similar && (view === SIMILAR || view === ALL) ? (
-                <SectionFrame id={domId(SIMILAR)} title={similar.title}>
-                  {similar.content}
-                </SectionFrame>
-              ) : null}
-              {isDebugEnabled ? (
-                <SectionFrame title="Raw details">
-                  <JsonRenderer input={record} pretty />
-                </SectionFrame>
-              ) : null}
+              <div
+                {...(owner
+                  ? {
+                      role: "tabpanel" as const,
+                      id: panelId,
+                      "aria-labelledby": tabId(view),
+                      tabIndex: -1,
+                    }
+                  : {})}
+                className="min-w-0 outline-none"
+              >
+                {summary && (view === OVERVIEW || view === ALL) ? (
+                  <div className="record-page-summary">
+                    <RecordAiSummary
+                      text={summary.text}
+                      attribution={
+                        summary.writtenAt
+                          ? `Summary by Cubby · ${formatInstant(summary.writtenAt, "monthDay")}`
+                          : "Summary by Cubby"
+                      }
+                    />
+                  </div>
+                ) : null}
+                {mainSections}
+                {similar && (view === SIMILAR || view === ALL) ? (
+                  <SectionFrame id={domId(SIMILAR)} title={similar.title}>
+                    {similar.content}
+                  </SectionFrame>
+                ) : null}
+                {isDebugEnabled ? (
+                  <SectionFrame title="Raw details">
+                    <JsonRenderer input={record} pretty />
+                  </SectionFrame>
+                ) : null}
+              </div>
             </div>
           </div>
-        </div>
+        </PageNoticeProvider>
         {owner ? (
           <HintLine
             cursor={cursor}

@@ -165,6 +165,16 @@ const plan = planDetailPage({ page, surface, loadOf, can, opening, reveal });
 
 Link with `recordSectionLink("vendor", id, "purchases")`. A section that entity doesn't have fails to compile.
 
+## What the page does for every section
+
+You get these without declaring anything. Don't rebuild them in a component.
+
+- **Notices.** Wrap what needs the member now in `<PageNotice>` (`entity-detail/page/page-notice.tsx`). It shows under the title on a phone and above the main column on a wide page. Its state stays in your section.
+- **Tables on a phone.** Relation tables draw as two-line rows (`PhoneRows`), with "Show as table" for sorting. A custom table does the same with `PhoneRows` from `ui/domain/phone-rows.tsx`.
+- **Checks.** Gaps lists a check only while the section that owns it is folded, in another tab or drawing nothing.
+- **Facts.** A fact's filter link shows on hover. On touch, tapping the label names it and tapping anywhere else on the row edits the value.
+- **Zero figures.** A context line of nothing but zeros is dropped under a 0.
+
 ## Migrating an entity
 
 1. Replace `detail.sections` with `presentation.sections`. Delete `detail.summary`, `variantOverride`, `defaultLens`, `primarySection`, `summaryLayout` and `side`.

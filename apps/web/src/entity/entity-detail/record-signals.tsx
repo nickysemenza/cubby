@@ -237,6 +237,13 @@ function readProductStockSummary(blocks: EntityReportOut["blocks"]) {
   return { units, place: places[0], placeCount, isService };
 }
 
+/** "Created 0 · Edited 0" under a 0 says nothing the 0 did not. */
+const repeatsZero = (
+  figure: string | null | undefined,
+  context: string,
+): boolean =>
+  figure?.trim() === "0" && /0/u.test(context) && !/[1-9]/u.test(context);
+
 export function ReportFigure({
   id,
   slot,
@@ -313,7 +320,10 @@ export function ReportFigure({
     if (stock.units != null) return formatUnits(stock.units);
     return place ?? "0";
   }
-  if (part === "context") return report?.context ?? null;
+  if (part === "context")
+    return report?.context && !repeatsZero(report.figure, report.context)
+      ? report.context
+      : null;
   if (isPending) return <Skeleton className="h-5 w-14" />;
   if (isError && !report) return "—";
   return (

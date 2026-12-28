@@ -131,7 +131,7 @@ export function qualityCheckStateLabel(
   if (state === "gap") {
     if (reason && isWaitingQualityReason(reason, check))
       return "Waiting for evidence";
-    return dataCheckKind[check] === "defect" ? "Defect" : "Missing data";
+    return dataCheckKind[check] === "defect" ? "Problem" : "Missing data";
   }
   if (state === "not_applicable") return "Not applicable";
   if (state === "satisfied") return "Satisfied";

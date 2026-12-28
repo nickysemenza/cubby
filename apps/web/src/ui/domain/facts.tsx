@@ -6,6 +6,7 @@ import {
   useContext,
 } from "react";
 
+import { useMediaQuery } from "~/lib/hooks/use-media-query";
 import { CellSurfaceProvider } from "~/ui/data-ink/table/cell-surface";
 import { InfoIcon } from "~/ui/icons/info.gen";
 import { Button } from "~/ui/primitives/button";
@@ -47,6 +48,13 @@ export interface Fact {
   labelHidden?: boolean;
   hide?: boolean;
 }
+
+/**
+ * Set while a filter link is drawn as a named menu item rather than an icon
+ * beside the value.
+ */
+const FactMenuContext = createContext(false);
+export const useInFactMenu = () => useContext(FactMenuContext);
 
 /** Places a fact (or its header label) in a columnar ledger's grid column. */
 export function factColumnStyle(column: number | undefined) {
@@ -236,7 +244,33 @@ function FactLabelIcon({ icon }: { icon: ReactNode }) {
   );
 }
 
+/**
+ * Touch has no hover to reveal a row's filter, so the label opens it by name.
+ */
+function FactLabelMenu({ fact }: { fact: Fact }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        data-slot="fact-menu"
+        aria-label={`More about ${fact.label.toLocaleLowerCase()}`}
+        className="rounded-chip text-left underline decoration-muted-foreground/40 decoration-dotted underline-offset-2 outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {fact.label}
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="w-fit max-w-(--available-width) p-1"
+      >
+        <FactMenuContext value>{fact.filterAction}</FactMenuContext>
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function FactRow({ fact }: { fact: Fact }) {
+  const touch = useMediaQuery("(hover: none)", false);
+  const menu = touch && Boolean(fact.filterAction) && !fact.labelHidden;
+  const filterAction = menu ? null : fact.filterAction;
   return (
     <LedgerRow as="div" id={fact.anchor} data-full-width={fact.fullWidth}>
       <LedgerCell
@@ -246,7 +280,7 @@ function FactRow({ fact }: { fact: Fact }) {
         className={fact.labelHidden ? "sr-only" : "text-muted-foreground"}
       >
         <FactLabelIcon icon={fact.icon} />
-        {fact.label}
+        {menu ? <FactLabelMenu fact={fact} /> : fact.label}
       </LedgerCell>
       <LedgerCell as="dd" slot="secondary" data-slot="fact-value">
         <CellSurfaceProvider value="ledger">
@@ -267,10 +301,14 @@ function FactRow({ fact }: { fact: Fact }) {
           </div>
         </CellSurfaceProvider>
       </LedgerCell>
-      {(fact.filterAction || fact.explanation) && (
+      {(filterAction || fact.explanation) && (
         <LedgerCell as="dd" slot="actions">
           <div className="relative flex items-center justify-end gap-1 max-md:-my-2.5">
-            {fact.filterAction}
+            {filterAction ? (
+              <span data-slot="fact-filter" className="flex">
+                {filterAction}
+              </span>
+            ) : null}
             {fact.explanation ? (
               <Popover>
                 <PopoverTrigger
