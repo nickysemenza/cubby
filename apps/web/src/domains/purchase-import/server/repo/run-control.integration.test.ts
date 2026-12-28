@@ -974,4 +974,28 @@ describe("purchase import run admission", () => {
     ).rejects.toMatchObject({ reason: "RUN_CONTROL_REFUSED" });
     expect(await statusOf(predecessor.id)).toBe("needs_review");
   });
+
+  it("cancels an unstarted dispatch_failed Run with failureCode dispatch_aborted", async () => {
+    const subject = await startAgentRun(await createMember());
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ status: "dispatch_failed", coordinatorStartedAt: null })
+      .where(eq(runTable.id, subject.id));
+
+    expect(
+      await controlRun(ctx.db, ctx.actor, {
+        runPublicId: subject.publicId,
+        action: "cancel",
+      }),
+    ).toEqual({ publicId: subject.publicId, status: "cancelled" });
+
+    const [after] = await getDb(ctx.db)
+      .select({ status: runTable.status, failureCode: runTable.failureCode })
+      .from(runTable)
+      .where(eq(runTable.id, subject.id));
+    expect(after).toEqual({
+      status: "cancelled",
+      failureCode: "dispatch_aborted",
+    });
+  });
 });

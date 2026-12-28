@@ -5,6 +5,7 @@ import {
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
   browserInterventionKind,
+  browserRepairProposalStatus,
   piRepairReport,
   savedOrderProgress,
   inspectedOrder,
@@ -243,6 +244,12 @@ function inspectedOrders(doc: BrowserInvestigationDocState) {
     return account.purchases.slice(0, scan.loaded);
 }
 
+function normalizeProposalStatus(raw: string): BrowserRepairProposalStatus {
+  const parsed = browserRepairProposalStatus.safeParse(raw);
+  if (parsed.success) return parsed.data;
+  return raw === "partially_applied" ? "applied" : "findings_only";
+}
+
 export function projectBrowserLiveState(
   doc: BrowserInvestigationDocState | undefined,
 ): BrowserLiveState | undefined {
@@ -314,7 +321,7 @@ export function projectBrowserLiveState(
       ? {
           proposalId: doc.latestProposal.proposalId,
           taskId: doc.latestProposal.taskId,
-          status: doc.latestProposal.status,
+          status: normalizeProposalStatus(doc.latestProposal.status),
           proposal: doc.latestProposal.proposal,
           approvedActionIds: doc.latestProposal.approvedActionIds,
           applyResult: doc.latestProposal.applyResult,

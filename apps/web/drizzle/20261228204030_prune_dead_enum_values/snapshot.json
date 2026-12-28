@@ -1,0 +1,142 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "daf27153-2a17-49ec-8ccc-80ee8f09a025",
+  "prevIds": [
+    "7d97480c-f3aa-4000-99a8-66e786ffd79b"
+  ],
+  "footprints": [
+    {
+      "statementType": "alter_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "BrowserRepairProposal",
+        "status"
+      ],
+      "writes": [
+        "s|colprop|public.BrowserRepairProposal.status.default"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.status"
+      ],
+      "sqlHash": "ce937073902bb0f6"
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "EntityAttachment"
+      ],
+      "writes": [
+        "s|ck|public.EntityAttachment.EntityAttachment_documentKind_value_check",
+        "n|ck|public.EntityAttachment.EntityAttachment_documentKind_value_check",
+        "e|ck|public.EntityAttachment.EntityAttachment_documentKind_value_check",
+        "n|con|public.EntityAttachment.EntityAttachment_documentKind_value_check"
+      ],
+      "reads": [
+        "n|tbl|public.EntityAttachment",
+        "n|sch|public",
+        "n|col|public.EntityAttachment.documentKind"
+      ]
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "BrowserRepairProposal"
+      ],
+      "writes": [
+        "s|ck|public.BrowserRepairProposal.BrowserRepairProposal_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.BrowserRepairProposal",
+        "n|sch|public",
+        "n|col|public.BrowserRepairProposal.status",
+        "e|col|public.BrowserRepairProposal.status"
+      ],
+      "sqlHash": "0f67d756c2ed89a1"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "ImageDerivative"
+      ],
+      "writes": [
+        "s|ck|public.ImageDerivative.ImageDerivative_status_check"
+      ],
+      "reads": [
+        "n|tbl|public.ImageDerivative",
+        "n|sch|public",
+        "n|col|public.ImageDerivative.status",
+        "e|col|public.ImageDerivative.status"
+      ],
+      "sqlHash": "787c6278b25e6e90"
+    },
+    {
+      "statementType": "alter_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "RunControlEvent"
+      ],
+      "writes": [
+        "s|ck|public.RunControlEvent.RunControlEvent_action_check"
+      ],
+      "reads": [
+        "n|tbl|public.RunControlEvent",
+        "n|sch|public",
+        "n|col|public.RunControlEvent.action",
+        "e|col|public.RunControlEvent.action"
+      ],
+      "sqlHash": "5ad8cba55b1510c3"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "EntityAttachment",
+        "name": "EntityAttachment_documentKind_value_check",
+        "value": "\"documentKind\" IS NULL OR \"documentKind\" IN ('order_confirmation', 'invoice', 'receipt', 'quote', 'contract', 'statement', 'other')",
+        "entityType": "checks"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "columns\u0000[\"public\",\"BrowserRepairProposal\",\"status\"]",
+      "set": {
+        "default": "'findings_only'"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"BrowserRepairProposal\",\"BrowserRepairProposal_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('findings_only', 'applied', 'reverted')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"ImageDerivative\",\"ImageDerivative_status_check\"]",
+      "set": {
+        "value": "\"status\" IN ('pending', 'ready', 'skipped', 'failed')"
+      }
+    },
+    {
+      "op": "alter",
+      "key": "checks\u0000[\"public\",\"RunControlEvent\",\"RunControlEvent_action_check\"]",
+      "set": {
+        "value": "\"action\" IN ('prompt', 'pause', 'resume', 'cancel', 'retry', 'retry_dispatch', 'wake_now', 'retry_failed_slice')"
+      }
+    }
+  ]
+}

@@ -74,7 +74,6 @@ const heldHealth: RunHealth = {
       waitCause: "quiet_hours",
     },
   ],
-  lastWatchdogNudgeAt: at(-180),
   externalGate: {
     gateKey: "shop:LPY-2345",
     provider: "shop",
@@ -245,7 +244,6 @@ describe("Run health header", () => {
     expect(header).toHaveTextContent(
       "External gate: Shop · Fixture Member · Rate limited · 3× 429",
     );
-    expect(header).toHaveTextContent("Cubby nudged this Run at");
     expect(header).toHaveTextContent("12 s ago");
     expect(header).toHaveTextContent("expired");
     expect(header).toHaveTextContent("cron");

@@ -459,10 +459,6 @@ export async function loadRunDetail(
     lastStepAt: lastStep?.at ?? null,
     lastTool: operations.at(-1),
     cost,
-    lastWatchdogNudgeAt:
-      controlHistory
-        .findLast((e) => e.action === "watchdog_nudge")
-        ?.createdAt.toISOString() ?? null,
     externalGate,
   });
   const agentPurpose = agentImportRunPurpose.safeParse(header.purpose);

@@ -244,7 +244,7 @@ it("still shows what an older Run proposed, with nothing to approve", () => {
             },
           ],
           latestProposal: {
-            status: "proposed",
+            status: "findings_only",
             proposal: {
               summary: "One number needs review",
               findings: [
@@ -288,17 +288,18 @@ it("still shows what an older Run proposed, with nothing to approve", () => {
       />
     </QueryClientProvider>,
   );
-  expect(screen.getByText("Expired")).toBeTruthy();
+  expect(screen.getByText("Suggestions only")).toBeTruthy();
   expect(screen.getByText("Fill missing order number")).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(screen.queryByRole("button", { name: /approve|reject/i })).toBeNull();
-  expect(screen.getByText("https://store.example/orders/123")).toBeTruthy();
+  expect(
+    screen.getAllByText("https://store.example/orders/123").length,
+  ).toBeGreaterThanOrEqual(1);
   expect(screen.getByText("product PRD-23456")).toBeTruthy();
   expect(screen.getByText("SKU: BLUE-42")).toBeTruthy();
   expect(screen.getByText("https://store.example/items/blue")).toBeTruthy();
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
-  fireEvent.click(screen.getByText(/Evidence · .*1 finding/));
   expect(
     screen
       .getByRole("link", { name: "Source p1 · Order detail" })

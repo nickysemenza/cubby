@@ -177,10 +177,10 @@ export async function proxyPurchaseAgentRequest(input: {
   const response = await runCoordinator(agents, scope.public.agentId).fetch(
     createPurchaseAgentRequest(input.request, suffix),
   );
-  if (response.ok && input.request.method === "POST") {
+  if (response.ok && input.request.method === "POST" && suffix !== "abort") {
     await recordRunControlEvent(input.context.db, input.context.actorContext, {
       runPublicId: publicId,
-      action: suffix === "abort" ? "abort" : "prompt",
+      action: "prompt",
     });
   }
   const browserRepairOverlay =

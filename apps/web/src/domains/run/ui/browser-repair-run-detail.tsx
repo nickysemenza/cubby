@@ -81,7 +81,15 @@ function derivedRunBadge(
           working: false,
         };
       }
+      const failedCount = proposal.applyResult?.failedCount ?? 0;
       const count = proposal.applyResult?.appliedCount ?? 0;
+      if (failedCount > 0) {
+        return {
+          label: `Applied ${count} (${failedCount} failed)`,
+          variant: "warning",
+          working: false,
+        };
+      }
       return {
         label:
           count > 0
@@ -91,29 +99,8 @@ function derivedRunBadge(
         working: false,
       };
     }
-    // Older Runs could wait for an approval that can never come now.
-    if (
-      proposal.status === "expired" ||
-      proposal.status === "proposed" ||
-      proposal.status === "approved"
-    ) {
-      return { label: "Expired", variant: "secondary", working: false };
-    }
-    if (proposal.status === "partially_applied") {
-      return {
-        label: `Applied ${proposal.applyResult?.appliedCount ?? 0} (${proposal.applyResult?.failedCount ?? 0} failed)`,
-        variant: "warning",
-        working: false,
-      };
-    }
     if (proposal.status === "reverted") {
       return { label: "Reverted", variant: "secondary", working: false };
-    }
-    if (proposal.status === "failed") {
-      return { label: "Failed", variant: "warning", working: false };
-    }
-    if (proposal.status === "rejected") {
-      return { label: "Rejected", variant: "secondary", working: false };
     }
   }
   if (run.status === "failed" || run.status === "dispatch_failed") {

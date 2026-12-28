@@ -45,7 +45,6 @@ describe("buildRunHealth externalGate enrichment", () => {
         progress: [],
         lastTool: undefined,
         cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
-        lastWatchdogNudgeAt: null,
         externalGate: {
           gateKey: "shop:MEM-0001",
           provider: "shop",
@@ -90,7 +89,6 @@ describe("buildRunHealth externalGate enrichment", () => {
           progress: [],
           lastTool: undefined,
           cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
-          lastWatchdogNudgeAt: null,
           externalGate: {
             gateKey: "gmail:MEM-0001",
             provider: "gmail",

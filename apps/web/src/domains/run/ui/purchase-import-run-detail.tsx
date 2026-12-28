@@ -121,15 +121,15 @@ interface RunAction {
 function runActions(run: RunDetail): RunAction[] {
   if (run.purpose === "agent_work") return [];
   const actions: RunAction[] = [];
-  if (ACTIVE_STATUSES.has(run.status))
-    actions.push({ action: "cancel", label: "Stop run", variant: "outline" });
   const { dispatch } = run;
+  if (
+    ACTIVE_STATUSES.has(run.status) ||
+    (run.status === "dispatch_failed" && !dispatch.coordinatorStartedAt)
+  )
+    actions.push({ action: "cancel", label: "Stop run", variant: "outline" });
   if (dispatch.state === "managed_by_parent") return actions;
   if (!dispatch.coordinatorStartedAt && dispatch.state !== "started")
-    actions.push(
-      { action: "retry_dispatch", label: "Retry dispatch" },
-      { action: "abort", label: "Abort", variant: "outline" },
-    );
+    actions.push({ action: "retry_dispatch", label: "Retry dispatch" });
   if (
     TERMINAL_RUN_STATUSES.has(run.status) &&
     agentImportRunPurpose.safeParse(run.purpose).success &&
