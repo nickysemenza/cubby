@@ -324,6 +324,14 @@ for (const { kind, body, code, text } of [
       expect(shop.answers()).toEqual([]);
       expect(await shop.open()).toHaveLength(1);
 
+      // Orders elsewhere show a sign-in, but not that a check was passed.
+      if (kind === "captcha") {
+        shop.pages.set("/account/orders", ORDERS);
+        await other.goto(`${SHOP}/account/orders`);
+        await quiet();
+        expect(shop.answers()).toEqual([]);
+      }
+
       shop.pages.set("/orders/1", ACCOUNT);
       await tab.goto(ORDER);
       await expect.poll(() => shop.answers().length).toBe(1);

@@ -193,6 +193,8 @@ async function reconcileSettledRunOnce(
       ...input.failure,
       dispatchEventId: input.generation,
     });
+    if (failed && scope.public.purpose === "purchase_repair")
+      await tellSignIn(db, scope.public.runId);
     const status = failed
       ? "failed"
       : (await loadRunScope(db, input.runId)).public.status;
@@ -257,7 +259,6 @@ async function reconcileSettledRunOnce(
             updatedAt: now,
           })
           .where(eq(runTable.id, scope.public.runId));
-        await tellSignIn(txDb, scope.public.runId);
         return "completed" as const;
       }
       const { failed } = await markRunFailed(txDb, {
@@ -272,10 +273,10 @@ async function reconcileSettledRunOnce(
               : "Browser investigation timed out without completing"
             : "Browser investigation ended without a terminal proposal"),
       });
-      if (failed) await tellSignIn(txDb, scope.public.runId);
       return failed ? ("failed" as const) : null;
     });
     if (outcome) {
+      await tellSignIn(db, scope.public.runId);
       return { reconciled: true as const, status: outcome };
     }
   }

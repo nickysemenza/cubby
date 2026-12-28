@@ -34,8 +34,9 @@ export type MemberWait = {
   url: string;
   tabId: number;
   until: number;
-  /** The site showed its homepage, which does not say when a sign-in is over. */
-  homepage?: boolean;
+  /** What alone shows that it is over: orders, for a site that answered with
+   * its homepage, or this tab, for a bot check. */
+  only?: "orders" | "tab";
   /** Set once the Run asks. Until then it may still go on without them. */
   ask?: { interventionId: string; taskId: string; kind: keyof typeof NEEDED };
   /** The tab is past the page, so the question has its answer. */
@@ -106,6 +107,7 @@ async function advance(wait: MemberWait): Promise<Partial<MemberWait> | null> {
   )
     return null;
   const read = state.paused ? null : await readRun(connection, run, grantId);
+  if (read?.status === 404) return null;
   if (!read?.ok) return {};
   let { ask, until } = wait;
   const asked = read.body.pendingIntervention;
@@ -158,7 +160,8 @@ export const checkWaits = (inTurn = false) =>
 export async function passWaits(tabId: number, url: string, orders = false) {
   const here = (wait: MemberWait) =>
     sameSite(wait.url, url) &&
-    (orders || (wait.tabId === tabId && !wait.homepage));
+    ((orders && wait.only !== "tab") ||
+      (wait.tabId === tabId && wait.only !== "orders"));
   if (!(await readWaits()).some(here)) return false;
   await changeWaits((waits) =>
     waits.map((wait) => ({ ...wait, passed: wait.passed || here(wait) })),

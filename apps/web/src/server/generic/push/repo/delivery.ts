@@ -565,9 +565,9 @@ async function signInContent(db: Database, creationKey: string) {
   );
   const wait = await readSignInWait(db, runId);
   if (!wait) return null;
-  const store = wait.store ?? new URL(wait.url).hostname;
+  const { store } = wait;
   return {
-    collapseId: `sign-in-${store}`.slice(0, 64),
+    collapseId: `sign-in-${runId}`,
     content: {
       aps: {
         alert:

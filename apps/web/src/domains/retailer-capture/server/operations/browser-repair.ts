@@ -3233,14 +3233,6 @@ export async function respondBrowserIntervention(
   if (options?.beforeDeliver) {
     await options.beforeDeliver();
   }
-  // Who skips the question is not asked again when the Run ends.
-  if (input.action === "cancel")
-    await repositoryQueries(db)
-      .update(runTable)
-      .set({
-        input: sql`${runTable.input} || ${JSON.stringify({ signInSkipped: true })}::jsonb`,
-      })
-      .where(eq(runTable.id, scope.public.runId));
   const delivered = await deliverPurchaseRepairSignal({
     runId: scope.public.runId,
     signalKind: "member_intervention",
@@ -3259,6 +3251,17 @@ export async function respondBrowserIntervention(
         "Could not wake the browser investigation agent; please retry.",
     );
   }
+  // Who skips a sign-in is not asked for it again when the Run ends.
+  if (
+    input.action === "cancel" &&
+    (pending.kind === "sign_in" || pending.kind === "captcha")
+  )
+    await repositoryQueries(db)
+      .update(runTable)
+      .set({
+        input: sql`${runTable.input} || ${JSON.stringify({ signInSkipped: true })}::jsonb`,
+      })
+      .where(eq(runTable.id, scope.public.runId));
 
   return { delivered: true };
 }
@@ -4530,7 +4533,9 @@ export async function readBrowserRunStatusForGrant(
   ]);
   // A Run that ended at a sign-in says so, and goes on in another after it.
   const wait =
-    row.status === "running" ? null : await readSignInWait(db, row.id);
+    row.status !== "running" && commands.some((c) => c.status === "failed")
+      ? await readSignInWait(db, row.id)
+      : null;
   const pendingIntervention = wait
     ? {
         interventionId: wait.id,

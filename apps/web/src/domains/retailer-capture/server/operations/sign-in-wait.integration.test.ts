@@ -221,7 +221,7 @@ describe("a member's Run that ends at a sign-in", () => {
   });
 
   describe("telling its member's phone", () => {
-    async function ended(reason?: "captcha") {
+    async function ended(reason?: "captcha", failed = false) {
       const item = await stopped(reason);
       const { party } = item.home;
       const { userId } = ctx.actor;
@@ -241,6 +241,9 @@ describe("a member's Run that ends at a sign-in", () => {
         sequence: 1,
         generation: dispatchEventId!,
         receivedEventIds: new Set([dispatchEventId!]),
+        ...(failed && {
+          failure: { failureCode: "agent_failed", detail: "Synthetic" },
+        }),
       });
       return item;
     }
@@ -270,6 +273,11 @@ describe("a member's Run that ends at a sign-in", () => {
       expect(await send(true)).toEqual([]);
       expect(await send()).toEqual([{ title, entityId: order.shortcode }]);
       expect(await send()).toEqual([]);
+    });
+
+    it("asks after a Run that failed too", async () => {
+      await ended(undefined, true);
+      expect(await send()).toHaveLength(1);
     });
 
     it("says nothing once its member signed in", async () => {

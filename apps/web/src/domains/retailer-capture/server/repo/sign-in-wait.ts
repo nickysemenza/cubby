@@ -32,7 +32,7 @@ const DAY_MS = 24 * 60 * 60_000;
 /** What a Run is about. A later one about the same takes over. */
 const targetOf = (input: SQLWrapper) =>
   sql`coalesce(${input}->>'purchaseShortcode', ${input}->>'vendorAccountShortcode',
-    ${input}->>'productShortcode', ${input}->'investigation'->>'target')`;
+    ${input}->>'productShortcode')`;
 
 /**
  * The sign-in or bot check at which an ended Run stopped, while that still
@@ -78,7 +78,8 @@ export async function readSignInWait(db: Database, runId: RunId) {
             AND (${page.expectedHost} = ${browserAgentCommand.expectedHost}
                 AND ${page.completedAt} > ${browserAgentCommand.completedAt}
               OR ${run.input}->>'purchaseShortcode' IS NOT NULL
-                AND ${page.observation}->>'kind' = ${read.order}))`,
+                AND ${page.observation}->>'kind' = ${read.order}
+                AND ${page.observation}->'incomplete' IS NULL))`,
         sql`NOT EXISTS (SELECT 1 FROM ${run} later
           WHERE ${notDeleted("later")} AND ${eq(later.purpose, run.purpose)}
             AND ${eq(later.trigger, runTrigger.enum.manual)}
@@ -94,6 +95,10 @@ export async function readSignInWait(db: Database, runId: RunId) {
     return null;
   return {
     ...stop,
+    // A Product's Run may read any store that lists it.
+    store:
+      (input.targetKind !== "product" && stop.store) ||
+      new URL(stop.url).hostname,
     memberPartyId: stop.memberPartyId,
     input,
     kind:
