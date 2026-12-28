@@ -482,6 +482,10 @@ export const nativeCoverage = {
       { section: "reconciliation", label: "Review reconciliation on web" },
       "Attaching expenses and products to an order, and the totals that change with them, are reviewed on web.",
     ),
+    "financialTransaction.booking": handoff(
+      { section: "booking", label: "Review booking on web" },
+      "Recording a charge as an Expense, or correcting one, is reviewed on web.",
+    ),
     "expense.settlement": handoff(
       { section: "settlement", label: "Review settlement on web" },
       "Splitting an expense and reviewing its settlement are web's. Receive into Inventory stays on the expense.",
@@ -570,7 +574,7 @@ export const nativeCoverage = {
       "Account identity is chosen and reviewed on web.",
     ),
     "financialTransaction.allocations": handoff(
-      { section: "overview", label: "Edit allocations on web" },
+      { section: "settlement", label: "Edit allocations on web" },
       "Transaction allocations are reviewed beside their evidence on web.",
     ),
     "ledgerTransfer.sourceClaims": handoff(
@@ -1001,12 +1005,12 @@ export const nativeRecordActionPlans = {
     entities: ["location"],
   },
   // Booking a charge into the Expense ledger, and correcting a recorded booking, are web's:
-  // both sit with the allocations in the transaction's overview.
+  // both sit in the transaction's Booking section.
   reviewBooking: {
     label: "Review booking on web",
     icon: "openInBrowser",
     kind: "handoff",
-    web: { section: "overview", label: "Review booking on web" },
+    web: { section: "booking", label: "Review booking on web" },
     entities: ["financialTransaction"],
     when: [
       { path: "status", noneOf: ["void"] },

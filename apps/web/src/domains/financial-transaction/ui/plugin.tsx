@@ -6,10 +6,14 @@ import {
   receiptInvestigationActions,
   receiptInvestigationHeaderAction,
 } from "~/domains/browser-companion/ui/receipt-investigation";
+import {
+  allowsBookingCorrection,
+  expectsBookingReview,
+} from "~/domains/finance/ui/booking-review-state";
 import { financialTransactionDetailFields } from "~/domains/finance/ui/detail-field-renderers";
 import type { FinancialTransactionFormValues } from "~/domains/finance/ui/financial-transaction-form";
 import { financialTransactionListRenderers } from "~/domains/finance/ui/list-renderers";
-import { named } from "~/domains/plugin-helpers";
+import { detailSlot, named } from "~/domains/plugin-helpers";
 import type { ListRenderer } from "~/entity/display/list-renderer-types";
 import { categorySummaryListRenderer } from "~/entity/display/list-renderers/spending-category-summary";
 import type { EntityEditorFieldsProps } from "~/entity/editing/editor-presentations";
@@ -43,6 +47,18 @@ function FinancialTransactionEditorFields({
 export const plugin = defineEntityWebPlugin("financialTransaction")({
   headerAction: receiptInvestigationHeaderAction("financialTransaction"),
   entityActions: receiptInvestigationActions("financialTransaction"),
+  detailSlots: {
+    booking: detailSlot<"financialTransaction">(
+      () =>
+        named(
+          import("~/domains/finance/ui/transaction-booking"),
+          "TransactionBooking",
+        ),
+      (transaction) =>
+        expectsBookingReview(transaction) ||
+        allowsBookingCorrection(transaction),
+    ),
+  },
   detailFieldRenderers: {
     "spending-category-summary": implemented(
       financialTransactionDetailFields["spending-category-summary"],
