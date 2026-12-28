@@ -66,11 +66,12 @@ export const runPresentation = defineEntityPresentation({
       reads: ["view:run-detail", "view:agent-stream"],
     },
     {
-      // Compact child runs list (name, state, progress) instead of a wide table.
+      // The Runs table scoped to this run, with its sorting and selection.
       kind: "custom",
       id: "children",
       title: "Child runs",
-      weight: "content",
+      weight: "answer",
+      rows: 6,
       draws: ["relation:children"],
     },
     {

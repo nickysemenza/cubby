@@ -1,189 +1,135 @@
-import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { z } from "zod";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
 
-import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import { createEntityDisplayColumns } from "~/entity/display/entity-display";
+import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import {
+  type CustomSectionPlace,
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
-import { entityList } from "~/integrations/tanstack-query/generated/domains/entityList.gen";
+import { entityListFor } from "~/entity/entity-list";
+import { useEntityList } from "~/entity/hooks/use-entity-list";
+import { useEntityMetadata } from "~/entity/metadata";
+import { ListWorkbench } from "~/entity/table/list-workbench";
 import { formatCount } from "~/lib/number-format";
-import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
-import { RecordPillHost } from "~/ui/domain/record-pill";
-import { Badge } from "~/ui/primitives/badge";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
+type RunRow = ListRowOf<"run">;
+type ChildRunFilters = { parentRunId?: string[] };
+
+/** One page of the full view; the overview's own limit is in the declaration. */
 const FULL_PAGE_SIZE = 25;
-const pageIndexParam = z.number().int().nonnegative();
 
-const childRunRow = z.object({
-  id: z.string(),
-  displayName: z.string().nullish(),
-  status: z.string().nullish(),
-  displayStatus: z.string().nullish(),
-  outcomeLine: z.string().nullish(),
-  stateReason: z.string().nullish(),
-  wallTime: z.string().nullish(),
-  fields: z.record(z.string(), z.unknown()).optional(),
-});
+const CHILD_COLUMNS = ["purpose", "displayStatus", "outcomeLine", "startedAt"];
 
-function readEnvelopeString(
-  row: z.infer<typeof childRunRow>,
-  key:
-    | "displayName"
-    | "displayStatus"
-    | "outcomeLine"
-    | "stateReason"
-    | "wallTime",
-): string | null {
-  const direct = row[key];
-  if (typeof direct === "string" && direct.length > 0) return direct;
-  const envelope = row.fields?.[key];
-  if (envelope && typeof envelope === "object") {
-    const val: unknown = fieldValueOf(envelope as never);
-    if (typeof val === "string" && val.length > 0) return val;
-  }
-  return null;
-}
+const helper = createCubbyColumnHelper<RunRow>();
+const listRuns = entityListFor("run").listQueryPlan;
 
-const STATUS_LABELS: Record<string, string> = {
-  running: "Running",
-  paused: "Paused",
-  paused_auth: "Needs authorization",
-  paused_offline: "Paused",
-  waiting_for_funding: "Waiting for funding",
-  needs_review: "Needs review",
-  completed: "Completed",
-  cancelled: "Cancelled",
-  failed: "Failed",
-  dispatch_failed: "Dispatch failed",
-  retried: "Retried",
-};
-
-function dotStateOf(
-  status: string | null | undefined,
-): "done" | "running" | "warning" | "failed" | "not_reached" {
-  switch (status) {
-    case "completed":
-      return "done";
-    case "running":
-      return "running";
-    case "paused":
-    case "paused_auth":
-    case "needs_review":
-    case "waiting_for_funding":
-      return "warning";
-    case "failed":
-    case "dispatch_failed":
-      return "failed";
-    default:
-      return "not_reached";
-  }
-}
-
-function badgeVariantOf(
-  status: string | null | undefined,
-): "positive" | "info" | "warning" | "destructive" | "secondary" {
-  switch (status) {
-    case "completed":
-      return "positive";
-    case "running":
-      return "info";
-    case "paused":
-    case "paused_auth":
-    case "needs_review":
-    case "waiting_for_funding":
-      return "warning";
-    case "failed":
-    case "dispatch_failed":
-      return "destructive";
-    default:
-      return "secondary";
-  }
-}
-
-function statusLabelOf(status: string | null | undefined): string {
-  if (!status) return "Unknown";
-  return STATUS_LABELS[status] ?? status.replaceAll("_", " ");
-}
-
-/** Compact Child runs list: name, state badge, and progress/outcome line. */
+/**
+ * Every run this one started, as the Runs table scoped to its parent: the
+ * same sorting, selection and row actions. The overview shows the declared
+ * number of rows and the full view pages through the rest.
+ */
 export const RunChildrenSection: DetailSlotComponent<"run"> = ({
   record,
   place,
-}) => {
+}) => <ChildRuns key={record.id} parentId={record.id} place={place} />;
+
+function ChildRuns({
+  parentId,
+  place,
+}: {
+  parentId: string;
+  place?: CustomSectionPlace;
+}) {
   const overviewLimit = place?.rows ?? null;
   const pageSize = overviewLimit ?? FULL_PAGE_SIZE;
-  const query = useInfiniteQuery(
-    entityList.list.infiniteQueryOptions(
-      {
-        entity: "run",
-        filters: { parentRunId: [record.id] },
-        pagination: { pageIndex: 0, pageSize },
-        includeCount: true,
-      },
-      {
-        pageParamSchema: pageIndexParam,
-        initialPageParam: 0,
-        page: (input, pageIndex) => ({
-          ...input,
-          pagination: { pageIndex, pageSize },
-        }),
-        getNextPageParam: (lastPage) =>
-          lastPage.meta.hasNextPage ? lastPage.meta.pageIndex + 1 : undefined,
-      },
-    ),
+  const queryClient = useQueryClient();
+  useEntityMetadata("run");
+  const scope = useMemo(
+    (): ChildRunFilters => ({ parentRunId: [parentId] }),
+    [parentId],
   );
+  const columns = useMemo(
+    () =>
+      createCubbyColumnCollection<RunRow>((add) => {
+        createEntityDisplayColumns<RunRow>(
+          queryClient,
+          "run",
+          helper,
+          undefined,
+          { only: CHILD_COLUMNS },
+        ).visit(add);
+      }),
+    [queryClient],
+  );
+  // The opening size only: a table keeps its sort and selection when the
+  // page moves between the overview and the full view.
+  const [tableStateOptions] = useState(() => ({
+    initialSort: "startedAt",
+    initialSortDesc: true,
+    initialPagination: { pageIndex: 0, pageSize },
+    urlSync: false,
+    readUrlState: false,
+    syncPaginationToUrl: false,
+  }));
+  const list = useEntityList<RunRow, ChildRunFilters>({
+    entity: "run",
+    queryOptions: listRuns,
+    scopeFilters: scope,
+    columns,
+    tableStateOptions,
+    hiddenFilterColumns: ["parentRunId"],
+    preview: { responsiveInspector: true, mobileBehavior: "sheet" },
+  });
+  const { table, error, isLoading, infiniteScroll, refreshControls } =
+    list.workbench;
+  const currentPageSize = table.state.pagination.pageSize;
+  const { setPageSize } = table;
+  useEffect(() => {
+    if (currentPageSize !== pageSize) setPageSize(pageSize);
+  }, [currentPageSize, pageSize, setPageSize]);
 
-  const pages = query.data?.pages ?? [];
-  const rawItems: unknown[] = pages.flatMap(
-    (page) => page.items as readonly unknown[],
-  );
-  const items = rawItems
-    .map((item) => childRunRow.safeParse(item))
-    .flatMap((parsed) => (parsed.success ? [parsed.data] : []));
-  const visibleItems =
-    overviewLimit === null ? items : items.slice(0, overviewLimit);
-  const lastMeta = pages.at(-1)?.meta;
-  const totalCount =
-    lastMeta?.totalCount !== undefined ? lastMeta.totalCount : undefined;
-  const hasMore =
-    Boolean(query.hasNextPage) ||
-    (overviewLimit !== null &&
-      totalCount !== undefined &&
-      totalCount > overviewLimit);
-  const retry = () => void query.refetch();
+  // The section is the run's children; a member's column filter narrows the
+  // table for this visit without changing what the section says it holds.
+  const filtered = table.state.columnFilters.length > 0;
+  const [total, setTotal] = useState(list.totalCount);
+  if (!filtered && list.totalCount !== undefined && total !== list.totalCount)
+    setTotal(list.totalCount);
+  const loaded = list.data.length;
+  const { hasNextPage } = infiniteScroll;
+  const retry = () => void refreshControls.onRefresh();
 
   useReportSectionLoad(
     place,
-    query.isPending && items.length === 0
-      ? { state: "pending" }
-      : query.isError && items.length === 0
-        ? { state: "error", error: query.error, retry }
-        : items.length === 0 && totalCount === 0 && !query.isError
-          ? { state: "empty", count: 0 }
-          : {
-              state: "ready",
-              count: totalCount ?? items.length,
-              hasMore,
-              error: query.isError ? query.error : undefined,
-              retry: query.isError ? retry : undefined,
-            },
+    total === undefined && loaded === 0
+      ? error
+        ? { state: "error", error, retry }
+        : { state: "pending" }
+      : total === 0 && !error
+        ? { state: "empty", count: 0 }
+        : {
+            state: "ready",
+            count: total ?? loaded,
+            hasMore: total === undefined ? hasNextPage : total > pageSize,
+            error: error ?? undefined,
+            retry: error ? retry : undefined,
+          },
   );
 
-  if (query.isPending && items.length === 0)
-    return <LoadingLine label="Loading child runs…" />;
-  if (query.isError && items.length === 0) {
-    return place?.reportLoad ? null : (
-      <ErrorDisplay error={query.error} title="child runs" onRetry={retry} />
-    );
-  }
-
-  if (visibleItems.length === 0) {
+  if (loaded === 0 && !filtered) {
+    if (error)
+      return place?.reportLoad ? null : (
+        <ErrorDisplay error={error} title="child runs" onRetry={retry} />
+      );
+    if (isLoading) return <LoadingLine label="Loading child runs…" />;
     return (
       <p className="text-sm text-muted-foreground">
         No child runs were started by this run.
@@ -191,71 +137,47 @@ export const RunChildrenSection: DetailSlotComponent<"run"> = ({
     );
   }
 
-  const remaining =
-    totalCount !== undefined ? Math.max(totalCount - items.length, 0) : null;
-
+  const { preview, floatingInspector, closePreview, ...inspection } =
+    list.inspection;
+  const remaining = Math.max((list.totalCount ?? loaded) - loaded, 0);
   return (
     <div className="grid min-w-0 gap-2">
-      {query.isError && !place?.reportLoad ? (
-        <ErrorDisplay error={query.error} title="child runs" onRetry={retry} />
-      ) : null}
-      <RecordList
-        aria-label={`Child runs (${countLabel(totalCount ?? visibleItems.length, "run")})`}
-      >
-        {visibleItems.map((child) => {
-          const name = readEnvelopeString(child, "displayName");
-          const state =
-            readEnvelopeString(child, "displayStatus") ?? child.status;
-          const outcome = readEnvelopeString(child, "outcomeLine");
-          const reason = readEnvelopeString(child, "stateReason");
-          const wall = readEnvelopeString(child, "wallTime");
-          const progress = [outcome, reason]
-            .filter((part): part is string => Boolean(part))
-            .join(" · ");
-          return (
-            <RecordRow
-              key={child.id}
-              leading={
-                <RecordDot
-                  state={dotStateOf(state)}
-                  label={statusLabelOf(state)}
-                />
-              }
-              primary={
-                <RecordPillHost host="mixed">
-                  <EntityRefLink
-                    entity="run"
-                    id={child.id}
-                    name={name ?? undefined}
-                  />
-                </RecordPillHost>
-              }
-              secondary={progress || wall || undefined}
-              trailing={
-                <Badge variant={badgeVariantOf(state)} size="xs">
-                  {statusLabelOf(state)}
-                </Badge>
-              }
-            />
-          );
-        })}
-      </RecordList>
-      {overviewLimit === null && query.hasNextPage ? (
+      <ListWorkbench<RunRow>
+        // The button below is the one way to the next page, so a keyboard
+        // reaches every child without scrolling the table.
+        model={{ ...list.workbench, infiniteScroll: undefined }}
+        mode="embedded"
+        ariaLabel="Child runs"
+        toolbarMode={overviewLimit === null ? "internal" : "none"}
+        showColumnMenu={overviewLimit === null}
+        onRowClick={inspection.onRowClick}
+        onRowHover={inspection.onRowHover}
+        onRowHoverEnd={inspection.onRowHoverEnd}
+        currentRowId={preview?.rowKey ?? preview?.id}
+        inspector={{
+          title: preview?.name ?? "Child run",
+          content: floatingInspector,
+          onClose: closePreview,
+        }}
+      />
+      {/* The table draws its bulk bar with its toolbar, which the overview omits. */}
+      {overviewLimit === null ? null : list.workbench.bulkActionBar}
+      {overviewLimit === null && hasNextPage ? (
         <Button
           type="button"
           size="sm"
           variant="outline"
           className="justify-self-start"
-          disabled={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
+          disabled={infiniteScroll.isFetchingNextPage}
+          onClick={() => infiniteScroll.fetchNextPage()}
         >
-          {query.isFetchingNextPage
+          {infiniteScroll.isFetchingNextPage
             ? "Loading…"
-            : remaining && remaining > 0
+            : remaining > 0
               ? `Load more (${formatCount(remaining)} remaining)`
               : "Load more"}
         </Button>
       ) : null}
     </div>
   );
-};
+}
