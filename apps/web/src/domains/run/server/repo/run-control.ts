@@ -63,7 +63,10 @@ import {
 } from "~/domains/run/server/repo/purpose-policy";
 import { failOperationsForRun } from "~/domains/run/server/repo/run-operation";
 import { recordRunProgress } from "~/domains/run/server/repo/run-progress";
-import { reopenFailedRunSteps } from "~/domains/run/server/repo/run-step";
+import {
+  type FailedStepSignature,
+  reopenFailedRunSteps,
+} from "~/domains/run/server/repo/run-step";
 import { queueRunSummary } from "~/domains/run/server/repo/run-summary-job";
 import {
   requestHostedTurnRetirement,
@@ -722,6 +725,8 @@ export async function controlRun(
   db: Database,
   actor: ActorContext,
   rawInput: z.input<typeof runControlInput>,
+  /** The failed steps the member confirmed; `retry_failed_slice` needs them. */
+  confirmedSteps: readonly FailedStepSignature[] = [],
 ) {
   const input = runControlInput.parse(rawInput);
   const scope = await loadRunControlScopeByShortcode(db, input.runPublicId);
@@ -920,11 +925,11 @@ export async function controlRun(
         locked.purpose,
       );
       if (action === "retry_failed_slice") {
-        const reopened = await reopenFailedRunSteps(txDb, {
-          id: scope.runId,
-          purpose: locked.purpose,
-          input: locked.input,
-        });
+        const reopened = await reopenFailedRunSteps(
+          txDb,
+          scope.runId,
+          confirmedSteps,
+        );
         if (reopened.length === 0)
           throw createAppError(
             "RUN_CONTROL_REFUSED",

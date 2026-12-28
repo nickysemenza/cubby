@@ -1,9 +1,9 @@
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import type { RunCommand } from "@cubby/schemas/run-commands";
-import type { RunHealth } from "@cubby/schemas/run-health";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -27,7 +27,6 @@ import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { shouldToastQueryError } from "~/integrations/tanstack-query/query-error-policy";
-import { syntheticEndedRunHealth } from "~/server/testing/run-health.fixtures";
 import type { CubbyRow } from "~/ui/data-ink/table/table-features";
 import { useBulkActions } from "~/ui/data-ink/table/use-bulk-actions";
 import {
@@ -37,137 +36,26 @@ import {
 
 import { MemberSessionPanel } from "./member-session-panel";
 import { RunCommands, useRunVerbAction } from "./run-commands";
+import {
+  activeHealth,
+  agentSnapshot,
+  at,
+  emptyRunPageRead,
+  loadRunPage,
+  makeRunDetail,
+  runId,
+  RunPage,
+  runPageRecord,
+  syntheticAgent,
+} from "./run-page.fixtures";
 import { RunTelemetryDeck } from "./run-telemetry-deck";
-import { RunTraceSection, RunTraceSummary } from "./run-trace";
 import { RunWorkflow } from "./run-workflow";
+
+const purchaseId = testShortcode("purchase", "console-pur");
 
 let harness: ReturnType<typeof createBrowserTestHarness>;
 let restoreDispatch: () => void;
 const operationCalls: Array<{ operation: string; input: unknown }> = [];
-
-const NOW = Date.now();
-const at = (seconds: number) => new Date(NOW + seconds * 1000).toISOString();
-
-const activeHealth: RunHealth = {
-  ...syntheticEndedRunHealth,
-  verdict: "held",
-  waitingOn: {
-    cause: "rate_limit",
-    until: at(45),
-    detail: "Vendor rate limit",
-  },
-  heartbeatAgeS: 14,
-  lastProgressAgeS: 20,
-  lease: { executor: "purchase-worker", deadline: at(60), expired: false },
-  nextWakeAt: at(45),
-  wakeSource: "cron",
-  cost: {
-    micros: 125_000,
-    tokensIn: 45_000,
-    tokensOut: 1_200,
-    byTier: { standard: 125_000, flex: 0 },
-  },
-  phases: [
-    {
-      phase: "fetch_evidence",
-      label: "fetch_evidence",
-      startedAt: at(-180),
-      endedAt: at(-60),
-      durationMs: 120_000,
-      state: "ended",
-      waitCause: null,
-    },
-    {
-      phase: "reconcile",
-      label: "reconcile",
-      startedAt: at(-60),
-      endedAt: null,
-      durationMs: null,
-      state: "held",
-      waitCause: "rate_limit",
-    },
-  ],
-  debug: {
-    ...syntheticEndedRunHealth.debug,
-    passes: [
-      {
-        name: "reconcile-pass",
-        key: "pass-1",
-        stage: "waiting",
-        attempts: 1,
-        maxAttempts: 3,
-        waitCause: "rate_limit",
-        availableAt: at(45),
-        claimToken: null,
-        claimDeadline: null,
-        lastError: null,
-        cursor: { page: 2 },
-        durationHistory: [
-          { at: at(-90), ms: 1_200 },
-          { at: at(-30), ms: 1_800 },
-        ],
-      },
-    ],
-  },
-};
-
-const runId = runShortcode.parse(testShortcode("run", "console-run"));
-const purchaseId = testShortcode("purchase", "console-pur");
-
-function makeRunDetail(overrides: Partial<RunDetail> = {}): RunDetail {
-  return {
-    publicId: runId,
-    purpose: "mail_import",
-    status: "running",
-    trigger: "manual",
-    cause: "member_request",
-    startedAt: at(-180),
-    endedAt: null,
-    attempt: 1,
-    parentRunId: null,
-    predecessorRunPublicId: null,
-    successorRunPublicId: null,
-    failureCode: null,
-    notes: null,
-    retirementReason: null,
-    ordersSeen: 2,
-    imported: 1,
-    updated: 0,
-    skipped: 0,
-    coordinatorModel: "synthetic/model",
-    skillRevision: "purchase-import@1",
-    runtimeRevision: "pi-durable@1",
-    agentModelMs: 2_300,
-    restartInputs: null,
-    source: { kind: "mail", vendorName: "Synthetic Store" },
-    actor: { name: "Alex Morgan", ledgerParty: null },
-    vendorAccount: null,
-    affectedPurchases: [
-      {
-        shortcode: purchaseId,
-        displayName: "Synthetic Store Order",
-        orderId: "SYN-1001",
-      },
-    ],
-    reportedWork: [],
-    controllingMembers: [],
-    health: activeHealth,
-    controlHistory: [],
-    operations: [],
-    preparedOrders: [],
-    targets: [],
-    dispatch: {
-      eventId: "evt-1",
-      state: "started",
-      error: null,
-      coordinatorStartedAt: at(-175),
-    },
-    progress: [],
-    latestProgress: null,
-    availableCommands: [],
-    ...overrides,
-  };
-}
 
 function makeRunRecord(
   overrides: Partial<{
@@ -998,6 +886,153 @@ describe("RunWorkflow draft survival and fixed order", () => {
   });
 });
 
+const pagePlace = (opening: "live" | "finished") => ({
+  surface: "page" as const,
+  rows: null,
+  opening,
+  anchor: (part: string) => part,
+  onOpenAll: () => {},
+});
+
+describe("Repair question authority in the mounted workflow", () => {
+  function renderRepair() {
+    const id = runShortcode.parse(testShortcode("run", "repair-fence"));
+    const agent = syntheticAgent(id);
+    currentRun = makeRunDetail({
+      publicId: id,
+      purpose: "purchase_repair",
+      dispatch: {
+        eventId: "evt-fence",
+        state: "started",
+        error: null,
+        coordinatorStartedAt: at(-20),
+      },
+    });
+    render(
+      <RunWorkflow
+        record={entityReadFixture(entityFieldEnvelopeSchemas.run.detail, {
+          id,
+          status: "running",
+          purpose: "purchase_repair",
+        })}
+        place={pagePlace("live")}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    return agent;
+  }
+  const note = "Signed in on synthetic tab";
+
+  it("withdraws the question when the held stream ends cleanly and restores the draft with it", async () => {
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Trace before the end", "int-1"));
+    fireEvent.change(await screen.findByLabelText("Note for agent"), {
+      target: { value: note },
+    });
+
+    agent.end();
+    await waitFor(() =>
+      expect(screen.queryByTestId("repair-intervention")).toBeNull(),
+    );
+    expect(screen.getByText("Trace before the end")).toBeTruthy();
+
+    // The next connection confirms the question is still open.
+    await waitFor(() => expect(agent.streams).toHaveLength(2), {
+      timeout: 3_000,
+    });
+    agent.push(agentSnapshot("Trace before the end", "int-1"));
+    expect(await screen.findByLabelText("Note for agent")).toHaveValue(note);
+  });
+
+  it("keeps a sent question locked until a response requested after the send", async () => {
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Waiting on you", "int-1"));
+    fireEvent.change(await screen.findByLabelText("Note for agent"), {
+      target: { value: note },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(agent.decisions).toHaveLength(1));
+    agent.decisions[0]!(new Error("Synthetic network drop"));
+    await screen.findByTestId("repair-send-unconfirmed");
+
+    // The stream opened before the send delivers the question once more.
+    agent.push(agentSnapshot("Delayed line", "int-1"));
+    await screen.findByText("Delayed line");
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    expect(screen.getByTestId("repair-send-unconfirmed")).toBeTruthy();
+
+    // Checking asks again, and only that answer reopens the question.
+    fireEvent.click(screen.getByRole("button", { name: "Check run status" }));
+    await waitFor(() => expect(agent.reads).toHaveLength(1));
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    agent.reads[0]!(agentSnapshot("Delayed line", "int-1"));
+    expect(await screen.findByLabelText("Note for agent")).toHaveValue(note);
+    expect(screen.queryByTestId("repair-send-unconfirmed")).toBeNull();
+  });
+
+  it("does not restore an answered question from history cached before the live stream", async () => {
+    const id = runShortcode.parse(testShortcode("run", "repair-fence"));
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Answered live"));
+    await screen.findByText("Answered live");
+    // Read while the Run was paused earlier, before this stream.
+    harness.queryClient.setQueryData(
+      ["agent-history", id],
+      agentSnapshot("Older history", "int-1", "idle"),
+    );
+
+    currentRun = { ...currentRun, status: "paused" };
+    await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    await waitFor(() => expect(agent.reads.length).toBeGreaterThan(0));
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+    expect(screen.getByText("Answered live")).toBeTruthy();
+    agent.reads.at(-1)!(agentSnapshot("Current history", "int-2", "idle"));
+    expect(await screen.findByText("Synthetic question int-2")).toBeTruthy();
+  });
+});
+
+describe("Steering draft across run phases", () => {
+  it("keeps an unsent instruction through finished, active, inactive and active again", async () => {
+    const agent = syntheticAgent(runId);
+    agent.answerReadsWith(() =>
+      agentSnapshot("Synthetic history", null, "idle"),
+    );
+    const become = async (status: "completed" | "running") => {
+      currentRun = makeRunDetail({
+        status,
+        endedAt: status === "running" ? null : at(0),
+      });
+      await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    };
+    currentRun = makeRunDetail({ status: "completed", endedAt: at(0) });
+    render(
+      <RunWorkflow
+        record={makeRunRecord({ status: "completed" })}
+        place={pagePlace("finished")}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await screen.findByTestId("run-workflow");
+    expect(screen.queryByLabelText("Steer live agent")).toBeNull();
+
+    await become("running");
+    fireEvent.change(await screen.findByLabelText("Steer live agent"), {
+      target: { value: "Check the synthetic order" },
+    });
+    await become("completed");
+    await waitFor(() =>
+      expect(screen.queryByLabelText("Steer live agent")).toBeNull(),
+    );
+    await become("running");
+    expect(await screen.findByLabelText("Steer live agent")).toHaveValue(
+      "Check the synthetic order",
+    );
+  });
+});
+
 describe("Agent trace history loading and durable timeline", () => {
   it("does not fetch agent history while a finished trace is folded, shows inline Retry on 500 without toasting, and keeps durable history reachable", async () => {
     const finishedId = runShortcode.parse(testShortcode("run", "trace-fin"));
@@ -1020,47 +1055,59 @@ describe("Agent trace history loading and durable timeline", () => {
         coordinatorStartedAt: at(-60),
       },
     });
-    const finishedRecord = entityReadFixture(
-      entityFieldEnvelopeSchemas.run.detail,
-      {
-        id: finishedId,
-        status: "completed",
-        purpose: "mail_import",
-      },
-    );
+    const finishedRecord = runPageRecord(currentRun);
 
-    const fetchSpy = vi
-      .spyOn(window, "fetch")
-      .mockResolvedValue(new Response("boom", { status: 500 }));
-
-    // 1. Folded finished page: RunWorkflow (finished) + RunTraceSummary mount, RunTraceSection stays unmounted.
-    const { unmount } = render(
-      <>
-        <RunWorkflow
-          record={finishedRecord}
-          place={{
-            surface: "page",
-            rows: null,
-            opening: "finished",
-            anchor: (part) => part,
-            onOpenAll: () => {},
-          }}
-        />
-        <RunTraceSummary record={finishedRecord} />
-      </>,
-      { wrapper: harness.wrapper },
-    );
-
-    await screen.findByTestId("run-workflow");
-    expect(fetchSpy).not.toHaveBeenCalled();
-    unmount();
-
-    // 2. Unfolding mounts RunTraceSection: 500 shows inline Retry and marks silentErrors so no toast fires.
-    render(<RunTraceSection record={finishedRecord} />, {
-      wrapper: harness.wrapper,
+    await loadRunPage();
+    restoreDispatch();
+    restoreDispatch = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "run.work") return { ok: true, data: currentRun };
+      if (operation === "entity.detail")
+        return { ok: true, data: finishedRecord };
+      return emptyRunPageRead(operation, input, {
+        "run.import-timeline": {
+          blocks: [
+            {
+              kind: "records",
+              empty: "",
+              rows: [
+                {
+                  entity: null,
+                  id: null,
+                  title: "Synthetic durable fetch",
+                  trailing: null,
+                },
+              ],
+            },
+          ],
+        },
+      });
     });
-    await screen.findByText("Couldn't load the agent trace");
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    const historyReads: string[] = [];
+    let answer = () => new Response("boom", { status: 500 });
+    vi.spyOn(window, "fetch").mockImplementation(async (input) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.includes(`/runs/${finishedId}/agent`))
+        return Response.json(null);
+      historyReads.push(url);
+      return answer();
+    });
+
+    // 1. The page a member opens on a finished run, with its trace folded.
+    render(<RunPage record={finishedRecord} />, { wrapper: harness.wrapper });
+    const trace = await screen.findByRole("region", { name: "Agent trace" });
+    const heading = within(trace).getByRole("button", { name: "Agent trace" });
+    expect(heading).toHaveAttribute("aria-expanded", "false");
+    const history = screen.getByRole("region", {
+      name: "Durable operations history",
+    });
+    await waitFor(() => expect(harness.queryClient.isFetching()).toBe(0));
+    expect(historyReads).toEqual([]);
+
+    // 2. Unfolding reads it: a 500 shows inline Retry and no toast fires.
+    fireEvent.click(heading);
+    await within(trace).findByText("Couldn't load the agent trace");
+    expect(historyReads.length).toBeGreaterThan(0);
+    expect(within(trace).getByRole("button", { name: "Retry" })).toBeTruthy();
 
     const historyQuery = harness.queryClient
       .getQueryCache()
@@ -1073,29 +1120,21 @@ describe("Agent trace history loading and durable timeline", () => {
       }),
     ).toBe(false);
 
-    // 3. Retry succeeds with messages: durable operations history stays reachable alongside transcript.
-    fetchSpy.mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          status: "idle",
-          messages: [
-            {
-              id: "fin-m1",
-              role: "assistant",
-              purpose: "coordinator",
-              display: "12:00",
-              createdAt: at(-30),
-              parts: [{ type: "text", text: "Finished synthetic import" }],
-            },
-          ],
-          settlements: [],
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
+    // 3. Retry succeeds, and the durable history opens beside the transcript.
+    answer = () =>
+      Response.json(agentSnapshot("Finished synthetic import", null, "idle"));
+    fireEvent.click(within(trace).getByRole("button", { name: "Retry" }));
+    expect(
+      await within(trace).findByText("Finished synthetic import"),
+    ).toBeTruthy();
+    fireEvent.click(
+      within(history).getByRole("button", {
+        name: "Durable operations history",
+      }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-    expect(await screen.findByText("Finished synthetic import")).toBeTruthy();
-    expect(screen.getByText("Durable operations history")).toBeTruthy();
+    expect(
+      await within(history).findByText("Synthetic durable fetch"),
+    ).toBeVisible();
   });
 });
 
@@ -1337,5 +1376,155 @@ describe("useRunVerbAction", () => {
     expect(infoSpy).toHaveBeenCalledWith(
       expect.stringContaining("This run changed while you were confirming"),
     );
+  });
+
+  /** One restartable run, as a list row carries it. */
+  const restartable = (seed: string, revision: string) => ({
+    id: runShortcode.parse(testShortcode("run", seed)),
+    displayName: "Synthetic Run",
+    availableCommands: [
+      {
+        id: "restart",
+        label: "Start new run",
+        description: "Starts a fresh run from the saved inputs.",
+        confirm: true,
+        tone: "outline",
+        revision,
+      } satisfies RunCommand,
+    ],
+  });
+  const detailKey = (id: string) => [
+    "operation",
+    "entity.detail",
+    { entity: "run", id },
+  ];
+  const listKey = [
+    "operation",
+    "entity.list",
+    "infinite",
+    { entity: "run", input: { entity: "run" } },
+  ];
+
+  function renderVerb() {
+    const latest: { handles: ReturnType<typeof useRunVerbAction> | null } = {
+      handles: null,
+    };
+    function VerbHarness() {
+      const handles = useRunVerbAction("restart");
+      latest.handles = handles;
+      return <div>{handles.dialog}</div>;
+    }
+    const view = render(<VerbHarness />, { wrapper: harness.wrapper });
+    return { ...view, handles: () => latest.handles! };
+  }
+
+  /** The promise's result, or "unsettled" once every queued task has run. */
+  const settled = async (promise: Promise<unknown>) =>
+    Promise.race([
+      promise,
+      new Promise((resolve) => setTimeout(() => resolve("unsettled"), 20)),
+    ]);
+
+  it("settles a confirmation whose page unmounts in the same render batch", async () => {
+    const { handles, unmount } = renderVerb();
+    let batched!: Promise<unknown>;
+    act(() => {
+      batched = Promise.resolve(
+        handles().run!([restartable("batch-a", "rev-1")]),
+      );
+      unmount();
+    });
+    expect(await settled(batched)).toEqual({ success: false });
+
+    // A handle kept past the unmount has no dialog left to open.
+    const late = Promise.resolve(
+      handles().run!([restartable("batch-a", "rev-1")]),
+    );
+    expect(await settled(late)).toEqual({ success: false });
+  });
+
+  it("settles the first confirmation when a second replaces it in the same batch", async () => {
+    const { handles } = renderVerb();
+    let first!: Promise<unknown>;
+    let second!: Promise<unknown>;
+    act(() => {
+      first = Promise.resolve(
+        handles().run!([restartable("replace-a", "rev-1")]),
+      );
+      second = Promise.resolve(
+        handles().run!([restartable("replace-b", "rev-1")]),
+      );
+    });
+    expect(await settled(first)).toEqual({ success: false });
+    expect(await settled(second)).toBe("unsettled");
+    fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    expect(await settled(second)).toEqual({ success: false });
+  });
+
+  it("keeps a fresher selection's confirmation open over an old cached detail row until that row really changes", async () => {
+    const infoSpy = vi.spyOn(toast, "info");
+    infoSpy.mockClear();
+    const selected = restartable("baseline", "rev-2");
+    const old = restartable("baseline", "rev-1");
+    harness.queryClient.setQueryData(detailKey(selected.id), old, {
+      updatedAt: 1,
+    });
+    harness.queryClient.setQueryData(listKey, {
+      pages: [{ items: [old] }],
+      pageParams: [0],
+    });
+    const { handles } = renderVerb();
+    let confirmation!: Promise<unknown>;
+    act(() => {
+      confirmation = Promise.resolve(handles().run!([selected]));
+    });
+    await screen.findByRole("dialog");
+    expect(await settled(confirmation)).toBe("unsettled");
+
+    // Another page of the same list leaves the old row as it was.
+    act(() => {
+      harness.queryClient.setQueryData(
+        listKey,
+        (list: { pages: unknown[]; pageParams: number[] } | undefined) => ({
+          pages: [...list!.pages, { items: [restartable("other", "rev-9")] }],
+          pageParams: [0, 1],
+        }),
+      );
+    });
+    // The detail catching up to the selection confirms it.
+    act(() => {
+      harness.queryClient.setQueryData(detailKey(selected.id), selected);
+    });
+    expect(await settled(confirmation)).toBe("unsettled");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    expect(infoSpy).not.toHaveBeenCalled();
+
+    act(() => {
+      harness.queryClient.setQueryData(
+        detailKey(selected.id),
+        restartable("baseline", "rev-3"),
+      );
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(await settled(confirmation)).toEqual({ success: false });
+    expect(infoSpy).toHaveBeenCalledWith(
+      expect.stringContaining("This run changed while you were confirming"),
+    );
+  });
+
+  it("dismisses when the run changes between arming and the dialog's first render", async () => {
+    const selected = restartable("race", "rev-1");
+    harness.queryClient.setQueryData(detailKey(selected.id), selected);
+    const { handles } = renderVerb();
+    let confirmation!: Promise<unknown>;
+    act(() => {
+      confirmation = Promise.resolve(handles().run!([selected]));
+      harness.queryClient.setQueryData(
+        detailKey(selected.id),
+        restartable("race", "rev-2"),
+      );
+    });
+    expect(await settled(confirmation)).toEqual({ success: false });
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 });

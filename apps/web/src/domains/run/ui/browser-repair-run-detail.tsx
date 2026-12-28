@@ -41,6 +41,7 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { latestObservationRequest } from "./agent-observation";
 import { RepairOrderReview } from "./repair-order-review";
 import { useRunAnchorPrefix } from "./run-anchor";
 
@@ -449,6 +450,13 @@ function resolveChromeWakeTarget(
   return waitingForCommand ? (pendingPage ?? effectiveRunId) : undefined;
 }
 
+interface SendState {
+  key: string;
+  /** The agent reads already requested when the send settled. */
+  requests: number;
+  kind: "sent" | "unconfirmed";
+}
+
 function resolveInterventionViewState({
   effectiveRunId,
   runIsActive,
@@ -460,7 +468,7 @@ function resolveInterventionViewState({
   runIsActive: boolean;
   observationFresh: boolean;
   rawIntervention: BrowserLiveState["pendingIntervention"] | null;
-  sendState: { key: string; seq: number; kind: "sent" | "unconfirmed" } | null;
+  sendState: SendState | null;
 }) {
   const liveIntervention =
     runIsActive && observationFresh ? rawIntervention : null;
@@ -498,7 +506,7 @@ export function useBrowserRepairController({
   browserState,
   authoritativeIntervention,
   observationFresh = true,
-  observationSeq = 0,
+  observedAsOf = 0,
   onRefresh,
 }: {
   run: RunDetail | undefined;
@@ -508,8 +516,8 @@ export function useBrowserRepairController({
   authoritativeIntervention?: BrowserLiveState["pendingIntervention"] | null;
   /** False after a stream or refresh failure: withdraws approval controls while keeping the draft. */
   observationFresh?: boolean;
-  /** Monotonic observation counter; clears unconfirmed/sent locks once a fresher snapshot arrives. */
-  observationSeq?: number;
+  /** When the observation was requested; clears a sent or unconfirmed lock once it is later than the send. */
+  observedAsOf?: number;
   onRefresh?: () => void;
 }) {
   const effectiveRunId = run?.publicId ?? runId ?? "";
@@ -523,17 +531,14 @@ export function useBrowserRepairController({
   const [localOutcomesOverride, setLocalOutcomesOverride] = useState<
     Map<string, BrowserRepairActionOutcome["status"]>
   >(() => new Map());
-  const [sendState, setSendState] = useState<{
-    key: string;
-    seq: number;
-    kind: "sent" | "unconfirmed";
-  } | null>(null);
+  const [sendState, setSendState] = useState<SendState | null>(null);
 
-  // Clear a pending/unconfirmed send lock once a newer authoritative snapshot arrives.
+  // Only a response requested after the send settled knows about the answer;
+  // one already on its way may still show the question.
   if (
     observationFresh &&
     sendState !== null &&
-    observationSeq > sendState.seq
+    observedAsOf > sendState.requests
   ) {
     setSendState(null);
   }
@@ -694,7 +699,7 @@ export function useBrowserRepairController({
   };
 
   const recordSendResult = (key: string, kind: "sent" | "unconfirmed") => {
-    setSendState({ key, seq: observationSeq, kind });
+    setSendState({ key, requests: latestObservationRequest(), kind });
   };
 
   const model =

@@ -1,38 +1,73 @@
+import type { ReportBlock } from "@cubby/schemas/entity-report";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
 import type { RunLogEntry } from "~/domains/run/run.contract";
 import { AuditLogList } from "~/entity/audit-log/audit-log-list";
-import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
-import { run as runOperations } from "~/integrations/tanstack-query/generated/domains/run.gen";
+import {
+  type DetailSlotComponent,
+  useReportSectionLoad,
+} from "~/entity/entity-detail/detail-slots";
+import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
+import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
+import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
+import { authClient } from "~/lib/auth-client";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
-import { QueryError } from "~/ui/primitives/error-display";
+import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
 
-const SOURCE_LABEL = {
+import { useRunReport } from "./run-report";
+
+const SOURCE_LABEL: Readonly<Record<string, string>> = {
   run: "Run log",
   server: "Server log",
   mac: "Mac log",
 } satisfies Record<RunLogEntry["source"], string>;
 
-const sameEvent = (a: RunLogEntry, b: RunLogEntry) =>
+/** One row of the `run.import-debug-log` report. */
+interface LogRow {
+  id: string;
+  event: string;
+  at: string | null;
+  source: string;
+  error: string | null;
+  failed: boolean;
+}
+
+const logRowsOf = (blocks: readonly ReportBlock[]): LogRow[] =>
+  blocks.flatMap((block) =>
+    block.kind === "records"
+      ? block.rows.map((row, index) => ({
+          id: row.key ?? String(index),
+          event: row.title,
+          at: row.at ?? null,
+          source: row.lines?.[0]?.text ?? "",
+          error: row.lines?.[1]?.text ?? null,
+          failed: row.state?.kind === "failed",
+        }))
+      : [],
+  );
+
+const sameEvent = (a: LogRow, b: LogRow) =>
   a.source === b.source &&
   a.event === b.event &&
-  a.level === b.level &&
+  a.failed === b.failed &&
   a.error === b.error;
 
 const FIRST_LOG_ROWS = 200;
+const CHANGES_PAGE_SIZE = 20;
 
 /** One folded group per repeated event, newest first. */
-function foldLogEntries(entries: readonly RunLogEntry[]) {
-  const folds: { first: RunLogEntry; last: RunLogEntry; count: number }[] = [];
+function foldLogEntries(entries: readonly LogRow[]) {
+  const folds: { first: LogRow; last: LogRow; count: number }[] = [];
   for (const entry of entries) {
     const fold = folds.at(-1);
     if (fold && sameEvent(fold.first, entry)) {
@@ -47,24 +82,49 @@ function foldLogEntries(entries: readonly RunLogEntry[]) {
  * Changes tab: every record written by this Run, with full field diffs.
  * Raw system and agent logs live in Telemetry (`RunSystemLog`).
  */
-export const RunChanges: DetailSlotComponent<"run"> = ({ record }) => (
-  <AuditLogList runId={record.id} />
-);
+export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
+  const hydrated = useHydrated();
+  const session = authClient.useSession();
+  // The same read the list opens with, so the page knows how far it has got.
+  // The list's own filters narrow what it shows, not what the run changed.
+  const changes = useInfiniteQuery({
+    ...cursorQueryOptions(auditLog.list, {
+      runId: record.id,
+      limit: CHANGES_PAGE_SIZE,
+    }),
+    enabled: hydrated && !!session.data?.user,
+  });
+  const entries = changes.data?.pages.flatMap((page) => page.entries) ?? [];
+  const retry = () => void changes.refetch();
+  useReportSectionLoad(
+    place,
+    changes.isError
+      ? { state: "error", error: changes.error, retry }
+      : changes.isPending
+        ? { state: "pending" }
+        : entries.length === 0
+          ? { state: "empty", count: 0 }
+          : { state: "ready", hasMore: changes.hasNextPage },
+  );
+  // On a page the section's frame shows the failure and its Retry.
+  if (changes.isError && place?.reportLoad) return null;
+  return <AuditLogList runId={record.id} limit={CHANGES_PAGE_SIZE} />;
+};
 
 /**
  * Folded system and agent log for the Telemetry tab, with a one-line summary
  * of event count and errors.
  */
 export function RunSystemLog({ runId }: { runId: string }) {
-  const log = useQuery(runOperations.logs.queryOptions({ runId }));
+  const log = useRunReport("run.import-debug-log", runId);
   const [allLogRows, setAllLogRows] = useState(false);
 
   const folded = useMemo(
-    () => foldLogEntries(log.data?.entries ?? []),
-    [log.data],
+    () => foldLogEntries(logRowsOf(log.blocks)),
+    [log.blocks],
   );
   const errorCount = useMemo(
-    () => folded.filter(({ first }) => first.level === "error").length,
+    () => folded.filter(({ first }) => first.failed).length,
     [folded],
   );
   const rows = allLogRows ? folded : folded.slice(0, FIRST_LOG_ROWS);
@@ -72,7 +132,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
 
   const meta = log.isPending
     ? "Loading…"
-    : log.isError
+    : log.error
       ? "Error"
       : folded.length === 0
         ? "No events"
@@ -87,8 +147,14 @@ export function RunSystemLog({ runId }: { runId: string }) {
     <Disclosure trace summary="System log" meta={meta}>
       <Stack gap="sm" className="pt-2">
         {log.isPending ? <LoadingLine label="Loading system log…" /> : null}
-        {log.isError ? <QueryError query={log} title="system log" /> : null}
-        {!log.isPending && !log.isError && rows.length === 0 ? (
+        {log.error ? (
+          <ErrorDisplay
+            error={log.error}
+            title="system log"
+            onRetry={log.refetch}
+          />
+        ) : null}
+        {!log.isPending && !log.error && rows.length === 0 ? (
           <EmptyState size="inline">
             No system log events recorded for this run.
           </EmptyState>
@@ -96,7 +162,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
         {rows.length > 0 ? (
           <RecordList aria-label="System log events">
             {rows.map(({ first, last, count }) => {
-              const failed = first.level === "error";
+              const { failed } = first;
               return (
                 <RecordRow
                   key={first.id}
@@ -115,7 +181,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
                   secondary={
                     <span className="flex min-w-0 flex-wrap gap-x-2">
                       <span className="shrink-0">
-                        {SOURCE_LABEL[first.source]}
+                        {SOURCE_LABEL[first.source] ?? first.source}
                       </span>
                       {first.error ? (
                         <span className="min-w-0 break-words text-destructive">
@@ -132,7 +198,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
                       {count > 1 ? (
                         <span className="font-mono">×{count}</span>
                       ) : null}
-                      <DateDisplay timestamp={last.occurredAt} />
+                      {last.at ? <DateDisplay timestamp={last.at} /> : null}
                     </span>
                   }
                 />
@@ -149,12 +215,38 @@ export function RunSystemLog({ runId }: { runId: string }) {
             Show {hidden} older log {hidden === 1 ? "row" : "rows"}
           </Button>
         ) : null}
-        {log.data?.truncated ? (
-          <Description size="xs">
-            The system log is limited to the first 2,000 events.
-          </Description>
-        ) : null}
+        {log.blocks.map((block) =>
+          block.kind === "note" ? (
+            <Description key={block.text} size="xs">
+              {block.text}
+            </Description>
+          ) : null,
+        )}
       </Stack>
+    </Disclosure>
+  );
+}
+
+/**
+ * Folded steps and durable operations for the Telemetry tab, each with its
+ * state and last error. A kind of run that records neither has no fold.
+ */
+export function RunWorkStates({ runId }: { runId: string }) {
+  const report = useRunReport("run.diagnostics", runId);
+  const count = report.blocks.reduce(
+    (sum, block) => sum + (block.kind === "table" ? block.rows.length : 0),
+    0,
+  );
+  if (!report.error && count === 0) return null;
+  return (
+    <Disclosure
+      trace
+      summary="Steps and operations"
+      meta={report.error ? "Error" : countLabel(count, "item")}
+    >
+      <div className="pt-2">
+        <EntityReportSlot slot="run.diagnostics" id={runId} nested />
+      </div>
     </Disclosure>
   );
 }

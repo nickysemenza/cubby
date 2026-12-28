@@ -12,6 +12,7 @@ import type { runContract } from "~/domains/run/run.contract";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { loadRunCommandStates } from "~/domains/run/server/repo/run-commands";
 import { controlRun } from "~/domains/run/server/repo/run-control";
+import type { FailedStepSignature } from "~/domains/run/server/repo/run-step";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -56,6 +57,7 @@ export async function applyRunControl(
   actor: ActorContext,
   target: Pick<Target, "purpose">,
   input: { runPublicId: string; action: RunControlAction },
+  confirmedSteps?: readonly FailedStepSignature[],
 ) {
   // A Workflow executes these Runs: cancel and retry act on its instance.
   if (
@@ -66,7 +68,7 @@ export async function applyRunControl(
     await controlWorkflowRun(db, actor, input, target.purpose);
     return null;
   }
-  const control = await controlRun(db, actor, input);
+  const control = await controlRun(db, actor, input, confirmedSteps);
   return "successorRunPublicId" in control && control.successorRunPublicId
     ? {
         publicId: control.successorRunPublicId,
@@ -124,10 +126,13 @@ const commandInTransaction = (
       );
     const refusal = runCommandRefusal(input.command, state.facts);
     if (refusal) throw refused(refusal);
-    return applyRunControl(tx, actor, target, {
-      runPublicId: input.runId,
-      action: verb,
-    });
+    return applyRunControl(
+      tx,
+      actor,
+      target,
+      { runPublicId: input.runId, action: verb },
+      state.failedSteps,
+    );
   });
 
 /** `run.command`: the one way to act on a Run's lifecycle. */

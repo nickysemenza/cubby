@@ -47,7 +47,12 @@ import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
 import { runPurposePolicy } from "./purpose-policy-rules";
 import { runWaitSql } from "./run-health";
 import { runStalledSql } from "./run-rollup";
-import { isRetryableFailedStep, plannedStepKeysForRun } from "./run-step";
+import {
+  failedStepSignature,
+  isRetryableFailedStep,
+  plannedStepKeysForRun,
+  type FailedStepSignature,
+} from "./run-step";
 
 type Client = DrizzleClient | DrizzleTransaction;
 
@@ -123,13 +128,6 @@ async function mailTargets(
   return facts;
 }
 
-type FailedStepSignature = {
-  key: string;
-  state: string;
-  failed: number;
-  retriedFailures: number;
-};
-
 async function retryableFailedStepsByRun(
   client: Client,
   runs: readonly { id: RunId; purpose: string; stepInput: unknown }[],
@@ -168,12 +166,7 @@ async function retryableFailedStepsByRun(
   for (const step of rows) {
     const planned = plannedByRun.get(step.runId);
     if (!planned || !isRetryableFailedStep(step, planned)) continue;
-    const entry: FailedStepSignature = {
-      key: step.key,
-      state: step.state,
-      failed: step.failed,
-      retriedFailures: Number(step.meta?.retriedFailures ?? 0),
-    };
+    const entry = failedStepSignature(step);
     const existing = result.get(step.runId);
     if (existing) existing.push(entry);
     else result.set(step.runId, [entry]);
@@ -232,6 +225,8 @@ const readRunRows = (client: Client, ids: readonly RunId[], viewer: string) =>
 
 type RunCommandState = {
   facts: RunCommandFacts;
+  /** The failed steps `retry_failed_slice` covers, as its revision saw them. */
+  failedSteps: readonly FailedStepSignature[];
   /** The revision of one command against this state. */
   revision: (id: RunCommandId) => Promise<string>;
 };
@@ -336,6 +331,7 @@ export async function loadRunCommandStates(
         row.id,
         {
           facts,
+          failedSteps,
           // Command-specific targets: retry/restart watch target states,
           // retry_failed_slice watches failed step identities/counts, wake_now
           // watches waiting state and prior wake events. A live Run settling

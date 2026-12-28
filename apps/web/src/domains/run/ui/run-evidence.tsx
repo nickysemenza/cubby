@@ -1,5 +1,6 @@
 import {
   type DetailSlotComponent,
+  type SectionLoadReport,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
@@ -12,23 +13,48 @@ import {
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
 
 /**
+ * What a repair read, and how far that read has got. Evidence is a record of
+ * what happened, so it comes from the last good conversation: a stream that
+ * drops withdraws the repair's questions, never what it already found.
+ */
+function useRunEvidence(record: RunOut) {
+  const data = useRunConsoleData(record);
+  const conversation = data.traceConversation;
+  const browserState = conversation?.browserState;
+  const summary = summarizeRepairEvidence(browserState);
+  const agentError = data.agentSnapshot.error ?? data.history.error;
+  const error = data.runQuery.error ?? agentError ?? undefined;
+  const retry = () => {
+    if (data.runQuery.isError) void data.runQuery.refetch();
+    if (agentError) data.refreshConversation();
+  };
+  const pending =
+    data.runQuery.isPending ||
+    (data.hasAgent &&
+      conversation === undefined &&
+      (data.history.isLoading ||
+        (data.observing && data.agentSnapshot.phase === "connecting")));
+
+  const load = ((): SectionLoadReport => {
+    if (summary !== null)
+      return error ? { state: "ready", error, retry } : { state: "ready" };
+    if (error) return { state: "error", error, retry };
+    return { state: pending ? "pending" : "empty" };
+  })();
+  return { load, summary, browserState };
+}
+
+/**
  * Keep the Evidence fold visible while loading or on failure so a pending or
  * errored read never vanishes; hide only once settled with no evidence.
  */
 export function useRunEvidenceVisible(record: RunOut): boolean {
-  const data = useRunConsoleData(record);
-  const pending =
-    data.runQuery.isPending || (data.history.isLoading && data.hasAgent);
-  const failed =
-    data.runQuery.isError || (data.history.isError && data.hasAgent);
-  if (pending || failed) return true;
-  return summarizeRepairEvidence(data.conversation?.browserState) !== null;
+  return useRunEvidence(record).load.state !== "empty";
 }
 
 /** One-line summary in the folded Evidence section heading. */
 export const RunEvidenceSummary: DetailSlotComponent<"run"> = ({ record }) => {
-  const data = useRunConsoleData(record);
-  const summary = summarizeRepairEvidence(data.conversation?.browserState);
+  const { summary } = useRunEvidence(record);
   if (!summary) return null;
   return (
     <span className="text-xs text-muted-foreground tabular-nums">
@@ -42,52 +68,29 @@ export const RunEvidenceSection: DetailSlotComponent<"run"> = ({
   record,
   place,
 }) => {
-  const data = useRunConsoleData(record);
-  const browserState = data.conversation?.browserState;
-  const hasEvidence = summarizeRepairEvidence(browserState) !== null;
-  const pending =
-    data.runQuery.isPending || (data.history.isLoading && data.hasAgent);
-  const error = data.runQuery.isError
-    ? data.runQuery.error
-    : data.hasAgent && data.history.isError
-      ? data.history.error
-      : undefined;
-  const retry = () => {
-    if (data.runQuery.isError) void data.runQuery.refetch();
-    if (data.hasAgent && data.history.isError) void data.history.refetch();
-  };
+  const { load, browserState } = useRunEvidence(record);
+  useReportSectionLoad(place, load);
 
-  useReportSectionLoad(
-    place,
-    pending && !hasEvidence
-      ? { state: "pending" }
-      : error !== undefined && !hasEvidence
-        ? { state: "error", error, retry }
-        : hasEvidence
-          ? {
-              state: "ready",
-              error,
-              retry: error !== undefined ? retry : undefined,
-            }
-          : { state: "empty" },
-  );
-
-  if (pending && !browserState) {
+  if (load.state === "pending")
     return <LoadingLine label="Loading evidence…" />;
-  }
-  if (error !== undefined && !browserState) {
-    // When rendered inside PageSection, SectionFrame renders the failure + Retry.
-    return place?.reportLoad ? null : (
-      <ErrorDisplay error={error} title="evidence" onRetry={retry} />
-    );
-  }
-  if (!browserState) return null;
+  // On a page the section's frame shows the failure and its Retry.
+  const failure =
+    load.error !== undefined && !place?.reportLoad ? (
+      <ErrorDisplay
+        error={load.error}
+        title="evidence"
+        onRetry={() => load.retry?.()}
+      />
+    ) : null;
   return (
     <>
-      {error !== undefined && !place?.reportLoad ? (
-        <ErrorDisplay error={error} title="evidence" onRetry={retry} />
+      {failure}
+      {load.state === "ready" && browserState ? (
+        <RepairEvidenceBody
+          runPublicId={record.id}
+          browserState={browserState}
+        />
       ) : null}
-      <RepairEvidenceBody runPublicId={record.id} browserState={browserState} />
     </>
   );
 };
