@@ -258,7 +258,7 @@ export function RecordPill({
           // interactive, led by the record's domain mark. Green fill stays
           // reserved for good status. Keep the mark inline beside the title so
           // short labels never drop onto a second line under it.
-          "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-none font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
+          "inline-flex min-h-(--record-pill-height) max-w-full min-w-0 items-center gap-1 rounded-chip border border-transparent bg-fill-2 py-px ps-0.5 pe-1.5 align-middle text-xs leading-4 font-normal text-foreground transition-colors duration-(--brand-motion-fast)",
           singleLine ? "overflow-hidden" : "py-0.5",
           state === "deleted" &&
             "border-dashed border-border bg-transparent text-muted-foreground",
