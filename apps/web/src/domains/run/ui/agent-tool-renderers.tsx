@@ -17,6 +17,7 @@ import { CloseIcon } from "~/ui/icons/close.gen";
 import { EmptyState } from "~/ui/primitives/empty-state";
 
 import { displayToolAction } from "./agent-tool-names";
+import { humanizeKey } from "./run-view-model";
 
 const jsonValue = z.json();
 type JsonValue = z.infer<typeof jsonValue>;
@@ -84,34 +85,86 @@ export function formatToolValue(value: JsonValue | undefined): string {
     : (JSON.stringify(parsed, null, 2) ?? "null");
 }
 
-const SUMMARY_FIELDS = 3;
-const SUMMARY_VALUE_CHARS = 40;
-
-/** Up to three scalar arguments as `key=value`; `action` is already in the name. */
-function scalarSummary(input: JsonValue): string | null {
-  const record = z.record(z.string(), z.unknown()).safeParse(input);
-  if (!record.success) return null;
-  const fields = Object.entries(record.data)
-    .filter(
-      ([key, value]) =>
-        key !== "action" &&
-        !key.startsWith("_") &&
-        ["string", "number", "boolean"].includes(typeof value),
-    )
-    .slice(0, SUMMARY_FIELDS)
-    .map(([key, value]) => {
-      const text =
-        typeof value === "string" ? JSON.stringify(truncate(value)) : value;
-      return `${key}=${String(text)}`;
-    });
-  return fields.length ? fields.join(" ") : null;
-}
+const SUMMARY_VALUE_CHARS = 72;
 
 function truncate(text: string): string {
   return text.length > SUMMARY_VALUE_CHARS
     ? `${text.slice(0, SUMMARY_VALUE_CHARS - 1)}…`
     : text;
 }
+
+function hostFromUrl(url: string): string {
+  try {
+    return new URL(url).hostname.replace(/^www\./u, "");
+  } catch {
+    return truncate(url);
+  }
+}
+
+const browserTool: ToolRenderer = {
+  summary: ({ input, output }) => {
+    const inp = z
+      .object({
+        url: z.string().optional(),
+        title: z.string().optional(),
+        pageRef: z.string().optional(),
+      })
+      .safeParse(input).data;
+    const out = z
+      .object({
+        title: z.string().optional(),
+        url: z.string().optional(),
+      })
+      .safeParse(parseToolValue(output)).data;
+    const title = out?.title?.trim() || inp?.title?.trim();
+    if (title) return truncate(title);
+    const url = out?.url || inp?.url;
+    if (url) return hostFromUrl(url);
+    return inp?.pageRef ?? null;
+  },
+};
+
+const finishTool: ToolRenderer = {
+  summary: ({ input }) => {
+    const parsed = z
+      .object({
+        summary: z.string().optional(),
+        actions: z.array(z.unknown()).optional(),
+        findings: z.array(z.unknown()).optional(),
+      })
+      .safeParse(input).data;
+    if (!parsed) return null;
+    const parts = [
+      parsed.actions?.length
+        ? countLabel(parsed.actions.length, "change")
+        : null,
+      parsed.findings?.length
+        ? countLabel(parsed.findings.length, "finding")
+        : null,
+    ].filter((part): part is string => part !== null);
+    if (parts.length > 0) return parts.join(" · ");
+    if (parsed.summary?.trim()) return truncate(parsed.summary.trim());
+    return null;
+  },
+};
+
+const mailResolveTool: ToolRenderer = {
+  summary: ({ input }) => {
+    const parsed = z
+      .object({
+        resolutions: z.array(z.unknown()).optional(),
+        orderId: z.string().optional(),
+        disposition: z.string().optional(),
+      })
+      .safeParse(input).data;
+    if (!parsed) return null;
+    if (parsed.resolutions?.length)
+      return countLabel(parsed.resolutions.length, "email");
+    if (parsed.orderId) return `Order #${parsed.orderId}`;
+    if (parsed.disposition) return humanizeKey(parsed.disposition);
+    return null;
+  },
+};
 
 // ── entity.commands ─────────────────────────────────────────────────────
 
@@ -251,11 +304,18 @@ function readRecords(output: JsonValue | undefined): ReadRecord[] | null {
 
 const entityReads: ToolRenderer = {
   summary: (call) => {
-    const query = z.object({ query: z.string() }).safeParse(call.input).data;
+    const inp = z
+      .object({
+        query: z.string().optional(),
+        entity: z.string().optional(),
+      })
+      .safeParse(call.input).data;
     const records = readRecords(call.output);
-    const head = query
-      ? JSON.stringify(truncate(query.query))
-      : scalarSummary(call.input);
+    const head = inp?.query
+      ? JSON.stringify(truncate(inp.query))
+      : inp?.entity
+        ? humanizeKey(inp.entity)
+        : null;
     if (!records) return head;
     return [head, countLabel(records.length, "result")]
       .filter(Boolean)
@@ -383,6 +443,17 @@ const RENDERERS = {
   "entity_read.search": entityReads,
   "purchase_import.commit": purchaseCommit,
   import_extracted_order: purchaseCommit,
+  "purchase_import.mail_resolve": mailResolveTool,
+  mail_resolve: mailResolveTool,
+  propose_purchase_repair: finishTool,
+  finish_investigation: finishTool,
+  finish_run: finishTool,
+  "browser.*": browserTool,
+  "chrome.*": browserTool,
+  open_page: browserTool,
+  read_page: browserTool,
+  inspect_order_page: browserTool,
+  "product_enrichment_read.fetch_page_markdown": browserTool,
 } satisfies Record<string, ToolRenderer>;
 
 /** The renderer for `tool.action`, falling back to a `tool.*` registration. */
@@ -430,7 +501,7 @@ export function traceTool(
 }
 
 export function toolSummary(call: ToolCall): string | null {
-  return toolRenderer(call.name)?.summary?.(call) ?? scalarSummary(call.input);
+  return toolRenderer(call.name)?.summary?.(call) ?? null;
 }
 
 const TOOL_PRESENTATIONS: Record<string, ToolPresentation> = {
@@ -567,6 +638,62 @@ const TOOL_PRESENTATIONS: Record<string, ToolPresentation> = {
     groupable: false,
     groupUnit: "import",
   },
+  import_extracted_order: {
+    category: "write",
+    verb: "Imported order",
+    activeVerb: "Importing order",
+    groupable: false,
+    groupUnit: "order",
+  },
+  "purchase_import.mail_resolve": {
+    category: "write",
+    verb: "Resolved email",
+    activeVerb: "Resolving email",
+    groupable: false,
+    groupUnit: "email",
+  },
+  propose_purchase_repair: {
+    category: "write",
+    verb: "Proposed repair",
+    activeVerb: "Proposing repair",
+    groupable: false,
+    groupUnit: "proposal",
+  },
+  finish_investigation: {
+    category: "control",
+    verb: "Finished investigation",
+    activeVerb: "Finishing investigation",
+    groupable: false,
+    groupUnit: "summary",
+  },
+  finish_run: {
+    category: "control",
+    verb: "Finished run",
+    activeVerb: "Finishing run",
+    groupable: false,
+    groupUnit: "summary",
+  },
+  save_order_page: {
+    category: "write",
+    verb: "Saved order page",
+    activeVerb: "Saving order page",
+    groupable: false,
+    groupUnit: "page",
+  },
+  save_product_cover: {
+    category: "write",
+    verb: "Saved cover photo",
+    activeVerb: "Saving cover photo",
+    groupable: false,
+    groupUnit: "photo",
+  },
+  link_products: {
+    category: "write",
+    verb: "Linked product",
+    activeVerb: "Linking product",
+    groupable: false,
+    groupUnit: "link",
+  },
   "run.propose_groups": {
     category: "photo",
     verb: "Proposed photo groups",
@@ -655,10 +782,11 @@ export function toolPresentation(name: string): ToolPresentation {
       groupUnit: "change",
     };
   }
+  const readable = humanizeKey(name.split(".").at(-1) ?? name);
   return {
     category: "other",
-    verb: name,
-    activeVerb: name,
+    verb: readable,
+    activeVerb: readable,
     groupable: false,
     groupUnit: "call",
   };

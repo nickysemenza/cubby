@@ -25,7 +25,6 @@ import { ChartRange } from "~/ui/data-ink/chart-range";
 import { EChart } from "~/ui/data-ink/echarts";
 import { LivelineCard } from "~/ui/data-ink/liveline-chart";
 import { stackedPeriodOption } from "~/ui/data-ink/period-chart";
-import { WaffleChart, type WaffleSegment } from "~/ui/data-ink/waffle-chart";
 import { Button } from "~/ui/primitives/button";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 
@@ -459,62 +458,6 @@ export function RunTelemetryCharts({
   );
 }
 
-export function RunTokenMixWaffle({
-  inputTokens,
-  cacheReadTokens,
-  cacheWriteTokens,
-  outputTokens,
-}: {
-  inputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-  outputTokens: number;
-}) {
-  const total = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
-  if (total <= 0) return null;
-  const pct = (value: number) => Math.round((value / total) * 100);
-  const segments: WaffleSegment[] = [
-    {
-      key: "cache-read",
-      label: "Cache read",
-      value: cacheReadTokens,
-      detail: `${formatCompactCount(cacheReadTokens, 1)} · ${pct(cacheReadTokens)}%`,
-      color: "var(--chart-6)",
-    },
-    {
-      key: "input",
-      label: "Input",
-      value: inputTokens,
-      detail: `${formatCompactCount(inputTokens, 1)} · ${pct(inputTokens)}%`,
-      color: "var(--chart-1)",
-    },
-    {
-      key: "cache-write",
-      label: "Cache write",
-      value: cacheWriteTokens,
-      detail: `${formatCompactCount(cacheWriteTokens, 1)} · ${pct(cacheWriteTokens)}%`,
-      color: "var(--chart-7)",
-    },
-    {
-      key: "output",
-      label: "Output",
-      value: outputTokens,
-      detail: `${formatCompactCount(outputTokens, 1)} · ${pct(outputTokens)}%`,
-      color: "var(--chart-3)",
-    },
-  ].filter((segment) => segment.value > 0);
-  if (segments.length === 0) return null;
-  return (
-    <WaffleChart
-      title="Token mix"
-      summary={`${formatCompactCount(total, 1)} tok`}
-      segments={segments}
-      total={total}
-      ariaLabel="Run token breakdown across cache read, input, cache write, and output"
-    />
-  );
-}
-
 export function RunModelBreakdown({
   rows,
 }: {
@@ -532,20 +475,6 @@ export function RunModelBreakdown({
     { key: "outputTokens", label: "Output", color: "var(--chart-3)" },
   ] as const;
   if (!shown.length) return null;
-  const totals = rows.reduce(
-    (acc, row) => ({
-      inputTokens: acc.inputTokens + row.inputTokens,
-      cacheReadTokens: acc.cacheReadTokens + row.cacheReadTokens,
-      cacheWriteTokens: acc.cacheWriteTokens + row.cacheWriteTokens,
-      outputTokens: acc.outputTokens + row.outputTokens,
-    }),
-    {
-      inputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      outputTokens: 0,
-    },
-  );
   const tableRows: ChartRowsDatum[] = shown.map((row) => {
     const rowTokens =
       row.inputTokens +
@@ -566,7 +495,6 @@ export function RunModelBreakdown({
   });
   return (
     <section className="grid min-w-0 gap-3">
-      <RunTokenMixWaffle {...totals} />
       <ChartCard
         title="Recorded tokens & charges"
         rows={tableRows}

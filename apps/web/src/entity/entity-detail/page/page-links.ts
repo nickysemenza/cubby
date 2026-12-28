@@ -37,12 +37,24 @@ interface PageLink {
   land: readonly string[];
 }
 
-/** Keeps the target in place while sections above it load, until the reader moves. */
-function holdInPlace(target: HTMLElement, region: HTMLElement) {
+/**
+ * Keeps the target in place while sections above it load, until the reader
+ * moves. A part its section has yet to draw takes over once it is there.
+ */
+function holdInPlace(
+  target: HTMLElement,
+  region: HTMLElement,
+  better: () => HTMLElement | undefined,
+) {
   if (typeof ResizeObserver === "undefined") return;
-  const observer = new ResizeObserver(() =>
-    target.scrollIntoView({ behavior: "instant", block: "start" }),
-  );
+  let held = target;
+  const observer = new ResizeObserver(() => {
+    const next = better();
+    if (next && next !== held) {
+      held = next;
+      landOn(held);
+    } else held.scrollIntoView({ behavior: "instant", block: "start" });
+  });
   const moves = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
   const stop = () => {
     observer.disconnect();
@@ -170,14 +182,20 @@ export function usePageLinks({
   useEffect(() => {
     const root = workspace.current;
     if (landing.current === null || !root) return;
-    const target = landing.current
-      .map((id) => document.getElementById(id))
-      .find((element) => element && root.contains(element) && drawn(element));
+    const wanted = landing.current;
+    const best = () =>
+      wanted
+        .map((id) => document.getElementById(id))
+        .find(
+          (element): element is HTMLElement =>
+            element !== null && root.contains(element) && drawn(element),
+        );
+    const target = best();
     if (!target) return;
     landing.current = null;
     held.current?.();
     landOn(target);
-    held.current = holdInPlace(target, root);
+    held.current = holdInPlace(target, root, best);
   });
   useEffect(() => () => held.current?.(), []);
 

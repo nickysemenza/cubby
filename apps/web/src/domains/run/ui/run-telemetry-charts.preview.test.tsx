@@ -144,7 +144,7 @@ it.each([390, 1440])(
       expect(waterfall).toHaveAttribute("aria-valuetext", "4.0s");
       expect(screen.getByText("48")).toBeVisible();
       expect(
-        screen.getByText("Tool latency · last").parentElement,
+        screen.getByText("Last tool duration").parentElement,
       ).toHaveTextContent("3.0s");
       fireEvent.change(waterfall, { target: { value: "6000" } });
       expect(chart).toHaveAttribute("aria-valuetext", "6.0s");

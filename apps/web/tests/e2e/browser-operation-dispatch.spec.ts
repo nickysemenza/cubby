@@ -48,9 +48,9 @@ test("browser dispatch restores plain JSON dates and gates outdated Apple writes
 
     // The stale write body is invalid for this operation; the runner's gate must
     // refuse it before parsing the operation-specific input.
-    const write = await page.request.post(browserOperationPath("run.control"), {
+    const write = await page.request.post(browserOperationPath("run.command"), {
       data: {
-        operation: "run.control",
+        operation: "run.command",
         input: "invalid-for-the-operation",
       },
       headers: outdatedHeaders,

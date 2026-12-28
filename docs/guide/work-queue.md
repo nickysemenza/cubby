@@ -71,7 +71,9 @@ Run detail shows its purpose, recorded outcomes, open work and domain actions.
 Items and outcomes opens evidence beside the list or in a sheet on phones.
 The record name opens the source record. **Needs attention** appears when
 supported decisions exist. **Results** includes unfinished and failed items.
-Execution steps, transcripts and usage start folded.
+Evidence and agent traces start folded; diagnostics, step timelines, logs and
+AI usage live in the **Telemetry** tab. Run commands come from the server's
+current `availableCommands` list.
 
 Live updates refresh admitted rows in place. **Show new items** adds arrivals.
 Selected rows take precedence over the active view when applying a batch. The

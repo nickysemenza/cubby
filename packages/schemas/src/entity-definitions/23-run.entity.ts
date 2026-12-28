@@ -1591,7 +1591,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "run_timeline",
           satisfiedLabel: "Timeline recorded",
-          placement: { section: "import-timeline" },
+          placement: { section: "trace" },
           facet: "integrity",
           kind: "defect",
           label: "Run timeline",
@@ -1601,7 +1601,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "run_target_outcomes",
           satisfiedLabel: "Target outcomes recorded",
-          placement: { section: "import-targets" },
+          placement: { section: "work" },
           facet: "integrity",
           kind: "defect",
           label: "Target outcomes",

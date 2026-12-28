@@ -1,4 +1,5 @@
 import { runTargetState } from "@cubby/schemas/purchase-import";
+import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
 
@@ -37,6 +38,27 @@ import {
   targetNeedsAttention,
   type RunTarget,
 } from "./run-targets-model";
+
+const SOURCE_LABEL_MAP: Record<string, string> = {
+  mail_message: "Email",
+  vendor_order: "Store order",
+  browser_page: "Store page",
+  photo_upload: "Photo upload",
+  manual_entry: "Manual",
+  pdf_receipt: "Receipt PDF",
+};
+
+function formatSourceLabel(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  const mapped = SOURCE_LABEL_MAP[trimmed];
+  if (mapped) return mapped;
+  if (/^[a-z0-9_]+$/u.test(trimmed) && trimmed.includes("_")) {
+    return sentenceCase(trimmed);
+  }
+  return trimmed;
+}
 
 const helper = createCubbyColumnHelper<RunTarget>();
 const rowId = (row: RunTarget) => row.id;
@@ -105,7 +127,7 @@ function TargetEvidence({
           <StatusText tone="warning">{target.warning}</StatusText>
         ) : null}
         <p className="break-words text-muted-foreground">
-          {[target.sourceLabel, target.vendorAccountLabel]
+          {[formatSourceLabel(target.sourceLabel), target.vendorAccountLabel]
             .filter(Boolean)
             .join(" · ") || "No source selected"}
         </p>
@@ -194,7 +216,7 @@ export function RunTargetsTable({ rows }: { rows: readonly RunTarget[] }) {
         add(
           helper.accessor(
             (row) =>
-              [row.sourceLabel, row.vendorAccountLabel]
+              [formatSourceLabel(row.sourceLabel), row.vendorAccountLabel]
                 .filter(Boolean)
                 .join(" · "),
             {

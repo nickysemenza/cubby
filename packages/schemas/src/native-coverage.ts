@@ -377,7 +377,7 @@ export const nativeCoverage = {
     // selection-wide edit has no row to anchor to on a detail screen.
     // Native uses one Fetch or refresh logo operation for both states.
     ...ownedElsewhere(["edit", "bulkEdit", "refreshLogo"]),
-    // Run control verbs: the native `run.import-controls` slot draws them.
+    // Run command verbs: the native Run header draws its `availableCommands`.
     ...ownedElsewhere(["pause", "resume", "retry", "restart"]),
     linkArtists: handoff(
       { section: "identity", label: "Link artists on web" },
@@ -400,7 +400,6 @@ export const nativeCoverage = {
     ...implemented([
       "device.installs",
       "meal.nutrition",
-      "run.import-controls",
       "purchase.receiving",
       "product.ownership",
       "product.product-group",
@@ -448,33 +447,15 @@ export const nativeCoverage = {
       // server offers there is classified under `sectionAction`.
       "purchase.project-allocation",
       "purchase.financial-settlement",
-      // A run's progress, findings, transcript, log, usage and changes: the same report
-      // view draws the server's `records` rows, polls (one batched read) while the run is live,
-      // and runs the commands the server offers (apply, dismiss, retry) only
-      // after the confirmation each declares. Web keeps its corrections review (targets) and
-      // audit diffs (changes) as richer fills of the same slots.
-      "run.ai-usage",
-      "run.diagnostics",
+      // A run's sections draw the server reports their `draws` name: progress, findings, prepared
+      // orders with an approve command, targets, transcript, log, usage and changes. The same
+      // report view polls them (one batched read) while the run is live and runs the commands the
+      // server offers (apply, dismiss, retry) after the confirmation each declares.
+      "run.work",
+      "run.trace",
       "run.changes",
-      "run.import-debug-log",
-      "run.open-work",
-      // Approve-and-import: the server's prepared lines are `records` rows with a `choice`
-      // each (ranked Product candidates, the existing-Product picker, new, or unresolved with a
-      // reason), the block's trade choice and one confirmed approve command.
-      "run.import-prepared-orders",
-      "run.import-progress-live",
-      "run.import-progress-stopped",
-      "run.import-purchases",
-      "run.import-stats",
-      "run.import-targets",
-      "run.import-timeline",
-      "run.live-progress",
-      "run.steps",
-      "run.results",
+      "run.telemetry",
     ]),
-    // The agent conversation is web-only on purpose: it streams from the import-run agent route (SSE
-    // plus prompt and abort over its own protocol), not a Cubby operation, and CubbyKit has no
-    // client, reconnect or transcript model for it.
     "project.schedule": handoff(
       { section: "schedule", label: "Open schedule on web" },
       "Project schedules are reviewed on web.",
@@ -483,23 +464,12 @@ export const nativeCoverage = {
       { section: "analytics", label: "Open analytics on web" },
       "Project analytics are explored on web; budget summaries stay native.",
     ),
-    "run.import-agent-live": handoff(
-      { section: "import-agent-live", label: "Open live agent on web" },
-      "The live agent conversation streams from the import-run agent route, which native has no client for. Prompt and stop the agent on web.",
-    ),
-    "run.import-agent-stopped": handoff(
-      { section: "import-agent-stopped", label: "Open agent history on web" },
-      "The agent conversation streams from the import-run agent route, which native has no client for. Review the agent's history on web.",
-    ),
-    // The Run console keeps a photo Run's upload, processing, recovery and attention; deciding
-    // its proposed groups (candidates, Product edits, ownership, approve and discard) is web's.
-    "run.photo-batch": handoff(
-      { section: "photo-batch", label: "Review photo groups on web" },
-      "Comparing candidates, editing proposed Products and ownership, and approving or discarding photo groups are reviewed on web.",
-    ),
-    "run.browser-repair": handoff(
-      { section: "browser-repair", label: "Review browser repair on web" },
-      "Reviewing held browser repair actions, undoing changes, and inspecting captured page evidence happen on web or in the Chrome Side Panel.",
+    // Native draws the work section's reports. The agent conversation streams from the import-run
+    // agent route, which CubbyKit has no client for, and photo groups, repair answers, undo and
+    // captured evidence are reviewed on web.
+    "run.evidence": handoff(
+      { section: "evidence", label: "Review repair evidence on web" },
+      "The pages, photos and quotes a browser repair captured are inspected on web or in the Chrome Side Panel.",
     ),
     // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
     // change are reviewed beside the line evidence web draws.
@@ -533,14 +503,6 @@ export const nativeCoverage = {
         label: "Manage outing sets & tickets on web",
       },
       "Outing sets, per-member attendance/ratings, and linked ticket expenses are edited on web in Wave 1.",
-    ),
-    "run.decisions": handoff(
-      { section: "decisions", label: "Open decisions on web" },
-      "A Run's published decisions, their evidence and facets are reviewed on web.",
-    ),
-    "run.evaluations": handoff(
-      { section: "evaluations", label: "Open evaluation progress on web" },
-      "Records checked, pace and outcomes by record are web-only for now; native shows the Run's progress and steps reports.",
     ),
     "shopOrder.payload": handoff(
       { section: "payload", label: "Open Shop snapshot on web" },

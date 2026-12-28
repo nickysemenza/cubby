@@ -1,9 +1,9 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { expect, it } from "vite-plus/test";
 
-import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import { RepairBrowserCommands } from "./browser-repair-run-detail";
 
 const baseCommand = {
   source: "Member" as const,
@@ -13,17 +13,11 @@ const baseCommand = {
   status: "completed" as const,
 };
 
-const baseRunFields = {
-  status: "completed" as const,
-  startedAt: "2026-11-01T00:00:00Z",
-  endedAt: "2026-11-01T00:00:03Z",
-};
-
 it("shows device timings without a Pi page and keeps older command totals", () => {
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <BrowserRepairRunView
-        run={fromPartial(baseRunFields)}
+      <RepairBrowserCommands
+        runPublicId="RUN-TEST1"
         browserState={fromPartial({
           stage: "completed",
           visitedPages: [],
@@ -47,7 +41,6 @@ it("shows device timings without a Pi page and keeps older command totals", () =
       />
     </QueryClientProvider>,
   );
-  fireEvent.click(screen.getByText(/Evidence ·/));
   expect(screen.getByText(/200ms to claim · 1.8s to report/)).toBeTruthy();
   expect(
     screen.getByText(
