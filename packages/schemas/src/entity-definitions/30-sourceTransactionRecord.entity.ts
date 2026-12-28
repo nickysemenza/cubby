@@ -338,7 +338,6 @@ const { definition, readSchemas } = defineEntityModel({
         "field:supersededByRowId",
         "field:supersededBy",
         "relation:supersededByRecord",
-        "relation:replacementEvent",
       ],
       ["field:withdrawalImportId", "relation:withdrawalProof"],
     ],
