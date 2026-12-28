@@ -89,7 +89,10 @@ import {
   type SavedOrderCharge,
 } from "../repo/saved-order-charge";
 import { settleCapturedReceipt } from "../repo/settle-receipt";
-import { resolveStoreVendor } from "../repo/store-resolver";
+import {
+  orderWithSiblingMerchant,
+  resolveStoreVendor,
+} from "../repo/store-resolver";
 import { findOpenHold } from "./answered-holds";
 import type { ActiveGrant } from "./capture-endpoint";
 import {
@@ -313,6 +316,15 @@ async function printsRecordedLines(
 const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
+const isSiblingVendorPromotion = (
+  existing: { vendorId: string } | null,
+  vendorId: string,
+  promotedSiblingDomain: string | null,
+) =>
+  existing !== null &&
+  existing.vendorId === vendorId &&
+  promotedSiblingDomain !== null;
+
 /**
  * Find the Purchase that an order from a saved page settles on, or keep the
  * order as held evidence. It never books: only `itemizePurchase` does, on the
@@ -359,6 +371,16 @@ export async function matchSavedOrder(
     if (found.kind !== "resolved") return unrecorded(`vendor_${found.kind}`);
     const vendor = clipVendorOf(found.vendor);
     const { vendorId, vendorIds } = vendor;
+    const { order: orderForCapture, promotedSiblingDomain } =
+      await orderWithSiblingMerchant(tx, {
+        order,
+        vendor: {
+          id: found.vendor.vendorId,
+          website: found.vendor.website,
+          browserDomains: found.vendor.browserDomains,
+        },
+        pages: [page],
+      });
     const known = await readOrderMemory(tx, member, {
       vendorIds,
       orderId: order.orderId,
@@ -488,8 +510,14 @@ export async function matchSavedOrder(
       conservation,
       hasEnrichmentData: hasBoundAssets(lines),
     });
+    const promotesExistingVendor = isSiblingVendorPromotion(
+      existing,
+      vendorId,
+      promotedSiblingDomain,
+    );
     if (
       existing &&
+      !promotesExistingVendor &&
       (isFirstVisit ||
         (addsNothingTo(
           existing,
@@ -523,7 +551,7 @@ export async function matchSavedOrder(
         tx,
         actor,
         member.ledgerPartyId,
-        captureInputFromExtraction(order, {
+        captureInputFromExtraction(orderForCapture, {
           vendorShortcode: binding.vendorShortcode,
           vendorName: binding.vendorName,
           vendorAccountShortcode: binding.vendorAccountShortcode,

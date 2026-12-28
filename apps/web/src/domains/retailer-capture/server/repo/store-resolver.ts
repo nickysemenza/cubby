@@ -7,8 +7,19 @@ import {
 } from "@cubby/schemas/identifiers";
 import { and, isNull, or, sql } from "drizzle-orm";
 
-import { siblingRetailerDomains } from "~/domains/purchase-money/server/policy/sibling-retailers";
-import { loadSiblingVendorIds } from "~/domains/purchase-money/server/repo/sibling-vendors";
+import {
+  hasExplicitAmazonSubstoreMerchant,
+  hasFreshPageSellerEvidence,
+  siblingDomainFromMerchantName,
+  siblingDomainFromPageEvidence,
+  siblingRetailerDomains,
+} from "~/domains/purchase-money/server/policy/sibling-retailers";
+import {
+  loadSiblingVendorIds,
+  loadVendorDomains,
+  resolveMoreSpecificSiblingVendor,
+} from "~/domains/purchase-money/server/repo/sibling-vendors";
+import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { vendor } from "~/server/generated/identity-storage-tables.gen";
@@ -144,5 +155,86 @@ export async function resolveStoreVendor(
     },
     account: accounts.length === 1 ? accounts[0]! : null,
     accountAmbiguous: accounts.length > 1,
+  };
+}
+
+/**
+ * When captured order-detail pages on a less-specific sibling host (Amazon)
+ * carry unambiguous seller evidence for a more-specific sibling (Whole Foods
+ * Market), attach the canonical seller name to the extracted order while
+ * keeping browser host authority and account bindings on the host Vendor.
+ */
+export async function orderWithSiblingMerchant(
+  tx: Database,
+  input: {
+    order: BrowserExtractedOrder;
+    vendor:
+      | {
+          id: string;
+          website: string | null;
+          browserDomains: readonly string[];
+        }
+      | { vendorId: string };
+    pages: readonly {
+      url?: string | null;
+      finalUrl?: string | null;
+      headings?: readonly string[] | null;
+      text?: string | null;
+    }[];
+  },
+): Promise<{
+  order: BrowserExtractedOrder;
+  promotedSiblingDomain: string | null;
+}> {
+  if (hasExplicitAmazonSubstoreMerchant(input.order.merchantName))
+    return { order: input.order, promotedSiblingDomain: null };
+  const vendorDomains =
+    "id" in input.vendor
+      ? input.vendor
+      : ((await loadVendorDomains(tx, [input.vendor.vendorId])).get(
+          input.vendor.vendorId,
+        ) ?? null);
+  if (!vendorDomains)
+    return { order: input.order, promotedSiblingDomain: null };
+  // Preserve explicit Amazon Fresh page evidence as a conflict marker so a
+  // generic extracted merchant on a Fresh page cannot later be promoted by WFM mail.
+  if (
+    hasFreshPageSellerEvidence(
+      { pages: input.pages, orderId: input.order.orderId },
+      vendorDomains,
+    )
+  ) {
+    return {
+      order: { ...input.order, merchantName: "Amazon Fresh" },
+      promotedSiblingDomain: null,
+    };
+  }
+  const strippedOrder =
+    siblingDomainFromMerchantName(input.order.merchantName, vendorDomains) !==
+    null
+      ? { ...input.order, merchantName: null }
+      : input.order;
+  const siblingDomain = siblingDomainFromPageEvidence(
+    { pages: input.pages, orderId: input.order.orderId },
+    vendorDomains,
+  );
+  if (!siblingDomain)
+    return { order: strippedOrder, promotedSiblingDomain: null };
+  const promotedSibling = await resolveMoreSpecificSiblingVendor(
+    tx,
+    vendorDomains,
+    siblingDomain,
+  );
+  if (!promotedSibling)
+    return { order: strippedOrder, promotedSiblingDomain: null };
+  return {
+    order: {
+      ...input.order,
+      merchantName:
+        siblingDomain === "wholefoodsmarket.com"
+          ? "Whole Foods Market"
+          : promotedSibling.name,
+    },
+    promotedSiblingDomain: siblingDomain,
   };
 }

@@ -1864,10 +1864,50 @@ export async function readKeyedOrderTargets(
     ledgerPartyId: LedgerPartyId;
     vendorId?: VendorId;
     orderKeys: readonly string[];
+    /** Also check sibling retailers strictly by exact printed orderId, explicit same-member ownership, and reuse window. */
+    includeSiblings?: boolean;
+    receivedAt?: Date | null;
   },
 ): Promise<MailOrderPurchase[]> {
   const orderKeys = [...new Set(input.orderKeys.map(normalizeOrderKey))];
   if (!orderKeys.length) return [];
+  const siblingIds =
+    input.includeSiblings && input.vendorId
+      ? await loadSiblingVendorIds(db, input.vendorId)
+      : [];
+  const sameVendorFilter = input.vendorId
+    ? eq(purchase.vendorId, input.vendorId)
+    : undefined;
+  const sameVendorMatch = and(
+    sameVendorFilter,
+    // The printed order id, a Shop identity retained on the Purchase or its
+    // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
+    // Shipment's orderId so mail citing it converges on the same Purchase.
+    or(
+      vendorOrderIdsSql(purchase.orderId, orderKeys),
+      sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
+        WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
+          AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
+          AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}))`,
+      sql`EXISTS (SELECT 1 FROM "ShopOrder" so
+        WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
+          AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
+      and(
+        isNull(purchase.orderId),
+        sql`EXISTS (SELECT 1 FROM "Shipment" s
+          WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
+            AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)})`,
+      ),
+    ),
+  );
+  // Sibling lookup matches strictly by exact printed orderId (never alias/Shop/Shipment).
+  const siblingMatch = siblingIds.length
+    ? and(
+        inArray(purchase.vendorId, siblingIds),
+        isNotNull(purchase.orderId),
+        vendorOrderIdsSql(purchase.orderId, orderKeys),
+      )
+    : undefined;
   const rows = await getDb(db)
     .select({
       id: purchase.id,
@@ -1902,36 +1942,37 @@ export async function readKeyedOrderTargets(
     )
     .where(
       and(
-        input.vendorId && eq(purchase.vendorId, input.vendorId),
-        // The printed order id, a Shop identity retained on the Purchase or its
-        // linked ShopOrder, or—when the Purchase has no orderId yet—a linked
-        // Shipment's orderId so mail citing it converges on the same Purchase.
-        or(
-          vendorOrderIdsSql(purchase.orderId, orderKeys),
-          sql`EXISTS (SELECT 1 FROM "EntityExternalId" x
-            WHERE x."entityKind" = ${"purchase"} AND x."entityId" = ${purchase.id} AND ${notDeleted("x")}
-              AND x.kind IN (${entityExternalIdKind.enum.platform_order_id}, ${entityExternalIdKind.enum.order_status_token})
-              AND upper(x."externalId") = ANY(${textArrayParam(orderKeys)}))`,
-          sql`EXISTS (SELECT 1 FROM "ShopOrder" so
-            WHERE so."linkedPurchaseId" = ${purchase.id} AND ${notDeleted("so")}
-              AND upper(so."shopifyOrderId") = ANY(${textArrayParam(orderKeys)}))`,
-          and(
-            isNull(purchase.orderId),
-            sql`EXISTS (SELECT 1 FROM "Shipment" s
-              WHERE s."purchaseId" = ${purchase.id} AND ${notDeleted("s")}
-                AND ${vendorOrderIdsSql(sql`s."orderId"`, orderKeys)})`,
-          ),
-        ),
+        siblingMatch ? or(sameVendorMatch, siblingMatch) : sameVendorMatch,
         notDeleted(purchase),
       ),
     );
+  const siblingIdSet = new Set(siblingIds);
+  const mailDay = input.receivedAt
+    ? householdLocalDate(input.receivedAt)
+    : null;
+  const eligibleRows = rows.filter((row) => {
+    if (!siblingIdSet.has(row.vendorId)) return true;
+    const exactPrinted =
+      row.orderId !== null &&
+      orderKeys.includes(normalizeOrderKey(row.orderId));
+    if (!exactPrinted) return false;
+    const ownerParty = row.override ?? row.accountPartyId ?? null;
+    if (ownerParty !== input.ledgerPartyId) return false;
+    if (
+      mailDay &&
+      row.date &&
+      Math.abs(plainDateDaysBetween(row.date, mailDay)) > ORDER_ID_REUSE_DAYS
+    )
+      return false;
+    return true;
+  });
   const boundOrders = acceptedOrdersBoundTo((id) =>
     inArray(
       id,
-      rows.map((row) => row.id),
+      eligibleRows.map((row) => row.id),
     ),
   );
-  const accepted = rows.length
+  const accepted = eligibleRows.length
     ? await getDb(db)
         .select({
           purchaseId: boundOrders.purchaseId,
@@ -1942,7 +1983,7 @@ export async function readKeyedOrderTargets(
         .from(boundOrders)
     : [];
   const imported = new Set(accepted.map((row) => row.purchaseId));
-  return rows.flatMap(
+  return eligibleRows.flatMap(
     ({
       id,
       shortcode,
@@ -1957,6 +1998,7 @@ export async function readKeyedOrderTargets(
         printedOrderId && orderKeys.includes(normalizeOrderKey(printedOrderId))
           ? printedOrderId
           : (aliasKey ?? printedOrderId);
+      const isSibling = siblingIdSet.has(vendorId);
       return vendorId && orderId
         ? [
             {
@@ -1968,8 +2010,9 @@ export async function readKeyedOrderTargets(
               ownAccount:
                 (!account.override ||
                   account.override === input.ledgerPartyId) &&
-                account.accountPartyId === input.ledgerPartyId &&
-                account.accountVendorId === vendorId,
+                ((account.accountPartyId === input.ledgerPartyId &&
+                  account.accountVendorId === vendorId) ||
+                  (isSibling && account.override === input.ledgerPartyId)),
               importedSource: imported.has(id),
               acceptedSourceFingerprint: JSON.stringify(
                 accepted

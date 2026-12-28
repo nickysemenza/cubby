@@ -107,6 +107,7 @@ import { mailReadContent } from "../repo/gmail/read-content";
 import { redactShopifyOrderLinks } from "../repo/gmail/shopify-order-links";
 import {
   countRetainedMailAttachments,
+  needsAmazonOrderKeyRefresh,
   readEmailMailKeys,
   readMailProductCandidates,
   retainedLinks,
@@ -171,7 +172,12 @@ type KnownForEmail = {
 function cachedEmailMailKeys(
   email: Pick<
     typeof emailTable.$inferSelect,
-    "orderKeys" | "trackingKeys" | "structuredSignals" | "mailKeysChecksum"
+    | "sender"
+    | "subject"
+    | "orderKeys"
+    | "trackingKeys"
+    | "structuredSignals"
+    | "mailKeysChecksum"
   >,
   rawChecksum: string,
 ): (MailKeys & { structuredSignals: EmailStructuredSignals }) | null {
@@ -183,6 +189,15 @@ function cachedEmailMailKeys(
     return null;
   const signals = emailStructuredSignals.safeParse(email.structuredSignals);
   if (!signals.success || signals.data.trackingIndexVersion !== 2) return null;
+  if (
+    needsAmazonOrderKeyRefresh({
+      sender: email.sender,
+      subject: email.subject,
+      orderKeys: email.orderKeys,
+      structuredSignals: signals.data,
+    })
+  )
+    return null;
   return {
     orderKeys: email.orderKeys,
     trackingKeys: email.trackingKeys,
@@ -539,7 +554,8 @@ async function settleByRule(
     ([proof, orderKeys]) =>
       proof ? heldOrderKeys(db, proof.vendor.id, orderKeys) : orderKeys,
   );
-  // Order numbers repeat across Vendors; only the sender-proven Vendor's count.
+  // Order numbers repeat across Vendors; only the sender-proven Vendor's (and
+  // its known sibling's exact printed order id for the same member) count.
   const candidatesPromise = Promise.all([proofPromise, heldKeysPromise]).then(
     ([proof, orderKeys]) =>
       proof && orderKeys.length
@@ -547,6 +563,8 @@ async function settleByRule(
             ledgerPartyId: repair?.purchaserPartyId ?? mail.ledgerPartyId,
             vendorId: proof.vendor.id,
             orderKeys,
+            includeSiblings: true,
+            receivedAt: mail.receivedAt,
           })
         : [],
   );

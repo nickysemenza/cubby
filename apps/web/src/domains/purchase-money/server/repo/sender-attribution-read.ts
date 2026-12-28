@@ -368,15 +368,26 @@ export async function acceptedSenderEvidence(
   return z.array(senderEvidenceRowSchema).parse(rows);
 }
 
-/** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
-export async function readSenderAttributions(
+export type SenderAttributionDetails = {
+  /** Complete distinct configured + accepted Vendor shortcodes (uncapped). */
+  allVendorCodes: string[];
+  /** Live Vendor shortcodes that explicitly exclude this sender. */
+  excludedVendorCodes: string[];
+};
+
+/** Whole accepted-source population establishes conflicts; also returns complete uncapped vendor sets and exclusions. */
+export async function readSenderAttributionContext(
   db: Db,
   addresses?: readonly string[],
-): Promise<SenderAttribution[]> {
+): Promise<{
+  attributions: SenderAttribution[];
+  detailsBySender: Map<string, SenderAttributionDetails>;
+}> {
   const requested = addresses
     ?.map(validSenderAddress)
     .filter((value): value is string => value !== null);
-  if (requested && requested.length === 0) return [];
+  if (requested && requested.length === 0)
+    return { attributions: [], detailsBySender: new Map() };
   const client = unwrapDb(db);
   const vendors = await client
     .select({
@@ -412,5 +423,50 @@ export async function readSenderAttributions(
     "objects",
   );
   const evidence = z.array(senderEvidenceSummaryRowSchema).parse(rows);
-  return buildSenderAttributions(vendors, evidence, requested);
+  const attributions = buildSenderAttributions(vendors, evidence, requested);
+
+  const allVendorsBySender = new Map<string, Set<string>>();
+  const excludedBySender = new Map<string, Set<string>>();
+  const addTo = (map: Map<string, Set<string>>, key: string, code: string) => {
+    const existing = map.get(key);
+    if (existing) existing.add(code);
+    else map.set(key, new Set([code]));
+  };
+  for (const row of vendors) {
+    const parsedPolicies = vendorEmailSenderPolicies.parse(row.policies);
+    for (const [rawAddress, policy] of Object.entries(parsedPolicies)) {
+      const address = validSenderAddress(rawAddress);
+      if (address && policy === "excluded")
+        addTo(excludedBySender, address, row.code);
+    }
+    for (const raw of row.senders) {
+      const address = validSenderAddress(raw);
+      if (address) addTo(allVendorsBySender, address, row.code);
+    }
+  }
+  for (const row of evidence) {
+    const address = validSenderAddress(row.sender);
+    if (!address) continue;
+    for (const code of row.vendorIds) addTo(allVendorsBySender, address, code);
+  }
+  const detailsBySender = new Map<string, SenderAttributionDetails>();
+  for (const attribution of attributions) {
+    detailsBySender.set(attribution.sender, {
+      allVendorCodes: [
+        ...(allVendorsBySender.get(attribution.sender) ?? []),
+      ].sort(),
+      excludedVendorCodes: [
+        ...(excludedBySender.get(attribution.sender) ?? []),
+      ].sort(),
+    });
+  }
+  return { attributions, detailsBySender };
+}
+
+/** Whole accepted-source population establishes conflicts; only the evidence preview is capped. */
+export async function readSenderAttributions(
+  db: Db,
+  addresses?: readonly string[],
+): Promise<SenderAttribution[]> {
+  return (await readSenderAttributionContext(db, addresses)).attributions;
 }

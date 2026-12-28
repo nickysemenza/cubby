@@ -156,6 +156,7 @@ import {
 } from "../repo/recorded-payments";
 import { mayContinue } from "../repo/repair-admission";
 import { readCapturedObservation } from "../repo/settle-receipt";
+import { orderWithSiblingMerchant } from "../repo/store-resolver";
 import {
   enrichSavedOrder,
   matchSavedOrder,
@@ -416,6 +417,7 @@ function settledLines(
   outcome: SettleOrderOutcome | undefined,
   target: PurchaseId,
   wasEmpty: boolean,
+  allowPromotedNoop = false,
 ): readonly string[] {
   const result = outcome?.result;
   if (!result) return refuse("needs_member", "The order could not be settled.");
@@ -441,6 +443,14 @@ function settledLines(
       return wasEmpty
         ? result.createdExpenseIds
         : refuse("needs_member", "The recorded items need a member's review.");
+    case "noop":
+      return allowPromotedNoop && result.purchaseId === target
+        ? []
+        : refuse(
+            "needs_member",
+            outcome.error ??
+              "The recorded spending was edited or needs a member's review.",
+          );
     case "ambiguous":
       return refuse(
         "several_matches",
@@ -1203,6 +1213,7 @@ async function checkRequest(
     grantId: read?.grantId ?? null,
     commandId: read?.commandId ?? null,
     route: read?.route ?? null,
+    pages: read?.pages ?? [],
     ...mailFields,
     /** The day of the one final charge that vouches for the cited mail. A mail
      * from long after it, such as a renewal's, keeps its own. */
@@ -1688,6 +1699,44 @@ function bookingReceipt(
   };
 }
 
+async function prepareItemizationCaptureOrder(
+  tx: Database,
+  input: {
+    byMail: boolean;
+    order: BrowserExtractedOrder;
+    vendorId: string;
+    pages: readonly {
+      url?: string | null;
+      finalUrl?: string | null;
+      headings?: readonly string[] | null;
+      text?: string | null;
+    }[];
+    before: ItemizationGraph;
+  },
+): Promise<{
+  orderForCapture: BrowserExtractedOrder;
+  promotesItemizedSibling: boolean;
+}> {
+  const resolved = input.byMail
+    ? { order: input.order, promotedSiblingDomain: null }
+    : await orderWithSiblingMerchant(tx, {
+        order: input.order,
+        vendor: { vendorId: input.vendorId },
+        pages: input.pages,
+      });
+  const hasItemLines = input.before.expenses.some(
+    (line) => line.lineBasis === "item_line",
+  );
+  const promotesItemizedSibling =
+    !input.byMail &&
+    hasItemLines &&
+    input.before.purchase.vendorId === input.vendorId &&
+    resolved.promotedSiblingDomain !== null;
+  if (hasItemLines && !promotesItemizedSibling)
+    refuse("already_itemized", "This purchase already has its items.");
+  return { orderForCapture: resolved.order, promotesItemizedSibling };
+}
+
 async function writeItemization(
   tx: Database,
   actor: ActorContext,
@@ -1785,8 +1834,14 @@ async function writeItemization(
     ...citedEmailSubjects(mail, extraMails),
   );
   const before = await loadItemizationGraph(tx, target.id, orderSubjects);
-  if (before.expenses.some((line) => line.lineBasis === "item_line"))
-    refuse("already_itemized", "This purchase already has its items.");
+  const { orderForCapture, promotesItemizedSibling } =
+    await prepareItemizationCaptureOrder(tx, {
+      byMail,
+      order,
+      vendorId: vendor.vendorId,
+      pages: checked.pages,
+      before,
+    });
   const totalMinor = moneyToMinor(request.order.total);
   let namesAccount = true;
   let paidInFull = false;
@@ -1906,7 +1961,7 @@ async function writeItemization(
     ? new Map()
     : citedLinks(order, read, page, checked.evidence);
   const capture = () =>
-    recordCapture(tx, actor, member.ledgerPartyId, binding, order, {
+    recordCapture(tx, actor, member.ledgerPartyId, binding, orderForCapture, {
       externalKey,
       run: loaded.run.shortcode,
       namesAccount,
@@ -1971,6 +2026,7 @@ async function writeItemization(
     outcome,
     target.id,
     before.expenses.length === 0,
+    promotesItemizedSibling,
   );
   await moveMemberCategory(tx, actor, dispatch.runId, target, before);
   for (const copy of holds)

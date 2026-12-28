@@ -124,6 +124,7 @@ export const emailStructuredSignals = z.object({
   trackingLinks: z.array(emailTrackingLinkCandidate).max(20),
   trackingLinksChecked: z.boolean().optional(),
   trackingIndexVersion: z.literal(2).optional(),
+  amazonOrderKeyVersion: z.literal(1).optional(),
   /** Order-bound tracker evidence. Never treat these as printed mail keys. */
   resolvedTracking: z
     .array(

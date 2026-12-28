@@ -104,8 +104,12 @@ import { constraintViolation } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
-import { normalizeOrderKey } from "../policy/order-identity";
-import { isMoreSpecificSiblingVendor } from "../policy/sibling-retailers";
+import { canonicalOrderId, normalizeOrderKey } from "../policy/order-identity";
+import {
+  hasExplicitAmazonSubstoreMerchant,
+  isMoreSpecificSiblingVendor,
+  siblingDomainFromMerchantName,
+} from "../policy/sibling-retailers";
 import { decisionActor, recordUndoneOrder } from "./itemization-undo";
 import {
   hasUnsupportedDonorDependencies,
@@ -117,6 +121,7 @@ import {
   syncObservationFactKeys,
   type ReconcilePurchaseOrderOptions,
 } from "./reconcile-purchase-order";
+import { resolveSiblingDomainFromOrderMails } from "./sender-vendors";
 import { loadVendorDomains } from "./sibling-vendors";
 
 /**
@@ -893,29 +898,120 @@ async function settleUndoneReadings(
 
 /**
  * The Vendor this write moved the Purchase from, when all it did was take the
- * same numbered order to the sibling store that sold it, and to the member's
- * own account there.
+ * order to the more-specific sibling store that sold it (Amazon -> Whole Foods
+ * Market): either a matched cross-host saved page (`store`), or a verified
+ * post-match sibling promotion proved by the stored observation's merchant or
+ * linked order mail (preserving member ownership and validated order number).
  */
 async function siblingMovedFrom(
   tx: Database,
   { purchase: before }: ItemizationGraph,
   { purchase: after }: ItemizationGraph,
-  store: { vendorId: string; vendorAccountId: string },
+  input: {
+    purchaseId: PurchaseId;
+    observationId: string;
+    store?: { vendorId: string; vendorAccountId: string } | undefined;
+  },
 ): Promise<string | undefined> {
   const from = z.string().parse(before.vendorId);
+  const to = z.string().parse(after.vendorId);
+  if (to === from) return undefined;
+  const vendors = await loadVendorDomains(tx, [from, to]);
+  const [sold, booked] = [vendors.get(to), vendors.get(from)];
+  if (!sold || !booked || !isMoreSpecificSiblingVendor(sold, booked))
+    return undefined;
+
+  if (input.store && to === input.store.vendorId) {
+    if (
+      after.vendorAccountId === input.store.vendorAccountId &&
+      before.orderId &&
+      after.orderId === before.orderId
+    )
+      return from;
+  }
+
+  // Verified post-match promotion (e.g. bank placeholder or order on Amazon
+  // promoted to Whole Foods Market from observation merchant or linked mail).
+  const afterOrderId = z.string().nullable().parse(after.orderId);
+  const beforeOrderId = z.string().nullable().parse(before.orderId);
   if (
-    after.vendorId === from ||
-    after.vendorId !== store.vendorId ||
-    after.vendorAccountId !== store.vendorAccountId ||
-    !before.orderId ||
-    after.orderId !== before.orderId
+    !afterOrderId ||
+    (beforeOrderId !== null && afterOrderId !== beforeOrderId)
   )
     return undefined;
-  const vendors = await loadVendorDomains(tx, [from, store.vendorId]);
-  const [sold, booked] = [vendors.get(store.vendorId), vendors.get(from)];
-  return sold && booked && isMoreSpecificSiblingVendor(sold, booked)
-    ? from
-    : undefined;
+  const q = repositoryQueries(tx);
+  const [obs] = await q
+    .select({
+      sourceKind: sourceOrderObservation.sourceKind,
+      emailId: sourceOrderObservation.emailId,
+      ledgerPartyId: sourceOrderObservation.ledgerPartyId,
+      extraction: sourceOrderObservation.extraction,
+    })
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.id, input.observationId))
+    .limit(1);
+  const candidate = obs?.extraction.candidate;
+  if (!obs || !candidate) return undefined;
+  if (canonicalOrderId(candidate.orderId) !== afterOrderId) return undefined;
+  if (hasExplicitAmazonSubstoreMerchant(candidate.merchant)) return undefined;
+
+  // Verify seller proof matches the target sibling Vendor. Mail sources must
+  // verify authenticated retained mail rather than extracted merchant text alone,
+  // and any explicit Amazon Fresh conflict across mail or bound observations blocks promotion.
+  const isMailSource =
+    obs.sourceKind === "mail_message" || obs.sourceKind === "mail_attachment";
+  const mailEvidence = await resolveSiblingDomainFromOrderMails(tx, {
+    vendorRow: booked,
+    purchaseId: input.purchaseId,
+    observationEmailId: obs.emailId,
+    canonOrderId: afterOrderId,
+    purchaserId: obs.ledgerPartyId,
+    referenceDate:
+      candidate.orderedAt ?? z.string().nullable().parse(after.date),
+  });
+  if (mailEvidence.conflict) return undefined;
+  const boundObs = await q
+    .select({ extraction: sourceOrderObservation.extraction })
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.purchaseId, input.purchaseId));
+  if (
+    boundObs.some((row) =>
+      hasExplicitAmazonSubstoreMerchant(row.extraction.candidate?.merchant),
+    )
+  )
+    return undefined;
+  const provedDomain = isMailSource
+    ? mailEvidence.domain
+    : (siblingDomainFromMerchantName(candidate.merchant, booked) ??
+      mailEvidence.domain);
+  if (!provedDomain) return undefined;
+
+  // Verify target account / ownership invariant so undo can restore cleanly.
+  const afterAccountId = z.string().nullable().parse(after.vendorAccountId);
+  if (afterAccountId) {
+    if (!obs.ledgerPartyId) return undefined;
+    const [acct] = await q
+      .select({ id: vendorAccount.id })
+      .from(vendorAccount)
+      .where(
+        and(
+          eq(vendorAccount.id, parseEntityId("vendorAccount", afterAccountId)),
+          eq(vendorAccount.vendorId, parseEntityId("vendor", to)),
+          eq(vendorAccount.ledgerPartyId, obs.ledgerPartyId),
+          notDeleted(vendorAccount),
+        ),
+      )
+      .limit(1);
+    if (!acct) return undefined;
+  } else if (
+    !obs.ledgerPartyId ||
+    after.purchaserOverrideId !== obs.ledgerPartyId ||
+    (before.purchaserOverrideId !== null &&
+      before.purchaserOverrideId !== obs.ledgerPartyId)
+  ) {
+    return undefined;
+  }
+  return from;
 }
 
 /**
@@ -994,8 +1090,11 @@ export async function recordItemization(
     input.observationId,
     ...heldCopies.map(({ copy }) => copy.id),
   ]);
-  const movedFromVendorId =
-    matchedStore && (await siblingMovedFrom(tx, before, after, matchedStore));
+  const movedFromVendorId = await siblingMovedFrom(tx, before, after, {
+    purchaseId,
+    observationId: input.observationId,
+    store: matchedStore,
+  });
   const fixed = (graph: ItemizationGraph) =>
     Object.entries(graph.purchase).filter(
       ([key]) =>

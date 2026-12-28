@@ -140,6 +140,7 @@ export function assertReceiptRepairOrder(
   if (!repair.orderKey) {
     const number = normalizeOrderKey(extracted.orderId ?? "");
     const keys = extractMailKeys({
+      sender: mail.sender,
       subject: mail.subject,
       text: body,
       links: content.links.map(({ href }) => href),
@@ -295,10 +296,12 @@ export async function assertDirectHouseholdReceiptSeller(
 ) {
   if (!repair.scope.householdReceipt || householdShopRepair(repair)) return;
   const content = mailReadContent(mail.content, {});
+  const proof = await mailProofVendor(db, mail);
   if (
     senderDoubt(mail, content.bodyText ?? "") ||
     !vendorId ||
-    (await mailProofVendor(db, mail))?.vendor.id !== vendorId
+    (proof?.vendor.id !== vendorId &&
+      proof?.promotedSiblingVendor?.id !== vendorId)
   )
     throw receiptRepairRefused(
       "The direct receipt must authenticate the seller of the household Purchase.",
@@ -330,7 +333,12 @@ export async function numberlessReceiptPurchase(
   const seller = fromShop
     ? await householdShopVendorProof(db, repair, mail)
     : await mailProofVendor(db, mail);
-  if (seller?.vendor.id !== vendorId)
+  const sellerMatches =
+    seller?.vendor.id === vendorId ||
+    (seller &&
+      "promotedSiblingVendor" in seller &&
+      seller.promotedSiblingVendor?.id === vendorId);
+  if (!sellerMatches)
     throw receiptRepairRefused(
       "The original must verify the seller of an order without a number.",
     );

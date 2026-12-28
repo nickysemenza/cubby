@@ -200,7 +200,12 @@ export async function chargesToOffer(
   let vendorId = (await senderProofVendors(tx, [address], known)).get(
     address,
   )?.id;
-  if (!vendorId && known[0]?.state === "disputed") {
+  const needsPerMessageProof =
+    (!vendorId &&
+      (known[0]?.state === "disputed" || known[0]?.state === "shared")) ||
+    (vendorId !== undefined &&
+      (await loadSiblingVendorIds(tx, vendorId)).length > 0);
+  if (needsPerMessageProof) {
     mail = await readOriginal();
     vendorId = (await mailProofVendor(tx, mail))?.vendor.id;
   }

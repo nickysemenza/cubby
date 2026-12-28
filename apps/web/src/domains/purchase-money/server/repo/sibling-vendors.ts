@@ -1,8 +1,10 @@
 import { parseEntityId, type VendorId } from "@cubby/schemas/identifiers";
+import { vendorHasDomain } from "@cubby/schemas/retailer-intake";
 import { and, inArray, ne, or, sql } from "drizzle-orm";
 
 import {
   areSiblingRetailerVendors,
+  isMoreSpecificSiblingVendor,
   siblingRetailerDomains,
   type SiblingRetailerDomainGroup,
 } from "~/domains/purchase-money/server/policy/sibling-retailers";
@@ -102,4 +104,53 @@ export async function loadSiblingVendorIds(
     .filter((candidate) => areSiblingRetailerVendors(row, candidate, groups))
     .map((candidate) => parseEntityId("vendor", candidate.id))
     .toSorted();
+}
+
+export type ResolvedSiblingVendor = {
+  id: VendorId;
+  shortcode: string;
+  name: string;
+  aliases: string[];
+  website: string | null;
+  browserDomains: string[];
+};
+
+/**
+ * The sole live more-specific sibling Vendor of `source` owning `targetDomain`
+ * (e.g. Whole Foods Market for Amazon), or null when none or several match.
+ */
+export async function resolveMoreSpecificSiblingVendor(
+  db: RepositoryQueryInput,
+  source: VendorDomainsRow & { id: string },
+  targetDomain: string | null,
+): Promise<ResolvedSiblingVendor | null> {
+  if (!targetDomain) return null;
+  const siblingIds = await loadSiblingVendorIds(db, source);
+  if (!siblingIds.length) return null;
+  const rows = await repositoryQueries(db)
+    .select({
+      id: vendor.id,
+      shortcode: vendor.shortcode,
+      name: vendor.name,
+      aliases: vendor.aliases,
+      website: vendor.website,
+      browserDomains: vendor.browserDomains,
+    })
+    .from(vendor)
+    .where(and(inArray(vendor.id, siblingIds), notDeleted(vendor)));
+  const matches = rows.filter(
+    (candidate) =>
+      vendorHasDomain(candidate, targetDomain) &&
+      isMoreSpecificSiblingVendor(candidate, source),
+  );
+  if (matches.length !== 1) return null;
+  const match = matches[0]!;
+  return {
+    id: parseEntityId("vendor", match.id),
+    shortcode: match.shortcode,
+    name: match.name,
+    aliases: match.aliases ?? [],
+    website: match.website,
+    browserDomains: match.browserDomains ?? [],
+  };
 }
