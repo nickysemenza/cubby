@@ -37,6 +37,7 @@ import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { clickEditsValue } from "~/ui/data-ink/table/cell-edit-trigger";
 import { EditIcon } from "~/ui/icons/edit.gen";
 import { Button } from "~/ui/primitives/button";
 import { Disclosure } from "~/ui/surfaces/disclosure";
@@ -120,7 +121,13 @@ function RowEditor<E extends GenericDetailEntity>({
     >
       {/* A structured renderer draws nothing for an empty value: the row still
           says so in words beside its editor. */}
-      <span className="min-w-0 flex-1 empty:text-muted-foreground empty:before:content-['Not_recorded']">
+      {/* oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- the Edit button beside it is the same action by keyboard. */}
+      <span
+        onClick={(event) => {
+          if (clickEditsValue(event)) setOpen(true);
+        }}
+        className="min-w-0 flex-1 cursor-text rounded-chip empty:text-muted-foreground empty:before:content-['Not_recorded'] hover:bg-row-hover"
+      >
         {children}
       </span>
       <Button
@@ -462,6 +469,23 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   const shown = foldEmpty ? recorded : [...recorded, ...empty];
 
   const marked = { ...overrides };
+  // An absent value stays quiet, whichever renderer spells it.
+  for (const field of model) {
+    if (!shown.includes(field.key) || fieldRecorded(entity, record, field))
+      continue;
+    const drawn = overrides[field.key];
+    marked[field.key] = (row, client) => {
+      const fact = drawn?.(row, client) ?? {
+        value: renderDetailFieldValue(queryClient, entity, record, field),
+      };
+      return {
+        ...fact,
+        value: (
+          <span className="contents text-muted-foreground">{fact.value}</span>
+        ),
+      };
+    };
+  }
   for (const [key, reason] of unconfirmed) {
     const field = model.find((candidate) => candidate.key === key);
     if (!field) continue;

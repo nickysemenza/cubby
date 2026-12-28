@@ -234,15 +234,16 @@ function relationCountFilter(
     return null;
   const [source, ...others] = field.provenance.sources;
   if (!source?.relation || others.length > 0) return null;
-  const section = entityMetadata(
-    queryClient,
-    entity,
-  ).summary.detail.sections.find(
-    (candidate) =>
-      candidate.kind === "relation" && candidate.relation === source.relation,
-  );
-  if (section?.kind !== "relation") return null;
-  const plan = section.plan;
+  const { detail, page } = entityMetadata(queryClient, entity).summary;
+  // SECTIONS-SHIM: read only the resolved page's plans.
+  const plan = [
+    ...detail.sections.flatMap((section) =>
+      section.kind === "relation" ? [section] : [],
+    ),
+    ...page.sections.flatMap(({ body }) =>
+      body.kind === "relation" ? [body] : [],
+    ),
+  ].find(({ relation }) => relation === source.relation)?.plan;
   if (!plan || !isBrowserRoutedEntity(plan.target)) return null;
   return {
     to: entities[plan.target].routes.list,
@@ -751,6 +752,11 @@ const booleanOrNull = z.boolean().nullable().catch(null);
 const asNumber = (value: EditableFieldValue) => numberOrNull.parse(value);
 const asBoolean = (value: unknown) => booleanOrNull.parse(value);
 
+const YES_NO_OPTIONS: PickerOption[] = [
+  { value: "yes", label: "Yes" },
+  { value: "no", label: "No" },
+];
+
 /**
  * A field's editable control, derived from its declared `control.kind` and
  * `display.format`. The detail page (`editableFieldOverrides`) and list
@@ -928,24 +934,45 @@ function renderEditableField<TRecord extends object>(
         />
       );
     }
-    case "checkbox":
+    case "checkbox": {
+      const checked = asBoolean(resolution ? fieldValueOf(resolution) : value);
+      const own = asBoolean(editValue);
       return (
         <span className="inline-flex items-center gap-2">
-          <Checkbox
-            checked={
-              asBoolean(resolution ? fieldValueOf(resolution) : value) === true
-            }
-            indeterminate={
-              asBoolean(resolution ? fieldValueOf(resolution) : value) === null
-            }
-            onCheckedChange={(next) => {
-              void save(next);
-            }}
-            aria-label={`Set ${field.label}`}
-          />
-          {asBoolean(resolution ? fieldValueOf(resolution) : value) === null ? (
-            <span className="text-xs text-muted-foreground">Undecided</span>
-          ) : null}
+          {surface === "detail" ? (
+            // A fact reads as a word; choosing the other one is a decision,
+            // so it opens an editor instead of flipping on a stray click.
+            <EditableCell
+              value={own === null ? null : own ? "yes" : "no"}
+              config={{
+                type: "select",
+                options: YES_NO_OPTIONS,
+                clearable: field.nullable,
+              }}
+              onSave={(next) => save(next === null ? null : next === "yes")}
+              renderValue={() =>
+                checked === null ? (
+                  <span className="text-muted-foreground">Undecided</span>
+                ) : (
+                  displayed(checked ? "Yes" : "No")
+                )
+              }
+            />
+          ) : (
+            <>
+              <Checkbox
+                checked={checked === true}
+                indeterminate={checked === null}
+                onCheckedChange={(next) => {
+                  void save(next);
+                }}
+                aria-label={`Set ${field.label}`}
+              />
+              {checked === null ? (
+                <span className="text-xs text-muted-foreground">Undecided</span>
+              ) : null}
+            </>
+          )}
           {inheritedAction &&
           Object.keys(inheritedAction.patch).length === 1 &&
           inheritedAction.patch[field.key] === null &&
@@ -961,6 +988,7 @@ function renderEditableField<TRecord extends object>(
           ) : null}
         </span>
       );
+    }
     case "dateRange":
     case "specialized":
       throw new Error(
