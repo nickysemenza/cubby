@@ -670,7 +670,6 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
       },
       { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
     );
-    const evidenceBeforeFallback = evidenceClaims;
     queueReadCommand(mock, ORDER_ONE);
     await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(1);
@@ -678,6 +677,7 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     await waitForIdleRunner(harness);
 
     // Trigger one more fallback poll with no commands queued to prove evidence discovery runs.
+    const evidenceBeforeFallback = evidenceClaims;
     await harness.worker.evaluate(
       async ({ key, staleAt }) => {
         await chrome.storage.local.set({ [key]: staleAt });
