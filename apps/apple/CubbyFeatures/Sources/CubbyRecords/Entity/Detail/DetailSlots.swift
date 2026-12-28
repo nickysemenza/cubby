@@ -74,13 +74,10 @@ enum DetailSlotRegistry {
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
         case .productCategoryCatalog:
             return AnyView(ProductCategoryCatalogDetailSlot(row: row))
-        // Native has no control command (resume and stop are web's), so a paused import says so
-        // and hands off to web; other states have nothing to show.
+        // Run commands come exclusively from server-projected `availableCommands` via `run.command`,
+        // rendered in the shared page shell's Action bar and More menu (no status rules in Swift).
         case .runImportControls:
-            guard SharedConstants.importReportRunPurposes.contains(row.raw["purpose"]?.stringValue ?? ""),
-                RunPausedHandoff.pausedStatuses.contains(row.raw["status"]?.stringValue ?? "")
-            else { return nil }
-            return AnyView(RunPausedHandoff(runID: row.id))
+            return nil
         default:
             return reportSlot(ReportSlot(rawValue: slot.rawValue), row)
         }
@@ -286,24 +283,6 @@ private struct ProductJourneySummaryView: View {
         .font(.caption)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.top, CubbyTokens.Space.xs)
-    }
-}
-
-/// `run.import-controls` for a paused import: the Run is paused, and web holds the controls that
-/// resume or stop it.
-private struct RunPausedHandoff: View {
-    static let pausedStatuses: Set<String> = ["paused", "paused_auth", "paused_offline"]
-
-    let runID: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            Label("Run paused", icon: .paused)
-                .font(.subheadline.weight(.medium))
-            OpenOnWebButton(
-                target: .record(id: runID, section: RecordSectionKey.Run.importControls),
-                label: "Open run controls on web")
-        }
     }
 }
 

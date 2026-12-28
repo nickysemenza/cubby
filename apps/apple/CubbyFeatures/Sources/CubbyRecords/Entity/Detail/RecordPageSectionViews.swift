@@ -1,0 +1,1213 @@
+import CubbyAPI
+import CubbyAPISupport
+import CubbyAppCore
+import CubbyAppServices
+import CubbyDesignSystem
+import CubbyKit
+import CubbyRecordUI
+import CubbyRecordWorkflows
+import SwiftUI
+
+// MARK: - Section placement & shared frame
+
+enum RecordPagePlace {
+    case main
+    case side
+}
+
+/// The shared visual container for one planned section: heading, count, trailing actions,
+/// optional fold with a one-line summary, and explicit pending / error / empty / ready states.
+struct RecordPageSectionFrame<Actions: View, Content: View>: View {
+    let section: DetailPagePlanner.PlannedSection
+    let place: RecordPagePlace
+    var countText: String? = nil
+    var summaryLine: String? = nil
+    var isExpanded: Binding<Bool>? = nil
+    var failureMessage: String? = nil
+    var onRetry: (@MainActor @Sendable () async -> Void)? = nil
+    /// Bodies that draw their own loading/error UI (relation, custom, report, timeline, activity)
+    /// skip the outer pending placeholder so they mount and start their own reads.
+    var loadsItself = false
+    @ViewBuilder let actions: Actions
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+            if let isExpanded {
+                foldedHeader(isExpanded: isExpanded)
+                if isExpanded.wrappedValue {
+                    bodyContent
+                }
+            } else {
+                headerRow
+                bodyContent
+            }
+        }
+        .padding(place == .side ? CubbyTokens.Space.md : CubbyTokens.Space.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .fill(CubbyTokens.surface)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
+                .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("recordPage.section.\(section.id)")
+    }
+
+    private var headerRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            Text(section.title)
+                .font(place == .side ? .subheadline.weight(.semibold) : .headline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .accessibilityAddTraits(.isHeader)
+            if let countText, !countText.isEmpty {
+                Text(countText)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            Spacer(minLength: CubbyTokens.Space.xs)
+            actions
+        }
+    }
+
+    private func foldedHeader(isExpanded: Binding<Bool>) -> some View {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            Button {
+                isExpanded.wrappedValue.toggle()
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    Image(isExpanded.wrappedValue ? .chevronDown : .chevronRight)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                            Text(section.title)
+                                .font(place == .side ? .subheadline.weight(.semibold) : .headline)
+                                .foregroundStyle(CubbyTokens.foreground)
+                            if let countText, !countText.isEmpty {
+                                Text(countText)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                        }
+                        if !isExpanded.wrappedValue, let summaryLine, !summaryLine.isEmpty {
+                            Text(summaryLine)
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityValue(isExpanded.wrappedValue ? "Expanded" : "Collapsed")
+            actions
+        }
+    }
+
+    @ViewBuilder
+    private var bodyContent: some View {
+        if let failureMessage, let onRetry {
+            InlineLoadFailure(message: failureMessage, retry: onRetry)
+        }
+        if section.state == .pending && !loadsItself {
+            LoadingIndicator(label: "Loading \(section.title)")
+        } else if section.state == .error && !loadsItself {
+            if failureMessage == nil, let onRetry {
+                InlineLoadFailure(message: "Couldn’t load \(section.title.lowercased()).", retry: onRetry)
+            }
+        } else {
+            content
+        }
+    }
+}
+
+// MARK: - Key Figures
+
+/// Key figures card at the top of the facts rail (and under the hero on iPhone): up to 3 values,
+/// with optional qualifiers ("including subcategories") and section jump targets.
+struct RecordPageFiguresView: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let title: String
+    let figures: [RecordPageFigure]
+    let loads: RecordPageLoadStore
+    let onJump: (String) -> Void
+
+    @Environment(AppModel.self) private var appModel
+
+    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+
+    var body: some View {
+        if !figures.isEmpty {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+                ForEach(Array(figures.enumerated()), id: \.element.outputKey) { index, figure in
+                    if index > 0 {
+                        SheetCardDivider(inset: 0)
+                            .padding(.vertical, CubbyTokens.Space.sm)
+                    }
+                    figureRow(figure)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("recordPage.figures")
+        }
+    }
+
+    @ViewBuilder
+    private func figureRow(_ figure: RecordPageFigure) -> some View {
+        let content = figureContent(figure)
+        if let jump = figure.jump {
+            Button {
+                onJump(jump)
+            } label: {
+                content
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Jumps to \(jump)")
+            .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
+        } else {
+            content
+                .accessibilityIdentifier("recordPage.figure.\(figure.outputKey)")
+        }
+    }
+
+    @ViewBuilder
+    private func figureContent(_ figure: RecordPageFigure) -> some View {
+        switch figure.kind {
+        case .fields(let keys):
+            let field = keys.first.flatMap(descriptor.field)
+            let valueText: String = {
+                guard let field else { return "—" }
+                if field.displayApplicabilityRefusal(in: row.raw) != nil { return "—" }
+                if let ref = EntityFieldValue.reference(in: row.raw, field: field) {
+                    return RecordReference(ref).label
+                }
+                return EntityFieldValue.text(in: row.raw, field: field, surface: "detail") ?? "—"
+            }()
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                figureHeading(figure)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Text(valueText)
+                    .font(.headline.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+        case .chart(let viewKey):
+            let chart = loads.chartLoads[viewKey]
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                    figureHeading(figure)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    if let points = chart?.points {
+                        let total = points.reduce(0.0) { $0 + ($1.value ?? 0) }
+                        Text(ValueFormat.currency(total))
+                            .font(.headline.monospacedDigit())
+                            .foregroundStyle(CubbyTokens.foreground)
+                    } else if chart?.error != nil {
+                        Text("—")
+                            .font(.headline)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else {
+                        LoadingIndicator(label: "Loading \(figure.title)")
+                    }
+                }
+                if let points = chart?.points, !points.isEmpty {
+                    HStack(alignment: .bottom, spacing: CubbyTokens.Space.md) {
+                        SpendMiniSparkline(points: points)
+                            .frame(maxWidth: 160, minHeight: 24, maxHeight: 24)
+                        Spacer(minLength: CubbyTokens.Space.xs)
+                        if let avg = PeriodSeries.average(points) {
+                            Text("\(ValueFormat.currency(avg)) a month")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(CubbyTokens.interaction)
+                        }
+                    }
+                } else if let error = chart?.error {
+                    InlineLoadFailure(message: error) {
+                        await loads.loadChart(viewKey: viewKey, client: appModel.client)
+                    }
+                }
+            }
+
+        case .records(let viewKey):
+            let state = loads.recordViewLoads[viewKey]
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                figureHeading(figure)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                if let page = state?.page {
+                    Text(ValueFormat.count(page.totalCount))
+                        .font(.headline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foreground)
+                } else if state?.error != nil {
+                    Text("—").font(.headline).foregroundStyle(CubbyTokens.graphiteSecondary)
+                } else {
+                    LoadingIndicator(label: "Loading \(figure.title)")
+                }
+            }
+
+        case .report(let rawSlot):
+            if !rawSlot.isEmpty {
+                ReportDetailSlot(
+                    slot: ReportSlot(rawValue: rawSlot),
+                    id: row.id,
+                    host: ReportHost(entity: descriptor.key, row: row),
+                    shownStatus: row.raw["status"]?.stringValue,
+                    glance: .init(cellID: figure.outputKey, label: figure.title)
+                )
+            }
+        }
+    }
+
+    private func figureHeading(_ figure: RecordPageFigure) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(figure.title)
+                .font(.subheadline)
+                .foregroundStyle(
+                    figure.jump != nil ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary
+                )
+                .underline(figure.jump != nil, color: CubbyTokens.hairlineStrong)
+            if let qualifier = figure.qualifier, !qualifier.isEmpty {
+                Text(qualifier)
+                    .font(.caption)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+    }
+}
+
+/// Compact 12-month spend bar sparkline for the Spend figure row.
+private struct SpendMiniSparkline: View {
+    let points: [PeriodPoint]
+
+    private var maxValue: Double {
+        max(points.compactMap(\.value).max() ?? 0, 1)
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 2) {
+            ForEach(points) { point in
+                let fraction = max(0, (point.value ?? 0) / maxValue)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(fraction > 0 ? CubbyTokens.info : CubbyTokens.well)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: max(2, CGFloat(fraction) * 22))
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Section Renderer
+
+/// Draws one `DetailPagePlanner.PlannedSection` on `RecordPageView`.
+struct RecordPageSectionView: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let section: DetailPagePlanner.PlannedSection
+    let place: RecordPagePlace
+    let loads: RecordPageLoadStore
+    let relationSections: [RelationSectionModel]
+    let connectedRecords: ConnectedRecordsPreviewModel?
+    let quality: DetailQualityModel?
+    let reportBatch: ReportBatchModel?
+    let runSession: RunConsoleSession?
+    /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
+    var factSlice: Range<Int>? = nil
+    var showsUnrecordedSummary = true
+    var isExpanded: Binding<Bool>? = nil
+    let onChanged: () -> Void
+    let onCreateRelation: (RelationSectionModel) -> Void
+    let onCreateProductInCategory: () -> Void
+    let onOpenFullSection: (String) -> Void
+    let onOpenPhotosSheet: () -> Void
+    let onOpenConnections: () -> Void
+
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.detailRefreshToken) private var detailRefreshToken
+    @State private var selectedPhoto: PhotoSelection?
+
+    private struct PhotoSelection: Identifiable { let id: String }
+
+    private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+
+    /// Failing quality checks mapped to fields owned by this section.
+    private var missingFieldChecks: [String: DetailQualityModel.Check] {
+        guard let failing = quality?.failing, !failing.isEmpty else { return [:] }
+        var map: [String: DetailQualityModel.Check] = [:]
+        let qualitySpec = descriptor.presentation.page.quality
+        for check in failing {
+            if let placement = qualitySpec[check.id],
+                placement.section == section.id,
+                let field = placement.field
+            {
+                map[field] = check
+            }
+        }
+        return map
+    }
+
+    private var countText: String? {
+        guard let count = section.count, count > 0 else { return nil }
+        return ValueFormat.count(count)
+    }
+
+    private var summaryLine: String? {
+        switch section.body {
+        case .report(let rawSlot, _):
+            if !rawSlot.isEmpty,
+                let presentation = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))
+            {
+                if let figure = presentation.glance?.figure { return figure }
+                if !presentation.blocks.isEmpty {
+                    return "\(ValueFormat.count(presentation.blocks.count)) items"
+                }
+            }
+            return countText.map { "\($0) items" }
+        case .custom(_, _, _):
+            if let slot = firstReportSlot(in: section) {
+                if let presentation = reportBatch?.presentation(for: slot),
+                    let figure = presentation.glance?.figure
+                {
+                    return figure
+                }
+            }
+            return countText.map { "\($0) items" }
+        case .relation:
+            return countText.map { "\($0) records" }
+        case .activity:
+            return countText.map { "\($0) recent events" } ?? "Recent changes and linked activity"
+        case .photos:
+            return countText.map { "\($0) photos" }
+        case .documents:
+            return countText.map { "\($0) documents" }
+        default:
+            return countText
+        }
+    }
+
+    private var failureMessage: String? {
+        loads.failureMessage(
+            for: section.retry,
+            relationSections: relationSections,
+            connectedRecords: connectedRecords,
+            reportBatch: reportBatch)
+    }
+
+    private var retryAction: (@MainActor @Sendable () async -> Void)? {
+        guard !section.retry.isEmpty else { return nil }
+        let retryOutputs = section.retry
+        return { @MainActor in
+            await loads.retry(
+                outputs: retryOutputs,
+                client: appModel.client,
+                relationSections: relationSections,
+                connectedRecords: connectedRecords,
+                reportBatch: reportBatch)
+        }
+    }
+
+    var body: some View {
+        switch section.body {
+        case .figures:
+            EmptyView()
+
+        case .facts(let fields), .details(let fields):
+            let fieldsView = FieldsSectionView(
+                descriptor: descriptor,
+                row: row,
+                keys: fields,
+                exactKeys: true,
+                rowSlice: factSlice,
+                showsUnrecordedSummary: showsUnrecordedSummary,
+                missingFieldChecks: missingFieldChecks
+            )
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: nil,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction
+            ) {
+                EmptyView()
+            } content: {
+                if section.state == .empty && missingFieldChecks.isEmpty {
+                    emptyLine("Nothing recorded yet.")
+                } else {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        fieldsView
+                    }
+                }
+            }
+
+        case .relation(let spec):
+            relationSection(spec: spec)
+
+        case .report(let rawSlot, let explains):
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                headerExplain(explains)
+                viewAllButton
+            } content: {
+                if !rawSlot.isEmpty {
+                    ReportDetailSlot(
+                        slot: ReportSlot(rawValue: rawSlot),
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue
+                    )
+                } else {
+                    emptyLine("Unsupported report: \(rawSlot)")
+                }
+            }
+
+        case .chart(let viewKey):
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: nil,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                EmptyView()
+            } content: {
+                GlanceSpendCell(label: section.title, source: subject, viewKey: viewKey)
+            }
+
+        case .timeline:
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                EmptyView()
+            } content: {
+                if let error = loads.timelineError {
+                    InlineLoadFailure(message: error) {
+                        await loads.loadTimeline(client: appModel.client)
+                    }
+                } else if let timeline = loads.timeline {
+                    if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty {
+                        emptyLine("No timeline events yet.")
+                    } else {
+                        EntityTimelineView(timeline: timeline)
+                    }
+                } else {
+                    LoadingIndicator(label: "Loading timeline")
+                }
+            }
+
+        case .custom(let customID, _, let explains):
+            customSection(customID: customID, explains: explains)
+
+        case .connected:
+            connectedSection
+
+        case .photos:
+            photosSection
+
+        case .documents:
+            documentsSection
+
+        case .activity:
+            activitySection
+        }
+    }
+
+    // MARK: Relation
+
+    @ViewBuilder
+    private func relationSection(spec: RelationSectionSpec) -> some View {
+        let model = relationSections.first { $0.id == section.id || $0.spec.relation == spec.relation }
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: model?.list.meta?.totalCount.flatMap { $0 > 0 ? ValueFormat.count($0) : nil }
+                ?? countText,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            failureMessage: nil,
+            onRetry: nil,
+            loadsItself: true
+        ) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if let model, model.spec.plan.subtree != nil {
+                    Button {
+                        Task { await model.setIncludesDescendants(!model.includesDescendants) }
+                    } label: {
+                        Text("Include descendants")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(
+                                model.includesDescendants
+                                    ? CubbyTokens.foreground
+                                    : CubbyTokens.interaction
+                            )
+                            .padding(.horizontal, CubbyTokens.Space.xs)
+                            .padding(.vertical, 3)
+                            .background(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.chip, style: .continuous
+                                )
+                                .fill(model.includesDescendants ? CubbyTokens.well : Color.clear)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(model.includesDescendants ? .isSelected : [])
+                    .accessibilityIdentifier("recordPage.relation.descendants.\(section.id)")
+                }
+                if let model,
+                    model.target.key.nativeActions.contains(.create),
+                    model.spec.plan.seed != nil
+                {
+                    Button {
+                        onCreateRelation(model)
+                    } label: {
+                        Label("Add", icon: .add)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(CubbyTokens.interaction)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Add \(section.title.lowercased())")
+                    .accessibilityIdentifier("recordPage.relation.add.\(section.id)")
+                }
+                viewAllButton
+            }
+        } content: {
+            if let model {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    if !spec.contextFields.isEmpty {
+                        FieldsSectionView(
+                            descriptor: descriptor,
+                            row: row,
+                            keys: spec.contextFields,
+                            exactKeys: true,
+                            showsUnrecordedSummary: false
+                        )
+                    }
+                    relationRows(model: model)
+                }
+            } else {
+                emptyLine(spec.empty ?? "None yet.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relationRows(model: RelationSectionModel) -> some View {
+        let list = model.list
+        switch list.phase {
+        case .idle, .loading:
+            LoadingIndicator(label: "Loading \(model.target.plural)")
+        case .unavailable(let message), .failed(let message):
+            InlineLoadFailure(message: message) {
+                await list.loadInitial()
+                await model.loadConnectionEvidence()
+            }
+        case .loaded:
+            if list.rows.isEmpty {
+                emptyLine(model.spec.empty ?? "None yet.")
+            } else {
+                let shownRows =
+                    section.rows.map { Array(list.rows.prefix($0)) } ?? list.rows
+                let contextFields = model.suppliedContextFields
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
+                        if index > 0 {
+                            SheetCardDivider(inset: 0)
+                        }
+                        let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
+                        HStack(spacing: 0) {
+                            RelationRowCommand(entity: model.target.key, row: item) {
+                                Task { await list.refresh() }
+                            }
+                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
+                                EntityRowView(
+                                    key: model.target.key,
+                                    row: item,
+                                    columns: model.spec.columns,
+                                    contextFields: contextFields,
+                                    showsFallbackImage: !hasCommand
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                        }
+                        .padding(.vertical, CubbyTokens.Space.xs)
+                    }
+                }
+                if section.rows == nil && list.hasMore {
+                    Button("Load more") {
+                        Task {
+                            await list.loadNextPage()
+                            await model.loadConnectionEvidence()
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .buttonStyle(.plain)
+                    .frame(minHeight: CubbyTokens.hitTarget)
+                    .disabled(list.activity != .idle)
+                }
+            }
+        }
+    }
+
+    // MARK: Custom sections (small map from custom section id to view)
+
+    @ViewBuilder
+    private func customSection(customID: String, explains: String?) -> some View {
+        switch customID {
+        case "productCategory.catalog":
+            let groupOnly = row.raw.recordValue("groupOnly")?.boolValue ?? false
+            let subtreeCount = row.raw.recordValue("productCount")?.doubleValue.map(Int.init)
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: nil,
+                onRetry: nil,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    if EntityKey.product.nativeActions.contains(.create) {
+                        Button {
+                            onCreateProductInCategory()
+                        } label: {
+                            Label("Add", icon: .add)
+                                .font(.caption.weight(.medium))
+                                .foregroundStyle(CubbyTokens.interaction)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Add product")
+                        .accessibilityIdentifier("recordPage.catalog.add")
+                    }
+                    viewAllButton
+                }
+            } content: {
+                CategoryCatalogView(
+                    categoryId: row.id,
+                    groupOnly: groupOnly,
+                    subtreeProductCount: subtreeCount,
+                    refreshToken: detailRefreshToken,
+                    showsSubcategories: false,
+                    rowLimit: section.rows,
+                    onOpenAll: section.viewAll != nil ? { onOpenFullSection(section.id) } : nil,
+                    onLoadState: { load in
+                        loads.setCustomLoad("relation:products", load)
+                    }
+                )
+            }
+
+        case "productCategory.spending-classification":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: nil,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    CategorySpendingHeaderAction(row: row, onChanged: onChanged)
+                }
+            } content: {
+                CategorySpendingSection(row: row, onChanged: onChanged)
+            }
+
+        case "run.photo-batch", "run.photo-progress", "run.photo-review":
+            if row.raw["purpose"]?.stringValue == "photo_inventory" {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    EmptyView()
+                } content: {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        if let runSession {
+                            RunPhotoProgressContent(runID: row.id, session: runSession)
+                        }
+                        handoffRow(
+                            label: "Review photo groups on web",
+                            sectionKey: RecordSectionKey(entity: .run, rawValue: section.id)
+                                ?? RecordSectionKey.Run.photoBatch
+                        )
+                    }
+                }
+            }
+
+        case "run.import-controls":
+            // Run commands are projected from `availableCommands` in the Action bar and More.
+            EmptyView()
+
+        default:
+            // Any manifest section drawing a report renders through `ReportDetailSlot` without
+            // hardcoding Run section IDs; other custom sections fall back to `DetailSlotRegistry`
+            // or a labelled web handoff to the section's typed `RecordSectionKey`.
+            if let reportSlot = firstReportSlot(in: section) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    headerExplain(explains)
+                    viewAllButton
+                } content: {
+                    ReportDetailSlot(
+                        slot: reportSlot,
+                        id: row.id,
+                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
+                        shownStatus: row.raw["status"]?.stringValue
+                    )
+                }
+            } else if let slotView = DetailSlotRegistry.view(slot: customID, row: row) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    headerExplain(explains)
+                    viewAllButton
+                } content: {
+                    slotView
+                }
+            } else if let key = RecordSectionKey(entity: descriptor.key, rawValue: section.id) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded
+                ) {
+                    EmptyView()
+                } content: {
+                    handoffRow(
+                        label: "Open \(section.title.lowercased()) on web",
+                        sectionKey: key
+                    )
+                }
+            }
+        }
+    }
+
+    private func firstReportSlot(in section: DetailPagePlanner.PlannedSection) -> ReportSlot? {
+        guard
+            let declared = descriptor.presentation.page.sections.first(where: { $0.id == section.id })
+        else { return nil }
+        for output in declared.draws where output.hasPrefix("report:") {
+            let rawSlot = String(output.dropFirst("report:".count))
+            if !rawSlot.isEmpty {
+                return ReportSlot(rawValue: rawSlot)
+            }
+        }
+        return nil
+    }
+
+    private func handoffRow(label: String, sectionKey: RecordSectionKey) -> some View {
+        OpenOnWebButton(target: .record(id: row.id, section: sectionKey)) {
+            HStack {
+                Label(label, icon: .openInBrowser)
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.interaction)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                Image(.open)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .accessibilityHidden(true)
+            }
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("detail.handoff.\(descriptor.key.rawValue).\(section.id)")
+    }
+
+    // MARK: Connected
+
+    @ViewBuilder
+    private var connectedSection: some View {
+        let views = (connectedRecords?.preview?.views ?? []).filter { $0.totalCount > 0 }
+        let total = views.reduce(0) { $0 + $1.totalCount }
+        let countSummary: String? =
+            total > 0
+            ? "\(ValueFormat.count(total)) · \(ValueFormat.count(views.count)) \(views.count == 1 ? "type" : "types")"
+            : nil
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countSummary,
+            summaryLine: countSummary,
+            isExpanded: isExpanded,
+            failureMessage: connectedRecords?.error,
+            onRetry: connectedRecords.map { model in
+                { @MainActor @Sendable in await model.refresh() }
+            }
+        ) {
+            EmptyView()
+        } content: {
+            if let preview = connectedRecords?.preview {
+                let sampleItems = preview.views
+                    .filter { $0.totalCount > 0 }
+                    .flatMap { view in
+                        view.items.prefix(2).map { item in
+                            RecordReference(
+                                entity: item.target.entityKind,
+                                id: item.target.entityId,
+                                title: item.target.label,
+                                imageURL: item.target.imageURL,
+                                relationship: view.title
+                            )
+                        }
+                    }
+                if sampleItems.isEmpty {
+                    emptyLine("Nothing connected yet.")
+                } else {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                            ForEach(Array(sampleItems.prefix(8)), id: \.self) { ref in
+                                RecordReferenceLink(ref: ref, style: .chip)
+                                    .font(.caption)
+                            }
+                        }
+                        if total > 0 {
+                            Button {
+                                onOpenConnections()
+                            } label: {
+                                Text("All \(ValueFormat.count(total)) →")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(CubbyTokens.interaction)
+                                    .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("recordPage.connected.all")
+                        }
+                    }
+                }
+            } else {
+                emptyLine("Nothing connected yet.")
+            }
+        }
+    }
+
+    // MARK: Photos (strip of 4 in side column with Show all)
+
+    @ViewBuilder
+    private var photosSection: some View {
+        let allPhotos = DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+        let isStrip = place == .side
+        let limit =
+            isStrip
+            ? (section.rows ?? DetailPagePlanner.Limits.photoStrip) : (section.rows ?? allPhotos.count)
+        let shown = Array(allPhotos.prefix(limit))
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: allPhotos.isEmpty ? nil : ValueFormat.count(allPhotos.count),
+            summaryLine: allPhotos.isEmpty ? nil : "\(ValueFormat.count(allPhotos.count)) photos",
+            isExpanded: isExpanded
+        ) {
+            if !allPhotos.isEmpty && (allPhotos.count > limit || isStrip) {
+                Button("Show all") {
+                    onOpenPhotosSheet()
+                }
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CubbyTokens.interaction)
+                .buttonStyle(.plain)
+                .frame(minHeight: CubbyTokens.hitTarget)
+                .accessibilityIdentifier("recordPage.photos.showAll")
+            }
+        } content: {
+            if shown.isEmpty {
+                emptyLine("No photos yet.")
+            } else {
+                let columns = Array(
+                    repeating: GridItem(.flexible(), spacing: CubbyTokens.Space.sm),
+                    count: isStrip ? 4 : 3
+                )
+                LazyVGrid(columns: columns, spacing: CubbyTokens.Space.sm) {
+                    ForEach(shown) { photo in
+                        Button {
+                            selectedPhoto = PhotoSelection(id: photo.id)
+                        } label: {
+                            PhotoAttachmentImage(
+                                photo: photo, renderedWidth: isStrip ? 84 : 140, contentMode: .fill
+                            )
+                            .aspectRatio(1, contentMode: .fill)
+                            .frame(minWidth: 0, maxWidth: .infinity)
+                            .background(CubbyTokens.well)
+                            .clipShape(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(
+                                    cornerRadius: CubbyTokens.Radius.well, style: .continuous
+                                )
+                                .strokeBorder(
+                                    CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Preview \(photo.filename)")
+                    }
+                }
+                .photoPreviewPresentation(item: $selectedPhoto) { selection in
+                    PhotoPreview(photos: allPhotos, selectedID: selection.id)
+                }
+            }
+        }
+    }
+
+    // MARK: Documents
+
+    @ViewBuilder
+    private var documentsSection: some View {
+        let docs = loads.documentAttachments(in: row)
+        let shown = section.rows.map { Array(docs.prefix($0)) } ?? docs
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: docs.isEmpty ? nil : ValueFormat.count(docs.count),
+            summaryLine: docs.isEmpty ? nil : "\(ValueFormat.count(docs.count)) documents",
+            isExpanded: isExpanded
+        ) {
+            viewAllButton
+        } content: {
+            if shown.isEmpty {
+                emptyLine("No documents yet.")
+            } else {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    ForEach(shown.compactMap { $0["id"]?.stringValue }, id: \.self) { docID in
+                        let doc = shown.first { $0["id"]?.stringValue == docID }
+                        let title = doc?["filename"]?.stringValue ?? docID
+                        if let urlString = doc?.recordValue("url")?.stringValue,
+                            let url = URL(string: urlString)
+                        {
+                            Link(destination: url) {
+                                Label(title, icon: .document)
+                                    .font(.subheadline)
+                                    .foregroundStyle(CubbyTokens.interaction)
+                            }
+                            .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        } else {
+                            Label(title, icon: .document)
+                                .font(.subheadline)
+                                .foregroundStyle(CubbyTokens.foreground)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: Activity
+
+    @ViewBuilder
+    private var activitySection: some View {
+        RecordPageSectionFrame(
+            section: section,
+            place: place,
+            countText: countText,
+            summaryLine: summaryLine,
+            isExpanded: isExpanded,
+            failureMessage: nil,
+            onRetry: nil,
+            loadsItself: true
+        ) {
+            EmptyView()
+        } content: {
+            if let error = loads.activityError {
+                InlineLoadFailure(message: error) {
+                    await loads.loadActivity(client: appModel.client, replacing: false)
+                }
+            } else if !loads.activityLoaded {
+                LoadingIndicator(label: "Loading activity")
+            } else if loads.activityEvents.isEmpty {
+                emptyLine("No activity yet.")
+            } else {
+                DetailActivitySection(
+                    events: loads.activityEvents,
+                    isLoadingMore: loads.loadingOlderActivity,
+                    hasMore: loads.activityCursor != nil,
+                    onLoadMore: {
+                        Task { await loads.loadOlderActivity(client: appModel.client) }
+                    }
+                )
+            }
+        }
+    }
+
+    // MARK: Helpers
+
+    @ViewBuilder
+    private var viewAllButton: some View {
+        if section.viewAll != nil {
+            Button("View all") {
+                onOpenFullSection(section.id)
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(CubbyTokens.interaction)
+            .buttonStyle(.plain)
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .accessibilityLabel("View all \(section.title.lowercased())")
+            .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
+        }
+    }
+
+    @ViewBuilder
+    private func headerExplain(_ fieldKey: String?) -> some View {
+        if let fieldKey, let field = descriptor.field(fieldKey), field.explanation != nil {
+            FieldExplanationLabel(
+                field: field,
+                subject: subject,
+                labelOverride: "",
+                raw: row.raw,
+                opensOnClick: true
+            )
+            .accessibilityLabel("Explain \(section.title)")
+        }
+    }
+
+    private func emptyLine(_ text: String) -> some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Full Photo Gallery Sheet (Show all)
+
+struct RecordPhotosSheet: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    @Environment(\.dismiss) private var dismiss
+    @State private var selectedPhoto: Selection?
+    @State private var showingImageChain = false
+
+    private struct Selection: Identifiable { let id: String }
+
+    private var photos: [PhotoAttachment] {
+        DetailHeroMedia.gallery(descriptor: descriptor, row: row)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 110, maximum: 180), spacing: CubbyTokens.Space.sm)],
+                    spacing: CubbyTokens.Space.sm
+                ) {
+                    ForEach(photos) { photo in
+                        Button {
+                            selectedPhoto = Selection(id: photo.id)
+                        } label: {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                PhotoAttachmentImage(photo: photo, renderedWidth: 160, contentMode: .fill)
+                                    .aspectRatio(1, contentMode: .fill)
+                                    .background(CubbyTokens.well)
+                                    .clipShape(
+                                        RoundedRectangle(
+                                            cornerRadius: CubbyTokens.Radius.well, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(
+                                            cornerRadius: CubbyTokens.Radius.well, style: .continuous
+                                        )
+                                        .strokeBorder(
+                                            CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
+                                Text(photo.ownerLabel ?? photo.filename)
+                                    .font(.caption)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(CubbyTokens.Space.md)
+            }
+            .background(CubbyTokens.canvas)
+            .navigationTitle("Photos (\(ValueFormat.count(photos.count)))")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                if row.imageURL != nil && descriptor.key != .image {
+                    ToolbarItem(placement: .automatic) {
+                        Button("Why this cover") {
+                            showingImageChain = true
+                        }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+            .photoPreviewPresentation(item: $selectedPhoto) { selection in
+                PhotoPreview(photos: photos, selectedID: selection.id)
+            }
+            .sheet(isPresented: $showingImageChain) {
+                NavigationStack {
+                    DisplayImageChainView(subject: EntityRef(entity: descriptor.key, id: row.id)) {
+                        showingImageChain = false
+                    }
+                    .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
+                }
+            }
+        }
+        #if os(macOS)
+            .frame(minWidth: 520, idealWidth: 640, minHeight: 420, idealHeight: 540)
+        #endif
+    }
+}

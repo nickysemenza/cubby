@@ -40,12 +40,21 @@ package struct EntityDetailView: View {
     /// The record `setup` finished for; a re-appearance skips the side loads.
     @State private var setUpID: String?
     @State private var sidecarLoadState = FullRecordSidecarState()
+    @State private var pageMoreItems: [DetailPagePlanner.MoreItem] = []
+    @State private var revealSectionID: String?
+    @State private var openTabID: String?
     #if os(iOS)
         @Environment(\.horizontalSizeClass) private var widthClass
         @State private var showingConnections = false
     #endif
 
     private var descriptor: EntityDescriptor { EntityCatalog[key] }
+
+    /// Migrated entities render through the shared planner-driven `RecordPageContent`; other
+    /// entity types retain `EntityDetailContent` until they migrate.
+    package static func usesRecordPage(_ key: EntityKey) -> Bool {
+        key == .productCategory || key == .run || EntityCatalog[key].presentation.detailSections.isEmpty
+    }
 
     package init(key: EntityKey, id: String) {
         self.key = key
@@ -260,13 +269,68 @@ package struct EntityDetailView: View {
                     }
                 }
                 if group.contains(where: { $0.kind == .openOnWeb }) {
-                    ForEach(NativePresentationCoverage.recordHandoffs(descriptor, row: row), id: \.label) {
-                        handoff in
+                    ForEach(
+                        NativePresentationCoverage.recordHandoffs(descriptor, row: row)
+                            .filter { handoff in
+                                !(key == .productCategory
+                                    && handoff.section
+                                        == RecordSectionKey.ProductCategory.spendingClassification.rawValue)
+                            },
+                        id: \.label
+                    ) { handoff in
                         OpenOnWebButton(target: handoff.target(key: key, id: row.id), label: handoff.label)
                     }
                 }
             }
         }
+        if Self.usesRecordPage(key) {
+            pageMoreMenuItems
+        }
+    }
+
+    @ViewBuilder private var pageMoreMenuItems: some View {
+        let sections = pageMoreItems.compactMap { item -> (String, String)? in
+            if case .section(let id, let title) = item { return (id, title) }
+            return nil
+        }
+        let adds = pageMoreItems.compactMap { item -> (String, String, [String])? in
+            if case .add(let id, let title, let actions) = item { return (id, title, actions) }
+            return nil
+        }
+        if !sections.isEmpty || pageMoreItems.contains(.all) {
+            Section("Sections") {
+                ForEach(sections, id: \.0) { id, title in
+                    Button(title) { openTabID = id }
+                }
+                if pageMoreItems.contains(.all) {
+                    Button("All sections") { openTabID = "__all__" }
+                }
+            }
+        }
+        if !adds.isEmpty {
+            Section("Add") {
+                ForEach(adds, id: \.0) { id, title, actions in
+                    Button("Add \(title.lowercased())", systemImage: CubbyIcon.add.systemName) {
+                        handlePageAdd(sectionID: id, actions: actions)
+                    }
+                }
+            }
+        }
+    }
+
+    private func handlePageAdd(sectionID: String, actions: [String]) {
+        if let rel = relationSections.first(where: { $0.id == sectionID }),
+            rel.target.key.nativeActions.contains(.create),
+            rel.spec.plan.seed != nil
+        {
+            creatingRelation = rel
+            return
+        }
+        if actions.contains("edit"), key.nativeActions.contains(.update) {
+            editing = EditorRequest()
+            return
+        }
+        revealSectionID = sectionID
     }
 
     @ViewBuilder private func moreItem(_ action: PlacedAction, row: EntityRow) -> some View {
@@ -304,7 +368,11 @@ package struct EntityDetailView: View {
 
     @ViewBuilder private var relationCreationMenuItems: some View {
         let declared = relationSections.filter { section in
-            descriptor.presentation.detailSections.contains(where: { $0.id == section.id })
+            let inSpec =
+                Self.usesRecordPage(key)
+                ? descriptor.presentation.page.sections.contains(where: { $0.id == section.id })
+                : descriptor.presentation.detailSections.contains(where: { $0.id == section.id })
+            return inSpec
                 && section.target.key.nativeActions.contains(.create)
                 && section.spec.plan.seed != nil
         }
@@ -363,17 +431,38 @@ package struct EntityDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)
                 }
-                EntityDetailContent(
-                    descriptor: descriptor, row: row, requestedID: id,
-                    relationSections: relationSections,
-                    connectedRecords: connectedRecords,
-                    quality: quality,
-                    onChanged: { Task { await refresh() } },
-                    onAction: perform,
-                    actionsBusy: actions?.isBusy ?? false,
-                    checklist: showsChecklist,
-                    onAddPhoto: { addPhoto(row) }
-                )
+                if Self.usesRecordPage(key) {
+                    RecordPageContent(
+                        descriptor: descriptor,
+                        row: row,
+                        requestedID: id,
+                        relationSections: relationSections,
+                        connectedRecords: connectedRecords,
+                        quality: quality,
+                        onChanged: { Task { await refresh() } },
+                        onAction: perform,
+                        actionsBusy: actions?.isBusy ?? false,
+                        onAddPhoto: key.acceptsImageAttach ? { addPhoto(row) } : nil,
+                        onEdit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
+                        onCreateRelation: { creatingRelation = $0 },
+                        onOpenConnections: { openConnections(row: row) },
+                        onMoreItemsChanged: { pageMoreItems = $0 },
+                        externalRevealSectionID: $revealSectionID,
+                        externalOpenTabID: $openTabID
+                    )
+                } else {
+                    EntityDetailContent(
+                        descriptor: descriptor, row: row, requestedID: id,
+                        relationSections: relationSections,
+                        connectedRecords: connectedRecords,
+                        quality: quality,
+                        onChanged: { Task { await refresh() } },
+                        onAction: perform,
+                        actionsBusy: actions?.isBusy ?? false,
+                        checklist: showsChecklist,
+                        onAddPhoto: { addPhoto(row) }
+                    )
+                }
             }
         } else if let model {
             switch model.phase {
@@ -424,8 +513,12 @@ package struct EntityDetailView: View {
         guard let row = model.row else { return }
         let survivorID = row.id
         if relationSections.isEmpty || (setUpID != nil && relationSections.first?.recordID != survivorID) {
-            relationSections = RelationSectionModel.sections(
-                of: descriptor, recordID: survivorID, client: appModel.client)
+            relationSections =
+                Self.usesRecordPage(key)
+                ? RelationSectionModel.pageSections(
+                    of: descriptor, recordID: survivorID, client: appModel.client)
+                : RelationSectionModel.sections(
+                    of: descriptor, recordID: survivorID, client: appModel.client)
         }
         ensureFullRecordSidecars(for: survivorID)
         if !Task.isCancelled { setUpID = id }
@@ -523,6 +616,14 @@ package struct EntityDetailView: View {
     /// photos show on this record right away while they upload.
     private func addPhoto(_ row: EntityRow) {
         attachingPhotos = PhotoPickerRequest(mode: .attach(descriptor: descriptor, row: row))
+    }
+
+    private func openConnections(row: EntityRow) {
+        #if os(iOS)
+            showingConnections = true
+        #else
+            appModel.navigator.push(.graph(EntityRef(entity: key, id: row.id)))
+        #endif
     }
 
     /// A deleted record leaves its screen; anything else re-reads it.

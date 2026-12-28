@@ -478,6 +478,16 @@ struct FieldsSectionView: View {
     let row: EntityRow
     let keys: [String]
     var summary = false
+    /// When true (planner-driven sections), `keys` is already owned by this section and skips
+    /// legacy `summaryFieldKeys` / `headerFieldKeys` subtraction.
+    var exactKeys = false
+    /// Optional slice of `visibleFields` (used on iPhone to split the first 4 facts above
+    /// "All details" from the remainder inside it).
+    var rowSlice: Range<Int>? = nil
+    /// Whether to show the folded "N not recorded" disclosure after visible rows.
+    var showsUnrecordedSummary = true
+    /// Open quality checks keyed by field key so missing facts show once in their own row.
+    var missingFieldChecks: [String: DetailQualityModel.Check] = [:]
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
     @State private var resolutionReview: ResolutionActionRequest?
@@ -485,8 +495,16 @@ struct FieldsSectionView: View {
 
     var hasVisibleRows: Bool { !visibleFields.isEmpty }
 
+    private var displayedRows: [FieldDescriptor] {
+        let all = visibleFields
+        guard let rowSlice else { return all }
+        let lower = max(0, min(rowSlice.lowerBound, all.count))
+        let upper = max(lower, min(rowSlice.upperBound, all.count))
+        return Array(all[lower..<upper])
+    }
+
     var body: some View {
-        let rows = visibleFields
+        let rows = displayedRows
         Group {
             ForEach(rows, id: \.key) { field in
                 if isCompact(field) {
@@ -512,11 +530,11 @@ struct FieldsSectionView: View {
                     appModel.recordEntityMutation(keys: [descriptor.key])
                 })
         }
-        if rows.isEmpty {
+        if rowSlice == nil, visibleFields.isEmpty {
             Text("Nothing recorded").foregroundStyle(.secondary)
                 .preference(key: DetailSectionEmpty.self, value: true)
-        } else if !summary {
-            let shown = Set(rows.map(\.key))
+        } else if !summary, showsUnrecordedSummary {
+            let shown = Set(visibleFields.map(\.key))
             let unrecorded = candidateFields.filter { !shown.contains($0.key) }
             if !unrecorded.isEmpty {
                 // Fields without a value fold into one line rather than a row of dashes each.
@@ -675,6 +693,9 @@ struct FieldsSectionView: View {
     }
 
     private var candidateFields: [FieldDescriptor] {
+        if exactKeys {
+            return keys.compactMap { descriptor.field($0) }
+        }
         // The hero, header and summary have their own slots.
         let placed =
             summary
@@ -688,6 +709,7 @@ struct FieldsSectionView: View {
 
     var visibleFields: [FieldDescriptor] {
         candidateFields.filter { field in
+            if missingFieldChecks[field.key] != nil { return true }
             if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
             if NativePresentationCoverage.detailHandoff(field) != nil { return true }
             if field.detailRenderer == .expenseSpendingCategory
@@ -819,6 +841,18 @@ struct FieldsSectionView: View {
                 }
                 // The marker reads as part of the value, not as a separate VoiceOver stop.
                 .accessibilityElement(children: .combine)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if let gap = missingFieldChecks[field.key] {
+            LabeledContent {
+                Label("Missing", icon: .warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CubbyTokens.warningInk)
+                    .help(gap.detail)
+                    .accessibilityLabel("\(field.label): Missing. \(gap.detail)")
             } label: {
                 FieldExplanationLabel(
                     field: field,

@@ -12,11 +12,28 @@ struct RunPhotoProgressSection: View {
     let runID: String
     let session: RunConsoleSession
 
+    var body: some View {
+        if session.review != nil {
+            Section {
+                RunPhotoProgressContent(runID: runID, session: session)
+            } header: {
+                Text("Photo processing")
+            }
+        }
+    }
+}
+
+/// Plain-container photo processing view used by `RecordPageSectionView` inside the shared page
+/// shell and by `RunPhotoProgressSection`.
+struct RunPhotoProgressContent: View {
+    let runID: String
+    let session: RunConsoleSession
+
     @Environment(AppModel.self) private var appModel
 
     var body: some View {
         if let review = session.review {
-            Section {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 photoProcessing(review.images)
                 if review.lifecycle.processor != nil {
                     lifecycleStatus(review)
@@ -42,8 +59,6 @@ struct RunPhotoProgressSection: View {
                             "\(proposed) item \(proposed == 1 ? "group is" : "groups are") ready for review.")
                     }
                 }
-            } header: {
-                Text("Photo processing")
             }
         }
     }
