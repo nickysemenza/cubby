@@ -155,9 +155,9 @@ struct DetailPagePlannerTests {
                         emptyOffer: section.empty.offer, body: body)
                 }
             let nativeQuality = Dictionary(
-                uniqueKeysWithValues: quality.compactMap { check, surfaces -> (String, String)? in
+                uniqueKeysWithValues: quality.compactMap { check, surfaces -> (String, RecordPageQuality)? in
                     guard let target = surfaces["native"] ?? nil else { return nil }
-                    return (check, target)
+                    return (check, RecordPageQuality(section: target, field: nil))
                 })
             return RecordPageSpec(
                 headerDraws: header.draws, sections: nativeSections, quality: nativeQuality)
