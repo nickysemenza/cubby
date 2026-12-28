@@ -131,7 +131,7 @@ struct EntityFilterChipBar: View {
             .fixedSize(horizontal: true, vertical: false)
             .padding(.horizontal, CubbyTokens.Space.sm)
             .padding(.vertical, CubbyTokens.Space.xs)
-            .background(Capsule().fill(CubbyTokens.inset))
+            .background(Capsule().fill(CubbyTokens.well))
             .overlay(Capsule().strokeBorder(CubbyTokens.hairline))
             #if os(iOS)
                 .frame(minHeight: CubbyTokens.touchTarget)

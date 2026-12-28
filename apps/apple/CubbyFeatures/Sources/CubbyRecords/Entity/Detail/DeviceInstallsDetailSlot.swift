@@ -103,7 +103,7 @@ struct DeviceInstallsDetailSlot: View {
         let details = metadataLine(for: install)
 
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     RecordReferenceLink(ref: ref, style: .inline)
                     if isCurrent {

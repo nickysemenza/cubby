@@ -280,7 +280,7 @@ private struct CameraSurface: View {
                 Circle()
                     .fill(.white)
                     .frame(width: 58, height: 58)
-                    .padding(5)
+                    .padding(CubbyTokens.Space.xs)
                     .overlay(Circle().strokeBorder(.white, lineWidth: 3))
                     .opacity(camera.takingPhoto ? 0.5 : 1)
             }
@@ -385,7 +385,7 @@ private struct CameraModeSwitcher: View {
     let overCamera: Bool
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: CubbyTokens.Space.xs) {
             ForEach(CameraMode.allCases) { candidate in
                 let selected = candidate == mode
                 Button {
@@ -409,7 +409,7 @@ private struct CameraModeSwitcher: View {
                 .accessibilityIdentifier("camera.mode.\(candidate.rawValue)")
             }
         }
-        .padding(3)
+        .padding(CubbyTokens.Space.xs)
         .modifier(SwitcherSurface(overCamera: overCamera))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Camera mode")
@@ -424,7 +424,7 @@ private struct SwitcherSurface: ViewModifier {
             content.glassEffect(.regular, in: .capsule)
         } else {
             content
-                .background(CubbyTokens.inset, in: Capsule())
+                .background(CubbyTokens.well, in: Capsule())
                 .overlay(
                     Capsule().strokeBorder(
                         CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth))
@@ -470,7 +470,7 @@ struct CodeEntryField: View {
             Button(actionTitle, action: submit)
                 .font(.cubbyTitle)
                 .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.radiusControl))
+                .buttonBorderShape(.roundedRectangle(radius: CubbyTokens.Radius.control))
                 .tint(CubbyTokens.interaction)
                 .frame(minHeight: CubbyTokens.touchTarget)
                 .disabled(disabled || text.trimmingCharacters(in: .whitespaces).isEmpty)

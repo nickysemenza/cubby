@@ -62,6 +62,7 @@ struct RecordPageContent: View {
     @State private var showingPhotosSheet = false
     @State private var creating: RecordPageCreate?
     @State private var trace: RecordTraceModel?
+    @State private var pageNotices: [RecordPageNoticeItem] = []
 
     init(
         descriptor: EntityDescriptor,
@@ -162,6 +163,10 @@ struct RecordPageContent: View {
         let currentPlan = plan
         ScrollViewReader { proxy in
             mainLayout(plan: currentPlan)
+                .environment(\.hasRecordPageNoticeHost, true)
+                .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
+                    if pageNotices != notices { pageNotices = notices }
+                }
                 .background(CubbyTokens.canvas)
                 .onGeometryChange(for: Bool.self) {
                     $0.size.width >= Self.wideMinimumWidth
@@ -291,11 +296,12 @@ struct RecordPageContent: View {
     @ViewBuilder
     private func mainLayout(plan: DetailPagePlanner.Plan) -> some View {
         if usesSideColumn {
-            // Wide iPad: main column on left, facts rail on right.
+            // Wide iPad: main column on left (with notices above it), facts rail on right.
             ScrollView {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
+                        RecordPageNoticeStack(notices: pageNotices)
                         tabBar(plan: plan)
                         mainColumnSections(plan: plan)
                     }
@@ -312,10 +318,11 @@ struct RecordPageContent: View {
                 .contentMargins(.bottom, 88, for: .scrollContent)
             #endif
         } else if usesMacInspector {
-            // Mac wide: facts rail lives in `.inspector`; main column fills the window cleanly.
+            // Mac wide: facts rail lives in `.inspector`; notices sit above the main column.
             ScrollView {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     headerBlock
+                    RecordPageNoticeStack(notices: pageNotices)
                     tabBar(plan: plan)
                     mainColumnSections(plan: plan)
                 }
@@ -324,11 +331,12 @@ struct RecordPageContent: View {
                 .frame(maxWidth: .infinity, alignment: .top)
             }
         } else {
-            // iPhone & narrow windows: title, action bar, figures, first 4 facts, All details fold,
-            // then main content.
+            // iPhone & narrow windows: title, notices first (before figures and facts), figures,
+            // first 4 facts, All details fold, then main content.
             ScrollView {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                     headerBlock
+                    RecordPageNoticeStack(notices: pageNotices)
                     phoneFactsRegion(plan: plan)
                     tabBar(plan: plan)
                     mainColumnSections(plan: plan)
@@ -345,12 +353,19 @@ struct RecordPageContent: View {
 
     // MARK: Header & Action Bar
 
+    private var suppressesHeaderStateReason: Bool {
+        RecordPageNotice.suppressesHeaderReason(
+            notices: pageNotices,
+            state: descriptor.recordState(in: row.raw))
+    }
+
     private var headerBlock: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             EntityHeroView(
                 descriptor: descriptor,
                 row: row,
                 showsNeeds: false,
+                hidesStateReason: suppressesHeaderStateReason,
                 requestedID: requestedID,
                 onAddPhoto: onAddPhoto
             ) { EmptyView() }
@@ -375,10 +390,14 @@ struct RecordPageContent: View {
     }
 
     /// Run's action bar drawn strictly from server-provided `availableCommands` via
-    /// `RunCommandPlacement.partition` so bar buttons are never repeated in the More menu.
+    /// `RunCommandPlacement.partition`, excluding commands already presented inside an active
+    /// page notice directly beneath the header.
     @ViewBuilder
     private var runActionBar: some View {
-        let barCommands = RunCommandPlacement.partition(runCommands).bar
+        let noticeActionIDs = Set(pageNotices.flatMap { $0.actions.map(\.id) })
+        let barCommands = RunCommandPlacement.partition(runCommands).bar.filter {
+            !noticeActionIDs.contains($0.id)
+        }
         if !barCommands.isEmpty {
             HStack(spacing: CubbyTokens.Space.sm) {
                 ForEach(barCommands) { command in
@@ -427,7 +446,7 @@ struct RecordPageContent: View {
                         tabChip(id: current, label: "All sections", count: nil, current: current)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             .scrollIndicators(.hidden)
             .accessibilityIdentifier("recordPage.tabs")
@@ -505,7 +524,7 @@ struct RecordPageContent: View {
                 if case .facts = section.body { return total > allowed }
                 if case .details = section.body { return total > allowed }
                 return allowed == 0
-            } || !unplacedQualityGaps.isEmpty || true
+            } || !unshownQualityGaps(in: plan).isEmpty || true
 
         ForEach(figureSections) { figSection in
             if case .figures(let items) = figSection.body {
@@ -594,7 +613,7 @@ struct RecordPageContent: View {
                         )
                     }
                 }
-                gapsCard
+                gapsCard(plan: plan)
                 machineryFold
             }
         }
@@ -631,7 +650,7 @@ struct RecordPageContent: View {
                         .id(section.id)
                 }
             }
-            gapsCard
+            gapsCard(plan: plan)
             machineryFold
         }
     }
@@ -682,6 +701,9 @@ struct RecordPageContent: View {
             quality: quality,
             reportBatch: reportBatch,
             runSession: runSession,
+            runCommands: runCommands,
+            busyRunCommandID: busyRunCommandID,
+            onRunCommand: onRunCommand,
             factSlice: factSlice,
             showsUnrecordedSummary: showsUnrecordedSummary,
             isExpanded: foldBinding,
@@ -703,19 +725,6 @@ struct RecordPageContent: View {
 
     // MARK: Needs, Gaps & Machinery
 
-    /// Quality checks already drawn inside a field row on this page.
-    private var fieldPlacedCheckIDs: Set<String> {
-        let qualityMap = descriptor.presentation.page.quality
-        let activeSections = Set(descriptor.presentation.page.sections.map(\.id))
-        var placed = Set<String>()
-        for (checkID, target) in qualityMap {
-            if activeSections.contains(target.section), target.field != nil {
-                placed.insert(checkID)
-            }
-        }
-        return placed
-    }
-
     private func missingChecks(for sectionID: String) -> [String: DetailQualityModel.Check] {
         guard let failing = quality?.failing, !failing.isEmpty else { return [:] }
         var map: [String: DetailQualityModel.Check] = [:]
@@ -728,14 +737,19 @@ struct RecordPageContent: View {
         return map
     }
 
-    private var unplacedQualityGaps: [DetailQualityModel.Check] {
-        (quality?.failing ?? []).filter { !fieldPlacedCheckIDs.contains($0.id) }
+    private func unshownQualityGaps(in plan: DetailPagePlanner.Plan) -> [DetailQualityModel.Check] {
+        RecordPageGaps.unshownChecks(
+            failing: quality?.failing ?? [],
+            page: descriptor.presentation.page,
+            plan: plan,
+            activeTab: activeTab,
+            expandedFolds: expandedFolds)
     }
 
     @ViewBuilder
     private var needsCard: some View {
         let declaredNeeds = descriptor.declaredNeeds(in: row.raw)
-        if !declaredNeeds.isEmpty || !unplacedQualityGaps.isEmpty || quality?.error != nil {
+        if !declaredNeeds.isEmpty || !(quality?.failing ?? []).isEmpty || quality?.error != nil {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
                 DetailNeedsRow(descriptor: descriptor, row: row, quality: quality)
             }
@@ -743,14 +757,15 @@ struct RecordPageContent: View {
     }
 
     @ViewBuilder
-    private var gapsCard: some View {
-        if !unplacedQualityGaps.isEmpty {
+    private func gapsCard(plan: DetailPagePlanner.Plan) -> some View {
+        let gaps = unshownQualityGaps(in: plan)
+        if !gaps.isEmpty {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
                 Text("Gaps")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
-                ForEach(unplacedQualityGaps) { check in
-                    VStack(alignment: .leading, spacing: 2) {
+                ForEach(gaps) { check in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label(check.label, icon: .warning)
                             .font(.subheadline)
                             .foregroundStyle(CubbyTokens.warningInk)
@@ -787,7 +802,7 @@ struct RecordPageContent: View {
                 }
                 .padding(.top, CubbyTokens.Space.xs)
             } label: {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("How Cubby knows this")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.foreground)

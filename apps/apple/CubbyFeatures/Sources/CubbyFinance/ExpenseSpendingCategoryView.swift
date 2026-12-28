@@ -55,7 +55,12 @@ package struct ExpenseSpendingCategoryView: View {
             Text("Unclassified")
         } else {
             VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
-                ForEach(Array(allocations.enumerated()), id: \.offset) { _, allocation in
+                ForEach(
+                    allocations.stableKeyed {
+                        "\($0.spendingCategoryId ?? ""):\($0.spendingCategoryName ?? "")"
+                    }
+                ) { entry in
+                    let allocation = entry.value
                     HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                         if let id = allocation.spendingCategoryId {
                             RecordReferenceLink(

@@ -251,7 +251,7 @@ private struct SummaryConnections: View {
     var body: some View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                SummaryBlockHeader(title)
+                CubbySectionHeader(title, style: .editorial)
                 VStack(spacing: 0) {
                     ForEach(rows) { row in
                         Button(action: open) {
@@ -341,7 +341,7 @@ private struct GenericSummaryLayout: View {
         case .arc:
             if let arc = facts.arc {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    SummaryBlockHeader("Season")
+                    CubbySectionHeader("Season", style: .editorial)
                     MilestoneArcView(
                         start: arc.start, end: arc.end, milestones: arc.milestones,
                         tint: descriptor.key.domain.color)
@@ -394,7 +394,7 @@ private struct GenericSummaryLayout: View {
 
         var body: some View {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                SummaryBlockHeader(title)
+                CubbySectionHeader(title, style: .editorial)
                 ForEach(lines.prefix(expanded ? lines.count : 6)) { line in
                     LabeledContent {
                         SummaryFieldValue(descriptor: descriptor, row: row, line: line) {

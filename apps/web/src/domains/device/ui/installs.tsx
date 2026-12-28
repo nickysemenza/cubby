@@ -16,6 +16,7 @@ import { device } from "~/integrations/tanstack-query/generated/domains/device.g
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant, formatRelative } from "~/lib/date-format";
 import { RecordDot, RecordList, RecordRow } from "~/ui/domain/record-list";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Switch } from "~/ui/primitives/switch";
 import { Stack } from "~/ui/surfaces/stack";
@@ -106,14 +107,14 @@ export const DeviceInstalls: DetailSlotComponent<"device"> = ({ record }) => {
         </div>
       )}
       {setAllPaused.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {setAllPaused.error.message}
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>{setAllPaused.error.message}</AlertDescription>
+        </Alert>
       )}
       {updateInstall.error && (
-        <p role="alert" className="text-sm text-destructive">
-          {updateInstall.error.message}
-        </p>
+        <Alert variant="destructive">
+          <AlertDescription>{updateInstall.error.message}</AlertDescription>
+        </Alert>
       )}
       <RecordList
         state={

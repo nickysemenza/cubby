@@ -196,6 +196,7 @@ const displayFormats = [
   "join",
   "arrayCount",
   "count",
+  "identifier",
   "resolvedList",
 ] as const;
 

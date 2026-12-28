@@ -139,7 +139,7 @@ private struct NeedsYouClusterRow: View {
                         DomainMark(entity, style: .symbol, size: 15, hued: true)
                             .cubbyIconSlot()
                     }
-                    VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(group.sample.prompt ?? "Needs your answer")
                             .font(.subheadline.weight(isAlert ? .semibold : .regular))
                             .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)

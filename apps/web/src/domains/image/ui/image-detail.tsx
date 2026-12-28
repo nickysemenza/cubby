@@ -11,6 +11,7 @@ import { ImageIcon } from "~/ui/icons/image.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { QueryError } from "~/ui/primitives/error-display";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Panel } from "~/ui/surfaces/panel";
 
 interface ImageDetailProps {
@@ -147,7 +148,7 @@ function DocumentPreview({ image }: ImageDetailProps) {
             {text.data.markdown}
           </pre>
         ) : (
-          <output>Extracting text…</output>
+          <LoadingLine label="Extracting text…" />
         ))}
     </div>
   );

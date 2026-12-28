@@ -51,7 +51,7 @@ struct RelatedRecipes: View {
                 }
                 ForEach(matches.prefix(expanded || !search.isEmpty ? matches.count : 3)) { recipe in
                     Divider()
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         RecordReferenceLink(
                             ref: RecordReference(entity: .recipe, id: recipe.id, title: recipe.name),
                             hasMenu: false)
@@ -61,8 +61,8 @@ struct RelatedRecipes: View {
                                     + (DatePresentation.format(day: cooked, as: .weekdayMonthDay) ?? cooked)
                             ).font(.caption.monospacedDigit())
                         }
-                        ForEach(Array(recipe.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line).font(.caption).foregroundStyle(.secondary)
+                        ForEach(recipe.lines.stableKeyed { $0 }) { entry in
+                            Text(entry.value).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }

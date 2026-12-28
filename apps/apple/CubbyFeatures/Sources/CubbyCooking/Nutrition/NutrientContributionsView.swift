@@ -136,7 +136,7 @@ private struct NutrientContributionsList: View {
                 Spacer(minLength: CubbyTokens.Space.sm)
                 figure(value).lineLimit(1)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 name(entry).fixedSize(horizontal: false, vertical: true)
                 figure(value).fixedSize(horizontal: false, vertical: true)
             }

@@ -304,7 +304,7 @@ struct RecipeQuickLogSheet: View {
     }
 
     private func portionPreview(_ preview: MacroRollup) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(preview.label(.calories))
                 .font(.subheadline.weight(.semibold).monospacedDigit())
                 .foregroundStyle(CubbyTokens.foreground)

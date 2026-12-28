@@ -232,7 +232,11 @@ package struct PlotChart<Accessory: View>: View {
         if mode != .stackedBar, frame.parts.count <= 2 {
             ForEach(frame.parts) { lane in
                 if let compare = lane.comparePoints {
-                    ForEach(Array(PeriodSeries.runs(compare).enumerated()), id: \.offset) { index, run in
+                    ForEach(
+                        PeriodSeries.runs(compare).stableKeyed { $0.first?.id ?? "" }
+                    ) { entry in
+                        let index = entry.position
+                        let run = entry.value
                         ForEach(run) { point in
                             LineMark(
                                 x: .value("Period", point.id),

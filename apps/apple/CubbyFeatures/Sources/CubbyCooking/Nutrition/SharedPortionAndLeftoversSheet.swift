@@ -298,7 +298,7 @@ struct SharedPortionAndLeftoversSheet: View {
                         Image(.recipe)
                             .foregroundStyle(
                                 isSelected ? CubbyTokens.interaction : CubbyTokens.graphiteSecondary)
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack(spacing: CubbyTokens.Space.xs) {
                                 Text(prep.recipeName)
                                     .font(.subheadline.weight(.semibold))
@@ -367,7 +367,7 @@ struct SharedPortionAndLeftoversSheet: View {
                 Image(.history)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(cookedLine(details))
                         .font(.subheadline.weight(.medium))
                     if let note = details.cookNote.valueIfPresent ?? nil, !note.isEmpty {
@@ -385,7 +385,7 @@ struct SharedPortionAndLeftoversSheet: View {
 
             ForEach(details.portions, id: \.portionIdentity) { portion in
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(portion.eater.name)
                             .font(.subheadline)
                         Text(portionWhere(portion))
@@ -393,7 +393,7 @@ struct SharedPortionAndLeftoversSheet: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                     Spacer(minLength: CubbyTokens.Space.sm)
-                    VStack(alignment: .trailing, spacing: 2) {
+                    VStack(alignment: .trailing, spacing: CubbyTokens.Space.xs) {
                         Text(ValueFormat.amount(unit: portion.amount.unit, value: portion.amount.value))
                             .font(.subheadline.monospacedDigit())
                         Text(portion.intakeState.label)
@@ -453,7 +453,7 @@ struct SharedPortionAndLeftoversSheet: View {
         ].compactMap { $0 }
         return WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             ForEach(items, id: \.0) { label, value in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(label)
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -490,7 +490,7 @@ struct SharedPortionAndLeftoversSheet: View {
             }
             if let balance = batchBalance {
                 let left = balance.left
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if balance.batch.upper == nil, left.upper == nil {
                         ProgressMeter(
                             fraction: min(max(1 - left.lower / balance.batch.lower, 0), 1), variant: .block)
@@ -553,7 +553,7 @@ struct SharedPortionAndLeftoversSheet: View {
                         editPortions(texts)
                     }
                 )
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack(spacing: CubbyTokens.Space.sm) {
                         Text(person.name)
                             .font(.subheadline.weight(.semibold))
@@ -564,8 +564,8 @@ struct SharedPortionAndLeftoversSheet: View {
                                 .keyboardType(.decimalPad)
                             #endif
                             .frame(width: 84)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(
                                 CubbyTokens.well,
                                 in: RoundedRectangle(cornerRadius: CubbyTokens.Radius.well))
@@ -588,7 +588,7 @@ struct SharedPortionAndLeftoversSheet: View {
                                 "Calories are unavailable for this portion. You can still save the amount.")
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
 
             Toggle("Mark all portions eaten", isOn: $confirmed)

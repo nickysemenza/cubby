@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import Foundation
 import SwiftUI
@@ -101,7 +102,7 @@ struct DiaryEntryReviewManualFields: View {
 
     private func nutrientField(_ item: NutrientCatalogItem) -> some View {
         let label = "\(item.label) (\(item.unit))"
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(label)
                 .font(.subheadline)
             TextField(

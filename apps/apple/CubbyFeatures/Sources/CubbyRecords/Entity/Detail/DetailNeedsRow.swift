@@ -79,7 +79,7 @@ struct DetailNeedsRow: View {
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
                 .cubbyIconSlot(relativeTo: .footnote)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text("Needs you")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -100,7 +100,8 @@ struct DetailNeedsRow: View {
     }
 
     @ViewBuilder private var items: some View {
-        ForEach(Array(needs.enumerated()), id: \.offset) { _, item in
+        ForEach(needs.stableKeyed { "\($0.entity?.rawValue ?? ""):\($0.id ?? ""):\($0.title)" }) { entry in
+            let item = entry.value
             if let entity = item.entity, let id = item.id {
                 let ref = RecordReference(entity: entity, id: id, title: item.title)
                 NavigationLink(value: ref.route) { needLabel(item, linked: true) }
@@ -115,7 +116,7 @@ struct DetailNeedsRow: View {
                 open(check)
             } label: {
                 HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Label(check.label, icon: .warning)
                             .font(.subheadline)
                         Text(check.detail)
@@ -141,7 +142,7 @@ struct DetailNeedsRow: View {
     }
 
     private func needLabel(_ item: DetailDisplayRow, linked: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(item.title).font(.subheadline)
                 .foregroundStyle(linked ? CubbyTokens.interaction : CubbyTokens.foreground)
             if let subtitle = item.subtitle, !subtitle.isEmpty {
@@ -174,7 +175,7 @@ struct DetailQualityFoot: View {
             if let passed = value["passed"]?.doubleValue, let missing = value["missing"]?.doubleValue {
                 words.append("\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))")
             }
-            if value["status"]?.stringValue == "defect" { words.append("Defect") }
+            if value["status"]?.stringValue == "defect" { words.append("Problem") }
         } else if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
             words = ["All exempt"]
         } else if let status = value["status"]?.stringValue {

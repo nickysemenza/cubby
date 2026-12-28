@@ -328,7 +328,7 @@ private struct GlanceRecordsCell: View {
 
     private func link<Label: View>(_ route: Route, @ViewBuilder label: () -> Label) -> some View {
         NavigationLink(value: route) {
-            VStack(alignment: .leading, spacing: 2) { label() }
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) { label() }
                 .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
                 .contentShape(Rectangle())
         }

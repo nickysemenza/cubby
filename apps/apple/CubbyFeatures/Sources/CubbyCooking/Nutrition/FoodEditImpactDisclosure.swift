@@ -35,7 +35,7 @@ struct FoodEditImpactDisclosure: View {
 
     @ViewBuilder private var content: some View {
         if let impact {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 LabeledContent("Direct servings", value: impact.totalDirectServings.formatted())
                 ForEach(impact.affectedMembers, id: \.eater.id) { member in
                     LabeledContent(member.eater.name, value: member.servings.formatted())

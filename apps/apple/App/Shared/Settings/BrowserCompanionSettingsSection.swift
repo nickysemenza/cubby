@@ -70,7 +70,7 @@ struct BrowserCompanionSettingsSection: View {
 
     private func grantRow(_ grant: BrowserCompanionGrantSummary) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(grant.deviceLabel)
                 Text(Self.grantDetail(grant))
                     .font(.cubbyLabel)

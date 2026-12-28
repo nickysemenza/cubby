@@ -11,6 +11,7 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
+import { NoneValue } from "~/ui/primitives/none-value";
 
 import type { ReportBudget } from "./project-report";
 import { comparedRange } from "./report-figures";
@@ -24,7 +25,7 @@ const COST_COLUMNS = [
   ["tools", "Tools"],
 ] as const;
 
-const NONE = <span className="text-muted-foreground">–</span>;
+const NONE = <NoneValue />;
 
 /** Whole dollars, with the exact amount on hover. */
 const amount = (value: number, className?: string) => (

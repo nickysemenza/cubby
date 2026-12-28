@@ -320,7 +320,7 @@ extension FieldEnvelopePresentation {
         case "complete": "Done"
         case "complete_with_exceptions": "Done with exceptions"
         case "needs_data": "Needs you"
-        case "defect": "Stuck"
+        case "defect": "Problem"
         case "not_assessed": "Waiting"
         default: "Unsupported quality: \(status)"
         }

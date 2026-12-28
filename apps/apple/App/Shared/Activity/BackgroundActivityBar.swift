@@ -48,9 +48,9 @@ struct BackgroundActivityBar: View {
     }
 
     @ViewBuilder private func expandedLabel(_ primary: BackgroundActivity) -> some View {
-        HStack(spacing: 10) {
+        HStack(spacing: CubbyTokens.Space.sm) {
             progressIndicator
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(primary.title).font(.subheadline.weight(.medium)).lineLimit(1)
                 if visible.count > 1 {
                     Text("\(visible.count) tasks")
@@ -66,7 +66,7 @@ struct BackgroundActivityBar: View {
                 .foregroundStyle(.tertiary)
                 .accessibilityHidden(true)
         }
-        .padding(.horizontal, 4)
+        .padding(.horizontal, CubbyTokens.Space.xs)
     }
 
     @ViewBuilder private var progressIndicator: some View {
@@ -75,7 +75,8 @@ struct BackgroundActivityBar: View {
                 .cubbyIconSlot(width: 28)
                 .animation(reduceMotion ? nil : .default, value: aggregateProgress)
         } else {
-            ProgressView().cubbyIconSlot(width: 28)
+            LoadingIndicator.spinner(label: "Activity in progress", controlSize: .regular)
+                .cubbyIconSlot(width: 28)
         }
     }
 

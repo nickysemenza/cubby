@@ -29,6 +29,7 @@ import {
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
 import { KeyNumbers } from "~/ui/domain/key-numbers";
+import { RecordDetail } from "~/ui/domain/record-list";
 import { ExternalLinkIcon } from "~/ui/icons/external-link.gen";
 import { buttonVariants } from "~/ui/primitives/button";
 import { Button } from "~/ui/primitives/button";
@@ -363,21 +364,34 @@ export function ReportBlocks({
             );
           case "chart":
             return <Chart key={key} block={block} />;
-          case "table":
-            return (
+          case "table": {
+            const tableSection = (
               <section
-                key={key}
                 aria-label={block.title}
                 className={cn(
-                  block.title && "mt-2 border-t border-border pt-2",
+                  !block.disclosureLabel &&
+                    block.title &&
+                    "mt-2 border-t border-border pt-2",
                 )}
               >
-                {block.title && (
+                {!block.disclosureLabel && block.title && (
                   <Eyebrow className="mb-1">{block.title}</Eyebrow>
                 )}
                 <Table block={block} />
               </section>
             );
+            return block.disclosureLabel ? (
+              <RecordDetail
+                key={key}
+                summary={block.disclosureLabel}
+                keepFolded
+              >
+                {tableSection}
+              </RecordDetail>
+            ) : (
+              <div key={key}>{tableSection}</div>
+            );
+          }
           case "note":
             return (
               <Description

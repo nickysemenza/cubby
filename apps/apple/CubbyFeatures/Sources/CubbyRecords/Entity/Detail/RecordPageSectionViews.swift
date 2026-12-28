@@ -88,7 +88,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                             Text(section.title)
                                 .font(place == .side ? .subheadline.weight(.semibold) : .headline)
@@ -232,9 +232,12 @@ struct RecordPageFiguresView: View {
         switch figure.kind {
         case .fields(let keys):
             if descriptor.key == .run && keys.first == "chargedCost" {
+                let value = RunFieldPresentation.aiCostLabel(in: row.raw)
                 return ResolvedFigureReading(
-                    value: RunFieldPresentation.aiCostLabel(in: row.raw),
-                    context: figure.qualifier, isLoading: false, isError: false)
+                    value: value,
+                    context: RecordPageFigureFormatting.visibleContext(
+                        value: value, context: figure.qualifier),
+                    isLoading: false, isError: false)
             }
             let field = keys.first.flatMap(descriptor.field)
             let valueText: String = {
@@ -246,7 +249,10 @@ struct RecordPageFiguresView: View {
                 return EntityFieldValue.text(in: row.raw, field: field, surface: "detail") ?? "—"
             }()
             return ResolvedFigureReading(
-                value: valueText, context: figure.qualifier, isLoading: false, isError: false)
+                value: valueText,
+                context: RecordPageFigureFormatting.visibleContext(
+                    value: valueText, context: figure.qualifier),
+                isLoading: false, isError: false)
 
         case .records:
             return reading(figure) { $0.count.map { ValueFormat.count($0) } }
@@ -269,14 +275,16 @@ struct RecordPageFiguresView: View {
         let load = loadOf(figure.outputKey) ?? .pending
         let value = value(load)
         return ResolvedFigureReading(
-            value: value, context: context ?? figure.qualifier,
+            value: value,
+            context: RecordPageFigureFormatting.visibleContext(
+                value: value, context: context ?? figure.qualifier),
             isLoading: value == nil && load.state == .pending, isError: load.state == .error)
     }
 
     @ViewBuilder
     private func compactFigureItem(_ figure: RecordPageFigure) -> some View {
         let reading = reading(for: figure)
-        let body = VStack(alignment: .leading, spacing: 2) {
+        let body = VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(figure.title)
                 .font(.caption)
                 .foregroundStyle(
@@ -286,8 +294,7 @@ struct RecordPageFiguresView: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             if reading.isLoading {
-                ProgressView()
-                    .controlSize(.small)
+                LoadingIndicator.spinner(label: "Loading \(figure.title)")
                     .frame(minHeight: 20, alignment: .leading)
             } else if isLiveWallTime(figure) {
                 RunLiveWallTimeText(row: row, font: .headline, color: CubbyTokens.foreground)
@@ -406,7 +413,7 @@ struct RecordPageFiguresView: View {
     }
 
     private func figureHeading(_ figure: RecordPageFigure, subtext: String?) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(figure.title)
                 .font(.subheadline)
                 .foregroundStyle(
@@ -431,9 +438,10 @@ private struct SpendMiniSparkline: View {
     }
 
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
+        HStack(alignment: .bottom, spacing: CubbyTokens.Space.xs) {
             ForEach(points) { point in
                 let fraction = max(0, (point.value ?? 0) / maxValue)
+                // token-ok: micro-geometry corner radius smaller than chip token
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(fraction > 0 ? CubbyTokens.info : CubbyTokens.well)
                     .frame(maxWidth: .infinity)
@@ -458,6 +466,9 @@ struct RecordPageSectionView: View {
     let quality: DetailQualityModel?
     let reportBatch: ReportBatchModel?
     let runSession: RunConsoleSession?
+    var runCommands: [RunCommand] = []
+    var busyRunCommandID: String? = nil
+    var onRunCommand: ((RunCommand) -> Void)? = nil
     /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
     var factSlice: Range<Int>? = nil
     var showsUnrecordedSummary = true
@@ -721,7 +732,7 @@ struct RecordPageSectionView: View {
                                     : CubbyTokens.interaction
                             )
                             .padding(.horizontal, CubbyTokens.Space.xs)
-                            .padding(.vertical, 3)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(
                                 RoundedRectangle(
                                     cornerRadius: CubbyTokens.Radius.chip, style: .continuous
@@ -980,10 +991,15 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private var runWorkSection: some View {
         let purpose = row.raw["purpose"]?.stringValue ?? ""
+        let status = row.raw["status"]?.stringValue ?? ""
         let isLive = section.opening == .live
         let isEnded = RunWorkPresentation.isEnded(in: row.raw)
-        let failureNotice = RunWorkPresentation.failureNotice(in: row.raw)
-        let stallNotice = RunFieldPresentation.stallNotice(in: row.raw)
+        let workNotices = RunWorkPresentation.pageNotices(
+            runID: row.id,
+            in: row.raw,
+            commands: runCommands,
+            busyCommandID: busyRunCommandID,
+            onCommand: onRunCommand)
         let showsPhotoProgress = RunWorkPresentation.shouldShowPhotoProgress(
             in: row.raw, review: runSession?.review)
         let photos = runSession.map(RunPhotoReview.init(session:)) ?? .pending
@@ -992,7 +1008,8 @@ struct RecordPageSectionView: View {
         // A finished photo run says nothing about its photos until its review has answered.
         let awaitsPhotos = RunWorkPresentation.awaitsPhotoReview(in: row.raw)
         let photosFailed = awaitsPhotos && photos == .failed
-        let showsRepairLink = purpose == "purchase_repair"
+        // When `needs_review`, the repair notice at the top of the page already carries its action.
+        let showsRepairLink = purpose == "purchase_repair" && status != "needs_review"
         let declaredDraws =
             descriptor.presentation.page.sections.first(where: { $0.id == section.id })?.draws ?? []
         let orderedSlots = RunWorkPresentation.orderedWorkSlots(
@@ -1011,114 +1028,101 @@ struct RecordPageSectionView: View {
         let isStillLoading =
             (reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false)
             || (awaitsPhotos && photos == .pending)
-        let hasWorkContent =
-            failureNotice != nil
-            || stallNotice != nil
-            || showsPhotoProgress
+        let outcome =
+            (!showsPhotoProgress && emptyPhotoBatchMessage == nil && !photosFailed
+                && !showsRepairLink && visibleSlots.isEmpty && !isStillLoading)
+            ? RunWorkPresentation.emptyWorkOutcome(in: row.raw)
+            : nil
+        let hasBodyContent =
+            showsPhotoProgress
             || emptyPhotoBatchMessage != nil
             || photosFailed
             || showsRepairLink
             || !visibleSlots.isEmpty
+            || isStillLoading
+            || outcome != nil
+            || failureMessage != nil
 
-        RecordPageSectionFrame(
-            section: section,
-            place: place,
-            countText: countText,
-            summaryLine: summaryLine,
-            isExpanded: isExpanded,
-            failureMessage: failureMessage,
-            onRetry: retryAction,
-            loadsItself: true
-        ) {
-            EmptyView()
-        } content: {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-                // 1. Needs you: failure notice first (sentence case), then stuck/waiting, then open work.
-                if let failureNotice {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Label(failureNotice.title, icon: .warning)
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(CubbyTokens.destructive)
-                        if let detail = failureNotice.detail {
-                            Text(detail)
-                                .font(.caption)
+        Group {
+            if hasBodyContent {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    EmptyView()
+                } content: {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                        ForEach(openWorkSlots, id: \.self) { slot in
+                            reportSlot(slot, hidesWhenEmpty: true) {
+                                RunWorkPresentation.filterWorkReport(
+                                    slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                            }
+                        }
+
+                        // Current work: photo processing (only when active or has photos), repair
+                        // link, and filtered work slots (never `run.results` or execution IDs).
+                        if showsPhotoProgress {
+                            if let runSession {
+                                RunPhotoProgressContent(runID: row.id, session: runSession)
+                            }
+                            handoffRow(
+                                label: "Review photo groups on web",
+                                sectionKey: RecordSectionKey.Run.work
+                            )
+                        } else if let emptyPhotoBatchMessage {
+                            Text(emptyPhotoBatchMessage)
+                                .font(.subheadline)
                                 .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("run.work.emptyPhotoBatch")
+                        } else if photosFailed {
+                            InlineLoadFailure(message: "Couldn’t load this run’s photos.") {
+                                onChanged()
+                            }
+                            .accessibilityIdentifier("run.work.photosFailed")
+                        }
+
+                        if showsRepairLink {
+                            handoffRow(
+                                label: "Open browser repair on web",
+                                sectionKey: RecordSectionKey.Run.work
+                            )
+                        }
+
+                        ForEach(currentWorkSlots, id: \.self) { slot in
+                            reportSlot(slot, hidesWhenEmpty: true) {
+                                RunWorkPresentation.filterWorkReport(
+                                    slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
+                            }
+                        }
+
+                        if isStillLoading {
+                            LoadingIndicator(label: "Loading run work")
+                        }
+
+                        if let outcome {
+                            Text(outcome)
+                                .font(.subheadline)
+                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .accessibilityIdentifier("run.work.outcome")
                         }
                     }
-                    .padding(CubbyTokens.Space.sm)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        RoundedRectangle(cornerRadius: CubbyTokens.Radius.well, style: .continuous)
-                            .fill(CubbyTokens.destructiveSurface)
-                    )
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("run.work.failureNotice")
                 }
-
-                if let stallNotice {
-                    RunStallBannerView(notice: stallNotice)
-                }
-
-                ForEach(openWorkSlots, id: \.self) { slot in
-                    reportSlot(slot, hidesWhenEmpty: true) {
-                        RunWorkPresentation.filterWorkReport(
-                            slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                    }
-                }
-
-                // 2. Current work: photo processing (only when active or has photos), repair link,
-                // and filtered work slots (never `run.results`, execution IDs, or empty states).
-                if showsPhotoProgress {
-                    if let runSession {
-                        RunPhotoProgressContent(runID: row.id, session: runSession)
-                    }
-                    handoffRow(
-                        label: "Review photo groups on web",
-                        sectionKey: RecordSectionKey.Run.work
-                    )
-                } else if let emptyPhotoBatchMessage {
-                    Text(emptyPhotoBatchMessage)
-                        .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("run.work.emptyPhotoBatch")
-                } else if photosFailed {
-                    InlineLoadFailure(message: "Couldn’t load this run’s photos.") { onChanged() }
-                        .accessibilityIdentifier("run.work.photosFailed")
-                }
-
-                if showsRepairLink {
-                    handoffRow(
-                        label: "Open browser repair on web",
-                        sectionKey: RecordSectionKey.Run.work
-                    )
-                }
-
-                ForEach(currentWorkSlots, id: \.self) { slot in
-                    reportSlot(slot, hidesWhenEmpty: true) {
-                        RunWorkPresentation.filterWorkReport(
-                            slot: slot, report: $0, isLive: isLive, isEnded: isEnded)
-                    }
-                }
-
-                if isStillLoading {
-                    LoadingIndicator(label: "Loading run work")
-                }
-
-                // 3. Outcome: one-line outcome when finished work is empty (`report:run.import-purchases`
-                // inside `currentWorkSlots` already renders affected purchases when present).
-                if !hasWorkContent && !isStillLoading,
-                    let outcome = RunWorkPresentation.emptyWorkOutcome(in: row.raw)
-                {
-                    Text(outcome)
-                        .font(.subheadline)
-                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .accessibilityIdentifier("run.work.outcome")
-                }
+            } else {
+                // Notices published to the page's top slot leave no empty Work frame behind.
+                Color.clear
+                    .frame(width: 0, height: 0)
+                    .accessibilityHidden(true)
             }
         }
+        .recordPageNotices(workNotices)
     }
 
     @ViewBuilder
@@ -1299,7 +1303,7 @@ struct RecordPageSectionView: View {
                         Text("All \(ValueFormat.count(total)) →")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(CubbyTokens.interaction)
-                            .padding(.vertical, 2)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -1335,7 +1339,7 @@ struct RecordPageSectionView: View {
                 .font(.caption.weight(.medium))
                 .foregroundStyle(CubbyTokens.interaction)
                 .buttonStyle(.plain)
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
                 .accessibilityIdentifier("recordPage.photos.showAll")
             }
         } content: {
@@ -1473,7 +1477,7 @@ struct RecordPageSectionView: View {
             .font(.caption.weight(.medium))
             .foregroundStyle(CubbyTokens.interaction)
             .buttonStyle(.plain)
-            .padding(.vertical, 2)
+            .padding(.vertical, CubbyTokens.Space.xs)
             .accessibilityLabel("View all \(section.title.lowercased())")
             .accessibilityIdentifier("recordPage.viewAll.\(section.id)")
         }
@@ -1709,7 +1713,7 @@ struct RecordPhotosSheet: View {
         Button {
             selectedPhoto = Selection(id: photo.id, cutout: useCutout)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 PhotoAttachmentImage(photo: asset, renderedWidth: 120, contentMode: .fit)
                     .aspectRatio(1, contentMode: .fit)
                     .frame(maxWidth: .infinity)
@@ -1718,10 +1722,10 @@ struct RecordPhotosSheet: View {
                         if isCover {
                             Text("Cover")
                                 .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(CubbyTokens.inset, in: Capsule())
-                                .padding(3)
+                                .padding(.horizontal, CubbyTokens.Space.xs)
+                                .padding(.vertical, CubbyTokens.Space.xs)
+                                .background(CubbyTokens.well, in: Capsule())
+                                .padding(CubbyTokens.Space.xs)
                         }
                     }
                     .clipShape(

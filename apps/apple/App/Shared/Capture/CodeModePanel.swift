@@ -96,7 +96,7 @@ struct CodeModePanel: View {
     ) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
             Image(symbol).foregroundStyle(CubbyTokens.graphiteSecondary)
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(title)
                     .font(.cubbyTitle)
                     .foregroundStyle(CubbyTokens.foreground)

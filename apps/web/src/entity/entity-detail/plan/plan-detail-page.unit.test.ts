@@ -331,6 +331,32 @@ describe("planDetailPage", () => {
     expect(planned.more[0]).toEqual({ kind: "section", id: "e", title: "e" });
     expect(planned.linkTargets.e?.place).toBe("tab");
   });
+
+  it("keeps an empty answer report section visible in the main column", () => {
+    const page = syntheticPage([
+      {
+        kind: "report",
+        id: "attempts",
+        title: "Attempts",
+        weight: "answer",
+        report: "imageJob.attempts",
+      },
+      {
+        kind: "report",
+        id: "extra",
+        title: "Extra",
+        weight: "content",
+        report: "image.associations",
+      },
+    ]);
+    const planned = plan(page, {
+      "report:imageJob.attempts": { state: "empty" },
+      "report:image.associations": { state: "empty" },
+    });
+    expect(ids(planned.main)).toEqual(["attempts"]);
+    expect(planned.linkTargets.attempts?.place).toBe("main");
+    expect(planned.linkTargets.extra?.place).toBe("hidden");
+  });
 });
 
 it("links only to sections the entity has", () => {

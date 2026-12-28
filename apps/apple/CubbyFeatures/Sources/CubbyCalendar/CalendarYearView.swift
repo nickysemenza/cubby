@@ -94,9 +94,10 @@ struct CalendarShadeBar: View {
     @ViewBuilder
     private var legend: some View {
         if shade != .events {
-            HStack(spacing: 3) {
+            HStack(spacing: CubbyTokens.Space.xs) {
                 Text("Less").font(.caption2).foregroundStyle(CubbyTokens.graphiteSecondary)
                 ForEach(1...CubbyTokens.heatStepCount, id: \.self) { step in
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     RoundedRectangle(cornerRadius: 2)
                         .fill(
                             shade.color.opacity(
@@ -266,7 +267,7 @@ struct CalendarYearGrid: View {
                     .lineLimit(2)
                 Spacer(minLength: 0)
             }
-            .padding(2)
+            .padding(CubbyTokens.Space.xs)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             // Heat over the opaque Sheet: a second `.background` would sit beneath it and never show.
             .background {
@@ -408,16 +409,18 @@ struct CalendarMiniYear: View {
             : place.day.flatMap { day in
                 window.entries(on: day, where: model.isVisible).first { $0.kind == .event }
             }
+        // token-ok: micro-geometry corner radius smaller than chip token
         return RoundedRectangle(cornerRadius: 2)
             .fill(fill)
             .overlay(alignment: .bottom) {
                 if let event {
                     let color = CalendarEventAccent(calendars: event.eventCalendars).tint
-                    Capsule().fill(color).frame(width: 7, height: 2).padding(.bottom, 2)
+                    Capsule().fill(color).frame(width: 7, height: 2).padding(.bottom, CubbyTokens.Space.xs)
                 }
             }
             .overlay {
                 if isToday {
+                    // token-ok: micro-geometry corner radius smaller than chip token
                     RoundedRectangle(cornerRadius: 2).strokeBorder(CubbyTokens.cta, lineWidth: 1.5)
                 }
             }

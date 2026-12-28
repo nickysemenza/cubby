@@ -12,14 +12,17 @@ import { selectControlOptions } from "@cubby/schemas/select-control-options";
 import type { CrossPlatformIconName } from "@cubby/schemas/values/icons";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useNavigate } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useMemo, useState, type ReactNode } from "react";
 
+import { ProjectExpenseAnalytics } from "~/domains/expense/ui/expense-analytics-view";
 import { ContributionGapsTable } from "~/domains/finance/ui/household-contribution-format";
 import { EntityIdentityMark } from "~/entity/components/entity-identity-mark";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
+import type { DetailSlotComponent } from "~/entity/entity-detail/detail-slots";
 import { RecordStatus } from "~/entity/entity-detail/generic-entity-summary";
-import type { EntitySummaryComponent } from "~/entity/entity-detail/summary-contract";
+import { recordSectionLink } from "~/entity/entity-detail/plan/record-section-link";
 import {
   EntityDisplayImagesProvider,
   useEntityDisplayImage,
@@ -32,6 +35,7 @@ import { image } from "~/integrations/tanstack-query/generated/domains/image.gen
 import { project } from "~/integrations/tanstack-query/generated/domains/project.gen";
 import { formatDateSpan } from "~/lib/date-span";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import {
   formatCount,
   formatCurrency,
@@ -44,12 +48,15 @@ import {
   StaticTable,
   type StaticTableColumn,
 } from "~/ui/data-ink/table/static-table";
-import { AttributeIcon } from "~/ui/domain/attribute-icon";
+import { KeyNumbers, type KeyNumber } from "~/ui/domain/key-numbers";
+import { type PhoneRow, PhoneRows } from "~/ui/domain/phone-rows";
 import { StateBadge } from "~/ui/domain/state-badge";
 import { Picker } from "~/ui/forms/picker";
 import { ProjectIcon } from "~/ui/icons/project.gen";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
+import { NoneValue } from "~/ui/primitives/none-value";
 import { Skeleton } from "~/ui/primitives/skeleton";
 import {
   DisclosureBody,
@@ -62,7 +69,6 @@ import { parseProjectNotes } from "./project-notes-parser";
 import { ProjectReport } from "./report/project-report";
 import type { TimelineRow } from "./report/timeline";
 
-type SummaryMode = "report" | "financials";
 type BreakdownAxis = "phase" | "costType";
 type SpendBasis = "actual" | "committed";
 
@@ -411,50 +417,6 @@ function Segmented<V extends string>({
   );
 }
 
-function Figure({
-  label,
-  icon,
-  value,
-  hint,
-  tone,
-}: {
-  label: string;
-  /** The figure's muted attribute icon beside its label. */
-  icon: CrossPlatformIconName;
-  value: string;
-  hint?: ReactNode;
-  tone?: "destructive" | "muted";
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-1 px-4 first:pl-0">
-      <span className="flex min-w-0 items-center gap-1">
-        <AttributeIcon name={icon} />
-        <Eyebrow as="span">{label}</Eyebrow>
-      </span>
-      <span
-        className={cn(
-          "font-mono text-xl font-normal tabular-nums",
-          tone === "destructive" && "text-destructive",
-          tone === "muted" && "text-muted-foreground",
-        )}
-      >
-        {value}
-      </span>
-      {hint != null && (
-        <span className="text-xs text-muted-foreground">{hint}</span>
-      )}
-    </div>
-  );
-}
-
-function HairlineStrip({ children }: { children: ReactNode }) {
-  return (
-    <div className="grid grid-cols-2 gap-y-4 divide-border border-y border-border py-4 sm:flex sm:divide-x">
-      {children}
-    </div>
-  );
-}
-
 function StackedBar({
   segments,
   scale,
@@ -516,18 +478,37 @@ function StackedBar({
           return parts;
         })}
       </div>
-      {marker != null && marker > 0 && (
-        <span
-          aria-hidden
-          className="absolute top-0 bottom-0 flex flex-col items-center"
-          style={{ left: `${Math.min(100, share(marker))}%` }}
-        >
-          <span className="-translate-x-1/2 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums">
-            Estimate {money(marker)}
-          </span>
-          <span className="w-px flex-1 bg-foreground" />
-        </span>
-      )}
+      {marker != null &&
+        marker > 0 &&
+        (() => {
+          const pos = Math.min(100, share(marker));
+          return (
+            <span
+              aria-hidden
+              className="pointer-events-none absolute top-0 bottom-0 w-0"
+              style={{ left: `${pos}%` }}
+            >
+              <span
+                className={cn(
+                  "absolute top-0 font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums",
+                  pos > 85
+                    ? "right-0"
+                    : pos < 15
+                      ? "left-0"
+                      : "left-0 -translate-x-1/2",
+                )}
+              >
+                Estimate {money(marker)}
+              </span>
+              <span
+                className={cn(
+                  "absolute top-4 bottom-0 w-px bg-foreground",
+                  pos >= 100 ? "-translate-x-full" : "-translate-x-1/2",
+                )}
+              />
+            </span>
+          );
+        })()}
     </div>
   );
 }
@@ -541,9 +522,7 @@ function FundedSplit({ data }: { data: ProjectContributionOut }) {
     funders.reduce((sum, row) => sum + row.initiallyFunded, 0) +
     Math.max(0, unattributed);
   if (total <= 0)
-    return (
-      <span className="text-sm text-muted-foreground">No funding recorded</span>
-    );
+    return <EmptyState size="inline">No funding recorded.</EmptyState>;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex h-2 w-full overflow-hidden rounded-chip bg-progress-track">
@@ -637,24 +616,6 @@ function VendorRows({ analytics }: { analytics: ExpenseAnalyticsOut }) {
       label={`Spend by vendor, ${money(analytics.summary.net)} net`}
       rows={items}
     />
-  );
-}
-
-function VendorBreakdown({ analytics }: { analytics: ExpenseAnalyticsOut }) {
-  if (analytics.byVendor.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3" aria-label="Where the money went">
-      <SectionHeading
-        aside={
-          <span className="font-mono text-xs text-muted-foreground tabular-nums">
-            {money(analytics.summary.net)} net
-          </span>
-        }
-      >
-        Where the money went
-      </SectionHeading>
-      <VendorRows analytics={analytics} />
-    </section>
   );
 }
 
@@ -783,57 +744,61 @@ function SubFact({ label, value }: { label: string; value: ReactNode }) {
   );
 }
 
-function CostTypeBars({ analytics }: { analytics: ExpenseAnalyticsOut }) {
-  const rows = costTypeSegments(analytics);
-  const peak = Math.max(0, ...rows.map((row) => row.value + row.committed));
-  if (rows.length === 0) return null;
-  return (
-    <section className="flex flex-col gap-3" aria-label="By cost type">
-      <SectionHeading>By cost type</SectionHeading>
-      <div className="grid grid-cols-[minmax(0,7rem)_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 text-sm">
-        {rows.map((row) => (
-          <div
-            key={row.id}
-            className="col-span-3 grid grid-cols-subgrid items-center"
-          >
-            <span className="truncate">{row.label}</span>
-            <span className="flex h-1.5 overflow-hidden rounded-[1.5px] bg-progress-track">
-              <span
-                className="h-full"
-                style={{
-                  width: `${peak > 0 ? (row.value / peak) * 100 : 0}%`,
-                  backgroundColor: row.color,
-                }}
-              />
-              <span
-                className="h-full opacity-45"
-                style={{
-                  width: `${peak > 0 ? (row.committed / peak) * 100 : 0}%`,
-                  backgroundColor: row.color,
-                }}
-              />
-            </span>
-            <span className="text-right font-mono tabular-nums">
-              {columnMoney(row.value)}
-              {row.committed > 0 && (
-                <span className="text-muted-foreground">
-                  {" "}
-                  + {columnMoney(row.committed)}
-                </span>
-              )}
-            </span>
-          </div>
-        ))}
-      </div>
-    </section>
-  );
-}
-
 function ContributionTable({ data }: { data: ProjectContributionOut }) {
+  const mobile = useIsMobile();
+  const [asTable, setAsTable] = useState(false);
   const rows = contributionRows(data);
   const unattributed =
     data.unattributedInitialFunding !== 0 || data.unattributedConsumption !== 0;
   if (rows.length === 0 && !unattributed && data.gaps.length === 0) return null;
+  const tableRows = [
+    ...rows.map((row) => ({
+      kind: "party" as const,
+      id: row.id,
+      name: row.name,
+      funded: row.funded,
+      consumed: row.consumed,
+    })),
+    ...(unattributed
+      ? [
+          {
+            kind: "unattributed" as const,
+            id: "__unattributed__",
+            name: "Unattributed",
+            funded: data.unattributedInitialFunding,
+            consumed: data.unattributedConsumption,
+          },
+        ]
+      : []),
+  ];
+  const phoneRows: PhoneRow[] = tableRows.map((row) => {
+    const difference = row.funded - row.consumed;
+    return {
+      kind: "row",
+      id: row.id,
+      title:
+        row.kind === "party" ? (
+          <EntityRefLink entity="ledgerParty" id={row.id} name={row.name} />
+        ) : (
+          <span className="text-muted-foreground">{row.name}</span>
+        ),
+      detail: [
+        { id: "funded", node: `Funded ${columnMoney(row.funded)}` },
+        { id: "consumed", node: `Consumed ${columnMoney(row.consumed)}` },
+      ],
+      trailing:
+        row.kind === "unattributed" ? null : (
+          <span
+            className={cn(
+              "font-mono tabular-nums",
+              difference === 0 && "text-muted-foreground",
+            )}
+          >
+            {`${difference > 0 ? "+" : ""}${columnMoney(difference)}`}
+          </span>
+        ),
+    };
+  });
   return (
     <section
       className="flex flex-col gap-3"
@@ -848,97 +813,71 @@ function ContributionTable({ data }: { data: ProjectContributionOut }) {
       >
         Who funded and consumed it
       </SectionHeading>
-      <StaticTable
-        aria-label="Funded against consumed"
-        className="text-sm"
-        rows={[
-          ...rows.map((row) => ({
-            kind: "party" as const,
-            id: row.id,
-            name: row.name,
-            funded: row.funded,
-            consumed: row.consumed,
-          })),
-          ...(unattributed
-            ? [
-                {
-                  kind: "unattributed" as const,
-                  id: "__unattributed__",
-                  name: "Unattributed",
-                  funded: data.unattributedInitialFunding,
-                  consumed: data.unattributedConsumption,
-                },
-              ]
-            : []),
-        ]}
-        rowKey={(row) => row.id}
-        rowClassName={(row) =>
-          row.kind === "unattributed" ? "text-muted-foreground" : undefined
-        }
-        columns={
-          [
-            {
-              id: "party",
-              header: "Party",
-              cellClassName: "min-w-0",
-              cell: (row) =>
-                row.kind === "party" ? (
-                  <EntityRefLink
-                    entity="ledgerParty"
-                    id={row.id}
-                    name={row.name}
-                  />
-                ) : (
-                  row.name
-                ),
-            },
-            {
-              id: "funded",
-              header: "Funded",
-              numeric: true,
-              cell: (row) => columnMoney(row.funded),
-            },
-            {
-              id: "consumed",
-              header: "Consumed",
-              numeric: true,
-              cell: (row) => columnMoney(row.consumed),
-            },
-            {
-              id: "difference",
-              header: "Difference",
-              numeric: true,
-              cellProps: (row) => ({
-                className: cn(
-                  row.kind === "party" &&
-                    row.funded - row.consumed === 0 &&
-                    "text-muted-foreground",
-                ),
-              }),
-              cell: (row) => {
-                if (row.kind === "unattributed") return null;
-                const difference = row.funded - row.consumed;
-                return `${difference > 0 ? "+" : ""}${columnMoney(difference)}`;
+      {mobile && !asTable ? (
+        <PhoneRows
+          label="Funded against consumed"
+          rows={phoneRows}
+          onShowTable={() => setAsTable(true)}
+        />
+      ) : (
+        <StaticTable
+          aria-label="Funded against consumed"
+          className="text-sm"
+          rows={tableRows}
+          rowKey={(row) => row.id}
+          rowClassName={(row) =>
+            row.kind === "unattributed" ? "text-muted-foreground" : undefined
+          }
+          columns={
+            [
+              {
+                id: "party",
+                header: "Party",
+                cellClassName: "min-w-0",
+                cell: (row) =>
+                  row.kind === "party" ? (
+                    <EntityRefLink
+                      entity="ledgerParty"
+                      id={row.id}
+                      name={row.name}
+                    />
+                  ) : (
+                    row.name
+                  ),
               },
-            },
-          ] satisfies StaticTableColumn<
-            | {
-                kind: "party";
-                id: (typeof rows)[number]["id"];
-                name: string;
-                funded: number;
-                consumed: number;
-              }
-            | {
-                kind: "unattributed";
-                id: string;
-                name: string;
-                funded: number;
-                consumed: number;
-              }
-          >[]
-        }
-      />
+              {
+                id: "funded",
+                header: "Funded",
+                numeric: true,
+                cell: (row) => columnMoney(row.funded),
+              },
+              {
+                id: "consumed",
+                header: "Consumed",
+                numeric: true,
+                cell: (row) => columnMoney(row.consumed),
+              },
+              {
+                id: "difference",
+                header: "Difference",
+                numeric: true,
+                cellProps: (row) => ({
+                  className: cn(
+                    row.kind === "party" &&
+                      row.funded - row.consumed === 0 &&
+                      "text-muted-foreground",
+                  ),
+                }),
+                cell: (row) => {
+                  if (row.kind === "unattributed") return null;
+                  const difference = row.funded - row.consumed;
+                  return `${difference > 0 ? "+" : ""}${columnMoney(difference)}`;
+                },
+              },
+            ] satisfies StaticTableColumn<(typeof tableRows)[number]>[]
+          }
+        />
+      )}
       {data.gaps.length > 0 && (
         <div className="flex flex-col gap-1.5">
           <ContributionGapsTable gaps={data.gaps} />
@@ -958,73 +897,92 @@ function FinancialsMode({
   budgetNotes,
   model,
   analytics,
-  contribution,
 }: {
   budget: BudgetFigures | null;
   budgetNotes: ReactNode;
   model: ScheduleModel | null;
   analytics: ExpenseAnalyticsOut | undefined;
-  contribution: ProjectContributionOut | undefined;
 }) {
   const [axis, setAxis] = useState<BreakdownAxis>(
     model && model.subProjects.length > 0 ? "phase" : "costType",
   );
-  const [basis, setBasis] = useState<SpendBasis>("committed");
+  const [basis, setBasis] = useState<SpendBasis>("actual");
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const segments = useMemo(() => {
     if (axis === "phase" && model) return phaseSegments(model);
     return analytics ? costTypeSegments(analytics) : [];
   }, [axis, model, analytics]);
   const includeCommitted = basis === "committed";
-  const total = segments.reduce(
-    (sum, segment) =>
-      sum + segment.value + (includeCommitted ? segment.committed : 0),
+  const paidTotal = segments.reduce((sum, segment) => sum + segment.value, 0);
+  const committedTotal = segments.reduce(
+    (sum, segment) => sum + segment.committed,
     0,
   );
+  const total = paidTotal + (includeCommitted ? committedTotal : 0);
   const estimate = budget?.estimate ?? null;
   const scale = Math.max(total, estimate ?? 0);
   const focused = segments.find((segment) => segment.id === highlighted);
   const colorById = new Map(segments.map((s) => [s.id, s.color]));
 
+  const figureItems: KeyNumber[] = budget
+    ? [
+        {
+          id: "paid",
+          label: "Paid",
+          icon: budget.icons.actual,
+          value: money(budget.actual),
+          money: true,
+        },
+        {
+          id: "committed",
+          label: "Committed",
+          icon: budget.icons.committed,
+          value: money(budget.committed),
+          money: true,
+        },
+        {
+          id: "estimate",
+          label: "Estimate",
+          icon: budget.icons.estimate,
+          value: estimate == null ? <NoneValue /> : money(estimate),
+          context: upperHint(budget),
+          money: estimate != null,
+        },
+        ...(budget.credits > 0
+          ? [
+              {
+                id: "credits",
+                label: "Credits",
+                icon: budget.icons.credits,
+                value: money(-budget.credits),
+                money: true,
+                tone: "muted" as const,
+              },
+            ]
+          : []),
+        {
+          id: "remaining",
+          label: "Remaining",
+          icon: budget.icons.remaining,
+          value:
+            budget.remaining == null ? <NoneValue /> : money(budget.remaining),
+          money: budget.remaining != null,
+          tone:
+            budget.remaining != null && budget.remaining < 0
+              ? ("destructive" as const)
+              : undefined,
+        },
+      ]
+    : [];
+
   return (
-    <div className="flex flex-col gap-4">
-      {budget && (
-        <HairlineStrip>
-          <Figure
-            label="Recorded charges"
-            icon={budget.icons.actual}
-            value={money(budget.actual)}
-          />
-          <Figure
-            label="Estimate"
-            icon={budget.icons.estimate}
-            value={estimate == null ? "—" : money(estimate)}
-            hint={upperHint(budget)}
-          />
-          <Figure
-            label="Committed"
-            icon={budget.icons.committed}
-            value={money(budget.committed)}
-          />
-          {budget.credits > 0 && (
-            <Figure
-              label="Credits"
-              icon={budget.icons.credits}
-              value={money(-budget.credits)}
-              tone="muted"
-            />
-          )}
-          <Figure
-            label="Remaining"
-            icon={budget.icons.remaining}
-            value={budget.remaining == null ? "—" : money(budget.remaining)}
-            tone={
-              budget.remaining != null && budget.remaining < 0
-                ? "destructive"
-                : undefined
-            }
-          />
-        </HairlineStrip>
+    <div className="flex flex-col gap-6">
+      {figureItems.length > 0 && (
+        <KeyNumbers
+          layout="strip"
+          label="Project budget figures"
+          items={figureItems}
+        />
       )}
       {budgetNotes}
 
@@ -1044,22 +1002,25 @@ function FinancialsMode({
             value={basis}
             onChange={setBasis}
             options={[
-              { value: "actual", label: "Actual" },
-              { value: "committed", label: "+ Committed" },
+              { value: "actual", label: "Paid" },
+              { value: "committed", label: "Paid + Committed" },
             ]}
           />
         </div>
         <output className="font-mono text-sm tabular-nums" aria-live="polite">
           {focused ? (
             <>
-              {focused.label}: {money(focused.value)}
+              {focused.label}: {money(focused.value)} paid
               {includeCommitted && focused.committed > 0
-                ? ` + ${money(focused.committed)} committed`
+                ? ` · ${money(focused.committed)} committed`
                 : ""}
             </>
           ) : (
             <>
-              {money(total)}
+              {money(paidTotal)} paid
+              {includeCommitted && committedTotal > 0
+                ? ` · ${money(committedTotal)} committed`
+                : ""}
               <span className="text-muted-foreground">
                 {estimate != null
                   ? ` of ${money(estimate)} estimate`
@@ -1079,9 +1040,7 @@ function FinancialsMode({
             label={`${money(total)} against ${estimate != null ? money(estimate) : "no"} estimate`}
           />
         ) : (
-          <p className="text-sm text-muted-foreground">
-            No spend recorded yet.
-          </p>
+          <EmptyState size="inline">No spend recorded yet.</EmptyState>
         )}
         {segments.length > 0 && (
           <div className="flex flex-wrap gap-1.5">
@@ -1137,14 +1096,6 @@ function FinancialsMode({
           </EntityDisplayImagesProvider>
         </section>
       )}
-
-      {analytics && (
-        <div className="grid gap-8 md:grid-cols-2">
-          <CostTypeBars analytics={analytics} />
-          <VendorBreakdown analytics={analytics} />
-        </div>
-      )}
-      {contribution && <ContributionTable data={contribution} />}
     </div>
   );
 }
@@ -1186,12 +1137,10 @@ function recordedRows(model: ScheduleModel | null): TimelineRow[] {
   }));
 }
 
-/** Curated Project Summary: the report, or Financials (precision brief). */
-export const ProjectSummary: EntitySummaryComponent<"project"> = ({
-  record,
-  onOpenFullRecord,
-  fullRecordLinks,
-}) => {
+function useProjectFinancialData(
+  record: Parameters<DetailSlotComponent<"project">>[0]["record"],
+  options: { includePaid?: boolean } = {},
+) {
   const hydrated = useHydrated();
   const reports = useQuery({
     ...entityReport.getMany.queryOptions({
@@ -1214,7 +1163,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
       includeSubProjects: true,
       future: false,
     }),
-    enabled: hydrated,
+    enabled: hydrated && options.includePaid === true,
   });
   const contribution = useQuery({
     ...householdContribution.project.queryOptions({
@@ -1223,15 +1172,7 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
     }),
     enabled: hydrated,
   });
-  const report = useQuery({
-    ...project.projectReport.queryOptions({ projectId: record.id }),
-    enabled: hydrated,
-  });
 
-  const notes = useMemo(
-    () => parseProjectNotes(record.notes ?? ""),
-    [record.notes],
-  );
   const blocksOf = (slot: (typeof BUDGET_SLOTS)[number]) =>
     reports.data?.reports.find((entry) => entry.slot === slot)?.report.blocks ??
     [];
@@ -1266,7 +1207,42 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
         : null,
     [record.id, scheduleBlock, byProject, budgetBlocks],
   );
+  return {
+    hydrated,
+    reports,
+    analytics,
+    paid,
+    contribution,
+    budget,
+    budgetNotes,
+    scheduleBlock,
+    model,
+  };
+}
 
+/** One report view on the Project overview. */
+export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
+  record,
+}) => {
+  const navigate = useNavigate();
+  const {
+    hydrated,
+    reports,
+    paid,
+    contribution,
+    budget,
+    budgetNotes,
+    scheduleBlock,
+    model,
+  } = useProjectFinancialData(record, { includePaid: true });
+  const report = useQuery({
+    ...project.projectReport.queryOptions({ projectId: record.id }),
+    enabled: hydrated,
+  });
+  const notes = useMemo(
+    () => parseProjectNotes(record.notes ?? ""),
+    [record.notes],
+  );
   const photoProjects = [
     record.id,
     ...(scheduleBlock?.kind === "schedule"
@@ -1284,23 +1260,16 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
   });
   const photos = photoProjects.flatMap((id) => images.data?.[id] ?? []);
   const timelineRows = useMemo(() => recordedRows(model), [model]);
-  const [mode, setMode] = useState<SummaryMode>("report");
 
-  const photoLink = fullRecordLinks.find((link) =>
-    /photo|image/i.test(`${link.id} ${link.label}`),
-  );
-  const loading =
-    !hydrated || reports.isPending || (mode === "report" && report.isPending);
-  const residence = fieldValueOf(record.fields.kind) === "residence";
-  const finance =
-    analytics.data && analytics.data.summary.count > 0 ? (
-      <ProjectFinance
-        data={analytics.data}
-        id={record.id}
-        residence={residence}
-        linked={mode === "financials"}
-      />
-    ) : null;
+  if (!hydrated || reports.isPending || report.isPending) {
+    return (
+      <div className="flex flex-col gap-4" aria-busy>
+        <Skeleton className="h-96 w-full" />
+        <Skeleton className="h-40 w-full" />
+      </div>
+    );
+  }
+  if (!report.data) return <QueryError query={report} title="project report" />;
 
   const meta = (
     <>
@@ -1322,68 +1291,115 @@ export const ProjectSummary: EntitySummaryComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 print:hidden">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
-          {mode === "financials" ? meta : null}
-        </div>
-        <Segmented
-          label="Summary view"
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: "report", label: "Report" },
-            { value: "financials", label: "Financials" },
-          ]}
-        />
+      {reports.isError ? (
+        <QueryError query={reports} title="project budget and schedule" />
+      ) : null}
+      <ProjectReport
+        projectId={record.id}
+        name={record.name}
+        meta={meta}
+        report={report.data}
+        budget={budget}
+        budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
+        recordedRows={timelineRows}
+        photos={photos}
+        notes={notes}
+        decisionDelta={(value) => <DecisionDelta value={value} />}
+        vendors={
+          paid.isError ? (
+            <QueryError query={paid} title="vendor spend" />
+          ) : paid.data && paid.data.byVendor.length > 0 ? (
+            <VendorRows analytics={paid.data} />
+          ) : null
+        }
+        funding={
+          contribution.isError ? (
+            <QueryError query={contribution} title="household funding" />
+          ) : contribution.data && contribution.data.funders.length > 0 ? (
+            <FundedSplit data={contribution.data} />
+          ) : null
+        }
+        residence={null}
+        expenseCount={paid.data?.summary.count ?? 0}
+        taskCount={model?.tasksTotal ?? 0}
+        onOpenPhotos={() =>
+          void navigate(recordSectionLink("project", record.id, "photos"))
+        }
+      />
+    </div>
+  );
+};
+
+/**
+ * Analytics tab: Financials (paid and committed kept separate), residence
+ * finance where it applies, household contribution, and expense analytics.
+ */
+export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
+  record,
+}) => {
+  const {
+    hydrated,
+    reports,
+    analytics,
+    contribution,
+    budget,
+    budgetNotes,
+    model,
+  } = useProjectFinancialData(record);
+  const residence = fieldValueOf(record.fields.kind) === "residence";
+
+  if (!hydrated || reports.isPending) {
+    return (
+      <div className="flex flex-col gap-4" aria-busy>
+        <Skeleton className="h-32 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
-      {loading ? (
-        <div className="flex flex-col gap-4" aria-busy>
-          <Skeleton className="h-96 w-full" />
-          <Skeleton className="h-40 w-full" />
-        </div>
-      ) : mode === "report" ? (
-        report.data ? (
-          <ProjectReport
-            projectId={record.id}
-            name={record.name}
-            meta={meta}
-            report={report.data}
-            budget={budget}
-            budgetNotes={budgetNotes.length > 0 ? budgetNotes : null}
-            recordedRows={timelineRows}
-            photos={photos}
-            notes={notes}
-            decisionDelta={(value) => <DecisionDelta value={value} />}
-            vendors={
-              paid.data && paid.data.byVendor.length > 0 ? (
-                <VendorRows analytics={paid.data} />
-              ) : null
-            }
-            funding={
-              contribution.data && contribution.data.funders.length > 0 ? (
-                <FundedSplit data={contribution.data} />
-              ) : null
-            }
-            residence={residence ? finance : null}
-            expenseCount={paid.data?.summary.count ?? 0}
-            taskCount={model?.tasksTotal ?? 0}
-            onOpenPhotos={() => onOpenFullRecord(photoLink?.id)}
-          />
-        ) : (
-          <QueryError query={report} />
-        )
+    );
+  }
+
+  return (
+    <div className="flex min-w-0 flex-col gap-8">
+      {reports.isError ? (
+        <QueryError query={reports} title="project budget" />
       ) : (
-        <>
-          {finance}
-          <FinancialsMode
-            budget={budget}
-            budgetNotes={budgetNotes}
-            model={model}
-            analytics={analytics.data}
-            contribution={contribution.data}
-          />
-        </>
+        <FinancialsMode
+          budget={budget}
+          budgetNotes={budgetNotes}
+          model={model}
+          analytics={analytics.data}
+        />
       )}
+      {analytics.isPending ? (
+        <Skeleton
+          aria-busy
+          aria-label="Loading expense timeline"
+          className="h-48 w-full"
+        />
+      ) : analytics.isError ? (
+        <QueryError query={analytics} title="expense timeline" />
+      ) : analytics.data.summary.count > 0 ? (
+        <ProjectFinance
+          data={analytics.data}
+          id={record.id}
+          residence={residence}
+          linked
+        />
+      ) : null}
+      {contribution.isPending ? (
+        <Skeleton
+          aria-busy
+          aria-label="Loading household contributions"
+          className="h-32 w-full"
+        />
+      ) : contribution.isError ? (
+        <QueryError query={contribution} title="household contributions" />
+      ) : (
+        <ContributionTable data={contribution.data} />
+      )}
+      <section className="flex flex-col gap-3" aria-label="Expense analytics">
+        <SectionHeading>Expense analytics</SectionHeading>
+        <ProjectExpenseAnalytics projectId={record.id} />
+      </section>
     </div>
   );
 };

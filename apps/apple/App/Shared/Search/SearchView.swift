@@ -598,7 +598,7 @@ struct SearchFoldedSiblingRow: View {
                 contentMode: .fit
             )
 
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(sibling.title)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(CubbyTokens.foreground)
@@ -610,8 +610,8 @@ struct SearchFoldedSiblingRow: View {
                         Text(factSummary)
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(CubbyTokens.foregroundSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, CubbyTokens.Space.sm)
+                            .padding(.vertical, CubbyTokens.Space.xs)
                             .background(
                                 RoundedRectangle(
                                     cornerRadius: CubbyTokens.Radius.chip, style: .continuous

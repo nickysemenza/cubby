@@ -281,7 +281,7 @@ package struct NutritionTrendView: View {
                                 .font(.caption2.monospacedDigit())
                                 .foregroundStyle(CubbyTokens.foregroundSecondary)
                                 .padding(.horizontal, CubbyTokens.Space.sm)
-                                .padding(.vertical, 3)
+                                .padding(.vertical, CubbyTokens.Space.xs)
                                 .background(
                                     RoundedRectangle(
                                         cornerRadius: CubbyTokens.Radius.chip, style: .continuous
@@ -340,7 +340,7 @@ package struct NutritionTrendView: View {
                     .fontWeight(.medium)
             }
             ForEach(overview.resumeCriteria.filter { !$0.satisfied }, id: \.code) { criterion in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(criterion.label) · \(CoachingFormat.resumeCriterionCounts(criterion))")
                         .fontWeight(.semibold)
                     Text(criterion.actionHint)
@@ -681,7 +681,7 @@ package struct NutritionTrendView: View {
                     Button {
                         checkInSelection = CheckInSelection(date: checkIn.checkInDate, recorded: checkIn)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3) {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                                 Text(CoachingFormat.fullDate(checkIn.checkInDate))
                                     .font(.cubbyTitle)
@@ -714,7 +714,7 @@ package struct NutritionTrendView: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
-                        .padding(.vertical, 2)
+                        .padding(.vertical, CubbyTokens.Space.xs)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
@@ -743,7 +743,7 @@ package struct NutritionTrendView: View {
                     await model.recomputeHistory()
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack(alignment: .firstTextBaseline) {
                         Label("Imported vs computed & readiness", icon: .history)
                             .font(.cubbyTitle)
@@ -763,7 +763,7 @@ package struct NutritionTrendView: View {
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
-                .padding(.vertical, 2)
+                .padding(.vertical, CubbyTokens.Space.xs)
             }
             .sunroomRowOnPhone()
         }
@@ -857,12 +857,12 @@ private struct TargetMacroGrid: View {
     }
 
     private func cell(_ nutrient: DiaryNutrient, value: String, unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 NutritionMetricIcon(icon: nutrient.icon)
                 Text(nutrient.label).font(.caption).foregroundStyle(.secondary)
             }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 Text(value)
                     .font(.title3.weight(.semibold).monospacedDigit())
                 Text(unit)

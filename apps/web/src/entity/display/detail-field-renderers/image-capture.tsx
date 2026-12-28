@@ -105,12 +105,17 @@ function renderSightings(sightings: readonly ImageSightingOut[] | undefined) {
 
 export const imageDetailFields = {
   "image-capture-location": (image) => ({
-    value: renderCoordinates(image.captureLocation),
+    value: image.captureLocation
+      ? renderCoordinates(image.captureLocation)
+      : undefined,
   }),
   "image-sightings": (image) => {
     const effectiveImageSightings = fieldValueOf(image.fields.sightings);
     return {
-      value: renderSightings(effectiveImageSightings ?? undefined),
+      value:
+        effectiveImageSightings && effectiveImageSightings.length > 0
+          ? renderSightings(effectiveImageSightings)
+          : undefined,
     };
   },
 } satisfies EntityDetailFieldRenderers<"image">;

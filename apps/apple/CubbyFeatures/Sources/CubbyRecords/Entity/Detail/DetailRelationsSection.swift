@@ -30,25 +30,6 @@ struct ConnectedRecordRow: View {
     }
 }
 
-/// A Relations group's heading: its title and count.
-struct RelationGroupHeading: View {
-    let title: String
-    var count: String? = nil
-    let icon: CubbyIcon
-
-    var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-            AttributeLabel(title, icon: icon).font(.subheadline.weight(.semibold))
-            if let count {
-                Text(count).font(.subheadline).monospacedDigit().foregroundStyle(.secondary)
-            }
-        }
-        .frame(minHeight: CubbyTokens.touchTarget)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// The record's one Relations section: every non-lead declared relation, then the connected
 /// records no declared relation already lists, then Similar where the entity has relatedness.
 /// Each is a counted group of at most three preview rows, closed by "Open all" when it holds
@@ -113,9 +94,13 @@ struct ConnectedRecordGroups: View {
 
     var body: some View {
         ForEach(views.filter { $0.totalCount > 0 }, id: \.viewKey) { view in
-            RelationGroupHeading(
-                title: view.title, count: ValueFormat.count(view.totalCount),
-                icon: EntityCatalog[view.targetEntity].icon)
+            CubbySectionHeader(
+                view.title,
+                count: ValueFormat.count(view.totalCount),
+                icon: EntityCatalog[view.targetEntity].icon,
+                style: .group
+            )
+            .frame(minHeight: CubbyTokens.touchTarget)
             ForEach(view.items.prefix(RelationSectionView.previewRows), id: \.target.entityId) { item in
                 ConnectedRecordRow(item: item)
             }
@@ -156,8 +141,7 @@ struct SimilarRecordsGroup: View {
                     )
                     .font(.caption).foregroundStyle(.secondary)
                 }
-                ForEach(Array(group.items.prefix(visibleCount).enumerated()), id: \.offset) { indexed in
-                    let proposal = indexed.element
+                ForEach(Array(group.items.prefix(visibleCount)), id: \.shortcode) { proposal in
                     NavigationLink(value: Route.entityDetail(proposal.entity, id: proposal.shortcode)) {
                         CompactEntityRow(
                             title: proposal.title, symbol: EntityCatalog[proposal.entity].icon
@@ -244,7 +228,7 @@ package struct ConnectedRecordsListView: View {
                 } else if !model.loaded {
                     LoadingIndicator(label: "Loading \(model.spec.title)")
                 } else if model.items.isEmpty {
-                    Text("No connected records.").foregroundStyle(.secondary)
+                    CubbyEmptyState("No connected records.", style: .inline)
                 }
                 ForEach(model.items, id: \.target.entityId) { ConnectedRecordRow(item: $0) }
                 if model.hasMore {
@@ -252,7 +236,7 @@ package struct ConnectedRecordsListView: View {
                         .disabled(model.loading)
                 }
             } else if spec == nil {
-                ContentUnavailableView("Unknown connected view", systemImage: CubbyIcon.link.systemName)
+                CubbyEmptyState("Unknown connected view", icon: .link, style: .page)
             }
         }
         .recordListStyle()

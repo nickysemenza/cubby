@@ -13,6 +13,12 @@ package final class DetailQualityModel {
         package let id: String
         package let label: String
         package let detail: String
+
+        package init(id: String, label: String, detail: String) {
+            self.id = id
+            self.label = label
+            self.detail = detail
+        }
     }
 
     package static let fieldKey = "dataQuality"

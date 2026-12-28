@@ -191,77 +191,50 @@ const { definition, readSchemas } = defineEntityModel({
       description:
         "A device registers itself the first time its companion app connects.",
     },
-    detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "member",
-          title: "Member",
-          viewKey: "relation:owner",
-        },
-        {
-          kind: "records",
-          id: "hardware-product",
-          title: "Hardware Product",
-          viewKey: "relation:hardware",
-        },
-        {
-          kind: "records",
-          id: "installs",
-          title: "Installs",
-          viewKey: "relation:installs",
-        },
-        {
-          kind: "fields",
-          id: "last-seen",
-          title: "Last seen",
-          fields: ["lastSeenAt"],
-        },
-        {
-          kind: "fields",
-          id: "update-required",
-          title: "Update required",
-          fields: ["updateRequired"],
-        },
-      ],
-      omitRelations: {
-        installs:
-          "The installs slot presents this device's installs with per-install pause toggles and Pause all / Resume all controls.",
+    sameOutput: [
+      ["field:ledgerPartyId", "field:ledgerPartyName"],
+      ["field:productId", "field:productName"],
+    ],
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Installs", show: "field:installCount", jump: "installs" },
+          { title: "Active installs", show: "field:activeInstallCount" },
+        ],
       },
-      sections: [
-        {
-          kind: "slot",
-          id: "installs",
-          title: "Installs",
-        },
-        { kind: "slot", id: "notifications", title: "Notifications" },
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "platform",
-            "ledgerPartyId",
-            "productId",
-            "lastSeenAt",
-          ],
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: [
-            "installCount",
-            "activeInstallCount",
-            "updateRequired",
-            "inactive",
-            "createdAt",
-            "updatedAt",
-          ],
-        },
-      ],
-    },
+      {
+        kind: "custom",
+        id: "installs",
+        title: "Installs",
+        weight: "answer",
+        draws: ["relation:installs"],
+      },
+      {
+        kind: "custom",
+        id: "notifications",
+        title: "Notifications",
+        weight: "evidence",
+        selfReporting: false,
+        draws: ["view:notifications"],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: [
+          "platform",
+          "ledgerPartyId",
+          "productId",
+          "lastSeenAt",
+          "updateRequired",
+          "inactive",
+        ],
+      },
+    ],
+    detail: {},
   },
   model: {
     fields: [

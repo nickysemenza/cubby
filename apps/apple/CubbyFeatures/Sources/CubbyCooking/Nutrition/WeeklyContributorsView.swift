@@ -14,7 +14,7 @@ struct WeeklyContributorsView: View {
     var body: some View {
         let contributors = DiaryWeekContributors(days: days, basis: basis)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            SummaryBlockHeader("Where calories came from")
+            CubbySectionHeader("Where calories came from", style: .editorial)
             ChoiceStrip(
                 "Count", selection: $basis, options: DiaryIntakeBasis.allCases.map { ($0, $0.title) })
             if contributors.isEmpty {
@@ -69,14 +69,14 @@ struct WeeklyContributorsView: View {
 
     private func foodLabel(_ food: DiaryWeekContributors.Food, largest: Double) -> some View {
         let count = food.appearances.count
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                     Text(food.name).lineLimit(1)
                     Spacer(minLength: CubbyTokens.Space.sm)
                     amount(food).lineLimit(1)
                 }
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(food.name).fixedSize(horizontal: false, vertical: true)
                     amount(food).fixedSize(horizontal: false, vertical: true)
                 }
@@ -138,7 +138,7 @@ struct WeeklyContributorsView: View {
             onSelectDay(date)
         } label: {
             HStack(spacing: CubbyTokens.Space.sm) {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(title ?? day).font(.caption).foregroundStyle(CubbyTokens.foreground)
                     if !notes.isEmpty {
                         Text(notes.joined(separator: " · "))

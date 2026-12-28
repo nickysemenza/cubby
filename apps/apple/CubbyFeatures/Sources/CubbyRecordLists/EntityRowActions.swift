@@ -104,7 +104,7 @@ struct PlacedActionItem: View {
 
     private var tint: Color {
         if action.isDestructive { return CubbyTokens.destructive }
-        if case .more = action.kind { return Color.gray }
+        if case .more = action.kind { return CubbyTokens.graphiteSecondary }
         return CubbyTokens.interaction
     }
 }
@@ -121,7 +121,7 @@ struct EntityRowContextMenu: View {
         #if os(macOS)
             OpenInNewWindowButton(record: RecordSelection(key: key, id: row.id))
         #endif
-        ForEach(Array(placement.contextMenu.enumerated()), id: \.offset) { _, group in
+        ForEach(placement.contextMenu, id: \.first?.id) { group in
             Section {
                 ForEach(group) { action in
                     PlacedActionItem(action: action, key: key, row: row, runner: runner, onSelect: onSelect)
@@ -133,32 +133,6 @@ struct EntityRowContextMenu: View {
                 }
             }
         }
-    }
-}
-
-/// `list.rowCommand`: a 44-point leading control beside the row's link, never inside it. It
-/// stays in place while unavailable so rows keep their alignment.
-struct RowCommandButton: View {
-    let action: PlacedAction
-    let key: EntityKey
-    let row: EntityRow
-    let runner: EntityRowActionRunner
-
-    @Environment(AppModel.self) private var appModel
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        Button {
-            runner.run(action, key: key, row: row, appModel: appModel, openURL: openURL, select: { _ in })
-        } label: {
-            RowCommandGlyph(action: action)
-        }
-        .buttonStyle(.borderless)
-        .disabled(!action.enabled || runner.busy)
-        .help(action.reason ?? action.label)
-        // The row's one combined element offers the command as a named action instead.
-        .accessibilityHidden(true)
-        .accessibilityIdentifier("browse.\(key.rawValue).command.\(action.id).\(row.id)")
     }
 }
 

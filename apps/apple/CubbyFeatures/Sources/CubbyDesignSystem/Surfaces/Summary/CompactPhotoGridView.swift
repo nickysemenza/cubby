@@ -95,16 +95,16 @@ package struct CompactPhotoGridView: View {
         cutout: Bool = false, version: String? = nil
     ) -> some View {
         let isCover = photo.isCover && (photo.cutoutURL == nil || photo.cutoutIsCover == cutout)
-        let plate = VStack(alignment: .leading, spacing: 4) {
+        let plate = VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             SummaryPhotoTile(url: url, ratio: ratio, more: more, fitsImage: version != nil)
                 .overlay(alignment: .topLeading) {
                     if isCover {
                         Text("Cover")
                             .font(.caption2.weight(.semibold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(CubbyTokens.inset, in: Capsule())
-                            .padding(3)
+                            .padding(.horizontal, CubbyTokens.Space.xs)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .background(CubbyTokens.well, in: Capsule())
+                            .padding(CubbyTokens.Space.xs)
                     }
                 }
             if let version {

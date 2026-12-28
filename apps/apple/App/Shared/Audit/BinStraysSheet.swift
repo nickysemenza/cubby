@@ -98,7 +98,7 @@ struct BinStraysSheet: View {
                 .listRowBackground(CubbyTokens.canvas)
                 .listRowSeparator(.hidden)
             ForEach(session.adoptions) { bin in
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("\(bin.name) — now in \(bin.currentParentName)")
                         .font(.cubbyBody)
                         .foregroundStyle(CubbyTokens.foreground)

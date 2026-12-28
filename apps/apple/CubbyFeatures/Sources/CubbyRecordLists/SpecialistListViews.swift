@@ -183,7 +183,7 @@ package struct ProductCatalogListSlotView: View {
                         appModel.navigator.openRecord(
                             RecordSelection(key: .productCategory, id: selected.id))
                     } label: {
-                        HStack(spacing: 4) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
                             if let emoji = selected.emoji, !emoji.isEmpty {
                                 Text(emoji).font(.caption)
                             }

@@ -53,7 +53,7 @@ export function ReportCover({
     >
       <div className="flex min-w-0 flex-col justify-between gap-8 p-5 @4xl:p-9">
         <div className="flex min-w-0 flex-col gap-4">
-          <h2 className="m-0 font-editorial text-[clamp(2rem,5.4cqw,3.75rem)] leading-[1.04] font-medium tracking-[-0.02em] text-balance [overflow-wrap:anywhere] text-foreground">
+          <h2 className="m-0 hidden font-editorial text-[clamp(2rem,5.4cqw,3.75rem)] leading-[1.04] font-medium tracking-[-0.02em] text-balance [overflow-wrap:anywhere] text-foreground print:block">
             {name}
           </h2>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm text-foreground-secondary">

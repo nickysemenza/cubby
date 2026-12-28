@@ -60,8 +60,7 @@ struct DiaryEntryReviewSheet: View {
                     editorSections
                 }
                 if isWorking {
-                    ProgressView()
-                        .accessibilityLabel("Updating review")
+                    LoadingIndicator(label: "Updating review")
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -203,7 +202,7 @@ struct DiaryEntryReviewSheet: View {
         let state = entry.food.diaryState.label
         let calories = MeasuredAmount(entry.food.totals?.macros.calories)
         let calorieText = calories.total == nil ? nil : MeasuredText.label(calories, style: .calories)
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(entry.food.name)
                 .foregroundStyle(.primary)
             Text(DiaryEntryReviewFormat.context(person, date, meal))

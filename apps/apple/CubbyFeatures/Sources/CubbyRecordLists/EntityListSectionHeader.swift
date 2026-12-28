@@ -71,7 +71,7 @@ package struct EntityListSectionHeader: View {
         .frame(maxWidth: .infinity, minHeight: minHeight, alignment: .leading)
         .background {
             if section.depth > 0 {
-                CubbyTokens.inset
+                CubbyTokens.well
             } else {
                 Rectangle().fill(.bar)
             }

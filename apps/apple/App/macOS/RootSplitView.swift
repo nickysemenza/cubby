@@ -429,7 +429,7 @@ private struct SidebarWorkingSection: View {
                     Button {
                         model.navigator.openActivity(activity.link)
                     } label: {
-                        HStack(spacing: 8) {
+                        HStack(spacing: CubbyTokens.Space.sm) {
                             // Circular in both cases: a linear bar in a 200pt sidebar
                             // row crowds the title down to a few characters.
                             if let progress = activity.progress {
@@ -437,9 +437,8 @@ private struct SidebarWorkingSection: View {
                                     .progressViewStyle(.circular)
                                     .controlSize(.small)
                             } else {
-                                ProgressView()
+                                LoadingIndicator.spinner(label: "Activity in progress")
                                     .progressViewStyle(.circular)
-                                    .controlSize(.small)
                             }
                             Text(activity.title).lineLimit(1)
                         }
@@ -472,7 +471,7 @@ private struct DispatchStatusCard: View {
                         Image(.automation).font(.caption.weight(.semibold))
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     } else {
-                        ProgressView().controlSize(.mini)
+                        LoadingIndicator.spinner(label: "Working", controlSize: .mini)
                     }
                 }
                 .frame(width: 24, height: 24)

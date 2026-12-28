@@ -244,7 +244,8 @@ struct RecordPageTests {
         let notice = try #require(RunFieldPresentation.stallNotice(in: zeroRaw))
         #expect(notice.title == "Run is stuck")
         #expect(notice.reason.contains("15 minutes"))
-        #expect(notice.nextStep?.hasPrefix("Use Wake now above") == true)
+        #expect(notice.commands.map(\.id) == ["wake_now"])
+        #expect(notice.nextStep == "Open Telemetry to inspect the last recorded step.")
 
         let pricedRaw: JSONValue = [
             "id": "RUN-COST1",
@@ -570,5 +571,264 @@ struct RecordPageTests {
         #expect(state.relationSections.isEmpty)
         #expect(state.connectedRecords == nil)
         #expect(state.quality == nil)
+    }
+
+    @Test(
+        "Page notices sit under the title on iPhone, above main on iPad and Mac, carry actions, and suppress duplicate header reasons"
+    )
+    func pageNoticesPlacementActionsAndHeaderDeduplication() throws {
+        #expect(
+            RecordPageNotice.slotPlacement(usesSideColumn: false, usesMacInspector: false)
+                == .underTitleBeforeFacts)
+        #expect(
+            RecordPageNotice.slotPlacement(usesSideColumn: true, usesMacInspector: false)
+                == .aboveMainColumn)
+        #expect(
+            RecordPageNotice.slotPlacement(usesSideColumn: false, usesMacInspector: true)
+                == .aboveMainColumn)
+
+        let descriptor = EntityCatalog[.run]
+        let failedRaw: JSONValue = [
+            "id": "RUN-FAIL1",
+            "purpose": "photo_inventory",
+            "status": "failed",
+            "displayStatus": "failed",
+            "failureCode": "agent_failed",
+            "dispatchError": "Synthetic failure: processing stopped.",
+            "stateReason": "Synthetic failure: processing stopped.",
+        ]
+        let failedNotices = RunWorkPresentation.pageNotices(runID: "RUN-FAIL1", in: failedRaw)
+        #expect(failedNotices.count == 1)
+        #expect(failedNotices[0].title == "Agent stopped with an error")
+        #expect(failedNotices[0].message == "Synthetic failure: processing stopped.")
+        let failedState = descriptor.recordState(in: failedRaw)
+        #expect(
+            RecordPageNotice.suppressesHeaderReason(notices: failedNotices, state: failedState)
+                == true)
+
+        // Different reason in header stays visible.
+        let differentReasonRaw: JSONValue = [
+            "id": "RUN-FAIL2",
+            "purpose": "photo_inventory",
+            "status": "failed",
+            "displayStatus": "failed",
+            "failureCode": "agent_failed",
+            "dispatchError": "Detailed error body",
+            "stateReason": "Short summary",
+        ]
+        let differentNotices = RunWorkPresentation.pageNotices(
+            runID: "RUN-FAIL2", in: differentReasonRaw)
+        #expect(
+            RecordPageNotice.suppressesHeaderReason(
+                notices: differentNotices,
+                state: descriptor.recordState(in: differentReasonRaw)) == false)
+
+        // Stuck run keeps its "Stuck" state label and places recovery commands inside the notice.
+        let stuckRaw: JSONValue = [
+            "id": "RUN-STUCK1",
+            "purpose": "mail_import",
+            "status": "running",
+            "displayStatus": "running",
+            "stalled": true,
+            "stateReason": "No progress for 20 minutes.",
+            "availableCommands": [
+                [
+                    "id": "wake_now",
+                    "label": "Wake now",
+                    "description": "Wakes waiting work.",
+                    "tone": "primary",
+                    "confirm": false,
+                    "revision": "rev-1",
+                ],
+                [
+                    "id": "pause",
+                    "label": "Pause",
+                    "description": "Pauses this run.",
+                    "tone": "outline",
+                    "confirm": false,
+                    "revision": "rev-1",
+                ],
+            ],
+        ]
+        let stuckState = try #require(descriptor.recordState(in: stuckRaw))
+        #expect(stuckState.label == "Stuck")
+        var triggeredID: String?
+        let stuckNotices = RunWorkPresentation.pageNotices(
+            runID: "RUN-STUCK1",
+            in: stuckRaw,
+            commands: RunCommand.decodeList(from: stuckRaw),
+            onCommand: { triggeredID = $0.id })
+        #expect(stuckNotices.count == 1)
+        #expect(stuckNotices[0].title == "Run is stuck")
+        #expect(stuckNotices[0].actions.map(\.id) == ["wake_now"])
+        stuckNotices[0].actions[0].perform()
+        #expect(triggeredID == "wake_now")
+        #expect(
+            RecordPageNotice.suppressesHeaderReason(notices: stuckNotices, state: stuckState)
+                == true)
+
+        // Browser repair question publishes a notice with its web handoff action inside it.
+        let repairRaw: JSONValue = [
+            "id": "RUN-REP1",
+            "purpose": "purchase_repair",
+            "status": "needs_review",
+            "displayStatus": "needs_review",
+            "stateReason": "Confirm the merchant sign-in prompt.",
+        ]
+        let repairNotices = RunWorkPresentation.pageNotices(runID: "RUN-REP1", in: repairRaw)
+        #expect(repairNotices.count == 1)
+        #expect(repairNotices[0].title == "Repair needs your input")
+        #expect(repairNotices[0].handoff?.label == "Open browser repair on web")
+        #expect(
+            RecordPageNotice.suppressesHeaderReason(
+                notices: repairNotices,
+                state: descriptor.recordState(in: repairRaw)) == true)
+    }
+
+    @Test("Zero figures drop context lines made only of zeros")
+    func zeroFiguresDropZeroOnlyContext() {
+        #expect(
+            RecordPageFigureFormatting.visibleContext(value: "0", context: "Created 0 · Edited 0")
+                == nil)
+        #expect(
+            RecordPageFigureFormatting.visibleContext(value: "0", context: "Created 0 · Edited 2")
+                == "Created 0 · Edited 2")
+        #expect(
+            RecordPageFigureFormatting.visibleContext(value: "4", context: "Created 0 · Edited 0")
+                == "Created 0 · Edited 0")
+        #expect(
+            RecordPageFigureFormatting.visibleContext(value: "0", context: "including subcategories")
+                == "including subcategories")
+    }
+
+    @Test("Quality vocabulary uses Problem while Run keeps Stuck")
+    func qualityUsesProblemWhileRunKeepsStuck() {
+        #expect(FieldEnvelopePresentation.dataQualityLabel("defect") == "Problem")
+        #expect(FieldEnvelopePresentation.stageLabel("stuck") == "Stuck")
+    }
+
+    @Test("Gaps hides checks whose owning section is open and keeps folded or off-tab checks")
+    func gapsSkipsChecksDrawnInView() throws {
+        let descriptor = EntityCatalog[.run]
+        let row = try #require(
+            descriptor.row(from: [
+                "id": "RUN-GAP1",
+                "purpose": "photo_inventory",
+                "status": "failed",
+                "actorName": "Alex Morgan",
+            ]))
+        let store = RecordPageLoadStore(descriptor: descriptor, recordID: row.id)
+        let plan = DetailPagePlanner.plan(
+            page: descriptor.presentation.page,
+            actions: [],
+            loadOf: { output in
+                store.loadOf(
+                    output,
+                    row: row,
+                    relationSections: [],
+                    connectedRecords: nil,
+                    quality: nil,
+                    reportBatch: nil,
+                    opening: .finished)
+            },
+            can: { _ in false },
+            opening: .finished)
+
+        // Pick checks owned by an open section (`about` or `work`) and by folded `trace`.
+        let traceCheckID = try #require(
+            descriptor.presentation.page.quality.first { $0.value.section == "trace" }?.key)
+        let aboutCheckID = try #require(
+            descriptor.presentation.page.quality.first { $0.value.section == "about" }?.key)
+        let checks = [
+            DetailQualityModel.Check(
+                id: aboutCheckID, label: "Actor", detail: "Missing actor"),
+            DetailQualityModel.Check(
+                id: traceCheckID, label: "Trace", detail: "Missing trace"),
+        ]
+
+        // While `trace` is folded on Overview, only `trace` remains in Gaps; `about` is already open.
+        let whileFolded = RecordPageGaps.unshownChecks(
+            failing: checks,
+            page: descriptor.presentation.page,
+            plan: plan,
+            activeTab: RecordPageTabs.overview,
+            expandedFolds: [])
+        #expect(whileFolded.map(\.id) == [traceCheckID])
+
+        // Once `trace` is unfolded, neither check is repeated in Gaps.
+        let whileUnfolded = RecordPageGaps.unshownChecks(
+            failing: checks,
+            page: descriptor.presentation.page,
+            plan: plan,
+            activeTab: RecordPageTabs.overview,
+            expandedFolds: ["trace"])
+        #expect(whileUnfolded.isEmpty)
+    }
+
+    @Test("Failed photo run plans and shows the Agent trace section while live photo runs hide it")
+    func failedPhotoRunShowsAgentTrace() throws {
+        let descriptor = EntityCatalog[.run]
+        let failedPhotoRow = try #require(
+            descriptor.row(from: [
+                "id": "RUN-PHFAIL1",
+                "purpose": "photo_inventory",
+                "status": "failed",
+                "failureCode": "agent_failed",
+                "dispatchError": "Synthetic failure",
+            ]))
+        let livePhotoRow = try #require(
+            descriptor.row(from: [
+                "id": "RUN-PHLIVE1",
+                "purpose": "photo_inventory",
+                "status": "running",
+            ]))
+
+        let failedStore = RecordPageLoadStore(descriptor: descriptor, recordID: failedPhotoRow.id)
+        #expect(
+            failedStore.loadOf(
+                "view:agent-transcript",
+                row: failedPhotoRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil,
+                opening: .finished) == .ready())
+        let failedPlan = DetailPagePlanner.plan(
+            page: descriptor.presentation.page,
+            actions: [],
+            loadOf: { output in
+                failedStore.loadOf(
+                    output,
+                    row: failedPhotoRow,
+                    relationSections: [],
+                    connectedRecords: nil,
+                    quality: nil,
+                    reportBatch: nil,
+                    opening: .finished)
+            },
+            can: { _ in false },
+            opening: .finished)
+        let traceSection = try #require(failedPlan.main.first { $0.id == "trace" })
+        #expect(traceSection.title == "Agent trace")
+
+        let liveStore = RecordPageLoadStore(descriptor: descriptor, recordID: livePhotoRow.id)
+        #expect(
+            liveStore.loadOf(
+                "view:agent-transcript",
+                row: livePhotoRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil,
+                opening: .live) == .empty)
+        #expect(
+            liveStore.loadOf(
+                "view:agent-transcript",
+                row: livePhotoRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil,
+                opening: .finished) == .empty)
     }
 }

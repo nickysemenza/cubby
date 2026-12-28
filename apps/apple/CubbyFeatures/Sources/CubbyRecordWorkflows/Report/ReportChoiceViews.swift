@@ -38,7 +38,7 @@ struct ReportChoiceView: View {
             ForEach(choice.suggestions) { suggestion in
                 let answer = answers.answer(for: choice.id)
                 let chosen = answer?.optionID == suggestion.optionID && answer?.pickID == suggestion.recordID
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     if let entity = EntityKey(rawValue: suggestion.entity) {
                         EntityRefPill(
                             reference: RecordReference(

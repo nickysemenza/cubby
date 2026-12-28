@@ -158,6 +158,8 @@ const reportTableCellPresentation = z.discriminatedUnion("kind", [
 const reportTable = z.object({
   kind: z.literal("table"),
   title: z.string().optional(),
+  /** Folded behind this one-line summary when set. */
+  disclosureLabel: z.string().optional(),
   columns: z.array(z.string()),
   /** Cells are display text composed by the server, one per column. */
   rows: z.array(

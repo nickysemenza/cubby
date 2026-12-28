@@ -221,7 +221,7 @@ private struct PhotoMatchEntryView: View {
         DiagnosticStoredPhotoPreview(id: evaluation.entry.id)
         DisclosureGroup {
             if !owners.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text("Linked records")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -251,7 +251,7 @@ private struct PhotoMatchEntryView: View {
             comparison("Materialized → stored content", evaluation.materializedToContent)
             comparison("Materialized → stored source", evaluation.materializedToSource)
         } label: {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(evaluation.indexSource == .loaded ? "Grid index snapshot" : "Fresh server index")
                     .font(.subheadline.weight(.medium))
                 if let summary = PhotoGridBadge.ownerCountLabel(for: owners) {
@@ -269,7 +269,7 @@ private struct PhotoMatchEntryView: View {
     @ViewBuilder private func comparison(_ title: String, _ pair: PhotoMatchDiagnosticReport.PairEvaluation?)
         -> some View
     {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             Text(title).font(.subheadline)
             if let pair {
                 Text("Distance \(pair.distance) · \(pair.verdict.confidence.rawValue)")

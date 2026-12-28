@@ -15,6 +15,14 @@ enum KitchenSinkPrimitivesSection {
                 "Primary, secondary, quiet, and destructive buttons: native capsules on iOS, 30pt rounded controls on Mac, with platform hit targets and a full-width option."
         ) { CubbyButtonSpecimen(config: $0) },
         .rendered(
+            "cubbySectionHeader",
+            layer: .primitives,
+            title: "CubbySectionHeader",
+            files: ["Primitives/CubbySectionHeader.swift"],
+            summary:
+                "Shared non-List section heading across Today, detail groups, inspector panels, and editorial blocks."
+        ) { CubbySectionHeaderSpecimen(config: $0) },
+        .rendered(
             "statusPill",
             layer: .primitives,
             title: "StatusPill, KindExplanation & Eyebrow",
@@ -100,6 +108,23 @@ private struct CubbyFieldSpecimen: View {
             Text("Interactive · focused · invalid")
                 .font(.caption2)
                 .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+}
+
+private struct CubbySectionHeaderSpecimen: View {
+    let config: KitchenSinkConfig
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            CubbySectionHeader(config.pick("Today’s schedule", "Today’s household schedule and errands")) {
+                Text("3 items").font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+            CubbySectionHeader("Photos", count: "12", icon: .photos, style: .group)
+            CubbySectionHeader("All sources in priority order", style: .inspector)
+            CubbySectionHeader("Nutrition", style: .editorial) {
+                Text("Per serving").font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
         }
     }
 }

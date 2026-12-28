@@ -220,7 +220,7 @@ struct EntityCard: View {
                 .multilineTextAlignment(.leading)
 
             if let subtitlePieces {
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     ForEach(subtitlePieces) { piece in
                         if let date = piece.dateValue {
                             if let label = piece.label { Text("\(label):") }
@@ -249,16 +249,16 @@ struct EntityCard: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(density == .compact ? 6 : CubbyTokens.Space.sm)
         .background(
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                 .fill(CubbyTokens.surface)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous)
+            RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous)
                 .strokeBorder(
                     selected ? CubbyTokens.interaction : CubbyTokens.hairline,
                     lineWidth: selected ? 2 : CubbyTokens.hairlineWidth)
         }
-        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.radiusPanel, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet, style: .continuous))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityAddTraits(selected ? .isSelected : [])

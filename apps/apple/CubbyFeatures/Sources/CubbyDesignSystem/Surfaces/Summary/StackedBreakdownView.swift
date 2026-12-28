@@ -66,7 +66,7 @@ package struct StackedBreakdownView: View {
     package var body: some View {
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if let title { SummaryBlockHeader(title) }
+                if let title { CubbySectionHeader(title, style: .editorial) }
                 AllocationBar(
                     segments: rows.map {
                         SummarySplitSegment(
@@ -128,7 +128,7 @@ private struct BreakdownRowView: View {
         Button(action: action) {
             HStack(spacing: CubbyTokens.Space.sm) {
                 SummarySwatch(color: row.tone.color)
-                VStack(alignment: .leading, spacing: 1) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(row.label)
                         .font(.subheadline)
                         .foregroundStyle(opens ? CubbyTokens.interaction : CubbyTokens.foreground)
@@ -144,7 +144,7 @@ private struct BreakdownRowView: View {
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                HStack(spacing: 3) {
+                HStack(spacing: CubbyTokens.Space.xs) {
                     Text(row.valueText).font(.cubbyData).foregroundStyle(CubbyTokens.foreground)
                     if row.isFloor { SummaryFloorMarker() }
                 }

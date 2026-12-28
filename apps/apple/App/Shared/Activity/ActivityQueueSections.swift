@@ -56,13 +56,13 @@ struct CompanionWorkerStatusRow: View {
     let activity: CompanionImageWorkerActivity
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(spacing: CubbyTokens.Space.sm) {
                 Label(activity.statusTitle, icon: activity.statusSymbol)
                     .font(.headline)
                     .foregroundStyle(activity.statusNeedsAttention ? CubbyTokens.warning : .primary)
                 if activity.phase == .connecting || activity.phase == .pulling {
-                    ProgressView().controlSize(.small)
+                    LoadingIndicator.spinner(label: "Working")
                 }
             }
             if activity.phase == .connecting {
@@ -87,7 +87,7 @@ struct CompanionWorkerStatusRow: View {
                 Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }
-        .padding(.vertical, 4)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .accessibilityElement(children: .combine)
     }
 }

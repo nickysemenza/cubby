@@ -16,6 +16,7 @@ import { project } from "~/integrations/tanstack-query/generated/domains/project
 import { copyTextWithToast } from "~/lib/clipboard";
 import { formatCount } from "~/lib/number-format";
 import { Image } from "~/ui/domain/image";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 
@@ -356,14 +357,16 @@ export function ProjectReport(props: ProjectReportProps) {
         estimate={budget?.estimate ?? null}
       />
       {report.unreadable.length > 0 ? (
-        <p className="text-sm text-warning-ink">
-          A saved{" "}
-          {report.unreadable
-            .map(({ kind }) => (kind === "outline" ? "phase outline" : kind))
-            .join(" and ")}{" "}
-          no longer matches this version of Cubby. Copy the project for Claude
-          and save it again.
-        </p>
+        <Alert variant="warning">
+          <AlertDescription>
+            A saved{" "}
+            {report.unreadable
+              .map(({ kind }) => (kind === "outline" ? "phase outline" : kind))
+              .join(" and ")}{" "}
+            no longer matches this version of Cubby. Copy the project for Claude
+            and save it again.
+          </AlertDescription>
+        </Alert>
       ) : null}
       {props.residence}
       <div className="grid min-w-0 gap-x-10 @5xl:grid-cols-[10.5rem_minmax(0,1fr)]">

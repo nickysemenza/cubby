@@ -209,7 +209,7 @@ struct BarcodeFoodLogSheet: View {
                     } label: {
                         HStack(spacing: CubbyTokens.Space.sm) {
                             Image(.product).foregroundStyle(CubbyTokens.interaction)
-                            VStack(alignment: .leading, spacing: 2) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                 Text(row.title)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(CubbyTokens.foreground)
@@ -229,7 +229,7 @@ struct BarcodeFoodLogSheet: View {
         } else {
             Section("New barcode (\(result.code))") {
                 if let upc = result.upcLookup {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(upc.name.isEmpty ? "Unlabeled barcode item" : upc.name)
                             .font(.cubbyTitle)
                         if let brand = upc.manufacturerOrBrand {

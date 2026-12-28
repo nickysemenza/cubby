@@ -700,7 +700,14 @@ export function EntityBasicInfo<TRecord extends object>({
               spelled.length > 0 ? (
                 <span className="flex flex-wrap items-start gap-x-2">
                   {spelled.map((check) => (
-                    <QualityResult key={check.check} check={check} />
+                    <QualityResult
+                      key={check.check}
+                      check={check}
+                      omitLabel={
+                        check.label.toLocaleLowerCase() ===
+                        field.label.toLocaleLowerCase()
+                      }
+                    />
                   ))}
                 </span>
               ) : undefined,
@@ -1245,7 +1252,9 @@ export function createEntityDisplayColumns<TRecord extends object>(
           ? "money"
           : field.reference?.entity === "ledgerParty"
             ? "person"
-            : field.kind === "date" || field.display.format === "plainDate"
+            : field.kind === "date" ||
+                field.kind === "dateRange" ||
+                field.display.format === "plainDate"
               ? "date"
               : field.kind === "boolean"
                 ? "boolean"
