@@ -6,7 +6,8 @@
   "files": [],
   "references": [
     { "path": "./tsconfig.browser.json" },
-    { "path": "./tsconfig.server.json" }
+    { "path": "./tsconfig.server.json" },
+    { "path": "./tsconfig.tooling.json" }
   ],
   "compilerOptions": {
     "types": ["vite/client", "@cloudflare/vitest-plugin/types"]

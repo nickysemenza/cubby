@@ -291,9 +291,19 @@ export const run: NonNullable<UserConfig["run"]> = {
       dependsOn: web,
       cache: checkCache,
     },
+    "typecheck-web-tooling": {
+      command:
+        "CUBBY_TASK=1 node tools/tsc.ts --noEmit -p apps/web/tsconfig.tooling.json",
+      dependsOn: web,
+      cache: checkCache,
+    },
     "typecheck-web": {
       command: "true",
-      dependsOn: ["typecheck-web-browser", "typecheck-web-server"],
+      dependsOn: [
+        "typecheck-web-browser",
+        "typecheck-web-server",
+        "typecheck-web-tooling",
+      ],
       cache: false,
     },
     "lint-web": {

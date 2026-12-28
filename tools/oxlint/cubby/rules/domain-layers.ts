@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { dirname, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineRule, type ESTree } from "vite-plus/lint/plugins";
@@ -36,6 +37,22 @@ const repoRoot = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../../..",
 );
+const WEB_EXACT_IMPORTS = ((): ReadonlyMap<string, string> => {
+  const pkg = JSON.parse(
+    readFileSync(resolve(repoRoot, "apps/web/package.json"), "utf8"),
+  ) as {
+    imports?: Record<string, string | { default?: string }>;
+  };
+  const map = new Map<string, string>();
+  for (const [specifier, target] of Object.entries(pkg.imports ?? {})) {
+    if (specifier.includes("*")) continue;
+    const resolved = typeof target === "string" ? target : target.default;
+    if (typeof resolved === "string") {
+      map.set(specifier, posix.join("apps/web", resolved));
+    }
+  }
+  return map;
+})();
 const SRC = "apps/web/src/";
 const SERVER = `${SRC}server/`;
 const RANK = { repo: 1, service: 2, operations: 3 } as const;
@@ -110,6 +127,8 @@ export function targetPath(
   )
     return `${SERVER}wasm`;
   if (source.startsWith("~/")) return posix.join(SRC, source.slice(2));
+  const exactImport = WEB_EXACT_IMPORTS.get(source);
+  if (exactImport) return exactImport;
   if (source.startsWith("#web/"))
     return posix.join("apps/web", source.slice(5));
   if (source.startsWith("./") || source.startsWith("../"))

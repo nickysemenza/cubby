@@ -1,11 +1,10 @@
 {
-  // Server, Worker, Drizzle, generator, tooling, E2E, and server-side test
-  // program. Keeps React domain UI, TanStack Table, and chart surfaces out of
-  // the server checker.
+  // Server, Worker, Drizzle, and server-side test program. Keeps browser UI,
+  // TanStack Table, routes, and generator/tooling/E2E graphs out of server checks.
   "extends": "./tsconfig.base.json",
   "include": [
-    "*.ts",
-    "*.tsx",
+    "cloudflare.config.ts",
+    "worker-environment.d.ts",
     "src/server/**/*.ts",
     "src/server/**/*.tsx",
     "src/domains/*/server/**/*.ts",
@@ -16,12 +15,6 @@
     "src/env.unit.test.ts",
     "src/globals.d.ts",
     "src/types/**/*.d.ts",
-    "generator/**/*.ts",
-    "generator/**/*.tsx",
-    "tooling/**/*.ts",
-    "tooling/**/*.tsx",
-    "tests/**/*.ts",
-    "tests/**/*.tsx",
     "src/lib/display-format.unit.test.ts",
     "src/lib/operation-wire.unit.test.ts",
     "src/lib/recipe-availability.unit.test.ts",
@@ -37,15 +30,7 @@
     "dist",
     "artifacts",
     ".cloudflare",
-    "tooling/dev/preview/**",
-    "tooling/vite/docs-prerender.unit.test.ts",
-    "tooling/test/ui-test-setup.ts",
-    "tooling/test/ui-browser-apis.ts",
-    "tooling/test/preview-test-setup.ts",
-    "tooling/test/preview-start-storage.fixtures.ts",
-    "tooling/test/vitest-browser-plugins.ts",
-    "tests/editor-metadata.fixtures.ts",
-    "tests/entity-metadata.ts"
+    "src/**/*.live-eval.test.ts"
   ],
   "compilerOptions": {
     "types": ["vite/client", "@cloudflare/vitest-plugin/types"]
