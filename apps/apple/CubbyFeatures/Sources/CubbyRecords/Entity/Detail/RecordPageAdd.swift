@@ -23,8 +23,14 @@ enum RecordPageAdd: Equatable {
     case includeDescendants(sectionID: String)
     case open(sectionID: String)
 
-    /// Custom sections that draft a record without a relation seed: the field that holds this one.
-    private static let customSeeds = ["productCategory.catalog": "categoryId"]
+    /// Custom sections that draft a record without a relation seed: the optional field that holds
+    /// this record's id (nil opens an unprefilled draft).
+    private static let customSeeds: [String: String?] = [
+        "productCategory.catalog": "categoryId",
+        "ingredient.recipe-usages": nil,
+        "place.place-outings": "placeId",
+        "outing.outing-sets-attendance": "outingId",
+    ]
 
     /// Whether this member may run `action`. `edit` is the server's word over what native can edit;
     /// a create needs the server's explicit yes, because the detail read answers for every create
@@ -52,10 +58,12 @@ enum RecordPageAdd: Equatable {
                         sectionID: section.id, target: target, prefill: relation.createPrefill,
                         createFields: relation.createFields))
             }
-            if case .custom(let id, _, _) = section.body, let field = customSeeds[id] {
+            if case .custom(let id, _, _) = section.body, let seedEntry = customSeeds[id] {
+                let prefill: [String: JSONValue] =
+                    if let field = seedEntry { [field: .string(recordID)] } else { [:] }
                 return .create(
                     RecordPageCreate(
-                        sectionID: section.id, target: target, prefill: [field: .string(recordID)],
+                        sectionID: section.id, target: target, prefill: prefill,
                         createFields: nil))
             }
         }

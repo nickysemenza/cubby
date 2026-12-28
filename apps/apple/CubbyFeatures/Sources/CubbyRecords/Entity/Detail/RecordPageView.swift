@@ -135,6 +135,27 @@ struct RecordPageContent: View {
         #endif
     }
 
+    /// Compact phone Tasks keep the checklist header (44pt completion toggle beside title) and
+    /// quick-tap Due / Status / Assignee rows.
+    private var usesCompactTaskChecklist: Bool {
+        #if os(iOS)
+            descriptor.key == .task && horizontalSizeClass == .compact && !wide
+        #else
+            false
+        #endif
+    }
+
+    private func taskQuickAction(_ key: String) -> PlacedAction? {
+        guard onAction != nil, let field = descriptor.field(key) else { return nil }
+        return placement.actionBar.first { $0.kind == .quickField(key) }
+            ?? PlacedAction(
+                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit)
+    }
+
+    private func excludedFactKeys(for sectionID: String) -> Set<String> {
+        usesCompactTaskChecklist && sectionID == "about" ? ["due", "assigneeId"] : []
+    }
+
     private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
         loads.loadOf(
             output,
@@ -361,23 +382,50 @@ struct RecordPageContent: View {
 
     private var headerBlock: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            EntityHeroView(
-                descriptor: descriptor,
-                row: row,
-                showsNeeds: false,
-                hidesStateReason: suppressesHeaderStateReason,
-                requestedID: requestedID,
-                onAddPhoto: onAddPhoto
-            ) { EmptyView() }
-            if descriptor.key == .run {
-                runActionBar
-            } else if let onAction, !placement.actionBar.isEmpty {
-                DetailActionBar(
-                    entity: descriptor.key,
-                    actions: placement.actionBar,
+            if usesCompactTaskChecklist {
+                TaskRecordPageHeader(
+                    descriptor: descriptor,
+                    row: row,
+                    completion: placement.rowCommand
+                        ?? placement.actionBar.first { $0.prominence == .filled },
                     busy: actionsBusy,
+                    editProject: taskQuickAction("projectId"),
+                    hidesStateReason: suppressesHeaderStateReason,
                     perform: onAction
                 )
+            } else {
+                EntityHeroView(
+                    descriptor: descriptor,
+                    row: row,
+                    showsNeeds: false,
+                    hidesStateReason: suppressesHeaderStateReason,
+                    requestedID: requestedID,
+                    onAddPhoto: onAddPhoto
+                ) { EmptyView() }
+            }
+            if descriptor.key == .run {
+                runActionBar
+            } else if let onAction {
+                let completionID =
+                    (placement.rowCommand
+                    ?? placement.actionBar.first { $0.prominence == .filled })?.id
+                let barActions: [PlacedAction] =
+                    usesCompactTaskChecklist
+                    ? placement.actionBar.filter { action in
+                        action.id != completionID
+                            && action.kind != .quickField("status")
+                            && action.kind != .quickField("assigneeId")
+                            && action.kind != .quickField("due")
+                    }
+                    : placement.actionBar
+                if !barActions.isEmpty {
+                    DetailActionBar(
+                        entity: descriptor.key,
+                        actions: barActions,
+                        busy: actionsBusy,
+                        perform: onAction
+                    )
+                }
             }
             if let error = runSession?.error ?? runLoadError {
                 InlineLoadFailure(message: error) { onChanged() }
@@ -495,10 +543,12 @@ struct RecordPageContent: View {
         case .custom:
             return 1
         case .facts(let keys), .details(let keys):
+            let excluded = excludedFactKeys(for: section.id)
+            let filtered = excluded.isEmpty ? keys : keys.filter { !excluded.contains($0) }
             return FieldsSectionView(
                 descriptor: descriptor,
                 row: row,
-                keys: keys,
+                keys: filtered,
                 exactKeys: true,
                 missingFieldChecks: missingChecks(for: section.id)
             ).visibleFields.count
@@ -546,6 +596,10 @@ struct RecordPageContent: View {
         }
 
         needsCard
+
+        if usesCompactTaskChecklist {
+            TaskQuickFieldsCard(descriptor: descriptor, row: row, onAction: onAction)
+        }
 
         // First 4 recorded facts above "All details".
         ForEach(Array(nonFigureSide.enumerated()), id: \.element.id) { index, section in
@@ -705,9 +759,11 @@ struct RecordPageContent: View {
             busyRunCommandID: busyRunCommandID,
             onRunCommand: onRunCommand,
             factSlice: factSlice,
+            excludedFactKeys: excludedFactKeys(for: section.id),
             showsUnrecordedSummary: showsUnrecordedSummary,
             isExpanded: foldBinding,
             onChanged: onChanged,
+            onAction: onAction,
             onAdd: { add($0, to: section.id, in: plan) },
             onOpenFullSection: { sectionID in
                 activeTab = sectionID

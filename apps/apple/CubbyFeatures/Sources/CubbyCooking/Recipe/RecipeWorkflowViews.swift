@@ -5,14 +5,217 @@ import CubbyRecordUI
 import CubbyRecordWorkflows
 import SwiftUI
 
-// MARK: - Cook (Editorial Spread)
+// MARK: - Formula
 
-/// The Editorial Spread: a serif headnote, mise en place by section with tap-to-stage checkoffs
-/// and a counter, then the method with large italic numerals, tap-to-complete steps and countdown
-/// chips for the durations each step names. Kitchen mode is the existing full-screen cook pager.
-struct RecipeCookSpreadView: View {
+/// The formula table: Ingredient · Mass · Volume · Scaling %, banded by section with each
+/// section's subtotal and share, a tappable % that re-anchors the 100% line, the sub-recipe
+/// decision strip under its row, and a footer with weigh-out, cost and energy at this scale.
+struct RecipeWorkflowFormulaView: View {
     let model: RecipeSummaryModel
-    let recipeID: String
+    let factor: Double
+    @Binding var alreadyMade: Set<Int>
+    @State private var anchorOverride: Int?
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    private var anchorID: Int? { anchorOverride ?? model.defaultAnchorID }
+    private var showsVolume: Bool { sizeClass != .compact }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            anchorNote
+            Grid(
+                alignment: .leading, horizontalSpacing: CubbyTokens.Space.md,
+                verticalSpacing: CubbyTokens.Space.xs
+            ) {
+                header
+                ForEach(model.sections) { section in
+                    sectionBand(section)
+                    ForEach(section.lines) { line in
+                        lineRow(line)
+                        if line.subRecipeID != nil {
+                            GridRow {
+                                RecipeSubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
+                                    .gridCellColumns(showsVolume ? 4 : 3)
+                            }
+                        }
+                    }
+                }
+            }
+            SummaryRule(strong: true)
+            footer
+            Text("◐ marks a missing input: that total is a floor.")
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    @ViewBuilder private var anchorNote: some View {
+        if let anchorID, let anchor = model.lines.first(where: { $0.id == anchorID }) {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Image(.focus).font(.caption).accessibilityHidden(true)
+                Text("100% = \(anchor.name)").font(.caption)
+                if anchorOverride != nil {
+                    Button("Reset") { anchorOverride = nil }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                }
+            }
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private var header: some View {
+        GridRow {
+            Text("Ingredient")
+            Text("Mass").gridColumnAlignment(.trailing)
+            if showsVolume { Text("Volume") }
+            Text("Scaling").gridColumnAlignment(.trailing)
+        }
+        .font(.cubbyLabel)
+        .foregroundStyle(CubbyTokens.graphiteSecondary)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func sectionBand(_ section: RecipeSummaryModel.Section) -> some View {
+        GridRow {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                Text(section.name ?? "Ingredients").font(.cubbyTitle)
+                if section.grams.upper > 0 {
+                    let share =
+                        section.grams.isPoint && model.totalGrams.isPoint
+                        ? " · \(ValueFormat.count(section.grams.lower / model.totalGrams.lower * 100, maxFractionDigits: 1))%"
+                        : ""
+                    Text("\(RecipeSummaryModel.massLabel(section.grams, factor: factor))\(share)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                if section.isPartial { SummaryFloorMarker(reason: "A line in this section states no mass") }
+            }
+            .gridCellColumns(showsVolume ? 4 : 3)
+            .padding(.top, CubbyTokens.Space.sm)
+        }
+    }
+
+    private func lineRow(_ line: RecipeSummaryModel.Line) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(line.name).font(.subheadline).foregroundStyle(CubbyTokens.foreground)
+                if let modifier = line.modifier {
+                    Text(modifier).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            massCell(line).gridColumnAlignment(.trailing)
+            if showsVolume {
+                Text(line.volume.map { RecipeScaling.scaleAndFormat([$0], by: factor).first ?? "" } ?? "")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+            }
+            percentCell(line).gridColumnAlignment(.trailing)
+        }
+        .opacity(line.subRecipeID != nil && alreadyMade.contains(line.id) ? 0.7 : 1)
+    }
+
+    @ViewBuilder private func massCell(_ line: RecipeSummaryModel.Line) -> some View {
+        if let grams = line.grams {
+            Text(RecipeSummaryModel.massLabel(grams, factor: factor)).font(.cubbyData)
+        } else {
+            SummaryFloorMarker(reason: "This line states no mass")
+        }
+    }
+
+    @ViewBuilder private func percentCell(_ line: RecipeSummaryModel.Line) -> some View {
+        if let percent = model.scalingPercent(line, anchorID: anchorID) {
+            let isAnchor = line.id == anchorID
+            Button {
+                anchorOverride = line.id
+            } label: {
+                Text(percentText(percent, isAnchor: isAnchor))
+                    .font(.caption.monospacedDigit().weight(isAnchor ? .semibold : .regular))
+                    .foregroundStyle(CubbyTokens.interaction)
+                    .padding(.horizontal, isAnchor ? CubbyTokens.Space.xs : 0)
+                    .background {
+                        if isAnchor { Capsule().fill(CubbyTokens.linkSurface) }
+                    }
+                    .frame(minHeight: CubbyTokens.hitTarget)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(
+                isAnchor ? "Anchor, 100 percent" : "\(line.name), make this the 100 percent anchor")
+        } else {
+            Text("—").font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private func percentText(_ share: MeasuredBounds, isAnchor: Bool) -> String {
+        func percent(_ value: Double) -> String {
+            ValueFormat.count(value * 100, maxFractionDigits: isAnchor ? 0 : 1)
+        }
+        let (lower, upper) = (percent(share.lower), percent(share.upper))
+        return lower == upper ? "\(lower)%" : "\(lower)–\(upper)%"
+    }
+
+    private var footer: some View {
+        HeroFigureStripView(
+            hero: SummaryFigure(
+                "Weigh-out", value: RecipeSummaryModel.massLabel(model.totalGrams, factor: factor),
+                isFloor: model.massIsPartial, icon: .weight),
+            secondary: [
+                SummaryFigure("Cost", amount: model.cost.scaled(by: factor), style: .currency, icon: .money),
+                SummaryFigure(
+                    "Energy", amount: model.calories.scaled(by: factor), style: .calories, icon: .calories),
+            ].compactMap { $0 }
+        )
+    }
+}
+
+/// Make | Already made for one sub-recipe line, with the consequence in one plain line.
+struct RecipeSubRecipeDecisionStrip: View {
+    let line: RecipeSummaryModel.Line
+    @Binding var alreadyMade: Set<Int>
+
+    private var selection: Binding<Bool> {
+        Binding(
+            get: { alreadyMade.contains(line.id) },
+            set: { made in
+                if made { alreadyMade.insert(line.id) } else { alreadyMade.remove(line.id) }
+            })
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
+            ChoiceStrip(
+                "\(line.name) source", selection: selection,
+                options: [(false, "Make"), (true, "Already made")]
+            )
+            .fixedSize()
+            Text(
+                selection.wrappedValue
+                    ? "Weigh it from the jar; no batch to make."
+                    : "Make a batch first; its parts join the prep."
+            )
+            .font(.caption)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .lineLimit(2)
+            if let id = line.subRecipeID {
+                Spacer(minLength: 0)
+                NavigationLink(value: Route.entityDetail(.recipe, id: id)) {
+                    Image(.externalLink)
+                        .frame(minWidth: CubbyTokens.hitTarget, minHeight: CubbyTokens.hitTarget)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(CubbyTokens.interaction)
+                .accessibilityLabel("Open \(line.name)")
+            }
+        }
+        .padding(.leading, CubbyTokens.Space.md)
+    }
+}
+
+// MARK: - Cook (Editorial Spread — kept mounted so timers and checkoffs survive view switches)
+
+struct RecipeWorkflowCookView: View {
+    let model: RecipeSummaryModel
+    let recipeID: String?
     let factor: Double
     @Binding var alreadyMade: Set<Int>
     @Environment(AppModel.self) private var appModel
@@ -38,7 +241,7 @@ struct RecipeCookSpreadView: View {
             }
             .buttonStyle(CubbyButtonStyle(role: .primary, fullWidth: true))
             .disabled(model.plan.steps.isEmpty)
-            .accessibilityIdentifier("recipe.summary.kitchenMode")
+            .accessibilityIdentifier("recipe.workflow.kitchenMode")
         }
     }
 
@@ -55,12 +258,12 @@ struct RecipeCookSpreadView: View {
                     Text(name).cubbyEyebrow().padding(.top, CubbyTokens.Space.xs)
                 }
                 ForEach(section.lines) { line in
-                    MiseRow(
+                    WorkflowMiseRow(
                         text: lines[line.id] ?? line.name,
                         staged: staged.contains(line.id)
                     ) { toggle(&staged, line.id) }
                     if line.subRecipeID != nil {
-                        SubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
+                        RecipeSubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
                     }
                 }
             }
@@ -78,7 +281,9 @@ struct RecipeCookSpreadView: View {
                 if step.numberInSection == 1, let name = step.sectionName {
                     Text(name).cubbyEyebrow()
                 }
-                MethodStepRow(number: index + 1, text: step.text, done: completed.contains(step.id)) {
+                WorkflowMethodStepRow(
+                    number: index + 1, text: step.text, done: completed.contains(step.id)
+                ) {
                     toggle(&completed, step.id)
                 }
             }
@@ -90,7 +295,7 @@ struct RecipeCookSpreadView: View {
     }
 }
 
-private struct MiseRow: View {
+private struct WorkflowMiseRow: View {
     let text: String
     let staged: Bool
     let action: () -> Void
@@ -116,7 +321,7 @@ private struct MiseRow: View {
     }
 }
 
-private struct MethodStepRow: View {
+private struct WorkflowMethodStepRow: View {
     let number: Int
     let text: String
     let done: Bool
@@ -146,7 +351,7 @@ private struct MethodStepRow: View {
                 let timers = RecipeStepTimers.timers(in: text)
                 if !timers.isEmpty {
                     WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                        ForEach(timers) { StepTimerChip(timer: $0) }
+                        ForEach(timers) { WorkflowStepTimerChip(timer: $0) }
                     }
                 }
             }
@@ -155,8 +360,8 @@ private struct MethodStepRow: View {
 }
 
 /// A countdown for one duration a step names: tap to start, pause or resume; it turns terracotta
-/// at zero. Wall-clock based, so it stays right while the view is redrawn or scrolled away.
-private struct StepTimerChip: View {
+/// at zero. Wall-clock based, so it stays right while the view is hidden or scrolled away.
+private struct WorkflowStepTimerChip: View {
     let timer: RecipeStepTimers.Timer
     @State private var endsAt: Date?
     @State private var pausedRemaining: Int?
@@ -219,22 +424,17 @@ private struct StepTimerChip: View {
 
 // MARK: - Prep
 
-/// Prep: what the pantry covers and what to buy (`recipe.availability`), the sub-recipes to make
-/// ahead with their Make | Already made choice, and why any totals are incomplete
-/// (`recipe.costing-coverage`). Every figure is the server's report.
-struct RecipePrepView: View {
+/// Prep: sub-recipes to make ahead (with Make | Already made), station mass/step summary, and
+/// why any totals are incomplete (`recipe.costing-coverage`). Pantry availability lives in the
+/// recipe page's dedicated `Availability` section so it is never drawn twice.
+struct RecipeWorkflowPrepView: View {
     let model: RecipeSummaryModel
-    let recipeID: String
+    let recipeID: String?
     let factor: Double
     @Binding var alreadyMade: Set<Int>
 
     var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader("Shopping and pantry", style: .editorial)
-                ReportDetailSlot(slot: .recipeAvailability, id: recipeID)
-                    .transformPreference(DetailSectionEmpty.self) { $0 = false }
-            }
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             if !model.subRecipes.isEmpty {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                     CubbySectionHeader("Make ahead", style: .editorial) {
@@ -245,26 +445,50 @@ struct RecipePrepView: View {
                     ForEach(model.subRecipes) { line in
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                             Text(line.name).font(.subheadline.weight(.medium))
-                            SubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
+                            RecipeSubRecipeDecisionStrip(line: line, alreadyMade: $alreadyMade)
                         }
                     }
                 }
             }
-            ReceiptLedgerView(
-                title: "Stations",
-                lines: model.sections.map { section in
-                    ReceiptLine(
-                        id: "\(section.id)", label: section.name ?? "Ingredients",
-                        detail:
-                            "\(section.lines.count) lines · \(model.plan.steps.filter { $0.sectionIndex == section.id }.count) steps",
-                        amount: section.grams.upper > 0
-                            ? RecipeSummaryModel.massLabel(section.grams, factor: factor) : "—",
-                        isFloor: section.isPartial, icon: .ingredient)
-                })
+
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader("Totals coverage", style: .editorial)
-                ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
-                    .transformPreference(DetailSectionEmpty.self) { $0 = false }
+                CubbySectionHeader("Stations", style: .editorial)
+                SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+                    ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
+                        if index > 0 { SheetCardDivider(inset: 0) }
+                        let stepCount = model.plan.steps.filter { $0.sectionIndex == section.id }.count
+                        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                                Text(section.name ?? "Ingredients")
+                                    .font(.subheadline.weight(.medium))
+                                    .foregroundStyle(CubbyTokens.foreground)
+                                Text("\(section.lines.count) lines · \(stepCount) steps")
+                                    .font(.caption)
+                                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                            }
+                            Spacer(minLength: CubbyTokens.Space.sm)
+                            HStack(spacing: CubbyTokens.Space.xs) {
+                                Text(
+                                    section.grams.upper > 0
+                                        ? RecipeSummaryModel.massLabel(section.grams, factor: factor) : "—"
+                                )
+                                .font(.cubbyData)
+                                if section.isPartial {
+                                    SummaryFloorMarker(reason: "A line in this section states no mass")
+                                }
+                            }
+                        }
+                        .padding(.vertical, CubbyTokens.Space.xs)
+                    }
+                }
+            }
+
+            if let recipeID {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader("Totals coverage", style: .editorial)
+                    ReportDetailSlot(slot: .recipeCostingCoverage, id: recipeID)
+                        .transformPreference(DetailSectionEmpty.self) { $0 = false }
+                }
             }
         }
     }
@@ -275,7 +499,7 @@ struct RecipePrepView: View {
 /// Ingredient × component: one row per distinct ingredient, one column per section, each cell
 /// the scaled mass (or the written amount when a line states no mass), then a total. `×2` flags
 /// an ingredient used in two components; its total is the shopping figure.
-struct RecipeMatrixView: View {
+struct RecipeWorkflowMatrixView: View {
     let model: RecipeSummaryModel
     let factor: Double
 

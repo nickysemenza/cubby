@@ -50,7 +50,7 @@ struct ActionPlacementTests {
     @Test func recordHandoffAppliesOnlyWhereItsConditionsHold() {
         let entity = EntityCatalog[.financialTransaction]
         let booked = ActionPlacement(entity: entity, raw: ["status": "posted", "kind": "purchase"])
-        #expect(booked.sectionHandoffs["overview"]?.map(\.id) == ["reviewBooking"])
+        #expect(booked.sectionHandoffs["booking"]?.map(\.id) == ["reviewBooking"])
         #expect(booked.more.joined().contains { $0.id == "reviewBooking" })
         for raw: JSONValue in [
             ["status": "void", "kind": "purchase"], ["status": "posted", "kind": "account_transfer"],

@@ -3,8 +3,8 @@ import CubbyKitCore
 import Foundation
 import SwiftUI
 
-/// Layer 3 — the shared Summary block kit under `Surfaces/Summary/`, composed by every curated
-/// Summary lens (generic layouts and the Recipe, Project and Meal Summaries). Synthetic data only.
+/// Layer 3 — shared data-ink figure strip, photo strip, and floor/rule primitives under
+/// `Surfaces/Summary/`. Synthetic data only.
 enum KitchenSinkSummarySection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -15,14 +15,6 @@ enum KitchenSinkSummarySection {
             summary:
                 "SummaryTone (condition, domain, category ramp), SummaryFigure, the ◐ SummaryFloorMarker and SummaryRule."
         ) { SummaryModelsSpecimen(config: $0) },
-        .rendered(
-            "summaryMasthead",
-            layer: .surfaces,
-            title: "SummaryMastheadView",
-            files: ["Surfaces/Summary/SummaryMastheadView.swift"],
-            summary:
-                "Domain mark and kind eyebrow, editorial serif title, dek, state pills, and a meta strip under a 2pt ink rule."
-        ) { SummaryMastheadSpecimen(config: $0) },
         .rendered(
             "heroFigureStrip",
             layer: .surfaces,
@@ -39,46 +31,6 @@ enum KitchenSinkSummarySection {
             summary:
                 "1-up, 2-up, 3-up and 2×2 (+N) grids of a record's real photos; collapses to nothing when empty."
         ) { CompactPhotoGridSpecimen(config: $0) },
-        .rendered(
-            "narrativeBlock",
-            layer: .surfaces,
-            title: "NarrativeBlockView",
-            files: ["Surfaces/Summary/NarrativeBlockView.swift"],
-            summary:
-                "Notes as serif prose with headings, pulled quotes, and '> Decision:' callout cards with cost deltas."
-        ) { NarrativeBlockSpecimen(config: $0) },
-        .rendered(
-            "milestoneArc",
-            layer: .surfaces,
-            title: "MilestoneArcView",
-            files: ["Surfaces/Summary/MilestoneArcView.swift"],
-            summary:
-                "Season or schedule track with elapsed fill, milestone dots, a terracotta Today tick, and an overdue-aware dated list."
-        ) { MilestoneArcSpecimen(config: $0) },
-        .rendered(
-            "stackedBreakdown",
-            layer: .surfaces,
-            title: "StackedBreakdownView",
-            files: ["Surfaces/Summary/StackedBreakdownView.swift"],
-            summary:
-                "Proportional segmented bar over aligned swatch, share and mono value rows, with tap-to-highlight and a total."
-        ) { StackedBreakdownSpecimen(config: $0) },
-        .rendered(
-            "receiptLedger",
-            layer: .surfaces,
-            title: "ReceiptLedgerView",
-            files: ["Surfaces/Summary/ReceiptLedgerView.swift"],
-            summary:
-                "Hairline itemized receipt or spec sheet with adjustments, subtotal, ink-ruled total, and a reconciliation stamp."
-        ) { ReceiptLedgerSpecimen(config: $0) },
-        .rendered(
-            "fullRecordBridge",
-            layer: .surfaces,
-            title: "FullRecordBridgeFooterView",
-            files: ["Surfaces/Summary/FullRecordBridgeFooterView.swift"],
-            summary:
-                "A menu that jumps from a summary to a section of the full record."
-        ) { FullRecordBridgeSpecimen(config: $0) },
     ]
 }
 
@@ -114,33 +66,6 @@ private struct SummaryModelsSpecimen: View {
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
             SummaryRule(strong: true)
-        }
-    }
-}
-
-private struct SummaryMastheadSpecimen: View {
-    let config: KitchenSinkConfig
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
-            SummaryMastheadView(
-                domain: .cook, eyebrow: "Cook · Recipe",
-                title: config.pick(
-                    "Synthetic Ruby Curry",
-                    "A Very Long Synthetic Weeknight Curry With Roasted Squash and Toasted Seeds"),
-                dek: "Tomato, cream and a jar of house garam masala.",
-                meta: [
-                    SummaryFigure("Yield", value: "1.8 kg", icon: .weight),
-                    SummaryFigure("Serves", value: "4", icon: .people),
-                    SummaryFigure("Cost / serving", value: "$3.40", isFloor: true, icon: .money),
-                    SummaryFigure("kcal / serving", value: "612", icon: .calories),
-                ]
-            ) {
-                StatusPill(text: "Tested", tone: .positive, symbol: .approve)
-                StatusPill(text: "Main", category: true)
-            }
-            SummaryMastheadView(
-                domain: .house, eyebrow: "House · Location", title: "Garage shelf B", editorial: false)
         }
     }
 }
@@ -190,122 +115,6 @@ private struct CompactPhotoGridSpecimen: View {
             CompactPhotoGridView(photos: photos(config.worstCase ? 37 : 4)) { _, _ in }
             Text("Empty (renders nothing)").cubbyEyebrow()
             CompactPhotoGridView(photos: [])
-        }
-    }
-}
-
-private struct NarrativeBlockSpecimen: View {
-    let config: KitchenSinkConfig
-
-    private var notes: String {
-        """
-        ## Why we built it
-        The patio gets full afternoon sun, so the pergola is about **shade first** and dining second.
-
-        > Decision: Cedar over pressure-treated pine for the posts +$1,200
-
-        Footings went in before the first frost. \(config.pick("", "The slab cured slowly through a wet fortnight, which pushed the framing crew back by a week and moved the lighting rough-in after the roof battens."))
-
-        > The neighbours asked for the plan drawings.
-        """
-    }
-
-    var body: some View {
-        NarrativeBlockView(markdown: notes)
-    }
-}
-
-private struct MilestoneArcSpecimen: View {
-    let config: KitchenSinkConfig
-
-    private var day: TimeInterval { 86_400 }
-
-    var body: some View {
-        let today = Date(timeIntervalSinceReferenceDate: 820_000_000)
-        MilestoneArcView(
-            start: today.addingTimeInterval(-40 * day),
-            end: today.addingTimeInterval(config.worstCase ? -2 * day : 60 * day),
-            today: today,
-            milestones: [
-                SummaryMilestone(
-                    id: "a", label: "Footings poured", date: today.addingTimeInterval(-30 * day),
-                    isDone: true,
-                    icon: .construction
-                ),
-                SummaryMilestone(
-                    id: "b", label: "Framing inspection", date: today.addingTimeInterval(-3 * day),
-                    isDone: false, icon: .inspector),
-                SummaryMilestone(
-                    id: "c", label: "Lighting and finish", date: today.addingTimeInterval(45 * day),
-                    isDone: false, icon: .electrical),
-            ],
-            tint: AppDomain.plan.color
-        )
-    }
-}
-
-private struct StackedBreakdownSpecimen: View {
-    let config: KitchenSinkConfig
-
-    var body: some View {
-        let vendors = [
-            ("Cedar Mill Supply", 7_420.0), ("Northside Concrete", 3_180.0), ("Bright Electric", 2_450.0),
-            ("Hardware Co.", 1_310.0), ("Stone Yard", 960.0), ("Rental Depot", 620.0), ("Paint Shop", 410.0),
-        ]
-        StackedBreakdownView(
-            title: "By vendor",
-            rows: vendors.prefix(config.worstCase ? 7 : 4).enumerated().map { index, vendor in
-                SummaryBreakdownRow(
-                    label: vendor.0, value: vendor.1,
-                    valueText: ValueFormat.columnCurrency(vendor.1),
-                    tone: .category(index), isFloor: index == 2)
-            },
-            totalText: "$16,539.00"
-        )
-    }
-}
-
-private struct ReceiptLedgerSpecimen: View {
-    let config: KitchenSinkConfig
-
-    var body: some View {
-        ReceiptLedgerView(
-            title: "Receipt",
-            lines: [
-                ReceiptLine(label: "Burr coffee grinder", detail: "Qty 1 · PRD-SYN1", amount: "$149.00"),
-                ReceiptLine(
-                    label: config.pick("Paper filters", "Unbleached cone paper filters, size 4, pack of 100"),
-                    detail: "Qty 2 @ $6.50", amount: "$13.00"),
-                ReceiptLine(label: "Subtotal", amount: "$162.00", kind: .subtotal, icon: .receipt),
-                ReceiptLine(label: "Tax", amount: "$13.37", kind: .adjustment, icon: .fee),
-                ReceiptLine(label: "Shipping", amount: "$0.00", kind: .adjustment, icon: .shipment),
-                ReceiptLine(label: "Total", amount: "$175.37", kind: .total, icon: .money),
-            ],
-            stamp: config.worstCase
-                ? ReceiptStamp(text: "Off by $2.10", tone: .warning, symbol: .warning)
-                : ReceiptStamp(text: "Reconciles", tone: .positive),
-            footnote: "Matched to one card charge."
-        )
-    }
-}
-
-private struct FullRecordBridgeSpecimen: View {
-    let config: KitchenSinkConfig
-    @State private var opened = "—"
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            FullRecordBridgeFooterView(
-                links: [
-                    SummaryBridgeLink(id: "relations", label: "Purchases", count: 4),
-                    SummaryBridgeLink(id: "evidence", label: "Evidence", count: config.pick(2, 1_204)),
-                    SummaryBridgeLink(id: "activity", label: "Activity", count: 23),
-                    SummaryBridgeLink(id: "properties", label: "Properties"),
-                ]
-            ) { link in
-                opened = link.label
-            }
-            Text("Opened: \(opened)").font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 }

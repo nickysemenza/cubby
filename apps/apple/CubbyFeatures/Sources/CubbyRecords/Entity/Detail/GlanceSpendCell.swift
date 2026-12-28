@@ -46,8 +46,8 @@ private struct SpendSource {
         guard let days = SpendMonth.days(month),
             case .range(let from, let to, _)? = EntityCatalog[.expense].filter("date")?.wire
         else { return nil }
-        for section in EntityCatalog[source.entity].presentation.detailSections {
-            guard case .relation(let spec) = section.kind, spec.plan.target == .expense,
+        for section in EntityCatalog[source.entity].presentation.page.sections {
+            guard case .relation(let spec) = section.body, spec.plan.target == .expense,
                 "relation:\(spec.relation)" == viewKey
             else { continue }
             var filters = EntityFilterState([spec.plan.filterKey: [source.id]])

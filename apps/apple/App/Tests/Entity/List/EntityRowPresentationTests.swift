@@ -435,13 +435,13 @@ struct EntityRowPresentationTests {
     @Test @MainActor func relationSectionSuppliesParentContextField() throws {
         let project = EntityCatalog[.project]
         let section = try #require(
-            project.presentation.detailSections.first { section in
-                if case .relation(let spec) = section.kind { return spec.plan.target == .task }
+            project.presentation.page.sections.first { section in
+                if case .relation(let spec) = section.body { return spec.plan.target == .task }
                 return false
             })
         let model = try #require(
             RelationSectionModel(
-                section: section, source: project, recordID: "PRJ-1001",
+                pageSection: section, source: project, recordID: "PRJ-1001",
                 client: AppModel.preview(signedIn: true).client))
         #expect(model.suppliedContextFields.contains("projectId"))
     }

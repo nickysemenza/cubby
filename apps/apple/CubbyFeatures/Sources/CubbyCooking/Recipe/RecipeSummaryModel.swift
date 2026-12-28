@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
@@ -63,6 +64,8 @@ struct RecipeSummaryModel {
     struct Line: Identifiable, Hashable {
         let id: Int
         let sectionID: Int
+        /// The server's ingredient line id, used as the key in `ReportSetting.decisions`.
+        let lineID: String?
         let name: String
         let modifier: String?
         let amounts: [IngredientParser.Amount]
@@ -99,7 +102,8 @@ struct RecipeSummaryModel {
                 let rawLine: JSONValue = index < rawLines.count ? rawLines[index] : .null
                 let isRecipe = rawLine["type"]?.stringValue == "recipe"
                 return Line(
-                    id: line.id, sectionID: section.id, name: line.name, modifier: line.modifier,
+                    id: line.id, sectionID: section.id, lineID: rawLine["id"]?.stringValue,
+                    name: line.name, modifier: line.modifier,
                     amounts: line.amounts,
                     grams: line.amounts.lazy.compactMap(Self.grams).first,
                     volume: line.amounts.first { RecipePortion.unitKind($0.unit) == "volume" },
@@ -198,5 +202,37 @@ enum RecipeStepTimers {
             guard seconds > 0 else { return nil }
             return Timer(id: index, label: String(text[whole]), seconds: seconds)
         }
+    }
+}
+
+/// Builds the server `ReportSetting` (scale + sub-recipe decisions) from the recipe workflow's
+/// current state so `recipe.availability`, `recipe.costing-coverage`, and Totals figures follow
+/// the member's picked scale and Make / Already made choices.
+package enum RecipeWorkflowSetting {
+    package static func make(
+        factor: Double,
+        alreadyMade: Set<Int>,
+        raw: JSONValue
+    ) -> ReportSetting? {
+        guard let plan = RecipeCookPlan(recipe: raw) else {
+            return abs(factor - 1.0) > 0.0001 ? ReportSetting(scale: factor, decisions: nil) : nil
+        }
+        return make(factor: factor, alreadyMade: alreadyMade, model: RecipeSummaryModel(plan: plan, raw: raw))
+    }
+
+    static func make(
+        factor: Double,
+        alreadyMade: Set<Int>,
+        model: RecipeSummaryModel
+    ) -> ReportSetting? {
+        let scale: Double? = abs(factor - 1.0) > 0.0001 ? factor : nil
+        var decisions: RecipeDecisionsInput = [:]
+        for line in model.subRecipes where alreadyMade.contains(line.id) {
+            if let key = line.lineID, !key.isEmpty {
+                decisions[key] = RecipeDecisionsInputValue(subRecipeMode: .onHand)
+            }
+        }
+        if scale == nil && decisions.isEmpty { return nil }
+        return ReportSetting(scale: scale, decisions: decisions.isEmpty ? nil : decisions)
     }
 }

@@ -73,17 +73,38 @@ package struct RecordPeekContent: View {
         let value: String
     }
 
-    /// The record's declared single-field summary cells, in declared order.
+    /// The record's leading field figures and first reference facts, in declared order.
     private func summary(_ row: EntityRow) -> [PeekFact] {
-        Array(
-            descriptor.presentation.summarySlots.compactMap { slot -> PeekFact? in
-                guard case .fields(let keys) = slot.kind, keys.count == 1,
-                    let field = descriptor.field(keys[0]),
-                    field.displayApplicabilityRefusal(in: row.raw) == nil,
-                    let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
-                else { return nil }
-                return PeekFact(id: field.key, label: slot.title, value: value)
-            }.prefix(4))
+        var facts: [PeekFact] = []
+        var seen = Set<String>()
+        func append(_ field: FieldDescriptor, label: String? = nil) {
+            guard seen.insert(field.key).inserted,
+                field.displayApplicabilityRefusal(in: row.raw) == nil,
+                let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+            else { return }
+            facts.append(PeekFact(id: field.key, label: label ?? field.label, value: value))
+        }
+        for section in descriptor.presentation.page.sections {
+            switch section.body {
+            case .figures(let figures):
+                for figure in figures {
+                    if case .fields(let keys) = figure.kind, keys.count == 1,
+                        let field = descriptor.field(keys[0])
+                    {
+                        append(field, label: figure.title)
+                    }
+                }
+            case .facts(let keys) where section.weight == .reference && !section.folded:
+                for key in keys {
+                    if let field = descriptor.field(key) { append(field) }
+                    if facts.count >= 4 { return Array(facts.prefix(4)) }
+                }
+            default:
+                break
+            }
+            if facts.count >= 4 { break }
+        }
+        return Array(facts.prefix(4))
     }
 
     @ViewBuilder private func facts(_ row: EntityRow) -> some View {

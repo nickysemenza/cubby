@@ -1,4 +1,6 @@
 import CubbyAPI
+import CubbyCooking
+import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import Foundation
@@ -9,13 +11,13 @@ import Testing
 @Suite("Record page renderer and load states")
 @MainActor
 struct RecordPageTests {
-    @Test("Category and Run use the shared record page while other entities keep the legacy screen")
+    @Test("Every entity declares page sections for the shared record page")
     func migratedEntitiesUseRecordPage() {
-        #expect(EntityDetailView.usesRecordPage(.productCategory))
-        #expect(EntityDetailView.usesRecordPage(.run))
-        #expect(!EntityDetailView.usesRecordPage(.product))
-        #expect(!EntityDetailView.usesRecordPage(.purchase))
-        #expect(!EntityDetailView.usesRecordPage(.location))
+        for descriptor in EntityCatalog.all {
+            #expect(
+                !descriptor.presentation.page.sections.isEmpty,
+                "Expected \(descriptor.key.rawValue) to declare page sections")
+        }
     }
 
     @Test("Load store gates Run evidence to purchase repair and hides folded Agent trace while live")
@@ -830,5 +832,474 @@ struct RecordPageTests {
                 quality: nil,
                 reportBatch: nil,
                 opening: .finished) == .empty)
+    }
+
+    @Test("Product food custom views hide for non-food products while generic custom views mount ready")
+    func customViewOutputsResolveWithoutPendingForever() throws {
+        let productDescriptor = EntityCatalog[.product]
+        let hardwareRow = try #require(
+            productDescriptor.row(from: [
+                "id": "PRD-HW01",
+                "name": "Synthetic Wrench",
+                "categoryFeature": "tools",
+            ]))
+        let foodRow = try #require(
+            productDescriptor.row(from: [
+                "id": "PRD-FD01",
+                "name": "Synthetic Flour",
+                "categoryFeature": "food",
+            ]))
+        let hwStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: hardwareRow.id)
+        #expect(
+            hwStore.loadOf(
+                "view:nutrition",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .empty)
+        #expect(
+            hwStore.loadOf(
+                "view:unit-mappings",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .empty)
+        #expect(
+            hwStore.loadOf(
+                "view:ownership",
+                row: hardwareRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+
+        let foodStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: foodRow.id)
+        #expect(
+            foodStore.loadOf(
+                "view:nutrition",
+                row: foodRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+        #expect(
+            foodStore.loadOf(
+                "view:unit-mappings",
+                row: foodRow,
+                relationSections: [],
+                connectedRecords: nil,
+                quality: nil,
+                reportBatch: nil) == .ready())
+    }
+
+    @Test("Custom sections with create seeds resolve to prefilled drafts")
+    func customAddSeedsResolveDrafts() throws {
+        let placePage = EntityCatalog[.place].presentation.page
+        let placeOutings = try #require(placePage.sections.first { $0.id == "place-outings" })
+        let placeDraft = RecordPageAdd.resolve(
+            actions: ["create:outing"],
+            section: placeOutings,
+            recordID: "PLC-1001",
+            relationSections: [])
+        #expect(
+            placeDraft
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "place-outings",
+                        target: .outing,
+                        prefill: ["placeId": .string("PLC-1001")],
+                        createFields: nil)))
+
+        let ingredientPage = EntityCatalog[.ingredient].presentation.page
+        let usages = try #require(ingredientPage.sections.first { $0.id == "recipe-usages" })
+        let recipeDraft = RecordPageAdd.resolve(
+            actions: ["create:recipe"],
+            section: usages,
+            recordID: "ING-1001",
+            relationSections: [])
+        #expect(
+            recipeDraft
+                == .create(
+                    RecordPageCreate(
+                        sectionID: "recipe-usages",
+                        target: .recipe,
+                        prefill: [:],
+                        createFields: nil)))
+    }
+
+    @Test("ReportBatchModel forwards ReportSetting scale and decisions on setSetting")
+    func reportBatchForwardsSetting() async throws {
+        actor CaptureService: ReportServing {
+            private(set) var receivedSettings: [ReportSetting?] = []
+
+            private func emptyReport() throws -> EntityReportOut {
+                try JSONDecoder().decode(
+                    EntityReportOut.self, from: Data(#"{"blocks":[],"live":false}"#.utf8))
+            }
+
+            func report(
+                slot: ReportSlot, id: String, cursor: String?
+            ) async throws -> EntityReportOut {
+                try await report(slot: slot, id: id, cursor: cursor, setting: nil)
+            }
+
+            func report(
+                slot: ReportSlot, id: String, cursor: String?, setting: ReportSetting?
+            ) async throws -> EntityReportOut {
+                receivedSettings.append(setting)
+                return try emptyReport()
+            }
+
+            func reports(
+                slots: [ReportSlot], id: String
+            ) async throws -> [(ReportSlot, EntityReportOut)] {
+                try await reports(slots: slots, id: id, setting: nil)
+            }
+
+            func reports(
+                slots: [ReportSlot], id: String, setting: ReportSetting?
+            ) async throws -> [(ReportSlot, EntityReportOut)] {
+                receivedSettings.append(setting)
+                let report = try emptyReport()
+                return slots.map { ($0, report) }
+            }
+
+            func commitPrepared(_ input: RunCommitPreparedInput) async throws {}
+        }
+
+        let service = CaptureService()
+        let batch = ReportBatchModel(
+            id: "RCP-1001",
+            slots: [.recipeAvailability, .recipeCostingCoverage],
+            service: service)
+        await batch.refresh()
+        await batch.setSetting(
+            ReportSetting(
+                scale: 2.0,
+                decisions: ["SUB-1": RecipeDecisionsInputValue(subRecipeMode: .onHand)]))
+        let received = await service.receivedSettings
+        #expect(received.count == 2)
+        #expect(received[0] == nil)
+        #expect(received[1]?.scale == 2.0)
+        #expect(received[1]?.decisions?["SUB-1"]?.subRecipeMode == .onHand)
+    }
+
+    @Test("Group 1 entities plan declared native slots, web handoffs, and gated Add actions")
+    func groupOnePlanningAndHandoffs() throws {
+        // Project schedule and analytics classify as web handoffs even though they draw reports.
+        #expect(NativePresentationCoverage.detailSlot("project.schedule").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("project.analytics").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("device.installs").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("device.notifications").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("deviceInstall.notifications").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("email.diagnostics").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("artist.artist-activity").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("place.place-outings").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("outing.outing-sets-attendance").handoff != nil)
+
+        // Task with blockers plans the dependencies section; Task without blockers hides it.
+        let taskDescriptor = EntityCatalog[.task]
+        let blockedTask = try #require(
+            taskDescriptor.row(from: [
+                "id": "TSK-1001",
+                "name": "Synthetic blocked task",
+                "status": "not_started",
+                "blockedByIds": ["TSK-1002"],
+            ]))
+        let blockedStore = RecordPageLoadStore(descriptor: taskDescriptor, recordID: blockedTask.id)
+        let blockedPlan = DetailPagePlanner.plan(
+            page: taskDescriptor.presentation.page,
+            actions: taskDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                blockedStore.loadOf(
+                    $0, row: blockedTask, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: blockedTask, canEdit: true) })
+        #expect(blockedPlan.side.contains { $0.id == "dependencies" })
+
+        // Place keeps place-outings with create:outing ONLY when server grants the verdict.
+        let placeDescriptor = EntityCatalog[.place]
+        let placeWithAdd = try #require(
+            placeDescriptor.row(from: [
+                "id": "PLC-1001",
+                "name": "Synthetic Venue",
+                "actions": [["id": "create:outing", "enabled": true]],
+            ]))
+        let placeStore = RecordPageLoadStore(descriptor: placeDescriptor, recordID: placeWithAdd.id)
+        let placePlan = DetailPagePlanner.plan(
+            page: placeDescriptor.presentation.page,
+            actions: placeDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                placeStore.loadOf(
+                    $0, row: placeWithAdd, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: placeWithAdd, canEdit: true) })
+        let placeOutings = try #require(placePlan.main.first { $0.id == "place-outings" })
+        #expect(placeOutings.emptyActions.contains("create:outing"))
+    }
+
+    @Test("Group 2 home and garden pages plan empty-keep relations, array seeds, and inventory actions")
+    func groupTwoHomeAndGardenPlanning() throws {
+        let client = CubbyClient(
+            baseURL: try #require(URL(string: "https://example.invalid")),
+            credentials: CredentialProvider(host: "example.invalid", store: InMemorySessionTokenStore()))
+
+        // Empty Location keeps inventory and children when server grants create verdicts, hides
+        // them when absent.
+        let locDescriptor = EntityCatalog[.location]
+        let emptyLoc = try #require(
+            locDescriptor.row(from: [
+                "id": "LOC-1001",
+                "name": "Synthetic Shelf",
+                "actions": [
+                    ["id": "create:inventory", "enabled": true],
+                    ["id": "create:location", "enabled": true],
+                ],
+            ]))
+        let locStore = RecordPageLoadStore(descriptor: locDescriptor, recordID: emptyLoc.id)
+        locStore.setCustomLoad("relation:inventory", .empty)
+        locStore.setCustomLoad("relation:children", .empty)
+        let locPlan = DetailPagePlanner.plan(
+            page: locDescriptor.presentation.page,
+            actions: locDescriptor.presentation.heroActions.map(\.rawValue),
+            loadOf: {
+                locStore.loadOf(
+                    $0, row: emptyLoc, relationSections: [], connectedRecords: nil,
+                    quality: nil, reportBatch: nil)
+            },
+            can: { RecordPageAdd.allows($0, row: emptyLoc, canEdit: true) })
+        let locMainIDs = locPlan.main.map(\.id)
+        #expect(locMainIDs.contains("inventory"))
+        #expect(locMainIDs.contains("children"))
+
+        // Planting garden-history seeds plantingIds as an array.
+        let plantingDescriptor = EntityCatalog[.planting]
+        let plantingRelations = RelationSectionModel.pageSections(
+            of: plantingDescriptor, recordID: "PLT-2001", client: client)
+        let gardenHistory = try #require(
+            plantingDescriptor.presentation.page.sections.first { $0.id == "garden-history" })
+        let draft = RecordPageAdd.resolve(
+            actions: ["create:gardenEntry"],
+            section: gardenHistory,
+            recordID: "PLT-2001",
+            relationSections: plantingRelations)
+        if case .create(let create) = draft {
+            #expect(create.target == .gardenEntry)
+            #expect(create.prefill["plantingIds"] == .array([.string("PLT-2001")]))
+        } else {
+            Issue.record("Expected prefilled gardenEntry draft from planting.garden-history")
+        }
+
+        // Inventory retains Move and Adjust hero actions alongside declared photos section.
+        let invDescriptor = EntityCatalog[.inventory]
+        #expect(invDescriptor.presentation.heroActions.contains(.moveTo))
+        #expect(invDescriptor.presentation.heroActions.contains(.adjustAmount))
+        #expect(invDescriptor.presentation.page.sections.contains { $0.id == "photos" })
+    }
+
+    @Test("Group 3 kitchen and catalog: recipe setting, meal shopping, product owners, USDA fields")
+    func groupThreeKitchenAndCatalogRules() throws {
+        // RecipeWorkflowSetting builds scale and sub-recipe on_hand decisions.
+        let recipeRaw: JSONValue = [
+            "id": "RCP-1001",
+            "name": "Synthetic Tart",
+            "sections": [
+                [
+                    "name": "Main",
+                    "ingredients": [
+                        [
+                            "id": "line-dough",
+                            "type": "recipe",
+                            "recipe": ["id": "RCP-1002", "name": "Pastry dough"],
+                            "amounts": [["value": 300, "unit": "g"]],
+                        ],
+                        [
+                            "id": "line-apples",
+                            "type": "ingredient",
+                            "ingredient": ["id": "ING-1001", "name": "Apples"],
+                            "amounts": [["value": 500, "unit": "g"]],
+                        ],
+                    ],
+                ]
+            ],
+        ]
+        #expect(RecipeWorkflowSetting.make(factor: 1.0, alreadyMade: [], raw: recipeRaw) == nil)
+        let scaled = try #require(
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [], raw: recipeRaw))
+        #expect(scaled.scale == 2.0)
+        #expect(scaled.decisions == nil)
+        let withDecision = try #require(
+            RecipeWorkflowSetting.make(factor: 2.0, alreadyMade: [0], raw: recipeRaw))
+        #expect(withDecision.scale == 2.0)
+        #expect(withDecision.decisions?["line-dough"]?.subRecipeMode == .onHand)
+
+        // MealCompositionPolicy limits Shopping strictly to cooked meals with recipes.
+        let cookedWithRecipe: JSONValue = [
+            "id": "ML-1001",
+            "date": "2026-12-30",
+            "mealKind": "cooked",
+            "recipes": [["id": "mr-1", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let leftoversWithRecipe: JSONValue = [
+            "id": "ML-1002",
+            "date": "2026-12-30",
+            "mealKind": "leftovers",
+            "recipes": [["id": "mr-2", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let takeoutWithRecipe: JSONValue = [
+            "id": "ML-1003",
+            "date": "2026-12-30",
+            "mealKind": "takeout",
+            "recipes": [["id": "mr-3", "recipeId": "RCP-1001", "scale": 1]],
+        ]
+        let cookedEmpty: JSONValue = [
+            "id": "ML-1004",
+            "date": "2026-12-30",
+            "mealKind": "cooked",
+            "recipes": [],
+        ]
+        #expect(MealCompositionPolicy.showsShopping(in: cookedWithRecipe) == true)
+        #expect(MealCompositionPolicy.showsShopping(in: leftoversWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsShopping(in: takeoutWithRecipe) == false)
+        #expect(MealCompositionPolicy.showsShopping(in: cookedEmpty) == false)
+        #expect(
+            MealCompositionPolicy.defaultMode(
+                in: cookedWithRecipe, hasOwnPhotos: false, today: "2026-12-28") == .shopping)
+        #expect(
+            MealCompositionPolicy.defaultMode(
+                in: cookedWithRecipe, hasOwnPhotos: true, today: "2026-12-28") == .dishes)
+
+        // Product keeps Identity visible so Set owner is always reachable.
+        let productDescriptor = EntityCatalog[.product]
+        let bareProduct = try #require(
+            productDescriptor.row(from: ["id": "PRD-1001", "name": "Synthetic Item"]))
+        let productStore = RecordPageLoadStore(descriptor: productDescriptor, recordID: bareProduct.id)
+        #expect(
+            productStore.loadOf(
+                "field:owners", row: bareProduct, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .ready())
+
+        // USDA Food JSON sections plan ready when non-empty and hide when null/empty.
+        let usdaDescriptor = EntityCatalog[.usdaFood]
+        let usdaRow = try #require(
+            usdaDescriptor.row(from: [
+                "id": "171413",
+                "fdc_id": 171413,
+                "description": "Synthetic Flour",
+                "nutritionInfo": ["nutrientSummary": [["name": "Energy", "amount": 364, "unit": "kcal"]]],
+                "portionInfoRaw": [],
+                "brandedFoodInfo": .null,
+            ]))
+        let usdaStore = RecordPageLoadStore(descriptor: usdaDescriptor, recordID: usdaRow.id)
+        #expect(
+            usdaStore.loadOf(
+                "field:nutritionInfo", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .ready())
+        #expect(
+            usdaStore.loadOf(
+                "field:portionInfoRaw", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .empty)
+        #expect(
+            usdaStore.loadOf(
+                "field:brandedFoodInfo", row: usdaRow, relationSections: [], connectedRecords: nil,
+                quality: nil, reportBatch: nil) == .empty)
+    }
+
+    @Test("Money pages lift warning notes, summarize folded facts, and expose Mail coverage")
+    func moneyPagesNoticesFoldedSummaryAndMailCoverage() throws {
+        // Strong warning note in purchase financial settlement / reconciliation lifts to a page
+        // notice and is stripped from the section body; softer or info notes remain in place.
+        let reportData = Data(
+            """
+            {
+              "blocks": [
+                { "kind": "note", "text": "Payment total differs from order total by $12.00.", "tone": "warning", "strong": true },
+                { "kind": "note", "text": "Card charge posted on 2026-12-10.", "tone": "muted", "strong": false },
+                { "kind": "note", "text": "Review recommended.", "tone": "warning", "strong": false }
+              ],
+              "live": false
+            }
+            """.utf8)
+        let presentation = ReportPresentation(
+            try JSONDecoder().decode(EntityReportOut.self, from: reportData))
+        let raised = RecordPageNotice.raisedReportWarnings(
+            slot: .purchaseFinancialSettlement, in: presentation)
+        #expect(raised.notices.count == 1)
+        #expect(raised.notices[0].tone == .warning)
+        #expect(raised.notices[0].title == "Payment total differs from order total by $12.00.")
+        #expect(raised.filtered.blocks.count == 2)
+
+        // Folded facts sections summarize their first three recorded facts matching folded-summary.tsx.
+        let vendorDescriptor = EntityCatalog[.vendor]
+        let vendorRow = try #require(
+            vendorDescriptor.row(from: [
+                "id": "VND-1001",
+                "name": "Synthetic Hardware",
+                "expenseCount": 14,
+                "principalLineCount": 12,
+                "unknownCategoryLineCount": 2,
+                "missingItemizationCount": 1,
+            ]))
+        let summary = RecordPageFoldedSummary.factsSummary(
+            descriptor: vendorDescriptor,
+            row: vendorRow,
+            fields: [
+                "expenseCount", "principalLineCount", "unknownCategoryLineCount",
+                "missingItemizationCount",
+            ])
+        #expect(summary.components(separatedBy: " · ").count == 3)
+        #expect(summary.contains("14"))
+        #expect(summary.contains("12"))
+        #expect(summary.contains("2"))
+
+        let emptyVendor = try #require(
+            vendorDescriptor.row(from: ["id": "VND-1002", "name": "Synthetic Empty"]))
+        #expect(
+            RecordPageFoldedSummary.factsSummary(
+                descriptor: vendorDescriptor,
+                row: emptyVendor,
+                fields: ["orderEvidence", "browserDomains"]) == "Nothing recorded")
+
+        // Vendor and VendorAccount expose the Mail coverage web handoff target.
+        #expect(
+            VendorMailCoverageHandoff.target(for: .vendor, rowID: "VND-1001")
+                == .route(path: "/system/sources", query: ["vendor": "VND-1001"]))
+        #expect(
+            VendorMailCoverageHandoff.target(for: .vendorAccount, rowID: "VAC-1001")
+                == .route(path: "/system/sources", query: ["account": "VAC-1001"]))
+        #expect(VendorMailCoverageHandoff.target(for: .purchase, rowID: "PUR-1001") == nil)
+
+        // Money custom sections match native-coverage classifications.
+        #expect(NativePresentationCoverage.detailSlot("purchase.receiving").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.financial-settlement").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.project-allocation").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("shipment.tracking").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.reconciliation").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("expense.settlement").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("financialTransaction.booking").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("vendor.spending-classification").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("shopOrder.payload").handoff != nil)
+    }
+
+    @Test("Reference fields with readPath and detailLabelPath resolve to clickable record pills")
+    func referenceFieldWithReadPathResolves() throws {
+        let ingredient = EntityCatalog[.ingredient]
+        let field = try #require(ingredient.field("nutritionSourceProductId"))
+        let raw: JSONValue = [
+            "id": "ING-1001",
+            "name": "Sample grain",
+            "nutritionProduct": [
+                "productId": "PRD-1001",
+                "name": "Sample bagged grain, 500 g",
+            ],
+        ]
+        let ref = EntityFieldValue.reference(in: raw, field: field)
+        #expect(ref?.entity == .product)
+        #expect(ref?.id == "PRD-1001")
+        #expect(ref?.name == "Sample bagged grain, 500 g")
     }
 }

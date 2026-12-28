@@ -112,6 +112,107 @@ enum RecordPageNotice {
             return text == reason
         }
     }
+
+    /// Extracts strong warning `note` blocks from purchase reconciliation and settlement reports
+    /// into page notices (matching web's `raiseWarnings` in `report-slot.tsx`) and strips them
+    /// from the returned presentation so they are never repeated inside the section.
+    static func raisedReportWarnings(
+        slot: ReportSlot,
+        in presentation: ReportPresentation
+    ) -> (notices: [RecordPageNoticeItem], filtered: ReportPresentation) {
+        var notices: [RecordPageNoticeItem] = []
+        var keptBlocks: [ReportPresentation.Block] = []
+        for (index, block) in presentation.blocks.enumerated() {
+            if case .note(let text, tone: .warning, strong: true) = block {
+                let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !trimmed.isEmpty else { continue }
+                notices.append(
+                    RecordPageNoticeItem(
+                        id: "\(slot.rawValue).warning.\(index)",
+                        tone: .warning,
+                        title: trimmed,
+                        stateReasonText: trimmed,
+                        accessibilityIdentifier: "recordPage.notice.\(slot.rawValue).\(index)"
+                    ))
+            } else {
+                keptBlocks.append(block)
+            }
+        }
+        return (notices, presentation.replacingBlocks(keptBlocks))
+    }
+}
+
+/// One-line summary for folded facts sections, matching `apps/web/src/entity/entity-detail/page/folded-summary.tsx`.
+enum RecordPageFoldedSummary {
+    private static let maxFacts = 3
+
+    static func factsSummary(
+        descriptor: EntityDescriptor,
+        row: EntityRow,
+        fields: [String]
+    ) -> String {
+        var parts: [String] = []
+        for key in fields {
+            guard let field = descriptor.field(key),
+                let text = factText(field: field, row: row)
+            else { continue }
+            parts.append("\(field.label) \(text)")
+            if parts.count == maxFacts { break }
+        }
+        return parts.isEmpty ? "Nothing recorded" : parts.joined(separator: " · ")
+    }
+
+    private static func factText(field: FieldDescriptor, row: EntityRow) -> String? {
+        if field.displayApplicabilityRefusal(in: row.raw) != nil { return nil }
+        if field.itemsPath != nil {
+            let count = field.detailItems(in: row.raw).count
+            return count > 0 ? ValueFormat.count(count) : nil
+        }
+        if field.reference?.multiple == true {
+            let items = field.surfaceValue(in: row.raw, surface: "detail")?.arrayValue ?? []
+            guard let first = items.first else { return nil }
+            let firstName =
+                first["name"]?.stringValue
+                ?? first["label"]?.stringValue
+                ?? first["id"]?.stringValue
+                ?? first.stringValue
+            guard let firstName, !firstName.isEmpty else { return nil }
+            let rest = items.count - 1
+            return rest > 0 ? "\(firstName) +\(ValueFormat.count(rest))" : firstName
+        }
+        if let reference = EntityFieldValue.reference(in: row.raw, field: field) {
+            return RecordReference(reference).label
+        }
+        if let text = EntityFieldValue.text(in: row.raw, field: field, surface: "detail") {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty
+                || trimmed.localizedCaseInsensitiveCompare("Not recorded") == .orderedSame
+            {
+                return nil
+            }
+            return trimmed
+        }
+        if let raw = field.surfaceValue(in: row.raw, surface: "detail"),
+            let array = raw.arrayValue, !array.isEmpty
+        {
+            return ValueFormat.count(array.count)
+        }
+        return nil
+    }
+}
+
+/// Web handoff for Vendor and VendorAccount "Mail coverage" in the header menu.
+enum VendorMailCoverageHandoff {
+    static func target(for key: EntityKey, rowID: String) -> WebHandoff.Target? {
+        switch key {
+        case .vendor:
+            .route(path: "/system/sources", query: ["vendor": rowID])
+        case .vendorAccount:
+            .route(path: "/system/sources", query: ["account": rowID])
+        default:
+            nil
+        }
+    }
 }
 
 /// Shared figure context formatting for every record page.
@@ -252,6 +353,7 @@ private struct RecordPageNoticeCard: View {
             Label(notice.title, icon: icon)
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(accentColor)
+                .fixedSize(horizontal: false, vertical: true)
             if let message = notice.message, !message.isEmpty {
                 Text(message)
                     .font(.subheadline)

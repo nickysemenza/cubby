@@ -7,7 +7,7 @@ import Observation
 @Observable
 public final class RelationSectionModel: Identifiable {
     public let id: String
-    public let section: DetailSection
+    public let title: String
     public let spec: RelationSectionSpec
     public let source: EntityDescriptor
     public let recordID: String
@@ -21,19 +21,6 @@ public final class RelationSectionModel: Identifiable {
     public private(set) var connectionError: String?
     private let client: CubbyClient
 
-    /// Non-relation sections have no relation list; all relation semantics are compiler-resolved.
-    public convenience init?(
-        section: DetailSection,
-        source: EntityDescriptor,
-        recordID: String,
-        client: CubbyClient
-    ) {
-        guard case .relation(let spec) = section.kind else { return nil }
-        self.init(
-            id: section.id, section: section, spec: spec, source: source, recordID: recordID,
-            client: client)
-    }
-
     /// Creates a relation section from a resolved `RecordPageSection`.
     public convenience init?(
         pageSection: RecordPageSection,
@@ -42,17 +29,14 @@ public final class RelationSectionModel: Identifiable {
         client: CubbyClient
     ) {
         guard case .relation(let spec) = pageSection.body else { return nil }
-        let synthesized = DetailSection(
-            id: pageSection.id, title: pageSection.title, group: .standalone,
-            explanationField: nil, leadsRunConsole: false, kind: .relation(spec))
         self.init(
-            id: pageSection.id, section: synthesized, spec: spec, source: source,
+            id: pageSection.id, title: pageSection.title, spec: spec, source: source,
             recordID: recordID, client: client)
     }
 
     private init(
         id: String,
-        section: DetailSection,
+        title: String,
         spec: RelationSectionSpec,
         source: EntityDescriptor,
         recordID: String,
@@ -61,7 +45,7 @@ public final class RelationSectionModel: Identifiable {
         let plan = spec.plan
         let target = EntityCatalog[plan.target]
         self.id = id
-        self.section = section
+        self.title = title
         self.spec = spec
         self.source = source
         self.recordID = recordID
@@ -138,18 +122,7 @@ public final class RelationSectionModel: Identifiable {
         }
     }
 
-    /// The declared relation sections of `descriptor`, each bound to `recordID`.
-    public static func sections(
-        of descriptor: EntityDescriptor, recordID: String, client: CubbyClient
-    ) -> [RelationSectionModel] {
-        descriptor.presentation.detailSections.compactMap {
-            RelationSectionModel(
-                section: $0, source: descriptor, recordID: recordID, client: client
-            )
-        }
-    }
-
-    /// Relation sections from `descriptor.presentation.page`, for entities on the planner renderer.
+    /// Relation sections from `descriptor.presentation.page`.
     public static func pageSections(
         of descriptor: EntityDescriptor, recordID: String, client: CubbyClient
     ) -> [RelationSectionModel] {

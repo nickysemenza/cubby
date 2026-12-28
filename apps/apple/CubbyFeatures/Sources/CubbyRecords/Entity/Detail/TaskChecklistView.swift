@@ -4,83 +4,16 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-/// The compact iPhone task as one checklist: the completion control beside the wrapping title,
-/// the project it belongs to, then Due, Status and Assignee as single tappable rows and the
-/// named dependencies with their live states. The rest of the record (More details, Relations,
-/// Evidence, Activity) follows in the same list, so there is no separate Summary to switch to.
-struct TaskChecklistSections: View {
-    let descriptor: EntityDescriptor
-    let row: EntityRow
-    var onAction: ((PlacedAction) -> Void)?
-    var actionsBusy = false
-
-    @Environment(AppModel.self) private var app
-    @Environment(\.detailRefreshToken) private var refreshToken
-    @State private var dependencies = TaskDependencyNames()
-
-    private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
-
-    /// Quick fields the record declares, keyed by field, so their rows keep the declared action.
-    private func editAction(_ key: String) -> PlacedAction? {
-        guard onAction != nil, let field = descriptor.field(key) else { return nil }
-        return placement.actionBar.first { $0.kind == .quickField(key) }
-            ?? PlacedAction(
-                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit)
-    }
-
-    /// The `list.rowCommand` (Done), else the first declared quick action.
-    private var completion: PlacedAction? {
-        placement.rowCommand ?? placement.actionBar.first { $0.prominence == .filled }
-    }
-
-    var body: some View {
-        let ids = TaskDependencyNames.ids(of: row)
-        Section {
-            TaskChecklistTitle(
-                descriptor: descriptor, row: row, completion: completion, busy: actionsBusy,
-                editProject: editAction("projectId"), perform: onAction
-            )
-            .detailCanvasRow()
-            // A mutation elsewhere (a blocker completed from its own screen) re-reads the states.
-            .task(id: [ids.joined(separator: ","), "\(refreshToken)", "\(app.entityMutationRevision)"]) {
-                await dependencies.load(ids, client: app.client)
-            }
-        }
-        Section {
-            ForEach(Self.rowKeys, id: \.self) { key in
-                if let field = descriptor.field(key) {
-                    TaskChecklistFieldRow(
-                        descriptor: descriptor, row: row, field: field, edit: editAction(key),
-                        perform: onAction
-                    )
-                    .font(.subheadline)
-                    .listRowInsets(.vertical, 0)
-                }
-            }
-        }
-        .sunroomRowOnPhone()
-        TaskDependencySections(
-            row: row, names: dependencies, edit: editAction("blockedByIds"), perform: onAction
-        ) { await dependencies.load(ids, client: app.client) }
-        .sunroomRowOnPhone()
-    }
-
-    /// The fields this checklist draws itself; More details holds the rest.
-    static let rowKeys = ["due", "status", "assigneeId"]
-    static let ownedKeys: Set<String> = [
-        "name", "projectId", "due", "status", "assigneeId", "blockedByIds", "blockingIds",
-    ]
-}
-
-// MARK: - Title
-
-/// The completion control and the title, wrapping, then the breadcrumb or the linked project.
-private struct TaskChecklistTitle: View {
+/// The compact iPhone task header for `RecordPageContent`: the 44pt completion toggle beside the
+/// wrapping title, kind and state pills, and the breadcrumb or linked project with an Edit Project
+/// context menu.
+struct TaskRecordPageHeader: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     let completion: PlacedAction?
     let busy: Bool
     let editProject: PlacedAction?
+    let hidesStateReason: Bool
     let perform: ((PlacedAction) -> Void)?
 
     @Environment(AppModel.self) private var app
@@ -99,7 +32,20 @@ private struct TaskChecklistTitle: View {
                     .accessibilityAddTraits(.isHeader)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            context
+            let kind = descriptor.recordKind(in: row.raw)
+            let state = descriptor.recordState(in: row.raw)
+            if kind != nil || state != nil {
+                WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
+                    if let kind { StatusPill(kind: kind) }
+                    if let state {
+                        StatusPill(
+                            state: state, size: .header,
+                            trailing: hidesStateReason ? .some(nil) : nil)
+                    }
+                }
+                .padding(.vertical, CubbyTokens.Space.xs)
+            }
+            projectContext
         }
         .alert(
             refusal ?? "",
@@ -107,7 +53,6 @@ private struct TaskChecklistTitle: View {
         ) { Button("OK") {} }
     }
 
-    /// Runs through the detail's presenter, so busy, applied and refusal read as everywhere else.
     private func completionButton(_ action: PlacedAction, perform: @escaping (PlacedAction) -> Void)
         -> some View
     {
@@ -127,7 +72,7 @@ private struct TaskChecklistTitle: View {
                     $0[VerticalAlignment.center] + capHeightOffset
                 }
         }
-        .buttonStyle(.borderless)
+        .buttonStyle(.plain)
         .disabled(busy || action.isApplied)
         .accessibilityLabel(action.label)
         .accessibilityValue(action.isApplied ? "Done" : "")
@@ -135,8 +80,7 @@ private struct TaskChecklistTitle: View {
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue).complete")
     }
 
-    /// The server's breadcrumb (project, parent task) when it sends one, else the project alone.
-    @ViewBuilder private var context: some View {
+    @ViewBuilder private var projectContext: some View {
         projectLink
             .contextMenu {
                 if let editProject, let perform {
@@ -160,6 +104,175 @@ private struct TaskChecklistTitle: View {
             }
             .font(.footnote)
         }
+    }
+}
+
+/// Compact phone quick-edit rows for Due, Status, and Assignee inside `RecordPageContent`.
+struct TaskQuickFieldsCard: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let onAction: ((PlacedAction) -> Void)?
+
+    private var placement: ActionPlacement { ActionPlacement(entity: descriptor, row: row) }
+
+    private func editAction(_ key: String) -> PlacedAction? {
+        guard onAction != nil, let field = descriptor.field(key) else { return nil }
+        return placement.actionBar.first { $0.kind == .quickField(key) }
+            ?? PlacedAction(
+                id: "field.\(key)", kind: .quickField(key), label: field.label, symbol: .edit)
+    }
+
+    static let rowKeys = ["due", "status", "assigneeId"]
+
+    var body: some View {
+        let fields = Self.rowKeys.compactMap(descriptor.field)
+        if !fields.isEmpty {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+                ForEach(Array(fields.enumerated()), id: \.element.key) { index, field in
+                    if index > 0 { SheetCardDivider(inset: 0) }
+                    TaskChecklistFieldRow(
+                        descriptor: descriptor,
+                        row: row,
+                        field: field,
+                        edit: editAction(field.key),
+                        perform: onAction
+                    )
+                    .font(.subheadline)
+                }
+            }
+            .accessibilityIdentifier("detail.task.checklist.quickFields")
+        }
+    }
+}
+
+/// Named task dependencies (`blockedByIds` and `blockingIds`) with live states, for
+/// `RecordPageSectionView`'s `dependencies` card.
+struct TaskDependencyCardContent: View {
+    let descriptor: EntityDescriptor
+    let row: EntityRow
+    let onAction: ((PlacedAction) -> Void)?
+
+    @Environment(AppModel.self) private var app
+    @Environment(\.detailRefreshToken) private var refreshToken
+    @State private var names = TaskDependencyNames()
+
+    private var blockedBy: [String] { TaskDependencyNames.codes(row.raw["blockedByIds"]) }
+    private var blocking: [String] { TaskDependencyNames.codes(row.raw["blockingIds"]) }
+
+    private var editBlockedBy: PlacedAction? {
+        guard onAction != nil, let field = descriptor.field("blockedByIds") else { return nil }
+        return PlacedAction(
+            id: "field.blockedByIds", kind: .quickField("blockedByIds"), label: field.label,
+            symbol: .edit)
+    }
+
+    var body: some View {
+        let ids = TaskDependencyNames.ids(of: row)
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            if !blockedBy.isEmpty {
+                dependencyGroup(title: "Prerequisites", ids: blockedBy, editable: true)
+            }
+            if !blocking.isEmpty {
+                dependencyGroup(title: "Blocking", ids: blocking, editable: false)
+            }
+            if blockedBy.isEmpty && blocking.isEmpty {
+                Text("No dependencies yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        }
+        .task(id: [ids.joined(separator: ","), "\(refreshToken)", "\(app.entityMutationRevision)"]) {
+            await names.load(ids, client: app.client)
+        }
+    }
+
+    @ViewBuilder
+    private func dependencyGroup(title: String, ids: [String], editable: Bool) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                let done = ids.compactMap { names.rows[$0] }.filter { status($0)?.value == "done" }.count
+                Text(done > 0 ? "\(done)/\(ids.count) done" : "\(ids.count)")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                if editable, let edit = editBlockedBy, let onAction {
+                    Button("Edit") { onAction(edit) }
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Edit \(title)")
+                        .accessibilityIdentifier("detail.task.checklist.blockedBy.edit")
+                }
+            }
+            let resolved = ids.compactMap { names.rows[$0] }
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(resolved.enumerated()), id: \.element.id) { index, task in
+                    if index > 0 { SheetCardDivider(inset: 0) }
+                    dependencyRow(task)
+                }
+            }
+            let missing = ids.filter { names.rows[$0] == nil }.count
+            if let failure = names.failure {
+                InlineLoadFailure(message: failure) {
+                    await names.load(TaskDependencyNames.ids(of: row), client: app.client)
+                }
+            } else if names.loadedIDs == nil, missing > 0 {
+                LoadingIndicator(label: "Loading \(title.lowercased())")
+            } else if missing > 0 {
+                HStack {
+                    Text(missing == 1 ? "1 task is unavailable" : "\(missing) tasks are unavailable")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Button("Retry") {
+                        Task { await names.load(TaskDependencyNames.ids(of: row), client: app.client) }
+                    }
+                    .font(.caption.weight(.medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(CubbyTokens.interaction)
+                }
+                .frame(minHeight: CubbyTokens.hitTarget)
+            }
+        }
+    }
+
+    private func status(_ task: EntityRow) -> LabeledOption? {
+        EntityCatalog[.task].field("status").flatMap {
+            EntityFieldValue.option(in: task.raw, field: $0, surface: "detail")
+        }
+    }
+
+    private func dependencyRow(_ task: EntityRow) -> some View {
+        let state = status(task)
+        let finished = state?.value == "done"
+        return NavigationLink(value: Route.entityDetail(.task, id: task.id)) {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+                Image(finished ? .success : (state?.glyph ?? .incomplete))
+                    .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(task.title)
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let state, !finished, state.value != "not_started" {
+                        Text(state.label)
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: CubbyTokens.hitTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(state?.label ?? "")
+        .accessibilityIdentifier("detail.task.checklist.dependency.\(task.id)")
     }
 }
 
@@ -344,111 +457,5 @@ final class TaskDependencyNames {
     /// A reference list carries bare codes or `{id, name}` items.
     static func codes(_ value: JSONValue?) -> [String] {
         (value?.arrayValue ?? []).compactMap { $0["id"]?.stringValue ?? $0.stringValue }
-    }
-}
-
-/// Blocked by (edited through its field) and Blocking (the read-only inverse), each task named
-/// with its live state in declared order. A failed or partial read says so and retries.
-private struct TaskDependencySections: View {
-    let row: EntityRow
-    let names: TaskDependencyNames
-    let edit: PlacedAction?
-    let perform: ((PlacedAction) -> Void)?
-    let retry: @MainActor () async -> Void
-
-    private var blockedBy: [String] { TaskDependencyNames.codes(row.raw["blockedByIds"]) }
-    private var blocking: [String] { TaskDependencyNames.codes(row.raw["blockingIds"]) }
-
-    var body: some View {
-        if !blockedBy.isEmpty || edit != nil {
-            group(title: "Prerequisites", ids: blockedBy, editable: true)
-                .detailContentsAnchor("dependencies")
-        }
-        if !blocking.isEmpty {
-            group(title: "Blocking", ids: blocking, editable: false)
-        }
-    }
-
-    @ViewBuilder
-    private func group(title: String, ids: [String], editable: Bool) -> some View {
-        Section {
-            ForEach(ids, id: \.self) { id in
-                if let task = names.rows[id] { dependencyRow(task) }
-            }
-            let missing = ids.filter { names.rows[$0] == nil }.count
-            if let failure = names.failure {
-                InlineLoadFailure(message: failure, retry: retry)
-            } else if names.loadedIDs == nil, missing > 0 {
-                LoadingIndicator(label: "Loading \(title.lowercased())")
-            } else if missing > 0 {
-                HStack {
-                    Text(missing == 1 ? "1 task is unavailable" : "\(missing) tasks are unavailable")
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: CubbyTokens.Space.sm)
-                    Button("Retry") { Task { await retry() } }
-                        .buttonStyle(.borderless)
-                }
-                .frame(minHeight: CubbyTokens.touchTarget)
-            }
-            if ids.isEmpty {
-                Text("No blockers").foregroundStyle(.secondary)
-                    .frame(minHeight: CubbyTokens.touchTarget)
-            }
-        } header: {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                Text(title).detailContentsHeader()
-                if !ids.isEmpty {
-                    let done = ids.compactMap { names.rows[$0] }.filter { status($0)?.value == "done" }.count
-                    Text(done > 0 ? "\(done)/\(ids.count) done" : "\(ids.count)")
-                        .font(.footnote).foregroundStyle(.primary)
-                }
-                Spacer(minLength: CubbyTokens.Space.sm)
-                if editable, let edit, let perform {
-                    Button {
-                        perform(edit)
-                    } label: {
-                        Text("Edit")
-                            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("Edit \(title)")
-                    .accessibilityIdentifier("detail.task.checklist.blockedBy.edit")
-                }
-            }
-        }
-    }
-
-    private func status(_ task: EntityRow) -> LabeledOption? {
-        EntityCatalog[.task].field("status").flatMap {
-            EntityFieldValue.option(in: task.raw, field: $0, surface: "detail")
-        }
-    }
-
-    private func dependencyRow(_ task: EntityRow) -> some View {
-        let state = status(task)
-        let finished = state?.value == "done"
-        return NavigationLink(value: Route.entityDetail(.task, id: task.id)) {
-            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                Image(finished ? .success : (state?.glyph ?? .incomplete))
-                    .foregroundStyle(finished ? Color.secondary : CubbyTokens.interaction)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text(task.title)
-                        .foregroundStyle(CubbyTokens.foreground)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if let state, !finished, state.value != "not_started" {
-                        Text(state.label).font(.footnote).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .frame(minHeight: CubbyTokens.touchTarget)
-        }
-        .font(.subheadline)
-        .listRowInsets(.vertical, 0)
-        .accessibilityElement(children: .combine)
-        .accessibilityValue(state?.label ?? "")
-        .accessibilityIdentifier("detail.task.checklist.dependency.\(task.id)")
     }
 }

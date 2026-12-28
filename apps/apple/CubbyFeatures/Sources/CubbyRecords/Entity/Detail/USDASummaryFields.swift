@@ -71,13 +71,39 @@ struct USDASummaryFields: View {
                         DisclosureGroup("Brand information") { RawRecordDisclosure(raw: value) }
                     case "legacyFoodInfo":
                         text("NDB number", value["ndb_number"])
+                    case "inferredUnitMappings":
+                        let mappings = value.arrayValue ?? []
+                        ForEach(
+                            mappings.prefix(6).stableKeyed {
+                                "\($0["fromUnit"]?.stringValue ?? ""):\($0["toUnit"]?.stringValue ?? ""):\($0["factor"]?.doubleValue ?? 0)"
+                            }
+                        ) { entry in
+                            let mapping = entry.value
+                            if let from = mapping["fromUnit"]?.stringValue,
+                                let to = mapping["toUnit"]?.stringValue,
+                                let factor = mapping["factor"]?.doubleValue
+                            {
+                                LabeledContent(
+                                    "1 \(from)",
+                                    value: ValueFormat.amount(unit: to, value: factor))
+                            } else {
+                                Text("Unsupported unit conversion").font(.caption)
+                            }
+                        }
+                        if mappings.count > 6 {
+                            DisclosureGroup("All \(mappings.count) conversions") {
+                                RawRecordDisclosure(raw: value)
+                            }
+                        }
                     default:
-                        FieldsSectionView(descriptor: descriptor, row: row, keys: [field.key], summary: true)
+                        FieldsSectionView(
+                            descriptor: descriptor, row: row, keys: [field.key], exactKeys: true,
+                            showsUnrecordedSummary: false, showsFieldIcons: false)
                     }
                 }
             }
         }
-        .font(.caption)
+        .font(.subheadline)
     }
 
     /// FoodData Central's data type in words. The source token stays in help and VoiceOver, and

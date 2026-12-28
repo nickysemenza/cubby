@@ -2,6 +2,7 @@ import CubbyAPI
 import CubbyAPISupport
 import CubbyAppCore
 import CubbyAppServices
+import CubbyCooking
 import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
@@ -258,12 +259,83 @@ struct RecordPageFiguresView: View {
             return reading(figure) { $0.count.map { ValueFormat.count($0) } }
 
         case .report(let rawSlot):
-            let glance = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))?.glance
-            return reading(figure, context: glance?.context) { _ in glance?.figure }
+            let slot = ReportSlot(rawValue: rawSlot)
+            let presentation = reportBatch?.presentation(for: slot)
+            if slot == .productStockSummary, let presentation {
+                let stock = Self.readProductStockSummary(presentation)
+                return reading(figure, context: stock.context) { _ in stock.value }
+            }
+            if slot == .productSellers, let presentation {
+                let context = presentation.glance?.context ?? Self.readProductSellerContext(presentation)
+                let fallback = presentation.isEmpty ? "None" : "View"
+                return reading(figure, context: context) { _ in
+                    presentation.glance?.figure ?? fallback
+                }
+            }
+            let fallback: String? = presentation.map { $0.isEmpty ? "None" : "View" }
+            return reading(figure, context: presentation?.glance?.context) { _ in
+                presentation?.glance?.figure ?? fallback
+            }
 
         case .chart:
             return reading(figure) { _ in nil }
         }
+    }
+
+    private static func readProductStockSummary(
+        _ presentation: ReportPresentation
+    ) -> (value: String, context: String?) {
+        var units: Double?
+        var isService = true
+        var places: [ReportPresentation.RecordRow] = []
+        var placeCount = 0
+        for block in presentation.blocks {
+            switch block {
+            case .stats(_, let figures):
+                isService = false
+                units = figures.first?.value
+            case .records(let records):
+                places = records.rows
+                placeCount = records.totalCount ?? records.rows.count
+            default:
+                break
+            }
+        }
+        let value: String =
+            if isService {
+                "Service"
+            } else if let units {
+                ValueFormat.count(units, maxFractionDigits: 3)
+            } else if placeCount > 0 {
+                "\(ValueFormat.count(placeCount)) \(placeCount == 1 ? "place" : "places")"
+            } else {
+                "0"
+            }
+        let context: String? = {
+            guard let place = places.first else { return nil }
+            var parts = [place.title]
+            if let line = place.lines.first?.text, !line.isEmpty {
+                parts.append("in \(line)")
+            }
+            if placeCount > 1 {
+                parts.append("+\(ValueFormat.count(placeCount - 1)) more")
+            }
+            return parts.joined(separator: " ")
+        }()
+        return (value, context)
+    }
+
+    private static func readProductSellerContext(_ presentation: ReportPresentation) -> String? {
+        let rows = presentation.blocks.flatMap { block -> [ReportPresentation.RecordRow] in
+            if case .records(let records) = block { return records.rows }
+            return []
+        }
+        guard let seller = rows.first else { return nil }
+        var parts = [seller.title]
+        if let order = rows.first(where: { $0.entity == .purchase }), !order.title.isEmpty {
+            parts.append(order.title)
+        }
+        return parts.joined(separator: " · ")
     }
 
     /// A value the page has read, or why there is none: still loading, failed, or read and unknown,
@@ -471,9 +543,12 @@ struct RecordPageSectionView: View {
     var onRunCommand: ((RunCommand) -> Void)? = nil
     /// Optional slice of fact rows when splitting facts across iPhone's "All details" fold.
     var factSlice: Range<Int>? = nil
+    /// Fact keys owned elsewhere on compact phone (such as Task's quick-tap Due/Assignee card).
+    var excludedFactKeys: Set<String> = []
     var showsUnrecordedSummary = true
     var isExpanded: Binding<Bool>? = nil
     let onChanged: () -> Void
+    var onAction: ((PlacedAction) -> Void)? = nil
     /// Runs the page's one Add dispatcher with actions this section was permitted.
     let onAdd: ([String]) -> Void
     let onOpenFullSection: (String) -> Void
@@ -511,6 +586,9 @@ struct RecordPageSectionView: View {
 
     private var summaryLine: String? {
         switch section.body {
+        case .facts(let fields), .details(let fields):
+            return RecordPageFoldedSummary.factsSummary(
+                descriptor: descriptor, row: row, fields: fields)
         case .report(let rawSlot, _):
             if !rawSlot.isEmpty,
                 let presentation = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))
@@ -570,32 +648,66 @@ struct RecordPageSectionView: View {
             EmptyView()
 
         case .facts(let fields), .details(let fields):
-            let fieldsView = FieldsSectionView(
-                descriptor: descriptor,
-                row: row,
-                keys: fields,
-                exactKeys: true,
-                rowSlice: factSlice,
-                showsUnrecordedSummary: showsUnrecordedSummary,
-                showsFieldIcons: false,
-                missingFieldChecks: missingFieldChecks
-            )
-            RecordPageSectionFrame(
-                section: section,
-                place: place,
-                countText: nil,
-                summaryLine: summaryLine,
-                isExpanded: isExpanded,
-                failureMessage: failureMessage,
-                onRetry: retryAction
-            ) {
-                EmptyView()
-            } content: {
-                if section.state == .empty && missingFieldChecks.isEmpty {
-                    emptyLine("Nothing recorded yet.")
-                } else {
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        fieldsView
+            if descriptor.key == .task && section.id == "dependencies" {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    EmptyView()
+                } content: {
+                    TaskDependencyCardContent(
+                        descriptor: descriptor, row: row, onAction: onAction)
+                }
+            } else if descriptor.key == .usdaFood {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction
+                ) {
+                    EmptyView()
+                } content: {
+                    USDASummaryFields(descriptor: descriptor, row: row, keys: fields)
+                }
+            } else {
+                let shownKeys =
+                    excludedFactKeys.isEmpty ? fields : fields.filter { !excludedFactKeys.contains($0) }
+                let fieldsView = FieldsSectionView(
+                    descriptor: descriptor,
+                    row: row,
+                    keys: shownKeys,
+                    exactKeys: true,
+                    rowSlice: factSlice,
+                    showsUnrecordedSummary: showsUnrecordedSummary,
+                    showsFieldIcons: false,
+                    missingFieldChecks: missingFieldChecks
+                )
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction
+                ) {
+                    EmptyView()
+                } content: {
+                    if section.state == .empty && missingFieldChecks.isEmpty {
+                        emptyLine("Nothing recorded yet.")
+                    } else {
+                        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                            fieldsView
+                        }
                     }
                 }
             }
@@ -796,24 +908,34 @@ struct RecordPageSectionView: View {
                     if index > 0 {
                         SheetCardDivider(inset: 0)
                     }
-                    let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
-                    HStack(spacing: 0) {
-                        RelationRowCommand(entity: model.target.key, row: item) {
-                            Task { await list.refresh() }
-                        }
-                        NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
-                            EntityRowView(
-                                key: model.target.key,
-                                row: item,
-                                columns: model.spec.columns,
-                                contextFields: contextFields,
-                                showsFallbackImage: !hasCommand
-                            )
-                        }
-                        .buttonStyle(.plain)
+                    if descriptor.key == .planting && model.target.key == .gardenEntry {
+                        EntityJournalEntryRow(
+                            descriptor: model.target,
+                            row: item,
+                            columns: model.spec.columns,
+                            contextFields: contextFields
+                        )
                         .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                    } else {
+                        let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
+                        HStack(spacing: 0) {
+                            RelationRowCommand(entity: model.target.key, row: item) {
+                                Task { await list.refresh() }
+                            }
+                            NavigationLink(value: Route.entityDetail(model.target.key, id: item.id)) {
+                                EntityRowView(
+                                    key: model.target.key,
+                                    row: item,
+                                    columns: model.spec.columns,
+                                    contextFields: contextFields,
+                                    showsFallbackImage: !hasCommand
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("relation.row.\(model.target.key.rawValue).\(item.id)")
+                        }
+                        .padding(.vertical, CubbyTokens.Space.xs)
                     }
-                    .padding(.vertical, CubbyTokens.Space.xs)
                 }
             }
         }
@@ -931,27 +1053,165 @@ struct RecordPageSectionView: View {
         case "run.telemetry":
             runTelemetrySection
 
-        default:
-            // Any manifest section drawing a report renders through `ReportDetailSlot` without
-            // hardcoding Run section IDs; other custom sections fall back to `DetailSlotRegistry`
-            // or a labelled web handoff to the section's typed `RecordSectionKey`.
-            if let slot = firstReportSlot(in: section) {
-                RecordPageSectionFrame(
-                    section: section,
-                    place: place,
-                    countText: countText,
-                    summaryLine: summaryLine,
-                    isExpanded: isExpanded,
-                    failureMessage: failureMessage,
-                    onRetry: retryAction,
-                    loadsItself: true
-                ) {
+        case "product.product-group":
+            ProductGroupDetailSlot(row: row, inListSection: false) { load in
+                loads.setCustomLoad("view:product-group", load)
+            }
+
+        case "recipe.workflow":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
                     headerExplain(explains)
                     viewAllButton
-                } content: {
-                    reportSlot(slot)
                 }
-            } else if let slotView = DetailSlotRegistry.view(slot: customID, row: row) {
+            } content: {
+                RecipeWorkflowDetailSlot(
+                    row: row,
+                    reportBatch: reportBatch,
+                    onSettingChange: { setting in
+                        Task { await loads.setReportSetting(setting) }
+                    }
+                )
+            }
+
+        case "cookbook.toc":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                CookbookContentsSlot(
+                    cookbookID: row.id,
+                    extraction: FieldEnvelope.of(row.raw, key: "needsReextract"),
+                    rowLimit: section.rows,
+                    onOpenAll: section.viewAll != nil ? { onOpenFullSection(section.id) } : nil,
+                    showsExtractionReport: false
+                )
+            }
+
+        case "meal.composition":
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                MealCompositionSlot(row: row, onChanged: onChanged)
+            }
+
+        case "purchase.financial-settlement":
+            let raised = reportBatch?.presentation(for: .purchaseFinancialSettlement).map {
+                RecordPageNotice.raisedReportWarnings(slot: .purchaseFinancialSettlement, in: $0)
+            }
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                reportSlot(.purchaseFinancialSettlement) {
+                    RecordPageNotice.raisedReportWarnings(
+                        slot: .purchaseFinancialSettlement, in: $0
+                    ).filtered
+                }
+            }
+            .recordPageNotices(raised?.notices ?? [])
+
+        case "purchase.reconciliation":
+            let raised = reportBatch?.presentation(for: .purchaseReconciliation).map {
+                RecordPageNotice.raisedReportWarnings(slot: .purchaseReconciliation, in: $0)
+            }
+            let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: nil,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    customAddButton
+                }
+            } content: {
+                if let handoff {
+                    handoffRow(
+                        label: handoff.label,
+                        target: handoff.target(key: descriptor.key, id: row.id)
+                    )
+                } else {
+                    handoffRow(
+                        label: "Review reconciliation on web",
+                        sectionKey: RecordSectionKey.Purchase.reconciliation
+                    )
+                }
+            }
+            .recordPageNotices(raised?.notices ?? [])
+
+        default:
+            // Respect `native-coverage.ts` handoffs first (even when the section's `draws`
+            // includes reports used for figures/summaries), then mount any native slot from
+            // `DetailSlotRegistry`, then a generic report slot, then a typed web handoff.
+            if let handoff = DetailSlotRegistry.handoff(slot: customID, row: row) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: nil,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    loadsItself: true
+                ) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                    }
+                } content: {
+                    handoffRow(
+                        label: handoff.label,
+                        target: handoff.target(key: descriptor.key, id: row.id)
+                    )
+                }
+            } else if let slotView = DetailSlotRegistry.view(
+                slot: customID, row: row, onChanged: onChanged)
+            {
                 RecordPageSectionFrame(
                     section: section,
                     place: place,
@@ -962,10 +1222,32 @@ struct RecordPageSectionView: View {
                     onRetry: retryAction,
                     loadsItself: true
                 ) {
-                    headerExplain(explains)
-                    viewAllButton
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                        viewAllButton
+                    }
                 } content: {
                     slotView
+                }
+            } else if let slot = firstReportSlot(in: section) {
+                RecordPageSectionFrame(
+                    section: section,
+                    place: place,
+                    countText: countText,
+                    summaryLine: summaryLine,
+                    isExpanded: isExpanded,
+                    failureMessage: failureMessage,
+                    onRetry: retryAction,
+                    loadsItself: true
+                ) {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                        viewAllButton
+                    }
+                } content: {
+                    reportSlot(slot)
                 }
             } else if let key = RecordSectionKey(entity: descriptor.key, rawValue: section.id) {
                 RecordPageSectionFrame(
@@ -973,9 +1255,13 @@ struct RecordPageSectionView: View {
                     place: place,
                     countText: nil,
                     summaryLine: summaryLine,
-                    isExpanded: isExpanded
+                    isExpanded: isExpanded,
+                    loadsItself: true
                 ) {
-                    EmptyView()
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        headerExplain(explains)
+                        customAddButton
+                    }
                 } content: {
                     handoffRow(
                         label: "Open \(section.title.lowercased()) on web",
@@ -1233,7 +1519,11 @@ struct RecordPageSectionView: View {
     }
 
     private func handoffRow(label: String, sectionKey: RecordSectionKey) -> some View {
-        OpenOnWebButton(target: .record(id: row.id, section: sectionKey)) {
+        handoffRow(label: label, target: .record(id: row.id, section: sectionKey))
+    }
+
+    private func handoffRow(label: String, target: WebHandoff.Target) -> some View {
+        OpenOnWebButton(target: target) {
             HStack {
                 Label(label, icon: .openInBrowser)
                     .font(.subheadline)
@@ -1248,6 +1538,22 @@ struct RecordPageSectionView: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("detail.handoff.\(descriptor.key.rawValue).\(section.id)")
+    }
+
+    @ViewBuilder
+    private var customAddButton: some View {
+        if let createAction = section.emptyActions.first(where: { $0.hasPrefix("create:") }) {
+            Button {
+                onAdd([createAction])
+            } label: {
+                Label("Add", icon: .add)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Add \(section.title.lowercased())")
+            .accessibilityIdentifier("recordPage.custom.add.\(section.id)")
+        }
     }
 
     // MARK: Connected

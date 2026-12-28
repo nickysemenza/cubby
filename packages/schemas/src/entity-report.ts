@@ -56,10 +56,12 @@ export type ReportSlot = z.infer<typeof reportSlot>;
  * How the member has set the record on screen: the scale and line choices of a
  * recipe. Reports whose figures depend on it answer for it; others ignore it.
  */
-const reportSetting = z.object({
-  scale: z.number().positive().optional(),
-  decisions: recipeDecisions.optional(),
-});
+const reportSetting = z
+  .object({
+    scale: z.number().positive().optional(),
+    decisions: recipeDecisions.optional(),
+  })
+  .meta({ id: "ReportSetting" });
 export type ReportSetting = z.infer<typeof reportSetting>;
 
 export const entityReportInput = z.object({

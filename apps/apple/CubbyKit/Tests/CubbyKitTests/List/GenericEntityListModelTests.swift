@@ -64,7 +64,7 @@ struct GenericEntityListModelTests {
     /// A declared relation follows the direct reference: a parent project's Tasks section must
     /// not widen through the generated default-on "Include sub-projects" toggle.
     @Test func relationSectionsSwitchOffTheSubtreeToggle() throws {
-        let sections = RelationSectionModel.sections(
+        let sections = RelationSectionModel.pageSections(
             of: EntityCatalog[.project], recordID: "PRJ-2345", client: try makeClient())
         let tasks = try #require(sections.first { $0.id == "tasks" })
         #expect(tasks.list.filters["projectId"] == ["PRJ-2345"])

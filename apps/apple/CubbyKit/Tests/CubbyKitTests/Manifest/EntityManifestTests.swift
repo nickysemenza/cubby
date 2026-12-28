@@ -82,8 +82,8 @@ struct EntityManifestTests {
     // declared grouping, so Project Tasks rendered flat, uncoloured chips.
     @Test func relationGroupingAndOptionRolesArriveOnTheWire() throws {
         let tasks = try #require(
-            EntityCatalog[.project].presentation.detailSections.first { $0.id == "tasks" })
-        guard case .relation(let spec) = tasks.kind else {
+            EntityCatalog[.project].presentation.page.sections.first { $0.id == "tasks" })
+        guard case .relation(let spec) = tasks.body else {
             Issue.record("Project Tasks is not a relation section")
             return
         }
@@ -99,23 +99,20 @@ struct EntityManifestTests {
         #expect(inProgress.glyph == .inProgress)
     }
 
-    // Authored sections and summary slots reach native in declared order under readable ids;
-    // the glance includes each configured answer.
-    @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() {
+    // Authored page sections and figures reach native in declared order under readable ids.
+    @Test func authoredSectionsAndGlanceArriveInDeclaredOrder() throws {
         let product = EntityCatalog[.product].presentation
+        let totals = try #require(product.page.sections.first { $0.id == "totals" })
+        guard case .figures(let figures) = totals.body else {
+            Issue.record("Product Totals is not a figures section")
+            return
+        }
+        #expect(figures.map(\.title) == ["On hand", "Unit price", "Bought from"])
         #expect(
-            product.summarySlots.map(\.id) == [
-                "stock", "owner", "unit-price", "bought-from", "monthly-spend", "uses",
-            ])
-        #expect(
-            product.detailSections.prefix(3).map(\.id) == [
-                "product.product-group", "stocked-at", "identity",
+            product.page.sections.prefix(3).map(\.id) == [
+                "totals", "product-group", "stocked-at",
             ])
         #expect(product.heroBreadcrumb == "primaryPlacement")
-        #expect(
-            !EntityCatalog.all.contains { descriptor in
-                descriptor.presentation.detailSections.contains { $0.id.hasPrefix("fields-") }
-            })
     }
 
     // Declared quick actions reach native in order; an entity that declares none omits the keys
@@ -188,9 +185,12 @@ struct EntityManifestTests {
         try check(
             FilterWire.range(from: "start", to: "end", presence: nil),
             #"{"range":{"from":"start","to":"end"}}"#)
-        try check(DetailSection.Kind.fields(["name"]), #"{"fields":{"_0":["name"]}}"#)
-        try check(DetailSection.Kind.timeline(mode: .lifecycles), #"{"timeline":{"mode":"lifecycles"}}"#)
-        try check(DetailSection.Kind.slot, #"{"slot":{}}"#)
+        try check(
+            RecordPageSection.Body.facts(fields: ["name"]), #"{"facts":{"fields":["name"]}}"#)
+        try check(
+            RecordPageSection.Body.timeline(mode: .lifecycles),
+            #"{"timeline":{"mode":"lifecycles"}}"#)
+        try check(RecordPageSection.Body.photos, #"{"photos":{}}"#)
         try check(ListView.table, #"{"table":{}}"#)
         try check(
             ListView.slot(id: "synthetic.view", label: "Shelf", searchKeys: ["query"]),

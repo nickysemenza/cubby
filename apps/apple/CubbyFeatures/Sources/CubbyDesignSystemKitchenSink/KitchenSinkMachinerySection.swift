@@ -2,8 +2,7 @@ import CubbyDesignSystem
 import CubbyKitCore
 import SwiftUI
 
-/// Layer 5 — Machinery specimens (`DataQualityInspectorRail`, `LifecycleStepperView`,
-/// `CameraCaptureTrayView`).
+/// Layer 5 — Machinery specimens (`DataQualityInspectorRail`, `CameraCaptureTrayView`).
 enum KitchenSinkMachinerySection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -14,14 +13,6 @@ enum KitchenSinkMachinerySection {
             summary:
                 "Validation rail combining quality score meter, quiet Suggested proposals, gap cards, provenance well, and dossier CTA."
         ) { DataQualityInspectorRailSpecimen(config: $0) },
-        .rendered(
-            "lifecycleStepper",
-            layer: .machinery,
-            title: "LifecycleStepperView",
-            files: ["Machinery/LifecycleStepperView.swift"],
-            summary:
-                "Horizontal milestone stepper showing done, current, finished, and failed lifecycle states."
-        ) { LifecycleStepperSpecimen(config: $0) },
         .rendered(
             "cameraCaptureTray",
             layer: .machinery,
@@ -96,38 +87,6 @@ private struct DataQualityInspectorRailSpecimen: View {
                 Text("Rail action: \(lastAction)")
                     .font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
-            }
-        }
-    }
-}
-
-private struct LifecycleStepperSpecimen: View {
-    let config: KitchenSinkConfig
-    private let purchaseSteps = ["Ordered", "Shipped", "Delivered", "Stocked", "Reconciled"]
-    private let productSteps = ["Identified", "Priced", "Stocked", "Nutrition", "Verified"]
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text("Purchase — In progress (step 3 of 5)").cubbyEyebrow()
-                LifecycleStepperView(steps: purchaseSteps, current: 2)
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text("Purchase — Failed at reconciliation").cubbyEyebrow()
-                LifecycleStepperView(steps: purchaseSteps, current: 4, failed: true)
-            }
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text("Product — Finished").cubbyEyebrow()
-                LifecycleStepperView(
-                    steps: config.worstCase
-                        ? [
-                            "Identified & Tagged", "Price Verified", "Shelf Stocked", "Nutrition Linked",
-                            "Audit Complete",
-                        ]
-                        : productSteps,
-                    current: 4,
-                    finished: true
-                )
             }
         }
     }

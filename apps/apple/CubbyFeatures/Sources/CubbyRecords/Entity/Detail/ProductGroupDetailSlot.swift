@@ -17,6 +17,7 @@ package struct ProductGroupDetailSlot: View {
     package let inListSection: Bool
     package let preloadedGroup: ProductGroupOut?
     package let onOpenProduct: ((ProductCode) -> Void)?
+    package let onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)?
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailRefreshToken) private var detailRefreshToken
@@ -34,7 +35,8 @@ package struct ProductGroupDetailSlot: View {
 
     package init(
         row: EntityRow,
-        inListSection: Bool = true
+        inListSection: Bool = true,
+        onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)? = nil
     ) {
         self.productID = ProductCode(row.id)
         self.productName = row.title
@@ -42,6 +44,7 @@ package struct ProductGroupDetailSlot: View {
         self.inListSection = inListSection
         self.preloadedGroup = nil
         self.onOpenProduct = nil
+        self.onLoadState = onLoadState
     }
 
     package init(
@@ -50,7 +53,8 @@ package struct ProductGroupDetailSlot: View {
         brandID: String?,
         preloadedGroup: ProductGroupOut,
         inListSection: Bool = false,
-        onOpenProduct: ((ProductCode) -> Void)? = nil
+        onOpenProduct: ((ProductCode) -> Void)? = nil,
+        onLoadState: ((DetailPagePlanner.ReadLoad) -> Void)? = nil
     ) {
         self.productID = productID
         self.productName = productName
@@ -58,6 +62,7 @@ package struct ProductGroupDetailSlot: View {
         self.inListSection = inListSection
         self.preloadedGroup = preloadedGroup
         self.onOpenProduct = onOpenProduct
+        self.onLoadState = onLoadState
     }
 
     private var loadKey: LoadKey {
@@ -410,6 +415,18 @@ package struct ProductGroupDetailSlot: View {
         let id = productID
         await load.refresh {
             try await client.productGroup(.init(id: id))
+        }
+        reportLoadState()
+    }
+
+    private func reportLoadState() {
+        guard let onLoadState else { return }
+        if let group = activeGroup {
+            onLoadState(group.members.count >= 2 ? .ready(count: group.members.count) : .empty)
+        } else if load.failure != nil {
+            onLoadState(.error)
+        } else {
+            onLoadState(.pending)
         }
     }
 }

@@ -257,7 +257,7 @@ private struct OpenOnWebButtonSpecimen: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             OpenOnWebButton(
-                target: .record(id: "PRD-4K7M", section: RecordSectionKey.Product.coverage),
+                target: .record(id: "PRD-4K7M", section: RecordSectionKey.Product.nutrition),
                 label: config.pick(
                     "Review data quality on web",
                     "Review synthetic product data quality, provenance & enrichment gaps on web"
