@@ -880,7 +880,7 @@ export const renderFieldEnvelopeArtifacts = (
         }[];
         readonly exportInterface: boolean;
       },
-    ): void => {
+    ): string[] => {
       const recursiveEdgeKeys = new Set(
         (options.recursiveEdges ?? []).map((e) => e.key),
       );
@@ -955,8 +955,10 @@ export const renderFieldEnvelopeArtifacts = (
         (mediaKeys?.has(key) ?? false);
 
       const bodyLines: string[] = [];
+      const arrayKeys: string[] = [];
       for (const [key, fieldSchema] of Object.entries(schema.shape)) {
         if (isOmittedOrdinary(key)) continue;
+        if (fieldSchema instanceof z.ZodArray) arrayKeys.push(key);
         const opt = isOptionalOutput(fieldSchema) ? "?" : "";
         bodyLines.push(
           `  ${propName(key)}${opt}: ${rawTypeExpr}[${JSON.stringify(key)}];`,
@@ -966,6 +968,7 @@ export const renderFieldEnvelopeArtifacts = (
         targetMeta.publicReadSchemas,
       )) {
         if (!rawKeys.has(key) || presentFieldKeys.has(key)) continue;
+        if (pubSchema instanceof z.ZodArray) arrayKeys.push(key);
         usedTargetPublicTypes.add(targetMeta.key);
         const opt = isOptionalOutput(pubSchema) ? "?" : "";
         bodyLines.push(
@@ -974,6 +977,7 @@ export const renderFieldEnvelopeArtifacts = (
       }
       for (const [key, override] of embeddedOverrides) {
         if (presentFieldKeys.has(key)) continue;
+        if (schema.shape[key] instanceof z.ZodArray) arrayKeys.push(key);
         bodyLines.push(
           `  ${propName(key)}${override.optional ? "?" : ""}: ${override.type};`,
         );
@@ -1003,6 +1007,7 @@ export const renderFieldEnvelopeArtifacts = (
       typeDecls.push(
         `${options.exportInterface ? "export " : ""}type ${options.interfaceName} = {\n${bodyLines.join("\n")}\n};`,
       );
+      return arrayKeys;
     };
 
     // Deduplicate raw read imports (many projections share the same raw schema export).
@@ -1068,9 +1073,17 @@ export const renderFieldEnvelopeArtifacts = (
       });
     };
 
+    const envelopeSchemaType = (
+      typeName: string,
+      arrayKeys: readonly string[],
+    ): string =>
+      arrayKeys.length > 0
+        ? `EnvelopeObjectSchema<${typeName}, ${arrayKeys.map((k) => JSON.stringify(k)).join(" | ")}>`
+        : `EnvelopeObjectSchema<${typeName}>`;
+
     // Render output, list, detail first.
     const outputRaw = rawTypeNameFor("output", "Output");
-    renderEnvelopedInterface(
+    const outputArrayKeys = renderEnvelopedInterface(
       readSchemaFor("output"),
       outputRaw,
       `${pascal}Output`,
@@ -1084,7 +1097,7 @@ export const renderFieldEnvelopeArtifacts = (
     );
 
     const listRaw = rawTypeNameFor("list", "List");
-    renderEnvelopedInterface(
+    const listArrayKeys = renderEnvelopedInterface(
       readSchemaFor("list"),
       listRaw,
       `${pascal}List`,
@@ -1099,8 +1112,9 @@ export const renderFieldEnvelopeArtifacts = (
 
     const detailRaw = rawTypeNameFor("detail", "Detail");
     const detailRecursive = recursiveEdgesByProjection.detail;
+    let detailArrayKeys: string[];
     if (detailRecursive) {
-      renderEnvelopedInterface(
+      detailArrayKeys = renderEnvelopedInterface(
         readSchemaFor("detail"),
         detailRaw,
         `${pascal}Detail`,
@@ -1118,7 +1132,7 @@ export const renderFieldEnvelopeArtifacts = (
         `export type ${pascal}DetailEnvelope = ${pascal}DetailNode & EntityDetailMediaFields;`,
       );
     } else {
-      renderEnvelopedInterface(
+      detailArrayKeys = renderEnvelopedInterface(
         readSchemaFor("detail"),
         detailRaw,
         `${pascal}Detail`,
@@ -1134,10 +1148,11 @@ export const renderFieldEnvelopeArtifacts = (
 
     // Reuse base interfaces for MCP projections whenever their raw schema & embeddings match.
     let mcpOutputType = `${pascal}OutputEnvelope`;
+    let mcpOutputArrayKeys = outputArrayKeys;
     if (projectionSpecKey("mcpOutput") !== projectionSpecKey("output")) {
       const mcpOutputRaw = rawTypeNameFor("mcpOutput", "McpOutput");
       mcpOutputType = `${pascal}McpOutputEnvelope`;
-      renderEnvelopedInterface(
+      mcpOutputArrayKeys = renderEnvelopedInterface(
         readSchemaFor("mcpOutput"),
         mcpOutputRaw,
         `${pascal}McpOutput`,
@@ -1152,10 +1167,11 @@ export const renderFieldEnvelopeArtifacts = (
     }
 
     let mcpListType = `${pascal}ListEnvelope`;
+    let mcpListArrayKeys = listArrayKeys;
     if (projectionSpecKey("mcpList") !== projectionSpecKey("list")) {
       const mcpListRaw = rawTypeNameFor("mcpList", "McpList");
       mcpListType = `${pascal}McpListEnvelope`;
-      renderEnvelopedInterface(
+      mcpListArrayKeys = renderEnvelopedInterface(
         readSchemaFor("mcpList"),
         mcpListRaw,
         `${pascal}McpList`,
@@ -1170,12 +1186,13 @@ export const renderFieldEnvelopeArtifacts = (
     }
 
     let mcpDetailType = `${pascal}DetailEnvelope`;
+    let mcpDetailArrayKeys = detailArrayKeys;
     if (projectionSpecKey("mcpDetail") !== projectionSpecKey("detail")) {
       const mcpDetailRaw = rawTypeNameFor("mcpDetail", "McpDetail");
       mcpDetailType = `${pascal}McpDetailEnvelope`;
       const mcpDetailRecursive = recursiveEdgesByProjection.mcpDetail;
       if (mcpDetailRecursive) {
-        renderEnvelopedInterface(
+        mcpDetailArrayKeys = renderEnvelopedInterface(
           readSchemaFor("mcpDetail"),
           mcpDetailRaw,
           `${pascal}McpDetail`,
@@ -1193,7 +1210,7 @@ export const renderFieldEnvelopeArtifacts = (
           `export type ${mcpDetailType} = ${pascal}McpDetailNode & EntityDetailMediaFields;`,
         );
       } else {
-        renderEnvelopedInterface(
+        mcpDetailArrayKeys = renderEnvelopedInterface(
           readSchemaFor("mcpDetail"),
           mcpDetailRaw,
           `${pascal}McpDetail`,
@@ -1251,7 +1268,7 @@ export const renderFieldEnvelopeArtifacts = (
     }
 
     const detailNodeExport = detailRecursive
-      ? `\nexport const ${name}DetailNode: EnvelopeObjectSchema<${pascal}DetailNode> =\n  // SAFETY: compileFieldEnvelopeSchemas builds the recursive ZodObject matching ${pascal}DetailNode.\n  compiled.detailNode as unknown as EnvelopeObjectSchema<${pascal}DetailNode>;\n`
+      ? `\nconst { detailNode: compiledDetailNode, ...compiledProjections } = compiled;\nexport const ${name}DetailNode: ${envelopeSchemaType(`${pascal}DetailNode`, detailArrayKeys)} =\n  // SAFETY: compileFieldEnvelopeSchemas builds the recursive ZodObject matching ${pascal}DetailNode.\n  compiledDetailNode as unknown as ${envelopeSchemaType(`${pascal}DetailNode`, detailArrayKeys)};\n`
       : "";
 
     const mediaTypeImports = [
@@ -1284,12 +1301,12 @@ export const renderFieldEnvelopeArtifacts = (
       ...typeDecls,
       "",
       `export interface ${pascal}FieldEnvelopeSchemas {`,
-      `  readonly output: EnvelopeObjectSchema<${pascal}OutputEnvelope>;`,
-      `  readonly list: EnvelopeObjectSchema<${pascal}ListEnvelope>;`,
-      `  readonly detail: EnvelopeObjectSchema<${pascal}DetailEnvelope>;`,
-      `  readonly mcpOutput: EnvelopeObjectSchema<${mcpOutputType}>;`,
-      `  readonly mcpList: EnvelopeObjectSchema<${mcpListType}>;`,
-      `  readonly mcpDetail: EnvelopeObjectSchema<${mcpDetailType}>;`,
+      `  readonly output: ${envelopeSchemaType(`${pascal}OutputEnvelope`, outputArrayKeys)};`,
+      `  readonly list: ${envelopeSchemaType(`${pascal}ListEnvelope`, listArrayKeys)};`,
+      `  readonly detail: ${envelopeSchemaType(`${pascal}DetailEnvelope`, detailArrayKeys)};`,
+      `  readonly mcpOutput: ${envelopeSchemaType(mcpOutputType, mcpOutputArrayKeys)};`,
+      `  readonly mcpList: ${envelopeSchemaType(mcpListType, mcpListArrayKeys)};`,
+      `  readonly mcpDetail: ${envelopeSchemaType(mcpDetailType, mcpDetailArrayKeys)};`,
       "}",
       "",
       "const compiled = /* @__PURE__ */ compileFieldEnvelopeSchemas({",
@@ -1312,7 +1329,7 @@ export const renderFieldEnvelopeArtifacts = (
       detailNodeExport.trimEnd(),
       `export const ${name}FieldEnvelopeSchemas: ${pascal}FieldEnvelopeSchemas =`,
       `  // SAFETY: compileFieldEnvelopeSchemas constructs the runtime ZodObjects matching ${pascal}FieldEnvelopeSchemas.`,
-      `  compiled as unknown as ${pascal}FieldEnvelopeSchemas;`,
+      `  ${detailRecursive ? "compiledProjections" : "compiled"} as unknown as ${pascal}FieldEnvelopeSchemas;`,
       "",
     ]
       .filter((line, index, arr) => !(line === "" && arr[index - 1] === ""))

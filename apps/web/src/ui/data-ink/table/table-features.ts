@@ -447,18 +447,20 @@ interface CubbyColumnOptions<
   sortUndefined?: false | -1 | 1 | "first" | "last";
 }
 
-export interface CubbyColumnDef<
-  in out TData extends RowData,
-  TValue extends CellData = CellData,
-> extends CubbyColumnOptions<TData, TValue> {
-  accessorKey?: string;
-  accessorFn?: (row: TData, index: number) => TValue;
-  /** A header group's children. */
-  columns?: readonly CubbyColumnDef<TData>[];
-}
-
-/** TanStack names a column by its id, or by a header that is plain text. */
+/** TanStack names a column by its id, a plain-text header, or an accessor key. */
 type ColumnIdentity = { id: string } | { header: string };
+type ColumnDefIdentity = ColumnIdentity | { accessorKey: string };
+
+export type CubbyColumnDef<
+  TData extends RowData,
+  TValue extends CellData = CellData,
+> = CubbyColumnOptions<TData, TValue> &
+  ColumnDefIdentity & {
+    accessorKey?: string;
+    accessorFn?: (row: TData, index: number) => TValue;
+    /** A header group's children. */
+    columns?: readonly CubbyColumnDef<TData>[];
+  };
 
 export interface CubbyColumnHelper<in out TData extends RowData> {
   accessor: {

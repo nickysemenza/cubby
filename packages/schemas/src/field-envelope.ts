@@ -251,7 +251,7 @@ interface EnvelopeFieldsSchema<
     readonly [K in keyof Fields]: ParseableSchema<Fields[K]>;
   };
   pick<Mask extends Partial<Record<keyof Fields, true>>>(
-    mask: Mask,
+    mask: Mask & Record<Exclude<keyof Mask, keyof Fields>, never>,
   ): z.ZodObject<{
     [K in keyof Mask & keyof Fields]: ObjectPropSchema<Fields, K>;
   }>;
@@ -272,24 +272,31 @@ interface EnvelopeArrayFieldSchema<Elem> extends ParseableSchema<Elem[]> {
  * Swift codegen, and runtime validation), while TypeScript sees a cached named
  * output interface and lightweight structural operations instead of chained
  * `ZodObject<Omit<PublicFieldSchemas<...>>>` ASTs.
+ *
+ * `ArrayKeys` lists only keys whose runtime schema is a direct `z.ZodArray`
+ * (excluding wrappers like `z.ZodDefault`), so `.element` is never exposed on
+ * non-array schemas.
  */
 export interface EnvelopeObjectSchema<
   Out extends { fields: object },
+  ArrayKeys extends keyof Out = never,
 > extends ParseableSchema<Out> {
   readonly shape: {
     readonly [K in keyof Out]: K extends "fields"
       ? EnvelopeFieldsSchema<Out["fields"]>
-      : Out[K] extends readonly (infer Elem)[]
-        ? EnvelopeArrayFieldSchema<Elem>
+      : K extends ArrayKeys
+        ? Out[K] extends readonly (infer Elem)[]
+          ? EnvelopeArrayFieldSchema<Elem>
+          : ParseableSchema<Out[K]>
         : ParseableSchema<Out[K]>;
   };
   pick<Mask extends Partial<Record<keyof Out, true>>>(
-    mask: Mask,
+    mask: Mask & Record<Exclude<keyof Mask, keyof Out>, never>,
   ): z.ZodObject<{
     [K in keyof Mask & keyof Out]: ObjectPropSchema<Out, K>;
   }>;
   omit<Mask extends Partial<Record<keyof Out, true>>>(
-    mask: Mask,
+    mask: Mask & Record<Exclude<keyof Mask, keyof Out>, never>,
   ): z.ZodObject<{
     [K in Exclude<keyof Out, keyof Mask>]: ObjectPropSchema<Out, K>;
   }>;
