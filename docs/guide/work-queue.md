@@ -559,8 +559,8 @@ links from the item's exact title. If the pages the Run read link that title
 to several places, the result is `needs_choice`.
 
 If the page links no listing at the store for an item, the names decide and nobody is asked. One
-Product is linked when its name has every word of the title, and the title has most of the name's
-words and every number of it. Otherwise Cubby
+Product is linked when its name is the same words, numbers and sizes as the title, in any order.
+Otherwise Cubby
 makes a new Product when the page prints the title by itself and it says what the thing is, in at
 least two words besides sizes and numbers. A cut, general or longer line, a free item, a service or a gift card
 is `held`: the item stays without a Product until a page says more. A printed weight, as in

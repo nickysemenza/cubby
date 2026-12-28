@@ -74,7 +74,7 @@ import {
   hasFirstWord,
   isCut,
   isFullName,
-  namesAgree,
+  sameWords,
   sharesTitleWord,
   titleHasProduct,
 } from "../policy/repair-title-proof";
@@ -981,7 +981,7 @@ async function weighListing(
     !isCut(item.name) &&
     namesakes.every(([code]) => code === existing) &&
     rows.some(
-      (row) => row.shortcode === existing && namesAgree(item.name, row.name),
+      (row) => row.shortcode === existing && sameWords(item.name, row.name),
     ) &&
     !contradicts(existing);
   /** What speaks against one choice. A Product the member is offered needs no

@@ -288,7 +288,7 @@ mails takes on the household's own data.
 
 28 December 2026 · Baseline `fa95289e3e`. Cubby asked the member about every item whose order page
 links no listing. In the household's own answers that was the most common reason to ask, and each
-answer was the choice Pi had sent. Cubby now links the one Product whose name agrees, or makes one
+answer was the choice Pi had sent. Cubby now links the one Product with the same words, or makes one
 from a full name the page prints by itself. A cut or general name is held and nobody is asked. A
 saved receipt's refusals say that nobody was asked.
 [Postgres tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase-links.integration.test.ts)

@@ -313,10 +313,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           "Pine Mug",
         ],
         [
-          "a Product whose name agrees",
-          ["Pine mug tall"],
+          "a Product with the same words",
+          ["Mug, pine"],
           "existing",
-          "Pine mug tall",
+          "Mug, pine",
         ],
       ])(
         "saves %s for an item the page links nowhere, and asks nobody",

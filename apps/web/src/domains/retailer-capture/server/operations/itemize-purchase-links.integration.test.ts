@@ -1006,8 +1006,9 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ],
       ...[
         ["Pine mug silicone lid", "Pine mug"],
-        ["Pine mug pro", "Pine mug"],
-        ["Pine mug", "Pine mug tall blue"],
+        ["Pine mug set", "Pine mug"],
+        ["Pine mug 2", "Pine mug"],
+        ["Pine mug", "Pine mug tall"],
       ].map(
         ([title, known]): [
           string,
@@ -1047,7 +1048,12 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         },
         [undefined, { page: orderPage("Pine mug") }],
       ],
-      ...["Mug", "Pine mug gift card", "Pine mug membership"].map(
+      ...[
+        "Mug",
+        "Pine mug gift card",
+        "Pine mug membership",
+        "Pine mug... (0.92 lb)",
+      ].map(
         (name): [string, string, string, typeof fresh, [string[], object]] => [
           `a new Product from only the name "${name}"`,
           "held",
