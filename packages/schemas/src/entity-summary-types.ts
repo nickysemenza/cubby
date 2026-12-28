@@ -3,6 +3,7 @@ import type { CompiledEntityPresentation } from "./entity-definitions/definition
 import type {
   GeneratedDetailSlotIdMap,
   GeneratedListSlotIdMap,
+  GeneratedRecordSectionIdMap,
 } from "./generated/entity-literal-types.gen";
 
 type EntityNames = { singular: string; plural: string | null };
@@ -16,4 +17,6 @@ export type EntitySummary = EntityNames &
     merge: boolean;
   };
 export type DetailSlotId<E extends Entity> = GeneratedDetailSlotIdMap[E];
+/** A section of `E`'s resolved record page: the only thing a link may target. */
+export type RecordSectionId<E extends Entity> = GeneratedRecordSectionIdMap[E];
 export type ListSlotId<E extends Entity> = GeneratedListSlotIdMap[E];

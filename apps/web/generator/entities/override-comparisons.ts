@@ -95,7 +95,7 @@ const effectiveValue = (
       return Object.fromEntries(
         Object.keys(declared.inspector.detail.relationFilterOverrides).map(
           (key) => {
-            const section = entity.inspector.detail.sections.find(
+            const section = entity.inspector.pageSections.find(
               (candidate) =>
                 candidate.kind === "relation" && candidate.relation === key,
             );

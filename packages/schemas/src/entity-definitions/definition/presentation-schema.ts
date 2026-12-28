@@ -20,8 +20,11 @@ import {
   type DetailSummaryLayout,
   type SchemaPrimitives,
 } from "./primitives";
+import { buildSectionSchemas, type DeclaredSection } from "./sections-schema";
+import type { ResolvedRecordPage } from "../../record-page";
 
 export const buildPresentationSchemas = (p: SchemaPrimitives) => {
+  const sectionSchemas = buildSectionSchemas(p);
   const { nonEmptyString, bool, list, sourceRefMetadataSchema, derivedKey } = p;
 
   const entityRouteMetadataSchema = z
@@ -85,6 +88,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
   const sectionId = z
     .string()
     .regex(/^[a-z][a-z0-9-]*$/u, { error: "must be a kebab-case id" });
+  // SECTIONS-SHIM: `sectionGroup`, `sectionBase` and `detailSectionSchema` are
+  // the old section shape; delete them with the last unmigrated declaration.
   /**
    * The native apps' detail band for a section: a `standalone` section renders
    * open between Properties and Relations, a `card` slot joins the closed
@@ -283,8 +288,17 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
     ),
     /** The roster field naming what kind of record this is: a title tag, and its option `explanation`. */
     kind: orNull(z.strictObject({ field: fieldKey })),
+    /**
+     * The record page, in reading order. Guide: `SECTIONS.md`. Required once
+     * SECTIONS-SHIM is gone; until then a declaration has either this or
+     * `detail.sections`.
+     */
+    sections: sectionSchemas.sections.optional(),
+    sameOutput: sectionSchemas.sameOutput,
     detail: z
       .strictObject({
+        // SECTIONS-SHIM: `summary`, `variantOverride`, `defaultLens`,
+        // `primarySection`, `summaryLayout`, `side` and `sections` go away.
         summary: detailSummarySchema.optional().default([]),
         /**
          * `journal`: the first (relation) section renders before the
@@ -378,9 +392,7 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
          * form; these group a record for reading, so neither derives from
          * the other. Undeclared `many` relations append derived sections.
          */
-        sections: z.array(detailSectionSchema, {
-          error: "must author the detail page's sections",
-        }),
+        sections: z.array(detailSectionSchema).optional(),
         /** Ambiguous relation back-filters, keyed by relation name. */
         relationFilterOverrides: z
           .record(
@@ -891,8 +903,10 @@ type EntityTimelineLifecycle = NonNullable<EntityListTimeline["lifecycle"]>;
 
 export type CompiledEntityPresentation = Omit<
   EntityPresentation,
-  "detail" | "list" | "edit" | "recordGlyph"
+  "detail" | "list" | "edit" | "recordGlyph" | "sections" | "sameOutput"
 > & {
+  /** The resolved record page every client and server read consumes. */
+  page: ResolvedRecordPage;
   /**
    * The entity's icon is the `packages/schemas/src/values/icons.ts` entry named by
    * its key; `emoji` is that entry's text fallback, copied in at compile time.
@@ -949,6 +963,10 @@ export type CompiledEntityPresentation = Omit<
         })
       | null;
   };
+};
+/** A declared section with its relation plan, before outputs are resolved. */
+export type CompiledSection = DeclaredSection & {
+  plan?: import("../relation-plan").CompiledRelationSectionPlan;
 };
 export type EntityListView = EntityPresentation["list"]["views"][number];
 export type EntitySlotListView = Extract<EntityListView, { kind: "slot" }>;

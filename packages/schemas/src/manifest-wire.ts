@@ -313,6 +313,56 @@ export const manifestWire = {
     timeline: { mode: "TimelineSectionMode" },
     slot: {},
   }),
+  SectionWeight: raw({
+    answer: "answer",
+    content: "content",
+    evidence: "evidence",
+    reference: "reference",
+  }),
+  /** `ResolvedFigure`: a digest or an owned figure, by `jump`. */
+  RecordPageFigure: record({
+    title: "string",
+    qualifier: "string~",
+    jump: "string~",
+    kind: "DetailSummarySlot.Kind",
+  }),
+  /** `ResolvedSection` on the native surface. */
+  RecordPageSection: record(
+    {
+      id: "string",
+      title: "string",
+      weight: "SectionWeight",
+      folded: "boolean",
+      tab: "boolean",
+      limit: "integer~",
+      draws: "[string]",
+      reads: "[string]",
+      emptyActions: "[string]",
+      keepsPlaceWhenEmpty: "boolean",
+      body: "RecordPageSection.Body",
+    },
+    { conformances: identifiable },
+  ),
+  "RecordPageSection.Body": tagged({
+    figures: { _0: "[RecordPageFigure]" },
+    facts: { fields: "[string]" },
+    relation: { _0: "RelationSectionSpec" },
+    report: { slot: "string", explains: "string~" },
+    chart: { viewKey: "string" },
+    timeline: { mode: "TimelineSectionMode" },
+    custom: { id: "string", workflow: "boolean", explains: "string~" },
+    details: { fields: "[string]" },
+    connected: { relations: "[string]" },
+    photos: {},
+    documents: {},
+    activity: {},
+  }),
+  /** The resolved record page (`packages/schemas/src/record-page.ts`), native sections only. */
+  RecordPageSpec: record({
+    headerDraws: "[string]",
+    sections: "[RecordPageSection]",
+    quality: "[string:string]",
+  }),
   DetailVariant: raw({ standard: "standard", journal: "journal" }),
   DetailLens: raw({ summary: "summary", record: "record" }),
   DetailSummaryLayout: raw({
@@ -422,6 +472,7 @@ export const manifestWire = {
   ListRail: record({ field: "string", sub: "string?", total: "string?" }),
   ListSwipe: record({ leading: "[string]?", trailing: "[string]?" }),
   EntityPresentation: record({
+    page: "RecordPageSpec",
     detailVariant: "DetailVariant",
     detailDefaultLens: "DetailLens",
     detailSummaryLayout: "DetailSummaryLayout",

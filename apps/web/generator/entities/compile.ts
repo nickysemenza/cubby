@@ -63,6 +63,9 @@ import { compileEntityTable } from "./table-storage.ts";
 import { compileListFields } from "./list-fields.ts";
 import { validateClassificationPolicies } from "./classification-policies.ts";
 import { deriveInverseRelations, deriveRelationSections } from "./derive.ts";
+import { resolveRecordPage } from "./record-page.ts";
+import { linkOldFigures, oldDetailSections } from "./sections-shim.ts";
+import { isOperatorSlot, reportSlot } from "@cubby/schemas/entity-report-slots";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -3635,6 +3638,77 @@ const validateImagePolicies = (entities: readonly CompiledEntity[]): void => {
   }
 };
 
+/** `Product.brandVendorId` out of a one-step outgoing path, else null. */
+const referenceField = (
+  relation: CompiledEntity["relations"][number],
+): string | null => {
+  if (
+    relation.cardinality !== "one" ||
+    relation.provenance.kind !== "local-path"
+  )
+    return null;
+  const [step, ...further] = relation.provenance.steps;
+  return step?.direction === "outgoing" && further.length === 0
+    ? (step.edge.split(".")[1] ?? null)
+    : null;
+};
+
+/** The one resolved catalog every renderer, metadata slice and check reads. */
+const resolveRecordPages = (
+  entities: readonly CompiledEntity[],
+): CompiledEntity[] => {
+  const keys = new Set(entities.map(({ key }) => key));
+  return entities.map((entity) => {
+    const { pageSections, pageFacts, detail } = entity.inspector;
+    for (const { id, whenEmpty } of pageSections)
+      if (whenEmpty?.startsWith("create:") && !keys.has(whenEmpty.slice(7)))
+        throw new EntityDeclarationError(
+          `${entity.key}.presentation.sections[${id}] whenEmpty names ${whenEmpty}, which is not an entity.`,
+        );
+    const { storage, displaySources } = entity.imagePolicy;
+    const page = resolveRecordPage({
+      ...pageFacts,
+      entity: entity.key,
+      // SECTIONS-SHIM: pass `pageSections`.
+      sections: pageFacts.strict ? pageSections : linkOldFigures(pageSections),
+      actions: detail.hero.actions,
+      relations: entity.relations.map((relation) => ({
+        key: relation.key,
+        label: relation.label,
+        target: relation.target,
+        cardinality: relation.cardinality,
+        connectable: [
+          relation.provenance,
+          ...(relation.sources ?? []).map((source) => source.provenance),
+        ].some(({ kind }) => kind === "local-path" || kind === "query"),
+        field: referenceField(relation),
+      })),
+      reports: reportSlot.options.filter(
+        (slot) => slot.startsWith(`${entity.key}.`) && !isOperatorSlot(slot),
+      ),
+      photos:
+        storage === "gallery"
+          ? "gallery"
+          : displaySources.length > 0
+            ? "strip"
+            : null,
+      checks: entity.dataQuality?.checks ?? [],
+    });
+    const resolved = {
+      ...entity,
+      inspector: { ...entity.inspector, page },
+    };
+    // SECTIONS-SHIM: return `resolved` as it is.
+    return {
+      ...resolved,
+      inspector: {
+        ...resolved.inspector,
+        detail: { ...detail, sections: oldDetailSections(resolved) },
+      },
+    };
+  });
+};
+
 export const compileEntityDeclarations = (
   declarations: readonly unknown[],
 ): CompiledEntity[] => {
@@ -3647,11 +3721,13 @@ export const compileEntityDeclarations = (
     (declaration, index) =>
       compileParsedEntity(raw[index]!, declaration, index),
   );
-  const entities = resolveRelationSectionPlans(
+  const planned = resolveRelationSectionPlans(
     compileListFields(
       validateDataQualityDeclarations(deriveRelationSections(compiled)),
     ),
   );
+  validateRelationSections(planned);
+  const entities = resolveRecordPages(planned);
   const routes = new Set<string>();
   for (const entity of entities) {
     if (entity.descriptor.browserRoutes === false) continue;
@@ -3738,7 +3814,6 @@ export const compileEntityDeclarations = (
   validateReferenceScopes(entities);
   validatePhotoCategoryLabels(photoCategories);
   validateImagePolicies(entities);
-  validateRelationSections(entities);
   validateClassificationPolicies(entities);
   return entities;
 };

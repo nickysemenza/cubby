@@ -21,6 +21,8 @@ import { entityRelationshipSchema } from "@cubby/schemas/entity-integrity";
 import { tsJsonString, tsModule, tsReference } from "../../artifacts.ts";
 import { declarationModules, EntityDeclarationError } from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
+import { recordPageOf } from "../declaration-types.ts";
+import { sectionsOn } from "@cubby/schemas/record-page";
 import { browserRoutes } from "./routes.ts";
 import {
   bulkUpdateFor,
@@ -55,6 +57,16 @@ const filterExpandRule = (name: string) => {
       `Unknown browser filter expansion ${name}`,
     );
   return entry[1];
+};
+
+/** The presentation as clients see it: the resolved page, not the generator's working lists. */
+const presentationSummary = (entity: CompiledEntity) => {
+  const {
+    pageSections: _pageSections,
+    pageFacts: _pageFacts,
+    ...shared
+  } = entity.inspector;
+  return { ...shared, page: recordPageOf(entity) };
 };
 
 /**
@@ -391,7 +403,7 @@ export const renderEntityMetadataArtifacts = (
         entities.map((entity) => [
           entity.key,
           {
-            ...entity.inspector,
+            ...presentationSummary(entity),
             primarySearch: resolvedPrimarySearch(entity),
             bulkUpdate: bulkUpdateFor(entity),
             merge: entity.operationOwners.merge === "kernel",
@@ -545,9 +557,18 @@ export const renderEntityMetadataArtifacts = (
           name: "GeneratedDetailSlotIdMap",
           target: entityMapType((entity) =>
             unionType(
-              entity.inspector.detail.sections.flatMap((section) =>
-                section.kind === "slot" ? [section.id] : [],
+              recordPageOf(entity).sections.flatMap((section) =>
+                section.body.kind === "custom" ? [section.id] : [],
               ),
+            ),
+          ),
+        },
+        {
+          // Link targets: the sections of the resolved record page.
+          name: "GeneratedRecordSectionIdMap",
+          target: entityMapType((entity) =>
+            unionType(
+              sectionsOn(recordPageOf(entity), "page").map(({ id }) => id),
             ),
           ),
         },
@@ -949,7 +970,12 @@ export const renderEntityMetadataArtifacts = (
         {
           from: "../entity-summary-types",
           typeOnly: true,
-          names: ["EntitySummary", "DetailSlotId", "ListSlotId"],
+          names: [
+            "EntitySummary",
+            "DetailSlotId",
+            "ListSlotId",
+            "RecordSectionId",
+          ],
         },
         {
           from: "../entity-definitions/definition/presentation-schema",

@@ -50,8 +50,8 @@ const vocabulary = {
   ),
   detailSlot: used(
     entityKeys.flatMap((key) =>
-      entitySummary[key].detail.sections.flatMap((section) =>
-        section.kind === "slot" ? [`${key}.${section.id}`] : [],
+      entitySummary[key].page.sections.flatMap((section) =>
+        section.body.kind === "custom" ? [`${key}.${section.id}`] : [],
       ),
     ),
   ),
@@ -90,7 +90,7 @@ describe("native presentation coverage", () => {
     const sectionIds = new Map<string, readonly string[]>(
       entityKeys.map((key) => [
         key,
-        entitySummary[key].detail.sections.map((section) => section.id),
+        entitySummary[key].page.sections.map((section) => section.id),
       ]),
     );
     const anySection = new Set([...sectionIds.values()].flat());

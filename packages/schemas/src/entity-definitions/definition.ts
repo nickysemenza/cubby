@@ -126,20 +126,33 @@ const buildMetadataSchemas = () => {
           storageColumn("deletedAt"),
         ];
       }
-      const sections = presentation.detail.sections.map((section, index) => {
+      const { sections: page, detail } = presentation;
+      const updatable = () =>
+        model?.fields
+          .filter(
+            (field) =>
+              field.column &&
+              field.output &&
+              field.validation.update !== null &&
+              field.display.detail !== false,
+          )
+          .map((field) => field.key) ?? [];
+      // SECTIONS-SHIM: `pageDeclared` guards the one-shape rule for old
+      // declarations; afterwards `presentation.sections` is required.
+      const pageDeclared = page !== undefined;
+      if (pageDeclared === (detail.sections !== undefined)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["presentation", "sections"],
+          message: pageDeclared
+            ? "replaces detail.sections; delete the old list"
+            : "must declare the record page",
+        });
+      }
+      const sections = (detail.sections ?? []).map((section, index) => {
         if (section.kind !== "fields") return section;
         const fields =
-          section.fields === "stored-updates"
-            ? (model?.fields
-                .filter(
-                  (field) =>
-                    field.column &&
-                    field.output &&
-                    field.validation.update !== null &&
-                    field.display.detail !== false,
-                )
-                .map((field) => field.key) ?? [])
-            : section.fields;
+          section.fields === "stored-updates" ? updatable() : section.fields;
         if (!fields.length)
           ctx.addIssue({
             code: "custom",
@@ -167,7 +180,7 @@ const buildMetadataSchemas = () => {
         ...declaration,
         presentation: {
           ...presentation,
-          detail: { ...presentation.detail, sections },
+          detail: { ...detail, sections },
         },
         extensions: {
           ...extensions,

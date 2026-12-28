@@ -54,11 +54,19 @@ import {
   DETAIL_BAND_ANCHORS,
   onDetailSurface,
 } from "@cubby/schemas/entity-detail-summary";
+import {
+  sectionsOn,
+  type OutputKey,
+  type ResolvedRecordPage,
+  type ResolvedRelation,
+  type ResolvedSection,
+} from "@cubby/schemas/record-page";
 import { SECTION_ACTION_IDS } from "@cubby/schemas/entity-section-actions";
 import { presenceFilter } from "@cubby/schemas/pagination";
 import { generatedHeader } from "../../artifacts.ts";
 import { recordFact } from "./metadata.ts";
 import { parseRangeBounds } from "@cubby/schemas/values/filter";
+import { recordPageOf } from "../declaration-types.ts";
 import {
   type CompiledEntity,
   dateRangeBounds,
@@ -504,6 +512,23 @@ const fieldJSON = (
 
 type DetailSection = CompiledEntity["inspector"]["detail"]["sections"][number];
 
+const relationSpecJSON = (section: ResolvedRelation) => ({
+  relation: section.relation,
+  plan: section.plan,
+  contextFields: [...section.contextFields],
+  filterDescriptor: section.filter.descriptor,
+  prefill: section.prefill === null ? null : { field: section.prefill.field },
+  columns: section.columns === null ? null : [...section.columns],
+  sort:
+    section.sort === null
+      ? null
+      : { field: section.sort.field, direction: section.sort.direction },
+  groupBy: section.groupBy,
+  limit: section.limit,
+  empty: section.empty,
+});
+
+/** SECTIONS-SHIM: the old native section. */
 const detailSectionJSON = (entity: string, section: DetailSection) => {
   const kind = () => {
     switch (section.kind) {
@@ -512,8 +537,8 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
       case "relation":
         return {
           relation: {
-            _0: {
-              relation: section.relation,
+            _0: relationSpecJSON({
+              ...section,
               plan:
                 section.plan ??
                 (() => {
@@ -521,24 +546,7 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
                     `${entity}.${section.id} has no compiled relation plan`,
                   );
                 })(),
-              contextFields: [...section.contextFields],
-              filterDescriptor: section.filter.descriptor,
-              prefill:
-                section.prefill === null
-                  ? null
-                  : { field: section.prefill.field },
-              columns: section.columns === null ? null : [...section.columns],
-              sort:
-                section.sort === null
-                  ? null
-                  : {
-                      field: section.sort.field,
-                      direction: section.sort.direction,
-                    },
-              groupBy: section.groupBy ?? null,
-              limit: section.limit ?? null,
-              empty: section.empty ?? null,
-            },
+            }),
           },
         };
       case "timeline":
@@ -559,6 +567,104 @@ const detailSectionJSON = (entity: string, section: DetailSection) => {
       section.kind === "slot" ? (section.explanationField ?? null) : null,
     leadsRunConsole: section.kind === "slot" && section.leadsRunConsole,
     kind: kind(),
+  };
+};
+
+const figureKind = (
+  output: OutputKey,
+): ManifestWire<"DetailSummarySlot.Kind"> => {
+  const colon = output.indexOf(":");
+  const kind = output.slice(0, colon);
+  const key = output.slice(colon + 1);
+  switch (kind) {
+    case "field":
+      return { fields: { fields: [key] } };
+    case "relation":
+      return { records: { viewKey: output } };
+    case "records":
+      return { records: { viewKey: key } };
+    case "chart":
+      return { chart: { viewKey: key } };
+    case "report":
+      return { report: { slot: key } };
+    default:
+      throw new Error(`A figure cannot show ${output}.`);
+  }
+};
+
+/** The native projection of the resolved page: native sections, their remainder filled in. */
+const recordPageJSON = (
+  entity: string,
+  page: ResolvedRecordPage,
+): ManifestWire<"RecordPageSpec"> => {
+  const bodyJSON = (
+    section: ResolvedSection,
+  ): ManifestWire<"RecordPageSection.Body"> => {
+    const { body } = section;
+    switch (body.kind) {
+      case "figures":
+        return {
+          figures: {
+            _0: body.figures.map((figure) => ({
+              title: figure.title,
+              qualifier: figure.qualifier,
+              jump: figure.jump,
+              kind: figureKind(figure.output),
+            })),
+          },
+        };
+      case "facts":
+        return { facts: { fields: [...body.fields] } };
+      case "relation":
+        return { relation: { _0: relationSpecJSON(body) } };
+      case "report":
+        return { report: { slot: body.report, explains: body.explains } };
+      case "chart":
+        return { chart: { viewKey: body.view } };
+      case "timeline":
+        return { timeline: { mode: body.mode } };
+      case "custom":
+        return {
+          custom: {
+            id: `${entity}.${section.id}`,
+            workflow: body.workflow,
+            explains: body.explains,
+          },
+        };
+      case "details":
+        return { details: { fields: [...page.remainder.native.fields] } };
+      case "connected":
+        return {
+          connected: { relations: [...page.remainder.native.relations] },
+        };
+      case "photos":
+        return { photos: {} };
+      case "documents":
+        return { documents: {} };
+      case "activity":
+        return { activity: {} };
+    }
+  };
+  return {
+    headerDraws: [...page.header.draws],
+    sections: sectionsOn(page, "native").map((section) => ({
+      id: section.id,
+      title: section.title,
+      weight: section.weight,
+      folded: section.folded,
+      tab: section.tab,
+      limit: section.limit,
+      draws: [...section.draws],
+      reads: [...section.reads],
+      emptyActions: [...section.empty.actions],
+      keepsPlaceWhenEmpty: section.empty.keepsPlace,
+      body: bodyJSON(section),
+    })),
+    quality: Object.fromEntries(
+      Object.entries(page.quality).flatMap(([check, place]) =>
+        place.native === null ? [] : [[check, place.native] as const],
+      ),
+    ),
   };
 };
 
@@ -692,7 +798,8 @@ const presentationJSON = (
   connections: ConnectionCatalog,
   mergeFlow: CompiledEntity["mergeFlow"],
 ) => {
-  const { detail, list, edit } = presentation;
+  const { detail, list, edit, page } = presentation;
+  if (page === null) throw new Error(`${entity} has no resolved page.`);
   const entityConnectedViews = connections.views(entity);
   return {
     detailVariant: detail.variant,
@@ -766,6 +873,7 @@ const presentationJSON = (
       relation: entry.relation,
       dateField: entry.dateField,
     })),
+    page: recordPageJSON(entity, page),
     detailSections: detail.sections
       .filter((section) => onDetailSurface(section, "native"))
       .map((section) => detailSectionJSON(entity, section)),
@@ -1326,10 +1434,8 @@ export const renderSwiftEntityCatalog = (
     ),
     detailSlot: used(
       entities.flatMap((entity) =>
-        entity.inspector.detail.sections.flatMap((section) =>
-          section.kind === "slot" && onDetailSurface(section, "native")
-            ? [`${entity.key}.${section.id}`]
-            : [],
+        sectionsOn(recordPageOf(entity), "native").flatMap((section) =>
+          section.body.kind === "custom" ? [`${entity.key}.${section.id}`] : [],
         ),
       ),
     ),
@@ -1351,26 +1457,17 @@ export const renderSwiftEntityCatalog = (
     ),
     sectionAction: used(SECTION_ACTION_IDS),
   } as const;
-  // A web handoff opens a record at an anchor its detail page draws: a
-  // Properties group (fields section), a slot, the lead section, a band, or
-  // `#contents`.
+  // A web handoff opens a record at a section of its resolved page.
   const anchors = new Map(
     entities.map((entity) => {
-      const sections = entity.inspector.detail.sections;
-      const lead = sections.find((section) => section.kind !== "fields");
       return [
         entity.key,
         new Set([
+          ...sectionsOn(recordPageOf(entity), "page").map(({ id }) => id),
+          // SECTIONS-SHIM: the old page's bands and fact groups.
           ...DETAIL_BAND_ANCHORS,
           "contents",
-          ...sections
-            .filter(
-              (section) =>
-                section.kind === "fields" ||
-                section.kind === "slot" ||
-                section === lead,
-            )
-            .map((section) => section.id),
+          ...entity.inspector.detail.sections.map(({ id }) => id),
         ]),
       ];
     }),
