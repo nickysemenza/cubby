@@ -379,7 +379,12 @@ final class RecordPageLoadStore {
     ) async {
         let viaPreview = viaPreview
         if outputs.contains(where: viaPreview.contains) { await connectedRecords?.refresh() }
-        if outputs.contains(where: { $0.hasPrefix("report:") }) { await reportBatch?.refresh() }
+        let reportSlots = outputs.compactMap { output -> ReportSlot? in
+            guard output.hasPrefix("report:") else { return nil }
+            let raw = String(output.dropFirst("report:".count))
+            return raw.isEmpty ? nil : ReportSlot(rawValue: raw)
+        }
+        if !reportSlots.isEmpty { await reportBatch?.refresh(slots: reportSlots) }
         for output in outputs where !viaPreview.contains(output) {
             let key = output.firstIndex(of: ":").map { String(output[output.index(after: $0)...]) } ?? ""
             if output.hasPrefix("relation:") {
@@ -422,7 +427,7 @@ final class RecordPageLoadStore {
                 } else if output.hasPrefix("records:") {
                     recordViews[key]?.error
                 } else if output.hasPrefix("report:") {
-                    reportBatch?.loadError
+                    key.isEmpty ? nil : reportBatch?.failureMessage(for: ReportSlot(rawValue: key))
                 } else if output == "timeline" {
                     timeline.error
                 } else if output == "activity" {
@@ -488,14 +493,15 @@ final class RecordPageLoadStore {
             // A cursor-paged report reads and pages on its own `ReportSlotModel`; keep it mounted.
             if RunReportBatch.pagedSlots.contains(slot) { return .ready() }
             guard let reportBatch else { return .pending }
+            let slotFailed = reportBatch.failure(for: slot) != nil
             let answer: ReadLoad? =
                 if let presentation = reportBatch.presentation(for: slot) {
                     !presentation.isEmpty
                         ? .ready() : presentation.glance?.figure == nil ? .empty : .emptyWithFigure
                 } else {
-                    reportBatch.isLoaded ? .empty : nil
+                    reportBatch.isLoaded && !slotFailed ? .empty : nil
                 }
-            return .resolved(answer, failed: reportBatch.loadFailure != nil)
+            return .resolved(answer, failed: slotFailed)
         }
         if output == "photos" {
             return .ready(count: DetailHeroMedia.gallery(descriptor: descriptor, row: row).count)

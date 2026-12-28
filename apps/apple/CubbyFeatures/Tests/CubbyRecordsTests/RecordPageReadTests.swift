@@ -834,6 +834,73 @@ struct RecordPageReadTests {
             #expect(products.headingCountText == "2")
         }
     }
+
+    @Test("Per-slot entityReport.getMany failure shows error and Retry only on the failing section")
+    func perSlotReportFailureIsolatesSectionAndRetry() async throws {
+        defer { PageStub.handler.withLock { $0 = nil } }
+        let calls = SentInputs()
+        let failSettlement = Switch()
+        failSettlement.isOn = true
+        answer { request in
+            let input = StubNetworking.operationInput(of: request) ?? [:]
+            calls.append(input)
+            let requested = (input["slots"]?.arrayValue ?? []).compactMap(\.stringValue)
+            var reports: [JSONValue] = []
+            var failures: [JSONValue] = []
+            for slot in requested {
+                if slot == "purchase.financial-settlement" && failSettlement.isOn {
+                    failures.append([
+                        "slot": .string(slot),
+                        "message": "Settlement unavailable",
+                        "sentryEventId": "evt-99",
+                    ])
+                } else {
+                    reports.append([
+                        "slot": .string(slot),
+                        "report": [
+                            "blocks": [
+                                ["kind": "note", "text": .string("Loaded \(slot)")]
+                            ]
+                        ],
+                    ])
+                }
+            }
+            var payload: [String: JSONValue] = ["reports": .array(reports)]
+            if !failures.isEmpty { payload["failures"] = .array(failures) }
+            return (200, Self.data(.object(payload)))
+        }
+
+        let client = try makeClient()
+        let purchase = try row(.purchase, ["id": "PUR-1", "name": "Synthetic Order"])
+        let store = RecordPageLoadStore(descriptor: EntityCatalog[.purchase], recordID: purchase.id)
+        store.attach(client: client)
+        await store.reportBatch?.refresh()
+
+        // Healthy sibling slot renders ready with no error; failing slot shows error + Retry.
+        #expect(load(store, "report:purchase.reconciliation", purchase) == .ready())
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.reconciliation"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == nil)
+        #expect(load(store, "report:purchase.financial-settlement", purchase) == .error)
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.financial-settlement"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == "Settlement unavailable")
+
+        // Retrying the failed section requests only its slot and clears its error.
+        failSettlement.isOn = false
+        await store.retry(
+            outputs: ["report:purchase.financial-settlement"], client: client,
+            relationSections: [], connectedRecords: nil, reportBatch: store.reportBatch)
+        let retrySlots = calls.all.last?["slots"]?.arrayValue?.compactMap(\.stringValue)
+        #expect(retrySlots == ["purchase.financial-settlement"])
+        #expect(load(store, "report:purchase.financial-settlement", purchase) == .ready())
+        #expect(
+            store.failureMessage(
+                for: ["report:purchase.financial-settlement"], relationSections: [],
+                connectedRecords: nil, reportBatch: store.reportBatch) == nil)
+    }
 }
 
 private nonisolated final class Switch: Sendable {

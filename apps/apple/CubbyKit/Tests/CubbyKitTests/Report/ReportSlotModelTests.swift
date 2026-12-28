@@ -39,18 +39,22 @@ private final class FakeReports: ReportServing {
     let byCursor: [String: EntityReportOut]?
     /// Optional per-read failures consumed before returning a page; nil means succeed.
     let readErrors: Mutex<[(any Error)?]>
+    /// Optional per-batch slot failure maps consumed on `reportsWithFailures`.
+    let batchFailures: Mutex<[[ReportSlot: String]]>
     let cancellableReads: Bool
 
     init(
         _ pages: [EntityReportOut], reads: Gate = Gate(open: true),
         byCursor: [String: EntityReportOut]? = nil,
         readErrors: [(any Error)?] = [],
+        batchFailures: [[ReportSlot: String]] = [],
         cancellableReads: Bool = false
     ) {
         self.pages = Mutex(pages)
         self.reads = reads
         self.byCursor = byCursor
         self.readErrors = Mutex(readErrors)
+        self.batchFailures = Mutex(batchFailures)
         self.cancellableReads = cancellableReads
     }
 
@@ -76,6 +80,26 @@ private final class FakeReports: ReportServing {
         try await beginRead()
         let page = pages.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
         return slots.map { ($0, page) }
+    }
+    func reportsWithFailures(
+        slots: [ReportSlot], id: String, setting: ReportSetting?
+    ) async throws -> ReportBatchOutput {
+        calls.withLock {
+            $0.reads.append("batch:\(slots.count)")
+        }
+        try await beginRead()
+        let page = pages.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
+        let failureMap = batchFailures.withLock { $0.isEmpty ? [:] : $0.removeFirst() }
+        var reports: [(ReportSlot, EntityReportOut)] = []
+        var failures: [ReportSlotFailure] = []
+        for slot in slots {
+            if let message = failureMap[slot] {
+                failures.append(ReportSlotFailure(slot: slot, message: message))
+            } else {
+                reports.append((slot, page))
+            }
+        }
+        return ReportBatchOutput(reports: reports, failures: failures)
     }
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
         switch operation {
@@ -1046,5 +1070,72 @@ struct ReportSlotModelTests {
         for follower in followers { await follower.waitUnlessCancelled() }
         #expect(busyService.calls.withLock { $0.reads.count } == 2)
         #expect(rowIDs(busyBatch.presentation(for: .runSteps)) == ["fresh"])
+    }
+
+    @Test("EntityReportManyOut decodes both with and without optional failures")
+    func entityReportManyDecodesOptionalFailures() throws {
+        let legacyJSON = """
+            {"reports":[{"slot":"run.steps","report":{"blocks":[]}}]}
+            """
+        let legacy = try JSONDecoder().decode(EntityReportManyOut.self, from: Data(legacyJSON.utf8))
+        #expect(legacy.reports.count == 1)
+        #expect(legacy.failures == nil)
+
+        let partialJSON = """
+            {
+              "reports":[{"slot":"run.steps","report":{"blocks":[]}}],
+              "failures":[{"slot":"run.results","message":"Timed out","sentryEventId":"evt-123"}]
+            }
+            """
+        let partial = try JSONDecoder().decode(EntityReportManyOut.self, from: Data(partialJSON.utf8))
+        #expect(partial.reports.count == 1)
+        #expect(partial.failures?.count == 1)
+        #expect(partial.failures?[0].slot == .runResults)
+        #expect(partial.failures?[0].message == "Timed out")
+        #expect(partial.failures?[0].sentryEventId == "evt-123")
+    }
+
+    @Test("Per-slot batch failure isolates its error and retry while sibling slots keep drawing")
+    func perSlotBatchFailureIsolatesErrorAndRetry() async throws {
+        let service = FakeReports(
+            [
+                try report(live: false, status: "completed", rows: [row("healthy")]),
+                try report(live: false, status: "completed", rows: [row("recovered")]),
+                try report(live: false, status: "completed", rows: [row("updated")]),
+            ],
+            batchFailures: [
+                [.runResults: "Results failed to load"],
+                [:],
+                [.runResults: "Transient refresh failure"],
+            ])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M", slots: [.runSteps, .runResults], service: service)
+        let stepsSlot = ReportSlotModel(
+            slot: .runSteps, id: "RUN-4K7M", batch: batch, service: service)
+        let resultsSlot = ReportSlotModel(
+            slot: .runResults, id: "RUN-4K7M", batch: batch, service: service)
+
+        await batch.refresh()
+        #expect(batch.isLoaded)
+        #expect(batch.loadFailure == nil)
+        #expect(rowIDs(stepsSlot.presentation) == ["healthy"])
+        #expect(stepsSlot.failure == nil)
+        #expect(resultsSlot.presentation == nil)
+        #expect(resultsSlot.failure == "Results failed to load")
+        #expect((resultsSlot.failureError as? ReportSlotFailure)?.slot == .runResults)
+
+        // Retrying only the failed slot re-reads 1 slot, recovers it, and keeps sibling untouched.
+        await batch.refresh(slots: [.runResults])
+        #expect(service.calls.withLock { $0.reads } == ["batch:2", "batch:1"])
+        #expect(rowIDs(stepsSlot.presentation) == ["healthy"])
+        #expect(rowIDs(resultsSlot.presentation) == ["recovered"])
+        #expect(resultsSlot.failure == nil)
+
+        // A later refresh failure on one slot preserves its previously loaded presentation.
+        await batch.refresh()
+        #expect(rowIDs(stepsSlot.presentation) == ["updated"])
+        #expect(stepsSlot.failure == nil)
+        #expect(rowIDs(resultsSlot.presentation) == ["recovered"])
+        #expect(resultsSlot.failure == "Transient refresh failure")
     }
 }
