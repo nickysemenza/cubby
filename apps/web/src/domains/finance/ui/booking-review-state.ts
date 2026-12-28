@@ -24,3 +24,12 @@ export function allowsBookingCorrection(
     !transaction.ledgerTransferId
   );
 }
+
+/** Whether a transaction, such as a transfer, is never recorded as an Expense. */
+export function bookingNotNeeded(
+  transaction: DetailRecordOf<"financialTransaction">,
+) {
+  return (
+    fieldValueOf(transaction.fields.coverage)?.booking === "not_applicable"
+  );
+}

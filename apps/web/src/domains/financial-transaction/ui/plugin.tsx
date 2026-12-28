@@ -8,6 +8,7 @@ import {
 } from "~/domains/browser-companion/ui/receipt-investigation";
 import {
   allowsBookingCorrection,
+  bookingNotNeeded,
   expectsBookingReview,
 } from "~/domains/finance/ui/booking-review-state";
 import { financialTransactionDetailFields } from "~/domains/finance/ui/detail-field-renderers";
@@ -56,7 +57,8 @@ export const plugin = defineEntityWebPlugin("financialTransaction")({
         ),
       (transaction) =>
         expectsBookingReview(transaction) ||
-        allowsBookingCorrection(transaction),
+        allowsBookingCorrection(transaction) ||
+        bookingNotNeeded(transaction),
     ),
   },
   detailFieldRenderers: {

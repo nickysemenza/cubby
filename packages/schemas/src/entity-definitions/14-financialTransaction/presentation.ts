@@ -82,7 +82,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
       id: "booking",
       title: "Booking",
       weight: "answer",
-      draws: ["view:booking"],
+      draws: ["view:booking", "relation:ledger-transfer"],
     },
     {
       kind: "relation",
