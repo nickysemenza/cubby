@@ -437,10 +437,6 @@ final class RecordPageLoadStore {
             let rawSlot = String(output.dropFirst("report:".count))
             guard !rawSlot.isEmpty else { return .empty }
             let slot = ReportSlot(rawValue: rawSlot)
-            if slot == .runImportTimeline, opening == .live {
-                // Folded Agent trace hides on live runs so the trace is never mounted twice.
-                return .empty
-            }
             if RunReportBatch.pagedSlots.contains(slot) {
                 // Cursor-paged slots load on their own `ReportSlotModel`; keep them mounted.
                 return .ready()

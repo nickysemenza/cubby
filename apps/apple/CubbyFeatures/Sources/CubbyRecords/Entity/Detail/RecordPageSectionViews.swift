@@ -1183,39 +1183,21 @@ struct RecordPageSectionView: View {
         }
     }
 
-    @ViewBuilder
+    /// The transcript itself is web-only; durable operations have their own `operations` section.
     private var runTraceSection: some View {
-        let timelineHasBlocks =
-            reportBatch?.presentation(for: .runImportTimeline)?.blocks.isEmpty == false
-        let recorded = reportBatch?.presentation(for: .runImportTimeline)?.glance?.figure
-        let traceSummary =
-            recorded.flatMap { $0 == "0" ? nil : $0 } ?? "Timeline and agent transcript"
         RecordPageSectionFrame(
             section: section,
             place: place,
-            countText: countText,
-            summaryLine: traceSummary,
-            isExpanded: isExpanded,
-            failureMessage: failureMessage,
-            onRetry: retryAction,
-            loadsItself: true
+            countText: nil,
+            summaryLine: "Agent transcript",
+            isExpanded: isExpanded
         ) {
             EmptyView()
         } content: {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                if timelineHasBlocks || reportBatch?.isLoaded == false {
-                    ReportDetailSlot(
-                        slot: .runImportTimeline,
-                        id: row.id,
-                        host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue
-                    )
-                }
-                handoffRow(
-                    label: "Open agent trace on web",
-                    sectionKey: RecordSectionKey.Run.trace
-                )
-            }
+            handoffRow(
+                label: "Open agent trace on web",
+                sectionKey: RecordSectionKey.Run.trace
+            )
         }
     }
 

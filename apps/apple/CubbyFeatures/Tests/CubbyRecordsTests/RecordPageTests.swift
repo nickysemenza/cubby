@@ -75,6 +75,17 @@ struct RecordPageTests {
                 opening: .finished) == .ready())
     }
 
+    @Test("Durable operations have their own section, separate from the web-only trace and changes")
+    func runOperationsOwnTheTimelineReport() throws {
+        let page = EntityCatalog[.run].presentation.page
+        let owners = page.sections.filter { $0.draws.contains("report:run.import-timeline") }
+        #expect(owners.map(\.id) == ["operations"])
+        let trace = try #require(page.sections.first { $0.id == "trace" })
+        #expect(trace.draws == ["view:agent-transcript"])
+        #expect(RunReportBatch.contains(.runImportTimeline))
+        #expect(!RunReportBatch.contains(.runChanges))
+    }
+
     @Test("Sparse and full synthetic categories plan expected visible sections, previews, and More actions")
     func categorySparseVsFullPlanning() throws {
         let descriptor = EntityCatalog[.productCategory]
