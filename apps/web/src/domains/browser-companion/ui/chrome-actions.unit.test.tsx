@@ -5,6 +5,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
@@ -27,10 +28,13 @@ const { bridgeStatus, navigate, startRepair, wake } = vi.hoisted(() => ({
   wake: vi.fn(),
 }));
 
-// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes navigation without mounting a router.
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes navigation and the header link draws without mounting a router.
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => navigate,
+  Link: ({ to, children }: { to: string; children: ReactNode }) => (
+    <a href={to}>{children}</a>
+  ),
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the spy observes the repair call without a server.
 vi.mock("~/integrations/tanstack-query/generated/domains/run.gen", () => ({
