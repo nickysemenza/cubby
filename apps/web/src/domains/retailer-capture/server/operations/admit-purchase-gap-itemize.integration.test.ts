@@ -994,7 +994,7 @@ describe("a repair Run that Cubby starts by itself", () => {
         { party: home.party, userId: ctx.actor.userId },
         "a",
       );
-      expect(await save()).toMatchObject({ reason: "needs_choice" });
+      expect(await save()).toMatchObject({ reason: "needs_member" });
       // Its member's phone hears of it once, in the next daily notice.
       const told = () =>
         q()
@@ -1062,7 +1062,7 @@ describe("a repair Run that Cubby starts by itself", () => {
       };
       // That page came without links, which says nothing about its items.
       expect(await link(ready.pageRef)).toMatchObject(
-        [1, 2].map(() => ({ status: "refused", reason: "page_unusable" })),
+        [1, 2].map(() => ({ status: "refused", reason: "source_unusable" })),
       );
       expect(await q().$count(needsYouQuestion)).toBe(0);
 

@@ -2,7 +2,9 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   check,
+  customType,
   index,
+  integer,
   jsonb,
   pgTable,
   primaryKey,
@@ -68,6 +70,77 @@ export const derivedDirtyTarget = pgTable(
     index("DerivedDirtyTarget_compute_dirtyAt_idx").on(t.compute, t.dirtyAt),
     index("DerivedDirtyTarget_version_idx").on(t.version),
   ],
+);
+
+const xid8 = customType<{ data: string }>({ dataType: () => "xid8" });
+
+/** What the first publication to cover an owner did to its stored checks. */
+export const derivedReceiptOutcomeSchema = z.enum([
+  "changed",
+  "unchanged",
+  /** The owner was deleted or merged away when its refresh finished. */
+  "removed",
+  /** A newer publication that did not see this write already stood. */
+  "superseded",
+]);
+
+/**
+ * One bulk statement `derived_capture` recorded by row, and the owners it
+ * reached. Never updated: `DerivedWriteReceiptStatus` adds up its settlements.
+ */
+export const derivedWriteReceipt = pgTable("DerivedWriteReceipt", {
+  id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+  table: text("table").notNull(),
+  columns: text("columns").array().notNull(),
+  /** The writing transaction. A publication covers it only if it read after this committed. */
+  xid: xid8("xid").notNull(),
+  rows: integer("rows").notNull(),
+  /** Distinct owners by entity kind. */
+  owners: jsonb("owners").$type<Record<string, number>>().notNull(),
+  affected: integer("affected").notNull(),
+  createdAt: timestamp("createdAt", { mode: "date" }).notNull().defaultNow(),
+});
+
+/**
+ * An owner a receipt still waits on; settling it deletes the row. No foreign
+ * key: only the trigger inserts here, in the receipt's own transaction.
+ */
+export const derivedWriteReceiptTarget = pgTable(
+  "DerivedWriteReceiptTarget",
+  {
+    entityId: uuid("entityId").notNull(),
+    receiptId: bigint("receiptId", { mode: "number" }).notNull(),
+    /** A whole-kind sweep retires only targets of its own kind. */
+    kind: text("kind").notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.entityId, t.receiptId] }),
+    index("DerivedWriteReceiptTarget_kind_idx").on(t.kind),
+  ],
+);
+
+/**
+ * The owners of a receipt that one publication settled, by outcome. Each
+ * publication adds its own row, so publications never queue behind a shared
+ * receipt row. An outcome compares the stored checks before and after the
+ * publication, so a change may owe to another write it also covered.
+ */
+export const derivedWriteReceiptSettlement = pgTable(
+  "DerivedWriteReceiptSettlement",
+  {
+    receiptId: bigint("receiptId", { mode: "number" }).notNull(),
+    id: bigint("id", { mode: "number" }).generatedAlwaysAsIdentity(),
+    changed: integer("changed").notNull(),
+    unchanged: integer("unchanged").notNull(),
+    removed: integer("removed").notNull(),
+    superseded: integer("superseded").notNull(),
+    /**
+     * Owners this same publication also settled in an older receipt. Settled
+     * owners less `shared`, summed, count each publication once.
+     */
+    shared: integer("shared").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.receiptId, t.id] })],
 );
 
 /** The single drain lease: one drain refreshes captured writes at a time. */

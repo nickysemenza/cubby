@@ -325,7 +325,7 @@ Example Visaending in 4242
 You're saving $9.95`;
   const BAG = { kind: "fee" as const, label: "Bag Fee", amount: 0.5 };
   const TIP = { kind: "tip" as const, label: "Driver tip", amount: 5 };
-  const unclear = expect.objectContaining({ reason: "order_unclear" });
+  const unclear = expect.objectContaining({ reason: "unclear_evidence" });
   function check(
     text: string,
     charges: ItemizedOrderClaim["charges"] = [],
@@ -394,13 +394,16 @@ You're saving $9.95`;
     expect(() =>
       check([TEXT, paid, "返金 $20.00 Visa ending in 4242"].join("\n")),
     ).toThrow(
-      expect.objectContaining({ reason: "order_unclear", field: "payments" }),
+      expect.objectContaining({
+        reason: "unclear_evidence",
+        field: "payments",
+      }),
     );
   });
 
   it("refuses a card both readers give and the page does not print", () => {
     expect(() => check(TEXT.replace("Visaending in 4242", "Visa"))).toThrow(
-      expect.objectContaining({ reason: "not_printed", field: "payments" }),
+      expect.objectContaining({ reason: "claim_mismatch", field: "payments" }),
     );
   });
 
@@ -441,7 +444,7 @@ You're saving $9.95`;
     "Order payment: - 4242",
   ])("takes no unnamed card from %j", (payment) => {
     expect(() => paidWith(payment)).toThrow(
-      expect.objectContaining({ reason: "not_printed", field: "payments" }),
+      expect.objectContaining({ reason: "claim_mismatch", field: "payments" }),
     );
   });
 
@@ -600,7 +603,7 @@ You're saving $9.95`;
   ])("takes the weight of %j as its quantity, not a count", (row) => {
     expect(weigh(row, 6)).toEqual(["4242"]);
     const unprinted = expect.objectContaining({
-      reason: "not_printed",
+      reason: "claim_mismatch",
       field: "lines",
     });
     expect(() => weigh(row, 2, null)).toThrow(unprinted);
@@ -613,7 +616,7 @@ You're saving $9.95`;
     "6.00 lb ($3.50/lb) estimated $21.00",
   ])("takes no weight from %j", (row) => {
     expect(() => weigh(row, 6)).toThrow(
-      expect.objectContaining({ reason: "not_printed", field: "lines" }),
+      expect.objectContaining({ reason: "claim_mismatch", field: "lines" }),
     );
   });
 
@@ -639,7 +642,7 @@ You're saving $9.95`;
   ])("refuses %s as a charge", (_what, price, charges) => {
     const text = TEXT.replace("$9.95 $0.00", `$9.95 ${price}`);
     expect(() => check(text, charges)).toThrow(
-      expect.objectContaining({ reason: "not_printed", field: "charges" }),
+      expect.objectContaining({ reason: "claim_mismatch", field: "charges" }),
     );
   });
 
@@ -651,7 +654,7 @@ You're saving $9.95`;
       `Pears 1.50 lb\nDelivery Fee: ${price} $0.00\nDelivery Discount: ${price} $0.00`,
     );
     const unprinted = expect.objectContaining({
-      reason: "not_printed",
+      reason: "claim_mismatch",
       field: "charges",
     });
     expect(check(text)).toEqual(["4242"]);
@@ -692,7 +695,7 @@ describe("the day an order was placed", () => {
     "Order placed March 2\nShipped March 6, 2026",
   ])("is not another event's: %j", (text) => {
     expect(() => isInferred(text)).toThrow(
-      expect.objectContaining({ reason: "not_printed", field: "orderedAt" }),
+      expect.objectContaining({ reason: "claim_mismatch", field: "orderedAt" }),
     );
   });
 
@@ -740,7 +743,7 @@ describe("a title that one reading gives longer", () => {
       yearInferred: false,
     });
   const refused = expect.objectContaining({
-    reason: "readings_disagree",
+    reason: "unclear_evidence",
     field: "lines",
   });
 
@@ -889,7 +892,7 @@ describe("a charge that one reading names longer", () => {
     ["Shipping", "Shipping boxes"],
   ])("tells %j from %j at one price", (one, other) => {
     const refused = expect.objectContaining({
-      reason: "readings_disagree",
+      reason: "unclear_evidence",
       field: "charges",
     });
     const item = "Shipping boxes";

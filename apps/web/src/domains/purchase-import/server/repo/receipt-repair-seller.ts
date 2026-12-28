@@ -104,7 +104,7 @@ function shopReceiptSender(
     html ? [html.preheader, html.text].filter(Boolean).join("\n") : text,
     platform,
   );
-  if (doubt) return rejectedSender(doubt[1]);
+  if (doubt) return rejectedSender(doubt);
 
   if (platform) {
     const shopId = source.shopifyShopId;

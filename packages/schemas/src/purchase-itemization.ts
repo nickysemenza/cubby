@@ -5,6 +5,7 @@ import {
   itemizationRef,
   repairRequestKey,
 } from "./browser-repair";
+import { captureRefusal } from "./capture-refusal";
 import {
   emailShortcode,
   expenseShortcode,
@@ -231,28 +232,6 @@ export const itemizePurchaseRequest = z
   );
 export type ItemizePurchaseRequest = z.output<typeof itemizePurchaseRequest>;
 
-/** Why nothing was booked. Every refusal leaves the Purchase as it was. */
-const itemizationRefusal = z.enum([
-  "stopped",
-  "page_unusable",
-  "wrong_store",
-  "sender_unproven",
-  "does_not_add_up",
-  "not_printed",
-  "already_answered",
-  "readings_disagree",
-  "reader_unavailable",
-  "order_unclear",
-  "held",
-  "account_conflict",
-  "total_differs",
-  "several_matches",
-  "different_purchase",
-  "already_itemized",
-  "needs_member",
-]);
-export type ItemizationRefusal = z.infer<typeof itemizationRefusal>;
-
 /** The part of the order a refusal is about. */
 const itemizationField = z.enum([
   "orderId",
@@ -288,7 +267,7 @@ export const itemizePurchaseResult = z.discriminatedUnion("status", [
   }),
   z.object({
     status: z.literal("refused"),
-    reason: itemizationRefusal,
+    reason: captureRefusal,
     field: itemizationField.optional(),
     detail: z.string(),
   }),

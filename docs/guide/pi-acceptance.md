@@ -875,14 +875,13 @@ saved for a discount. Its claim then misses its own total, and Cubby answered
 only that a charge was not printed. Cubby now says which sum is off and by how
 much, from the claim alone, and takes one correction for the same page or mail.
 It counts claims itself and gives no second try once the second reader has been
-asked. That also ends the correction after `readings_disagree`, which the
-instructions allowed and nothing counted.
+asked. The instructions had allowed a correction when the two readings disagreed.
 [Integration tests](../../apps/web/src/domains/retailer-capture/server/operations/itemize-purchase.integration.test.ts)
 cover both claims, the third, two at once and each refusal without a second try.
 
 **Proof gap.** No model has run with the new wording. Live Runs must show how
 often Pi corrects the right value, and how many orders the end of corrections
-after `readings_disagree` leaves unfinished.
+after the two readings disagree leaves unfinished.
 
 ### A discount the prices already contain · J1, G1
 
@@ -2123,6 +2122,12 @@ Run must log `service.start` with `sameIsolate: 0`. If it logs 1, the memory
 has not moved. The executing isolate is also near the limit, so watch its own
 resets. Then compare coordinator memory and resets with the baseline.
 
+**First-turn startup.** Five isolated repair Runs first logged `model.send`
+11.7–18.8 seconds after `startedAt`. Cold coordinators now start loading the
+service modules before checking their dispatch claim. Compare `service.prepare.ready`,
+`service.start`, and queue-to-`model.send` latency on cold Runs, checking isolate
+reuse and peak memory.
+
 Cloudflare allows 32 Worker invocations per request and does not say whether
 loopback calls count. A page sends out at most 24, then runs the rest in the
 coordinator, where they share Pi's memory again. The next page starts a new
@@ -2968,7 +2973,7 @@ Local proof (`72fa64c`, 27 December 2026):
     overlap with 3 repeated order-level tax totals and waived shipping (7.96 s,
     14,613 input / 251 output tokens, deduplicated to exact 2 items and single
     tax, `itemize_purchase` applied), 3-email missing-parcel counterexample
-    (deterministic `not_printed` refused a fabricated missing item at 0 model
+    (the printed evidence check refused a fabricated missing item at 0 model
     tokens; direct blind-reader call took 7.90 s, 14,389 input / 215 output
     tokens, extracted only the 1 printed item, invented nothing, and answered
     `listsEveryItem: "no"`), and 3-email genuine repeated item across two

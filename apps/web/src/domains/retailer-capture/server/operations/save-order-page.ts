@@ -145,12 +145,12 @@ export async function writeOrderPage(
     request.orderId !== undefined &&
     normalizeOrderKey(target.orderId) !== normalizeOrderKey(request.orderId)
   )
-    refuse("different_purchase", "This purchase has another order number.");
+    refuse("wrong_target", "This purchase has another order number.");
   const orderId = target.orderId ?? request.orderId;
   const orderKey = orderId && orderMemoryKey(orderId);
   if (!orderKey)
     return refuse(
-      "number_missing",
+      "unclear_evidence",
       "This purchase has no order number yet. Give the one the page prints.",
     );
 
@@ -167,7 +167,7 @@ export async function writeOrderPage(
       orderId,
     ]);
   if (fill && (await touchesMail()))
-    refuse("touches_mail", "Review the linked mail before adding this number.");
+    refuse("wrong_target", "Review the linked mail before adding this number.");
   // A page proves its own order, not that the order is this purchase. That
   // takes a recorded number, or a link saved for this purchase earlier.
   const locator = {
@@ -193,7 +193,7 @@ export async function writeOrderPage(
     .join(" ");
   // Its question would be closed from the start: see `openRepairAsk`.
   if (reason && !fill && saved === orderUrl && row?.verifiedAt)
-    refuse("already_saved", "This page is already saved for this order.");
+    refuse("already_done", "This page is already saved for this order.");
   if (mustAsk(scope, reason))
     throw new RepairDoubt(
       scope,
@@ -227,7 +227,7 @@ export async function writeOrderPage(
     // The update can reconcile Mail itself, which undo could not reverse.
     if (await touchesMail())
       refuse(
-        "touches_mail",
+        "wrong_target",
         "Review the linked mail before adding this number.",
       );
   }
@@ -240,7 +240,7 @@ export async function writeOrderPage(
   });
   if (!link.written)
     return refuse(
-      "conflict",
+      "wrong_target",
       "Another page was saved for this order meanwhile. Nothing changed.",
     );
   const receipt = await recordRepairWrite(tx, actor, {

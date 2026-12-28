@@ -652,7 +652,7 @@ it
                 })),
               }
             : refused && action === "itemize_purchase"
-              ? { status: "refused", reason: "readings_disagree", detail: "" }
+              ? { status: "refused", reason: "unclear_evidence", detail: "" }
               : saved;
       return { content: [], structuredContent };
     };
@@ -906,14 +906,16 @@ it
                   lines: [
                     {
                       expenseShortcode: "EXP-TEST8",
-                      status: "needs_choice",
+                      status: "refused",
+                      reason: "needs_member",
+                      detail: "Cubby has asked the member.",
                     },
                   ],
                 }
               : refused && action === "itemize_purchase"
                 ? {
                     status: "refused",
-                    reason: "readings_disagree",
+                    reason: "unclear_evidence",
                     field: "lines.0.quantity",
                     detail: "Nothing changed.",
                   }

@@ -859,7 +859,7 @@ function resolveCitedIndices(
       );
     if (multiMail && entry.orderKeys?.length && !entry.orderKeys.includes(key))
       return refuse(
-        "different_purchase",
+        "wrong_target",
         "One of the cited emails belongs to a different order number.",
         "orderId",
       );
@@ -879,13 +879,13 @@ function assertMultiMailCitations(
     const entry = current[at]!;
     const page = pages[at]!;
     const doubt = senderDoubt(entry, page.text);
-    if (doubt) refuse(doubt[0], doubt[1]);
+    if (doubt) refuse("wrong_store", doubt);
     const identifiesOrder =
       (entry.orderKeys?.includes(key) ?? false) ||
       printsNumber(printedLines(page).join(" "), rawOrderId);
     if (!identifiesOrder)
       refuse(
-        "order_unclear",
+        "unclear_evidence",
         "Every cited email must identify the same order number.",
         "orderId",
       );
@@ -931,14 +931,14 @@ export async function citedOrderMail(
   const mails = comparedMails(all, scope, citedCodes);
   if (mails.length > MAX_MAILS)
     refuse(
-      "several_matches",
+      "unclear_evidence",
       "The store sent too many mails near this purchase to tell which is its receipt.",
     );
   if (
     mails.length !== loaded.length ||
     mails.some((row, at) => !matchesPreloadedMail(row, loaded[at]!))
   )
-    refuse("page_unusable", "The purchase's mails changed while being read.");
+    refuse("source_unusable", "The purchase's mails changed while being read.");
   // Only the text was read before the lock. The rest is as it is now.
   const current = mails.map((row, index) => ({
     ...row,
@@ -948,7 +948,7 @@ export async function citedOrderMail(
   const key = normalizeOrderKey(order.orderId ?? target.orderId ?? "");
   if (multiMail && !key)
     refuse(
-      "order_unclear",
+      "unclear_evidence",
       "Combining several emails requires an order number printed on the emails.",
       "orderId",
     );
@@ -963,7 +963,7 @@ export async function citedOrderMail(
     WHERE "Email".id = ANY(${uuidArrayParam(citedEmailIds)}) AND held."purchaseId" <> ${target.id} LIMIT 1`);
   if (others.length)
     refuse(
-      "several_matches",
+      "unclear_evidence",
       "This mail is linked to another purchase too, so a member must choose.",
     );
 
@@ -1023,13 +1023,13 @@ export async function citedOrderMail(
       (await hasOrderNumberUndoneEvent(tx, scope, vendorIds, key)))
   )
     refuse(
-      "order_unclear",
+      "unclear_evidence",
       "This mail is about a cancellation or refund, not the order's receipt.",
     );
 
   for (const at of citedIndices) {
     if (!current[at]!.receivedAt)
-      refuse("page_unusable", "The stored mail does not say when it came.");
+      refuse("source_unusable", "The stored mail does not say when it came.");
   }
 
   // For a tied mail, a rival is mostly a second copy of the same receipt.
@@ -1046,7 +1046,7 @@ export async function citedOrderMail(
       ))
   )
     refuse(
-      "several_matches",
+      "unclear_evidence",
       "Another mail from this store near that day prints the same total or cannot be read, so a member must choose.",
     );
 
@@ -1063,7 +1063,7 @@ export async function citedOrderMail(
   const receivedOn = orderedCited[0]!.page.observedAt.slice(0, 10);
   if (await nearerPurchase(tx, scope, vendorIds, order, receivedOn, isTied))
     refuse(
-      "several_matches",
+      "unclear_evidence",
       "This store has another purchase of the same amount near the day this mail came, so it may be that one's.",
     );
   const [store] = await repositoryQueries(tx)

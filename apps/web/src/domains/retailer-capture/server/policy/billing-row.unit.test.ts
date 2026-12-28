@@ -107,7 +107,9 @@ describe("a store's billing history", () => {
     ],
   ])("takes %s for no billing history", (_, page) => {
     expect(hasRowOf(page, CHARGE)).toBe(false);
-    expect(outcome(citedCharge(page, CHARGE, CITED, 1))).toBe("page_unusable");
+    expect(outcome(citedCharge(page, CHARGE, CITED, 1))).toBe(
+      "source_unusable",
+    );
   });
 
   it.each([
@@ -196,7 +198,7 @@ describe("a store's billing history", () => {
         1,
       ),
     ).toMatchObject({
-      reason: "row_unclear",
+      reason: "unclear_evidence",
       doubt: expect.stringContaining("Table 0, row 1 does."),
     });
   });
@@ -204,7 +206,7 @@ describe("a store's billing history", () => {
   it("reads no slashed date where the day comes first", () => {
     expect(
       outcome(read([row({ 0: "3/4/2026" }), row({ 0: "13/2/2026" })])),
-    ).toBe("row_unclear");
+    ).toBe("unclear_evidence");
   });
 
   it.each(["$0 USD", "US $0.00", "$0", "0.00", "", "-", "\u2014", "N/A"])(
@@ -226,17 +228,17 @@ describe("a store's billing history", () => {
     ["no name", { 1: "1001" }],
     ["no status", { 3: "" }],
   ])("leaves a row with %s", (_, over) => {
-    expect(outcome(read([row(over)]))).toBe("row_unclear");
+    expect(outcome(read([row(over)]))).toBe("unclear_evidence");
   });
 
   it("leaves a row with another line below it", () => {
     expect(outcome(read([row(), ["Given back on March 6"]]))).toBe(
-      "row_unclear",
+      "unclear_evidence",
     );
   });
 
   it("needs a row for each purchase of that day and amount", () => {
-    expect(outcome(read([row()], { alike: 2 }))).toBe("row_unclear");
+    expect(outcome(read([row()], { alike: 2 }))).toBe("unclear_evidence");
     expect(outcome(read([row(), row()], { alike: 2 }))).toBe(NAME);
   });
 
@@ -256,13 +258,13 @@ describe("a store's billing history", () => {
     expect(of(1, 1, [OTHER], [row()])).toBe(NAME);
     // The same row can be read on two pages, so it stands for one purchase.
     expect(of(1, 1, [OTHER, row()], [row()])).toBe(NAME);
-    expect(of(2, 1, [OTHER, row()], [row()])).toBe("row_unclear");
+    expect(of(2, 1, [OTHER, row()], [row()])).toBe("unclear_evidence");
     expect(of(1, 0, [row()], [row({ 1: "Kiln Alarm Plan" })])).toBe(
       "not confirmed",
     );
     // The other page shows that the day comes first.
     expect(of(1, 0, [row({ 0: "3/4/2026" })], [row({ 0: "13/2/2026" })])).toBe(
-      "row_unclear",
+      "unclear_evidence",
     );
   });
 
@@ -275,7 +277,7 @@ describe("a store's billing history", () => {
   it("leaves a row that could go on where Capture stopped reading", () => {
     const full = Array.from({ length: 38 }, () => OTHER);
     const cut = {
-      reason: "row_unclear",
+      reason: "unclear_evidence",
       doubt: expect.stringContaining("longer than Capture reads"),
     };
     expect(outcome(read([row(), ...full]))).toBe(NAME);

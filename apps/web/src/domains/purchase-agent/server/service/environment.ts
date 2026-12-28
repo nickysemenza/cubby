@@ -82,6 +82,8 @@ export type CoordinatorPage =
 
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
+  /** Forward a repair start under the Durable Object's lifetime. */
+  startNow(): Promise<void>;
   dispatch(
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,

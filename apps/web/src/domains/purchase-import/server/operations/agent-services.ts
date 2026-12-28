@@ -76,13 +76,8 @@ import { assertNotInMaintenance } from "~/server/http/maintenance";
 import { memoizeInRequest, withRequestMemo } from "~/server/http/request-memo";
 import { withExternalOAuthMember } from "~/server/lib/external-oauth-member";
 import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
-import { QUEUE_NAMES } from "~/server/worker-identity";
-import {
-  BACKGROUND_JOB_MESSAGE_VERSION,
-  DIRECT_RUN_STEP_REASON,
-} from "~/server/worker/background-jobs";
-import { forwardToPlaced } from "~/server/worker/placed";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
 import { recordMailAttempt } from "../repo/mail-attempts";
 import { assertMailRunMembership } from "../repo/mail-run-membership";
@@ -247,27 +242,8 @@ export function wakeWaitingDispatch(
       preferStart: true,
       reason,
     });
-    // The queue starts no consumer while a batch runs, and a batch can hold
-    // whole agent pages. A member's Run need not wait for that. The queued step
-    // stays as the backup, and the Run's lease keeps the two apart.
     if (options.memberRequested)
-      ctx.waitUntil(
-        forwardToPlaced(env, {
-          event: "queue",
-          queue: QUEUE_NAMES.background,
-          messages: [
-            {
-              body: {
-                version: BACKGROUND_JOB_MESSAGE_VERSION,
-                kind: "run_step",
-                runId: current.id,
-                purpose: parsedPurpose.data,
-                reason: DIRECT_RUN_STEP_REASON,
-              },
-            },
-          ],
-        }).catch(() => undefined), // SILENT: forwardToPlaced reports its failure.
-      );
+      forwardMemberRunStep(env, ctx, current.id, parsedPurpose.data);
     return "woken";
   });
 }
