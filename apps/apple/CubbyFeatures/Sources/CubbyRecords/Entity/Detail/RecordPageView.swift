@@ -141,27 +141,26 @@ struct RecordPageContent: View {
         #endif
     }
 
+    private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
+        loads.loadOf(
+            output,
+            row: row,
+            relationSections: relationSections,
+            connectedRecords: connectedRecords,
+            quality: quality,
+            reportBatch: reportBatch,
+            opening: runOpening)
+    }
+
     private var plan: DetailPagePlanner.Plan {
         DetailPagePlanner.plan(
             page: descriptor.presentation.page,
             actions: descriptor.presentation.heroActions.map(\.rawValue),
-            loadOf: { output in
-                loads.loadOf(
-                    output,
-                    row: row,
-                    relationSections: relationSections,
-                    connectedRecords: connectedRecords,
-                    quality: quality,
-                    reportBatch: reportBatch,
-                    opening: runOpening)
-            },
+            loadOf: load,
             can: { action in
-                if action == "edit" { return onEdit != nil }
-                if action.hasPrefix("create:") {
-                    let key = String(action.dropFirst("create:".count))
-                    return EntityKey(rawValue: key)?.nativeActions.contains(.create) == true
-                }
-                return true
+                Self.allows(
+                    action, row: row, canEdit: onEdit != nil,
+                    pageActions: descriptor.presentation.heroActions.map(\.rawValue))
             },
             opening: runOpening,
             reveal: revealedSectionID
@@ -305,6 +304,21 @@ struct RecordPageContent: View {
             }
         }
         .accessibilityIdentifier("detail.\(descriptor.key.rawValue)")
+    }
+
+    /// Whether this member may run `action`, matching web's `resolvePageActionAllowed`. Without the
+    /// server's word on a create, a member who may edit the record may add to it; unknown is no.
+    static func allows(_ action: String, row: EntityRow, canEdit: Bool, pageActions: [String]) -> Bool {
+        let states = row.actionAvailability
+        let mayEdit = canEdit && states?.first { $0.id == "edit" }?.enabled != false
+        if action == "edit" { return mayEdit }
+        if action.hasPrefix("create:") {
+            let target = EntityKey(rawValue: String(action.dropFirst("create:".count)))
+            guard target?.nativeActions.contains(.create) == true else { return false }
+            return states?.first { $0.id == action }?.enabled
+                ?? (pageActions.contains("edit") && mayEdit)
+        }
+        return true
     }
 
     /// Identifies one page load. The row can arrive before its relation sections, so a section that
@@ -551,6 +565,7 @@ struct RecordPageContent: View {
                     title: figSection.title,
                     figures: items,
                     loads: loads,
+                    loadOf: load,
                     reportBatch: reportBatch,
                     onJump: { jump(to: $0, in: plan) }
                 )
@@ -642,6 +657,7 @@ struct RecordPageContent: View {
                         title: section.title,
                         figures: items,
                         loads: loads,
+                        loadOf: load,
                         reportBatch: reportBatch,
                         onJump: { jump(to: $0, in: plan) }
                     )

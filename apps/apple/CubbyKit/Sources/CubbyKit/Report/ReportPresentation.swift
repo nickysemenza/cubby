@@ -319,6 +319,21 @@ public struct ReportPresentation: Hashable, Sendable {
 
     public private(set) var blocks: [Block]
 
+    /// Nothing to show and nothing to do: no blocks, or only empty lists. Matches web's
+    /// `reportIsEmpty`, for what
+    /// native draws, so a section hides exactly when its report would draw nothing.
+    public var isEmpty: Bool {
+        blocks.allSatisfy { block in
+            switch block {
+            case .table(let table): table.rows.isEmpty
+            case .records(let records):
+                records.rows.isEmpty && records.actions.isEmpty && records.verbs.isEmpty
+                    && records.commands.isEmpty && records.form == nil
+            default: false
+            }
+        }
+    }
+
     /// Returns a copy of this presentation with `blocks` replaced (preserving status/live/glance).
     public func replacingBlocks(_ newBlocks: [Block]) -> ReportPresentation {
         var copy = self

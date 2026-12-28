@@ -146,6 +146,7 @@ struct RecordPageFiguresView: View {
     let title: String
     let figures: [RecordPageFigure]
     let loads: RecordPageLoadStore
+    let loadOf: (String) -> DetailPagePlanner.ReadLoad?
     var reportBatch: ReportBatchModel? = nil
     let onJump: (String) -> Void
 
@@ -227,6 +228,12 @@ struct RecordPageFiguresView: View {
             return ResolvedFigureReading(
                 value: valueText, context: figure.qualifier, isLoading: false, isError: false)
 
+        case .records(let viewKey) where viewKey.hasPrefix("relation:"):
+            let load = loadOf(viewKey) ?? .pending
+            return ResolvedFigureReading(
+                value: load.count.map { ValueFormat.count($0) }, context: figure.qualifier,
+                isLoading: load.state == .pending, isError: load.state == .error)
+
         case .records(let viewKey):
             let state = loads.recordViewLoads[viewKey]
             if let page = state?.page {
@@ -248,7 +255,7 @@ struct RecordPageFiguresView: View {
             }
             let slot = ReportSlot(rawValue: rawSlot)
             if let presentation = reportBatch?.presentation(for: slot) {
-                let figureValue = presentation.glance?.figure ?? "0"
+                let figureValue = presentation.glance?.figure ?? "—"
                 let context = presentation.glance?.context ?? figure.qualifier
                 return ResolvedFigureReading(
                     value: figureValue, context: context, isLoading: false, isError: false)
@@ -259,7 +266,7 @@ struct RecordPageFiguresView: View {
             }
             if reportBatch?.isLoaded == true {
                 return ResolvedFigureReading(
-                    value: "0", context: figure.qualifier, isLoading: false, isError: false)
+                    value: "—", context: figure.qualifier, isLoading: false, isError: false)
             }
             return ResolvedFigureReading(
                 value: nil, context: figure.qualifier, isLoading: true, isError: false)
@@ -506,7 +513,7 @@ struct RecordPageSectionView: View {
                 let presentation = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))
             {
                 if let figure = presentation.glance?.figure { return figure }
-                if !presentation.blocks.isEmpty {
+                if !presentation.isEmpty {
                     return "\(ValueFormat.count(presentation.blocks.count)) items"
                 }
             }
@@ -722,7 +729,7 @@ struct RecordPageSectionView: View {
                     .accessibilityIdentifier("recordPage.relation.descendants.\(section.id)")
                 }
                 if let model,
-                    model.target.key.nativeActions.contains(.create),
+                    section.emptyActions.contains("create:\(model.target.key.rawValue)"),
                     model.spec.plan.seed != nil
                 {
                     Button {
@@ -838,7 +845,7 @@ struct RecordPageSectionView: View {
                 loadsItself: true
             ) {
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    if EntityKey.product.nativeActions.contains(.create) {
+                    if section.emptyActions.contains("create:product") {
                         Button {
                             onCreateProductInCategory()
                         } label: {

@@ -5,14 +5,9 @@
       "name": "load-pending",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -55,24 +50,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -83,20 +70,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -107,11 +88,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -127,15 +104,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -151,15 +122,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -180,9 +145,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -193,9 +156,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -206,9 +167,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -247,9 +206,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -342,14 +299,9 @@
       "name": "load-undefined-is-pending",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -392,24 +344,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -420,20 +364,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -444,11 +382,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -464,15 +398,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -488,15 +416,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -517,9 +439,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -530,9 +450,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -543,9 +461,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -581,9 +497,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -676,14 +590,9 @@
       "name": "load-error",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -726,24 +635,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -754,20 +655,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -778,11 +673,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -798,15 +689,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -822,15 +707,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -851,9 +730,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -864,9 +741,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -877,9 +752,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -918,9 +791,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -929,9 +800,7 @@
             "title": "Products",
             "state": "error",
             "bodyKind": "relation",
-            "retry": [
-              "relation:products"
-            ],
+            "retry": ["relation:products"],
             "count": null,
             "rows": 6,
             "viewAll": null,
@@ -1015,14 +884,9 @@
       "name": "load-ready-within-limit",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -1065,24 +929,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -1093,20 +949,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -1117,11 +967,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -1137,15 +983,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -1161,15 +1001,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -1190,9 +1024,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -1203,9 +1035,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -1216,9 +1046,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -1258,9 +1086,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -1353,14 +1179,9 @@
       "name": "load-empty-hides-and-adds-to-more",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -1403,24 +1224,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -1431,20 +1244,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -1455,11 +1262,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -1475,15 +1278,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -1499,15 +1296,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -1528,9 +1319,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -1541,9 +1330,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -1554,9 +1341,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -1590,20 +1375,13 @@
           "state": "empty"
         }
       },
-      "can": [
-        "edit",
-        "create:product"
-      ],
+      "can": ["edit", "create:product"],
       "opening": null,
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
-          "actions": [
-            "edit"
-          ]
+          "draws": ["field:name"],
+          "actions": ["edit"]
         },
         "main": [
           {
@@ -1631,9 +1409,7 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "edit"
-            ],
+            "emptyActions": ["edit"],
             "opening": null,
             "fields": [
               "parentId",
@@ -1652,9 +1428,7 @@
             "kind": "add",
             "id": "products",
             "title": "Products",
-            "actions": [
-              "create:product"
-            ]
+            "actions": ["create:product"]
           },
           {
             "kind": "all"
@@ -1692,14 +1466,9 @@
       "name": "load-ready-zero-hides-without-permission",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -1742,24 +1511,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -1770,20 +1531,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -1794,11 +1549,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -1814,15 +1565,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -1838,15 +1583,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -1867,9 +1606,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -1880,9 +1617,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -1893,9 +1628,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -1935,9 +1668,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -2017,14 +1748,9 @@
       "name": "reveal-shows-hidden-empty-section",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -2067,24 +1793,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -2095,20 +1813,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -2119,11 +1831,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -2139,15 +1847,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -2163,15 +1865,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -2192,9 +1888,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -2205,9 +1899,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -2218,9 +1910,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -2254,16 +1944,12 @@
           "state": "empty"
         }
       },
-      "can": [
-        "create:product"
-      ],
+      "can": ["create:product"],
       "opening": null,
       "reveal": "products",
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -2277,9 +1963,7 @@
             "rows": 6,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           },
           {
@@ -2358,14 +2042,9 @@
       "name": "when-empty-kept-when-allowed",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -2408,24 +2087,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": "create:product",
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -2436,20 +2107,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -2460,11 +2125,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -2480,15 +2141,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -2504,15 +2159,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -2533,9 +2182,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -2546,9 +2193,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -2559,9 +2204,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -2595,16 +2238,12 @@
           "state": "empty"
         }
       },
-      "can": [
-        "create:product"
-      ],
+      "can": ["create:product"],
       "opening": null,
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -2618,9 +2257,7 @@
             "rows": 6,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           },
           {
@@ -2699,14 +2336,9 @@
       "name": "when-empty-hidden-when-disallowed",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -2749,24 +2381,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": "create:product",
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -2777,20 +2401,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -2801,11 +2419,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -2821,15 +2435,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -2845,15 +2453,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -2874,9 +2476,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -2887,9 +2487,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -2900,9 +2498,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -2941,9 +2537,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -3023,14 +2617,9 @@
       "name": "overflow-sets-view-all-tab",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -3073,24 +2662,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -3101,20 +2682,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -3125,11 +2700,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -3145,15 +2716,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -3169,15 +2734,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -3198,9 +2757,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -3211,9 +2768,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -3224,9 +2779,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -3266,9 +2819,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -3375,14 +2926,9 @@
       "name": "retry-beside-loaded-content",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -3425,24 +2971,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -3453,20 +2991,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -3477,11 +3009,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -3497,15 +3025,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -3521,15 +3043,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -3550,9 +3066,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -3563,9 +3077,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -3576,9 +3088,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -3618,9 +3128,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -3678,18 +3186,14 @@
             "title": "Connected",
             "state": "error",
             "bodyKind": "connected",
-            "retry": [
-              "relation:children"
-            ],
+            "retry": ["relation:children"],
             "count": null,
             "rows": null,
             "viewAll": null,
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         ],
         "tabs": [],
@@ -3731,14 +3235,9 @@
       "name": "category-like-full-and-strip",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "totals",
@@ -3760,16 +3259,9 @@
                 }
               ]
             },
-            "draws": [
-              "field:computedTotal",
-              "chart:expenses"
-            ],
+            "draws": ["field:computedTotal", "chart:expenses"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -3820,24 +3312,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:children"
-            ],
+            "draws": ["relation:children"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -3848,18 +3332,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "relation:products"
-            ],
-            "reads": [
-              "view:catalog",
-              "field:computedTotal"
-            ],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "draws": ["relation:products"],
+            "reads": ["view:catalog", "field:computedTotal"],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
@@ -3874,30 +3349,18 @@
             "title": "About",
             "body": {
               "kind": "facts",
-              "fields": [
-                "notes",
-                "position"
-              ]
+              "fields": ["notes", "position"]
             },
-            "draws": [
-              "field:notes",
-              "field:position"
-            ],
+            "draws": ["field:notes", "field:position"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -3908,20 +3371,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -3930,16 +3387,9 @@
             "body": {
               "kind": "connected"
             },
-            "draws": [
-              "records:purchases",
-              "records:vendors"
-            ],
+            "draws": ["records:purchases", "records:vendors"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -3955,15 +3405,9 @@
             "body": {
               "kind": "photos"
             },
-            "draws": [
-              "photos"
-            ],
+            "draws": ["photos"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -3979,15 +3423,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -4003,15 +3441,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -4024,27 +3456,15 @@
         ],
         "remainder": {
           "page": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           },
           "inspector": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           },
           "native": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           }
         },
@@ -4102,23 +3522,13 @@
           "state": "empty"
         }
       },
-      "can": [
-        "edit",
-        "delete",
-        "create:product",
-        "create:productCategory"
-      ],
+      "can": ["edit", "delete", "create:product", "create:productCategory"],
       "opening": null,
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
-          "actions": [
-            "edit",
-            "delete"
-          ]
+          "draws": ["field:name"],
+          "actions": ["edit", "delete"]
         },
         "main": [
           {
@@ -4131,9 +3541,7 @@
             "rows": 6,
             "viewAll": "tab",
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           },
           {
@@ -4146,9 +3554,7 @@
             "rows": 12,
             "viewAll": "tab",
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           }
         ],
@@ -4165,18 +3571,9 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "figureOutputs": [
-              "field:computedTotal",
-              "chart:expenses"
-            ],
-            "figureJumps": [
-              "catalog",
-              null
-            ],
-            "figureQualifiers": [
-              "including subcategories",
-              null
-            ]
+            "figureOutputs": ["field:computedTotal", "chart:expenses"],
+            "figureJumps": ["catalog", null],
+            "figureQualifiers": ["including subcategories", null]
           },
           {
             "id": "about",
@@ -4188,14 +3585,9 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "edit"
-            ],
+            "emptyActions": ["edit"],
             "opening": null,
-            "fields": [
-              "notes",
-              "position"
-            ]
+            "fields": ["notes", "position"]
           },
           {
             "id": "details",
@@ -4207,15 +3599,9 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "edit"
-            ],
+            "emptyActions": ["edit"],
             "opening": null,
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ]
+            "fields": ["parentId", "sellerId", "brandId"]
           },
           {
             "id": "connected",
@@ -4256,9 +3642,7 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           },
           {
@@ -4271,9 +3655,7 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           },
           {
@@ -4357,14 +3739,9 @@
       "name": "category-like-empty-chart-filtered-from-figures",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "totals",
@@ -4386,16 +3763,9 @@
                 }
               ]
             },
-            "draws": [
-              "field:computedTotal",
-              "chart:expenses"
-            ],
+            "draws": ["field:computedTotal", "chart:expenses"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -4446,24 +3816,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:children"
-            ],
+            "draws": ["relation:children"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -4474,18 +3836,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "relation:products"
-            ],
-            "reads": [
-              "view:catalog",
-              "field:computedTotal"
-            ],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "draws": ["relation:products"],
+            "reads": ["view:catalog", "field:computedTotal"],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
@@ -4500,30 +3853,18 @@
             "title": "About",
             "body": {
               "kind": "facts",
-              "fields": [
-                "notes",
-                "position"
-              ]
+              "fields": ["notes", "position"]
             },
-            "draws": [
-              "field:notes",
-              "field:position"
-            ],
+            "draws": ["field:notes", "field:position"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -4534,20 +3875,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -4556,16 +3891,9 @@
             "body": {
               "kind": "connected"
             },
-            "draws": [
-              "records:purchases",
-              "records:vendors"
-            ],
+            "draws": ["records:purchases", "records:vendors"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -4581,15 +3909,9 @@
             "body": {
               "kind": "photos"
             },
-            "draws": [
-              "photos"
-            ],
+            "draws": ["photos"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -4605,15 +3927,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -4629,15 +3945,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -4650,27 +3960,15 @@
         ],
         "remainder": {
           "page": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           },
           "inspector": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           },
           "native": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ],
+            "fields": ["parentId", "sellerId", "brandId"],
             "relations": []
           }
         },
@@ -4724,20 +4022,13 @@
           "state": "empty"
         }
       },
-      "can": [
-        "edit",
-        "create:product"
-      ],
+      "can": ["edit", "create:product"],
       "opening": null,
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
-          "actions": [
-            "edit"
-          ]
+          "draws": ["field:name"],
+          "actions": ["edit"]
         },
         "main": [
           {
@@ -4750,9 +4041,7 @@
             "rows": 12,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "create:product"
-            ],
+            "emptyActions": ["create:product"],
             "opening": null
           }
         ],
@@ -4769,15 +4058,9 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "figureOutputs": [
-              "field:computedTotal"
-            ],
-            "figureJumps": [
-              "catalog"
-            ],
-            "figureQualifiers": [
-              "including subcategories"
-            ]
+            "figureOutputs": ["field:computedTotal"],
+            "figureJumps": ["catalog"],
+            "figureQualifiers": ["including subcategories"]
           },
           {
             "id": "about",
@@ -4789,14 +4072,9 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "edit"
-            ],
+            "emptyActions": ["edit"],
             "opening": null,
-            "fields": [
-              "notes",
-              "position"
-            ]
+            "fields": ["notes", "position"]
           },
           {
             "id": "details",
@@ -4808,15 +4086,9 @@
             "rows": null,
             "viewAll": null,
             "folded": false,
-            "emptyActions": [
-              "edit"
-            ],
+            "emptyActions": ["edit"],
             "opening": null,
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId"
-            ]
+            "fields": ["parentId", "sellerId", "brandId"]
           },
           {
             "id": "photos",
@@ -4839,9 +4111,7 @@
             "kind": "add",
             "id": "subcategories",
             "title": "Subcategories",
-            "actions": [
-              "create:product"
-            ]
+            "actions": ["create:product"]
           },
           {
             "kind": "all"
@@ -4895,14 +4165,9 @@
       "name": "workflow-live-empty-stays-mounted-and-tracks-read-error",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "trace",
@@ -4912,15 +4177,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:trace"
-            ],
+            "draws": ["view:trace"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": true,
             "tab": false,
@@ -4971,24 +4230,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -4999,17 +4250,9 @@
               "workflow": true,
               "explains": null
             },
-            "draws": [
-              "view:work"
-            ],
-            "reads": [
-              "view:work-extra"
-            ],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "draws": ["view:work"],
+            "reads": ["view:work-extra"],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
@@ -5027,20 +4270,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -5051,11 +4288,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -5071,15 +4304,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -5095,15 +4322,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -5124,9 +4345,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -5137,9 +4356,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -5150,9 +4367,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -5201,9 +4416,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -5212,9 +4425,7 @@
             "title": "Work",
             "state": "empty",
             "bodyKind": "custom",
-            "retry": [
-              "view:work-extra"
-            ],
+            "retry": ["view:work-extra"],
             "count": null,
             "rows": null,
             "viewAll": null,
@@ -5332,14 +4543,9 @@
       "name": "workflow-finished-keeps-weight-order-and-folded-evidence",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "trace",
@@ -5349,15 +4555,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:trace"
-            ],
+            "draws": ["view:trace"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": true,
             "tab": false,
@@ -5408,24 +4608,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -5436,17 +4628,9 @@
               "workflow": true,
               "explains": null
             },
-            "draws": [
-              "view:work"
-            ],
-            "reads": [
-              "view:work-extra"
-            ],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "draws": ["view:work"],
+            "reads": ["view:work-extra"],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "answer",
             "folded": false,
             "tab": false,
@@ -5464,20 +4648,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -5488,11 +4666,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -5508,15 +4682,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -5532,15 +4700,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -5561,9 +4723,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "inspector": {
             "fields": [
@@ -5574,9 +4734,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           },
           "native": {
             "fields": [
@@ -5587,9 +4745,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children"
-            ]
+            "relations": ["children"]
           }
         },
         "quality": {}
@@ -5638,9 +4794,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -5767,14 +4921,9 @@
       "name": "tabs-past-limit-move-to-more",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "alpha",
@@ -5784,15 +4933,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:alpha"
-            ],
+            "draws": ["view:alpha"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5810,15 +4953,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:beta"
-            ],
+            "draws": ["view:beta"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5836,15 +4973,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:gamma"
-            ],
+            "draws": ["view:gamma"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5862,15 +4993,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:delta"
-            ],
+            "draws": ["view:delta"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5888,15 +5013,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:epsilon"
-            ],
+            "draws": ["view:epsilon"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5914,15 +5033,9 @@
               "workflow": false,
               "explains": null
             },
-            "draws": [
-              "view:zeta"
-            ],
+            "draws": ["view:zeta"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": true,
@@ -5940,20 +5053,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -5964,11 +5071,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -5984,15 +5087,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -6008,15 +5105,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -6037,10 +5128,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children",
-              "products"
-            ]
+            "relations": ["children", "products"]
           },
           "inspector": {
             "fields": [
@@ -6051,10 +5139,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children",
-              "products"
-            ]
+            "relations": ["children", "products"]
           },
           "native": {
             "fields": [
@@ -6065,10 +5150,7 @@
               "notes",
               "computedTotal"
             ],
-            "relations": [
-              "children",
-              "products"
-            ]
+            "relations": ["children", "products"]
           }
         },
         "quality": {}
@@ -6122,9 +5204,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -6176,10 +5256,7 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "relations": [
-              "children",
-              "products"
-            ]
+            "relations": ["children", "products"]
           }
         ],
         "tabs": [
@@ -6331,14 +5408,9 @@
       "name": "web-only-section-excluded-on-native-and-nulls-jump",
       "page": {
         "header": {
-          "draws": [
-            "field:name"
-          ]
+          "draws": ["field:name"]
         },
-        "actions": [
-          "edit",
-          "delete"
-        ],
+        "actions": ["edit", "delete"],
         "sections": [
           {
             "id": "products",
@@ -6381,23 +5453,16 @@
                 "derived": false
               }
             },
-            "draws": [
-              "relation:products"
-            ],
+            "draws": ["relation:products"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector"
-            ],
+            "surfaces": ["page", "inspector"],
             "weight": "content",
             "folded": false,
             "tab": false,
             "limit": 6,
             "empty": {
               "keep": null,
-              "offer": [
-                "create:product"
-              ]
+              "offer": ["create:product"]
             }
           },
           {
@@ -6414,15 +5479,9 @@
                 }
               ]
             },
-            "draws": [
-              "field:computedTotal"
-            ],
+            "draws": ["field:computedTotal"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -6440,20 +5499,14 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
             "limit": null,
             "empty": {
               "keep": null,
-              "offer": [
-                "edit"
-              ]
+              "offer": ["edit"]
             }
           },
           {
@@ -6464,11 +5517,7 @@
             },
             "draws": [],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "reference",
             "folded": false,
             "tab": false,
@@ -6484,15 +5533,9 @@
             "body": {
               "kind": "documents"
             },
-            "draws": [
-              "documents"
-            ],
+            "draws": ["documents"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "content",
             "folded": false,
             "tab": false,
@@ -6508,15 +5551,9 @@
             "body": {
               "kind": "activity"
             },
-            "draws": [
-              "activity"
-            ],
+            "draws": ["activity"],
             "reads": [],
-            "surfaces": [
-              "page",
-              "inspector",
-              "native"
-            ],
+            "surfaces": ["page", "inspector", "native"],
             "weight": "evidence",
             "folded": false,
             "tab": true,
@@ -6529,41 +5566,16 @@
         ],
         "remainder": {
           "page": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId",
-              "position",
-              "notes"
-            ],
-            "relations": [
-              "children"
-            ]
+            "fields": ["parentId", "sellerId", "brandId", "position", "notes"],
+            "relations": ["children"]
           },
           "inspector": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId",
-              "position",
-              "notes"
-            ],
-            "relations": [
-              "children"
-            ]
+            "fields": ["parentId", "sellerId", "brandId", "position", "notes"],
+            "relations": ["children"]
           },
           "native": {
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId",
-              "position",
-              "notes"
-            ],
-            "relations": [
-              "children",
-              "products"
-            ]
+            "fields": ["parentId", "sellerId", "brandId", "position", "notes"],
+            "relations": ["children", "products"]
           }
         },
         "quality": {}
@@ -6603,9 +5615,7 @@
       "reveal": null,
       "expected": {
         "header": {
-          "draws": [
-            "field:name"
-          ],
+          "draws": ["field:name"],
           "actions": []
         },
         "main": [
@@ -6636,15 +5646,9 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "figureOutputs": [
-              "field:computedTotal"
-            ],
-            "figureJumps": [
-              null
-            ],
-            "figureQualifiers": [
-              null
-            ]
+            "figureOutputs": ["field:computedTotal"],
+            "figureJumps": [null],
+            "figureQualifiers": [null]
           },
           {
             "id": "details",
@@ -6658,13 +5662,7 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "fields": [
-              "parentId",
-              "sellerId",
-              "brandId",
-              "position",
-              "notes"
-            ]
+            "fields": ["parentId", "sellerId", "brandId", "position", "notes"]
           },
           {
             "id": "connected",
@@ -6678,10 +5676,7 @@
             "folded": false,
             "emptyActions": [],
             "opening": null,
-            "relations": [
-              "children",
-              "products"
-            ]
+            "relations": ["children", "products"]
           }
         ],
         "tabs": [],
@@ -6710,6 +5705,1939 @@
           },
           "documents": {
             "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "known-zero-stays-while-asked-about",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "ready",
+          "count": 0,
+          "kept": true
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "ready",
+            "bodyKind": "relation",
+            "retry": [],
+            "count": 0,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "failed-next-read-keeps-full-view",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "error",
+          "hasMore": true
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "error",
+            "bodyKind": "relation",
+            "retry": ["relation:products"],
+            "count": null,
+            "rows": 6,
+            "viewAll": "tab",
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "error",
+            "bodyKind": "relation",
+            "retry": ["relation:products"],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "uncounted-list-with-more-keeps-full-view",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "ready",
+          "hasMore": true
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "ready",
+            "bodyKind": "relation",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": "tab",
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "ready",
+            "bodyKind": "relation",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "failed-refresh-retries-beside-content",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "ready",
+          "count": 3,
+          "error": true
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "ready",
+            "bodyKind": "relation",
+            "retry": ["relation:products"],
+            "count": 3,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "failed-refresh-of-nothing-is-an-error",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "products",
+            "title": "Products",
+            "body": {
+              "kind": "relation",
+              "relation": "products",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "categoryId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:products"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "inspector": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          },
+          "native": {
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ],
+            "relations": ["children"]
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "relation:products": {
+          "state": "ready",
+          "count": 0,
+          "error": true
+        }
+      },
+      "can": [],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": []
+        },
+        "main": [
+          {
+            "id": "products",
+            "title": "Products",
+            "state": "error",
+            "bodyKind": "relation",
+            "retry": ["relation:products"],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "state": "pending",
+            "bodyKind": "documents",
+            "retry": [],
+            "count": null,
+            "rows": 6,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "fields": [
+              "parentId",
+              "sellerId",
+              "brandId",
+              "position",
+              "notes",
+              "computedTotal"
+            ]
+          }
+        ],
+        "tabs": [],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "products": {
+            "place": "main",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "documents": {
+            "place": "main",
+            "folded": false
+          },
+          "activity": {
+            "place": "hidden",
+            "folded": false
+          }
+        }
+      }
+    },
+    {
+      "name": "figure-outlasts-its-empty-report",
+      "page": {
+        "header": {
+          "draws": ["field:name"]
+        },
+        "actions": ["edit", "delete"],
+        "sections": [
+          {
+            "id": "totals",
+            "title": "Totals",
+            "body": {
+              "kind": "figures",
+              "figures": [
+                {
+                  "title": "Products",
+                  "output": "field:computedTotal",
+                  "qualifier": "including subcategories",
+                  "jump": "catalog"
+                },
+                {
+                  "title": "Spend",
+                  "output": "chart:expenses",
+                  "qualifier": null,
+                  "jump": null
+                }
+              ]
+            },
+            "draws": ["field:computedTotal", "chart:expenses"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "subcategories",
+            "title": "Subcategories",
+            "body": {
+              "kind": "relation",
+              "relation": "children",
+              "contextFields": [],
+              "filter": {
+                "descriptor": "parentId"
+              },
+              "columns": null,
+              "prefill": null,
+              "sort": null,
+              "limit": null,
+              "groupBy": null,
+              "empty": null,
+              "derived": false,
+              "plan": {
+                "target": "product",
+                "descriptorId": "synthetic",
+                "filterKey": "synthetic",
+                "urlKey": "synthetic",
+                "subtree": null,
+                "seed": {
+                  "intent": "create",
+                  "field": "parentId",
+                  "fields": []
+                },
+                "seedMultiple": false,
+                "columns": null,
+                "sort": {
+                  "field": "name",
+                  "direction": "asc"
+                },
+                "limit": null,
+                "pageSize": 25,
+                "groupBy": null,
+                "backReferenceColumn": null,
+                "derived": false
+              }
+            },
+            "draws": ["relation:children"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "answer",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": ["create:product"]
+            }
+          },
+          {
+            "id": "catalog",
+            "title": "Products",
+            "body": {
+              "kind": "custom",
+              "workflow": false,
+              "explains": null
+            },
+            "draws": ["relation:products"],
+            "reads": ["view:catalog", "field:computedTotal"],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "answer",
+            "folded": false,
+            "tab": false,
+            "limit": 12,
+            "empty": {
+              "keep": "create:product",
+              "offer": []
+            }
+          },
+          {
+            "id": "about",
+            "title": "About",
+            "body": {
+              "kind": "facts",
+              "fields": ["notes", "position"]
+            },
+            "draws": ["field:notes", "field:position"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "body": {
+              "kind": "details"
+            },
+            "draws": [],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": ["edit"]
+            }
+          },
+          {
+            "id": "connected",
+            "title": "Connected",
+            "body": {
+              "kind": "connected"
+            },
+            "draws": ["records:purchases", "records:vendors"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "photos",
+            "title": "Photos",
+            "body": {
+              "kind": "photos"
+            },
+            "draws": ["photos"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "reference",
+            "folded": false,
+            "tab": false,
+            "limit": 4,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "documents",
+            "title": "Documents",
+            "body": {
+              "kind": "documents"
+            },
+            "draws": ["documents"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "content",
+            "folded": false,
+            "tab": false,
+            "limit": 6,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          },
+          {
+            "id": "activity",
+            "title": "Activity",
+            "body": {
+              "kind": "activity"
+            },
+            "draws": ["activity"],
+            "reads": [],
+            "surfaces": ["page", "inspector", "native"],
+            "weight": "evidence",
+            "folded": false,
+            "tab": true,
+            "limit": null,
+            "empty": {
+              "keep": null,
+              "offer": []
+            }
+          }
+        ],
+        "remainder": {
+          "page": {
+            "fields": ["parentId", "sellerId", "brandId"],
+            "relations": []
+          },
+          "inspector": {
+            "fields": ["parentId", "sellerId", "brandId"],
+            "relations": []
+          },
+          "native": {
+            "fields": ["parentId", "sellerId", "brandId"],
+            "relations": []
+          }
+        },
+        "quality": {}
+      },
+      "loads": {
+        "field:parentId": {
+          "state": "ready"
+        },
+        "field:sellerId": {
+          "state": "ready"
+        },
+        "field:brandId": {
+          "state": "ready"
+        },
+        "field:position": {
+          "state": "ready"
+        },
+        "field:notes": {
+          "state": "ready"
+        },
+        "field:computedTotal": {
+          "state": "ready"
+        },
+        "relation:children": {
+          "state": "empty"
+        },
+        "activity": {
+          "state": "empty"
+        },
+        "chart:expenses": {
+          "state": "empty",
+          "figure": true
+        },
+        "relation:products": {
+          "state": "empty"
+        },
+        "view:catalog": {
+          "state": "empty"
+        },
+        "records:purchases": {
+          "state": "empty"
+        },
+        "records:vendors": {
+          "state": "empty"
+        },
+        "photos": {
+          "state": "ready",
+          "count": 2
+        },
+        "documents": {
+          "state": "empty"
+        }
+      },
+      "can": ["edit", "create:product"],
+      "opening": null,
+      "reveal": null,
+      "expected": {
+        "header": {
+          "draws": ["field:name"],
+          "actions": ["edit"]
+        },
+        "main": [
+          {
+            "id": "catalog",
+            "title": "Products",
+            "state": "empty",
+            "bodyKind": "custom",
+            "retry": [],
+            "count": null,
+            "rows": 12,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": ["create:product"],
+            "opening": null
+          }
+        ],
+        "side": [
+          {
+            "id": "totals",
+            "title": "Totals",
+            "state": "ready",
+            "bodyKind": "figures",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null,
+            "figureOutputs": ["field:computedTotal", "chart:expenses"],
+            "figureJumps": ["catalog", null],
+            "figureQualifiers": ["including subcategories", null]
+          },
+          {
+            "id": "about",
+            "title": "About",
+            "state": "ready",
+            "bodyKind": "facts",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": ["edit"],
+            "opening": null,
+            "fields": ["notes", "position"]
+          },
+          {
+            "id": "details",
+            "title": "Details",
+            "state": "ready",
+            "bodyKind": "details",
+            "retry": [],
+            "count": null,
+            "rows": null,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": ["edit"],
+            "opening": null,
+            "fields": ["parentId", "sellerId", "brandId"]
+          },
+          {
+            "id": "photos",
+            "title": "Photos",
+            "state": "ready",
+            "bodyKind": "photos",
+            "retry": [],
+            "count": 2,
+            "rows": 4,
+            "viewAll": null,
+            "folded": false,
+            "emptyActions": [],
+            "opening": null
+          }
+        ],
+        "tabs": [],
+        "moreTabs": [],
+        "more": [
+          {
+            "kind": "add",
+            "id": "subcategories",
+            "title": "Subcategories",
+            "actions": ["create:product"]
+          },
+          {
+            "kind": "all"
+          }
+        ],
+        "linkTargets": {
+          "header": {
+            "place": "header",
+            "folded": false
+          },
+          "totals": {
+            "place": "side",
+            "folded": false
+          },
+          "subcategories": {
+            "place": "hidden",
+            "folded": false
+          },
+          "catalog": {
+            "place": "main",
+            "folded": false
+          },
+          "about": {
+            "place": "side",
+            "folded": false
+          },
+          "details": {
+            "place": "side",
+            "folded": false
+          },
+          "connected": {
+            "place": "hidden",
+            "folded": false
+          },
+          "photos": {
+            "place": "side",
+            "folded": false
+          },
+          "documents": {
+            "place": "hidden",
             "folded": false
           },
           "activity": {

@@ -26,11 +26,19 @@ public enum DetailPagePlanner {
     private static let mainOrder: [SectionWeight] = [.answer, .content, .evidence]
 
     /// How far one read has got. Only `.empty`, or `.ready(count: 0)`, can hide a section.
+    /// Matches web's `ReadLoad`.
     public enum ReadLoad: Equatable, Sendable {
         case pending
         case error
+        /// The next read failed after an earlier one found another page, so the full view stays.
+        case errorWithMore
         case empty
-        case ready(count: Int? = nil)
+        /// Nothing to list, but the report still states a figure ("0 changed").
+        case emptyWithFigure
+        /// `count` is nil when nobody knows it: never a reason to draw 0. `kept` holds a count of
+        /// 0 in place because something is asked about the output. `failed` marks a refresh that
+        /// failed behind content still on screen.
+        case ready(count: Int? = nil, kept: Bool = false, hasMore: Bool = false, failed: Bool = false)
 
         public enum State: String, Codable, Equatable, Sendable {
             case pending
@@ -42,15 +50,28 @@ public enum DetailPagePlanner {
         public var state: State {
             switch self {
             case .pending: .pending
-            case .error: .error
-            case .empty: .empty
+            case .error, .errorWithMore: .error
+            case .empty, .emptyWithFigure: .empty
             case .ready: .ready
             }
         }
 
-        var count: Int? {
-            if case .ready(let count) = self { return count }
+        public var count: Int? {
+            if case .ready(let count, _, _, _) = self { return count }
             return nil
+        }
+
+        var hasMore: Bool {
+            switch self {
+            case .errorWithMore: true
+            case .ready(_, _, let hasMore, _): hasMore
+            default: false
+            }
+        }
+
+        var hasFailed: Bool {
+            if case .ready(_, _, _, let failed) = self { return failed }
+            return state == .error
         }
     }
 
@@ -182,12 +203,18 @@ public enum DetailPagePlanner {
 
         func settle(_ load: ReadLoad?) -> ReadLoad {
             guard let load else { return .pending }
-            if case .ready(let count) = load, count == 0 { return .empty }
+            if case .ready(0, false, _, let failed) = load { return failed ? .error : .empty }
             return load
         }
 
         func load(_ output: String) -> ReadLoad {
             settle(loadOf(output))
+        }
+
+        /// A figure is its report's number, which can outlast the report's rows.
+        func figureLoad(_ output: String) -> ReadLoad {
+            let read = load(output)
+            return read == .emptyWithFigure ? .ready() : read
         }
 
         func combine(_ loads: [ReadLoad]) -> ReadLoad.State {
@@ -202,7 +229,7 @@ public enum DetailPagePlanner {
             switch section.body {
             case .figures(let figures):
                 let filtered = figures.compactMap { figure -> RecordPageFigure? in
-                    guard load(figure.outputKey).state != .empty else { return nil }
+                    guard figureLoad(figure.outputKey).state != .empty else { return nil }
                     let jump = figure.jump.flatMap { onSurface.contains($0) ? $0 : nil }
                     return RecordPageFigure(
                         title: figure.title, qualifier: figure.qualifier, jump: jump,
@@ -216,13 +243,13 @@ public enum DetailPagePlanner {
 
         func buildPlanned(_ section: RecordPageSection) -> PlannedSection {
             let shows = sectionShows(section)
-            let rowsOutput: String? =
-                if case .figures = section.body { nil } else { section.draws.first }
+            let isFigures: Bool = if case .figures = section.body { true } else { false }
+            let rowsOutput = isFigures ? nil : section.draws.first
             let rowsLoad = rowsOutput.map(load)
-            let count: Int? =
-                if case .ready(let value)? = rowsLoad { value } else { nil }
-            let overflows =
-                section.limit != nil && count != nil && count! > section.limit!
+            let count = rowsLoad?.count
+            let exceedsLimit =
+                if let limit = section.limit, let count { count > limit } else { false }
+            let overflows = exceedsLimit || rowsLoad?.hasMore == true
             var seenEmpty = Set<String>()
             let emptyCandidates =
                 ([section.emptyKeep].compactMap { $0 } + section.emptyOffer)
@@ -236,9 +263,9 @@ public enum DetailPagePlanner {
             return PlannedSection(
                 id: section.id,
                 title: section.title,
-                state: combine(shows.map(load)),
+                state: combine(shows.map(isFigures ? figureLoad : load)),
                 body: bodyOf(section),
-                retry: (shows + section.reads).filter { load($0).state == .error },
+                retry: (shows + section.reads).filter { load($0).hasFailed },
                 count: count,
                 rows: section.limit,
                 viewAll: overflows ? .tab : nil,

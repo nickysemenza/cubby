@@ -26,13 +26,20 @@ struct DetailPagePlannerTests {
     private struct TSReadLoad: Decodable {
         let state: DetailPagePlanner.ReadLoad.State
         let count: Int?
+        let kept: Bool?
+        let hasMore: Bool?
+        let figure: Bool?
+        let error: Bool?
 
         var native: DetailPagePlanner.ReadLoad {
             switch state {
             case .pending: .pending
-            case .error: .error
-            case .empty: .empty
-            case .ready: .ready(count: count)
+            case .error: hasMore == true ? .errorWithMore : .error
+            case .empty: figure == true ? .emptyWithFigure : .empty
+            case .ready:
+                .ready(
+                    count: count, kept: kept ?? false, hasMore: hasMore ?? false,
+                    failed: error ?? false)
             }
         }
     }

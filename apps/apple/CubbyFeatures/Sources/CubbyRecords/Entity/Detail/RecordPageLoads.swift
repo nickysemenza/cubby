@@ -278,16 +278,15 @@ final class RecordPageLoadStore {
             connectedRecords: connectedRecords,
             reportBatch: reportBatch,
             opening: opening)
-        let isEmpty: Bool =
-            switch base {
-            case .empty: true
-            case .ready(let count) where count == 0: true
-            default: false
-            }
-        if isEmpty, hasOpenQualityGap(for: output, quality: quality) {
+        guard let base, hasOpenQualityGap(for: output, quality: quality) else { return base }
+        switch base {
+        case .empty, .emptyWithFigure:
             return .ready()
+        case .ready(let count, _, let hasMore, false):
+            return .ready(count: count, kept: true, hasMore: hasMore)
+        default:
+            return base
         }
-        return base
     }
 
     /// Retries every failed read named in `outputs`.
@@ -448,7 +447,8 @@ final class RecordPageLoadStore {
             }
             if let reportBatch {
                 if let presentation = reportBatch.presentation(for: slot) {
-                    return presentation.blocks.isEmpty ? .empty : .ready()
+                    guard presentation.isEmpty else { return .ready() }
+                    return presentation.glance?.figure == nil ? .empty : .emptyWithFigure
                 }
                 if reportBatch.loadError != nil { return .error }
                 return reportBatch.isLoaded ? .empty : .pending

@@ -471,6 +471,28 @@ struct RecordPageTests {
         #expect(after == RecordPageContent.loadKey(rowID: "RUN-LATE1", relationSections: sections))
     }
 
+    @Test("Add follows the server's word, then edit permission, and is refused when unknown")
+    func createPermissionFollowsServerThenEdit() throws {
+        func allows(
+            _ action: String, _ states: JSONValue?, canEdit: Bool = true, pageActions: [String] = ["edit"]
+        ) throws -> Bool {
+            var raw: [String: JSONValue] = ["id": "CAT-2222", "name": "Synthetic"]
+            raw["actions"] = states
+            let row = try #require(EntityCatalog[.productCategory].row(from: .object(raw)))
+            return RecordPageContent.allows(action, row: row, canEdit: canEdit, pageActions: pageActions)
+        }
+        let noEdit: JSONValue = [["id": "edit", "enabled": false]]
+        #expect(try allows("create:product", nil))
+        #expect(try allows("create:product", nil, canEdit: false) == false)
+        #expect(try allows("create:product", nil, pageActions: []) == false)
+        #expect(try allows("create:product", noEdit) == false)
+        #expect(try allows("edit", noEdit) == false)
+        #expect(
+            try allows("create:product", [["id": "create:product", "enabled": true]], canEdit: false))
+        #expect(try allows("create:product", [["id": "create:product", "enabled": false]]) == false)
+        #expect(try allows("create:no-such-entity", nil) == false)
+    }
+
     @Test("Run poll tick does not refetch the whole record when status is unchanged")
     func runPollDoesNotRefetchWholeRecord() async throws {
         let descriptor = EntityCatalog[.run]
