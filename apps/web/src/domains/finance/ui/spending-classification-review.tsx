@@ -341,6 +341,17 @@ function ClassificationReview({
   const inverse = useReviewReceipt(initial);
   const busy = preview.isPending || apply.isPending || undo.isPending;
   const pendingReview = !apply.isSuccess && (dirty || review !== null);
+  // Once nothing is unsaved the form shows what the record says is saved.
+  // After Undo it would otherwise still hold the change that was undone.
+  const saved = JSON.stringify([initial, initialParent?.id]);
+  const [shownSaved, setShownSaved] = useState(saved);
+  if (saved !== shownSaved && !busy && !pendingReview) {
+    setShownSaved(saved);
+    setRequest(initial);
+    setCategory(startingCategory());
+    setParent(initialParent ?? null);
+    setDirty(false);
+  }
   useInspectorDraft(busy || pendingReview);
   const setDraft = (next: ReviewDraft) => {
     setDirty(true);

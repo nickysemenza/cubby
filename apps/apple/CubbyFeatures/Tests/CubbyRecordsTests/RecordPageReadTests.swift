@@ -176,6 +176,33 @@ struct RecordPageReadTests {
         #expect(draft.undoReceipt == nil)
     }
 
+    @Test("After Undo the form shows the saved mapping, and a refresh never replaces an edit")
+    func undoneFormFollowsTheRecord() async throws {
+        defer {
+            PageStub.handler.withLock { $0 = nil }
+            CategorySpendingUndoCache.receipts["CAT-2222"] = nil
+        }
+        answerSpending(holding: "", Gate())
+        let client = try makeClient()
+        let draft = try draft()
+        let inherited = try row(
+            .productCategory,
+            ["id": "CAT-2222", "name": "Synthetic", "spendingCategoryMode": "inherit"])
+        draft.setMode(.blocked)
+        draft.setParent(.root)
+        draft.follow(inherited)
+        #expect(draft.mode == .blocked)
+
+        await draft.loadPreview(client: client)
+        #expect(await draft.save(client: client))
+        #expect(draft.parentChange == .untouched)
+        #expect(await draft.undo(client: client))
+        draft.follow(inherited)
+        #expect(draft.mode == .inherit)
+        #expect(!draft.hasUnsavedEdits)
+        #expect(draft.savedMessage == "Change undone")
+    }
+
     // MARK: Failed refreshes
 
     @Test("A refresh that fails keeps the chart, counts and reports it has, and says it failed")

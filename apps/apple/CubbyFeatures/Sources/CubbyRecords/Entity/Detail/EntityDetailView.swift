@@ -251,11 +251,14 @@ package struct EntityDetailView: View {
                 }
             }
         }
+        let shareGroup = groups.firstIndex { $0.contains { $0.kind == .copyLink } }
         ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
-            let isShare = group.contains { $0.kind == .copyLink }
+            let isShare = index == shareGroup
             if isShare, createGroup == nil {
                 Section { createItems(row: row) }
             }
+            // Above the generic actions, where a phone shows them without scrolling the menu.
+            if isShare, Self.usesRecordPage(key) { RecordPageMenuItems(menu: pageMenu) }
             Section {
                 ForEach(group) { action in moreItem(action, row: row) }
                 if index == createGroup { createItems(row: row) }
@@ -276,9 +279,7 @@ package struct EntityDetailView: View {
                 }
             }
         }
-        if Self.usesRecordPage(key) {
-            RecordPageMenuItems(menu: pageMenu)
-        }
+        if shareGroup == nil, Self.usesRecordPage(key) { RecordPageMenuItems(menu: pageMenu) }
     }
 
     @ViewBuilder private func moreItem(_ action: PlacedAction, row: EntityRow) -> some View {

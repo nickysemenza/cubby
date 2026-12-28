@@ -274,6 +274,7 @@ private struct CategorySpendingReviewSheet: View {
                 .navigationBarTitleDisplayMode(.inline)
             #endif
             .interactiveDismissDisabled(draft.hasUnsavedEdits || draft.busy)
+            .onChange(of: row) { _, next in draft.follow(next) }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") {

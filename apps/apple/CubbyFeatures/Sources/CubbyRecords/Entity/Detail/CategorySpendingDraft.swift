@@ -56,14 +56,25 @@ final class CategorySpendingDraft {
 
     init(row: EntityRow) {
         categoryID = row.id
+        (mode, selectedCategory) = Self.saved(in: row)
+        undoReceipt = CategorySpendingUndoCache.receipts[row.id]
+    }
+
+    /// Shows what a newer read of the category says is saved, unless the member has edits of their
+    /// own. After Undo the form would otherwise still hold the change that was undone.
+    func follow(_ row: EntityRow) {
+        guard row.id == categoryID, !busy, !hasUnsavedEdits else { return }
+        (mode, selectedCategory) = Self.saved(in: row)
+    }
+
+    private static func saved(in row: EntityRow) -> (SpendingCategoryMappingMode, EntityPick?) {
         let mode = SpendingCategoryMappingMode(
             rawValue: row.raw.recordValue("spendingCategoryMode")?.stringValue ?? "inherit")
-        self.mode = mode
-        if mode == .mapped, let id = row.raw.recordValue("spendingCategoryId")?.stringValue {
-            let name = row.raw.recordValue("spendingCategoryName")?.stringValue
-            selectedCategory = EntityPick(id: id, title: name ?? id)
+        guard mode == .mapped, let id = row.raw.recordValue("spendingCategoryId")?.stringValue else {
+            return (mode, nil)
         }
-        undoReceipt = CategorySpendingUndoCache.receipts[row.id]
+        let name = row.raw.recordValue("spendingCategoryName")?.stringValue
+        return (mode, EntityPick(id: id, title: name ?? id))
     }
 
     var busy: Bool { work != nil }
@@ -169,6 +180,8 @@ final class CategorySpendingDraft {
             if submitted == revision {
                 review = nil
                 dirty = false
+                // The move is done, or undone: sending it again would repeat it.
+                parentChange = .untouched
                 savedMessage =
                     !result.applied ? "No changes" : kind == .undoing ? "Change undone" : "Saved"
             }

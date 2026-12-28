@@ -241,7 +241,7 @@ function IdentityLines({
     <span className="@container/identity block min-w-0">
       <Row align="center" gap="xs" className="min-w-0">
         <span className="min-w-0 flex-1 truncate">{children}</span>
-        <span className="hidden shrink-0 @min-[12rem]/identity:block">
+        <span className="hidden shrink-0 @min-[17rem]/identity:block">
           {kindTag}
         </span>
       </Row>
