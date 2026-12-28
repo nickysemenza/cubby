@@ -1473,6 +1473,17 @@ it("lists a report's first rows and leaves the rest to its full view", async () 
             { kind: "note", text: "Synthetic verdict" },
             {
               kind: "records",
+              presentation: "timeline",
+              empty: "",
+              rows: Array.from({ length: 8 }, (_, index) => ({
+                entity: null,
+                id: null,
+                title: `Synthetic stage ${index + 1}`,
+                trailing: null,
+              })),
+            },
+            {
+              kind: "records",
               empty: "",
               rows: Array.from({ length: 9 }, (_, index) => ({
                 entity: null,
@@ -1490,6 +1501,8 @@ it("lists a report's first rows and leaves the rest to its full view", async () 
   const stock = () => within(section("subcategories"));
   await stock().findByText("Synthetic item 6");
   expect(stock().queryByText("Synthetic item 7")).toBeNull();
+  // The last stage of a pipeline is often the one with its command.
+  expect(stock().getByText("Synthetic stage 8")).toBeVisible();
   // A search over part of a list would miss the rest.
   expect(stock().queryByRole("searchbox")).toBeNull();
   await userEvent.click(
