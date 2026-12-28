@@ -119,7 +119,9 @@ private struct HeaderLineStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                configuration.label.frame(width: 72, alignment: .leading)
+                configuration.label
+                    .lineLimit(1)
+                    .frame(width: 90, alignment: .leading)
                 configuration.content.font(.subheadline).frame(maxWidth: .infinity, alignment: .leading)
             }
             VStack(alignment: .leading, spacing: 1) {
