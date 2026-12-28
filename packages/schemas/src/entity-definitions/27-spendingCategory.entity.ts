@@ -205,63 +205,93 @@ const { definition, readSchemas } = defineEntityModel({
         "Classify spending and decide which purchases should be itemized.",
       actionLabel: "Add spending category",
     },
+    sections: [
+      {
+        kind: "relation",
+        id: "children",
+        title: "Subcategories",
+        relation: "children",
+        weight: "answer",
+        filter: { descriptor: "parentId" },
+        columns: ["name", "itemizationExpectation", "productExpectation"],
+      },
+      {
+        kind: "relation",
+        id: "purchases",
+        title: "Purchases",
+        relation: "purchases",
+        filter: { descriptor: "spendingCategoryId" },
+        columns: ["products", "date", "statedTotal"],
+      },
+      {
+        // Only expenses filed here themselves, not through their purchase.
+        kind: "relation",
+        id: "expenses",
+        title: "Expense overrides",
+        relation: "expenses",
+        filter: { descriptor: "spendingCategoryId" },
+        columns: ["name", "cost", "date", "purchaseId"],
+      },
+      {
+        kind: "relation",
+        id: "transactions",
+        title: "Transactions",
+        relation: "transactions",
+        filter: { descriptor: "spendingCategoryId" },
+        columns: ["amount", "transactionDate", "accountId", "purchaseId"],
+      },
+      {
+        kind: "relation",
+        id: "vendors",
+        title: "Vendors",
+        relation: "vendors",
+        filter: { descriptor: "defaultSpendingCategoryId" },
+        columns: ["name", "purchaseCount", "spend", "latestPurchaseDate"],
+      },
+      {
+        kind: "relation",
+        id: "item-categories",
+        title: "Item categories",
+        relation: "item-categories",
+        filter: { descriptor: "effectiveSpendingCategory" },
+        columns: ["name", "productCount", "stockTracked"],
+      },
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          { title: "Purchases", show: "relation:purchases", jump: "purchases" },
+          {
+            title: "Expense overrides",
+            show: "relation:expenses",
+            jump: "expenses",
+          },
+          { title: "Spend over 12 months", show: "chart:relation:expenses" },
+        ],
+      },
+      {
+        kind: "facts",
+        id: "policy",
+        title: "Expectations",
+        fields: [
+          "itemizationExpectation",
+          "productExpectation",
+          "stockTracked",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: ["parentId", "aliases", "groupOnly"],
+      },
+    ],
+    sameOutput: [["relation:item-categories", "field:productCategories"]],
     detail: {
-      summary: [
-        {
-          kind: "records",
-          id: "expenses",
-          title: "Expense overrides",
-          viewKey: "relation:expenses",
-        },
-        {
-          kind: "records",
-          id: "purchases",
-          title: "Purchases",
-          viewKey: "relation:purchases",
-        },
-        {
-          kind: "records",
-          id: "child-categories",
-          title: "Child categories",
-          viewKey: "relation:children",
-        },
-        {
-          kind: "chart",
-          id: "monthly-spend",
-          title: "Spend, 12 mo",
-          viewKey: "relation:expenses",
-        },
-        {
-          kind: "fields",
-          id: "itemization-policy",
-          title: "Itemization",
-          fields: ["itemizationExpectation"],
-        },
-        {
-          kind: "fields",
-          id: "mapped-product-categories",
-          title: "Item categories",
-          fields: ["productCategories"],
-        },
-      ],
-
       activityRelations: [
         { relation: "purchases", dateField: "date" },
         { relation: "expenses", dateField: "date" },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: "stored-updates",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["productCategories"],
-        },
       ],
     },
     list: {
