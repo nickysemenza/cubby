@@ -11,6 +11,7 @@ import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 
+import { planDetailPage } from "../plan/plan-detail-page";
 import { EntityReportSlot } from "../report-slot";
 import { PageFigures } from "./page-figures";
 import { usePageLoads } from "./page-loads";
@@ -258,5 +259,75 @@ describe("shared page report loader", () => {
       expect(screen.getByTestId("state").textContent).toBe("ready"),
     );
     expect(screen.getByTestId("has-more").textContent).toBe("true");
+  });
+
+  it("keeps View all for descendants' rows under a record with none of its own", async () => {
+    const id = testShortcode("location", "shared-loads");
+    const record = mock(getEntityDetailOutputSchema("location"), {
+      seed: 3,
+      overrides: { id },
+    });
+    const page = entityMetadata(harness.queryClient, "location").summary.page;
+    restore();
+    restore = overrideOperationDispatch(
+      async () =>
+        ({
+          ok: true,
+          data: {
+            nodes: [],
+            edges: [],
+            branches: [
+              {
+                root: { entityKind: "location", entityId: id },
+                relationshipKey: "inventory",
+                label: "Inventory",
+                target: "inventory",
+                totalCount: 0,
+                nextOffset: null,
+                items: [],
+                edgeIds: [],
+              },
+            ],
+            truncated: false,
+          },
+        }) as never,
+    );
+    let report:
+      | ((load: import("../detail-slots").SectionLoadReport) => void)
+      | undefined;
+
+    function Harness() {
+      const { loadOf, reportSectionLoad } = usePageLoads({
+        entity: "location",
+        record,
+        page,
+        surface: "page",
+        quality: null,
+        operations: {},
+        isOpen: () => false,
+      });
+      report = (load) => reportSectionLoad("inventory", load);
+      const section = planDetailPage({
+        page,
+        surface: "page",
+        loadOf,
+        can: () => true,
+      }).main.find(({ id: key }) => key === "inventory");
+      return (
+        <span data-testid="section">
+          {`${section?.state} ${section?.count} ${section?.viewAll}`}
+        </span>
+      );
+    }
+
+    render(<Harness />, { wrapper: harness.wrapper });
+    const shown = () => screen.getByTestId("section").textContent;
+    await waitFor(() => expect(shown()).toBe("empty null null"));
+
+    report?.({ state: "ready", count: 0, hasMore: true });
+    await waitFor(() => expect(shown()).toBe("ready 0 tab"));
+
+    report?.({ state: "empty", count: 0 });
+    await waitFor(() => expect(shown()).toBe("empty null null"));
   });
 });

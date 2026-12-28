@@ -269,7 +269,7 @@ function buildRecordTabs(
     ...plan.tabs.map((section) => ({
       id: section.id,
       label: section.title,
-      count: section.count ?? undefined,
+      count: section.count || undefined,
     })),
   ];
   // What More opened joins the strip while it is open.
@@ -280,7 +280,7 @@ function buildRecordTabs(
         ? {
             id: view,
             label: section.title,
-            count: section.count ?? undefined,
+            count: section.count || undefined,
           }
         : { id: view, label: view === ALL ? "All sections" : "Similar" },
     );

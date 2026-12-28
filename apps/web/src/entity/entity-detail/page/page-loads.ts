@@ -143,14 +143,26 @@ const reportedToReadLoad = (report: StoredSectionReport): ReadLoad => {
   const empty = report.state === "empty" || report.count === 0;
   if (report.state === "error" || (empty && report.hasError))
     return { state: "error", hasMore: report.hasMore };
-  if (empty) return { state: "empty" };
+  if (empty && report.hasMore !== true) return { state: "empty" };
   return {
     state: "ready",
-    count: report.count,
-    hasMore: report.hasMore,
+    ...listedCount(report.count, report.hasMore),
     error: report.hasError || undefined,
   };
 };
+
+/**
+ * A table can list more than its own count: descendants' rows under a record
+ * with none of its own. That count of 0 stays, so View all does too.
+ */
+const listedCount = (
+  count: number | undefined,
+  hasMore: boolean | undefined,
+) => ({
+  count,
+  hasMore,
+  ...(count === 0 && hasMore === true ? { kept: true } : {}),
+});
 
 /**
  * What a section last said about its own read, after `next`. A replacement
@@ -432,7 +444,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
         // The graph owns the count; the table adds its overflow and failure.
         return {
           ...base,
-          hasMore: selfReported.hasMore,
+          ...listedCount(base.count, selfReported.hasMore),
           error: base.error || selfReported.hasError || undefined,
         };
       }
