@@ -23,7 +23,7 @@ struct NativeCoverageTests {
         let analytics = NativeWebHandoff(
             query: ["view": "analytics"], label: "Open analytics on web", reason: "Charts.")
         #expect(decoded == [.handoff(live), .handoff(analytics)])
-        #expect(coverage.detailSlot["run.import-agent-live"]?.handoff?.section == "import-agent-live")
+        #expect(coverage.detailSlot["run.evidence"]?.handoff?.section == "evidence")
     }
 
     @Test func everyHandoffNamesItsSurfaceAndReason() {

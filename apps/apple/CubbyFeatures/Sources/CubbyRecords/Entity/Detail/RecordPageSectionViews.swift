@@ -1250,7 +1250,8 @@ struct RecordPageSectionView: View {
                         slot: .runImportDebugLog,
                         id: row.id,
                         host: ReportHost(entity: descriptor.key, row: row, onChanged: onChanged),
-                        shownStatus: row.raw["status"]?.stringValue
+                        shownStatus: row.raw["status"]?.stringValue,
+                        transform: RunTelemetryPresentation.formatDiagnostics
                     )
                 }
                 if let imageJobs = loads.runRelationLoads["image-jobs"], imageJobs.totalCount > 0 {
