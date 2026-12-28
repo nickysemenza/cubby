@@ -557,7 +557,8 @@ export const printedLines = (page: BrowserCommandObservation) =>
 /** Every amount in the text, in cents. */
 const amountsIn = (text: string, signed = false, pattern = MONEY) =>
   [...text.matchAll(pattern)].map((match) => {
-    const [literal, whole, cents, plain, plainCents, suffix, prefix] = match;
+    const literal = match[0];
+    const amount = Number(literal.replace(/USD|[$,\s]/giu, ""));
     const before = text.slice(0, match.index).trimEnd().at(-1);
     const negative =
       before === "-" ||
@@ -567,29 +568,19 @@ const amountsIn = (text: string, signed = false, pattern = MONEY) =>
           .slice(match.index + literal.length)
           .trimStart()
           .startsWith(")"));
-    return (
-      (signed && negative ? -1 : 1) *
-      toCents(
-        Number(
-          `${(whole ?? plain ?? suffix ?? prefix)!.replaceAll(",", "")}.${cents ?? plainCents ?? 0}`,
-        ),
-      )
-    );
+    return (signed && negative ? -1 : 1) * toCents(amount);
   });
 export const printedAmounts = (text: string, options?: { signed?: boolean }) =>
   new Set(amountsIn(text, options?.signed));
 
-const MARKED_PRICE = new RegExp(
-  `(?:\\bUSD\\s+)?${MONEY.source}(?:\\s+USD\\b)?`,
-  "giu",
-);
-const WHOLE_USD =
-  /(?<![\p{L}\p{N}.,-])(\d[\d,]*)\s+USD\b(?!\s+\d)|\bUSD\s+(\d[\d,]*)(?![\p{L}\p{N}.])/giu;
-
 // Match each price once in the original text so its sign and parentheses
 // stay attached even when both a dollar sign and USD are printed.
+// Keep bare whole dollars and grouped prices. An ungrouped single decimal
+// beside USD can be a size or weight. MONEY handles ordinary cents and $.
+const USD_NUMBER = String.raw`(?:\d+(?:,\d{3})+(?:\.\d{1,2})?|\d+)`;
+const USD_SUFFIX = String.raw`\s+USD\b(?!\s+[\d$])`;
 const ROW_PRICE = new RegExp(
-  `${MARKED_PRICE.source}|${WHOLE_USD.source}`,
+  String.raw`(?:(?:\bUSD\s+)?${MONEY.source}(?:${USD_SUFFIX})?|(?<![\p{L}\p{N}.,-])${USD_NUMBER}${USD_SUFFIX}|\bUSD\s+${USD_NUMBER}(?![\p{L}\p{N}]|[.,]\d))(?!\s*%)`,
   "giu",
 );
 
@@ -1434,7 +1425,9 @@ export function agreedOptions(claimed: Line, read: Line, text: string) {
   const agreed: Pick<LineLinks, "color" | "size"> = {};
   const original = plain(text);
   const hasRange = priceRange.test(original);
-  const printed = original.replace(WHOLE_USD, " ").replace(MARKED_PRICE, " ");
+  const printed = original
+    .replace(/\d[\d,.]*\s*%/gu, " ")
+    .replace(ROW_PRICE, " ");
   const isPrinted = (value: string) => {
     if (!/^\$?\s?\d[\d.,]*$/u.test(value)) return prints(printed, value);
     const counts = [claimed.quantity, read.quantity];

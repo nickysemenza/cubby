@@ -28,6 +28,9 @@ import {
 it.each([
   ["$10.00 Net: -$8 USD", [1000, -800]],
   ["Synthetic mug (-$2 USD)", [-200]],
+  ["USD\n20", [2000]],
+  ["20\nUSD", [2000]],
+  ["Currency: USD 1.5 lb", []],
   ["Blue,USD 99 MUG-101", [9900]],
   ["USD 10, $8.00, 8 USD", [1000, 800, 800]],
   ["(USD 2.00)", [-200]],
@@ -37,6 +40,23 @@ it.each([
     expect(rowPrices(text, true)).toEqual(amounts);
   },
 );
+
+it("reads complete USD amounts and excludes percentages at numeric boundaries", () => {
+  for (const whole of ["1", "1299", "1,299", "1,234,567"])
+    for (const fraction of ["", ".5", ".50"]) {
+      const value = whole + fraction;
+      const cents = Number(value.replaceAll(",", "")) * 100;
+      const expected = fraction === ".5" && !whole.includes(",") ? [] : [cents];
+      for (const end of ["", ".", ",", ";", " / item"]) {
+        expect(rowPrices(`USD ${value}${end}`)).toEqual(expected);
+        expect(rowPrices(`${value} USD${end}`)).toEqual(expected);
+      }
+      for (const percent of ["%", " %"]) {
+        expect(rowPrices(`Currency: USD\n${value}${percent} off`)).toEqual([]);
+        expect(rowPrices(`$${value}${percent} off`)).toEqual([]);
+      }
+    }
+});
 
 const page = (
   payment: string,
@@ -94,6 +114,8 @@ it.each([
   ["in a spaced currency range", "20", "USD 10 – 20", undefined],
   ["in a currency range", "20", "USD 10–20", undefined],
   ["before a decimal price", "10", "Size: 10 USD 20.00", "10"],
+  ["in a percentage", "20", "Currency: USD\n20% off", undefined],
+  ["above a marked price", "9.5", "Size: 9.5\nUSD $20.00", "9.5"],
   ["after a decimal size", "20", "Size: 10.00 USD 20", undefined],
   ["as a USD price", "20", "USD 20", undefined],
   ["as a price before USD", "20", "20 USD", undefined],

@@ -1198,6 +1198,41 @@ describe("round 2 containment", () => {
       );
 
       it.each([
+        ["USD 1,299.", 1299],
+        ["USD 1,234.5", 1234.5],
+      ] as const)("keeps %s off the one-dollar namesake", (price, amount) => {
+        const blocks = [row(1, `Crew tee Navy ${price} SKU-1`)];
+        expect(
+          boundRows(blocks, [
+            item("Crew tee", 1, 1),
+            item("Crew tee", 1, amount),
+          ]),
+        ).toEqual([none, all("1")]);
+      });
+
+      it("keeps a currency label separate from adjacent measurements", () => {
+        const blocks = [
+          row(1, "Trail mix Currency: USD\n1.5 lb SKU-1"),
+          row(2, "Running shoe Size: 9.5\nUSD $20.00 SKU-2"),
+        ];
+        expect(
+          boundRows(blocks, [
+            item("Trail mix", 1, 1.5),
+            item("Trail mix", 1, 4),
+            item("Running shoe", 2, 20),
+            item("Running shoe", 2, 40),
+          ]),
+        ).toEqual([none, none, all("2"), none]);
+      });
+
+      it("never chooses a namesake by its percentage off", () => {
+        const blocks = [row(1, "Crew tee Navy Currency: USD\n20% off SKU-1")];
+        expect(
+          boundRows(blocks, [item("Crew tee", 1, 20), item("Crew tee", 1, 40)]),
+        ).toEqual([none, none]);
+      });
+
+      it.each([
         ["Was $20.00 Now $10.00", 20],
         ["Size: 10.00 USD 20.00", 10],
         ["Size: 10.00 USD 20", 10],
