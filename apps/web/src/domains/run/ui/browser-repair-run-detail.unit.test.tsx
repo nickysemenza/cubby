@@ -1,3 +1,4 @@
+import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -12,7 +13,10 @@ import { afterAll, describe, expect, it, vi } from "vite-plus/test";
 
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
-import { BrowserRepairRunView } from "./browser-repair-run-detail";
+import {
+  BrowserRepairRunView,
+  summarizeRepairEvidence,
+} from "./browser-repair-run-detail";
 
 // The timing suite can load this view before the reference mock in a shared worker.
 vi.hoisted(() => vi.resetModules());
@@ -297,18 +301,15 @@ it("still shows what an older Run proposed, with nothing to approve", () => {
   expect(screen.getByText("https://store.example/orders/123")).toBeTruthy();
   expect(screen.getByText("product PRD-23456")).toBeTruthy();
   expect(screen.getByText("SKU: BLUE-42")).toBeTruthy();
-  expect(screen.getByText("https://store.example/items/blue")).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "store.example" }).getAttribute("href"),
+  ).toBe("https://store.example/items/blue");
   expect(screen.getByText("Order #SYN-123456")).toBeTruthy();
   expect(screen.getByText("email EML-34567")).toBeTruthy();
-  fireEvent.click(screen.getByText(/Evidence · .*1 finding/));
+  // Finding renders once directly in the Findings list with one clean page link.
   expect(
-    screen
-      .getByRole("link", { name: "Source p1 · Order detail" })
-      .getAttribute("href"),
+    screen.getByRole("link", { name: "Order detail" }).getAttribute("href"),
   ).toBe("https://store.example/orders/123");
-  expect(
-    screen.getByRole("link", { name: "Visit previous · Previous visit" }),
-  ).toBeTruthy();
   expect(screen.getByText("Order number SYN-123456").textContent).toBe(
     "Order number\nSYN-123456",
   );
@@ -988,7 +989,35 @@ it("separates a saved order from an unlinked store page even when their numbers 
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
 
-it("keeps applied repair evidence folded inside Unfolded while leaving findings-only findings open", () => {
+it("renders findings once with humanized severity labels and summarizes captured evidence for the folded section", () => {
+  const appliedState = fromPartial<BrowserLiveState>({
+    stage: "completed",
+    visitedPages: [
+      {
+        pageRef: "p1",
+        url: "https://store.example/orders/901",
+        title: "Order 901",
+        kind: "orderDetail",
+      },
+    ],
+    latestProposal: {
+      status: "applied",
+      proposal: {
+        summary: "Applied tracking update.",
+        findings: [
+          {
+            id: "f1",
+            severity: "info",
+            title: "Carrier matched invoice",
+            detail: "Carrier code matched receipt.",
+          },
+        ],
+        actions: [],
+      },
+    },
+  });
+  expect(summarizeRepairEvidence(appliedState)).toBe("1 store page");
+
   const { rerender } = render(
     <QueryClientProvider client={new QueryClient()}>
       <Unfolded>
@@ -999,42 +1028,15 @@ it("keeps applied repair evidence folded inside Unfolded while leaving findings-
             startedAt: "2026-11-01T00:00:00Z",
             endedAt: "2026-11-01T00:00:05Z",
           })}
-          browserState={fromPartial({
-            stage: "completed",
-            visitedPages: [
-              {
-                pageRef: "p1",
-                url: "https://store.example/orders/901",
-                title: "Order 901",
-                kind: "orderDetail",
-              },
-            ],
-            latestProposal: {
-              status: "applied",
-              proposal: {
-                summary: "Applied tracking update.",
-                findings: [
-                  {
-                    id: "f1",
-                    severity: "info",
-                    title: "Carrier matched invoice",
-                    detail: "Carrier code matched receipt.",
-                  },
-                ],
-                actions: [],
-              },
-            },
-          })}
+          browserState={appliedState}
         />
       </Unfolded>
     </QueryClientProvider>,
   );
 
-  const evidenceTrigger = screen.getByRole("button", {
-    name: /Evidence · 1 page · 0 photos · 1 finding/,
-  });
-  expect(evidenceTrigger.getAttribute("aria-expanded")).toBe("false");
-  expect(screen.queryByText("Carrier matched invoice")).toBeNull();
+  expect(screen.getByText("Carrier matched invoice")).toBeTruthy();
+  expect(screen.getByText("Note")).toBeTruthy();
+  expect(screen.queryByText("info")).toBeNull();
 
   rerender(
     <QueryClientProvider client={new QueryClient()}>
@@ -1070,11 +1072,7 @@ it("keeps applied repair evidence folded inside Unfolded while leaving findings-
     </QueryClientProvider>,
   );
 
-  const findingsTrigger = screen.getByRole("button", {
-    name: /Evidence · 0 pages · 0 photos · 1 finding/,
-  });
-  expect(findingsTrigger.getAttribute("aria-expanded")).toBe("true");
-  expect(
-    screen.getAllByText("Order total differs from receipt").length,
-  ).toBeGreaterThan(0);
+  expect(screen.getByText("Order total differs from receipt")).toBeTruthy();
+  expect(screen.getByText("Check")).toBeTruthy();
+  expect(screen.queryByText("warning")).toBeNull();
 });
