@@ -103,14 +103,14 @@ export function QualityGlance({
     });
   const flagged = new Map<
     DataCheck,
-    { label: string; state: "Missing" | "Defect" | "Exempt" }
+    { label: string; state: "Missing" | "Problem" | "Exempt" }
   >();
   for (const gap of gaps) {
     const check = dataCheck.safeParse(gap.check);
     if (!check.success) continue;
     flagged.set(check.data, {
       label: dataCheckLabel[check.data],
-      state: gap.kind === "defect" ? "Defect" : "Missing",
+      state: gap.kind === "defect" ? "Problem" : "Missing",
     });
   }
   for (const exception of exceptions) {
@@ -195,7 +195,7 @@ export function QualityGlance({
                 <CheckOutcome
                   state={state === "Exempt" ? "excepted" : "gap"}
                   label={state}
-                  defect={state === "Defect"}
+                  defect={state === "Problem"}
                 />
                 {!dataCheckAssessed[check] && (
                   <span className="text-muted-foreground">

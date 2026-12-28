@@ -104,7 +104,7 @@ const missingSummary = (
 };
 
 const weightLabelFor = (check: DataCheck): string => {
-  if (dataCheckKind[check] === "defect") return "Defect gate";
+  if (dataCheckKind[check] === "defect") return "Problem check";
   const tier = dataCheckTier[check];
   if (tier === "essential") return "Essential";
   if (tier === "core") return "Core";

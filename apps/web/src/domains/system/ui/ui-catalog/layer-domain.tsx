@@ -24,6 +24,7 @@ import { Ledger, LedgerCell, LedgerRow } from "~/ui/domain/ledger";
 import { MediaCover } from "~/ui/domain/media-cover";
 import { KindTag, OptionGlyph } from "~/ui/domain/option-glyph";
 import { PersonAvatar, UnknownPersonValue } from "~/ui/domain/person-avatar";
+import { PhoneRows } from "~/ui/domain/phone-rows";
 import {
   RecordDetail,
   RecordDot,
@@ -144,6 +145,30 @@ function StateBadgeSpecimen() {
         <StateMark kind="needs" />
         <StateMark kind="failed" />
       </Demo>
+    </div>
+  );
+}
+
+function PhoneRowsSpecimen() {
+  return (
+    <div className="max-w-sm">
+      <PhoneRows
+        label="Example products"
+        onShowTable={() => {}}
+        rows={[
+          { kind: "group", id: "tools", label: "Tools", count: 1 },
+          {
+            kind: "row",
+            id: "saw",
+            title: "Folding saw",
+            detail: [
+              { id: "brand", node: "Example Brand" },
+              { id: "onHand", node: "2 on hand" },
+            ],
+            trailing: "$24.00",
+          },
+        ]}
+      />
     </div>
   );
 }
@@ -813,6 +838,7 @@ export const domainSpecimens: SpecimenRenderers<"domain"> = {
   "summary-blocks": SummaryBlocksSpecimen,
   "record-pill": RecordPillSpecimen,
   "state-badge": StateBadgeSpecimen,
+  "phone-rows": PhoneRowsSpecimen,
   "record-list": RecordListSpecimen,
   ledger: LedgerSpecimen,
   facts: FactsSpecimen,

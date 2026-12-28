@@ -336,6 +336,7 @@ export function StateBadge({
               <span
                 // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- the tooltip reveals the truncated reason to keyboard users.
                 tabIndex={0}
+                data-state-reason=""
                 className="min-w-0 truncate rounded-chip text-(length:--pill-font-size) text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {trailing}

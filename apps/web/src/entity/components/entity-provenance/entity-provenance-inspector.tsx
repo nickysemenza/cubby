@@ -248,7 +248,7 @@ export function EntityProvenanceInspector({
                   ) : null}
                 </span>
                 {counts.status === "defect" ? (
-                  <Badge variant="destructive">Defect</Badge>
+                  <Badge variant="destructive">Problem</Badge>
                 ) : null}
               </>
             ) : (

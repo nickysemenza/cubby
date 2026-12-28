@@ -70,9 +70,9 @@ export const qualityBreakdown = z.object({
       /** Always 100; kept for shipped native builds. */
       scoreCap: z.number(),
       state: z.enum(["satisfied", "gap", "excepted"]),
-      /** Display text for `state` (and `kind` when a gap): "Defect", "Missing data", … */
+      /** Display text for `state` (and `kind` when a gap): "Problem", "Missing data", … */
       stateLabel: z.string(),
-      /** Display text for what the check is: "Essential", "Core", "Polish", or "Defect gate". */
+      /** Display text for what the check is: "Essential", "Core", "Polish", or "Problem check". */
       weightLabel: z.string(),
       /** Server-computed score if this open check were accepted as exempt (no client recomputation). */
       scoreAfterExemption: z.int().min(0).max(100).nullable().optional(),

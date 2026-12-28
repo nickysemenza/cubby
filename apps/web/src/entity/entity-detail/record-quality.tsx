@@ -418,7 +418,7 @@ export function QualityTally() {
               : null}
           {tally.quality?.exempt ? `${tally.quality.exempt} exempt · ` : null}
           {tally.quality?.status === "defect"
-            ? "Defect"
+            ? "Problem"
             : tally.gaps
               ? countLabel(tally.gaps, "gap")
               : tally.label}
