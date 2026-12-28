@@ -13,7 +13,6 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { productRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.product.gen";
-import { sourceTransactionRecordRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.sourceTransactionRecord.gen";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -366,56 +365,6 @@ export async function productContextSummary(
       text: "Related evidence does not verify every field.",
     });
   return blocks;
-}
-
-export async function transactionSourcesSummary(
-  db: Database,
-  code: string,
-): Promise<ReportBlock[]> {
-  const [, sourceTransactionRecordScaffold] = await Promise.all([
-    resolveOrThrow(db, "financialTransaction", code),
-    loadEntityScaffold("sourceTransactionRecord"),
-  ]);
-  const result = await sourceTransactionRecordScaffold.read(db, {
-    filters: {
-      transactionId: [parseShortcodeFor("financialTransaction", code)],
-    },
-    sorts: [],
-    pagination: { pageIndex: 0, pageSize: 3 },
-    projection: selectedListProjection(
-      sourceTransactionRecordRepositoryReadSchema,
-      ["id", "displayName", "source", "statementDate"],
-    ),
-  });
-  const rows = z
-    .array(
-      z.object({
-        id: z.string(),
-        displayName: z.string(),
-        source: z.string(),
-        statementDate: z.string().nullable(),
-      }),
-    )
-    .parse(result.data);
-  return [
-    {
-      kind: "records",
-      rows: rows.map((row) => ({
-        entity: "sourceTransactionRecord",
-        id: row.id,
-        title: row.displayName,
-        trailing: row.statementDate,
-        lines: [{ text: row.source }],
-      })),
-      totalCount: result.count,
-      listLink: {
-        entity: "sourceTransactionRecord",
-        filters: { transactionId: code },
-      },
-      footer: `${result.count} total`,
-      empty: "No source observations.",
-    },
-  ];
 }
 
 export async function productPricingSummary(

@@ -48,7 +48,6 @@ const declaredSlots = [
   "product.pricing-summary",
   "product.use-summary",
   "product.evidence-summary",
-  "financialTransaction.source-summary",
   "product.labels",
   "product.runs",
   "product.cookbooks",

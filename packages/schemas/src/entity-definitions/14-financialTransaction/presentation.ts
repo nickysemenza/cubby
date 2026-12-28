@@ -140,10 +140,7 @@ export const financialTransactionPresentation = defineEntityPresentation({
     },
   ],
   // Settlement names every purchase this transaction pays, with its share.
-  sameOutput: [
-    ["field:allocations", "relation:purchase"],
-    ["relation:sourceRecords", "report:financialTransaction.source-summary"],
-  ],
+  sameOutput: [["field:allocations", "relation:purchase"]],
   detail: {
     hero: { when: { field: "transactionDate", label: "Date" } },
     activityRelations: [
