@@ -431,8 +431,7 @@ export function EntityRecordFields<E extends GenericDetailEntity>({
   }
 
   const checks = quality?.checks ?? [];
-  const titleField = entityMetadata(queryClient, entity).presentation
-    .titleField;
+  const titleField = entityMetadata(queryClient, entity).summary.titleField;
   const titleValue = readPathValue(record, titleField);
   const normalizedTitle =
     typeof titleValue === "string" && titleValue.trim().length > 0
