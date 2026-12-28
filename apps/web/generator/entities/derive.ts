@@ -4,7 +4,7 @@ import {
   type CompiledEntity,
   EntityDeclarationError,
 } from "./declaration-types.ts";
-import { GENERIC_SECTION_IDS } from "@cubby/schemas/record-page";
+import { isReservedSectionId } from "@cubby/schemas/record-page";
 import { drawnRelations } from "./record-page.ts";
 import {
   hasBrowserListPage,
@@ -273,10 +273,7 @@ export const deriveRelationSections = (
     if (!hasGenericDetail(entity)) return entity;
     const { detail, pageSections, pageFacts } = entity.inspector;
     const declared = drawnRelations(pageSections, pageFacts.sameOutput);
-    const sectionIds = new Set<string>([
-      ...pageSections.map(({ id }) => id),
-      ...GENERIC_SECTION_IDS,
-    ]);
+    const sectionIds = new Set<string>(pageSections.map(({ id }) => id));
     const omitRelations = { ...detail.omitRelations };
     for (const key of Object.keys(detail.relationFilterOverrides)) {
       if (
@@ -320,6 +317,12 @@ export const deriveRelationSections = (
         continue;
       }
       const id = kebab(relation.key);
+      if (isReservedSectionId(id)) {
+        gaps.push(
+          `${entity.key} derives a section ${id} for relation ${relation.key}, which is a reserved section id. Declare the section with an id of its own.`,
+        );
+        continue;
+      }
       if (sectionIds.has(id)) {
         gaps.push(
           `${entity.key} derives a section ${id} for relation ${relation.key}, but a section already uses that id.`,

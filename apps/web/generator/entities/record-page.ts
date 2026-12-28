@@ -5,10 +5,11 @@ import type {
 import type { CompiledSection } from "@cubby/schemas/entity-definitions/presentation-types";
 import {
   isFigureOutputKey,
+  isPageRead,
+  isReservedSectionId,
   PAGE_HEADER,
   PAGE_LIMITS,
   PAGE_SURFACES,
-  RESERVED_SECTION_IDS,
   type GenericSectionId,
   type OutputKey,
   type PageRemainder,
@@ -30,6 +31,12 @@ export interface RecordPageFacts {
   entity: string;
   sections: readonly CompiledSection[];
   sameOutput: readonly (readonly OutputKey[])[];
+  /** Outputs deliberately missing from a surface. */
+  leftOut: readonly {
+    output: OutputKey;
+    surfaces: readonly PageSurface[];
+    reason: string;
+  }[];
   /** What the title, state, breadcrumb and lines already show. */
   headerDraws: readonly OutputKey[];
   actions: readonly string[];
@@ -44,6 +51,8 @@ export interface RecordPageFacts {
     cardinality: "one" | "many";
     /** The generic Connected section can list it. */
     connectable: boolean;
+    /** The record graph counts it exactly (`isCountedRelation`). */
+    counted: boolean;
     /** The record field holding this `one` relation, which links to it. */
     field: string | null;
   }[];
@@ -55,13 +64,16 @@ export interface RecordPageFacts {
   storedUpdates: readonly string[];
   /** `gallery`: a main-column section. `strip`: four in the side column. */
   photos: "gallery" | "strip" | null;
+  /** The entity serves a timeline, so its page shows one. */
+  timeline: boolean;
   checks: readonly {
     id: string;
     placement: { field: string } | { section: string } | null;
   }[];
   /**
-   * SECTIONS-SHIM: false for an old declaration, which may leave a report
-   * undrawn or a check in Quality. Delete with the shim; always strict.
+   * SECTIONS-SHIM: false for an old declaration, which may leave an output
+   * undrawn, a check in Quality, or a figure over a count nobody can read.
+   * Delete with the shim; always strict.
    */
   strict: boolean;
 }
@@ -166,9 +178,8 @@ export const resolveRecordPage = (
   // --- names -------------------------------------------------------------
   const byId = new Map<string, CompiledSection>();
   const genericIds = new Set<string>(GENERIC.map(({ id }) => id));
-  const reservedIds = new Set<string>(RESERVED_SECTION_IDS);
   for (const section of facts.sections) {
-    if (reservedIds.has(section.id))
+    if (isReservedSectionId(section.id))
       fail(
         `section "${section.id}" uses a reserved section id. Rename it, or draw that output from a section with its own id.`,
       );
@@ -190,6 +201,9 @@ export const resolveRecordPage = (
         );
     }
   };
+
+  const pageReads = (output: OutputKey) =>
+    isPageRead(output, (key) => relations.get(key)?.counted === true);
 
   // --- outputs that are one fact under several names ------------------------
   const canonical = new Map<OutputKey, OutputKey>();
@@ -275,6 +289,12 @@ export const resolveRecordPage = (
           `figure "${figure.title}" in ${quoted(section.id)} cannot show ${String(figure.show)}; figures only render field:, relation:, records:, chart: or report:.`,
         );
       checkOutput(figure.show, quoted(section.id));
+      if (facts.strict && !pageReads(figure.show))
+        fail(
+          figure.show.startsWith("relation:")
+            ? `figure "${figure.title}" in ${quoted(section.id)} counts ${figure.show}, which has no exact count: the record graph cannot reach it, or its list uses another filter. Show a count field, or leave the count to the section with the table.`
+            : `figure "${figure.title}" in ${quoted(section.id)} shows ${figure.show}, which loads a page at a time, so the page never has its total. Show a field instead.`,
+        );
       const canonicalOutput = canon(figure.show);
       if (seenInSection.has(canonicalOutput))
         fail(
@@ -344,6 +364,13 @@ export const resolveRecordPage = (
   // --- the remainder (resolved per surface including fallback owners) ---------
   const isOwned = (output: OutputKey, surface: PageSurface) =>
     owners[surface].has(canon(output));
+  /** A drawn reference field already links to its one record. */
+  const linkedByField = (output: OutputKey, surface: PageSurface) => {
+    const field = output.startsWith("relation:")
+      ? relations.get(output.slice("relation:".length))?.field
+      : null;
+    return field != null && isOwned(`field:${field}`, surface);
+  };
   const remainderOn = (surface: PageSurface): PageRemainder => {
     const fields: string[] = [];
     for (const key of facts.detailFields) {
@@ -356,13 +383,7 @@ export const resolveRecordPage = (
     for (const relation of facts.relations) {
       if (!relation.connectable) continue;
       const output = `relation:${relation.key}` as const;
-      if (isOwned(output, surface)) continue;
-      // A drawn reference field (including Details) already links to its one record.
-      if (
-        relation.field !== null &&
-        isOwned(`field:${relation.field}`, surface)
-      )
-        continue;
+      if (isOwned(output, surface) || linkedByField(output, surface)) continue;
       owners[surface].set(canon(output), "connected");
       relations.push(relation.key);
     }
@@ -467,19 +488,46 @@ export const resolveRecordPage = (
         : "content");
     const body = bodyOf(section);
     const reads = section.kind === "custom" ? section.reads : [];
-    for (const output of reads) checkOutput(output, quoted(section.id));
+    for (const output of reads) {
+      checkOutput(output, quoted(section.id));
+      // A `view:` read names the component's own data; everything else is the page's to load.
+      if (facts.strict && !output.startsWith("view:") && !pageReads(output))
+        fail(
+          `${quoted(section.id)} reads ${output}, which only the section drawing it can load. Read a \`view:\` of your own instead.`,
+        );
+    }
+    const drawn = [...(draws.get(section.id) ?? [])];
+    const folded =
+      (("fold" in section ? section.fold : undefined) ??
+        (weight === "evidence" ? "folded" : "open")) === "folded";
+    const tab = "tab" in section && section.tab === "always";
+    if (facts.strict) {
+      checkEmptyAction(section, fail);
+      checkSelfReporting(
+        section,
+        {
+          closed:
+            folded && !tab && !(section.kind === "custom" && section.workflow),
+          pageReads: drawn.some(pageReads),
+          reportsMatter: drawn.some(
+            (output) => output.startsWith("relation:") || !pageReads(output),
+          ),
+        },
+        fail,
+      );
+    }
     return {
       id: section.id,
       title: section.title,
       body,
-      draws: [...(draws.get(section.id) ?? [])],
+      draws: drawn,
       reads,
       surfaces: surfacesOf(section),
       weight,
-      folded:
-        (("fold" in section ? section.fold : undefined) ??
-          (weight === "evidence" ? "folded" : "open")) === "folded",
-      tab: "tab" in section && section.tab === "always",
+      folded,
+      selfReporting:
+        "selfReporting" in section && section.selfReporting === true,
+      tab,
       limit: defaultLimit(section, weight),
       empty: {
         keep: section.whenEmpty ?? null,
@@ -542,6 +590,7 @@ export const resolveRecordPage = (
         surfaces,
         weight: strip ? "reference" : entry.weight,
         folded: false,
+        selfReporting: false,
         tab: entry.tab ?? false,
         limit:
           entry.id === "photos"
@@ -557,17 +606,17 @@ export const resolveRecordPage = (
   });
   const sections = [...declared, ...generic];
 
-  // --- nothing left without a home ----------------------------------------------
-  if (facts.strict)
-    for (const report of facts.reports)
-      if (
-        PAGE_SURFACES.every(
-          (surface) => !isOwned(`report:${report}` as OutputKey, surface),
-        )
-      )
-        fail(
-          `no section draws report:${report}. Give it an owner, add it to \`sameOutput\`, or delete the report.`,
-        );
+  if (facts.strict) {
+    checkCoverage(
+      facts,
+      {
+        ownerOf: (output, surface) => owners[surface].get(canon(output)),
+        linkedByField,
+      },
+      fail,
+    );
+    checkJumps(sections, fail);
+  }
 
   const destination = (
     check: RecordPageFacts["checks"][number],
@@ -629,6 +678,123 @@ export const resolveRecordPage = (
     remainder,
     quality,
   };
+};
+
+const surfaceNames = (surfaces: readonly PageSurface[]) =>
+  surfaces.map((surface) => SURFACE_NAMES[surface]).join(" or ");
+
+/**
+ * Every report, relation and timeline has a home on each surface, or a stated
+ * reason not to. Fields always land in Details; these have no generic section
+ * to fall into.
+ */
+const checkCoverage = (
+  facts: RecordPageFacts,
+  {
+    ownerOf,
+    linkedByField,
+  }: {
+    ownerOf: (output: OutputKey, surface: PageSurface) => string | undefined;
+    linkedByField: (output: OutputKey, surface: PageSurface) => boolean;
+  },
+  fail: (message: string) => never,
+) => {
+  const required = new Set<OutputKey>([
+    ...facts.reports.map((report) => `report:${report}` as OutputKey),
+    ...facts.relations.map(({ key }) => `relation:${key}` as const),
+    ...(facts.timeline ? (["timeline"] as const) : []),
+  ]);
+  const excluded = new Map<OutputKey, Set<PageSurface>>();
+  for (const { output, surfaces } of facts.leftOut) {
+    if (!required.has(output))
+      fail(
+        `leftOut names ${output}, which the record page never has to draw. Delete it.`,
+      );
+    for (const surface of surfaces) {
+      const owner = ownerOf(output, surface);
+      if (owner !== undefined)
+        fail(
+          `leftOut names ${output} on the ${SURFACE_NAMES[surface]}, but ${quoted(owner)} draws it there. Delete one.`,
+        );
+      const set = excluded.get(output) ?? new Set<PageSurface>();
+      excluded.set(output, set.add(surface));
+    }
+  }
+  for (const output of required) {
+    const missing = PAGE_SURFACES.filter(
+      (surface) =>
+        ownerOf(output, surface) === undefined &&
+        !linkedByField(output, surface) &&
+        excluded.get(output)?.has(surface) !== true,
+    );
+    if (missing.length > 0)
+      fail(
+        `no section draws ${output}${missing.length === PAGE_SURFACES.length ? "" : ` on the ${surfaceNames(missing)}`}. Give it an owner, add it to \`sameOutput\`, list it in \`leftOut\` with a reason, or delete it.`,
+      );
+  }
+};
+
+/** A figure jumps only to a section that is there on every surface it is on. */
+const checkJumps = (
+  sections: ResolvedRecordPage["sections"],
+  fail: (message: string) => never,
+) => {
+  for (const section of sections) {
+    if (section.body.kind !== "figures") continue;
+    for (const { title, jump } of section.body.figures) {
+      if (jump === null) continue;
+      const target = sections.find(({ id }) => id === jump);
+      const missing = section.surfaces.filter(
+        (surface) => target?.surfaces.includes(surface) !== true,
+      );
+      if (missing.length > 0)
+        fail(
+          `figure "${title}" in ${quoted(section.id)} jumps to "${jump}", which is not on the ${surfaceNames(missing)}. Jump to a section there, or drop \`jump\`.`,
+        );
+    }
+  }
+};
+
+/** What a section may keep in place at zero is only what it can add. */
+const checkEmptyAction = (
+  section: CompiledSection,
+  fail: (message: string) => never,
+) => {
+  const keep = section.whenEmpty;
+  if (!keep?.startsWith("create:") || section.kind === "custom") return;
+  if (section.kind !== "relation")
+    fail(
+      `${quoted(section.id)} keeps ${keep}, but only a table or custom section can add a record.`,
+    );
+  else if (section.plan && section.plan.seed === null)
+    fail(
+      `${quoted(section.id)} keeps ${keep}, but its table cannot add a record: no create field links back.`,
+    );
+  else if (section.plan && keep !== `create:${section.plan.target}`)
+    fail(
+      `${quoted(section.id)} keeps ${keep}, but its table adds ${section.plan.target}.`,
+    );
+};
+
+/** A closed section the page cannot read for itself must say how it behaves. */
+const checkSelfReporting = (
+  section: CompiledSection,
+  {
+    closed,
+    pageReads,
+    reportsMatter,
+  }: { closed: boolean; pageReads: boolean; reportsMatter: boolean },
+  fail: (message: string) => never,
+) => {
+  const says = "selfReporting" in section ? section.selfReporting : undefined;
+  if (closed && !pageReads && says === undefined)
+    fail(
+      `${quoted(section.id)} starts folded and only its own component can read what it draws. Set \`selfReporting: true\` if the component reports its state, which mounts it while closed so the page can hide it when empty, or \`false\` to always show it and read nothing until it is opened.`,
+    );
+  if (says === true && !reportsMatter)
+    fail(
+      `${quoted(section.id)} sets selfReporting, but the page reads everything it draws. Delete it.`,
+    );
 };
 
 /** Adding the first record, and counting descendants, still work at zero. */

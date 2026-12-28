@@ -1,9 +1,12 @@
 import { dataQuality } from "@cubby/schemas/data-quality";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import {
+  PAGE_DOM_IDS,
   type PageSurface,
   type ResolvedRecordPage,
+  type ResolvedSection,
   sectionsOn,
+  TAB_DOM_ID_PREFIX,
 } from "@cubby/schemas/record-page";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useRef, useState } from "react";
@@ -14,8 +17,6 @@ import {
   EntityProvenanceInspector,
 } from "~/entity/components/entity-provenance/entity-provenance-inspector";
 import { isProvenanceSupportedEntity } from "~/entity/components/entity-provenance/provenance-helpers";
-import { EntityEditDialog } from "~/entity/editing/entity-edit-dialog";
-import type { EditableEntity } from "~/entity/editing/types";
 import { readRecordField } from "~/entity/entity-references";
 import { entityMetadata } from "~/entity/metadata";
 import { usePageDetailContext } from "~/entity/page/page";
@@ -38,9 +39,11 @@ import JsonRenderer from "~/ui/primitives/json-renderer";
 import { SectionFrame } from "~/ui/surfaces/section-frame";
 
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
+import type { SectionLoadReport } from "../detail-slots";
 import { fieldRecorded } from "../entity-record-fields";
 import { OperatorSection } from "../operator-section";
 import {
+  type DetailPagePlan,
   type MoreItem,
   planDetailPage,
   type PlannedSection,
@@ -60,10 +63,14 @@ import { RecordQualityProvider, useQualityAssessment } from "../record-quality";
 import { similarBand } from "../record-relations";
 import { isTracedEntity } from "../record-trace-strip";
 import { sectionActionsFor } from "../section-actions";
-import { executePageAddAction, resolvePageActionAllowed } from "./page-actions";
+import {
+  executePageAddAction,
+  permittedEdit,
+  resolvePageActionAllowed,
+} from "./page-actions";
 import { PageFigures } from "./page-figures";
 import { type PageVisit, TAB_PREFIX, usePageLinks } from "./page-links";
-import { isPagedReportSlot, usePageLoads } from "./page-loads";
+import { usePageLoads } from "./page-loads";
 import { PageLoadsProvider } from "./page-loads-context";
 import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
 import type { PageOperations } from "./page-operations";
@@ -129,7 +136,8 @@ function resolvedQualityOn(page: ResolvedRecordPage, surface: PageSurface) {
 export function RecordPageBody<E extends GenericDetailEntity>(
   props: RecordPageBodyProps<E>,
 ) {
-  const { entity, record, onEdit, surface } = props;
+  const { entity, record, surface } = props;
+  const onEdit = permittedEdit(record, props.onEdit);
   const queryClient = useQueryClient();
   const page: ResolvedRecordPage = entityMetadata(queryClient, entity).summary
     .page;
@@ -147,7 +155,7 @@ export function RecordPageBody<E extends GenericDetailEntity>(
         resolvedOwners={resolvedQuality.resolvedOwners}
         fieldRowSections={resolvedQuality.fieldRowSections}
       >
-        <PageSheet key={record.id} {...props} page={page} />
+        <PageSheet key={record.id} {...props} onEdit={onEdit} page={page} />
       </RecordQualityProvider>
     </FactsAddProvider>
   );
@@ -228,49 +236,11 @@ function MachineryFold<E extends GenericDetailEntity>({
   );
 }
 
-function hiddenSelfReportingSections(
-  page: ResolvedRecordPage,
-  plan: ReturnType<typeof planDetailPage>,
-  surface: PageSurface,
-  inMain: ReadonlySet<string>,
-  inSide: ReadonlySet<string>,
-  fullViews: ReadonlyMap<string, PlannedSection>,
-  opening: "live" | "finished",
-): PlannedSection[] {
-  return page.sections.flatMap((section) => {
-    if (
-      !section.surfaces.includes(surface) ||
-      section.body.kind !== "custom" ||
-      plan.linkTargets[section.id]?.place !== "hidden" ||
-      inMain.has(section.id) ||
-      inSide.has(section.id) ||
-      fullViews.has(section.id)
-    ) {
-      return [];
-    }
-    return [
-      {
-        id: section.id,
-        title: section.title,
-        state: "empty",
-        body: section.body,
-        retry: [],
-        count: null,
-        rows: section.limit,
-        viewAll: null,
-        folded: false,
-        emptyActions: [],
-        opening: section.body.workflow ? opening : null,
-      },
-    ];
-  });
-}
-
 function resolveViewForVisit(
   visit: PageVisit,
   current: string,
   fullViews: ReadonlyMap<string, PlannedSection>,
-  plan: ReturnType<typeof planDetailPage>,
+  plan: DetailPagePlan,
 ): string | null {
   switch (visit.kind) {
     case "overview":
@@ -294,7 +264,7 @@ function resolveViewForVisit(
 }
 
 function buildDossierTabs(
-  plan: ReturnType<typeof planDetailPage>,
+  plan: DetailPagePlan,
   fullViews: ReadonlyMap<string, PlannedSection>,
   view: string,
 ): DossierTab[] {
@@ -322,60 +292,81 @@ function buildDossierTabs(
   return tabs;
 }
 
-/** Sections whose loader reports its own state must stay mounted when folded. */
-function isSelfReportingSection(section: {
-  body: PlannedSection["body"];
-}): boolean {
-  return (
-    section.body.kind === "custom" ||
-    section.body.kind === "relation" ||
-    (section.body.kind === "report" &&
-      isPagedReportSlot(section.body.report as never))
-  );
+/** One mounted section: the only instance of it on the page. */
+interface DrawnSection {
+  section: PlannedSection;
+  /** Everything it holds, unfolded: its own tab, or All. */
+  full: boolean;
+  hidden: boolean;
 }
 
-/** Decide which main-column / tab-only / hidden-self-reporting sections mount. */
-function collectMainSections(
-  planMain: readonly PlannedSection[],
-  fullViews: Map<string, PlannedSection>,
-  hiddenSelfReporting: readonly PlannedSection[],
-  inMain: Set<string>,
-  view: string,
-): Array<{ section: PlannedSection; solo: boolean; hidden: boolean }> {
-  const hiddenIds = new Set(hiddenSelfReporting.map((section) => section.id));
-  const candidates = [
-    ...planMain,
-    ...[...fullViews.values()].filter((section) => !inMain.has(section.id)),
-    ...hiddenSelfReporting,
-  ];
-  const entries: Array<{
-    section: PlannedSection;
-    solo: boolean;
-    hidden: boolean;
-  }> = [];
-  for (const section of candidates) {
-    const isHiddenSelf = hiddenIds.has(section.id);
-    const full = !isHiddenSelf && (view === ALL || view === section.id);
-    const shown =
-      !isHiddenSelf && (full || (view === OVERVIEW && inMain.has(section.id)));
-    const keepWorkflow =
-      section.body.kind === "custom" && section.body.workflow;
-    if (!shown && !isHiddenSelf && !inMain.has(section.id) && !keepWorkflow)
-      continue;
-    entries.push({
-      section: full
-        ? (fullViews.get(section.id) ?? {
-            ...section,
-            rows: null,
-            viewAll: null,
-            folded: false,
-          })
-        : section,
-      solo: view === section.id,
-      hidden: !shown,
+/**
+ * Where every mounted section sits. A section has one home, the main or the
+ * side column, and stays in that keyed list whether it shows or not, so its
+ * state survives tabs, folds and emptiness. Only a side section's full view
+ * is drawn in the main column, in place of the side copy; the generator keeps
+ * workflows out of the side column for that reason.
+ */
+function placeSections({
+  plan,
+  sections,
+  view,
+  keeps,
+}: {
+  plan: DetailPagePlan;
+  sections: ReadonlyMap<string, ResolvedSection>;
+  view: string;
+  /** Must stay mounted while nothing draws it. */
+  keeps: (section: ResolvedSection) => boolean;
+}): { main: DrawnSection[]; side: DrawnSection[] } {
+  const inMain = new Set(plan.main.map(({ id }) => id));
+  const fullViews = [...plan.tabs, ...plan.moreTabs];
+  const fullIds = new Set(fullViews.map(({ id }) => id));
+  const isFull = (id: string) => view === ALL || view === id;
+  const kept = ({ id }: PlannedSection) => {
+    const section = sections.get(id);
+    return section !== undefined && keeps(section);
+  };
+  const isSide = ({ id }: PlannedSection) => {
+    const section = sections.get(id);
+    return section?.weight === "reference" && !section.tab;
+  };
+
+  const main = [
+    ...plan.main,
+    ...fullViews.filter(({ id }) => !inMain.has(id)),
+  ].flatMap((section): DrawnSection[] => {
+    const full = isFull(section.id);
+    const shown = full || (view === OVERVIEW && inMain.has(section.id));
+    if (
+      !shown &&
+      !inMain.has(section.id) &&
+      (isSide(section) || !kept(section))
+    )
+      return [];
+    return [
+      {
+        section: full
+          ? { ...section, rows: null, viewAll: null, folded: false }
+          : section,
+        full,
+        hidden: !shown,
+      },
+    ];
+  });
+  const side = plan.side
+    .filter(
+      ({ id, body }) =>
+        body.kind !== "figures" && !(fullIds.has(id) && isFull(id)),
+    )
+    .map((section): DrawnSection => ({ section, full: false, hidden: false }));
+  for (const section of plan.hidden.filter(kept))
+    (isSide(section) ? side : main).push({
+      section,
+      full: false,
+      hidden: true,
     });
-  }
-  return entries;
+  return { main, side };
 }
 
 /** Count recorded facts in a side section for the phone fact budget. */
@@ -434,8 +425,12 @@ function PageSheet<E extends GenericDetailEntity>({
     const section = page.quality[check.check]?.[surface];
     return section ? { kind: "section", id: section } : null;
   };
-  const tabId = useCallback((tab: string) => domId(`tab-${tab}`), [domId]);
-  const panelId = domId("tabpanel");
+  const tabId = useCallback(
+    (tab: string) => domId(`${TAB_DOM_ID_PREFIX}${tab}`),
+    [domId],
+  );
+  const panelId = domId(PAGE_DOM_IDS.tabPanel);
+  const sideId = domId(PAGE_DOM_IDS.sideDetails);
   const similar = similarBand(queryClient, { entity, recordId: id });
   const { visit, open } = usePageLinks({
     page,
@@ -454,8 +449,9 @@ function PageSheet<E extends GenericDetailEntity>({
     id: string;
     seq: number;
   } | null>(null);
-  const [creatingEntity, setCreatingEntity] = useState<EditableEntity | null>(
-    null,
+  const onAdding = useCallback(
+    () => setAdding((previous) => previous && { ...previous, seq: 0 }),
+    [],
   );
   const {
     detailActions,
@@ -467,6 +463,7 @@ function PageSheet<E extends GenericDetailEntity>({
   const sectionActions = sectionActionsFor(entity);
   const {
     loadOf,
+    watches,
     failureOf,
     reportSectionLoad,
     context: loadsContext,
@@ -533,12 +530,11 @@ function PageSheet<E extends GenericDetailEntity>({
   const onAdd = (item: Extract<MoreItem, { kind: "add" }>) =>
     executePageAddAction({
       item,
-      sections: page.sections,
       record,
       onEdit,
       registeredActions,
       onOpenSection: (sectionId) => open(sectionId),
-      onTriggerRelationCreate: (sectionId) =>
+      onTriggerCreate: (sectionId) =>
         setAdding((previous) => ({
           id: sectionId,
           seq: (previous?.seq ?? 0) + 1,
@@ -548,23 +544,45 @@ function PageSheet<E extends GenericDetailEntity>({
           id: sectionId,
           seq: (previous?.seq ?? 0) + 1,
         })),
-      onCreateEntity: setCreatingEntity,
     });
   const reportLoaders = useMemo(
     () =>
       Object.fromEntries(
-        page.sections.map((section) => [
-          section.id,
-          (load: Parameters<typeof reportSectionLoad>[1]) =>
-            reportSectionLoad(section.id, load),
-        ]),
+        page.sections.map(({ id: key }) => {
+          const reportAs = (full: boolean) => (load: SectionLoadReport) =>
+            reportSectionLoad(key, load, full);
+          return [key, { overview: reportAs(false), full: reportAs(true) }];
+        }),
       ),
     [page.sections, reportSectionLoad],
   );
+  const sectionById = useMemo(
+    () => new Map(page.sections.map((section) => [section.id, section])),
+    [page.sections],
+  );
+  /**
+   * Which sections stay mounted while closed or hidden. Every other one mounts,
+   * and reads, when it is opened.
+   */
+  const keeps = (section: ResolvedSection) =>
+    (section.body.kind === "custom" && section.body.workflow) ||
+    section.selfReporting ||
+    watches(section);
+  const foldOf = (key: string, full: boolean) => {
+    const section = sectionById.get(key);
+    // A tab-only section never folds.
+    if (!section?.folded || section.tab) return undefined;
+    return {
+      open: folds[key] ?? false,
+      onOpenChange: (next: boolean) =>
+        setFolds((previous) => ({ ...previous, [key]: next })),
+      keepMounted: keeps(section),
+      pinned: full,
+    };
+  };
   const draw = (
-    section: PlannedSection,
+    { section, full, hidden }: DrawnSection,
     place: "main" | "side",
-    { solo = false, hidden = false } = {},
   ) => (
     <PageSection
       key={section.id}
@@ -578,21 +596,13 @@ function PageSheet<E extends GenericDetailEntity>({
       domId={domId(section.id)}
       opening={opening}
       anchor={domId}
-      solo={solo}
+      solo={view === section.id}
       hidden={hidden}
-      fold={
-        section.folded
-          ? {
-              open: folds[section.id] ?? false,
-              onOpenChange: (next) =>
-                setFolds((previous) => ({ ...previous, [section.id]: next })),
-              keepMounted: isSelfReportingSection(section),
-            }
-          : undefined
-      }
+      fold={foldOf(section.id, full)}
       failure={failureOf(section.retry)}
-      reportLoad={reportLoaders[section.id]}
+      reportLoad={reportLoaders[section.id]?.[full ? "full" : "overview"]}
       adding={adding?.id === section.id ? adding.seq : 0}
+      onAdding={onAdding}
       descendantsTrigger={
         descendantsTrigger?.id === section.id ? descendantsTrigger.seq : 0
       }
@@ -600,46 +610,30 @@ function PageSheet<E extends GenericDetailEntity>({
     />
   );
 
-  const inMain = new Set(plan.main.map((section) => section.id));
-  const inSide = new Set(plan.side.map((section) => section.id));
-  // Hidden custom sections stay mounted so their loaders can report state transitions
-  // (e.g. pending -> ready or refetch error) without vanishing permanently.
-  const hiddenSelfReporting = hiddenSelfReportingSections(
-    page,
+  const placed = placeSections({
     plan,
-    surface,
-    inMain,
-    inSide,
-    fullViews,
-    opening,
-  );
-  // A section with its own view is the same instance wherever it is drawn.
-  const mainSections = collectMainSections(
-    plan.main,
-    fullViews,
-    hiddenSelfReporting,
-    inMain,
+    sections: sectionById,
     view,
-  ).map(({ section, solo, hidden }) => draw(section, "main", { solo, hidden }));
-  const drawnInMain = (section: PlannedSection) =>
-    fullViews.has(section.id) && (view === ALL || view === section.id);
-
+    keeps,
+  });
+  const mainSections = placed.main.map((drawn) => draw(drawn, "main"));
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
   const recordedFacts = (section: PlannedSection) =>
     countSectionRecordedFacts(queryClient, entity, record, section);
-  const besideMain = plan.side.filter(
-    (section) => section.body.kind !== "figures" && !drawnInMain(section),
+  const phoneFacts = allotPhoneFacts(
+    placed.side.map(({ section, hidden }) =>
+      hidden ? 0 : recordedFacts(section),
+    ),
   );
-  const phoneFacts = allotPhoneFacts(besideMain.map(recordedFacts));
-  const sideSections = besideMain.map((section, index) => (
+  const sideSections = placed.side.map((drawn, index) => (
     <div
-      key={section.id}
+      key={drawn.section.id}
       className="record-page-side-item"
       data-phone-facts={phoneFacts[index]}
     >
-      {draw(section, "side")}
+      {draw(drawn, "side")}
     </div>
   ));
 
@@ -713,7 +707,7 @@ function PageSheet<E extends GenericDetailEntity>({
             <div className="record-page-side-block">
               <RailNeeds entity={entity} record={record} />
             </div>
-            <div id={domId("side-details")} className="contents">
+            <div id={sideId} className="contents">
               {sideSections}
               <div
                 className="record-page-side-block"
@@ -737,7 +731,7 @@ function PageSheet<E extends GenericDetailEntity>({
               type="button"
               className="record-page-details-toggle"
               aria-expanded={detailsOpen}
-              aria-controls={domId("side-details")}
+              aria-controls={sideId}
               onClick={() => setDetailsOpen((value) => !value)}
             >
               <ChevronRightIcon aria-hidden className="size-3" />
@@ -823,21 +817,6 @@ function PageSheet<E extends GenericDetailEntity>({
           />
         )}
         {actionDialogs}
-        {creatingEntity ? (
-          <EntityEditDialog
-            open
-            onOpenChange={(next) => {
-              if (!next) setCreatingEntity(null);
-            }}
-            request={
-              {
-                entity: creatingEntity,
-                operation: "create",
-                intent: "full",
-              } as never
-            }
-          />
-        ) : null}
       </div>
     </PageLoadsProvider>
   );

@@ -125,7 +125,12 @@ export function PageFigures<E extends GenericDetailEntity>({
         return withFailure(output, label, {
           value:
             load?.state === "ready" ? (
-              formatCount(load.count ?? 0)
+              // An unknown count is never drawn as none.
+              load.count === undefined ? (
+                "—"
+              ) : (
+                formatCount(load.count)
+              )
             ) : load?.state === "error" ? (
               "—"
             ) : (

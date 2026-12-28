@@ -2,7 +2,12 @@ import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import type { ResolvedRecordPage } from "@cubby/schemas/record-page";
 import { describe, expect, it } from "vite-plus/test";
 
-import { chunkReportSlots, resolveQueryLoad } from "./page-loads";
+import { reportIsEmpty } from "../report-empty";
+import {
+  chunkReportSlots,
+  mergeSectionReport,
+  resolveQueryLoad,
+} from "./page-loads";
 
 describe("page-loads helpers", () => {
   it("keeps an empty cached result visible as an error when refetch fails", () => {
@@ -47,6 +52,71 @@ describe("page-loads helpers", () => {
     expect(
       chunkReportSlots(["run.results", "run.open-work", "run.results"]),
     ).toEqual([["run.open-work", "run.results"]]);
+  });
+});
+
+describe("mergeSectionReport", () => {
+  const overflowing = mergeSectionReport(
+    undefined,
+    { state: "ready", count: 12, hasMore: true },
+    false,
+  );
+
+  it("keeps what it knew while a replacement read loads", () => {
+    expect(mergeSectionReport(overflowing, { state: "pending" }, true)).toBe(
+      overflowing,
+    );
+  });
+
+  it("keeps the overflow, and reports the error, when that read fails", () => {
+    expect(
+      mergeSectionReport(overflowing, { state: "error" }, true),
+    ).toMatchObject({ state: "error", hasMore: true, hasError: true });
+  });
+
+  it("clears the error once a retry succeeds", () => {
+    const failed = mergeSectionReport(overflowing, { state: "error" }, true);
+    const retrying = mergeSectionReport(failed, { state: "pending" }, true);
+    expect(retrying).toMatchObject({ state: "pending", hasMore: true });
+    expect(
+      mergeSectionReport(retrying, { state: "ready", count: 12 }, true),
+    ).toMatchObject({ state: "ready", hasError: false, hasMore: true });
+  });
+
+  it("drops the overflow only on the overview's own word", () => {
+    const loaded = { state: "ready", count: 12 } as const;
+    expect(mergeSectionReport(overflowing, loaded, true).hasMore).toBe(true);
+    expect(
+      mergeSectionReport(overflowing, loaded, false).hasMore,
+    ).toBeUndefined();
+  });
+});
+
+describe("reportIsEmpty", () => {
+  const records = { kind: "records", rows: [], empty: "None" } as const;
+
+  it("is empty with no blocks or only empty lists", () => {
+    expect(reportIsEmpty([])).toBe(true);
+    expect(
+      reportIsEmpty([
+        { ...records, rows: [] },
+        { kind: "table", columns: ["Name"], rows: [] },
+      ]),
+    ).toBe(true);
+  });
+
+  it("is not empty while there is something to read or do", () => {
+    expect(
+      reportIsEmpty([
+        { ...records, rows: [], links: [{ label: "Open", href: "/runs" }] },
+      ]),
+    ).toBe(false);
+    expect(
+      reportIsEmpty([
+        { ...records, rows: [] },
+        { kind: "note", text: "Synthetic note" },
+      ]),
+    ).toBe(false);
   });
 });
 

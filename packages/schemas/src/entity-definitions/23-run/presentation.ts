@@ -80,6 +80,7 @@ export const runPresentation = defineEntityPresentation({
       title: "Evidence",
       weight: "evidence",
       draws: ["view:repair-evidence"],
+      selfReporting: true,
       reads: ["view:run-detail", "view:agent-stream"],
     },
     {

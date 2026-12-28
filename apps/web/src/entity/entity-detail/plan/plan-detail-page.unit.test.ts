@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+
 import type {
   OutputKey,
   PageSurface,
@@ -180,6 +181,7 @@ describe("planDetailPage", () => {
           target: "vendor",
           cardinality: "one" as const,
           connectable: true,
+          counted: true,
           field: null,
         })),
         {
@@ -188,6 +190,7 @@ describe("planDetailPage", () => {
           target: "product",
           cardinality: "many",
           connectable: true,
+          counted: true,
           field: null,
         },
       ],
@@ -234,6 +237,7 @@ describe("planDetailPage", () => {
         id: "trace",
         title: "Trace",
         weight: "evidence",
+        selfReporting: false,
         draws: ["view:trace"],
       },
       productTable,
@@ -260,6 +264,46 @@ describe("planDetailPage", () => {
       ]);
       expect(main[2]?.folded).toBe(true);
     }
+  });
+
+  it("keeps the full view of a list whose next read failed", () => {
+    const failed = plan(page, {
+      "relation:products": { state: "error", hasMore: true },
+    });
+    expect(failed.main[0]).toMatchObject({ state: "error", viewAll: "tab" });
+    expect(ids(failed.tabs)).toEqual(["products"]);
+  });
+
+  it("keeps a figure whose report has a number but no rows, and hides the rows", () => {
+    const report = "report:vendor.email-summary" as const;
+    const mail = syntheticPage([
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [{ title: "Emails", show: report, jump: "mail" }],
+      },
+      {
+        kind: "report",
+        id: "mail",
+        title: "Mail",
+        report: "vendor.email-summary",
+      },
+    ]);
+    const stated = plan(mail, { [report]: { state: "empty", figure: true } });
+    expect(stated.side[0]).toMatchObject({ id: "totals", state: "ready" });
+    expect(ids(stated.hidden)).toContain("mail");
+    const silent = plan(mail, { [report]: { state: "empty" } });
+    expect(ids(silent.hidden)).toEqual(
+      expect.arrayContaining(["totals", "mail"]),
+    );
+  });
+
+  it("keeps a table somebody asks about at its known zero", () => {
+    const asked = plan(page, {
+      "relation:products": { state: "ready", count: 0, kept: true },
+    });
+    expect(asked.main[0]).toMatchObject({ id: "products", count: 0 });
   });
 
   it("puts tabs past the limit in More", () => {
@@ -357,8 +401,9 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
         opening: vector.opening ?? undefined,
         reveal: vector.reveal ?? undefined,
       });
-      expect(
-        {
+      expect({
+        name: vector.name,
+        plan: {
           header: actual.header,
           main: actual.main.map(serialize),
           side: actual.side.map(serialize),
@@ -367,8 +412,7 @@ describe("planDetailPage golden vectors (shared with Swift)", () => {
           more: actual.more,
           linkTargets: actual.linkTargets,
         },
-        vector.name,
-      ).toEqual(vector.expected);
+      }).toEqual({ name: vector.name, plan: vector.expected });
     }
   });
 });

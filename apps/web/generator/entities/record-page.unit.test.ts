@@ -14,6 +14,40 @@ const facts = (id: string, fields: string[], over = {}) => ({
   ...over,
 });
 
+const totals = (figure: { title: string; show: string; jump?: string }) => ({
+  kind: "figures" as const,
+  id: "totals",
+  title: "Totals",
+  figures: [figure as never],
+});
+const mail = (over = {}) => ({
+  kind: "report" as const,
+  id: "mail",
+  title: "Mail",
+  report: "vendor.email-summary" as const,
+  ...over,
+});
+const closed = (over: object) => ({
+  kind: "custom" as const,
+  id: "log",
+  title: "Log",
+  weight: "evidence" as const,
+  draws: ["view:log" as const],
+  ...over,
+});
+/** One many relation whose list the graph cannot count. */
+const uncounted = (key: string) => [
+  {
+    key,
+    label: key,
+    target: "product",
+    cardinality: "many" as const,
+    connectable: true,
+    counted: false,
+    field: null,
+  },
+];
+
 describe("resolveRecordPage refuses", () => {
   it.each<[string, () => unknown, RegExp]>([
     [
@@ -227,12 +261,226 @@ describe("resolveRecordPage refuses", () => {
         ]),
       /at most 3 figures/u,
     ],
+    ...["tabpanel", "side-details", "tab-overview", "tab-notes"].map(
+      (id): [string, () => unknown, RegExp] => [
+        `${id}, which the page uses as a DOM id`,
+        () => syntheticPage([facts(id, ["notes"])]),
+        /reserved section id/u,
+      ],
+    ),
+    [
+      "a workflow in the side column",
+      () =>
+        syntheticPage([
+          {
+            kind: "custom",
+            id: "work",
+            title: "Work",
+            weight: "reference",
+            workflow: true,
+            draws: ["view:work"],
+          },
+        ]),
+      /workflow .*side column/u,
+    ],
+    [
+      "a jump to a generic section the page does not have",
+      () =>
+        syntheticPage([
+          totals({
+            title: "Total",
+            show: "field:computedTotal",
+            jump: "photos",
+          }),
+        ]),
+      /jumps to "photos", which is not on the record page/u,
+    ],
+    [
+      "a jump to a section missing on one surface",
+      () =>
+        syntheticPage([
+          totals({
+            title: "Total",
+            show: "field:computedTotal",
+            jump: "about",
+          }),
+          facts("about", ["notes"], { surfaces: ["page", "inspector"] }),
+        ]),
+      /jumps to "about", which is not on the native page/u,
+    ],
+    [
+      "a report drawn on only some surfaces",
+      () =>
+        syntheticPage([mail({ surfaces: ["page"] })], {
+          reports: ["vendor.email-summary"],
+        }),
+      /no section draws report:vendor\.email-summary on the inspector or native page.*leftOut/u,
+    ],
+    [
+      "a relation Connected cannot list and nobody draws",
+      () =>
+        syntheticPage([], {
+          relations: [
+            {
+              key: "archive",
+              label: "Archive",
+              target: "product",
+              cardinality: "many",
+              connectable: false,
+              counted: false,
+              field: null,
+            },
+          ],
+        }),
+      /no section draws relation:archive/u,
+    ],
+    [
+      "an exclusion for an output the surface still draws",
+      () =>
+        syntheticPage([mail()], {
+          reports: ["vendor.email-summary"],
+          leftOut: [
+            {
+              output: "report:vendor.email-summary",
+              surfaces: ["native"],
+              reason: "Synthetic",
+            },
+          ],
+        }),
+      /leftOut names report:vendor\.email-summary on the native page, but section "mail" draws it/u,
+    ],
+    [
+      "an exclusion for an output the record does not have",
+      () =>
+        syntheticPage([], {
+          leftOut: [
+            {
+              output: "report:vendor.email-summary",
+              surfaces: ["native"],
+              reason: "Synthetic",
+            },
+          ],
+        }),
+      /leftOut names report:vendor\.email-summary, which the record page never has to draw/u,
+    ],
+    [
+      "a figure counting a relation nobody can count",
+      () =>
+        syntheticPage(
+          [totals({ title: "Products", show: "relation:products" })],
+          { relations: uncounted("products") },
+        ),
+      /figure "Products" .* counts relation:products, which has no exact count/u,
+    ],
+    [
+      "a figure over a paged report",
+      () =>
+        syntheticPage([
+          totals({ title: "Changes", show: "report:run.changes" }),
+        ]),
+      /figure "Changes" .* shows report:run\.changes, which loads a page at a time/u,
+    ],
+    [
+      "a read the page cannot make",
+      () =>
+        syntheticPage(
+          [
+            {
+              kind: "custom",
+              id: "summary",
+              title: "Summary",
+              draws: ["view:summary"],
+              reads: ["relation:products"],
+            },
+          ],
+          { relations: uncounted("products") },
+        ),
+      /section "summary" reads relation:products, which only the section drawing it can load/u,
+    ],
+    [
+      "a closed section only its own component can read, without saying how",
+      () => syntheticPage([closed({})]),
+      /section "log" starts folded .*selfReporting/u,
+    ],
+    [
+      "a self-report the page would ignore",
+      () =>
+        syntheticPage([
+          closed({ draws: ["field:notes"], selfReporting: true }),
+        ]),
+      /section "log" sets selfReporting, but the page reads everything it draws/u,
+    ],
+    [
+      "an empty table offering a record it cannot add",
+      () => syntheticPage([{ ...productTable, whenEmpty: "create:vendor" }]),
+      /section "products" keeps create:vendor, but its table adds product/u,
+    ],
+    [
+      "an empty table that cannot add at all",
+      () =>
+        syntheticPage(
+          [{ ...productTable, whenEmpty: "create:product" }],
+          {},
+          { seed: null },
+        ),
+      /section "products" keeps create:product, but its table cannot add/u,
+    ],
+    [
+      "facts that offer to create a record",
+      () =>
+        syntheticPage([
+          facts("about", ["notes"], { whenEmpty: "create:product" }),
+        ]),
+      /section "about" keeps create:product, but only a table or custom section can add/u,
+    ],
   ])("%s", (_name, resolve, message) => {
     expect(resolve).toThrow(message);
   });
 });
 
 describe("resolveRecordPage", () => {
+  it("accepts a surface left out on purpose, with its reason", () => {
+    const page = syntheticPage([mail({ surfaces: ["page", "inspector"] })], {
+      reports: ["vendor.email-summary"],
+      leftOut: [
+        {
+          output: "report:vendor.email-summary",
+          surfaces: ["native"],
+          reason: "The phone links to the mailbox instead.",
+        },
+      ],
+    });
+    expect(page.sections[0]?.surfaces).toEqual(["page", "inspector"]);
+  });
+
+  it("resolves a closed section's own answer about reporting", () => {
+    const of = (selfReporting: boolean) =>
+      syntheticPage([closed({ selfReporting })]).sections[0];
+    expect(of(true)).toMatchObject({ folded: true, selfReporting: true });
+    expect(of(false)).toMatchObject({ folded: true, selfReporting: false });
+    // A closed section the page can read needs to say nothing.
+    expect(
+      syntheticPage([{ ...productTable, weight: "evidence" }]).sections[0],
+    ).toMatchObject({ folded: true, selfReporting: false });
+  });
+
+  it("accepts a workflow in the main column or a tab of its own", () => {
+    const work = {
+      kind: "custom" as const,
+      id: "work",
+      title: "Work",
+      workflow: true,
+      draws: ["view:work" as const],
+    };
+    expect(
+      syntheticPage([{ ...work, weight: "evidence" }]).sections[0]?.folded,
+    ).toBe(true);
+    expect(
+      syntheticPage([{ ...work, weight: "reference", tab: "always" }])
+        .sections[0]?.tab,
+    ).toBe(true);
+  });
+
   it("allows one owner per surface, and sharing a read", () => {
     const page = syntheticPage([
       facts("about", ["notes"], { surfaces: ["page", "inspector"] }),

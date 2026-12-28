@@ -66,7 +66,16 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
       .optional(),
   };
 
+  /**
+   * Only for a section that starts folded and whose outputs only its own
+   * component can read. `true`: the component reports its state, so it mounts
+   * and reads while closed, and the page can hide it when empty. `false`: the
+   * section always shows, and reads nothing until it is opened.
+   */
+  const selfReporting = z.boolean().optional();
+
   const relationSpec = {
+    selfReporting,
     relation: nonEmptyString("must name a declared relation"),
     /** Facts drawn above this table. */
     contextFields: list(nonEmptyString()),
@@ -138,6 +147,7 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
       z.strictObject({
         kind: z.literal("report"),
         ...base,
+        selfReporting,
         report: reportSlot,
         /** The computed field whose Why applies to this report. */
         explains: orNull(nonEmptyString()),
@@ -156,16 +166,33 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
       z.strictObject({
         kind: z.literal("custom"),
         ...base,
+        selfReporting,
         /** Every output the component shows. */
         draws: z.array(outputKey).min(1),
-        /** Outputs it needs but another section shows. */
+        /** Outputs it needs but does not show. The page loads each of them. */
         reads: list(outputKey),
-        /** One owner that stays mounted while the record changes state. */
+        /**
+         * One owner that stays mounted while the record changes state. It
+         * needs the main column or a tab: a side section's full view is a
+         * second place, and moving there would lose its drafts.
+         */
         workflow: flag(false),
         explains: orNull(nonEmptyString()),
       }),
     ])
     .superRefine((section, context) => {
+      if (
+        section.kind === "custom" &&
+        section.workflow &&
+        section.weight === "reference" &&
+        section.tab === undefined
+      )
+        context.addIssue({
+          code: "custom",
+          path: ["workflow"],
+          message:
+            'a workflow cannot sit in the side column. Give it a main-column weight, or tab: "always"',
+        });
       if (
         "rows" in section &&
         section.rows !== undefined &&
@@ -203,6 +230,18 @@ export const buildSectionSchemas = (p: SchemaPrimitives) => {
      * owns the group.
      */
     sameOutput: list(z.array(outputKey).min(2)),
+    /**
+     * Outputs deliberately missing from a surface, with the reason. Every
+     * report, relation and timeline needs an owner on each surface or an
+     * entry here.
+     */
+    leftOut: list(
+      z.strictObject({
+        output: outputKey,
+        surfaces: z.array(z.enum(PAGE_SURFACES)).min(1),
+        reason: nonEmptyString(),
+      }),
+    ),
   };
 };
 

@@ -21,7 +21,7 @@ import { entityRelationshipSchema } from "@cubby/schemas/entity-integrity";
 import { tsJsonString, tsModule, tsReference } from "../../artifacts.ts";
 import { declarationModules, EntityDeclarationError } from "../declarations.ts";
 import type { CompiledEntity, EntityArtifacts } from "../declarations.ts";
-import { recordPageOf } from "../declaration-types.ts";
+import { inEntityGraph, recordPageOf } from "../declaration-types.ts";
 import { sectionsOn } from "@cubby/schemas/record-page";
 import { browserRoutes } from "./routes.ts";
 import {
@@ -833,9 +833,7 @@ export const renderEntityMetadataArtifacts = (
                 recordGlyph: entity.inspector.recordGlyph,
                 merge: entity.operationOwners.merge === "kernel",
                 mergeFlow: entity.mergeFlow,
-                graph:
-                  entity.descriptor.dbTable !== null &&
-                  "shortcodePrefix" in entity.descriptor,
+                graph: inEntityGraph(entity),
                 shortcodePrefix: entity.shortcode,
                 browserRoutes: entity.descriptor.browserRoutes !== false,
                 hasImages: entity.descriptor.hasImages,

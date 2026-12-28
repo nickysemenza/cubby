@@ -11,9 +11,12 @@ import {
 } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
+  isPagedReport,
+  isPageRead,
   type OutputKey,
   type PageSurface,
   type ResolvedRecordPage,
+  type ResolvedSection,
   sectionShows,
   sectionsOn,
 } from "@cubby/schemas/record-page";
@@ -43,6 +46,7 @@ import { detailFiles } from "../generic-entity-summary";
 import type { ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
+import { reportIsEmpty } from "../report-empty";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -57,19 +61,10 @@ type Field = EntityFieldModel["fields"][number];
 /** Bookkeeping "How Cubby knows this" always shows, so Details leaves it out. */
 const BOOKKEEPING: ReadonlySet<string> = new Set(["createdAt", "updatedAt"]);
 
-/** Cursor-paged reports read through their own infinite query instead of `getMany`. */
-export const PAGED_REPORT_SLOTS: ReadonlySet<ReportSlot> = new Set([
-  "run.changes",
-  "run.ai-usage",
-]);
-
-export const isPagedReportSlot = (slot: ReportSlot): boolean =>
-  PAGED_REPORT_SLOTS.has(slot);
-
-/** Deduplicate, sort, drop paged slots, and chunk to the server's batch limit (16). */
+/** Deduplicate, sort, drop paged slots (they load through their own section), and chunk to the server's batch limit (16). */
 export function chunkReportSlots(slots: readonly ReportSlot[]): ReportSlot[][] {
   const batchable = [
-    ...new Set(slots.filter((slot) => !isPagedReportSlot(slot))),
+    ...new Set(slots.filter((slot) => !isPagedReport(slot))),
   ].sort();
   return batchable.length === 0 ? [] : chunk(batchable, REPORT_BATCH_LIMIT);
 }
@@ -138,11 +133,10 @@ interface StoredSectionReport {
 
 const reportedToReadLoad = (report: StoredSectionReport): ReadLoad => {
   if (report.state === "pending") return { state: "pending" };
-  if (report.state === "error") return { state: "error" };
-  if (report.state === "empty")
-    return report.hasError ? { state: "error" } : { state: "empty" };
-  if (report.count === 0)
-    return report.hasError ? { state: "error" } : { state: "empty" };
+  const empty = report.state === "empty" || report.count === 0;
+  if (report.state === "error" || (empty && report.hasError))
+    return { state: "error", hasMore: report.hasMore };
+  if (empty) return { state: "empty" };
   return {
     state: "ready",
     count: report.count,
@@ -150,6 +144,45 @@ const reportedToReadLoad = (report: StoredSectionReport): ReadLoad => {
     error: report.hasError || undefined,
   };
 };
+
+/**
+ * What a section last said about its own read, after `next`. A replacement
+ * read (another page size) starts from nothing, so while it loads or fails the
+ * page keeps what it knew. In the full view "no more" only means every page is
+ * loaded, not that the overview would fit it: only the overview's own read
+ * takes the full view away.
+ */
+export function mergeSectionReport(
+  current: StoredSectionReport | undefined,
+  next: SectionLoadReport,
+  full: boolean,
+): StoredSectionReport {
+  if (
+    next.state === "pending" &&
+    current !== undefined &&
+    current.state !== "error"
+  )
+    return current;
+  const known = current?.hasMore === true;
+  const stored: StoredSectionReport = {
+    state: next.state,
+    count: next.count,
+    hasMore:
+      next.hasMore === true ||
+      (known && (full || next.state === "error" || next.state === "pending")) ||
+      undefined,
+    hasError: next.state === "error" || next.error !== undefined,
+    error: next.error,
+  };
+  return current !== undefined &&
+    current.state === stored.state &&
+    current.count === stored.count &&
+    current.hasMore === stored.hasMore &&
+    current.hasError === stored.hasError &&
+    current.error === stored.error
+    ? current
+    : stored;
+}
 
 /**
  * How far every read behind a record page has got, in the terms the planner
@@ -178,13 +211,19 @@ export function usePageLoads<E extends GenericDetailEntity>({
   const graph = operations.graph ?? entityGraph;
   const sections = sectionsOn(page, surface);
   const connected = sections.find(({ body }) => body.kind === "connected");
-  const shown = new Set(
-    sections.flatMap((section) => sectionShows(page, section, surface)),
+  // Everything a section shows or declares in `reads` is loaded, drawn or not.
+  const wanted = new Set(
+    sections.flatMap((section) => [
+      ...sectionShows(page, section, surface),
+      ...section.reads,
+    ]),
   );
+  // One filtered preview answers for all of Connected, direct links included,
+  // because it is the read the section draws.
   const viaPreview = new Set<OutputKey>(
-    connected ? (page.remainder[surface].indirect ?? connected.draws) : [],
+    connected ? sectionShows(page, connected, surface) : [],
   );
-  const owned = [...shown].filter((output) => !viaPreview.has(output));
+  const owned = [...wanted].filter((output) => !viaPreview.has(output));
 
   // Map each drawn output back to its owning section so self-reporting bodies
   // (custom `view:` sections, uncounted relations, paged reports) feed the plan.
@@ -199,29 +238,15 @@ export function usePageLoads<E extends GenericDetailEntity>({
   >({});
   const retryBySection = useRef<Map<string, () => void>>(new Map());
   const reportSectionLoad = useCallback(
-    (sectionId: string, next: SectionLoadReport) => {
+    (sectionId: string, next: SectionLoadReport, full = false) => {
       if (next.retry) retryBySection.current.set(sectionId, next.retry);
-      else retryBySection.current.delete(sectionId);
-      const stored: StoredSectionReport = {
-        state: next.state,
-        count: next.count,
-        hasMore: next.hasMore,
-        hasError: next.state === "error" || next.error !== undefined,
-        error: next.error,
-      };
+      else if (next.state !== "pending")
+        retryBySection.current.delete(sectionId);
       setReported((previous) => {
-        const current = previous[sectionId];
-        if (
-          current &&
-          current.state === stored.state &&
-          current.count === stored.count &&
-          current.hasMore === stored.hasMore &&
-          current.hasError === stored.hasError &&
-          current.error === stored.error
-        ) {
-          return previous;
-        }
-        return { ...previous, [sectionId]: stored };
+        const stored = mergeSectionReport(previous[sectionId], next, full);
+        return stored === previous[sectionId]
+          ? previous
+          : { ...previous, [sectionId]: stored };
       });
     },
     [],
@@ -234,11 +259,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
   });
   const preview = useQuery({
     ...connectionsPreviewOptions(entity, id, page.remainder[surface].relations),
-    enabled:
-      hydrated &&
-      connected !== undefined &&
-      (viaPreview.size > 0 || page.remainder[surface].relations.length > 0) &&
-      supportsEntityGraph(entity),
+    enabled: hydrated && viaPreview.size > 0 && supportsEntityGraph(entity),
   });
   const source = { entityKind: entity, entityId: id };
   const recordViews = suffixes(owned, "records:");
@@ -347,38 +368,38 @@ export function usePageLoads<E extends GenericDetailEntity>({
     return owner === undefined ? undefined : reported[owner];
   };
 
-  const relationLoad = (relation: string): ReadLoad => {
+  const relationLoad = (relation: string): ReadLoad | undefined => {
     const output = `relation:${relation}` as const;
     const selfReported = reportedFor(output);
     if (counted.includes(relation)) {
       const base = resolveQueryLoad(counts, ({ branches }) => ({
         state: "ready",
-        count:
-          branches.find((branch) => branch.relationshipKey === relation)
-            ?.totalCount ?? 0,
+        // The server answers for every relation asked, zero included.
+        count: branches.find((branch) => branch.relationshipKey === relation)
+          ?.totalCount,
       }));
       if (selfReported && base.state === "ready") {
+        // The graph owns the count; the table adds its overflow and failure.
         return {
           ...base,
-          count: selfReported.count ?? base.count,
-          hasMore: selfReported.hasMore ?? base.hasMore,
+          hasMore: selfReported.hasMore,
           error: base.error || selfReported.hasError || undefined,
         };
       }
       return base;
     }
-    if (selfReported) return reportedToReadLoad(selfReported);
-    return { state: "ready" };
+    // Only its own table knows; until that reports, nobody does.
+    return selfReported ? reportedToReadLoad(selfReported) : undefined;
   };
 
   const read = (output: OutputKey): ReadLoad | undefined => {
-    if (viaPreview.has(output))
+    if (viaPreview.has(output)) {
+      if (!supportsEntityGraph(entity)) return { state: "empty" };
       return resolveQueryLoad(preview, ({ views }) => ({
         state: "ready",
-        count: views
-          .filter((view) => view.totalCount > 0)
-          .reduce((sum, view) => sum + view.totalCount, 0),
+        count: views.reduce((sum, view) => sum + view.totalCount, 0),
       }));
+    }
     const at = output.indexOf(":");
     const key = output.slice(at + 1);
     switch (at === -1 ? output : output.slice(0, at)) {
@@ -417,8 +438,11 @@ export function usePageLoads<E extends GenericDetailEntity>({
               const report = data.reports.find(
                 ({ slot }) => slot === key,
               )?.report;
+              if (report && !reportIsEmpty(report.blocks))
+                return { state: "ready" };
               return {
-                state: report && report.blocks.length > 0 ? "ready" : "empty",
+                state: "empty",
+                figure: (report?.figure ?? report?.digest ?? null) !== null,
               };
             })
           );
@@ -448,10 +472,30 @@ export function usePageLoads<E extends GenericDetailEntity>({
 
   const loadOf = (output: OutputKey): ReadLoad | undefined => {
     const load = read(output);
-    const empty =
-      load?.state === "empty" ||
-      (load?.state === "ready" && load.count === 0 && !load.error);
-    return empty && gaps.has(output) ? { state: "ready" } : load;
+    if (!gaps.has(output)) return load;
+    if (load?.state === "empty") return { state: "ready" };
+    return load?.state === "ready" && !load.error
+      ? { ...load, kept: true }
+      : load;
+  };
+
+  const pageReads = (output: OutputKey) =>
+    viaPreview.has(output) ||
+    isPageRead(output, (relation) => counted.includes(relation));
+
+  /**
+   * Whether a section must stay mounted although the page would not draw it:
+   * its own read failed, or found nothing, and only its component can tell
+   * when that changes. Without it a Retry would succeed unseen.
+   */
+  const watches = (section: Pick<ResolvedSection, "id" | "draws">): boolean => {
+    const report = reported[section.id];
+    if (report === undefined) return false;
+    return (
+      report.hasError ||
+      ((report.state === "empty" || report.count === 0) &&
+        !section.draws.every(pageReads))
+    );
   };
 
   /** The query behind an output that can fail. */
@@ -527,6 +571,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
 
   return {
     loadOf,
+    watches,
     reportSectionLoad,
     context,
     /** What failed among `outputs`, ready for a section's or figure's retry. */

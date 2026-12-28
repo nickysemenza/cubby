@@ -405,7 +405,7 @@ function ConnectionRow({
 }
 
 /** The band's command: the record's whole graph. A ghost band has none. */
-function GraphLink({
+export function GraphLink({
   entity,
   recordId,
 }: {

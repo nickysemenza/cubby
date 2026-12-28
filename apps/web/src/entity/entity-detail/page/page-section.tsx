@@ -1,4 +1,5 @@
 import { reportSlot } from "@cubby/schemas/entity-report-slots";
+import { entityRoster } from "@cubby/schemas/entity-roster";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import type {
   PageSurface,
@@ -8,8 +9,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 
+import {
+  EntityEditDialog,
+  type EntityEditDialogRequest,
+} from "~/entity/editing/entity-edit-dialog";
 import { browserEntityDetailLink } from "~/entity/entity-identity";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
+import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatCount } from "~/lib/number-format";
 import { BandContext } from "~/ui/data-ink/table/detail-section-state";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
@@ -17,7 +23,10 @@ import { FactsDensityProvider } from "~/ui/domain/facts";
 import { AddIcon } from "~/ui/icons/add.gen";
 import { Button } from "~/ui/primitives/button";
 import { LoadingLine } from "~/ui/primitives/loading-line";
-import { SectionFrame } from "~/ui/surfaces/section-frame";
+import {
+  SectionFrame,
+  type SectionFrameProps,
+} from "~/ui/surfaces/section-frame";
 
 import { EntityTimeline } from "../../timeline/entity-timeline";
 import { DetailActivity } from "../detail-activity";
@@ -33,15 +42,16 @@ import { EntityRecordFields } from "../entity-record-fields";
 import {
   EntityRelationTable,
   planRelationSection,
-  useRelationCreateDialog,
+  relationCreateRequest,
 } from "../entity-relation-table";
 import { detailFiles } from "../generic-entity-summary";
 import type { PlannedSection } from "../plan/plan-detail-page";
 import { photosContent, PhotoStrip, WhyThisCover } from "../record-photos";
 import { QualityOwnedChecks } from "../record-quality";
-import { RecordConnectedPills } from "../record-relations";
+import { GraphLink, RecordConnectedPills } from "../record-relations";
 import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
+import { createActionOf } from "./page-actions";
 import { PageSectionReporterProvider } from "./page-loads-context";
 import type { PageOperations } from "./page-operations";
 
@@ -70,16 +80,14 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   /** Alone in its own tab, so a table may fill the page. */
   solo?: boolean;
   hidden?: boolean;
-  fold?: {
-    open: boolean;
-    onOpenChange: (open: boolean) => void;
-    keepMounted?: boolean;
-  };
+  fold?: SectionFrameProps["fold"];
   failure: { error: unknown; onRetry: () => void } | null;
   /** Reports self-loaded section state (custom sections, uncounted relations, paged reports). */
   reportLoad?: (load: SectionLoadReport) => void;
-  /** More's Add revealed this section: a monotonic trigger to open its create dialog. */
+  /** Above 0 when More's Add asked this section to open its create dialog. */
   adding: number;
+  /** The dialog opened, so mounting this section again must not reopen it. */
+  onAdding: () => void;
   /** Monotonic trigger from More's Add to enable Include descendants on a relation section. */
   descendantsTrigger?: number;
   onOpenAll: () => void;
@@ -108,6 +116,52 @@ function Command({
     >
       {children}
     </Button>
+  );
+}
+
+/**
+ * The one Add a section has. The planner lists the create action only for a
+ * member allowed it, so the heading, an empty or revealed section and More all
+ * offer the same thing or nothing.
+ */
+function SectionAdd({
+  section,
+  request,
+  text = "Add",
+  label,
+  adding,
+  onAdding,
+}: Pick<
+  PageSectionProps<GenericDetailEntity>,
+  "section" | "adding" | "onAdding"
+> & {
+  request: EntityEditDialogRequest | null;
+  text?: string;
+  label: string;
+}) {
+  const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (adding === 0) return;
+    setCreating(true);
+    onAdding();
+  }, [adding, onAdding]);
+  if (
+    request === null ||
+    createActionOf(section.emptyActions) !== `create:${request.entity}`
+  )
+    return null;
+  return (
+    <>
+      <Command label={label} onClick={() => setCreating(true)}>
+        <AddIcon aria-hidden />
+        {text}
+      </Command>
+      <EntityEditDialog
+        open={creating}
+        onOpenChange={setCreating}
+        request={request}
+      />
+    </>
   );
 }
 
@@ -161,6 +215,7 @@ function RelationPageSection<E extends GenericDetailEntity>(
     operations,
     solo,
     adding,
+    onAdding,
     descendantsTrigger = 0,
   } = props;
   const queryClient = useQueryClient();
@@ -177,15 +232,6 @@ function RelationPageSection<E extends GenericDetailEntity>(
     });
     return { ...declared, limit: null };
   }, [body.plan, body.relation, entity, id, queryClient]);
-  const { setCreating, dialog } = useRelationCreateDialog(
-    plan,
-    record.id,
-    adding,
-  );
-  const creates =
-    plan.seed !== null &&
-    (section.emptyActions.length === 0 ||
-      section.emptyActions.includes(`create:${plan.target}`));
   return (
     <Frame
       {...props}
@@ -199,17 +245,15 @@ function RelationPageSection<E extends GenericDetailEntity>(
               Include descendants
             </Command>
           ) : null}
-          {creates ? (
-            <Command
-              label={`${body.createLabel ?? "Add"} ${section.title.toLocaleLowerCase()}`}
-              onClick={() => setCreating(true)}
-            >
-              <AddIcon aria-hidden />
-              {body.createLabel ?? "Add"}
-            </Command>
-          ) : null}
+          <SectionAdd
+            section={section}
+            request={relationCreateRequest(plan, record.id)}
+            text={body.createLabel}
+            label={`${body.createLabel ?? "Add"} ${section.title.toLocaleLowerCase()}`}
+            adding={adding}
+            onAdding={onAdding}
+          />
           <ViewAll {...props} />
-          {dialog}
         </>
       }
     >
@@ -278,11 +322,17 @@ function Frame<E extends GenericDetailEntity>({
   );
   // Fact rows carry their own checks.
   const rows = body.kind === "facts" || body.kind === "details";
+  // A failed body stays mounted out of sight: it is what sees a retry work.
+  // A custom body reads its own data, so only its count may have failed.
+  const failed = state === "error" && body.kind !== "custom";
   const inner = (
     <BandContext.Provider value={band}>
       {rows ? null : <QualityOwnedChecks checks={checks} />}
-      {/* A custom body reads its own data; only its count may have failed. */}
-      {state === "error" && body.kind !== "custom" ? null : children}
+      {body.kind === "custom" ? (
+        children
+      ) : (
+        <div className={failed ? "hidden" : "contents"}>{children}</div>
+      )}
     </BandContext.Provider>
   );
   return (
@@ -332,6 +382,7 @@ function CustomPageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E> & { explains: string | null },
 ) {
   const { entity, record, section, explains, onOpenAll, reportLoad } = props;
+  const { adding, onAdding } = props;
   const { surface, opening, anchor } = props;
   // SAFETY: `detailSlotsFor` hands back this entity's own slots, each typed
   // against the record this page received.
@@ -348,6 +399,7 @@ function CustomPageSection<E extends GenericDetailEntity>(
   const HeaderAction = slot.headerAction as unknown as
     | DetailSlotComponent<E>
     | undefined;
+  const create = slot.create?.(record as never);
   const content = (
     <Frame
       {...props}
@@ -367,6 +419,15 @@ function CustomPageSection<E extends GenericDetailEntity>(
             <Suspense fallback={null}>
               <HeaderAction record={record} place={place} />
             </Suspense>
+          ) : null}
+          {create ? (
+            <SectionAdd
+              section={section}
+              request={create}
+              label={`Add ${entityRoster[create.entity].singular.toLocaleLowerCase()}`}
+              adding={adding}
+              onAdding={onAdding}
+            />
           ) : null}
           <ViewAll {...props} />
         </>
@@ -481,7 +542,16 @@ export function PageSection<E extends GenericDetailEntity>(
       );
     case "connected":
       return (
-        <Frame {...props}>
+        <Frame
+          {...props}
+          // The pills carry their own way to the graph; without them this does.
+          actions={
+            state !== "ready" && supportsEntityGraph(entity) ? (
+              <GraphLink entity={entity} recordId={id} />
+            ) : null
+          }
+        >
+          {/* The page watches this read; the pills only draw what it found. */}
           {state === "ready" ? (
             <RecordConnectedPills
               entity={entity}

@@ -49,6 +49,7 @@ import {
 } from "./page/page-loads-context";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
+import { reportIsEmpty } from "./report-empty";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
@@ -576,16 +577,7 @@ function useReportBlocks(
   const refetch = useShared
     ? shared.refetch
     : () => void (batched ? batch.refetch() : paged.refetch());
-  const isEmpty =
-    loaded &&
-    !isError &&
-    // A report that only says its lists are empty has nothing recorded.
-    blocks.every(
-      (block) =>
-        (block.kind === "records" || block.kind === "table") &&
-        block.rows.length === 0 &&
-        !("actions" in block && block.actions?.length),
-    );
+  const isEmpty = loaded && !isError && reportIsEmpty(blocks);
   // Nested reports cannot mark their enclosing workflow empty.
   useSectionEmpty(!nested && isEmpty);
 
@@ -599,7 +591,7 @@ function useReportBlocks(
       ? null
       : isPending && blocks.length === 0
         ? { state: "pending" }
-        : isError && (blocks.length === 0 || isEmpty)
+        : isError && reportIsEmpty(blocks)
           ? { state: "error", error, retry: refetch }
           : isEmpty
             ? { state: "empty" }

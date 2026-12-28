@@ -1433,7 +1433,7 @@ export const compilePresentation = (
     )
     .map((field) => field.key);
   const shelfSubtitle = list.shelf?.subtitle ?? mobileSubtitle;
-  const { sections: _sections, sameOutput, ...shared } = presentation;
+  const { sections: _sections, sameOutput, leftOut, ...shared } = presentation;
   const shown = fieldModel.fields.filter(
     (field) => field.display.detail && readable.has(field.key),
   );
@@ -1443,6 +1443,7 @@ export const compilePresentation = (
     pageSections,
     pageFacts: {
       sameOutput,
+      leftOut,
       headerDraws: drawnByHeader,
       detailFields: shown
         .filter((field) => !field.display.listHidden)

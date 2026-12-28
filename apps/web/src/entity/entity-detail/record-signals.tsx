@@ -423,7 +423,8 @@ export function RecordsFigure({
   const total = query.data?.totalCount ?? 0;
   if (part === "figure") {
     if (query.isPending) return <Skeleton className="h-6 w-8" />;
-    if (query.isError && query.data === undefined) return "—";
+    // No answer is not an answer of none.
+    if (query.data === undefined) return "—";
     return formatCount(total);
   }
   const records = query.data?.items.slice(0, 2) ?? [];

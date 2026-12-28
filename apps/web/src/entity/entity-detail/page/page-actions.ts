@@ -1,5 +1,4 @@
 import { entitySchema, type Entity } from "@cubby/schemas/entity";
-import type { ResolvedSection } from "@cubby/schemas/record-page";
 
 import { createActionFor } from "~/entity/actions/action-items";
 import type {
@@ -7,7 +6,6 @@ import type {
   ResolvedEntityRecordAction,
 } from "~/entity/actions/entity-action-runtime";
 import { serverActionState } from "~/entity/actions/server-action-state";
-import type { EditableEntity } from "~/entity/editing/types";
 import { isGeneratedBrowserCrudEntity } from "~/entity/entity-contracts";
 
 import type { MoreItem } from "../plan/plan-detail-page";
@@ -32,6 +30,16 @@ export interface ResolvePageActionInput {
 }
 
 /**
+ * The record's editor, for a member who may use it now. Every way into the
+ * editor and every "can add" answer starts here.
+ */
+export const permittedEdit = (
+  record: PageActionRecord,
+  onEdit: (() => void) | null,
+): (() => void) | null =>
+  serverActionState(record, "edit")?.enabled === false ? null : onEdit;
+
+/**
  * Resolves whether the current member may run `action` on this record page.
  * Unknown actions are denied by default; permissions and availability flow
  * through the entity action registry, section action registry, create
@@ -45,11 +53,7 @@ export function resolvePageActionAllowed({
   registeredActions,
   sectionActions,
 }: ResolvePageActionInput): boolean {
-  if (action === "edit") {
-    return (
-      onEdit !== null && serverActionState(record, "edit")?.enabled !== false
-    );
-  }
+  if (action === "edit") return permittedEdit(record, onEdit) !== null;
   if (action === "include-descendants") return true;
   if (action.startsWith("create:")) {
     const parsed = entitySchema.safeParse(action.slice("create:".length));
@@ -62,12 +66,11 @@ export function resolvePageActionAllowed({
     }
     const explicit = serverActionState(record, action);
     if (explicit !== undefined) return explicit.enabled;
-    if (pageActions.includes("edit")) {
-      return (
-        onEdit !== null && serverActionState(record, "edit")?.enabled !== false
-      );
-    }
-    return true;
+    // Without the server's word, a member who may edit this record may add to
+    // it. On a record nobody edits, the answer is unknown, so it is no.
+    return (
+      pageActions.includes("edit") && permittedEdit(record, onEdit) !== null
+    );
   }
   if (Object.hasOwn(sectionActions, action)) {
     return serverActionState(record, action)?.enabled !== false;
@@ -81,48 +84,39 @@ export function resolvePageActionAllowed({
   return false;
 }
 
+/** The permitted `create:<entity>` among a section's planned actions. */
+export const createActionOf = (
+  actions: readonly string[],
+): string | undefined => actions.find((action) => action.startsWith("create:"));
+
 /** Runs an empty section's Add item through edit, create, or the entity action registry. */
 export function executePageAddAction({
   item,
-  sections,
   record,
   onEdit,
   registeredActions,
   onOpenSection,
-  onTriggerRelationCreate,
+  onTriggerCreate,
   onTriggerDescendants,
-  onCreateEntity,
 }: {
   item: Extract<MoreItem, { kind: "add" }>;
-  sections: readonly ResolvedSection[];
   record: EntityActionRow;
   onEdit: (() => void) | null;
   registeredActions: readonly ResolvedEntityRecordAction[];
   onOpenSection: (sectionId: string) => void;
-  onTriggerRelationCreate: (sectionId: string) => void;
+  /** Opens the revealed section's own Add. */
+  onTriggerCreate: (sectionId: string) => void;
   onTriggerDescendants: (sectionId: string) => void;
-  onCreateEntity: (entity: EditableEntity) => void;
 }) {
-  const targetSection = sections.find((candidate) => candidate.id === item.id);
   if (item.actions.includes("edit") && onEdit !== null) {
     onOpenSection(item.id);
     onEdit();
     return;
   }
-  const createAction = item.actions.find((action) =>
-    action.startsWith("create:"),
-  );
-  if (createAction) {
-    if (targetSection?.body.kind === "relation") {
-      onTriggerRelationCreate(item.id);
-      onOpenSection(item.id);
-      return;
-    }
-    const parsed = entitySchema.safeParse(createAction.slice("create:".length));
-    if (parsed.success && isGeneratedBrowserCrudEntity(parsed.data)) {
-      onCreateEntity(parsed.data);
-      return;
-    }
+  if (createActionOf(item.actions) !== undefined) {
+    onTriggerCreate(item.id);
+    onOpenSection(item.id);
+    return;
   }
   const primary = item.actions[0];
   const registered = primary
@@ -134,11 +128,8 @@ export function executePageAddAction({
     registered.run(record);
     return;
   }
-  if (item.actions.includes("include-descendants")) {
+  if (item.actions.includes("include-descendants"))
     onTriggerDescendants(item.id);
-    onOpenSection(item.id);
-    return;
-  }
-  onTriggerRelationCreate(item.id);
+  // A section's own verb (match a statement) waits in the section it opens.
   onOpenSection(item.id);
 }
