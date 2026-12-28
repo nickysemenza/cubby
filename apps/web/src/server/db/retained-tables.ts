@@ -4,7 +4,13 @@ export {
   parcelSyncReceipt,
   shopSyncWindowReceipt,
 } from "./observability-schema";
-export { derivedDirtyTarget, derivedDrain } from "./derived-write-schema";
+export {
+  derivedDirtyTarget,
+  derivedDrain,
+  derivedWriteReceipt,
+  derivedWriteReceiptSettlement,
+  derivedWriteReceiptTarget,
+} from "./derived-write-schema";
 export { qualitySnapshot } from "./quality-snapshot-schema";
 export {
   emailPurchaseLink,

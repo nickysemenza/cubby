@@ -132,6 +132,21 @@ END $$;`;
 const textArray = (values: readonly string[]) =>
   `{${values.map((value) => `"${value}"`).join(",")}}`;
 
+/** Every receipt with its counts so far; `pending` owners still hold a target row. */
+const receiptStatusDdl =
+  () => `CREATE OR REPLACE VIEW "DerivedWriteReceiptStatus" AS
+SELECT r.id, r."table", r.columns, r.rows, r.owners, r.affected,
+  s.changed + s.unchanged + s.removed AS checked,
+  s.changed, s.unchanged, s.removed, s.superseded, s.shared,
+  r.affected - s.changed - s.unchanged - s.removed - s.superseded AS pending,
+  r."createdAt"
+FROM "DerivedWriteReceipt" r CROSS JOIN LATERAL (
+  SELECT coalesce(sum(changed), 0) AS changed, coalesce(sum(unchanged), 0) AS unchanged,
+    coalesce(sum(removed), 0) AS removed, coalesce(sum(superseded), 0) AS superseded,
+    coalesce(sum(shared), 0) AS shared
+  FROM "DerivedWriteReceiptSettlement" WHERE "receiptId" = r.id
+) s;`;
+
 const triggerDdl = (
   table: string,
   watched: readonly string[] | null,
@@ -166,5 +181,6 @@ export function derivedCaptureDdl(): string {
       .map(([table, capture]) =>
         triggerDdl(table, capture.watched, capture.ignored, capture.previous),
       ),
+    receiptStatusDdl(),
   ].join("\n\n");
 }
