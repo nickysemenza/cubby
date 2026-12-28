@@ -211,61 +211,74 @@ const { definition, readSchemas } = defineEntityModel({
         "Plants appear here as cultivars are planted, bought, or judged worth growing.",
       actionLabel: "New Plant",
     },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Plantings",
+            show: "relation:plantings",
+            jump: "plantings",
+          },
+          {
+            title: "Seeds & plants",
+            show: "relation:products",
+            jump: "products",
+          },
+        ],
+      },
+      {
+        kind: "relation",
+        id: "plantings",
+        title: "Plantings",
+        relation: "plantings",
+        weight: "answer",
+        filter: { descriptor: "plantId" },
+      },
+      {
+        kind: "relation",
+        id: "products",
+        title: "Seeds and plants",
+        relation: "products",
+        filter: { descriptor: "growsPlant" },
+      },
+      {
+        kind: "facts",
+        id: "growing",
+        title: "Growing guide",
+        fields: [
+          "gardenGuideKey",
+          "verdict",
+          "guideSowWindow",
+          "guideTransplantWindow",
+          "routes",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "variety",
+        title: "Variety & harvest",
+        fields: [
+          "latinName",
+          "breeding",
+          "daysFromSowMin",
+          "daysFromSowMax",
+          "daysFromTransplantMin",
+          "daysFromTransplantMax",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: "stored-updates",
+      },
+    ],
+    sameOutput: [["field:displayName", "field:name"]],
     detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "grow-verdict",
-          title: "Grow verdict",
-          fields: ["verdict"],
-        },
-        {
-          kind: "records",
-          id: "plantings",
-          title: "Plantings",
-          viewKey: "relation:plantings",
-        },
-        {
-          kind: "records",
-          id: "seed-products",
-          title: "Seed Products",
-          viewKey: "relation:products",
-        },
-        {
-          kind: "records",
-          id: "food-connection",
-          title: "Food connection",
-          viewKey: "relation:ingredient",
-        },
-        {
-          kind: "fields",
-          id: "sow-window",
-          title: "Sow window",
-          fields: ["guideSowWindow"],
-        },
-        {
-          kind: "records",
-          id: "growing-locations",
-          title: "Growing locations",
-          viewKey: "growing-locations",
-        },
-      ],
-
       activityRelations: [{ relation: "plantings", dateField: "sowedOn" }],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: "stored-updates",
-        },
-        {
-          kind: "fields",
-          id: "coverage",
-          title: "Coverage and summaries",
-          fields: ["guideSowWindow", "guideTransplantWindow", "routes"],
-        },
-      ],
     },
   },
   model: {
