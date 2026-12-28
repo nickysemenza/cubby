@@ -1082,13 +1082,15 @@ struct RecordPageSectionView: View {
                     && (failureCode?.isEmpty ?? true)
                     && (dispatchError?.isEmpty ?? true)
                     && RunFieldPresentation.stallNotice(in: row.raw) == nil
-                    && (loads.runRelationLoads["purchases"]?.rows.isEmpty ?? true)
+                    && RecordPageLoadStore.directRunPurchases(from: connectedRecords?.preview).isEmpty
                 {
                     emptyLine("No work recorded for this run yet.")
                 }
 
-                if let purchases = loads.runRelationLoads["purchases"]?.rows, !purchases.isEmpty {
-                    RunAffectedPurchasesView(rows: purchases)
+                let directPurchases = RecordPageLoadStore.directRunPurchases(
+                    from: connectedRecords?.preview)
+                if !directPurchases.isEmpty {
+                    RunAffectedPurchasesView(purchases: directPurchases)
                 }
             }
         }

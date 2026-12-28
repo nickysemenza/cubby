@@ -128,7 +128,7 @@ final class RecordPageLoadStore {
                 group.addTask { await self.loadActivity(client: client, replacing: replacing) }
             }
             if self.descriptor.key == .run {
-                for rel in ["children", "purchases", "image-jobs"]
+                for rel in ["children", "image-jobs"]
                 where outputs.contains("relation:\(rel)") {
                     group.addTask { await self.loadRunRelation(rel, client: client) }
                 }
@@ -140,7 +140,6 @@ final class RecordPageLoadStore {
         let target: (EntityDescriptor, String)? =
             switch relationKey {
             case "children": (EntityCatalog[.run], "parentRunId")
-            case "purchases": (EntityCatalog[.purchase], "runId")
             case "image-jobs": (EntityCatalog[.imageJob], "runId")
             default: nil
             }
@@ -439,6 +438,33 @@ final class RecordPageLoadStore {
         }
     }
 
+    /// Direct purchases linked to a Run through `relation:purchases`, derived from the
+    /// already-loaded connected records preview (no extra list request).
+    static func directRunPurchases(
+        from preview: ConnectedRecordsPreviewOutput?
+    ) -> [RecordReference] {
+        guard let preview else { return [] }
+        var seen = Set<String>()
+        var out: [RecordReference] = []
+        for view in preview.views where view.targetEntity == .purchase {
+            for item in view.items {
+                let isDirectPurchase = item.paths.contains { path in
+                    let steps = path.dropFirst().filter { $0.via != nil }
+                    return steps.count == 1 && steps[0].via?.relationshipKey == "purchases"
+                }
+                guard isDirectPurchase, seen.insert(item.target.entityId).inserted else { continue }
+                out.append(
+                    RecordReference(
+                        entity: .purchase,
+                        id: item.target.entityId,
+                        title: item.target.label,
+                        imageURL: item.target.imageURL
+                    ))
+            }
+        }
+        return out
+    }
+
     private func rawLoad(
         _ output: String,
         row: EntityRow,
@@ -480,8 +506,12 @@ final class RecordPageLoadStore {
                     return count == 0 ? .empty : .ready(count: count)
                 }
             }
-            if descriptor.key == .run, ["children", "purchases", "image-jobs"].contains(rel) {
+            if descriptor.key == .run, ["children", "image-jobs"].contains(rel) {
                 return runRelationLoads[rel]?.load ?? .pending
+            }
+            if descriptor.key == .run && rel == "purchases" {
+                let purchases = Self.directRunPurchases(from: connectedRecords?.preview)
+                return purchases.isEmpty ? .empty : .ready(count: purchases.count)
             }
             // Custom sections that draw a relation without a RelationSectionModel (e.g.
             // productCategory.catalog drawing `relation:products`) report via `customLoads`.
