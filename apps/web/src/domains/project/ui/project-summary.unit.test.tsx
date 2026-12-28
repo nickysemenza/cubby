@@ -68,7 +68,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
 
     restore = overrideOperationDispatch(async (operation) => {
       attempts[operation] = (attempts[operation] ?? 0) + 1;
-      if (operation === "entityReport.getMany") {
+      if (operation === "entityReport.get") {
         return fail("Budget query failed");
       }
       if (operation === "expense.analytics") {
@@ -106,10 +106,10 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
 
     const retries = screen.getAllByRole("button", { name: "Retry" });
     expect(retries.length).toBeGreaterThanOrEqual(3);
-    const beforeReports = attempts["entityReport.getMany"] ?? 0;
+    const beforeReports = attempts["entityReport.get"] ?? 0;
     fireEvent.click(retries[0]!);
     await waitFor(() =>
-      expect(attempts["entityReport.getMany"]).toBeGreaterThan(beforeReports),
+      expect(attempts["entityReport.get"]).toBeGreaterThan(beforeReports),
     );
   });
 
@@ -126,7 +126,7 @@ describe("ProjectAnalyticsSlot and ProjectReportSlot failure and loading states"
       if (operation === "image.projectSummaries") {
         return { ok: true, data: {} } as never;
       }
-      if (operation === "entityReport.getMany") {
+      if (operation === "entityReport.get") {
         return fail("Budget report failed");
       }
       if (operation === "expense.analytics") {

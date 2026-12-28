@@ -57,6 +57,20 @@ describe("resolveRecordPage refuses", () => {
       /productCategory\.presentation\.sections: section "about" and section "extra" both draw field:notes on the record page/u,
     ],
     [
+      "another entity's report",
+      () => syntheticPage([mail()], { reports: ["product.labels"] }),
+      /section "mail" names report vendor\.mail-search, which does not answer for one productCategory\. .*own record reports: product\.labels/u,
+    ],
+    [
+      "a read of another entity's report",
+      () =>
+        syntheticPage(
+          [closed({ selfReporting: false, reads: ["report:product.sellers"] })],
+          { reports: [] },
+        ),
+      /section "log" names report product\.sellers, .*it has none/u,
+    ],
+    [
       "a fact the header already shows",
       () => syntheticPage([facts("about", ["name"])]),
       /the page header and section "about" both draw field:name/u,
@@ -409,6 +423,26 @@ describe("resolveRecordPage refuses", () => {
           closed({ draws: ["field:notes"], selfReporting: true }),
         ]),
       /section "log" sets selfReporting, but the page reads everything it draws/u,
+    ],
+    [
+      "loading on opening in a section that starts open",
+      () =>
+        syntheticPage(
+          [mail({ loadOnOpen: { reason: "Grows with the mailbox." } })],
+          { reports: ["vendor.mail-search"] },
+        ),
+      /section "mail" sets loadOnOpen, but it starts open/u,
+    ],
+    [
+      "loading on opening with no report to wait for",
+      () =>
+        syntheticPage([
+          closed({
+            draws: ["field:notes"],
+            loadOnOpen: { reason: "Grows with the log." },
+          }),
+        ]),
+      /section "log" sets loadOnOpen, but the page loads no report for it/u,
     ],
     [
       "an empty table offering a record it cannot add",

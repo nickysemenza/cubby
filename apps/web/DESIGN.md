@@ -133,7 +133,7 @@ Option glyphs load lazily through `ui/domain/option-glyphs.gen.ts`, except two r
 - **Do** pick the surface by nesting: Canvas → Tray → Sheet → Well. Pick the radius from that rung.
 - **Do** render every entity shortcode as an `<EntityRefLink />` pill, and every shortcut as `<Kbd>`.
 - **Do** draw state with `StateBadge`, money with `CurrencyValue` / `formatCurrency`, counts with `formatCount`, and ordinary overlays with `Overlay`.
-- **Do** keep 44px phone touch targets, visible focus rings, and 4.5:1 text / 3:1 mark contrast in both appearances.
+- **Do** keep 44px phone touch targets, visible focus rings, and 4.5:1 text / 3:1 mark contrast in both appearances. One exception: a record page's fact rows are 34px on a phone, so the facts fit above the content.
 
 ### Don't
 

@@ -105,6 +105,10 @@ export const runPresentation = defineEntityPresentation({
       title: "Durable operations history",
       weight: "evidence",
       report: "run.import-timeline",
+      loadOnOpen: {
+        reason: "Lists every operation the run recorded.",
+        summary: ["wallTime"],
+      },
     },
     {
       kind: "facts",
@@ -149,6 +153,10 @@ export const runPresentation = defineEntityPresentation({
       title: "Telemetry",
       weight: "evidence",
       tab: "always",
+      loadOnOpen: {
+        reason:
+          "Diagnostics, AI usage and the debug log grow with every step and call.",
+      },
       draws: [
         "report:run.diagnostics",
         "report:run.ai-usage",

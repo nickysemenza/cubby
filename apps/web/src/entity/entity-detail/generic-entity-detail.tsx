@@ -55,6 +55,7 @@ import { DetailActionProvider, DetailActionTarget } from "./detail-action-bar";
 import { detailEditOverrideFor } from "./detail-edit-overrides";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
 import { detailFiles, RecordStatus } from "./generic-entity-summary";
+import { permittedEdit } from "./page/page-actions";
 import type { PageOperations } from "./page/page-operations";
 import { RecordPageBody } from "./page/record-page-body";
 import {
@@ -272,12 +273,16 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
   const [editing, setEditing] = useState(false);
   const EditOverride = detailEditOverrideFor(entity);
   const heroActions: readonly string[] = detail.hero.actions;
-  const editable =
+  const onEdit = permittedEdit(
+    { ...record, id: bag.id },
     heroActions.includes("edit") &&
-    (EditOverride !== undefined || isGeneratedBrowserCrudEntity(entity));
+      (EditOverride !== undefined || isGeneratedBrowserCrudEntity(entity))
+      ? () => setEditing(true)
+      : null,
+  );
   // A draft outlives a killed web process; its record reopens the editor.
   useEffect(() => {
-    if (!isHostedRecords() || !editable || EditOverride) return;
+    if (!isHostedRecords() || !onEdit || EditOverride) return;
     const request = editRequestFor<E>(queryClient, entity, record);
     const draftKey = hostedDraftKey(request);
     if (draftKey && readHostedDraft(draftKey, {})) setEditing(true);
@@ -304,14 +309,14 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
     // control reads "Edit Ingredient" to assistive tech and tests.
     primary: (
       <span className="inline-flex items-center gap-2">
-        {editable ? (
+        {onEdit ? (
           <Button
             variant="outline"
             size="sm"
             aria-label={`Edit ${singular}`}
             aria-keyshortcuts="E"
             title="Edit (E)"
-            onClick={() => setEditing(true)}
+            onClick={onEdit}
           >
             Edit
           </Button>
@@ -403,7 +408,7 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
             entity={entity}
             record={record}
             operations={operations}
-            onEdit={editable ? () => setEditing(true) : null}
+            onEdit={onEdit}
             compact={
               <>
                 {emoji ? (
@@ -440,7 +445,7 @@ export function GenericEntityDetail<E extends GenericDetailEntity>({
               </>
             }
           />
-          {editable && editing ? (
+          {editing ? (
             EditOverride ? (
               <Suspense fallback={null}>
                 {/* oxlint-disable-next-line react/static-components -- resolves a stable component from a module-level registry */}

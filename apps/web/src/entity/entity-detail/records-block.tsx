@@ -133,9 +133,12 @@ function RecordFilmstrip({
 function RecordsRows({
   block,
   context,
+  limit,
 }: {
   block: RecordsBlock;
   context: LedgerContext;
+  /** Only the first rows, without a search over them; the rest is behind View all. */
+  limit: number | null;
 }) {
   const [search, setSearch] = useState("");
   if (block.presentation === "filmstrip")
@@ -148,6 +151,7 @@ function RecordsRows({
   const recipes = block.rows.every((row) => row.entity === "recipe");
   const searchThreshold = block.presentation === "timeline" ? 25 : 8;
   const searchable =
+    limit === null &&
     block.rows.length >= searchThreshold &&
     !block.rows.some((row) => row.choice);
   const needle = searchable ? search.trim().toLocaleLowerCase() : "";
@@ -157,7 +161,7 @@ function RecordsRows({
           (text) => text?.toLocaleLowerCase().includes(needle),
         ),
       )
-    : block.rows;
+    : block.rows.slice(0, limit ?? undefined);
   return (
     <>
       {searchable && (
@@ -226,6 +230,7 @@ export function RecordsBlockView({
   record,
   entity,
   list,
+  limit = null,
 }: {
   detailActions?: ReportDetailActionPlacement;
   block: RecordsBlock;
@@ -234,6 +239,8 @@ export function RecordsBlockView({
   entity?: string;
   /** Replaces the generic rows and footer (a sortable table, thumbnails). */
   list?: ReactNode;
+  /** Rows to draw when the section holds the rest back. */
+  limit?: number | null;
 }) {
   const commands = useReportCommands();
   const choices = useChoiceAnswers();
@@ -267,7 +274,7 @@ export function RecordsBlockView({
         title={block.rows.length > 0 ? block.title : undefined}
         day={context.day}
       />
-      {list ?? <RecordsRows block={block} context={context} />}
+      {list ?? <RecordsRows block={block} context={context} limit={limit} />}
       {block.footer && list === undefined ? (
         <p className="border-t border-border pt-2 text-sm text-muted-foreground">
           <ShortcodeProse>{block.footer}</ShortcodeProse>

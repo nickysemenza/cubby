@@ -610,7 +610,21 @@ export const entityReportOut = z.object({
 });
 export type EntityReportOut = z.infer<typeof entityReportOut>;
 
+/** Why one report of a batch could not be built. */
+const entityReportFailure = z.object({
+  slot: reportSlot,
+  message: z.string(),
+  /** The saved Sentry event, for "Report a problem". */
+  sentryEventId: z.string().optional(),
+});
+
 export const entityReportManyOut = z.object({
+  /** The reports that were built, in the order asked for. */
   reports: z.array(z.object({ slot: reportSlot, report: entityReportOut })),
+  /**
+   * The ones that were not; absent when all were. They are left out of
+   * `reports`, so a client that predates this still shows the others.
+   */
+  failures: z.array(entityReportFailure).optional(),
 });
 export type EntityReportManyOut = z.infer<typeof entityReportManyOut>;

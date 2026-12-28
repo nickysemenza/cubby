@@ -21,7 +21,6 @@ import { WhyValue } from "~/entity/fields/explanation/why-value";
 import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
 import { formatPlainDate } from "~/lib/date-format";
-import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
 import { FactsDensityProvider } from "~/ui/domain/facts";
@@ -94,8 +93,8 @@ export interface PageSectionProps<E extends GenericDetailEntity> {
   adding: number;
   /** The dialog opened, so mounting this section again must not reopen it. */
   onAdding: () => void;
-  /** Monotonic trigger from More's Add to enable Include descendants on a relation section. */
-  descendantsTrigger?: number;
+  /** Whether a relation section also lists deeper levels; its overview and its tab share it. */
+  descendants: { included: boolean; setIncluded: (include: boolean) => void };
   onOpenAll: () => void;
 }
 
@@ -222,13 +221,9 @@ function RelationPageSection<E extends GenericDetailEntity>(
     solo,
     adding,
     onAdding,
-    descendantsTrigger = 0,
+    descendants,
   } = props;
   const queryClient = useQueryClient();
-  const [descendants, setDescendants] = useState(false);
-  useEffect(() => {
-    if (descendantsTrigger > 0) setDescendants(true);
-  }, [descendantsTrigger]);
   const { id, rows, count } = section;
   const plan = useMemo(() => {
     const declared = planRelationSection(queryClient, entity, {
@@ -245,8 +240,8 @@ function RelationPageSection<E extends GenericDetailEntity>(
         <>
           {plan.subtree !== null && !solo ? (
             <Command
-              pressed={descendants}
-              onClick={() => setDescendants((value) => !value)}
+              pressed={descendants.included}
+              onClick={() => descendants.setIncluded(!descendants.included)}
             >
               Include descendants
             </Command>
@@ -506,7 +501,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
   id: string;
   operations?: PageOperations["timeline"];
 }) {
-  const hydrated = useHydrated();
+  // A closed fold reads nothing: it sums up what the page has already loaded.
   const query = useQuery({
     ...entityTimelineFor(
       // SAFETY: the compiler only admits a timeline section on an
@@ -521,7 +516,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
         pageSize: ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
       },
     }),
-    enabled: hydrated,
+    enabled: false,
   });
   const data = query.data;
   if (!data) return null;
@@ -560,7 +555,7 @@ function FoldedTimelineSummary<E extends GenericDetailEntity>({
 export function PageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E>,
 ) {
-  const { entity, record, section, operations, place, fold } = props;
+  const { entity, record, page, section, operations, place, fold } = props;
   const { body, state, rows } = section;
   const { id } = record;
   const foldedClosed = isFoldedClosed(fold);
@@ -602,17 +597,35 @@ export function PageSection<E extends GenericDetailEntity>(
       return (
         <Frame
           {...props}
-          summary={foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
-          actions={
-            body.explains ? (
-              <WhyValue
-                entity={entity}
-                id={id}
-                field={body.explains}
-                resolution={fieldEnvelopeFor(record, body.explains)}
-                label={section.title}
-              />
+          summary={
+            foldedClosed ? (
+              <FoldedReportSummary slot={slot}>
+                {/* A section that loads on opening has no digest yet. */}
+                <FoldedFactsSummary
+                  entity={entity}
+                  record={record}
+                  fields={
+                    page.sections.find(({ id: key }) => key === section.id)
+                      ?.loadOnOpen?.summary ?? []
+                  }
+                  none={null}
+                />
+              </FoldedReportSummary>
             ) : null
+          }
+          actions={
+            <>
+              {body.explains ? (
+                <WhyValue
+                  entity={entity}
+                  id={id}
+                  field={body.explains}
+                  resolution={fieldEnvelopeFor(record, body.explains)}
+                  label={section.title}
+                />
+              ) : null}
+              <ViewAll {...props} />
+            </>
           }
         >
           <EntityReportSlot
@@ -620,6 +633,7 @@ export function PageSection<E extends GenericDetailEntity>(
             id={id}
             record={record}
             entity={entity}
+            limit={rows}
           />
         </Frame>
       );

@@ -314,6 +314,31 @@ describe("Run detail reports", () => {
     expect(nextRows[0]?.detail?.text).toContain("synthetic-new-work");
   });
 
+  it("lists only unfinished work as open", async () => {
+    const { run, id } = await startRun();
+    await getDb(ctx.db)
+      .insert(runOperation)
+      .values(
+        (["started", "completed", "failed"] as const).map((state, index) => ({
+          runId: run.id,
+          operationId: `synthetic-${state}`,
+          kind: "synthetic_work",
+          inputFingerprint: String(index).repeat(64),
+          startedAt: new Date(Date.UTC(2026, 8, 20, 0, 0, index)),
+          state,
+        })),
+      );
+    const { blocks } = await buildEntityReport(ctx.db, {
+      slot: "run.open-work",
+      scope: { kind: "record", id },
+    });
+    expect(
+      blocks.flatMap((block) =>
+        block.kind === "table" ? block.rows.map((row) => row.id) : [],
+      ),
+    ).toEqual(["operation:synthetic-started"]);
+  });
+
   it("keeps paged Run cursors and reads updated status on the next request", async () => {
     const { run, id, vendor } = await startRun();
     await getDb(ctx.db)

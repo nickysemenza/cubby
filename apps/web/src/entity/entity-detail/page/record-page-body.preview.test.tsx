@@ -26,6 +26,7 @@ import { implemented } from "~/entity/presentation-coverage";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { mock } from "~/lib/test/mock-schema";
 import { recordPageActionStates } from "~/server/generic/actions/entity-action-states";
+import { KeyNumbers } from "~/ui/domain/key-numbers";
 
 import {
   type DetailSlotComponent,
@@ -734,6 +735,84 @@ it("draws one record on a page and in an inspector without sharing ids", async (
   );
   const ids = [...document.querySelectorAll("[id]")].map(({ id }) => id);
   expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+});
+
+it("sends an inspector's tab and Activity links to the record's full page", async () => {
+  answers["auditLog.list"] = () => ({
+    entries: [
+      {
+        entryKey: "change-1",
+        entityKind: "productCategory",
+        entityId: FULL,
+        canonicalEntityId: null,
+        entityName: "Synthetic fittings",
+        displayImage: null,
+        action: "update",
+        changes: {},
+        references: {},
+        userId: "synthetic-user",
+        channel: "system",
+        oauthClient: null,
+        device: null,
+        runId: null,
+        createdAt: new Date(),
+        user: null,
+        writeSource: null,
+      },
+    ],
+  });
+  open(fullCategory(), "inspector");
+  const at = () => {
+    const { pathname, hash } = harness.router.state.location;
+    return `${pathname}#${hash}`;
+  };
+  await screen.findByRole("table", { name: /Elbows/u });
+  await userEvent.click(screen.getByRole("button", { name: /^\d+ more$/u }));
+  await waitFor(() => expect(at()).toContain(`${FULL}#tab:catalog`));
+
+  await userEvent.click(
+    screen.getByRole("button", { name: "How Cubby knows this" }),
+  );
+  const changed = await waitFor(() => {
+    const link = document.querySelector<HTMLAnchorElement>(
+      "[data-record-changed]",
+    );
+    if (!link) throw new Error("No latest change");
+    return link;
+  });
+  expect(changed.getAttribute("href")).toContain(`${FULL}#activity`);
+  await userEvent.click(changed);
+  await waitFor(() => expect(at()).toContain(`${FULL}#activity`));
+});
+
+it("keeps links beside a figure that jumps clickable", async () => {
+  const jump = vi.fn();
+  const visit = vi.fn();
+  render(
+    <KeyNumbers
+      layout="column"
+      label="Totals"
+      items={[
+        {
+          label: "On hand",
+          value: "3",
+          onSelect: jump,
+          context: (
+            <button type="button" onClick={visit}>
+              Synthetic shelf
+            </button>
+          ),
+        },
+      ]}
+    />,
+  );
+  await userEvent.click(
+    screen.getByRole("button", { name: "Synthetic shelf" }),
+  );
+  expect(visit).toHaveBeenCalledTimes(1);
+  expect(jump).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: /On hand/u }));
+  expect(jump).toHaveBeenCalledTimes(1);
 });
 
 it("offers retry on a failed figure and keeps stale data visible on refetch error", async () => {
@@ -1455,6 +1534,63 @@ const changePage = (input: unknown) => {
     ...(second ? {} : { nextCursor: "synthetic-next" }),
   };
 };
+
+it("lists a report's first rows and leaves the rest to its full view", async () => {
+  editSection("subcategories", (entry) => ({
+    ...entry,
+    title: "Synthetic stock",
+    limit: 6,
+    draws: ["report:product.labels"],
+    body: { kind: "report", report: "product.labels", explains: null },
+  }));
+  answers["entityReport.getMany"] = () => ({
+    reports: [
+      {
+        slot: "product.labels",
+        report: {
+          blocks: [
+            { kind: "note", text: "Synthetic verdict" },
+            {
+              kind: "records",
+              presentation: "timeline",
+              empty: "",
+              rows: Array.from({ length: 8 }, (_, index) => ({
+                entity: null,
+                id: null,
+                title: `Synthetic stage ${index + 1}`,
+                trailing: null,
+              })),
+            },
+            {
+              kind: "records",
+              empty: "",
+              rows: Array.from({ length: 9 }, (_, index) => ({
+                entity: null,
+                id: null,
+                title: `Synthetic item ${index + 1}`,
+                trailing: null,
+              })),
+            },
+          ],
+        },
+      },
+    ],
+  });
+  open(fullCategory());
+  const stock = () => within(section("subcategories"));
+  await stock().findByText("Synthetic item 6");
+  expect(stock().queryByText("Synthetic item 7")).toBeNull();
+  // The last stage of a pipeline is often the one with its command.
+  expect(stock().getByText("Synthetic stage 8")).toBeVisible();
+  // A search over part of a list would miss the rest.
+  expect(stock().queryByRole("searchbox")).toBeNull();
+  await userEvent.click(
+    stock().getByRole("button", { name: "View all synthetic stock" }),
+  );
+  await stock().findByText("Synthetic item 9");
+  expect(stock().getByText("Synthetic verdict")).toBeVisible();
+  expect(selected()).toMatch(/^Synthetic stock/u);
+});
 
 it("clears a paged report's failed first read once Retry works", async () => {
   pagedReport();

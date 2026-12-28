@@ -88,6 +88,16 @@ export const syntheticPage = (
 ) =>
   resolveRecordPage({
     ...FACTS,
+    // The invented record borrows real slots: whatever its page names is its own.
+    reports: [
+      ...new Set(
+        [
+          ...JSON.stringify(sections).matchAll(
+            /"(?:report:)?([a-zA-Z]+\.[a-z-]+)"/gu,
+          ),
+        ].map(([, slot]) => slot!),
+      ),
+    ],
     ...facts,
     sections: schemas.sections
       .parse(sections)

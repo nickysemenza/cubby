@@ -14,3 +14,19 @@ export function serverActionState(row: unknown, verb: string) {
     ? parsed.data.actions.find((action) => action.id === verb)
     : undefined;
 }
+
+/**
+ * Why the server refuses `verb` on any of these rows, or null. A row whose
+ * read carries no answer is not refused: the command checks again itself.
+ */
+export function serverRefusal(
+  rows: readonly unknown[],
+  verb: string,
+): string | null {
+  for (const row of rows) {
+    const state = serverActionState(row, verb);
+    if (state?.enabled === false)
+      return state.reason ?? "Not available for this record.";
+  }
+  return null;
+}

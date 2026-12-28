@@ -45,13 +45,18 @@ import { Stack } from "~/ui/surfaces/stack";
 import { DetailAction, reportDetailActionsFor } from "./detail-action-bar";
 import { useReportSectionLoad } from "./detail-slots";
 import {
+  PageLoadsProvider,
+  type SharedReportEntry,
   usePageReport,
   usePageSectionReporter,
+  usePublishedPageLoads,
 } from "./page/page-loads-context";
 import { PageNotice } from "./page/page-notice";
 import { RecordsBlockView, RecordsDetailActions } from "./records-block";
 import { ReportVerb, ReportRefLink } from "./records-ledger";
 import { reportIsEmpty } from "./report-empty";
+import { reportFailureOf } from "./report-failure";
+import { isCutTo } from "./report-limit";
 
 type RecordReportInput = Omit<EntityReportInput, "scope"> & { id: string };
 
@@ -316,8 +321,11 @@ export function ReportBlocks({
   recordsList,
   scope,
   raiseWarnings = false,
+  limit = null,
 }: {
   scope?: string;
+  /** Rows each list shows before the section's View all. */
+  limit?: number | null;
   /** Show a strong warning note with the page's notices instead of inside the section. */
   raiseWarnings?: boolean;
   slot?: EntityReportInput["slot"];
@@ -429,6 +437,7 @@ export function ReportBlocks({
                 record={record}
                 entity={entity}
                 list={recordsList?.(block)}
+                limit={isCutTo(block, limit) ? limit : null}
               />
             );
           case "schedule":
@@ -548,6 +557,7 @@ function useReportBlocks(
   input: RecordReportInput,
   status: string | undefined,
   nested: boolean,
+  limit: number | null,
 ) {
   const client = useQueryClient();
   const shared = usePageReport(input.slot);
@@ -575,9 +585,28 @@ function useReportBlocks(
     }),
     enabled: !useShared && !batched,
   });
-  const report = useShared
-    ? shared.report
-    : batch.data?.reports.find((entry) => entry.slot === input.slot)?.report;
+  const batchFailure = batched ? reportFailureOf(batch.data, input.slot) : null;
+  const read: SharedReportEntry = useShared
+    ? shared
+    : batched
+      ? {
+          isPending: batch.isPending,
+          isError: batch.isError || batchFailure !== null,
+          isSuccess: batch.isSuccess && batchFailure === null,
+          error: batch.error ?? batchFailure,
+          report: batch.data?.reports.find((entry) => entry.slot === input.slot)
+            ?.report,
+          refetch: () => void batch.refetch(),
+        }
+      : {
+          isPending: paged.isPending,
+          isError: paged.isError,
+          isSuccess: paged.isSuccess,
+          error: paged.error,
+          report: undefined,
+          refetch: () => void paged.refetch(),
+        };
+  const { isPending, isError, error, refetch, report } = read;
   const serverStatus = report?.status;
   const syncRunStatus = batchGroup?.syncRunStatus ?? false;
   useEffect(() => {
@@ -587,26 +616,8 @@ function useReportBlocks(
     useShared || batched
       ? (report?.blocks ?? [])
       : mergePages(paged.data?.pages ?? []);
-  const loaded = useShared
-    ? shared.isSuccess
-    : batched
-      ? batch.isSuccess
-      : paged.isSuccess;
-  const isError = useShared
-    ? shared.isError
-    : batched
-      ? batch.isError
-      : paged.isError;
-  const isPending = useShared
-    ? shared.isPending
-    : batched
-      ? batch.isPending
-      : paged.isPending;
-  const error = useShared ? shared.error : batched ? batch.error : paged.error;
-  const refetch = useShared
-    ? shared.refetch
-    : () => void (batched ? batch.refetch() : paged.refetch());
-  const isEmpty = loaded && !isError && reportIsEmpty(blocks);
+  const isCut = blocks.some((block) => isCutTo(block, limit));
+  const isEmpty = read.isSuccess && !isError && reportIsEmpty(blocks);
 
   // Self-report paged reports to the enclosing PageSection so planning stays accurate.
   const sectionReporter = usePageSectionReporter();
@@ -624,7 +635,7 @@ function useReportBlocks(
             ? { state: "empty" }
             : {
                 state: "ready",
-                hasMore: paged.hasNextPage,
+                hasMore: paged.hasNextPage || isCut,
                 error: isError ? error : undefined,
                 retry: isError ? refetch : undefined,
               },
@@ -638,7 +649,7 @@ function useReportBlocks(
     blocks,
     handledFailure: !nested && sectionReporter?.handledFailure === true,
     more:
-      !useShared && !batched && paged.hasNextPage
+      !useShared && !batched && paged.hasNextPage && !isCut
         ? {
             pending: paged.isFetchingNextPage,
             load: () => void paged.fetchNextPage(),
@@ -660,8 +671,11 @@ export function EntityReportSlot({
   status,
   nested = false,
   raiseWarnings,
+  limit = null,
   ...input
 }: RecordReportInput & {
+  /** Rows each list shows before the section's View all; null shows every row. */
+  limit?: number | null;
   /** Show a strong warning note with the page's notices instead of inside the section. */
   raiseWarnings?: boolean;
   record?: object;
@@ -671,7 +685,7 @@ export function EntityReportSlot({
   /** Drawn inside another section: an empty report must not hide that section. */
   nested?: boolean;
 }) {
-  const query = useReportBlocks(input, status, nested);
+  const query = useReportBlocks(input, status, nested, limit);
   // The slot's own verbs (attach, analyze, validate) stay available while the rows load or fail.
   const verbs = record === undefined ? [] : slotActionsOf(input.slot);
   return (
@@ -709,6 +723,7 @@ export function EntityReportSlot({
               entity={entity}
               recordsList={recordsList}
               raiseWarnings={raiseWarnings}
+              limit={limit}
             />
           ) : null}
           {query.more ? (
@@ -729,14 +744,26 @@ export function EntityReportSlot({
   );
 }
 
-/** Header reads share the section's cache and the Run's existing batched poll. */
-export function ReportDetailActions({
+/** The header's commands come from the report the page below it has read. */
+export function ReportDetailActions(
+  props: RecordReportInput & { status?: string; record?: object },
+) {
+  const loads = usePublishedPageLoads();
+  if (loads === undefined) return <ReportCommands {...props} />;
+  return loads === null ? null : (
+    <PageLoadsProvider value={loads}>
+      <ReportCommands {...props} />
+    </PageLoadsProvider>
+  );
+}
+
+function ReportCommands({
   slot,
   id,
   status,
   record,
 }: RecordReportInput & { status?: string; record?: object }) {
-  const query = useReportBlocks({ slot, id }, status, true);
+  const query = useReportBlocks({ slot, id }, status, true, null);
   const placement = reportDetailActionsFor(slot);
   return (
     <>

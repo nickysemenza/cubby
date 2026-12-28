@@ -27,7 +27,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { chunk } from "es-toolkit";
+import { chunk, partition } from "es-toolkit";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
@@ -49,6 +49,8 @@ import { connectedViews, type ReadLoad } from "../plan/plan-detail-page";
 import { recordPhotos } from "../record-photos";
 import { connectionsPreviewOptions } from "../record-relations";
 import { reportIsEmpty } from "../report-empty";
+import { reportFailureOf } from "../report-failure";
+import { isCutTo } from "../report-limit";
 import { LIVE_REPORT_POLL_MS, syncRecordStatus } from "../report-slot";
 import type {
   PageLoadsContextValue,
@@ -140,14 +142,26 @@ const reportedToReadLoad = (report: StoredSectionReport): ReadLoad => {
   const empty = report.state === "empty" || report.count === 0;
   if (report.state === "error" || (empty && report.hasError))
     return { state: "error", hasMore: report.hasMore };
-  if (empty) return { state: "empty" };
+  if (empty && report.hasMore !== true) return { state: "empty" };
   return {
     state: "ready",
-    count: report.count,
-    hasMore: report.hasMore,
+    ...listedCount(report.count, report.hasMore),
     error: report.hasError || undefined,
   };
 };
+
+/**
+ * A table can list more than its own count: descendants' rows under a record
+ * with none of its own. That count of 0 stays, so View all does too.
+ */
+const listedCount = (
+  count: number | undefined,
+  hasMore: boolean | undefined,
+) => ({
+  count,
+  hasMore,
+  ...(count === 0 && hasMore === true ? { kept: true } : {}),
+});
 
 /**
  * What a section last said about its own read, after `next`. A replacement
@@ -192,6 +206,8 @@ export function mergeSectionReport(
  * How far every read behind a record page has got, in the terms the planner
  * uses, and how to try a failed one again. Each output names one query shared
  * by planning and drawing, so counts, figures and sections never disagree.
+ * A `loadOnOpen` section's reports are pending until it is open, which keeps
+ * the closed section in place.
  */
 export function usePageLoads<E extends GenericDetailEntity>({
   entity,
@@ -200,6 +216,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
   surface,
   quality,
   operations,
+  isOpen,
 }: {
   entity: E;
   record: DetailRecordOf<E>;
@@ -207,6 +224,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
   surface: PageSurface;
   quality: DataQuality | null | undefined;
   operations: PageOperations;
+  /** Whether the member has a section's fold or tab open. */
+  isOpen: (sectionId: string) => boolean;
 }) {
   const queryClient = useQueryClient();
   const hydrated = useHydrated();
@@ -290,29 +309,67 @@ export function usePageLoads<E extends GenericDetailEntity>({
     })),
   });
 
-  const allReportSlots = suffixes(owned, "report:").map((slot): ReportSlot =>
-    reportSlot.parse(slot),
+  const reportSlotsOf = (outputs: Iterable<OutputKey>): ReportSlot[] =>
+    suffixes(outputs, "report:").map((slot) => reportSlot.parse(slot));
+  const outputsOf = (section: ResolvedSection): OutputKey[] => [
+    ...sectionShows(page, section, surface),
+    ...section.reads,
+  ];
+  // Closed evidence loads beside the rest, not with it, so a slow report there
+  // holds nothing up. What grows with the record's history waits to be opened.
+  const [onOpening, withPage] = partition(
+    sections,
+    ({ loadOnOpen }) => loadOnOpen !== null,
   );
-  const reportBatches = chunkReportSlots(allReportSlots);
+  const [aside, first] = partition(
+    withPage,
+    ({ weight, folded, tab }) => weight === "evidence" && (folded || tab),
+  );
+  const anyOpen = (group: readonly ResolvedSection[]) =>
+    group.some((section) => isOpen(section.id));
+  const batched = new Set<ReportSlot>();
+  const reportBatches = [
+    { group: first, reads: true, polls: true },
+    { group: aside, reads: true, polls: anyOpen(aside) },
+    ...onOpening.map((section) => ({
+      group: [section],
+      reads: isOpen(section.id),
+      polls: isOpen(section.id),
+    })),
+  ].flatMap(({ group, reads, polls }, index) => {
+    const slots = reportSlotsOf(group.flatMap(outputsOf)).filter(
+      (slot) => !batched.has(slot),
+    );
+    for (const slot of slots) batched.add(slot);
+    return chunkReportSlots(slots).map((chunked) => ({
+      slots: chunked,
+      reads,
+      polls,
+      /** Read for the page itself, so its run status is current. */
+      first: index === 0,
+      onOpening: index > 1,
+    }));
+  });
   const useReportSetting =
     useEntityWebPlugin(entity)?.useReportSetting ?? useNoReportSetting;
   // SAFETY: the plugin registered for `entity` reads that entity's record.
   const setting = useReportSetting(record as never);
   const pollReports = entity === "run";
   const reportBatchQueries = useQueries({
-    queries: reportBatches.map((wanted) => ({
-      ...entityReport.getMany.queryOptions({ id, slots: wanted, setting }),
-      enabled: hydrated,
-      refetchInterval: pollReports
-        ? (state: {
-            state: {
-              data?: { reports: readonly { report: { live?: boolean } }[] };
-            };
-          }) =>
-            state.state.data?.reports.some((entry) => entry.report.live)
-              ? LIVE_REPORT_POLL_MS
-              : false
-        : false,
+    queries: reportBatches.map(({ slots, reads, polls }) => ({
+      ...entityReport.getMany.queryOptions({ id, slots, setting }),
+      enabled: hydrated && reads,
+      refetchInterval:
+        pollReports && polls
+          ? (state: {
+              state: {
+                data?: { reports: readonly { report: { live?: boolean } }[] };
+              };
+            }) =>
+              state.state.data?.reports.some((entry) => entry.report.live)
+                ? LIVE_REPORT_POLL_MS
+                : false
+          : false,
     })),
   });
 
@@ -323,7 +380,10 @@ export function usePageLoads<E extends GenericDetailEntity>({
       : undefined;
   const batchServerStatus = pollReports
     ? reportBatchQueries
-        .flatMap((query) => query.data?.reports ?? [])
+        // A closed section's last read can hold a status the run has left.
+        .flatMap((query, index) =>
+          reportBatches[index]?.first ? (query.data?.reports ?? []) : [],
+        )
         .find((entry) => entry.report.status !== undefined)?.report.status
     : undefined;
   useEffect(() => {
@@ -333,8 +393,8 @@ export function usePageLoads<E extends GenericDetailEntity>({
   }, [pollReports, queryClient, id, batchServerStatus, shownStatus]);
 
   const batchIndexBySlot = new Map<ReportSlot, number>();
-  reportBatches.forEach((batch, index) => {
-    for (const slot of batch) batchIndexBySlot.set(slot, index);
+  reportBatches.forEach(({ slots }, index) => {
+    for (const slot of slots) batchIndexBySlot.set(slot, index);
   });
 
   const gaps = gapOutputs(page, quality);
@@ -381,6 +441,13 @@ export function usePageLoads<E extends GenericDetailEntity>({
     return owner === undefined ? undefined : reported[owner];
   };
 
+  /** Rows a report section lists on the overview. */
+  const reportLimit = (output: OutputKey): number | null => {
+    const owner = ownerSectionByOutput.get(output);
+    const section = sections.find(({ id: key }) => key === owner);
+    return section?.body.kind === "report" ? section.limit : null;
+  };
+
   const relationLoad = (relation: string): ReadLoad | undefined => {
     const output = `relation:${relation}` as const;
     const selfReported = reportedFor(output);
@@ -395,7 +462,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
         // The graph owns the count; the table adds its overflow and failure.
         return {
           ...base,
-          hasMore: selfReported.hasMore,
+          ...listedCount(base.count, selfReported.hasMore),
           error: base.error || selfReported.hasError || undefined,
         };
       }
@@ -450,10 +517,19 @@ export function usePageLoads<E extends GenericDetailEntity>({
           return (
             query &&
             resolveQueryLoad(query, (data) => {
+              if (reportFailureOf(data, parsed.data)) return { state: "error" };
               const report = data.reports.find(
                 ({ slot }) => slot === key,
               )?.report;
               if (report && !reportIsEmpty(report.blocks))
+                return {
+                  state: "ready",
+                  hasMore: report.blocks.some((block) =>
+                    isCutTo(block, reportLimit(output)),
+                  ),
+                };
+              // It was opened to be read, so it stays and says it is empty.
+              if (reportBatches[batchIndex]?.onOpening)
                 return { state: "ready" };
               return {
                 state: "empty",
@@ -513,7 +589,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
     );
   };
 
-  /** The query behind an output that can fail. */
+  /** The query behind an output that can fail as a whole. */
   const queryOf = (output: OutputKey) => {
     if (viaPreview.has(output)) return preview;
     if (output.startsWith("relation:")) {
@@ -535,17 +611,29 @@ export function usePageLoads<E extends GenericDetailEntity>({
     return undefined;
   };
 
+  /** What failed behind an output: its whole read, or this one report of it. */
+  const errorOf = (output: OutputKey): Error | null => {
+    const query = queryOf(output);
+    if (query?.isError) return query.error;
+    const slot = reportSlot.safeParse(output.replace("report:", ""));
+    const index = slot.success ? batchIndexBySlot.get(slot.data) : undefined;
+    return index === undefined || !slot.success
+      ? null
+      : reportFailureOf(reportBatchQueries[index]?.data, slot.data);
+  };
+
   const reportOf = (slot: ReportSlot): SharedReportEntry | undefined => {
     const batchIndex = batchIndexBySlot.get(slot);
     if (batchIndex === undefined) return undefined;
     const query = reportBatchQueries[batchIndex];
     if (!query) return undefined;
     const entry = query.data?.reports.find((item) => item.slot === slot);
+    const failure = reportFailureOf(query.data, slot);
     return {
       isPending: query.isPending,
-      isError: query.isError,
-      isSuccess: query.isSuccess,
-      error: query.error,
+      isError: query.isError || failure !== null,
+      isSuccess: query.isSuccess && failure === null,
+      error: query.error ?? failure,
       report: entry?.report,
       refetch: () => void query.refetch(),
     };
@@ -591,9 +679,11 @@ export function usePageLoads<E extends GenericDetailEntity>({
     context,
     /** What failed among `outputs`, ready for a section's or figure's retry. */
     failureOf: (outputs: readonly OutputKey[]) => {
-      const failedQueries = [
-        ...new Set(outputs.map(queryOf).filter((query) => query?.isError)),
-      ];
+      const failed = outputs.flatMap((output) => {
+        const error = errorOf(output);
+        return error === null ? [] : [{ error, query: queryOf(output) }];
+      });
+      const failedQueries = [...new Set(failed.map(({ query }) => query))];
       const failedSections = [
         ...new Set(
           outputs
@@ -609,7 +699,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
         return null;
       }
       const error =
-        failedQueries[0]?.error ??
+        failed[0]?.error ??
         reported[failedSections[0] ?? ""]?.error ??
         new Error("Failed to load");
       return {

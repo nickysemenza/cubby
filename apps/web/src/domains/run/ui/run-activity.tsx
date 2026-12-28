@@ -9,6 +9,7 @@ import {
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
+import { useRecordReport } from "~/entity/entity-detail/page/record-report";
 import { EntityReportSlot } from "~/entity/entity-detail/report-slot";
 import { cursorQueryOptions } from "~/integrations/tanstack-query/cursor-query-options";
 import { auditLog } from "~/integrations/tanstack-query/generated/domains/auditLog.gen";
@@ -23,8 +24,6 @@ import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Stack } from "~/ui/surfaces/stack";
-
-import { useRunReport } from "./run-report";
 
 const SOURCE_LABEL: Readonly<Record<string, string>> = {
   run: "Run log",
@@ -98,16 +97,17 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
   const retry = () => void changes.refetch();
   useReportSectionLoad(
     place,
-    changes.isError
-      ? { state: "error", error: changes.error, retry }
-      : changes.isPending
-        ? { state: "pending" }
-        : entries.length === 0
-          ? { state: "empty", count: 0 }
-          : { state: "ready", hasMore: changes.hasNextPage },
+    entries.length > 0
+      ? // The list keeps what it loaded and shows a failed refresh itself.
+        { state: "ready", hasMore: changes.hasNextPage }
+      : changes.isError
+        ? { state: "error", error: changes.error, retry }
+        : changes.isPending
+          ? { state: "pending" }
+          : { state: "empty", count: 0 },
   );
-  // The section's frame shows the failure and its Retry.
-  if (changes.isError) return null;
+  // With nothing loaded, the section's frame shows the failure and its Retry.
+  if (changes.isError && entries.length === 0) return null;
   return <AuditLogList runId={record.id} limit={CHANGES_PAGE_SIZE} />;
 };
 
@@ -116,7 +116,7 @@ export const RunChanges: DetailSlotComponent<"run"> = ({ record, place }) => {
  * of event count and errors.
  */
 export function RunSystemLog({ runId }: { runId: string }) {
-  const log = useRunReport("run.import-debug-log", runId);
+  const log = useRecordReport("run.import-debug-log", runId);
   const [allLogRows, setAllLogRows] = useState(false);
 
   const folded = useMemo(
@@ -232,7 +232,7 @@ export function RunSystemLog({ runId }: { runId: string }) {
  * state and last error. A kind of run that records neither has no fold.
  */
 export function RunWorkStates({ runId }: { runId: string }) {
-  const report = useRunReport("run.diagnostics", runId);
+  const report = useRecordReport("run.diagnostics", runId);
   const count = report.blocks.reduce(
     (sum, block) => sum + (block.kind === "table" ? block.rows.length : 0),
     0,

@@ -212,6 +212,13 @@ const TONE_TEXT = {
   muted: "text-muted-foreground",
 } as const satisfies Record<RecordTone, string>;
 
+/**
+ * What sits beside a figure that jumps: its links and popovers stay above the
+ * jump, which covers the whole figure, and a click between them still jumps.
+ */
+const ABOVE_JUMP =
+  "pointer-events-none relative z-10 [&_:is(a,button,[role=button])]:pointer-events-auto";
+
 const CELL_CLASS = "min-w-0 border-t border-s border-border px-3 py-2.5";
 const GLANCE_CELL_CLASS =
   "min-w-0 border-t border-s border-border px-2.5 py-1.5";
@@ -265,14 +272,21 @@ function StripNumber({ item, glance }: { item: KeyNumber; glance: boolean }) {
             <span className="min-w-0">
               <Value item={item} labelId={labelId} />
             </span>
-            <span className="mb-1 min-w-0">{item.spark}</span>
+            <span className={cn("mb-1 min-w-0", item.onSelect && ABOVE_JUMP)}>
+              {item.spark}
+            </span>
           </span>
         ) : (
           <Value item={item} labelId={labelId} />
         )}
       </dd>
       {item.context != null && (
-        <dd className="min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground">
+        <dd
+          className={cn(
+            "min-w-0 text-xs/4.5 wrap-anywhere text-muted-foreground",
+            item.onSelect && ABOVE_JUMP,
+          )}
+        >
           {item.context}
         </dd>
       )}
@@ -317,6 +331,7 @@ function ColumnNumber({ item }: { item: KeyNumber }) {
           className={cn(
             "col-span-2 mt-1 flex min-w-0 items-end gap-3 text-xs/4.5 text-muted-foreground",
             item.spark != null ? "justify-between" : "justify-end",
+            item.onSelect && ABOVE_JUMP,
           )}
         >
           {item.spark != null ? (

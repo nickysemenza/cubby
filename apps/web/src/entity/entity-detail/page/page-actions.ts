@@ -85,7 +85,7 @@ export function executePageAddAction({
   registeredActions,
   onOpenSection,
   onTriggerCreate,
-  onTriggerDescendants,
+  onIncludeDescendants,
 }: {
   item: Extract<MoreItem, { kind: "add" }>;
   record: EntityActionRow;
@@ -94,7 +94,7 @@ export function executePageAddAction({
   onOpenSection: (sectionId: string) => void;
   /** Opens the revealed section's own Add. */
   onTriggerCreate: (sectionId: string) => void;
-  onTriggerDescendants: (sectionId: string) => void;
+  onIncludeDescendants: (sectionId: string) => void;
 }) {
   if (item.actions.includes("edit") && onEdit !== null) {
     onOpenSection(item.id);
@@ -117,7 +117,7 @@ export function executePageAddAction({
     return;
   }
   if (item.actions.includes("include-descendants"))
-    onTriggerDescendants(item.id);
+    onIncludeDescendants(item.id);
   // A section's own verb (match a statement) waits in the section it opens.
   onOpenSection(item.id);
 }

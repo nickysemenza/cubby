@@ -363,8 +363,8 @@ type EntityRelationTableProps = {
   overviewLimit?: number | null;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
-  /** Rows from deeper levels too, for a caller with its own switch. */
-  descendants?: boolean;
+  /** Whether rows from deeper levels show too: one switch for every view of the section. */
+  descendants?: { included: boolean; setIncluded: (include: boolean) => void };
   /**
    * Opens on the declared columns alone; quality, stage and preview columns
    * wait in the column menu of the full view.
@@ -574,21 +574,23 @@ function FirstReadReport({
 function useRelationSectionReport({
   list,
   directCount,
+  widened,
   overviewLimit,
   active,
 }: {
   list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
   directCount: number | undefined;
+  /** Descendants' rows are listed too: they overflow the section without joining its count. */
+  widened: boolean;
   overviewLimit: number | null;
   active: boolean;
 }) {
   const sectionReporter = usePageSectionReporter();
   const hasNextPage = list.workbench.infiniteScroll.hasNextPage;
+  const listed = widened ? list.totalCount : directCount;
   const listOverflow =
     hasNextPage ||
-    (overviewLimit !== null &&
-      directCount !== undefined &&
-      directCount > overviewLimit);
+    (overviewLimit !== null && listed !== undefined && listed > overviewLimit);
   const { isLoading, error, refreshControls } = list.workbench;
   const retry = () => void refreshControls.onRefresh();
   const load =
@@ -598,7 +600,7 @@ function useRelationSectionReport({
         ? ({ state: "pending" } as const)
         : error && list.data.length === 0
           ? ({ state: "error", error, retry } as const)
-          : directCount === 0 && !error
+          : listed === 0 && !error
             ? ({ state: "empty", count: 0 } as const)
             : ({
                 state: "ready",
@@ -622,7 +624,7 @@ function LiveEntityRelationTable({
   emptyLabel,
   overviewLimit = null,
   expectedRows,
-  descendants = false,
+  descendants,
   declaredOnly = false,
   fillViewport = false,
   operations = productionOperations,
@@ -635,11 +637,7 @@ function LiveEntityRelationTable({
     plan.source,
     purchasedRelation,
   )?.purchasedRelationCell;
-  const [includeDescendants, setIncludeDescendants] = useState(false);
-  const canIncludeDescendants = fillViewport && plan.subtree !== null;
-  const subtree =
-    plan.subtree !== null &&
-    (descendants || (canIncludeDescendants && includeDescendants));
+  const subtree = plan.subtree !== null && descendants?.included === true;
   const inspectRows = isBrowserRoutedEntity(target);
   const queryClient = useQueryClient();
   useEntityMetadata(target);
@@ -880,8 +878,9 @@ function LiveEntityRelationTable({
   useRelationSectionReport({
     list,
     directCount,
+    widened: subtree,
     overviewLimit,
-    active: !filtered && !subtree,
+    active: !filtered,
   });
   const reportTotal = sectionReporter?.reportTotal;
   // A filtered or widened table no longer adds up to the heading's count, and
@@ -958,8 +957,8 @@ function LiveEntityRelationTable({
                 overviewLimit={overviewLimit}
                 emptyLabel={emptyLabel}
                 descendants={
-                  canIncludeDescendants
-                    ? { included: subtree, setIncluded: setIncludeDescendants }
+                  fillViewport && plan.subtree !== null
+                    ? descendants
                     : undefined
                 }
               />
@@ -1103,7 +1102,7 @@ function RelationWorkbench({
   fillViewport: boolean;
   overviewLimit: number | null;
   emptyLabel?: string;
-  descendants?: { included: boolean; setIncluded: (include: boolean) => void };
+  descendants?: EntityRelationTableProps["descendants"];
 }) {
   const {
     preview,

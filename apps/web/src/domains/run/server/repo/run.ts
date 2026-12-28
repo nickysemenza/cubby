@@ -178,25 +178,23 @@ const runRead = {
       }
 
       if (fallbackRunIds.length > 0) {
+        // A run that filed exactly one purchase was about it; the others are only counted.
         const linked = await unwrapDb(db)
-          .select({ id: purchaseTable.id, runId: purchaseTable.runId })
+          .select({
+            runId: purchaseTable.runId,
+            id: sql<string>`min(${purchaseTable.id}::text)`,
+          })
           .from(purchaseTable)
           .where(
             and(
               inArray(purchaseTable.runId, fallbackRunIds),
               notDeleted(purchaseTable),
             ),
-          );
-        const byRun = new Map<string, string[]>();
-        for (const item of linked) {
-          if (!item.runId) continue;
-          const list = byRun.get(item.runId) ?? [];
-          list.push(item.id);
-          byRun.set(item.runId, list);
-        }
-        for (const [runId, ids] of byRun) {
-          if (ids.length === 1) targetUuidByRun.set(runId, ids[0]!);
-        }
+          )
+          .groupBy(purchaseTable.runId)
+          .having(sql`count(*) = 1`);
+        for (const { runId, id } of linked)
+          if (runId) targetUuidByRun.set(runId, id);
       }
 
       if (targetCodeByRun.size > 0) {

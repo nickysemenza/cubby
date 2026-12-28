@@ -378,7 +378,8 @@ export function useRunConsoleData(
       limit: 1,
       includeTimeline,
     }),
-    enabled: Boolean(run),
+    // Only Telemetry draws usage; the other sections must not poll for it.
+    enabled: includeTimeline && Boolean(run),
     refetchInterval: (query) =>
       paused
         ? false

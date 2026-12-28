@@ -69,10 +69,12 @@ export const reportBindings = {
         execution.request.db,
         await execution.read(purchaseId),
         settlement!,
-        bankAgreesWithPaperwork(
-          reconciliation!,
-          settlement!.financialReconciliation.delta,
-        ),
+        // Only a reconciliation in this same request can have said the gap already.
+        reconciliation !== undefined &&
+          bankAgreesWithPaperwork(
+            reconciliation,
+            settlement!.financialReconciliation.delta,
+          ),
       ),
     };
   }),

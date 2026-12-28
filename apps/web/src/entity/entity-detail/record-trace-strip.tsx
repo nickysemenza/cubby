@@ -13,6 +13,8 @@ import { SourceStack, type SourceStackRow } from "~/ui/machinery/source-stack";
 import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 
+import { PageTargetLink } from "./page/page-target";
+
 type Hop = RecordTrace["hops"][number];
 
 /** Evidence and commerce records whose chain Trace walks eagerly in the rail. */
@@ -156,21 +158,14 @@ export function RecordTraceStrip({
           Trace
         </h3>
         <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
-          <a
-            href="#provenance"
+          <PageTargetLink
+            target="provenance"
+            onOpen={onSeeValues}
             data-trace-see-values
-            onClick={
-              onSeeValues
-                ? (event) => {
-                    event.preventDefault();
-                    onSeeValues();
-                  }
-                : undefined
-            }
             className="rounded-sm text-xs text-link outline-none hover:underline focus-visible:outline-2 focus-visible:outline-ring"
           >
             See values
-          </a>
+          </PageTargetLink>
           <Link
             to="/graph"
             search={{ source: entity, id }}

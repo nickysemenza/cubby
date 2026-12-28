@@ -58,7 +58,10 @@ export interface RecordPageFacts {
   }[];
   /** Connection views no single relation reaches: the vendors behind a category's products. */
   indirectViews?: readonly string[];
-  /** The entity's own report slots (`<entity>.<slot>`), without the operator view. */
+  /**
+   * The entity's own report slots (`<entity>.<slot>`) that answer for one
+   * record: neither the operator view nor a report over a collection.
+   */
   reports: readonly string[];
   /** Stored editable fields shown in detail, for `fields: "stored-updates"`. */
   storedUpdates: readonly string[];
@@ -192,6 +195,16 @@ export const resolveRecordPage = (
       if (!relations.has(key))
         fail(
           `${where} names relation ${key}, which ${entity} does not declare.`,
+        );
+    } else if (output.startsWith("report:")) {
+      const report = output.slice("report:".length);
+      if (!facts.reports.includes(report))
+        fail(
+          `${where} names report ${report}, which does not answer for one ${entity}. A page can only draw or read ${entity}'s own record reports${
+            facts.reports.length > 0
+              ? `: ${facts.reports.join(", ")}`
+              : "; it has none"
+          }.`,
         );
     }
   };
@@ -534,6 +547,17 @@ export const resolveRecordPage = (
       folded,
       selfReporting:
         "selfReporting" in section && section.selfReporting === true,
+      loadOnOpen: loadOnOpenOf(
+        section,
+        {
+          closed: folded || tab,
+          readsReport: [...drawn, ...reads].some(
+            (output) => output.startsWith("report:") && pageReads(output),
+          ),
+        },
+        (output) => checkOutput(output, quoted(section.id)),
+        fail,
+      ),
       tab,
       limit: defaultLimit(section, weight),
       empty: {
@@ -598,6 +622,7 @@ export const resolveRecordPage = (
         weight: strip ? "reference" : entry.weight,
         folded: false,
         selfReporting: false,
+        loadOnOpen: null,
         tab: entry.tab ?? false,
         limit:
           entry.id === "photos"
@@ -800,6 +825,23 @@ const checkSelfReporting = (
     fail(
       `${quoted(section.id)} sets selfReporting, but the page reads everything it draws. Delete it.`,
     );
+};
+
+/** Reading only on opening has to save a read, and its summary has to exist. */
+const loadOnOpenOf = (
+  section: CompiledSection,
+  { closed, readsReport }: { closed: boolean; readsReport: boolean },
+  checkField: (output: OutputKey) => void,
+  fail: (message: string) => never,
+): ResolvedSection["loadOnOpen"] => {
+  const declared = "loadOnOpen" in section ? section.loadOnOpen : undefined;
+  if (declared === undefined) return null;
+  if (!closed || !readsReport)
+    fail(
+      `${quoted(section.id)} sets loadOnOpen, but ${closed ? "the page loads no report for it" : "it starts open"}. Delete it.`,
+    );
+  for (const key of declared.summary) checkField(`field:${key}`);
+  return { summary: declared.summary };
 };
 
 /** Adding the first record, and counting descendants, still work at zero. */

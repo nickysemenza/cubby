@@ -558,7 +558,7 @@ export function ProductGroupSection({
 
   if (isEmpty) return null;
 
-  const headingId = `product-group-heading-${productId}`;
+  const headingId = place.anchor("group-heading");
 
   return (
     <section

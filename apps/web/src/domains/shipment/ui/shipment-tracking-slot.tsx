@@ -38,7 +38,6 @@ import type { RecordDotEmphasis } from "~/ui/domain/record-list";
 import { Alert, AlertDescription, AlertTitle } from "~/ui/primitives/alert";
 import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
-import { QueryError } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
@@ -427,9 +426,13 @@ export function ShipmentTrackingSlot({
     place,
     query.isPending
       ? { state: "pending" }
-      : query.isError
+      : query.data === undefined
         ? { state: "error", error: query.error, retry }
-        : { state: isEmpty ? "empty" : "ready" },
+        : {
+            state: isEmpty ? "empty" : "ready",
+            error: query.error ?? undefined,
+            retry: query.isError ? retry : undefined,
+          },
   );
 
   const status = parseDeliveryStatus(deliveryStatus);
@@ -437,9 +440,8 @@ export function ShipmentTrackingSlot({
   if (query.isPending) {
     return <LoadingLine label="Loading tracking…" />;
   }
-  if (query.isError) {
-    return <QueryError query={query} title="tracking evidence" />;
-  }
+  // The section's frame shows the failure and its Retry.
+  if (query.data === undefined) return null;
 
   return (
     <Stack gap="sm" className="min-w-0">

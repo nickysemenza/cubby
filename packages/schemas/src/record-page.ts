@@ -230,6 +230,12 @@ export interface ResolvedSection {
    * or hidden. Any other closed section mounts, and reads, when opened.
    */
   selfReporting: boolean;
+  /**
+   * Its reports grow with the record's history, so they are read only once it
+   * is opened. Until then it always shows, with `summary`'s fields in place of
+   * a digest. Null: they load with the page.
+   */
+  loadOnOpen: { summary: readonly string[] } | null;
   /** Always its own tab, never on the overview. */
   tab: boolean;
   /** Rows, tiles or lines on the overview; null is unlimited. */

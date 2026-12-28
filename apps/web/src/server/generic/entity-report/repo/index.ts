@@ -1,15 +1,21 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { entitySchema } from "@cubby/schemas/entity";
-import { isOperatorSlot } from "@cubby/schemas/entity-report";
 import type {
   EntityReportInput,
   EntityReportManyInput,
   EntityReportManyOut,
   EntityReportOut,
 } from "@cubby/schemas/entity-report";
+import {
+  isCollectionReport,
+  isOperatorSlot,
+} from "@cubby/schemas/entity-report-slots";
 
+import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";
+import { AppError } from "~/server/errors/app-error";
+import { reportServerError } from "~/server/errors/report-error";
 import {
   ReportExecution,
   reportDependency,
@@ -36,8 +42,8 @@ export async function buildEntityReport(
   if (input.scope.kind !== "record") {
     return withDigest(foldRepeatedRows(await buildCollectionReport(db, input)));
   }
-  if (input.slot === "task.briefing")
-    throw new Error("task.briefing does not support a record scope.");
+  if (isCollectionReport(input.slot))
+    throw new Error(`${input.slot} does not support a record scope.`);
   const execution = new ReportExecution({
     db,
     id: input.scope.id,
@@ -73,21 +79,46 @@ export async function buildEntityReports(
     actor,
     services,
   });
+  const slots = input.slots.map((slot) => {
+    if (isCollectionReport(slot))
+      throw new Error(`${slot} does not support a record scope.`);
+    return slot;
+  });
   // The execution memoizes shared dependencies by promise, so slots read
   // together overlap their queries and still return in request order.
-  const reports = await Promise.all(
-    input.slots.map(async (slot) => {
-      if (slot === "task.briefing")
-        throw new Error("task.briefing does not support a record scope.");
-      return {
-        slot,
-        report: withDigest(
-          foldRepeatedRows(await execution.read(await reportFor(slot))),
-        ),
-      };
-    }),
+  const settled = await Promise.allSettled(
+    slots.map(async (slot) => ({
+      slot,
+      report: withDigest(
+        foldRepeatedRows(await execution.read(await reportFor(slot))),
+      ),
+    })),
   );
-  return { reports };
+  const reports = settled.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value] : [],
+  );
+  const failed = settled.flatMap((result, index) =>
+    result.status === "rejected"
+      ? [{ slot: slots[index]!, error: result.reason as unknown }]
+      : [],
+  );
+  if (failed.length === 0) return { reports };
+  // Nothing was built: the record is missing or refused, which is one answer for the whole read.
+  if (reports.length === 0) throw failed[0]!.error;
+  return {
+    reports,
+    failures: failed.map(({ slot, error }) => ({
+      slot,
+      message:
+        (error instanceof AppError
+          ? error.message
+          : describeErrorCauses(error).causes.at(-1)?.message) ??
+        "The report could not be built",
+      sentryEventId: reportServerError(error, {
+        operation: `entityReport.getMany ${slot}`,
+      }),
+    })),
+  };
 }
 
 async function declaredBuilder(

@@ -513,6 +513,17 @@ describe("Changes tab on the Run page", () => {
     fireEvent.click(retry);
     expect(await within(changes).findByText(/Synthetic saw/u)).toBeVisible();
     expect(within(changes).queryByRole("button", { name: "Retry" })).toBeNull();
+    // A refresh that fails leaves the list the reader has.
+    fail = true;
+    await act(async () => {
+      await harness.queryClient.refetchQueries({
+        predicate: ({ queryKey }) => queryKey.includes("auditLog.list"),
+      });
+    });
+    expect(
+      await within(changes).findByRole("button", { name: "Retry" }),
+    ).toBeVisible();
+    expect(within(changes).getByText(/Synthetic saw/u)).toBeVisible();
     expect(reads.at(-1)).toMatchObject({ runId: currentRun.publicId });
     // The page declares the read this tab draws, not the unread report.
     const declared = entityMetadata(
@@ -630,6 +641,31 @@ describe("Run state and recovery on the page", () => {
     vi.spyOn(window, "fetch").mockImplementation(async () =>
       Response.json(null),
     );
+  });
+
+  it("lists every record a run changed beside the purchases it changed", async () => {
+    reports = {
+      "run.results": {
+        blocks: [
+          {
+            kind: "records",
+            title: "Records changed",
+            empty: "",
+            rows: [
+              {
+                entity: "product",
+                id: testShortcode("product", "changed-with-purchase"),
+                title: "Synthetic lamp",
+                trailing: null,
+              },
+            ],
+          },
+        ],
+      },
+    };
+    renderPage(makeRunDetail({ status: "completed", endedAt: at(0) }));
+    expect(await screen.findByText("Synthetic Store Order")).toBeVisible();
+    expect(await screen.findByText(/Synthetic lamp/u)).toBeVisible();
   });
 
   it("explains an erased retired run and offers no retry or restart", async () => {
