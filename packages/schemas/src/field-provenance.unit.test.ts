@@ -7,8 +7,7 @@ describe("isAdditiveForRecord", () => {
     expect(
       isAdditiveForRecord({
         kind: "direct",
-        table: "expenses",
-        column: "cost",
+        sources: [{ relation: null }],
       }),
     ).toBe(true);
   });
@@ -17,11 +16,7 @@ describe("isAdditiveForRecord", () => {
     expect(
       isAdditiveForRecord({
         kind: "derived",
-        formula: "subtotal + tax",
-        sources: [
-          { relation: null, table: "purchases", column: "subtotal" },
-          { relation: null, table: "purchases", column: "tax" },
-        ],
+        sources: [{ relation: null }],
       }),
     ).toBe(true);
   });
@@ -30,8 +25,7 @@ describe("isAdditiveForRecord", () => {
     expect(
       isAdditiveForRecord({
         kind: "derived",
-        formula: "sum(expenses.cost)",
-        sources: [{ relation: "expenses", table: "expenses", column: "cost" }],
+        sources: [{ relation: "expenses" }],
       }),
     ).toBe(false);
   });
