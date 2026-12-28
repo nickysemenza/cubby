@@ -424,7 +424,11 @@ function CustomPageSection<E extends GenericDetailEntity>(
             <SectionAdd
               section={section}
               request={create}
-              label={`Add ${entityRoster[create.entity].singular.toLocaleLowerCase()}`}
+              text={slot.createLabel}
+              label={
+                slot.createLabel ??
+                `Add ${entityRoster[create.entity].singular.toLocaleLowerCase()}`
+              }
               adding={adding}
               onAdding={onAdding}
             />
