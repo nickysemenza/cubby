@@ -1025,14 +1025,6 @@ struct RecordPageSectionView: View {
         }
         let openWorkSlots = visibleSlots.filter { $0 == .runOpenWork }
         let currentWorkSlots = visibleSlots.filter { $0 != .runOpenWork }
-        let directPurchases: [RecordReference] = (loads.runRelationLoads["purchases"]?.rows ?? []).map {
-            RecordReference(
-                entity: .purchase,
-                id: $0.id,
-                title: $0.title,
-                imageURL: $0.imageURL
-            )
-        }
         let isStillLoading =
             reportBatch.map { !$0.isLoaded && $0.loadError == nil } ?? false
         let hasWorkContent =
@@ -1042,7 +1034,6 @@ struct RecordPageSectionView: View {
             || emptyPhotoBatchMessage != nil
             || showsRepairLink
             || !visibleSlots.isEmpty
-            || !directPurchases.isEmpty
 
         RecordPageSectionFrame(
             section: section,
@@ -1141,10 +1132,9 @@ struct RecordPageSectionView: View {
                     LoadingIndicator(label: "Loading run work")
                 }
 
-                // 3. Outcome: affected purchases, or one-line outcome when finished work is empty.
-                if !directPurchases.isEmpty {
-                    RunAffectedPurchasesView(purchases: directPurchases)
-                } else if !hasWorkContent && !isStillLoading,
+                // 3. Outcome: one-line outcome when finished work is empty (`report:run.import-purchases`
+                // inside `currentWorkSlots` already renders affected purchases when present).
+                if !hasWorkContent && !isStillLoading,
                     let outcome = RunWorkPresentation.emptyWorkOutcome(in: row.raw)
                 {
                     Text(outcome)

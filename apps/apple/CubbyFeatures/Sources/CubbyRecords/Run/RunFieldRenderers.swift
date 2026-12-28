@@ -317,41 +317,6 @@ struct RunChildrenListView: View {
     }
 }
 
-/// Compact "Purchases changed" list drawn inside Run Work (`relation:purchases`).
-struct RunAffectedPurchasesView: View {
-    let purchases: [RecordReference]
-
-    var body: some View {
-        if !purchases.isEmpty {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Text("Purchases changed")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.foreground)
-                    Text(ValueFormat.count(purchases.count))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
-                }
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(purchases.enumerated()), id: \.element.id) { index, purchase in
-                        if index > 0 { SheetCardDivider(inset: 0) }
-                        HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                            Circle()
-                                .fill(CubbyTokens.positive)
-                                .frame(width: 8, height: 8)
-                                .accessibilityHidden(true)
-                            RecordReferenceLink(ref: purchase, style: .chip)
-                            Spacer(minLength: CubbyTokens.Space.xs)
-                        }
-                        .padding(.vertical, CubbyTokens.Space.xs)
-                    }
-                }
-            }
-            .accessibilityIdentifier("run.work.purchases")
-        }
-    }
-}
-
 /// Folded "Image jobs" disclosure owned by Run Telemetry (`relation:image-jobs`).
 struct RunImageJobsFoldView: View {
     let rows: [EntityRow]

@@ -128,7 +128,7 @@ final class RecordPageLoadStore {
                 group.addTask { await self.loadActivity(client: client, replacing: replacing) }
             }
             if self.descriptor.key == .run {
-                for rel in ["children", "image-jobs", "purchases"]
+                for rel in ["children", "image-jobs"]
                 where outputs.contains("relation:\(rel)") {
                     group.addTask { await self.loadRunRelation(rel, client: client) }
                 }
@@ -141,7 +141,6 @@ final class RecordPageLoadStore {
             switch relationKey {
             case "children": (EntityCatalog[.run], "parentRunId")
             case "image-jobs": (EntityCatalog[.imageJob], "runId")
-            case "purchases": (EntityCatalog[.purchase], "runId")
             default: nil
             }
         guard let (targetDescriptor, filterKey) = target else { return }
@@ -418,11 +417,13 @@ final class RecordPageLoadStore {
                     return count == 0 ? .empty : .ready(count: count)
                 }
             }
-            if descriptor.key == .run, ["children", "image-jobs", "purchases"].contains(rel) {
+            if descriptor.key == .run, ["children", "image-jobs"].contains(rel) {
                 return runRelationLoads[rel]?.load ?? .pending
             }
             // Custom sections that draw a relation without a RelationSectionModel (e.g.
-            // productCategory.catalog drawing `relation:products`) report via `customLoads`.
+            // productCategory.catalog drawing `relation:products`, or run.work owning
+            // `relation:purchases` via `report:run.import-purchases`) report via `customLoads`
+            // or their companion report slot.
             return .ready()
         }
         if output.hasPrefix("records:") {
