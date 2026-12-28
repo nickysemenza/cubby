@@ -1,5 +1,6 @@
 import CubbyAPI
 import CubbyCooking
+import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import Foundation
@@ -10,25 +11,15 @@ import Testing
 @Suite("Record page renderer and load states")
 @MainActor
 struct RecordPageTests {
-    @Test("Migrated entities use the shared record page while money entities keep the legacy screen")
+    @Test("Every entity declares page sections and uses the shared record page")
     func migratedEntitiesUseRecordPage() {
-        let migrated: [EntityKey] = [
-            .productCategory, .run,
-            .project, .task, .image, .email, .device, .deviceInstall, .imageJob,
-            .wishlistItem, .artist, .place, .outing,
-            .location, .inventory, .plant, .planting, .gardenEntry,
-            .product, .recipe, .ingredient, .cookbook, .meal, .usdaFood,
-        ]
-        for key in migrated {
-            #expect(EntityDetailView.usesRecordPage(key), "Expected \(key.rawValue) to use RecordPage")
-        }
-        let legacyMoney: [EntityKey] = [
-            .vendor, .vendorAccount, .purchase, .financialAccount, .financialTransaction,
-            .expense, .spendingCategory, .ledgerParty, .ledgerTransfer,
-            .sourceTransactionRecord, .transactionImport, .shipment, .shopOrder,
-        ]
-        for key in legacyMoney {
-            #expect(!EntityDetailView.usesRecordPage(key), "Expected \(key.rawValue) to keep legacy screen")
+        for descriptor in EntityCatalog.all {
+            #expect(
+                !descriptor.presentation.page.sections.isEmpty,
+                "Expected \(descriptor.key.rawValue) to declare page sections")
+            #expect(
+                EntityDetailView.usesRecordPage(descriptor.key),
+                "Expected \(descriptor.key.rawValue) to use RecordPage")
         }
     }
 
@@ -1219,5 +1210,81 @@ struct RecordPageTests {
             usdaStore.loadOf(
                 "field:brandedFoodInfo", row: usdaRow, relationSections: [], connectedRecords: nil,
                 quality: nil, reportBatch: nil) == .empty)
+    }
+
+    @Test("Money pages lift warning notes, summarize folded facts, and expose Mail coverage")
+    func moneyPagesNoticesFoldedSummaryAndMailCoverage() throws {
+        // Strong warning note in purchase financial settlement / reconciliation lifts to a page
+        // notice and is stripped from the section body; softer or info notes remain in place.
+        let reportData = Data(
+            """
+            {
+              "blocks": [
+                { "kind": "note", "text": "Payment total differs from order total by $12.00.", "tone": "warning", "strong": true },
+                { "kind": "note", "text": "Card charge posted on 2026-12-10.", "tone": "muted", "strong": false },
+                { "kind": "note", "text": "Review recommended.", "tone": "warning", "strong": false }
+              ],
+              "live": false
+            }
+            """.utf8)
+        let presentation = ReportPresentation(
+            try JSONDecoder().decode(EntityReportOut.self, from: reportData))
+        let raised = RecordPageNotice.raisedReportWarnings(
+            slot: .purchaseFinancialSettlement, in: presentation)
+        #expect(raised.notices.count == 1)
+        #expect(raised.notices[0].tone == .warning)
+        #expect(raised.notices[0].title == "Payment total differs from order total by $12.00.")
+        #expect(raised.filtered.blocks.count == 2)
+
+        // Folded facts sections summarize their first three recorded facts matching folded-summary.tsx.
+        let vendorDescriptor = EntityCatalog[.vendor]
+        let vendorRow = try #require(
+            vendorDescriptor.row(from: [
+                "id": "VND-1001",
+                "name": "Synthetic Hardware",
+                "expenseCount": 14,
+                "principalLineCount": 12,
+                "unknownCategoryLineCount": 2,
+                "missingItemizationCount": 1,
+            ]))
+        let summary = RecordPageFoldedSummary.factsSummary(
+            descriptor: vendorDescriptor,
+            row: vendorRow,
+            fields: [
+                "expenseCount", "principalLineCount", "unknownCategoryLineCount",
+                "missingItemizationCount",
+            ])
+        #expect(summary.components(separatedBy: " · ").count == 3)
+        #expect(summary.contains("14"))
+        #expect(summary.contains("12"))
+        #expect(summary.contains("2"))
+
+        let emptyVendor = try #require(
+            vendorDescriptor.row(from: ["id": "VND-1002", "name": "Synthetic Empty"]))
+        #expect(
+            RecordPageFoldedSummary.factsSummary(
+                descriptor: vendorDescriptor,
+                row: emptyVendor,
+                fields: ["orderEvidence", "browserDomains"]) == "Nothing recorded")
+
+        // Vendor and VendorAccount expose the Mail coverage web handoff target.
+        #expect(
+            VendorMailCoverageHandoff.target(for: .vendor, rowID: "VND-1001")
+                == .route(path: "/system/sources", query: ["vendor": "VND-1001"]))
+        #expect(
+            VendorMailCoverageHandoff.target(for: .vendorAccount, rowID: "VAC-1001")
+                == .route(path: "/system/sources", query: ["account": "VAC-1001"]))
+        #expect(VendorMailCoverageHandoff.target(for: .purchase, rowID: "PUR-1001") == nil)
+
+        // Money custom sections match native-coverage classifications.
+        #expect(NativePresentationCoverage.detailSlot("purchase.receiving").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.financial-settlement").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.project-allocation").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("shipment.tracking").handoff == nil)
+        #expect(NativePresentationCoverage.detailSlot("purchase.reconciliation").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("expense.settlement").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("financialTransaction.booking").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("vendor.spending-classification").handoff != nil)
+        #expect(NativePresentationCoverage.detailSlot("shopOrder.payload").handoff != nil)
     }
 }

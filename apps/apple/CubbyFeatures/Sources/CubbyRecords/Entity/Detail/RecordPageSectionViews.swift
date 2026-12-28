@@ -586,6 +586,9 @@ struct RecordPageSectionView: View {
 
     private var summaryLine: String? {
         switch section.body {
+        case .facts(let fields), .details(let fields):
+            return RecordPageFoldedSummary.factsSummary(
+                descriptor: descriptor, row: row, fields: fields)
         case .report(let rawSlot, _):
             if !rawSlot.isEmpty,
                 let presentation = reportBatch?.presentation(for: ReportSlot(rawValue: rawSlot))
@@ -1123,6 +1126,65 @@ struct RecordPageSectionView: View {
             } content: {
                 MealCompositionSlot(row: row, onChanged: onChanged)
             }
+
+        case "purchase.financial-settlement":
+            let raised = reportBatch?.presentation(for: .purchaseFinancialSettlement).map {
+                RecordPageNotice.raisedReportWarnings(slot: .purchaseFinancialSettlement, in: $0)
+            }
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: countText,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                failureMessage: failureMessage,
+                onRetry: retryAction,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    viewAllButton
+                }
+            } content: {
+                reportSlot(.purchaseFinancialSettlement) {
+                    RecordPageNotice.raisedReportWarnings(
+                        slot: .purchaseFinancialSettlement, in: $0
+                    ).filtered
+                }
+            }
+            .recordPageNotices(raised?.notices ?? [])
+
+        case "purchase.reconciliation":
+            let raised = reportBatch?.presentation(for: .purchaseReconciliation).map {
+                RecordPageNotice.raisedReportWarnings(slot: .purchaseReconciliation, in: $0)
+            }
+            let handoff = DetailSlotRegistry.handoff(slot: customID, row: row)
+            RecordPageSectionFrame(
+                section: section,
+                place: place,
+                countText: nil,
+                summaryLine: summaryLine,
+                isExpanded: isExpanded,
+                loadsItself: true
+            ) {
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    headerExplain(explains)
+                    customAddButton
+                }
+            } content: {
+                if let handoff {
+                    handoffRow(
+                        label: handoff.label,
+                        target: handoff.target(key: descriptor.key, id: row.id)
+                    )
+                } else {
+                    handoffRow(
+                        label: "Review reconciliation on web",
+                        sectionKey: RecordSectionKey.Purchase.reconciliation
+                    )
+                }
+            }
+            .recordPageNotices(raised?.notices ?? [])
 
         default:
             // Respect `native-coverage.ts` handoffs first (even when the section's `draws`

@@ -272,6 +272,10 @@ package struct EntityDetailView: View {
                     }
                 }
                 if group.contains(where: { $0.kind == .openOnWeb }) {
+                    if let mailCoverage = VendorMailCoverageHandoff.target(for: key, rowID: row.id) {
+                        OpenOnWebButton(target: mailCoverage, label: "Mail coverage")
+                            .accessibilityIdentifier("detail.\(key.rawValue).mailCoverage")
+                    }
                     ForEach(
                         NativePresentationCoverage.recordHandoffs(descriptor, row: row),
                         id: \.label
