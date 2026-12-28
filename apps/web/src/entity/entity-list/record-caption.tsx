@@ -136,6 +136,9 @@ export function recordCardMetadata(
     )
     .map((field) => field.key);
 
+  const labelKeys = new Set(
+    [...fieldsByKey.values()].map(({ display }) => display.labelPath),
+  );
   const candidateKeys = [
     ...new Set([
       ...(summary.list.shelf?.subtitle ?? []),
@@ -146,7 +149,13 @@ export function recordCardMetadata(
         : []),
       ...orderedListKeys,
     ]),
-  ].filter((key) => key !== titleField && !SKIPPED_CARD_FIELD_KEYS.has(key));
+  ].filter(
+    (key) =>
+      key !== titleField &&
+      !SKIPPED_CARD_FIELD_KEYS.has(key) &&
+      // Another field prints this one as its own text.
+      !labelKeys.has(key),
+  );
 
   let figure: RecordCardFact | undefined;
   const facts: RecordCardFact[] = [];

@@ -782,14 +782,13 @@ function renderFieldValue<TRecord extends object>(
   singleLine = false,
 ): ReactNode {
   const reference = readDisplayReferenceField(record, field);
-  // A total with no column of its own reads as the text the server composed.
-  if (
-    reference === null &&
-    !field.readKey &&
-    field.display.readPath === null &&
-    field.display.labelPath !== null
-  )
-    return readLabel(record, field.display.labelPath);
+  // A list surface prints the text the server composed; a field with no value
+  // of its own has nothing else to show anywhere.
+  if (reference === null && field.display.labelPath !== null) {
+    const label = readLabel(record, field.display.labelPath);
+    const valueless = !field.readKey && field.display.readPath === null;
+    if (valueless || (surface === "list" && label !== null)) return label;
+  }
   if (reference === null) {
     const rendered = renderFieldScalar(
       queryClient,
