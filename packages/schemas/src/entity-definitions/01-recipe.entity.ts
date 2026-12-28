@@ -357,14 +357,14 @@ const { definition, readSchemas } = defineEntityModel(
             "servings",
             "activeMinutes",
             "source",
-            "meta",
             "forkedFromRecipeId",
             "defaultSubstituteIngredientId",
             "isStaple",
           ],
         },
       ],
-      sameOutput: [["relation:cookbook", "field:source"]],
+      // `meta` displays the page of a Website recipe, which Source links.
+      sameOutput: [["relation:cookbook", "field:source", "field:meta"]],
       leftOut: [
         {
           output: "report:recipe.walkthrough",
