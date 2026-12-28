@@ -124,7 +124,7 @@ export function ExpenseCategoryField({ expense }: { expense: ExpenseOut }) {
     <Stack gap="xs" className="min-w-0 whitespace-normal">
       {renderDetailFieldValue(queryClient, "expense", expense, categoryField)}
       {canUseDetail && (
-        <Disclosure summary="Review spending category">
+        <Disclosure summary="Review">
           <CategoryScope expense={expense} />
         </Disclosure>
       )}
