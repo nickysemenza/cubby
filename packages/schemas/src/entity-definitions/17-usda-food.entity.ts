@@ -36,57 +36,49 @@ const { definition, readSchemas } = defineEntityModel(
         title: "Nothing found in the USDA database",
         description: "Search for a food to pull in its nutrition details.",
       },
-      detail: {
-        summary: [
-          {
-            kind: "fields",
-            id: "fdc-id",
-            title: "FDC ID",
-            fields: ["fdc_id"],
-          },
-          {
-            kind: "fields",
-            id: "nutrition",
-            title: "Nutrition",
-            fields: ["nutritionInfo"],
-          },
-          {
-            kind: "fields",
-            id: "portions",
-            title: "Portions",
-            fields: ["portionInfoRaw"],
-          },
-          {
-            kind: "fields",
-            id: "brand-information",
-            title: "Brand information",
-            fields: ["brandedFoodInfo"],
-          },
-          {
-            kind: "fields",
-            id: "legacy-reference",
-            title: "Legacy reference",
-            fields: ["legacyFoodInfo"],
-          },
-        ],
-        sections: [
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Record",
-            fields: [
-              "fdc_id",
-              "brandedFoodInfo",
-              "foodInfo",
-              "legacyFoodInfo",
-              "nutritionInfo",
-              "portionInfoRaw",
-              "inferredUnitMappings",
-              "linkedProducts",
-            ],
-          },
-        ],
-      },
+      sections: [
+        {
+          // The label: nutrients per 100 g or mL, and the ingredients.
+          kind: "facts",
+          id: "nutrition",
+          title: "Nutrition",
+          weight: "answer",
+          fields: ["nutritionInfo"],
+        },
+        {
+          kind: "facts",
+          id: "portions",
+          title: "Portions",
+          weight: "content",
+          fields: ["portionInfoRaw"],
+        },
+        {
+          kind: "facts",
+          id: "unit-conversions",
+          title: "Unit conversions",
+          weight: "content",
+          fields: ["inferredUnitMappings"],
+        },
+        {
+          kind: "facts",
+          id: "products",
+          title: "Products",
+          fields: ["linkedProducts"],
+        },
+        {
+          kind: "facts",
+          id: "food",
+          title: "Food",
+          fields: ["brandedFoodInfo"],
+        },
+        {
+          kind: "facts",
+          id: "source",
+          title: "Source",
+          fields: ["fdc_id", "foodInfo", "legacyFoodInfo"],
+        },
+      ],
+      detail: {},
       list: {
         primarySearch: {
           key: "nameFilter",

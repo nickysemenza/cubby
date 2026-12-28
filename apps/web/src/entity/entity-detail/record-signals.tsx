@@ -10,6 +10,7 @@ import type {
   EntityReportOut,
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
   type QueryClient,
   useQuery,
@@ -315,10 +316,10 @@ export function ReportFigure({
         {stock.placeCount > 1 ? `+${stock.placeCount - 1} more` : null}
       </span>
     ) : null;
-    if (part === "context") return stock.units != null ? place : null;
+    if (part === "context") return place;
     if (stock.isService) return "Service";
     if (stock.units != null) return formatUnits(stock.units);
-    return place ?? "0";
+    return stock.placeCount > 0 ? countLabel(stock.placeCount, "place") : "0";
   }
   if (part === "context")
     return report?.context && !repeatsZero(report.figure, report.context)

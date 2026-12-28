@@ -120,6 +120,7 @@ const { definition, readSchemas } = defineEntityModel({
   identifiers: { brand: "PlaceId", shortcode: "PLC-" },
   presentation: {
     titleField: "name",
+    kind: { field: "kind" },
     domain: "plan",
     description:
       "Venues, festival grounds, theaters, and nested rooms where outings happen.",
@@ -129,66 +130,58 @@ const { definition, readSchemas } = defineEntityModel({
         "Add venues, festival grounds, and theaters to organize outings by location.",
       actionLabel: "New Place",
     },
-    detail: {
-      summary: [
-        {
-          kind: "fields",
-          id: "kind",
-          title: "Kind",
-          fields: ["kind"],
-        },
-        {
-          kind: "fields",
-          id: "locality",
-          title: "Location",
-          fields: ["effectiveLocality"],
-        },
-        {
-          kind: "records",
-          id: "parent",
-          title: "Inside",
-          viewKey: "relation:parent",
-        },
-        {
-          kind: "fields",
-          id: "outings",
-          title: "Outings",
-          fields: ["outingCount"],
-        },
-      ],
-      sections: [
-        {
-          kind: "fields",
-          id: "overview",
-          title: "Record",
-          fields: [
-            "name",
-            "kind",
-            "parentPlaceId",
-            "city",
-            "region",
-            "country",
-            "effectiveLocality",
-            "address",
-            "latitude",
-            "longitude",
-            "aliases",
-            "notes",
-          ],
-        },
-        {
-          kind: "slot",
-          id: "place-outings",
-          title: "Outings & Sub-places",
-        },
-        {
-          kind: "fields",
-          id: "timestamps",
-          title: "History",
-          fields: ["outingCount", "createdAt", "updatedAt"],
-        },
-      ],
-    },
+    sections: [
+      {
+        kind: "figures",
+        id: "totals",
+        title: "Totals",
+        figures: [
+          {
+            title: "Outings",
+            show: "field:outingCount",
+            jump: "place-outings",
+          },
+        ],
+      },
+      {
+        kind: "relation",
+        id: "places",
+        title: "Sub-places",
+        relation: "places",
+        weight: "answer",
+        filter: { descriptor: "parentPlaceId" },
+        columns: ["name", "kind", "effectiveLocality", "outingCount"],
+      },
+      {
+        kind: "custom",
+        id: "place-outings",
+        title: "Outings",
+        weight: "answer",
+        draws: ["relation:outings", "view:place-outings", "field:ancestors"],
+        whenEmpty: "create:outing",
+      },
+      {
+        kind: "facts",
+        id: "location",
+        title: "Location",
+        fields: [
+          "effectiveLocality",
+          "address",
+          "city",
+          "region",
+          "country",
+          "latitude",
+          "longitude",
+        ],
+      },
+      {
+        kind: "facts",
+        id: "about",
+        title: "About",
+        fields: ["aliases", "notes"],
+      },
+    ],
+    detail: { hero: { breadcrumb: "parentPlaceId" } },
     list: {
       rail: [{ field: "outingCount" }],
     },

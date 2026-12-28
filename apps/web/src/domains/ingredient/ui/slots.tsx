@@ -27,6 +27,7 @@ import { safeConvertAmount } from "~/lib/recipe-costing";
 import { getAllUnitMappingsFromProduct } from "~/lib/unit-mapping-utils";
 import { Picker } from "~/ui/forms/picker";
 import { Description } from "~/ui/primitives/description";
+import { EmptyState } from "~/ui/primitives/empty-state";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { NestedSheet } from "~/ui/surfaces/overlay";
 import { Stack } from "~/ui/surfaces/stack";
@@ -314,9 +315,6 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   };
   return (
     <Stack gap="sm">
-      <FoodHistory
-        subject={{ kind: "ingredient", ingredientId: ingredient.id }}
-      />
       {common || servings > 0 ? (
         <Picker
           mode="segmented"
@@ -335,10 +333,10 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
         />
       ) : null}
       {products.length === 0 ? (
-        <Description>
+        <EmptyState size="inline">
           Link a product with a package label or USDA food to calculate
           nutrition.
-        </Description>
+        </EmptyState>
       ) : (
         <>
           <NutritionLabel
@@ -488,22 +486,28 @@ export const IngredientNutritionProduct: DetailSlotComponent<"ingredient"> = ({
   );
 };
 
+export const IngredientFoodHistory: DetailSlotComponent<"ingredient"> = ({
+  record: ingredient,
+}) => (
+  <FoodHistory subject={{ kind: "ingredient", ingredientId: ingredient.id }} />
+);
+
 /**
  * Every recipe line using this ingredient, with parser drift. A drifted line
- * offers "Re-parse", which applies the fresh parse to that line.
+ * offers "Update recipe line", which applies the fresh parse to that line.
  */
 export const IngredientRecipeUsages: DetailSlotComponent<"ingredient"> = ({
   record: ingredient,
+  place,
 }) => {
   const { reparse } = useReparseUsage();
-  return ingredient.recipeUsages.length > 0 ? (
+  return (
     <RecipeUsagesTable
       usages={ingredient.recipeUsages}
       ingredientName={ingredient.name}
       aliases={ingredient.aliases}
       onReparse={reparse}
+      recipeLimit={place?.rows ?? null}
     />
-  ) : (
-    <Description>Not used in any recipes yet.</Description>
   );
 };

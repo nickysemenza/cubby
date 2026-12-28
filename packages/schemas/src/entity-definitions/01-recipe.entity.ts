@@ -294,76 +294,89 @@ const { definition, readSchemas } = defineEntityModel(
           "Start a collection of recipes you love. Import one from a URL, or write it from scratch.",
         actionLabel: "Create Recipe",
       },
+      sections: [
+        {
+          kind: "figures",
+          id: "totals",
+          title: "Totals",
+          figures: [
+            {
+              title: "Availability",
+              show: "report:recipe.availability",
+              jump: "availability",
+            },
+            {
+              title: "Estimated cost",
+              show: "report:recipe.costing-coverage",
+            },
+            { title: "Total minutes", show: "field:totalMinutes" },
+          ],
+        },
+        {
+          // One view switcher, one scale and one set of line choices.
+          kind: "custom",
+          id: "workflow",
+          title: "Ingredients and method",
+          weight: "answer",
+          workflow: true,
+          draws: [
+            "view:workflow",
+            "relation:ingredients",
+            "relation:sub-recipes",
+          ],
+          explains: "totals",
+        },
+        {
+          kind: "report",
+          id: "availability",
+          title: "Pantry",
+          report: "recipe.availability",
+        },
+        {
+          kind: "relation",
+          id: "meals",
+          title: "Meals",
+          relation: "meals",
+          filter: { descriptor: "recipeId" },
+          columns: ["date", "mealType", "mealKind", "cost"],
+        },
+        {
+          // Follows the workflow's scale, choices and basis.
+          kind: "custom",
+          id: "nutrition",
+          title: "Nutrition",
+          weight: "reference",
+          draws: ["view:nutrition"],
+        },
+        {
+          kind: "facts",
+          id: "about",
+          title: "Recipe",
+          fields: [
+            "yield",
+            "servings",
+            "activeMinutes",
+            "source",
+            "forkedFromRecipeId",
+            "defaultSubstituteIngredientId",
+            "isStaple",
+          ],
+        },
+      ],
+      // `meta` displays the page of a Website recipe, which Source links.
+      sameOutput: [["relation:cookbook", "field:source", "field:meta"]],
+      leftOut: [
+        {
+          output: "report:recipe.walkthrough",
+          surfaces: ["page", "inspector", "native"],
+          reason:
+            "The iPhone app's recipe workflow loads the AI walkthrough when a member asks for it. The web page has never offered it.",
+        },
+      ],
       detail: {
-        summary: [
-          {
-            kind: "report",
-            id: "availability",
-            title: "Availability",
-            slot: "recipe.availability",
-          },
-          {
-            kind: "report",
-            id: "estimated-cost-coverage",
-            title: "Estimated cost",
-            slot: "recipe.costing-coverage",
-          },
-          {
-            kind: "fields",
-            id: "total-time",
-            title: "Total time",
-            fields: ["totalMinutes"],
-          },
-          {
-            kind: "fields",
-            id: "servings",
-            title: "Servings",
-            fields: ["servings"],
-          },
-          {
-            kind: "fields",
-            id: "calories",
-            title: "Calories",
-            fields: ["calories"],
-          },
-          {
-            kind: "records",
-            id: "meals",
-            title: "Meals",
-            viewKey: "relation:meals",
-          },
-        ],
-
         activityRelations: [
           { relation: "images", dateField: "capturedAt" },
           { relation: "meals", dateField: "date" },
-        ],
-
-        sections: [
-          { kind: "slot", id: "workflow", group: "standalone" },
-          {
-            kind: "fields",
-            id: "identity",
-            title: "Identity",
-            fields: ["name"],
-          },
-          {
-            kind: "fields",
-            id: "overview",
-            title: "Recipe details",
-            fields: [
-              "meta",
-              "yield",
-              "servings",
-              "isStaple",
-              "forkedFromRecipeId",
-              "defaultSubstituteIngredientId",
-              "source",
-              "activeMinutes",
-              "createdAt",
-              "updatedAt",
-            ],
-          },
         ],
       },
       list: {

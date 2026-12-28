@@ -62,7 +62,6 @@ import { entityMetadata, useEntityMetadata } from "~/entity/metadata";
 import { rowDisplayCover } from "~/entity/model/row-display-cover";
 import type { DetailHeroActions } from "~/entity/page/entity-page-header";
 import { Page } from "~/entity/page/page";
-import { getPreloadedDetailSummary } from "~/entity/plugin-loader-core";
 import { getEntityWebPlugin } from "~/entity/plugin-registry";
 import { readPathValue } from "~/entity/read-path";
 import {
@@ -126,10 +125,7 @@ import { QualitySectionChecks, RecordQualityProvider } from "./record-quality";
 import { connectionMapBand, similarBand } from "./record-relations";
 import { RecordGlance, RecordNeedsBar } from "./record-signals";
 import { isTracedEntity } from "./record-trace-strip";
-import type {
-  EntitySummaryComponent,
-  FullRecordBridgeItem,
-} from "./summary-contract";
+import type { FullRecordBridgeItem } from "./summary-contract";
 import { resolveEntitySummaryComponent } from "./summary-registry";
 
 /** What every detail read carries that the generic page reads by name. */
@@ -636,6 +632,7 @@ export function RecordDetailBody<E extends GenericDetailEntity>(
   // helper only it uses.
   return isMigratedPage(entityMetadata(useQueryClient(), entity).summary) ? (
     <RecordPageBody
+      key={entity}
       entity={entity}
       record={record}
       operations={operations}
@@ -984,11 +981,7 @@ function DomainSummary<E extends GenericDetailEntity>({
   const queryClient = useQueryClient();
   const { detail } = presentationOf(queryClient, entity);
   const fullRecordLinks = useFullRecordLinks(entity, record, operations);
-  const preloadedSummary = getPreloadedDetailSummary(entity);
-  // SAFETY: `registerPreloadedDetailSummary` only stores `entity`'s own `EntitySummaryComponent<E>`.
-  const Specialized =
-    (preloadedSummary as EntitySummaryComponent<E> | undefined) ??
-    resolveEntitySummaryComponent(entity);
+  const Specialized = resolveEntitySummaryComponent(entity);
   const props = {
     entity,
     record,
@@ -996,20 +989,12 @@ function DomainSummary<E extends GenericDetailEntity>({
     onOpenFullRecord,
     fullRecordLinks,
   };
-  const content = Specialized ? (
+  return Specialized ? (
     <Suspense fallback={<BandPending />}>
       {/* oxlint-disable-next-line react/static-components -- stable component from the registry */}
       <Specialized {...props} />
     </Suspense>
   ) : null;
-  // The standard workflow already presents the ingredients and method.
-  return entity === "recipe" ? (
-    <Disclosure keepFolded summary="Cooking, prep and formula views">
-      {content}
-    </Disclosure>
-  ) : (
-    content
-  );
 }
 
 /**

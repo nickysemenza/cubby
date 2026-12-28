@@ -17,8 +17,10 @@ import {
   applySubRecipeDecision,
   resolveRecipeDecisions,
 } from "~/lib/recipe-decisions";
+import { Alert, AlertDescription } from "~/ui/primitives/alert";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -48,11 +50,17 @@ export function MealRecipeProductChoices({
     isError: ingredientsFailed,
   } = useRecipeCostingData(data ?? [], decisions);
   if (isPending || isLoading || !ingMap) {
-    return <Description as="output">Loading linked products…</Description>;
+    return <LoadingLine label="Loading linked products…" />;
   }
   const root = data?.[0];
   if (isError || ingredientsFailed || !root) {
-    return <Description>Could not load the recipe ingredients.</Description>;
+    return (
+      <Alert variant="destructive">
+        <AlertDescription>
+          Couldn't load the recipe ingredients.
+        </AlertDescription>
+      </Alert>
+    );
   }
 
   const { resolvedByPath } = resolveRecipeDecisions(root, recipeMap, decisions);

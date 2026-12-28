@@ -6,6 +6,8 @@ import { recipeDecisions } from "./recipe-shared";
 export const recipeAvailabilityInput = z.object({
   recipeId: recipeShortcode,
   decisions: recipeDecisions.optional(),
+  /** Batches to make; the needs, and so the shortfalls, scale with it. */
+  scale: z.number().positive().optional(),
 });
 
 export const makeableRecipesInput = z.object({

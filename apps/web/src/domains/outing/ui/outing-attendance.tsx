@@ -12,6 +12,7 @@ import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { outing } from "~/integrations/tanstack-query/generated/domains/outing.gen";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
@@ -21,7 +22,6 @@ import { EditIcon } from "~/ui/icons/edit.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
-import { EmptyState } from "~/ui/primitives/empty-state";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Label } from "~/ui/primitives/label";
 import { Switch } from "~/ui/primitives/switch";
@@ -130,23 +130,29 @@ export function OutingAttendance({
   };
 
   return (
-    <Panel
-      tone="record"
-      title="Attendance & ticket cost"
-      headingAs="h3"
-      caption={countLabel(outingRecord.attendances.length, "attendee")}
-      actions={
+    <Stack gap="sm" className="border-t border-hairline pt-4">
+      <Row align="center" justify="between" wrap gap="xs">
+        <Row align="baseline" gap="xs">
+          <h3 className="text-sm font-medium text-foreground-strong">
+            Attendance & ticket cost
+          </h3>
+          {outingRecord.attendances.length > 0 && (
+            <span className="font-mono text-xs text-muted-foreground tabular-nums">
+              {countLabel(outingRecord.attendances.length, "attendee")}
+            </span>
+          )}
+        </Row>
         <Button
           type="button"
-          variant="outline"
-          size="sm"
+          variant="ghost"
+          size="xs"
+          className="text-xs text-link"
           onClick={() => openAttendanceForm()}
         >
           <AddIcon />
           Log attendance
         </Button>
-      }
-    >
+      </Row>
       <Stack gap="sm">
         {attendanceDraft && (
           <Panel tone="muted" title="Member attendance" headingAs="h4">
@@ -260,53 +266,51 @@ export function OutingAttendance({
         )}
 
         {outingRecord.attendances.length === 0 ? (
-          <EmptyState size="inline">
+          <p className="text-sm text-muted-foreground">
             No member attendance recorded yet.
-          </EmptyState>
+          </p>
         ) : (
-          <Stack as="ul" gap="xs">
+          <RecordList aria-label="Attendance & ticket cost">
             {outingRecord.attendances.map((att) => (
-              <li
+              <RecordRow
                 key={att.ledgerPartyId}
-                className="rounded-control border border-border/60 bg-sheet px-3 py-2 text-sm"
-              >
-                <Row align="start" justify="between" wrap gap="sm">
-                  <Stack gap="xs" className="min-w-0 flex-1">
-                    <Row align="center" wrap gap="xs">
-                      <EntityRefLink
-                        entity="ledgerParty"
-                        id={att.ledgerPartyId}
-                        name={att.ledgerPartyName}
-                      />
-                      {att.tier && (
-                        <Badge variant="plum" size="xs">
-                          {OUTING_TIER_LABELS[att.tier]}
-                        </Badge>
-                      )}
-                      {att.rating != null && (
-                        <Badge variant="secondary" size="xs">
-                          {att.rating}/10
-                        </Badge>
-                      )}
-                      {att.publishToSite && (
-                        <Badge variant="positive" size="xs">
-                          Published
-                        </Badge>
-                      )}
-                      {att.effectiveTicketPriceCents != null && (
-                        <Badge variant="info" size="xs">
-                          {formatCents(att.effectiveTicketPriceCents)}
-                        </Badge>
-                      )}
-                    </Row>
-
-                    {att.review && (
-                      <Description size="sm" className="whitespace-pre-wrap">
-                        {att.review}
-                      </Description>
+                primary={
+                  <Row align="center" wrap gap="xs">
+                    <EntityRefLink
+                      entity="ledgerParty"
+                      id={att.ledgerPartyId}
+                      name={att.ledgerPartyName}
+                    />
+                    {att.tier && (
+                      <Badge variant="plum" size="xs">
+                        {OUTING_TIER_LABELS[att.tier]}
+                      </Badge>
                     )}
-                  </Stack>
-
+                    {att.rating != null && (
+                      <Badge variant="secondary" size="xs">
+                        {att.rating}/10
+                      </Badge>
+                    )}
+                    {att.publishToSite && (
+                      <Badge variant="positive" size="xs">
+                        Published
+                      </Badge>
+                    )}
+                    {att.effectiveTicketPriceCents != null && (
+                      <Badge variant="info" size="xs">
+                        {formatCents(att.effectiveTicketPriceCents)}
+                      </Badge>
+                    )}
+                  </Row>
+                }
+                secondary={
+                  att.review ? (
+                    <Description size="sm" className="whitespace-pre-wrap">
+                      {att.review}
+                    </Description>
+                  ) : undefined
+                }
+                actions={
                   <Row align="center" gap="xs">
                     <Button
                       type="button"
@@ -333,12 +337,13 @@ export function OutingAttendance({
                       <DeleteIcon />
                     </Button>
                   </Row>
-                </Row>
-              </li>
+                }
+                clip={false}
+              />
             ))}
-          </Stack>
+          </RecordList>
         )}
       </Stack>
-    </Panel>
+    </Stack>
   );
 }

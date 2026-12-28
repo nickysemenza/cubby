@@ -49,6 +49,7 @@ import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import {
   Popover,
   PopoverContent,
@@ -1747,7 +1748,9 @@ function ResolvedWorkbench({
               </div>
             </div>
             {deskState.shippingRows && (
-              <Suspense fallback={<div>Loading shipment evidence…</div>}>
+              <Suspense
+                fallback={<LoadingLine label="Loading shipment evidence…" />}
+              >
                 <ShipmentExploreEvidence
                   encoded={deskState.shippingRows}
                   onChange={(shippingRows) =>

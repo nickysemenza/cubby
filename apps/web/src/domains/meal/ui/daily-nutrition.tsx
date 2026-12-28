@@ -9,7 +9,6 @@ import {
   MEAL_TYPE_LABELS,
   type MealType,
 } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   onlineManager,
   useMutation,
@@ -50,6 +49,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "~/ui/primitives/dropdown-menu";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "~/ui/primitives/tabs";
@@ -75,7 +75,7 @@ import {
 import { DiaryTransferDialog } from "./diary-transfer-dialog";
 import { DiaryWeekStrip } from "./diary-week-strip";
 import { FastLogSheet, type FastLogMode } from "./fast-log-sheet";
-import { NutritionSummary } from "./meal-nutrition-summary";
+import { DayNutrition } from "./meal-nutrition-summary";
 import { mealTypeIcon } from "./meal-options";
 import { RepeatDiaryDialog } from "./repeat-diary-dialog";
 import {
@@ -585,19 +585,11 @@ function Diary({
       ) : null}
 
       {nutritionQuery.error ? (
-        <Row gap="sm" align="center">
-          <p role="alert" className="text-sm text-destructive">
-            Couldn’t load nutrition. {getErrorMessage(nutritionQuery.error)}
-          </p>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void nutritionQuery.refetch()}
-          >
-            Retry
-          </Button>
-        </Row>
+        <InlineLoadFailure
+          title="Couldn't load nutrition"
+          error={nutritionQuery.error}
+          onRetry={() => void nutritionQuery.refetch()}
+        />
       ) : nutritionQuery.isPaused && !nutritionQuery.data ? (
         <Description>Diary unavailable offline.</Description>
       ) : nutritionQuery.isLoading ? (
@@ -726,7 +718,7 @@ export function TodayNutrition({ initialDate }: { initialDate: string }) {
         </Link>
       }
     >
-      <NutritionSummary input={{ date: today }} compact />
+      <DayNutrition date={today} />
     </Section>
   );
 }

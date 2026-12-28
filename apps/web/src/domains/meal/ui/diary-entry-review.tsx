@@ -36,7 +36,9 @@ import type { ComboboxItem } from "~/ui/forms/combobox-types";
 import { NumberInput } from "~/ui/forms/number-input";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
 import {
@@ -595,24 +597,14 @@ export function DiaryEntryReview({
                     : "Select only rows that record the same serving. The opened entry is the one you’ll keep."}
                 </p>
                 {history.isError ? (
-                  <div className="space-y-1">
-                    <p role="alert" className="m-0 text-sm text-destructive">
-                      Couldn’t load matching entries.
-                    </p>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => void history.refetch()}
-                    >
-                      Retry
-                    </Button>
-                  </div>
+                  <InlineLoadFailure
+                    title="Couldn't load matching entries"
+                    error={history.error}
+                    onRetry={() => void history.refetch()}
+                  />
                 ) : null}
                 {history.isPending ? (
-                  <output className="text-xs text-muted-foreground">
-                    Looking for matches…
-                  </output>
+                  <LoadingLine label="Looking for matches…" />
                 ) : null}
                 {history.isSuccess && matches.size === 0 ? (
                   <p className="m-0 text-xs text-muted-foreground">

@@ -7,7 +7,10 @@ import {
   useCellEditState,
   useEditorCommit,
 } from "~/entity/table/editable-cell";
-import { CellEditTrigger } from "~/ui/data-ink/table/cell-edit-trigger";
+import {
+  renderCellEditDisplay,
+  useCellEditTriggerPresentation,
+} from "~/ui/data-ink/table/cell-edit-trigger";
 import { CellEditorOverlay } from "~/ui/data-ink/table/cell-editor-overlay";
 import { InlineEditActions } from "~/ui/forms/inline-edit-actions";
 
@@ -33,10 +36,10 @@ interface EditableTagsCellProps {
 
 /**
  * Inline-editable tags cell — the recipe-tag analogue of
- * `EditableSelectCellInternal`. Click or Enter opens a `TagInput` editor
+ * `EditableSelectCellInternal`. The pencil opens a `TagInput` editor
  * over the cell (its chips input uses Enter to add a chip, so commit is the
  * Check button; Escape cancels via the overlay). Composed from the generic
- * data-table cell shell (`CellEditTrigger` + `CellEditorOverlay` +
+ * data-table cell shell (`renderCellEditDisplay` + `CellEditorOverlay` +
  * `useCellEditState`); lives in the recipe layer because `TagInput` is
  * recipe-domain.
  */
@@ -47,12 +50,21 @@ export function EditableTagsCell({
 }: EditableTagsCellProps) {
   const displayValue = value;
   const edit = useCellEditState();
+  const presentation = useCellEditTriggerPresentation();
 
   return (
     <>
-      <CellEditTrigger ref={edit.triggerRef} onStartEdit={edit.open}>
-        {renderValue(displayValue)}
-      </CellEditTrigger>
+      {/* The tags' own "+N" is a button, so the edit button stands beside them. */}
+      {renderCellEditDisplay(
+        {
+          mode: "pencil",
+          ref: edit.triggerRef,
+          onStartEdit: edit.open,
+          children: renderValue(displayValue),
+          pencilLabel: "Edit tags",
+        },
+        presentation,
+      )}
       {edit.isEditing && (
         <CellEditorOverlay
           anchorEl={edit.triggerRef.current}

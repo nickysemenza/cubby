@@ -651,6 +651,8 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
   await captureShot("02-catalog-home-phone");
   homeRender.unmount();
 
+  await page.viewport(1440, 900);
+
   // 2) Category page (/product-categories/<code>):
   //    a) Leaf category shows its tables with chips (>=8 rows, 2..12 values), hides Size when Pipe size repeats it,
   //       marks group members + end boundary, and skips catalogHome completely when subtree count matches direct count.
@@ -850,7 +852,7 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
   );
   await captureShot("06-products-catalog-inspector-desktop");
 
-  // Close panel and check phone viewport: zero page overflow while table scrolls horizontally.
+  // Close panel and check phone viewport: phone rows stay within viewport, and Show as table scrolls horizontally.
   await userEvent.keyboard("{Escape}");
   await page.viewport(390, 844);
   await waitFor(() =>
@@ -858,13 +860,21 @@ it("wires Catalog home, Category page tables, and Products Catalog view with fil
       document.documentElement.clientWidth,
     ),
   );
-  const scrollContainer = catalogFittings.querySelector<HTMLElement>(
-    '[data-slot="table-container"]',
-  );
-  if (!scrollContainer) throw new Error("Missing table scroll container");
-  expect(scrollContainer.scrollWidth).toBeGreaterThan(
-    scrollContainer.clientWidth,
-  );
   await captureShot("07-products-catalog-tables-phone");
+  const showAsTable = within(catalogFittings).queryByRole("button", {
+    name: "Show as table",
+  });
+  if (showAsTable) {
+    await userEvent.click(showAsTable);
+  }
+  await waitFor(() => {
+    const scrollContainer = catalogFittings.querySelector<HTMLElement>(
+      '[data-slot="table-container"]',
+    );
+    expect(scrollContainer).not.toBeNull();
+    expect(scrollContainer!.scrollWidth).toBeGreaterThan(
+      scrollContainer!.clientWidth,
+    );
+  });
   listRender.unmount();
 });

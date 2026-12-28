@@ -2,6 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { useEffect } from "react";
 
+import { formatCount } from "~/lib/number-format";
 import {
   suggestionFor,
   TOTALS_MISSING_MEASURES as MISSING_CHIPS,
@@ -11,7 +12,7 @@ import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { ForwardIcon } from "~/ui/icons/forward.gen";
 import { WarningIcon } from "~/ui/icons/warning.gen";
 import { Badge } from "~/ui/primitives/badge";
-import { buttonVariants } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import {
   Popover,
   PopoverContent,
@@ -121,7 +122,7 @@ function TotalsGapList({
 }
 
 /**
- * The gap list as a compact, view-independent affordance — a "N block totals"
+ * The gap list as a compact, view-independent affordance — a "N missing from totals"
  * button that opens the list in a popover. Shown on every recipe view (the bulky
  * inline card was retired), so "why aren't these totals complete?" is always one
  * click away without taking over the layout.
@@ -161,13 +162,9 @@ export function RecipeTotalsCoverageButton({
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverTrigger
-        className={cn(
-          "inline-flex items-center gap-2 border border-warning/40 px-2 py-1 text-xs text-warning-ink hover:bg-warning/10",
-        )}
-      >
-        <WarningIcon className="size-3.5" />
-        {gaps.length} block totals
+      <PopoverTrigger render={<Button variant="outline" size="sm" />}>
+        <WarningIcon className="text-warning-ink" />
+        {formatCount(gaps.length)} missing from totals
       </PopoverTrigger>
       <PopoverContent align="end" className="w-96">
         <PopoverHeader>

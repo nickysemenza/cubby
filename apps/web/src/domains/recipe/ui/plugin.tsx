@@ -1,5 +1,4 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { lazy } from "react";
 
 import { detailSlot, headerAction, named } from "~/domains/plugin-helpers";
 import {
@@ -18,6 +17,10 @@ import {
 } from "~/entity/presentation/recipe-source";
 import { createCubbyColumnCollection } from "~/ui/data-ink/table/table-features";
 import { NoneValue } from "~/ui/primitives/none-value";
+
+import { useRecipeReportSetting } from "./recipe-workflow-state";
+
+const slots = () => import("./slots");
 
 const recipeActions = lazyEntityActionModule(
   () => import("./recipe-entity-actions"),
@@ -49,17 +52,17 @@ const recipeSourceRenderer: ListRenderer<"recipe"> = (helper) =>
 
 export const plugin = defineEntityWebPlugin("recipe")({
   detailSlots: {
-    workflow: detailSlot(
-      () => named(import("./slots"), "RecipeWorkflow"),
+    workflow: detailSlot(() => named(slots(), "RecipeWorkflow")),
+    nutrition: detailSlot<"recipe">(
+      () => named(slots(), "RecipeNutrition"),
       undefined,
-      "Ingredients & method",
+      undefined,
+      () => named(slots(), "RecipeFoodHistory"),
     ),
   },
-  headerAction: headerAction<"recipe">(() =>
-    named(import("./slots"), "RecipeActions"),
-  ),
+  headerAction: headerAction<"recipe">(() => named(slots(), "RecipeActions")),
   detailEditOverride: RecipeEditRedirect,
-  detailSummary: lazy(() => named(import("./recipe-summary"), "RecipeSummary")),
+  useReportSetting: useRecipeReportSetting,
   detailFieldRenderers: {
     "recipe-source": implemented(recipeDetailFields["recipe-source"]),
   },

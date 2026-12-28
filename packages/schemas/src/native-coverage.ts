@@ -420,7 +420,6 @@ export const nativeCoverage = {
       "product.product-group",
       "product.nutrition",
       "product.unit-mappings",
-      "product.runs",
       // Scaling and cooking are Rust; the pantry's coverage, the totals gaps (with the unscaled
       // weight a weight target measures against) and the AI walkthrough are server reports
       // (`recipe.availability`, `recipe.costing-coverage`, `recipe.walkthrough`). The flow's
@@ -435,7 +434,6 @@ export const nativeCoverage = {
       "cookbook.import-progress",
       // One generic report view draws these from the server-composed
       // `entityReport.get` blocks (stats, chart, table, note).
-      "location.contents-valuation",
       // The server's recipes (scale, cost) and portions, edited with report commands that carry
       // the exact meal operation: add a recipe, change its scale, remove it (confirmed), set or
       // remove a portion, mark it eaten, record the yield. Non-recipe foods and moving a portion
@@ -444,11 +442,8 @@ export const nativeCoverage = {
       // The same report view draws these as `records` blocks (rows with a thumbnail, badges and a
       // record to open); their verbs are `nativeCollectionActionPlans`, run by the hero-action
       // runner.
-      "product.labels",
-      "product.cookbooks",
       "product.recipe-appearances",
       "shipment.tracking",
-      "location.ai-description",
       "productCategory.catalog",
       "productCategory.spending-classification",
       // Read-only finance status: the same report view draws their `records` rows; a verb the
@@ -483,6 +478,10 @@ export const nativeCoverage = {
     "run.evidence": handoff(
       { section: "evidence", label: "Review repair evidence on web" },
       "The pages, photos and quotes a browser repair captured are inspected on web or in the Chrome Side Panel.",
+    ),
+    "recipe.nutrition": handoff(
+      { section: "nutrition", label: "Open nutrition on web" },
+      "The label follows the scale and choices made on web; the app's workflow shows amounts and cost.",
     ),
     // Reconciliation is web's: attaching expenses and products, splitting, and the totals they
     // change are reviewed beside the line evidence web draws.
@@ -597,7 +596,7 @@ export const nativeCoverage = {
       "Meal recipe composition is edited on web.",
     ),
     "recipe.meta": handoff(
-      { section: "overview", label: "Edit recipe metadata on web" },
+      { section: "about", label: "Edit recipe metadata on web" },
       "Recipe source metadata and timing are edited on web.",
     ),
     "recipe.sections": handoff(
@@ -605,7 +604,7 @@ export const nativeCoverage = {
       "Recipe ingredients and instructions are edited on web.",
     ),
     "recipe.yield": handoff(
-      { section: "overview", label: "Edit recipe yield on web" },
+      { section: "about", label: "Edit recipe yield on web" },
       "Recipe yield is edited on web.",
     ),
     "vendor.agentHints": handoff(

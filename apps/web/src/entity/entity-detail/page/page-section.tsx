@@ -1,11 +1,14 @@
+import type { ReportSlot } from "@cubby/schemas/entity-report";
 import { reportSlot } from "@cubby/schemas/entity-report-slots";
 import { entityRoster } from "@cubby/schemas/entity-roster";
+import { ENTITY_TIMELINE_DEFAULT_PAGE_SIZE } from "@cubby/schemas/entity-timeline";
 import { fieldEnvelopeFor } from "@cubby/schemas/field-envelope";
 import type {
   PageSurface,
   ResolvedRecordPage,
 } from "@cubby/schemas/record-page";
-import { useQueryClient } from "@tanstack/react-query";
+import { countLabel } from "@cubby/schemas/values/pluralize";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, Suspense, useEffect, useMemo, useState } from "react";
 
@@ -14,8 +17,12 @@ import {
   type EntityEditDialogRequest,
 } from "~/entity/editing/entity-edit-dialog";
 import { browserEntityDetailLink } from "~/entity/entity-identity";
+import { entityTimelineFor } from "~/entity/entity-timeline";
 import { WhyValue } from "~/entity/fields/explanation/why-value";
+import type { TimelineEntity } from "~/entity/generated/entity-timelines.gen";
 import { supportsEntityGraph } from "~/entity/relationships/entity-relations";
+import { formatPlainDate } from "~/lib/date-format";
+import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCount } from "~/lib/number-format";
 import { BandContext } from "~/ui/data-ink/table/detail-section-state";
 import { DocumentViewerList } from "~/ui/domain/document-viewer-list";
@@ -52,7 +59,10 @@ import { GraphLink, RecordConnectedPills } from "../record-relations";
 import { SpendFigure } from "../record-signals";
 import { EntityReportSlot } from "../report-slot";
 import { createActionOf } from "./page-actions";
-import { PageSectionReporterProvider } from "./page-loads-context";
+import {
+  PageSectionReporterProvider,
+  usePageReport,
+} from "./page-loads-context";
 import type { PageOperations } from "./page-operations";
 
 /** Bodies that draw their own loading rows while the section still counts. */
@@ -424,7 +434,11 @@ function CustomPageSection<E extends GenericDetailEntity>(
             <SectionAdd
               section={section}
               request={create}
-              label={`Add ${entityRoster[create.entity].singular.toLocaleLowerCase()}`}
+              text={slot.createLabel}
+              label={
+                slot.createLabel ??
+                `Add ${entityRoster[create.entity].singular.toLocaleLowerCase()}`
+              }
               adding={adding}
               onAdding={onAdding}
             />
@@ -452,13 +466,90 @@ function CustomPageSection<E extends GenericDetailEntity>(
   return content;
 }
 
+/** One-line summary for a folded report section, reusing the page's loaded batch. */
+function FoldedReportSummary({ slot }: { slot: ReportSlot }) {
+  const shared = usePageReport(slot);
+  const digest = shared?.report?.digest;
+  if (!digest) return null;
+  return (
+    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
+      {digest}
+    </span>
+  );
+}
+
+/** One-line summary for a folded timeline section, sharing the timeline's query cache. */
+function FoldedTimelineSummary<E extends GenericDetailEntity>({
+  entity,
+  id,
+  operations,
+}: {
+  entity: E;
+  id: string;
+  operations?: PageOperations["timeline"];
+}) {
+  const hydrated = useHydrated();
+  const query = useQuery({
+    ...entityTimelineFor(
+      // SAFETY: the compiler only admits a timeline section on an
+      // entity with `capabilities.timeline`.
+      entity as TimelineEntity,
+      operations?.timeline,
+    ).queryOptions({
+      filters: {},
+      window: { order: "desc", ids: [id] },
+      pagination: {
+        pageIndex: 0,
+        pageSize: ENTITY_TIMELINE_DEFAULT_PAGE_SIZE,
+      },
+    }),
+    enabled: hydrated,
+  });
+  const data = query.data;
+  if (!data) return null;
+  const eventCount = data.groups.reduce(
+    (sum, group) => sum + group.events.length,
+    0,
+  );
+  const movementStat = data.stats.find((stat) => stat.key === "movements");
+  const movementCount = movementStat ? Number(movementStat.value) : null;
+  const count =
+    movementCount !== null && Number.isFinite(movementCount)
+      ? movementCount
+      : eventCount;
+  const countText =
+    movementStat !== undefined
+      ? countLabel(count, "movement")
+      : countLabel(count, "event");
+  const range =
+    data.extent && count > 0
+      ? data.extent.from === data.extent.to
+        ? formatPlainDate(data.extent.from)
+        : `${formatPlainDate(data.extent.from)} – ${formatPlainDate(data.extent.to)}`
+      : null;
+  const text =
+    count === 0
+      ? movementStat !== undefined
+        ? "No movements recorded"
+        : "No events recorded"
+      : range
+        ? `${countText} · ${range}`
+        : countText;
+  return (
+    <span className="max-w-72 truncate text-xs text-muted-foreground tabular-nums">
+      {text}
+    </span>
+  );
+}
+
 /** Draws one planned section. Whether it shows, and how much, is decided. */
 export function PageSection<E extends GenericDetailEntity>(
   props: PageSectionProps<E>,
 ) {
-  const { entity, record, section, operations, place } = props;
+  const { entity, record, section, operations, place, fold } = props;
   const { body, state, rows } = section;
   const { id } = record;
+  const foldedClosed = fold !== undefined && !fold.pinned && !fold.open;
   switch (body.kind) {
     // The top of the side column.
     case "figures":
@@ -481,30 +572,35 @@ export function PageSection<E extends GenericDetailEntity>(
           </FactsDensityProvider>
         </Frame>
       );
-    case "report":
+    case "report": {
+      const slot = reportSlot.parse(body.report);
       return (
         <Frame
           {...props}
           actions={
-            body.explains ? (
-              <WhyValue
-                entity={entity}
-                id={id}
-                field={body.explains}
-                resolution={fieldEnvelopeFor(record, body.explains)}
-                label={section.title}
-              />
-            ) : null
+            <>
+              {foldedClosed ? <FoldedReportSummary slot={slot} /> : null}
+              {body.explains ? (
+                <WhyValue
+                  entity={entity}
+                  id={id}
+                  field={body.explains}
+                  resolution={fieldEnvelopeFor(record, body.explains)}
+                  label={section.title}
+                />
+              ) : null}
+            </>
           }
         >
           <EntityReportSlot
-            slot={reportSlot.parse(body.report)}
+            slot={slot}
             id={id}
             record={record}
             entity={entity}
           />
         </Frame>
       );
+    }
     case "chart": {
       const slot = {
         kind: "chart" as const,
@@ -529,7 +625,18 @@ export function PageSection<E extends GenericDetailEntity>(
     }
     case "timeline":
       return (
-        <Frame {...props}>
+        <Frame
+          {...props}
+          actions={
+            foldedClosed ? (
+              <FoldedTimelineSummary
+                entity={entity}
+                id={id}
+                operations={operations.timeline}
+              />
+            ) : null
+          }
+        >
           <EntityTimeline
             // SAFETY: the compiler only admits a timeline section on an
             // entity with `capabilities.timeline`.
