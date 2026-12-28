@@ -92,9 +92,30 @@ describe("purchased weight plots", () => {
       });
     }
 
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Synthetic shop",
+    });
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      lifecycleDisposition: "active",
+    });
     await bought(alpha.id, "2025-02-02", 1, "lb");
-    await bought(alpha.id, "2026-01-02", 1, null);
-    await bought(alpha.id, "2026-02-02", 2, "lb");
+    const january = await bought(alpha.id, "2026-01-02", 1, null, 10, {
+      purchaseId: order.id,
+    });
+    const february = await bought(alpha.id, "2026-02-02", 2, "lb", 10, {
+      purchaseId: order.id,
+    });
+    await bought(alpha.id, "2026-03-01", -1, null, -10, {
+      purchaseId: order.id,
+      offsetsExpenseId: january.id,
+      future: true,
+    });
+    await bought(alpha.id, "2026-03-01", -2, "lb", -10, {
+      purchaseId: order.id,
+      offsetsExpenseId: february.id,
+      deletedAt: new Date(),
+    });
     await bought(beta.id, "2026-02-03", 1, null);
     await bought(other.id, "2026-02-04", 0.5, "lb");
     await bought(stale.id, "2026-02-05", 1, null);
@@ -104,9 +125,6 @@ describe("purchased weight plots", () => {
     await bought(alpha.id, "2026-03-05", 99, "lb", 10, {
       deletedAt: new Date(),
     });
-    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
-      name: "Synthetic shop",
-    });
     const cancelled = await insertFieldsFixture(ctx.db, "purchase", {
       vendorId: vendor.id,
       lifecycleDisposition: "cancelled",
@@ -114,15 +132,12 @@ describe("purchased weight plots", () => {
     await bought(alpha.id, "2026-03-06", 99, "lb", 10, {
       purchaseId: cancelled.id,
     });
-    const order = await insertFieldsFixture(ctx.db, "purchase", {
-      vendorId: vendor.id,
-    });
-    const credit = await bought(alpha.id, "2026-03-07", -99, "lb", -10, {
+    const reversed = await bought(alpha.id, "2026-02-07", 99, "lb", 10, {
       purchaseId: order.id,
     });
-    await bought(alpha.id, "2026-03-07", 99, "lb", 10, {
+    await bought(alpha.id, "2026-04-07", -99, "lb", -10, {
       purchaseId: order.id,
-      offsetsExpenseId: credit.id,
+      offsetsExpenseId: reversed.id,
     });
     await bought(alpha.id, "2026-03-08", 99, "lb", 10, {
       purchaseId: order.id,
@@ -130,6 +145,12 @@ describe("purchased weight plots", () => {
       productQuantity: null,
       productQuantityUnit: null,
       lineKind: "shipping",
+    });
+    await bought(alpha.id, "2026-03-09", 1, null, 10, {
+      purchaseId: order.id,
+      productId: null,
+      productQuantity: null,
+      economicRole: "reimbursement",
     });
 
     const context = {
@@ -158,7 +179,7 @@ describe("purchased weight plots", () => {
         metric: "expense.purchased_weight",
         groupBy: "catalogSpec",
         catalogSpec: spec,
-        filters: { productCategoryId: category.shortcode },
+        filters: { productCategory: category.shortcode },
       },
       {
         metric: "expense.purchased_weight_unknown_count",
@@ -220,7 +241,7 @@ describe("purchased weight plots", () => {
         metric: "expense.purchased_weight",
         groupBy: "catalogSpec",
         catalogSpec: { ...spec, columnKey: "size" },
-        filters: { productId: beta.shortcode },
+        filters: { product: beta.shortcode },
       },
     ]);
     expect(
@@ -231,6 +252,7 @@ describe("purchased weight plots", () => {
     expect(ungrouped.series[0]).toMatchObject({
       count: 5,
       total: expect.closeTo(5.5, 4),
+      meta: { unknownCount: 2 },
     });
     expect(await readPlotCatalogSpecs(context)).toEqual(
       expect.arrayContaining([

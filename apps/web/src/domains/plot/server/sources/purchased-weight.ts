@@ -1,4 +1,5 @@
 import type { CatalogCells } from "@cubby/schemas/catalog-table";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import type {
   PlotCatalogSpecTable,
   PlotSeriesRequest,
@@ -14,7 +15,7 @@ import {
 import { SIZE_COLUMN_KEY } from "~/domains/product/server/repo/catalog-tables-plan";
 import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/pricing";
 import { formatCount } from "~/lib/number-format";
-import { notDeleted } from "~/server/db/helpers/predicates";
+import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { constraintViolation } from "~/server/errors/app-error";
 
@@ -123,11 +124,18 @@ async function readPurchasedLines(
           ON category.id = p."categoryId" AND ${notDeleted("category")}
         WHERE ${sql.raw(PRICING_OWN_PREDICATES)}
           AND kpe.date BETWEEN ${dateFrom}::date AND ${dateTo}::date
+          AND kpe."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
           AND kpe."offsetsExpenseId" IS NULL
+          AND NOT EXISTS (
+            SELECT 1 FROM "Expense" reversal
+            WHERE reversal."offsetsExpenseId" = kpe.id
+              AND ${notDeleted("reversal")}
+              AND ${sql.raw(actualExpenseSql("reversal"))}
+          )
           AND (kpe."purchaseId" IS NOT NULL OR kpe."productId" IS NOT NULL)
           ${tableId ? sql`AND category.id IS NOT NULL` : sql``}
-          ${filters?.productId ? sql`AND p.shortcode = ${filters.productId}` : sql``}
-          ${filters?.productCategoryId ? sql`AND category.shortcode = ${filters.productCategoryId}` : sql``}
+          ${filters?.product ? sql`AND p.shortcode = ${filters.product}` : sql``}
+          ${filters?.productCategory ? sql`AND category.shortcode = ${filters.productCategory}` : sql``}
         LIMIT ${MAX_LINES + 1}
       `);
       if (rows.length > MAX_LINES) {

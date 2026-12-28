@@ -258,8 +258,8 @@ const plotSeriesFiltersSchema = plotSparklineFiltersSchema
     catalogSpec: plotCatalogSpecSchema
       .extend({ value: z.string().trim().min(1).nullable() })
       .optional(),
-    productId: productShortcode.optional(),
-    productCategoryId: productCategoryShortcode.optional(),
+    product: productShortcode.optional(),
+    productCategory: productCategoryShortcode.optional(),
   })
   .strict()
   .optional();
@@ -786,7 +786,7 @@ const PURCHASED_WEIGHT_METRIC: PlotMetricFamily = {
   missingPolicy: "gap",
   countNoun: ["purchased line", "purchased lines"],
   supportedGroupBys: ["catalogSpec"],
-  supportedFilters: ["productId", "productCategoryId", "catalogSpec"],
+  supportedFilters: ["product", "productCategory", "catalogSpec"],
 };
 const PURCHASED_WEIGHT_CAPABILITIES = {
   grain: "Purchased expense line",

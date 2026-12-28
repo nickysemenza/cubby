@@ -9,12 +9,7 @@ interface PurchasedWeightInput {
 }
 
 const weighedReceiptNote = /^([^@]+)@\s*\$\s*\d+(?:\.\d+)?\s*\/\s*[a-z]+/i;
-const weighedReceiptSuffix = /\(([^()]*)\)\s*$/;
-
-function sameLabelMass(a: number, b: number): boolean {
-  // Printed metric equivalents and conversions can round the same mass.
-  return Math.abs(a - b) <= Math.max(a, b) * 0.001;
-}
+const weighedReceiptSuffix = /\(([^()]*?([a-z]+(?:\s+[a-z]+)*))\.?\s*\)\s*$/i;
 
 /** Pounds for a measured receipt line or a positive whole count of verified packs. */
 export function purchasedWeightLb({
@@ -33,29 +28,32 @@ export function purchasedWeightLb({
   const measuredMass = noteMass ? wasm.parse_mass_lb(noteMass) : undefined;
   if (measuredMass !== undefined) return measuredMass;
 
-  const suffix = name.match(weighedReceiptSuffix)?.[1];
-  const suffixMass = suffix ? wasm.parse_mass_lb(suffix) : undefined;
-  if (
-    productQuantityUnit === null &&
-    productQuantity !== null &&
-    Number.isSafeInteger(productQuantity) &&
-    productQuantity > 0 &&
-    size !== null
-  ) {
-    const pack = wasm.parse_pack_mass(size);
-    if (pack !== undefined) {
-      // A suffix repeating the verified pack or piece size can be a catalog
-      // label copied onto the receipt. Apply the purchase count in that case.
-      if (
-        suffixMass !== undefined &&
-        !sameLabelMass(suffixMass, pack.total_lb) &&
-        (pack.piece_lb == null || !sameLabelMass(suffixMass, pack.piece_lb))
-      ) {
-        return suffixMass;
-      }
-      const totalMass = pack.total_lb * productQuantity;
-      return Number.isFinite(totalMass) ? totalMass : null;
+  if (productQuantityUnit !== null) return null;
+
+  if (size !== null) {
+    if (
+      productQuantity === null ||
+      !Number.isSafeInteger(productQuantity) ||
+      productQuantity <= 0
+    ) {
+      return null;
     }
+    const packMass = wasm.parse_pack_mass(size);
+    if (packMass === undefined) return null;
+    const totalMass = packMass * productQuantity;
+    return Number.isFinite(totalMass) ? totalMass : null;
   }
-  return suffixMass ?? null;
+
+  // A packless vendor import can retain the measured weight in its title
+  // alone. When a quantity is present, require it to agree with the suffix.
+  const suffix = name.match(weighedReceiptSuffix);
+  const label = suffix?.[1];
+  const unit = suffix?.[2];
+  if (!label || !unit) return null;
+  const suffixMass = wasm.parse_mass_lb(label);
+  if (suffixMass === undefined) return null;
+  if (productQuantity === null) return suffixMass;
+  return suffixMass === wasm.mass_to_lb(productQuantity, unit)
+    ? suffixMass
+    : null;
 }

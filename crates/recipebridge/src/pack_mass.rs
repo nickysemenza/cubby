@@ -3,9 +3,6 @@ use std::sync::LazyLock;
 use ingredient::fraction::VULGAR_FRACTIONS;
 use ingredient::unit::{ConversionTarget, Measure, MeasureConversions, MeasureKind, Unit};
 use regex::Regex;
-use serde::Serialize;
-#[cfg(feature = "wasm")]
-use tsify_next::Tsify;
 #[cfg(feature = "wasm")]
 use wasm_bindgen::prelude::*;
 
@@ -58,44 +55,28 @@ pub fn parse_mass_lb(label: &str) -> Option<f64> {
     mass_to_lb(quantity.value(), &captures[2])
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify), tsify(into_wasm_abi))]
-pub struct WPackMass {
-    pub total_lb: f64,
-    pub piece_lb: Option<f64>,
-}
-
-/// Read the mass of one package from a verified size label. A comma count
+/// Read the mass in pounds of one package from a verified size label. A comma count
 /// pairs with a per-piece label unless the mass is explicitly marked as total.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
-pub fn parse_pack_mass(size: &str) -> Option<WPackMass> {
+pub fn parse_pack_mass(size: &str) -> Option<f64> {
     let size = size.trim();
     let (mass, count) = if let Some((mass, count)) = size.split_once(',') {
         let count = COUNT_LABEL.captures(count)?[1].parse::<u32>().ok()?;
         if count == 0 {
             return None;
         }
-        if let Some(total) = TOTAL.find(mass.trim()) {
-            return Some(WPackMass {
-                total_lb: parse_mass_lb(&mass.trim()[..total.start()])?,
-                piece_lb: None,
-            });
+        let mass = mass.trim();
+        if let Some(total) = TOTAL.find(mass) {
+            return parse_mass_lb(&mass[..total.start()]);
         }
-        (PER_PIECE.replace(mass.trim(), ""), count)
+        (PER_PIECE.replace(mass, ""), count)
     } else if let Some(parts) = MULTIPACK.captures(size) {
         let count = parts[1].parse::<u32>().ok()?;
         (parts.get(2)?.as_str().into(), count)
     } else {
-        return Some(WPackMass {
-            total_lb: parse_mass_lb(size)?,
-            piece_lb: None,
-        });
+        return parse_mass_lb(size);
     };
-    let piece_lb = parse_mass_lb(&mass)?;
-    Some(WPackMass {
-        total_lb: positive(piece_lb * f64::from(count))?,
-        piece_lb: Some(piece_lb),
-    })
+    positive(parse_mass_lb(&mass)? * f64::from(count))
 }
 
 #[cfg(test)]
@@ -113,13 +94,9 @@ mod tests {
             ("8 × ½ lb", 4.0),
             ("1 1/2 lbs", 1.5),
         ] {
-            assert_eq!(
-                parse_pack_mass(label).unwrap().total_lb,
-                expected,
-                "{label}"
-            );
+            assert_eq!(parse_pack_mass(label), Some(expected), "{label}");
         }
-        assert!((parse_pack_mass("2x500g").unwrap().total_lb - 2.204_622_62).abs() < 1e-5);
+        assert!((parse_pack_mass("2x500g").unwrap() - 2.204_622_62).abs() < 1e-5);
     }
 
     #[test]

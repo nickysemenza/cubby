@@ -33,10 +33,24 @@ describe("purchasedWeightLb", () => {
         size: "2 lb",
       }),
     ).toBeCloseTo(0.85);
-    expect(
-      purchasedWeightLb({ ...line, name: "Sample item (1.42 lb)" }),
-    ).toBeCloseTo(1.42);
   });
+
+  it("reads a packless vendor line with a measured suffix and no stored quantity", () => {
+    expect(purchasedWeightLb({ ...line, name: "Sample item (0.68 lb)" })).toBe(
+      0.68,
+    );
+  });
+
+  it.each([
+    ["Sample item (1.42 lb)", 1.42, 1.42],
+    ["Sample item (12 oz.)", 12, 0.75],
+    ["Sample item (1 1/2 lbs)", 1.5, 1.5],
+  ])(
+    "uses a receipt suffix corroborated by the stored quantity for %s",
+    (name, productQuantity, total) => {
+      expect(purchasedWeightLb({ ...line, name, productQuantity })).toBe(total);
+    },
+  );
 
   it.each([
     ["12 oz", 1.5],
@@ -54,8 +68,8 @@ describe("purchasedWeightLb", () => {
     ["Sample item (12 oz)", "340 g", 1.499_14],
     ["Sample item (4 oz)", "4 oz, 3-count", 1.5],
     ["Sample item (12 oz)", "4 oz, 3-count", 1.5],
-    ["Sample item (1.42 lb)", "12 oz", 1.42],
-  ])("resolves a receipt suffix for two packs of %s", (name, size, total) => {
+    ["Sample item (1.42 lb)", "12 oz", 1.5],
+  ])("uses the verified size for two packs of %s", (name, size, total) => {
     expect(
       purchasedWeightLb({ ...line, name, productQuantity: 2, size }),
     ).toBeCloseTo(total, 5);
@@ -68,6 +82,17 @@ describe("purchasedWeightLb", () => {
     { productQuantity: 2, size: "1–2 lb" },
     { productQuantity: 2, size: "12 fl oz" },
     { productQuantity: 2, productQuantityUnit: "ml", size: "2 lb" },
+    { name: "Sample item (1 lb)", productQuantity: 3 },
+    { name: "Sample item (1 lb)", size: "1 lb" },
+    { name: "Sample item (1 lb)", size: "unknown size" },
+    { name: "Sample item (1 lb)", size: "unknown size", productQuantity: 1 },
+    { name: "Sample item (1 lb)", productQuantity: 0.75, size: "1 lb" },
+    {
+      name: "Sample item (1 lb)",
+      productQuantity: 1,
+      productQuantityUnit: "ml",
+      size: "1 lb",
+    },
     { notes: "$7.25/lb", name: "Sample item ($7.25/lb)" },
   ])("returns null for an unproven weight %o", (fields) => {
     expect(purchasedWeightLb({ ...line, ...fields })).toBeNull();

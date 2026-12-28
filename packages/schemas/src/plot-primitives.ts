@@ -169,8 +169,8 @@ export type PlotGroupBy = z.infer<typeof plotGroupBySchema>;
 
 export const plotFilterKeySchema = z.enum([
   "catalogSpec",
-  "productId",
-  "productCategoryId",
+  "product",
+  "productCategory",
   "spendingCategoryParent",
   "spendingCategory",
   "vendor",
