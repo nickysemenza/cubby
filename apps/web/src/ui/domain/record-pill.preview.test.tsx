@@ -76,3 +76,53 @@ it("wraps words cleanly when opt-in wrap='words' is used on a full-width value",
   // Fact stays on one line.
   expect(factEl.getBoundingClientRect().height).toBeLessThanOrEqual(24);
 });
+
+it("cuts the qualifier before the name, and drops it when nothing readable fits", async () => {
+  await page.viewport(640, 480);
+  const measure = (width: number) => {
+    cleanup();
+    render(
+      <div style={{ width }}>
+        <a href="#synthetic-place" className="inline-flex max-w-full min-w-0">
+          <RecordPill
+            name="Synthetic shelf"
+            qualifier="Upstairs landing"
+            mark={mark}
+          />
+        </a>
+      </div>,
+    );
+    const name = screen.getByText("Synthetic shelf");
+    const qualifier = screen.getByText("Upstairs landing");
+    const pill = name.closest("[data-entity-pill]")!.getBoundingClientRect();
+    return {
+      nameCut: name.scrollWidth > name.clientWidth,
+      qualifierWidth: qualifier.getBoundingClientRect().width,
+      qualifierCut: qualifier.scrollWidth > qualifier.clientWidth,
+      qualifierShown:
+        qualifier.getBoundingClientRect().top <
+        name.parentElement!.getBoundingClientRect().bottom,
+      height: pill.height,
+    };
+  };
+
+  const roomy = measure(400);
+  expect(roomy).toMatchObject({
+    nameCut: false,
+    qualifierCut: false,
+    qualifierShown: true,
+  });
+  const tight = measure(170);
+  expect(tight).toMatchObject({
+    nameCut: false,
+    qualifierCut: true,
+    qualifierShown: true,
+    height: roomy.height,
+  });
+  expect(tight.qualifierWidth).toBeGreaterThan(20);
+  expect(measure(125)).toMatchObject({
+    nameCut: false,
+    qualifierShown: false,
+    height: roomy.height,
+  });
+});

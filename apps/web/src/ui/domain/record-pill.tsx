@@ -196,9 +196,13 @@ export function RecordPill({
     const nameEl = nameRef.current;
     if (nameEl && nameEl.scrollWidth > nameEl.clientWidth + 1) return true;
     const qualifierEl = qualifierRef.current;
-    if (qualifierEl && qualifierEl.scrollWidth > qualifierEl.clientWidth + 1)
-      return true;
-    return false;
+    return Boolean(
+      qualifierEl &&
+      (qualifierEl.scrollWidth > qualifierEl.clientWidth + 1 ||
+        // Wrapped out of the pill's one line.
+        (nameEl &&
+          qualifierEl.offsetTop >= nameEl.offsetTop + nameEl.offsetHeight)),
+    );
   }, [singleLine, title]);
 
   useEffect(() => {
@@ -301,7 +305,9 @@ export function RecordPill({
             className={cn(
               "min-w-0",
               singleLine
-                ? "flex min-w-[2ch] shrink-[1000] items-baseline gap-1"
+                ? // One line tall, so a qualifier with no room left wraps out of
+                  // sight instead of leaving a stray letter beside a cut name.
+                  "flex h-4 min-w-[2ch] shrink-[1000] flex-wrap items-baseline gap-x-1 overflow-hidden"
                 : "leading-4 break-words whitespace-normal",
             )}
           >
@@ -311,8 +317,7 @@ export function RecordPill({
               className={cn(
                 "font-medium",
                 state === "deleted" && "line-through",
-                // The title gives way only once the qualifier has none left.
-                singleLine && "min-w-0 truncate",
+                singleLine && "max-w-full min-w-0 truncate",
               )}
             >
               {name}
@@ -321,7 +326,7 @@ export function RecordPill({
               ref={qualifierRef}
               className={cn(
                 "text-xs text-muted-foreground",
-                singleLine && "min-w-0 shrink-[1000] truncate",
+                singleLine && "max-w-max min-w-0 flex-[1_1_4ch] truncate",
               )}
             >
               {qualifier}
