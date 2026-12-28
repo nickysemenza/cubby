@@ -17,9 +17,13 @@ Start with synthetic component tests. Neither needs a server.
 
 Run affected journeys for cross-screen changes, writes, permissions, persistence and platform integration.
 
+## New machine
+
+Run `pnpm install`, `node tools/ensure.ts web`, then `pnpm --filter @cubby/web exec playwright install chromium`. Without that browser, preview, capability and Playwright tests fail with `Executable doesn't exist`. Simulator builds need no certificate; `pnpm apple mac` team-signs, so check `security find-identity -v -p codesigning` first. TestFlight builds run in `apple-testflight.yaml`.
+
 ## Type-check loop
 
-In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration.
+In a fresh checkout, run `node tools/ensure.ts web` (prepares contracts and cached WASM). Check web edits with `node tools/tsc.ts --noEmit -p apps/web/tsconfig.json`. Run `pnpm generate` after route, entity, operation, schema or contract edits. Skip bare `vp check` (bypasses `pnpm check` caps); keep parallel slices on targeted `tsc.ts`/`vp test` runs and run `pnpm check` once on integration. `packages/schemas` has no `test` script: run `pnpm --dir packages/schemas exec vp test run`.
 
 ## Launch
 
