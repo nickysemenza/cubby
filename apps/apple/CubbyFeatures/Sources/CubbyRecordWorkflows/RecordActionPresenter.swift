@@ -89,7 +89,11 @@ package final class RecordActionPresenter {
                 )
             }
         case .handoff(let section, _):
-            Self.open(appModel.webHandoff.url(.record(key: entity, id: row.id, section: section)))
+            Self.open(
+                appModel.webHandoff.url(
+                    .record(
+                        key: entity, id: row.id,
+                        section: RecordSectionKey(entity: entity, rawValue: section))))
         case .toggleField, .create:
             run(plan, row: row, appModel: appModel, confirmed: false, onFinished: onFinished)
         case .operation, .setField, .editField:

@@ -373,16 +373,12 @@ struct RecordBreadcrumb: View {
     let links: [RecordReference]
 
     init(row: EntityRow) {
-        #if os(iOS)
-            links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
-                guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
-                    let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
-                else { return nil }
-                return RecordReference(entity: key, id: id, title: name)
-            }
-        #else
-            links = []
-        #endif
+        links = (row.raw["breadcrumb"]?.arrayValue ?? []).compactMap { crumb in
+            guard let key = crumb["entity"]?.stringValue.flatMap(EntityKey.init(rawValue:)),
+                let id = crumb["id"]?.stringValue, let name = crumb["name"]?.stringValue
+            else { return nil }
+            return RecordReference(entity: key, id: id, title: name)
+        }
     }
 
     var body: some View {
@@ -397,7 +393,7 @@ struct RecordBreadcrumb: View {
                         // A List row can activate every NavigationLink in the breadcrumb.
                         // Give each plain button its own destination.
                         RecordReferenceLink(ref: link, style: .field) {
-                            app.navigator.push(link.route)
+                            app.navigator.openRecord(RecordSelection(key: link.entity, id: link.targetID))
                         }
                         .font(.footnote)
                     }
@@ -431,8 +427,19 @@ enum DetailHeaderLine {
         if !showsPath { return when }
         let parts = [crumbs.isEmpty ? nil : crumbs.joined(separator: " › "), when].compactMap { $0 }
         if !parts.isEmpty { return parts.joined(separator: " · ") }
+        let renderedHeaderLines: Set<String> = Set(
+            descriptor.presentation.detailLines.compactMap { line -> String? in
+                guard let field = descriptor.field(line.field),
+                    let value = EntityFieldValue.text(in: row.raw, field: field, surface: "detail")
+                else { return nil }
+                return value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+        )
         func addsContext(_ value: String) -> Bool {
-            !value.isEmpty && value.caseInsensitiveCompare(row.title) != .orderedSame
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !trimmed.isEmpty
+                && trimmed.caseInsensitiveCompare(row.title) != .orderedSame
+                && !renderedHeaderLines.contains(trimmed.lowercased())
         }
         return row.subtitle.flatMap { addsContext($0) ? $0 : nil }
             ?? descriptor.presentation.summaryFieldKeys.lazy.compactMap { key in
@@ -482,6 +489,16 @@ struct FieldsSectionView: View {
     let row: EntityRow
     let keys: [String]
     var summary = false
+    /// When true (planner-driven sections), `keys` is already owned by this section and skips
+    /// legacy `summaryFieldKeys` / `headerFieldKeys` subtraction.
+    var exactKeys = false
+    /// Optional slice of `visibleFields` (used on iPhone to split the first 4 facts above
+    /// "All details" from the remainder inside it).
+    var rowSlice: Range<Int>? = nil
+    /// Whether to show the folded "N not recorded" disclosure after visible rows.
+    var showsUnrecordedSummary = true
+    /// Open quality checks keyed by field key so missing facts show once in their own row.
+    var missingFieldChecks: [String: DetailQualityModel.Check] = [:]
     @Environment(AppModel.self) private var appModel
     @Environment(\.detailInlineEdit) private var inlineEditEnabled
     @State private var resolutionReview: ResolutionActionRequest?
@@ -489,22 +506,44 @@ struct FieldsSectionView: View {
 
     var hasVisibleRows: Bool { !visibleFields.isEmpty }
 
+    private var displayedRows: [FieldDescriptor] {
+        let all = visibleFields
+        guard let rowSlice else { return all }
+        let lower = max(0, min(rowSlice.lowerBound, all.count))
+        let upper = max(lower, min(rowSlice.upperBound, all.count))
+        return Array(all[lower..<upper])
+    }
+
     var body: some View {
-        let rows = visibleFields
+        let rows = displayedRows
         Group {
-            ForEach(rows, id: \.key) { field in
-                if isCompact(field) {
-                    // Each field needs its own Form cell: a shared cell routes adjacent
-                    // context menus through the first field's menu host.
-                    dossierField(field)
-                        .font(.subheadline)
-                        .navigationLinkIndicatorVisibility(.hidden)
-                        .listRowInsets(
-                            EdgeInsets(
-                                top: 0, leading: CubbyTokens.Space.md,
-                                bottom: 0, trailing: CubbyTokens.Space.md))
-                } else {
-                    fieldRowWithResolutionActions(field)
+            if exactKeys {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(rows.enumerated()), id: \.element.key) { index, field in
+                        if index > 0 {
+                            SheetCardDivider(inset: 0)
+                        }
+                        fieldRowWithResolutionActions(field)
+                            .font(.subheadline)
+                            .padding(.vertical, CubbyTokens.Space.xs)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                    }
+                }
+            } else {
+                ForEach(rows, id: \.key) { field in
+                    if isCompact(field) {
+                        // Each field needs its own Form cell: a shared cell routes adjacent
+                        // context menus through the first field's menu host.
+                        dossierField(field)
+                            .font(.subheadline)
+                            .navigationLinkIndicatorVisibility(.hidden)
+                            .listRowInsets(
+                                EdgeInsets(
+                                    top: 0, leading: CubbyTokens.Space.md,
+                                    bottom: 0, trailing: CubbyTokens.Space.md))
+                    } else {
+                        fieldRowWithResolutionActions(field)
+                    }
                 }
             }
         }
@@ -516,11 +555,11 @@ struct FieldsSectionView: View {
                     appModel.recordEntityMutation(keys: [descriptor.key])
                 })
         }
-        if rows.isEmpty {
+        if rowSlice == nil, visibleFields.isEmpty {
             Text("Nothing recorded").foregroundStyle(.secondary)
                 .preference(key: DetailSectionEmpty.self, value: true)
-        } else if !summary {
-            let shown = Set(rows.map(\.key))
+        } else if !summary, showsUnrecordedSummary {
+            let shown = Set(visibleFields.map(\.key))
             let unrecorded = candidateFields.filter { !shown.contains($0.key) }
             if !unrecorded.isEmpty {
                 // Fields without a value fold into one line rather than a row of dashes each.
@@ -679,6 +718,9 @@ struct FieldsSectionView: View {
     }
 
     private var candidateFields: [FieldDescriptor] {
+        if exactKeys {
+            return keys.compactMap { descriptor.field($0) }
+        }
         // The hero, header and summary have their own slots.
         let placed =
             summary
@@ -692,6 +734,7 @@ struct FieldsSectionView: View {
 
     var visibleFields: [FieldDescriptor] {
         candidateFields.filter { field in
+            if missingFieldChecks[field.key] != nil { return true }
             if field.displayApplicabilityRefusal(in: row.raw) != nil { return true }
             if NativePresentationCoverage.detailHandoff(field) != nil { return true }
             if field.detailRenderer == .expenseSpendingCategory
@@ -701,6 +744,19 @@ struct FieldsSectionView: View {
             }
             if field.detailRenderer == .recipeSource {
                 return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
+            }
+            if field.detailRenderer == .runPurchase {
+                return RunFieldPresentation.purchaseRef(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runStartedBy {
+                return RunFieldPresentation.startedByPartyRef(in: row.raw) != nil
+                    || RunFieldPresentation.startedByText(in: row.raw) != nil
+            }
+            if field.detailRenderer == .runWallTime {
+                return RunFieldPresentation.isActive(in: row.raw) || displayText(field) != nil
+            }
+            if field.detailRenderer == .runAiCost {
+                return RunFieldPresentation.hasAiCost(in: row.raw)
             }
             if field.itemsPath != nil {
                 return !field.detailItems(in: row.raw).isEmpty
@@ -772,6 +828,55 @@ struct FieldsSectionView: View {
             let source = RecipeSourcePresentation.parse(row.raw.recordValue(field.key))
         {
             recipeSourceRow(field, source: source)
+        } else if field.detailRenderer == .runStartedBy {
+            LabeledContent {
+                if let partyRef = RunFieldPresentation.startedByPartyRef(in: row.raw) {
+                    RecordReferenceLink(
+                        ref: partyRef, style: .field, alignment: .trailing, hasMenu: false)
+                } else if let name = RunFieldPresentation.startedByText(in: row.raw) {
+                    Text(name)
+                        .font(.cubbyBody)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        .multilineTextAlignment(.trailing)
+                        .lineLimit(nil)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runPurchase,
+            let purchaseRef = RunFieldPresentation.purchaseRef(in: row.raw)
+        {
+            LabeledContent {
+                RecordReferenceLink(
+                    ref: purchaseRef, style: .field, alignment: .trailing, hasMenu: false)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runWallTime {
+            LabeledContent {
+                RunLiveWallTimeText(
+                    row: row, font: .cubbyBody, color: CubbyTokens.graphiteSecondary)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .runAiCost {
+            LabeledContent {
+                Text(RunFieldPresentation.aiCostLabel(in: row.raw))
+                    .font(.cubbyBody.monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .lineLimit(1)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
         } else if let items = EntityFieldValue.resolvedItems(in: row.raw, field: field, surface: "detail") {
             ResolvedListRows(
                 field: field, subject: EntityRef(entity: descriptor.key, id: row.id), items: items)
@@ -817,12 +922,26 @@ struct FieldsSectionView: View {
                                 )
                                 .textSelection(.enabled)
                                 .multilineTextAlignment(.trailing)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .foregroundStyle(.secondary)
                         }
                     }
                 }
                 // The marker reads as part of the value, not as a separate VoiceOver stop.
                 .accessibilityElement(children: .combine)
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if let gap = missingFieldChecks[field.key] {
+            LabeledContent {
+                Label("Missing", icon: .warning)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(CubbyTokens.warningInk)
+                    .help(gap.detail)
+                    .accessibilityLabel("\(field.label): Missing. \(gap.detail)")
             } label: {
                 FieldExplanationLabel(
                     field: field,
@@ -1320,9 +1439,30 @@ struct EntityJournalEntryRow: View {
 }
 
 private struct DetailFieldContentStyle: LabeledContentStyle {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     func makeBody(configuration: Configuration) -> some View {
-        LabeledContent(configuration)
-            .labeledContentStyle(.automatic)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                configuration.label
+                configuration.content
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityElement(children: .combine)
+        } else {
+            HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.md) {
+                configuration.label
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: CubbyTokens.Space.sm)
+                configuration.content
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 

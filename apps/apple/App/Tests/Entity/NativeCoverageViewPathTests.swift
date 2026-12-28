@@ -99,41 +99,28 @@ struct NativeCoverageViewPathTests {
     }
 
     /// A handoff slot draws its row only where web's slot predicate would draw the slot.
-    @Test func importAgentHandoffFollowsTheRunsPurposeAndLiveness() throws {
+    @Test func runEvidenceHandoffAppliesOnlyToPurchaseRepairRuns() throws {
         func run(_ purpose: String, _ status: String) -> EntityRow {
             EntityRow(
-                id: "RUN-4K7M", title: "Import", subtitle: nil, imageURL: nil,
+                id: "RUN-4K7M", title: "Run", subtitle: nil, imageURL: nil,
                 raw: ["id": "RUN-4K7M", "purpose": .string(purpose), "status": .string(status)])
         }
         let importPurpose = try #require(SharedConstants.importReportRunPurposes.first)
-        let live = try #require(SharedConstants.activeRunStatuses.first)
-        let liveImport = run(importPurpose, live)
+        let repairRun = run("purchase_repair", "completed")
         let stoppedImport = run(importPurpose, "completed")
+        let photoRun = run("photo_inventory", "running")
 
+        #expect(NativePresentationCoverage.detailSlot("run.work") == .implemented)
+        #expect(NativePresentationCoverage.detailSlot("run.trace") == .implemented)
+        #expect(NativePresentationCoverage.detailSlot("run.changes") == .implemented)
+        #expect(NativePresentationCoverage.detailSlot("run.telemetry") == .implemented)
         #expect(
-            DetailSlotRegistry.handoff(slot: "run.import-agent-live", row: liveImport)?.section
-                == "import-agent-live")
-        #expect(DetailSlotRegistry.handoff(slot: "run.import-agent-stopped", row: liveImport) == nil)
+            DetailSlotRegistry.handoff(slot: "run.evidence", row: repairRun)?.section
+                == "evidence")
         #expect(
-            DetailSlotRegistry.handoff(slot: "run.import-agent-stopped", row: stoppedImport)?.section
-                == "import-agent-stopped")
-        let photoRun = run("photo_inventory", live)
-        #expect(DetailSlotRegistry.handoff(slot: "run.import-agent-live", row: photoRun) == nil)
-        // Photo-group review is web's, and only a photo Run takes it.
-        #expect(
-            DetailSlotRegistry.handoff(slot: "run.photo-batch", row: photoRun)?.label
-                == "Review photo groups on web")
-        #expect(DetailSlotRegistry.handoff(slot: "run.photo-batch", row: stoppedImport) == nil)
-        #expect(
-            NativePresentationCoverage.recordHandoffs(EntityCatalog[.run], row: stoppedImport)
-                .contains { $0.label == "Open agent history on web" })
-        for (slot, purposes) in [
-            ("run.evaluations", SharedConstants.ownedAiWorkRunPurposes),
-            ("run.decisions", SharedConstants.stepRunPurposes),
-        ] {
-            let taken = try #require(purposes.first)
-            #expect(DetailSlotRegistry.handoff(slot: slot, row: run(taken, "completed")) != nil)
-            #expect(DetailSlotRegistry.handoff(slot: slot, row: run("purchase_repair", "completed")) == nil)
-        }
+            DetailSlotRegistry.handoff(slot: "run.evidence", row: repairRun)?.label
+                == "Review repair evidence on web")
+        #expect(DetailSlotRegistry.handoff(slot: "run.evidence", row: stoppedImport) == nil)
+        #expect(DetailSlotRegistry.handoff(slot: "run.evidence", row: photoRun) == nil)
     }
 }

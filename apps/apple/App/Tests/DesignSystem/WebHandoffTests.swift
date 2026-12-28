@@ -15,8 +15,8 @@ struct WebHandoffTests {
     @Test func recordOpensItsShortcodeAndADeclaredSectionAsTheHash() {
         #expect(url(.record(key: .product, id: "PRD-4K7M")) == "https://cubby.example.invalid/PRD-4K7M")
         #expect(
-            url(.record(key: .run, id: "RUN-4K7M", section: "photo-batch"))
-                == "https://cubby.example.invalid/RUN-4K7M#photo-batch")
+            url(.record(id: "RUN-4K7M", section: RecordSectionKey.Run.work))
+                == "https://cubby.example.invalid/RUN-4K7M#work")
     }
 
     @Test func usdaUsesTheEntityAwareNumericCanonicalRoute() {

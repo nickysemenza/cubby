@@ -44,6 +44,9 @@ package struct CatalogTablesView: View {
     package let initialFilters: [String: CatalogFilterState]
     package let initialSort: [String: CatalogSortState]
     package let forceLayout: LayoutMode?
+    /// Overview cap on total rows drawn across tables; nil draws every row.
+    package let rowLimit: Int?
+    package let onOpenAll: (() -> Void)?
 
     package enum LayoutMode: Sendable {
         case stacked
@@ -61,6 +64,8 @@ package struct CatalogTablesView: View {
         initialFilters: [String: CatalogFilterState] = [:],
         initialSort: [String: CatalogSortState] = [:],
         forceLayout: LayoutMode? = nil,
+        rowLimit: Int? = nil,
+        onOpenAll: (() -> Void)? = nil,
         onOpenProduct: @escaping (ProductCode) -> Void
     ) {
         self.tables = tables
@@ -68,6 +73,8 @@ package struct CatalogTablesView: View {
         self.initialFilters = initialFilters
         self.initialSort = initialSort
         self.forceLayout = forceLayout
+        self.rowLimit = rowLimit
+        self.onOpenAll = onOpenAll
         self.onOpenProduct = onOpenProduct
     }
 
@@ -87,20 +94,52 @@ package struct CatalogTablesView: View {
         #endif
     }
 
+    /// Distributes `rowLimit` across tables in order; nil leaves every table uncapped.
+    private var tableCaps: [Int?] {
+        guard let rowLimit else { return Array(repeating: nil, count: tables.count) }
+        var remaining = rowLimit
+        return tables.map { table in
+            let take = min(table.rows.count, max(remaining, 0))
+            remaining -= take
+            return take
+        }
+    }
+
+    private var totalRowCount: Int {
+        tables.reduce(0) { $0 + $1.rows.count }
+    }
+
     package var body: some View {
-        LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
+        let caps = tableCaps
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
             ForEach(Array(tables.enumerated()), id: \.element.id) { index, table in
-                CatalogTableSectionView(
-                    table: table,
-                    hideHeading: CatalogTableModel.shouldHideHeading(tables: tables, table: table),
-                    showsPhotoSizeToggle: index == 0,
-                    photoSize: photoSizeBinding,
-                    usesStackedLayout: usesStackedLayout,
-                    initialExpandedRowIDs: initialExpandedRowIDs,
-                    initialFilter: initialFilters[table.id] ?? CatalogFilterState(),
-                    initialSort: initialSort[table.id],
-                    onOpenProduct: onOpenProduct
-                )
+                if let cap = caps[index], cap == 0 {
+                    EmptyView()
+                } else {
+                    CatalogTableSectionView(
+                        table: table,
+                        hideHeading: CatalogTableModel.shouldHideHeading(tables: tables, table: table),
+                        showsPhotoSizeToggle: index == 0,
+                        photoSize: photoSizeBinding,
+                        usesStackedLayout: usesStackedLayout,
+                        rowLimit: caps[index],
+                        initialExpandedRowIDs: initialExpandedRowIDs,
+                        initialFilter: initialFilters[table.id] ?? CatalogFilterState(),
+                        initialSort: initialSort[table.id],
+                        onOpenProduct: onOpenProduct
+                    )
+                }
+            }
+            if let rowLimit, totalRowCount > rowLimit, let onOpenAll {
+                Button(action: onOpenAll) {
+                    Text("View all \(ValueFormat.count(totalRowCount)) products")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("catalog.viewAll")
             }
         }
         .accessibilityIdentifier("catalog.tables")
@@ -113,6 +152,7 @@ private struct CatalogTableSectionView: View {
     let showsPhotoSizeToggle: Bool
     @Binding var photoSize: CatalogPhotoSize
     let usesStackedLayout: Bool
+    let rowLimit: Int?
     let onOpenProduct: (ProductCode) -> Void
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -128,6 +168,7 @@ private struct CatalogTableSectionView: View {
         showsPhotoSizeToggle: Bool,
         photoSize: Binding<CatalogPhotoSize>,
         usesStackedLayout: Bool,
+        rowLimit: Int? = nil,
         initialExpandedRowIDs: Set<String>,
         initialFilter: CatalogFilterState,
         initialSort: CatalogSortState?,
@@ -138,6 +179,7 @@ private struct CatalogTableSectionView: View {
         self.showsPhotoSizeToggle = showsPhotoSizeToggle
         self._photoSize = photoSize
         self.usesStackedLayout = usesStackedLayout
+        self.rowLimit = rowLimit
         self.onOpenProduct = onOpenProduct
         _filters = State(initialValue: initialFilter)  // state-init-ok: section initial filter
         _sort = State(initialValue: initialSort)  // state-init-ok: section initial sort
@@ -153,8 +195,26 @@ private struct CatalogTableSectionView: View {
         return "\(total) \(noun)"
     }
 
+    private func cappedEntries(_ entries: [CatalogDisplayEntry]) -> [CatalogDisplayEntry] {
+        guard let rowLimit, filters.isEmpty else { return entries }
+        var kept: [CatalogDisplayEntry] = []
+        var rowsSeen = 0
+        for entry in entries {
+            switch entry {
+            case .group:
+                if rowsSeen < rowLimit { kept.append(entry) }
+            case .row:
+                guard rowsSeen < rowLimit else { break }
+                kept.append(entry)
+                rowsSeen += 1
+            }
+        }
+        return kept
+    }
+
     var body: some View {
         let processed = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: sort)
+        let shownEntries = cappedEntries(processed.entries)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             sectionHeader(processed: processed)
 
@@ -181,9 +241,9 @@ private struct CatalogTableSectionView: View {
                     }
                 }
             } else if usesStackedLayout {
-                stackedSpecList(processed.entries)
+                stackedSpecList(shownEntries)
             } else {
-                multiColumnTable(processed.entries)
+                multiColumnTable(shownEntries)
             }
         }
         .accessibilityElement(children: .contain)
@@ -192,13 +252,13 @@ private struct CatalogTableSectionView: View {
 
     @ViewBuilder
     private func sectionHeader(processed: CatalogProcessedTable) -> some View {
-        let showHeader = !hideHeading || showsPhotoSizeToggle || usesStackedLayout
+        let showHeader = !hideHeading || showsPhotoSizeToggle || true
         if showHeader {
             if dynamicTypeSize.isAccessibilitySize {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     sectionTitleAndCount(processed: processed)
                     HStack(spacing: CubbyTokens.Space.sm) {
-                        if usesStackedLayout { sortMenu }
+                        sortMenu
                         if showsPhotoSizeToggle {
                             ChoiceStrip(
                                 "Photo size",
@@ -214,9 +274,7 @@ private struct CatalogTableSectionView: View {
                 HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
                     sectionTitleAndCount(processed: processed)
                     Spacer(minLength: CubbyTokens.Space.xs)
-                    if usesStackedLayout {
-                        sortMenu
-                    }
+                    sortMenu
                     if showsPhotoSizeToggle {
                         ChoiceStrip(
                             "Photo size",
@@ -502,7 +560,7 @@ private struct CatalogTableSectionView: View {
 
     private func stackedSpecList(_ entries: [CatalogDisplayEntry]) -> some View {
         let chunks = chunkEntries(entries)
-        return LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+        return VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             ForEach(chunks) { chunk in
                 switch chunk {
                 case .group(_, let title, let rowCount, let rows):
@@ -528,7 +586,7 @@ private struct CatalogTableSectionView: View {
 
                         SheetCardDivider(inset: 0)
 
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                 if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: true)
@@ -537,7 +595,7 @@ private struct CatalogTableSectionView: View {
                     }
                 case .standalone(_, let rows):
                     SheetCard(padding: 0, spacing: 0) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
                             ForEach(Array(rows.enumerated()), id: \.element.id) { idx, row in
                                 if idx > 0 { SheetCardDivider(inset: CubbyTokens.Space.md) }
                                 stackedRow(row, inGroup: false)
@@ -787,7 +845,7 @@ private struct CatalogTableSectionView: View {
         let thumb = photoSize.tableThumbSize
         return SheetCard(padding: 0, spacing: 0) {
             ScrollView(.horizontal) {
-                LazyVStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     tableHeaderRow(thumbWidth: thumb)
                     SheetCardDivider(inset: 0)
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -842,7 +900,7 @@ private struct CatalogTableSectionView: View {
                 "Last price", key: .lastPrice, width: scaledColumnWidth(96), alignment: .trailing)
         }
         .padding(.horizontal, CubbyTokens.Space.md)
-        .padding(.vertical, CubbyTokens.Space.sm)
+        .padding(.vertical, CubbyTokens.Space.xs)
         .background(CubbyTokens.well.opacity(0.6))
     }
 
@@ -870,7 +928,7 @@ private struct CatalogTableSectionView: View {
                 if alignment == .leading { Spacer(minLength: 0) }
             }
             .frame(width: width, alignment: alignment)
-            .frame(minHeight: CubbyTokens.hitTarget)
+            .frame(minHeight: 30)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

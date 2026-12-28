@@ -28,7 +28,7 @@ private final class FakeReports: ReportServing {
     let calls = Mutex(Calls())
     /// The import call (1-based) that reports a failure; 0 means none do.
     let importFailsOnCall = Mutex(0)
-    /// When set, `run.control` answers with a server error.
+    /// When set, `run.command` answers with a server error.
     let controlFails = Mutex(false)
     let controlOutput = Mutex<JSONValue?>(nil)
     let pages: Mutex<[EntityReportOut]>
@@ -79,7 +79,7 @@ private final class FakeReports: ReportServing {
     }
     func executeCommand(operation: String, body: JSONValue) async throws -> JSONValue {
         switch operation {
-        case "run.control":
+        case "run.command":
             if let output = controlOutput.withLock({ $0 }) { return output }
             let successor = try await controlRun(body)
             return successor.map { ["successor": ["publicId": .string($0)]] } ?? [:]
@@ -161,7 +161,7 @@ private func report(
 private let cancel = #"""
     {"id": "cancel-run", "label": "Cancel Run", "prominent": true,
      "confirm": "Cancel this Run?",
-     "request": {"kind": "operation", "operation": "run.control", "body": {"runId": "RUN-4K7M", "action": "cancel"}}}
+     "request": {"kind": "operation", "operation": "run.command", "body": {"runId": "RUN-4K7M", "command": "cancel", "revision": "rev-1"}}}
     """#
 
 private let dismiss = #"""
@@ -272,7 +272,8 @@ struct ReportSlotModelTests {
         #expect(await model.run(action, confirmed: true) != nil)
         let sent = try #require(service.calls.withLock { $0.controls.first })
         #expect(sent["runId"] == "RUN-4K7M")
-        #expect(sent["action"] == "cancel")
+        #expect(sent["command"] == "cancel")
+        #expect(sent["revision"] == "rev-1")
         #expect(service.calls.withLock { $0.controls.count } == 1)
     }
 
@@ -553,7 +554,7 @@ struct ReportSlotModelTests {
         let retry: ReportCommand = try decode(
             #"""
             {"id": "r", "label": "Retry", "prominent": false, "confirm": null,
-             "request": {"kind": "operation", "operation": "run.control", "body": {"runId": "RUN-4K7M", "action": "retry"}}}
+             "request": {"kind": "operation", "operation": "run.command", "body": {"runId": "RUN-4K7M", "command": "retry", "revision": "rev-1"}}}
             """#)
         let service = FakeReports([try report(live: false, status: "completed")])
         service.controlFails.withLock { $0 = true }
@@ -855,5 +856,73 @@ struct ReportSlotModelTests {
         #expect(batch.loadFailure == nil)
         #expect(batch.isLoaded)
         #expect(rowIDs(batch.presentation(for: .runSteps)) == ["a"])
+    }
+
+    @Test("Run report batch derives from Run manifest within 1...16 and keeps paged reports separate")
+    func runReportBatchDerivedFromManifest() {
+        let slots = RunReportBatch.batchableSlots(for: EntityCatalog[.run])
+        #expect(!slots.isEmpty)
+        #expect(slots.count <= RunReportBatch.maxBatchSize)
+        #expect(Set(slots).count == slots.count)
+        #expect(!slots.contains(.runChanges))
+        #expect(!slots.contains(.runAiUsage))
+        #expect(!RunReportBatch.contains(.runChanges))
+        #expect(!RunReportBatch.contains(.runAiUsage))
+    }
+
+    @Test("Paged run.changes loads page two independently and survives a poll")
+    func pagedChangesSurvivesPoll() async throws {
+        let service = FakeReports(
+            [],
+            byCursor: [
+                "-": try report(
+                    live: true, status: "running", rows: [row("change-1")], nextCursor: "page-2"),
+                "page-2": try report(
+                    live: true, status: "running", rows: [row("change-2")]),
+            ])
+        // Paged slots never join the batch, so `canLoadMore` stays enabled.
+        #expect(!RunReportBatch.contains(.runChanges))
+        let model = ReportSlotModel(
+            slot: .runChanges, id: "RUN-4K7M", batch: nil, service: service,
+            waitForNextPoll: { try await Gate().pass() })
+        await model.refresh()
+        #expect(model.canLoadMore)
+        await model.loadMore()
+        #expect(rowIDs(model.presentation) == ["change-1", "change-2"])
+        // A poll refreshes page 1 while preserving page 2 underneath.
+        await model.refresh()
+        #expect(rowIDs(model.presentation) == ["change-1", "change-2"])
+    }
+
+    @Test("Screen-held report batch keeps polling after Work slot unmounts")
+    func runKeepsProgressingWhenWorkScrolledOff() async throws {
+        let polls = Gate()
+        let service = FakeReports([
+            try report(live: true, status: "running", rows: [row("step-1")]),
+            try report(live: false, status: "completed", rows: [row("step-2")]),
+        ])
+        let batch = ReportBatchModel(
+            id: "RUN-4K7M",
+            slots: [.runLiveProgress, .runResults],
+            service: service,
+            waitForNextPoll: { try await polls.pass() }
+        )
+        // Screen holds the batch; Work mounts and unmounts (scrolls off) while the run is live.
+        let screenHold = Task { await batch.hold() }
+        defer { screenHold.cancel() }
+
+        let workSlot = ReportSlotModel(
+            slot: .runLiveProgress, id: "RUN-4K7M", batch: batch, service: service)
+        workSlot.retain()
+        await polls.arrivals(1)
+        #expect(rowIDs(batch.presentation(for: .runLiveProgress)) == ["step-1"])
+
+        // Scrolling Work off releases the slot reader, but screenHold keeps the batch polling.
+        workSlot.release()
+        polls.release()
+        await batch.pollTask?.waitUnlessCancelled()
+        #expect(batch.status == "completed")
+        #expect(batch.revision >= 2)
+        #expect(rowIDs(batch.presentation(for: .runLiveProgress)) == ["step-2"])
     }
 }

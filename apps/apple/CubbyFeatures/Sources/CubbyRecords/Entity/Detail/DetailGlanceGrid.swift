@@ -242,18 +242,7 @@ private struct GlanceFieldCell: View {
                     .help(reason)
                     .accessibilityLabel("\(field.label): Not applicable. \(reason)")
             } else if let reference {
-                #if os(iOS)
-                    RecordReferenceLink(ref: reference, style: .field, hasMenu: false)
-                #else
-                    NavigationLink(value: reference.route) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            GlanceFigure(figure: reference.label, linked: true)
-                        }
-                        .frame(minHeight: CubbyTokens.touchTarget, alignment: .topLeading)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                #endif
+                RecordReferenceLink(ref: reference, style: .field, hasMenu: false)
             } else {
                 GlanceFigure(figure: text ?? "Unknown", muted: text == nil)
                     .textSelection(.enabled)

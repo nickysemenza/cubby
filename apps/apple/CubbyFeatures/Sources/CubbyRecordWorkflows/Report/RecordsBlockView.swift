@@ -342,6 +342,11 @@ struct ReportCommandBar: View {
                     .nativeSheet(.editor)
             }
         }
+        // Close an open confirm step if the run's revision or offered commands changed on a poll.
+        .onChange(of: commands) { _, updated in
+            guard let current = confirming else { return }
+            if !updated.contains(current) { confirming = nil }
+        }
     }
 
     @ViewBuilder private var commandButtons: some View {

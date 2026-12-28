@@ -79,7 +79,7 @@ public struct CookbookChunkResult: Sendable, Equatable {
 /// What happened when a report action ran.
 public enum ReportActionOutcome: Sendable, Equatable {
     case done(String?)
-    /// `run.control` started a successor run; the person is offered it.
+    /// `run.command` started a successor run; the person is offered it.
     case openedRun(String)
 }
 

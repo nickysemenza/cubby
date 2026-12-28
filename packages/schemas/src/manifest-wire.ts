@@ -357,11 +357,13 @@ export const manifestWire = {
     documents: {},
     activity: {},
   }),
+  /** Where a quality check is answered: its section, and its field when it has one. */
+  RecordPageQuality: record({ section: "string", field: "string~" }),
   /** The resolved record page (`packages/schemas/src/record-page.ts`), native sections only. */
   RecordPageSpec: record({
     headerDraws: "[string]",
     sections: "[RecordPageSection]",
-    quality: "[string:string]",
+    quality: "[string:RecordPageQuality]",
   }),
   DetailVariant: raw({ standard: "standard", journal: "journal" }),
   DetailLens: raw({ summary: "summary", record: "record" }),
