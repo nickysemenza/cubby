@@ -353,6 +353,45 @@ for (const { kind, body, code, text } of [
     }
   });
 
+for (const { name, body, after } of [
+  {
+    after: 500,
+    name: "says it is verifying the browser",
+    body: `<title>Shop</title><p>Verifying browser capabilities</p><p>Please wait while we verify your browser. You will be forwarded automatically.</p>`,
+  },
+  { after: 3_000, name: "names itself a check", body: CHECK },
+])
+  test(`a page that ${name} and then lets the browser through is read`, async () => {
+    const shop = await waiting(
+      `${body}<script>setTimeout(() => location.replace("/orders/2"), ${after})</script>`,
+    );
+    try {
+      shop.start("RUN-AAAA");
+      const result = await shop.read("RUN-AAAA");
+      expect(result).toMatchObject({
+        outcome: "completed",
+        observation: {
+          text: expect.stringContaining("Synthetic order history."),
+        },
+      });
+      expect(await shop.waits()).toEqual([]);
+    } finally {
+      await shop.cleanup();
+    }
+  });
+
+test("a check that stays is left to the member, also without a captcha", async () => {
+  const shop = await waiting(
+    `<title>Shop</title><p>Verifying browser capabilities</p><p>Please wait.</p>`,
+  );
+  try {
+    shop.start("RUN-AAAA");
+    expect(await shop.read("RUN-AAAA")).toMatchObject({ errorCode: "captcha" });
+  } finally {
+    await shop.cleanup();
+  }
+});
+
 test("a member who is faster than the question is not asked", async () => {
   const shop = await waiting(SIGN_IN);
   try {
