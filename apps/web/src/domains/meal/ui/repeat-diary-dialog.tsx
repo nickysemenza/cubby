@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { MEAL_TYPE_LABELS } from "@cubby/schemas/meal-classification";
-import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -13,6 +12,7 @@ import { CopyIcon } from "~/ui/icons/copy.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Panel } from "~/ui/surfaces/panel";
@@ -139,9 +139,11 @@ function RepeatDiaryContent({
         {sourceNutrition.isLoading ? (
           <LoadingLine label="Loading source meals…" />
         ) : sourceNutrition.error ? (
-          <p role="alert" className="text-sm text-destructive">
-            {getErrorMessage(sourceNutrition.error)}
-          </p>
+          <InlineLoadFailure
+            title="Couldn't load the source meals"
+            error={sourceNutrition.error}
+            onRetry={() => void sourceNutrition.refetch()}
+          />
         ) : sourceMeals.length === 0 ? (
           <Panel tone="muted" flush className="p-3">
             <Description size="xs">

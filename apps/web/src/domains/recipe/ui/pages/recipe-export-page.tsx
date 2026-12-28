@@ -1,3 +1,4 @@
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { getRouteApi, useNavigate } from "@tanstack/react-router";
 import { useMemo } from "react";
@@ -12,18 +13,21 @@ import { RecipeIngredientMatrixView } from "~/domains/recipe/ui/recipe-ingredien
 import { RecipePrepSheetView } from "~/domains/recipe/ui/recipe-prep-sheet-view";
 import { RecipeScaleControl } from "~/domains/recipe/ui/recipe-scale-control";
 import { scaleRecipe } from "~/domains/recipe/ui/recipe-scaling";
+import { useRecipeDecisions } from "~/domains/recipe/ui/recipe-workflow-state";
 import { useRecipeTree } from "~/domains/recipe/ui/use-recipe-tree";
 import { entityDetailFor } from "~/entity/entity-detail";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { useRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
 import { Page } from "~/entity/page/page";
 import { useDetailTitle } from "~/lib/hooks/use-document-title";
+import { recipeServingBoundsForRead } from "~/lib/recipe-servings";
 import { Picker } from "~/ui/forms/picker";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { ContactSheetIcon } from "~/ui/icons/contact-sheet.gen";
 import { PrintIcon } from "~/ui/icons/print.gen";
 import { TaskIcon } from "~/ui/icons/task.gen";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 
@@ -69,12 +73,16 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
     [recipe, factor],
   );
   const recipesForData = useMemo(() => [recipe], [recipe]);
-  const { ingMap, recipeMap } = useRecipeCostingData(recipesForData);
+  // The sheet prints what the recipe page showed, choices included.
+  const { decisions } = useRecipeDecisions(recipe);
+  const choices = Object.keys(decisions).length;
+  const { ingMap, recipeMap } = useRecipeCostingData(recipesForData, decisions);
   const { tree, costingById } = useRecipeTree(
     scaledRecipe,
     ingMap,
     recipeMap,
     true,
+    decisions,
   );
   const rootCosting = costingById?.get(recipe.id) ?? null;
   const totals = rootCosting?.totals ?? null;
@@ -126,6 +134,7 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
             recipe={recipe}
             totals={totals}
             missingWeightLinks={[]}
+            servings={recipeServingBoundsForRead(recipe)}
             factor={factor}
             onFactorChange={setScale}
           />
@@ -148,9 +157,16 @@ function RecipeExportBody({ recipe }: { recipe: RecipeOut }) {
           </Row>
         </Row>
 
+        {choices > 0 ? (
+          <Description className="mb-4">
+            Includes {countLabel(choices, "choice")} you made on the recipe
+            page.
+          </Description>
+        ) : null}
+
         {tree ? (
           format === "prep" ? (
-            <RecipePrepSheetView tree={tree} hideGrid />
+            <RecipePrepSheetView tree={tree} titled />
           ) : (
             <RecipeIngredientMatrixView tree={tree} />
           )

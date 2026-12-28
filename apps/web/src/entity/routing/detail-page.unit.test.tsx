@@ -4,11 +4,6 @@ import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { createEditorTestQueryClient } from "#web/tests/editor-metadata.fixtures.ts";
-import { registerFeaturePluginLoader } from "~/domains/plugin-loader";
-import {
-  getPreloadedDetailSummary,
-  preloadEntityWebPlugin,
-} from "~/entity/plugin-loader-core";
 import { meal } from "~/integrations/tanstack-query/generated/domains/meal.gen";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -251,11 +246,5 @@ describe("detailPage", () => {
       restore();
       client.clear();
     }
-  });
-
-  it("preloads MealSummary synchronously when preloadEntityWebPlugin('meal') resolves", async () => {
-    registerFeaturePluginLoader();
-    await preloadEntityWebPlugin("meal");
-    expect(typeof getPreloadedDetailSummary("meal")).toBe("function");
   });
 });

@@ -1,7 +1,9 @@
+import type { RecipeServingBounds } from "@cubby/schemas/recipe-shared";
 import { Link } from "@tanstack/react-router";
 import { useId, useMemo, useState } from "react";
 
 import { getIngredientName } from "~/entity/presentation/recipe-utils";
+import { formatRecipeBounds } from "~/entity/presentation/recipe-yield";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import type { CalculateTotalsResult } from "~/lib/recipe-costing";
 import { roundTo } from "~/lib/round-to";
@@ -32,10 +34,11 @@ const QUICK_FACTOR_OPTIONS: readonly PickerOption[] = QUICK_FACTORS.map(
   (f) => ({ value: String(f), label: factorLabel(f) }),
 );
 
-type AnchorMode = ScaleAnchor["type"];
+type AnchorMode = ScaleAnchor["type"] | "servings";
 
 const ANCHOR_OPTIONS: readonly (PickerOption & { value: AnchorMode })[] = [
   { value: "multiplier", label: "×" },
+  { value: "servings", label: "Servings" },
   { value: "totalWeight", label: "Weight" },
   { value: "ingredient", label: "Ingredient" },
 ];
@@ -71,6 +74,8 @@ interface RecipeScaleControlProps {
   totals: CalculateTotalsResult | null;
   /** Ingredients blocking the total-weight anchor (no gram conversion). */
   missingWeightLinks: MissingWeightLink[];
+  /** What the unscaled recipe serves; null or absent when it doesn't say. */
+  servings?: RecipeServingBounds | null;
   /** Current resolved scale factor (1 = unscaled). */
   factor: number;
   onFactorChange: (factor: number) => void;
@@ -85,6 +90,7 @@ export function RecipeScaleControl({
   recipe,
   totals,
   missingWeightLinks,
+  servings = null,
   factor,
   onFactorChange,
 }: RecipeScaleControlProps) {
@@ -125,6 +131,12 @@ export function RecipeScaleControl({
   );
 
   const scaled = factor !== 1;
+  // A range ("serves 4 to 6") has no one count to scale from.
+  const exactServings =
+    servings && servings.upper == null ? servings.lower : null;
+  const anchorOptions = exactServings
+    ? ANCHOR_OPTIONS
+    : ANCHOR_OPTIONS.filter((option) => option.value !== "servings");
   const selectedRow = ingredientRows.find((r) => r.id === ingredientRowId);
 
   const applyAnchor = () => {
@@ -135,6 +147,10 @@ export function RecipeScaleControl({
     switch (mode) {
       case "multiplier":
         anchor = { type: "multiplier", value };
+        break;
+      case "servings":
+        if (!exactServings) return;
+        anchor = { type: "multiplier", value: value / exactServings };
         break;
       case "totalWeight":
         anchor = { type: "totalWeight", grams: value };
@@ -190,7 +206,7 @@ export function RecipeScaleControl({
               mode="segmented"
               label="Scale anchor"
               className="w-full *:flex-1"
-              options={ANCHOR_OPTIONS}
+              options={anchorOptions}
               value={mode}
               onValueChange={(value) => {
                 const next = ANCHOR_OPTIONS.find(
@@ -237,6 +253,7 @@ export function RecipeScaleControl({
                 className="text-2xs text-muted-foreground"
               >
                 {mode === "multiplier" && "Multiplier"}
+                {mode === "servings" && "Servings"}
                 {mode === "totalWeight" && "Target total weight (g)"}
                 {mode === "ingredient" &&
                   (selectedRow
@@ -253,7 +270,9 @@ export function RecipeScaleControl({
                     ? totals?.weight
                       ? `now ${Math.round(totals.weight)}`
                       : "—"
-                    : undefined
+                    : mode === "servings" && exactServings
+                      ? `now ${roundTo(exactServings * factor, 2)}`
+                      : undefined
                 }
                 onValueChange={setDraft}
                 disabled={mode === "ingredient" && !selectedRow}
@@ -316,6 +335,15 @@ export function RecipeScaleControl({
           onClick={() => onFactorChange(1)}
         />
       )}
+      {servings ? (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          {formatRecipeBounds(
+            servings.lower * factor,
+            servings.upper == null ? undefined : servings.upper * factor,
+          )}{" "}
+          servings
+        </span>
+      ) : null}
     </Row>
   );
 }

@@ -1,8 +1,9 @@
 import { sumBy } from "es-toolkit";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { formatMakes, gramText } from "~/entity/presentation/recipe-utils";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import { formatCurrencyRange } from "~/lib/number-format";
 import { EMPTY_MARK, totalCell } from "~/ui/data-ink/matrix-chrome";
 import {
@@ -10,6 +11,7 @@ import {
   RelationalMatrix,
   type RelationalMatrixColumn,
 } from "~/ui/data-ink/matrix/relational-matrix";
+import { PhoneRows, type PhoneRow } from "~/ui/domain/phone-rows";
 
 import {
   buildIngredientMatrix,
@@ -31,10 +33,15 @@ import {
 export function IngredientComponentGrid({
   tree,
   showCost = false,
+  phoneRows = false,
 }: {
   tree: RecipeTreeNode;
   showCost?: boolean;
+  /** On a phone, list each ingredient's total with its parts beneath. */
+  phoneRows?: boolean;
 }) {
+  const isMobile = useIsMobile();
+  const [phoneTable, setPhoneTable] = useState(false);
   const {
     columns,
     rows,
@@ -72,6 +79,52 @@ export function IngredientComponentGrid({
       costTotalUpper: totalUpper,
     };
   }, [tree]);
+
+  if (phoneRows && isMobile && !phoneTable)
+    return (
+      <PhoneRows
+        label="Ingredients by component"
+        rows={[
+          ...rows.map((row): PhoneRow => ({
+            kind: "row",
+            id: row.ingredientId,
+            title: (
+              <EntityRefLink
+                entity="ingredient"
+                id={row.ingredientShortcode}
+                name={row.name}
+              />
+            ),
+            trailing: `${gramText(row.total)}${row.estimated ? " ~" : ""}`,
+            detail: columns.flatMap(({ key, exportLabel }) => {
+              const grams = row.byComponent.get(key);
+              return grams === undefined
+                ? []
+                : [{ id: key, node: `${gramText(grams)} ${exportLabel}` }];
+            }),
+          })),
+          {
+            kind: "row",
+            id: "total",
+            title: "Total",
+            trailing: gramText(grandTotal),
+            detail:
+              showCost && costTotal != null
+                ? [
+                    {
+                      id: "cost",
+                      node: formatCurrencyRange(
+                        costTotal,
+                        costTotalUpper ?? undefined,
+                      ),
+                    },
+                  ]
+                : [],
+          },
+        ]}
+        onShowTable={() => setPhoneTable(true)}
+      />
+    );
 
   const footer: CrossTabFooterRow[] = [
     {

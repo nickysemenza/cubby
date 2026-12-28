@@ -45,12 +45,10 @@ const dropOptionIndex = (
 };
 
 /**
- * The single recipe data pipeline behind every Summary sub-mode (Formula, Cook,
- * Prep, Matrix): scale → costing data → full sub-recipe tree → root costing,
- * plus the two persisted decision mutations. It mirrors `RecipeDetail` so the
- * Summary and Full Record lenses can never disagree about a number.
+ * The recipe data behind every view of the workflow: scale → costing data →
+ * full sub-recipe tree → root costing, plus the two saved line defaults.
  */
-export function useRecipeSummaryModel({
+export function useRecipeWorkflowModel({
   recipe,
   factor,
   decisions,
@@ -183,7 +181,7 @@ export function useRecipeSummaryModel({
   };
 }
 
-export type RecipeSummaryModel = ReturnType<typeof useRecipeSummaryModel>;
+export type RecipeWorkflowModel = ReturnType<typeof useRecipeWorkflowModel>;
 
 /** As-used grams for one tree row: root rows read the scaled costing directly;
  * nested rows scale the child's native batch by the node's cumulative factor. */

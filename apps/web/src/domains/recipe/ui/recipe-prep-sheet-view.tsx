@@ -27,7 +27,6 @@ import { Panel } from "~/ui/surfaces/panel";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
-import { IngredientComponentGrid } from "./ingredient-component-grid";
 import {
   buildDisplayQuantities,
   gramMapFromCosting,
@@ -242,12 +241,12 @@ function PrepRow({
         aria-label={`Prep ${name}`}
         className="size-3.5 shrink-0 cursor-pointer self-center accent-primary disabled:cursor-not-allowed disabled:opacity-40"
       />
-      <span className="flex-1 text-sm leading-snug">
-        {row.kind === "subrecipe" && (
-          <span aria-hidden className="mr-1 text-primary">
-            ›
-          </span>
-        )}
+      {row.kind === "subrecipe" && (
+        <span aria-hidden className="text-primary">
+          ›
+        </span>
+      )}
+      <span className="min-w-0 flex-1 text-sm leading-snug [&>span]:flex-wrap">
         <RecipeLineChoiceControls
           row={row.row}
           linePath={row.linePath}
@@ -406,7 +405,7 @@ const EMPTY_RECIPE_MAP: Readonly<Record<string, DecisionRecipeGraph>> = {};
 // per-row WASM formatting + markdown ran on every parent re-render (load freeze).
 export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   tree,
-  hideGrid = false,
+  titled = false,
   recipeMap = EMPTY_RECIPE_MAP,
   decisions,
   onDecisionsChange,
@@ -415,9 +414,8 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   isMutating,
 }: {
   tree: RecipeTreeNode;
-  /** Omit the ingredient × component grid disclosure — the print/export sheet
-   * has its own dedicated "matrix" format, so it doesn't need the in-app one. */
-  hideGrid?: boolean;
+  /** Name the recipe on the sheet: print has no page header to do it. */
+  titled?: boolean;
   recipeMap?: Readonly<Record<string, RecipeGraphOut | DecisionRecipeGraph>>;
   decisions?: RecipeDecisions;
   onDecisionsChange?: (next: RecipeDecisions) => void;
@@ -459,48 +457,36 @@ export const RecipePrepSheetView = memo(function RecipePrepSheetView({
   const combined = useMemo(() => fullBatchNeeds(tree), [tree]);
   const usedByRecipe = useMemo(() => asUsedGramsByRecipe(tree), [tree]);
   const shoppingCost = useMemo(() => fullBatchCostByComponent(tree), [tree]);
-  // The grid disclosure is collapsed by default; defer building/rendering it
-  // (matrix walk + table) until the cook first opens it, then keep it mounted.
 
   return (
     <Panel tone="default" className="space-y-6 p-4 sm:p-6">
-      <header className="border-b-2 border-primary pb-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-          <h2 className="my-0 font-heading text-2xl font-semibold tracking-tight">
-            {recipe.name}
-          </h2>
-          {recipe.yield?.value ? (
-            <span className="text-sm text-muted-foreground">
-              {formatYield(recipe.yield)}
+      {titled ? (
+        <header className="border-b-2 border-primary pb-2">
+          <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+            <h2 className="my-0 font-heading text-2xl font-semibold tracking-tight">
+              {recipe.name}
+            </h2>
+            {recipe.yield?.value ? (
+              <span className="text-sm text-muted-foreground">
+                {formatYield(recipe.yield)}
+              </span>
+            ) : null}
+          </div>
+          <span className="eyebrow">
+            Prep sheet
+            <span className="text-muted-foreground/50">
+              {" · "}
+              {countLabel(components.length, "component")}
             </span>
-          ) : null}
-        </div>
-        <span className="eyebrow">
-          Prep sheet
-          <span className="text-muted-foreground/50">
-            {" · "}
-            {countLabel(components.length, "component")}
           </span>
-        </span>
-      </header>
+        </header>
+      ) : null}
 
       <ShoppingList
         needs={combined}
         totalCost={shoppingCost.total}
         totalCostUpper={shoppingCost.totalUpper}
       />
-
-      {/* The ingredient × component pivot, folded in as a disclosure (collapsed)
-          so it's reachable without a sub-tab; its Total column + cost row mirror
-          the shopping list. Omitted on the print/export sheet (its own "matrix"
-          format covers the pivot) and never printed. */}
-      {!hideGrid && (
-        <Panel tone="muted" className="print:hidden">
-          <Disclosure summary="Ingredient × component grid">
-            <IngredientComponentGrid tree={tree} showCost />
-          </Disclosure>
-        </Panel>
-      )}
 
       <Stack gap="lg">
         {components.map((node, i) => (

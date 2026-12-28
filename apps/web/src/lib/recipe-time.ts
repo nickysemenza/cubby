@@ -17,3 +17,25 @@ export const formatRecipeTime = (
   const rest = minutes % 60;
   return rest === 0 ? `${hours} hr` : `${hours} hr ${rest} min`;
 };
+
+const plainTime = (text: string) =>
+  text
+    .toLowerCase()
+    .replace(/\b(?:hours?|hrs?)\b\.?/gu, "hr")
+    .replace(/\b(?:minutes?|mins?)\b\.?/gu, "min")
+    .replace(/\s+/gu, " ")
+    .trim();
+
+/** Whether a printed time says more than its minute count ("plus chilling"). */
+export const recipeTimeSaysMore = (
+  prose: string | null | undefined,
+  minutes: number | null | undefined,
+): boolean => {
+  const printed = plainTime(prose ?? "");
+  if (!printed) return false;
+  return (
+    minutes == null ||
+    (printed !== `${minutes} min` &&
+      printed !== formatRecipeTime(null, minutes))
+  );
+};

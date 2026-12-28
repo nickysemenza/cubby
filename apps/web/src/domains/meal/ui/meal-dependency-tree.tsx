@@ -3,7 +3,7 @@ import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import type { ExpandedState } from "@tanstack/react-table";
+import { type ExpandedState, flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
 import { Fragment, useEffect, useMemo, useState } from "react";
 
@@ -13,6 +13,7 @@ import {
 } from "~/entity/components/entity-ref-link";
 import RTable from "~/entity/table/table";
 import { formatCalendarDay } from "~/lib/date-format";
+import { useIsMobile } from "~/lib/hooks/use-mobile";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { hasRecipeProductChoices } from "~/lib/recipe-decisions";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
@@ -30,6 +31,7 @@ import {
   TreeNodeCell,
 } from "~/ui/data-ink/table/tree-node-cell";
 import { useLocalTable } from "~/ui/data-ink/table/use-local-table";
+import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { draftNumber, NumberInput, numberDraft } from "~/ui/forms/number-input";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { DeleteIcon } from "~/ui/icons/delete.gen";
@@ -47,6 +49,7 @@ import {
 } from "~/ui/primitives/dropdown-menu";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Row } from "~/ui/surfaces/row";
+import { Stack } from "~/ui/surfaces/stack";
 
 import { SpokenMeasure } from "./meal-contributions";
 import { formatAmount, statusClass } from "./meal-format";
@@ -121,7 +124,7 @@ function InlineScaleControl({
         min={0.25}
         value={draftNumber(draft)}
         disabled={disabled}
-        className="w-26"
+        className="w-26 max-md:min-h-11"
         onClick={(e) => e.stopPropagation()}
         onValueChange={(value) => setDraft(numberDraft(value))}
         onValueCommitted={commitValue}
@@ -307,6 +310,17 @@ export interface MealDependencyTreeProps {
   toolbarEnd?: React.ReactNode;
 }
 
+type IngredientRow = Extract<MealTreeRow, { kind: "ingredient" }>;
+
+const needsBuying = (
+  row: MealTreeRow,
+): row is IngredientRow & { shortfall: number } =>
+  row.kind === "ingredient" &&
+  row.membership === "buy" &&
+  !row.isTapWater &&
+  row.shortfall != null &&
+  (row.shortfallUpper ?? row.shortfall) > 0;
+
 function treeHasAny(
   rows: readonly MealTreeRow[],
   predicate: (row: MealTreeRow) => boolean,
@@ -377,6 +391,18 @@ export function MealDependencyTree({
     [mode, rows],
   );
 
+  const anyNested = useMemo(
+    () => treeHasAny(rows, (row) => row.subRows.length > 0),
+    [rows],
+  );
+
+  // Recipes on a meal that buys nothing list no ingredients to buy or stock.
+  const hasAnyIngredient = useMemo(
+    () =>
+      treeHasAny(rows, (row) => row.kind !== "meal" && row.kind !== "recipe"),
+    [rows],
+  );
+
   const hasAnyRecordedStock = useMemo(
     () =>
       mode === "shopping" &&
@@ -400,8 +426,10 @@ export function MealDependencyTree({
               id: "item",
               header: mode === "meal" ? "Recipe & ingredients" : "Meal & items",
               enableSorting: false,
-              size: 460,
-              minSize: 260,
+              // A meal's table also holds cost, calories and commands beside
+              // the page's side column.
+              size: mode === "meal" ? 252 : 460,
+              minSize: mode === "meal" ? 200 : 260,
               meta: attachCubbyColumnMeta({
                 entityColumnRole: "identity",
               }),
@@ -418,7 +446,7 @@ export function MealDependencyTree({
                       canExpand={canExpand}
                       isExpanded={isExpanded}
                       onToggle={onToggle}
-                      alignTopLevelLeaves
+                      alignTopLevelLeaves={anyNested}
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <EntityRefLink
@@ -450,7 +478,7 @@ export function MealDependencyTree({
                       canExpand={canExpand}
                       isExpanded={isExpanded}
                       onToggle={onToggle}
-                      alignTopLevelLeaves
+                      alignTopLevelLeaves={anyNested}
                     >
                       <div className="flex min-w-0 items-center gap-1.5">
                         <EntityRefLink
@@ -483,8 +511,9 @@ export function MealDependencyTree({
                             {decisionBadge}
                           </Badge>
                         ) : null}
-                        {row.ingredientCount > 0 ? (
-                          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums">
+                        {mode === "shopping" && row.ingredientCount > 0 ? (
+                          <span className="shrink-0 font-mono text-2xs text-muted-foreground tabular-nums max-md:hidden">
+                            {" "}
                             {countLabel(row.ingredientCount, "item")}
                           </span>
                         ) : null}
@@ -641,7 +670,7 @@ export function MealDependencyTree({
           helper.display({
             id: "amount",
             header: mode === "meal" ? "Amount" : "Need",
-            size: mode === "meal" ? 172 : 164,
+            size: 164,
             minSize: 164,
             meta: attachCubbyColumnMeta({ numeric: true }),
             cell: (info) => {
@@ -698,8 +727,8 @@ export function MealDependencyTree({
             helper.display({
               id: "cost",
               header: "Est. cost",
-              size: 176,
-              minSize: 168,
+              size: 144,
+              minSize: 128,
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 widthKind: "money",
@@ -766,7 +795,7 @@ export function MealDependencyTree({
               helper.display({
                 id: "calories",
                 header: "Kcal",
-                size: 88,
+                size: 80,
                 minSize: 72,
                 meta: attachCubbyColumnMeta({
                   numeric: true,
@@ -820,100 +849,101 @@ export function MealDependencyTree({
           );
         }
 
-        add(
-          helper.display({
-            id: "status",
-            header: mode === "meal" ? "Buy / Pantry" : "Buy",
-            size: 156,
-            minSize: 144,
-            meta: attachCubbyColumnMeta({ numeric: true }),
-            cell: (info) => {
-              const row = info.row.original;
-              if (row.kind === "meal" || row.kind === "recipe") {
-                if (isShoppingLoading && row.ingredientCount === 0) {
-                  return (
-                    <span className="text-2xs text-muted-foreground">
-                      Checking…
+        if (hasAnyIngredient || isShoppingLoading) {
+          add(
+            helper.display({
+              id: "status",
+              header: mode === "meal" ? "Buy / Pantry" : "Buy",
+              size: 144,
+              minSize: 144,
+              meta: attachCubbyColumnMeta({ numeric: true }),
+              cell: (info) => {
+                const row = info.row.original;
+                if (row.kind === "meal" || row.kind === "recipe") {
+                  if (isShoppingLoading && row.ingredientCount === 0) {
+                    return (
+                      <span className="text-2xs text-muted-foreground">
+                        Checking…
+                      </span>
+                    );
+                  }
+                  if (row.ingredientCount === 0) return <NoneValue />;
+                  return row.buyCount > 0 ? (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {row.buyCount} to buy
                     </span>
+                  ) : (
+                    <span className="text-xs text-positive">Stocked</span>
                   );
                 }
-                if (row.ingredientCount === 0) return <NoneValue />;
-                return row.buyCount > 0 ? (
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {row.buyCount} to buy
-                  </span>
-                ) : (
-                  <span className="text-xs text-positive">Stocked</span>
-                );
-              }
-              if (row.kind === "subrecipe") {
-                if (row.isOnHand) {
-                  return (
-                    <span className="text-xs text-positive">Already made</span>
+                if (row.kind === "subrecipe") {
+                  if (row.isOnHand) {
+                    return (
+                      <span className="text-xs text-positive">
+                        Already made
+                      </span>
+                    );
+                  }
+                  if (row.isExcluded) {
+                    return (
+                      <span className="text-xs text-muted-foreground">
+                        Skipped
+                      </span>
+                    );
+                  }
+                  if (row.ingredientCount === 0) return <NoneValue />;
+                  return row.buyCount > 0 ? (
+                    <span className="font-mono text-xs text-muted-foreground tabular-nums">
+                      {row.buyCount} to buy
+                    </span>
+                  ) : (
+                    <span className="text-xs text-positive">Stocked</span>
                   );
                 }
-                if (row.isExcluded) {
-                  return (
+                if (row.kind === "decision") {
+                  return row.node.excluded ? (
                     <span className="text-xs text-muted-foreground">
                       Skipped
                     </span>
+                  ) : (
+                    <NoneValue />
                   );
                 }
-                if (row.ingredientCount === 0) return <NoneValue />;
-                return row.buyCount > 0 ? (
-                  <span className="font-mono text-xs text-muted-foreground tabular-nums">
-                    {row.buyCount} to buy
-                  </span>
-                ) : (
-                  <span className="text-xs text-positive">Stocked</span>
-                );
-              }
-              if (row.kind === "decision") {
-                return row.node.excluded ? (
-                  <span className="text-xs text-muted-foreground">Skipped</span>
-                ) : (
-                  <NoneValue />
-                );
-              }
-              // Ingredient leaf
-              if (
-                row.membership === "buy" &&
-                !row.isTapWater &&
-                row.shortfall != null &&
-                (row.shortfallUpper ?? row.shortfall) > 0
-              ) {
+                // Ingredient leaf
+                if (needsBuying(row)) {
+                  return (
+                    <PackageBuyDisplay
+                      shortfall={row.shortfall}
+                      shortfallUpper={row.shortfallUpper}
+                      optional={row.status === "ok"}
+                      basisUnit={row.basisUnit}
+                      presentation={row.presentation}
+                      preference={preference}
+                      className={cn(
+                        "text-xs",
+                        row.isChecked && "text-muted-foreground line-through",
+                      )}
+                    />
+                  );
+                }
                 return (
-                  <PackageBuyDisplay
-                    shortfall={row.shortfall}
-                    shortfallUpper={row.shortfallUpper}
-                    optional={row.status === "ok"}
-                    basisUnit={row.basisUnit}
-                    presentation={row.presentation}
-                    preference={preference}
+                  <span
                     className={cn(
-                      "text-xs",
-                      row.isChecked && "text-muted-foreground line-through",
+                      "font-mono text-xs tabular-nums",
+                      row.membership === "covered"
+                        ? "text-positive"
+                        : row.membership === "usuallyOnHand" || row.isTapWater
+                          ? "text-muted-foreground"
+                          : statusClass(row.status),
                     )}
-                  />
+                  >
+                    {row.shortLabel}
+                  </span>
                 );
-              }
-              return (
-                <span
-                  className={cn(
-                    "font-mono text-xs tabular-nums",
-                    row.membership === "covered"
-                      ? "text-positive"
-                      : row.membership === "usuallyOnHand" || row.isTapWater
-                        ? "text-muted-foreground"
-                        : statusClass(row.status),
-                  )}
-                >
-                  {row.shortLabel}
-                </span>
-              );
-            },
-          }),
-        );
+              },
+            }),
+          );
+        }
 
         if (mode === "meal") {
           add(
@@ -921,7 +951,7 @@ export function MealDependencyTree({
               id: "actions",
               header: "",
               size: 112,
-              minSize: 104,
+              minSize: 112,
               meta: attachCubbyColumnMeta({
                 numeric: true,
                 entityColumnRole: "action",
@@ -1002,6 +1032,8 @@ export function MealDependencyTree({
       preference,
       hasAnyKcal,
       hasAnyRecordedStock,
+      hasAnyIngredient,
+      anyNested,
       isPending,
       isShoppingLoading,
       onUpdateScale,
@@ -1012,6 +1044,7 @@ export function MealDependencyTree({
     ],
   );
 
+  const isMobile = useIsMobile();
   const table = useLocalTable({
     rows,
     columns,
@@ -1031,21 +1064,101 @@ export function MealDependencyTree({
     .getCoreRowModel()
     .flatRows.some((row) => row.getCanExpand());
   const allExpanded = table.getIsAllRowsExpanded();
+  const expandAll = hasExpandable ? (
+    <TreeExpandAllButton
+      allExpanded={allExpanded}
+      hasExpandable={hasExpandable}
+      onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
+    />
+  ) : undefined;
+
+  if (isMobile)
+    return (
+      <Stack gap="xs" className="min-w-0">
+        <Row align="center" justify="between" gap="sm" wrap>
+          {expandAll}
+          {toolbarEnd}
+        </Row>
+        <RecordList
+          aria-label={
+            mode === "meal" ? "Recipes and ingredients" : "Meals and items"
+          }
+        >
+          {table.getRowModel().rows.map((row) => {
+            const drawn = (id: string) => {
+              const cell = row
+                .getAllCells()
+                .find(({ column }) => column.id === id);
+              return cell
+                ? flexRender(cell.column.columnDef.cell, cell.getContext())
+                : null;
+            };
+            const { kind } = row.original;
+            // A recipe's controls need the row's full width, so they sit on
+            // the line below its name.
+            if (kind === "recipe" && mode === "meal")
+              return (
+                <RecordRow
+                  key={row.id}
+                  stacked
+                  clip={false}
+                  primary={drawn("item")}
+                  secondary={
+                    <Row
+                      align="center"
+                      justify="between"
+                      gap="sm"
+                      wrap
+                      className={cn("pt-1", anyNested && "ps-7.5")}
+                    >
+                      <Row align="center" gap="sm" wrap>
+                        {drawn("amount")}
+                        {row.original.ingredientCount > 0 || isShoppingLoading
+                          ? drawn("status")
+                          : null}
+                      </Row>
+                      {drawn("actions")}
+                    </Row>
+                  }
+                />
+              );
+            return (
+              <RecordRow
+                key={row.id}
+                stacked
+                clip={false}
+                primary={drawn("item")}
+                trailing={
+                  kind === "ingredient" ||
+                  ((kind === "subrecipe" || kind === "decision") &&
+                    row.original.amountLabel)
+                    ? drawn("amount")
+                    : null
+                }
+                secondary={
+                  kind === "ingredient" ? (
+                    <span
+                      className="block"
+                      style={{ paddingInlineStart: `${row.depth + 2}rem` }}
+                    >
+                      {needsBuying(row.original) ? "Buy " : null}
+                      {drawn("status")}
+                    </span>
+                  ) : null
+                }
+              />
+            );
+          })}
+        </RecordList>
+      </Stack>
+    );
 
   return (
     <RTable
       table={table}
       embedded
       withoutImages="Hierarchical recipe and ingredient ledger"
-      additionalToolbarContent={
-        hasExpandable ? (
-          <TreeExpandAllButton
-            allExpanded={allExpanded}
-            hasExpandable={hasExpandable}
-            onToggleAll={() => table.toggleAllRowsExpanded(!allExpanded)}
-          />
-        ) : undefined
-      }
+      additionalToolbarContent={expandAll}
       actions={toolbarEnd}
     />
   );

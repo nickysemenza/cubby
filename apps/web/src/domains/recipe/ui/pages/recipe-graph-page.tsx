@@ -6,6 +6,7 @@ import { CookbookSelect } from "~/domains/recipe/ui/cookbook-select";
 import { Page } from "~/entity/page/page";
 import type { GraphFilters } from "~/ui/data-ink/dependency-graph-model";
 import { Description } from "~/ui/primitives/description";
+import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Stack } from "~/ui/surfaces/stack";
 
 const route = getRouteApi("/_authenticated/recipes/graph");
@@ -64,7 +65,7 @@ export function RecipeGraphPage() {
             });
           }}
         />
-        <Suspense fallback={<p>Loading graph…</p>}>
+        <Suspense fallback={<LoadingLine label="Loading graph…" />}>
           <RecipeDependencyGraph
             search={search.q ?? ""}
             onSearch={(q) =>

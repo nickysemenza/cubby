@@ -7,6 +7,7 @@ import type {
   ListRendererId,
   ListSlotId,
 } from "@cubby/schemas/entity-manifest";
+import type { ReportSetting } from "@cubby/schemas/entity-report";
 import type { SectionActionId } from "@cubby/schemas/entity-section-actions";
 import type { ProductShortcode } from "@cubby/schemas/identifiers";
 import type { ProductPurchased } from "@cubby/schemas/product-purchased";
@@ -141,6 +142,10 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly recordOverview?: DetailSlot<E>;
       readonly detailSummary?: LazyEntitySummaryComponent<E>;
       readonly recordToolTab?: RecordToolTab<E>;
+      /** A hook: how the member has set this record, for reports that follow it. */
+      readonly useReportSetting?: (
+        record: DetailRecordOf<E>,
+      ) => ReportSetting | undefined;
     }
   : {
       readonly headerAction?: undefined;
@@ -151,6 +156,7 @@ type DetailExtensions<E extends Entity> = [E] extends [GenericDetailEntity]
       readonly recordOverview?: undefined;
       readonly detailSummary?: undefined;
       readonly recordToolTab?: undefined;
+      readonly useReportSetting?: undefined;
     };
 
 type CreateFromTermHandler = (
@@ -232,6 +238,7 @@ export interface AnyEntityWebPlugin {
   readonly recordOverview?: DetailSlot<never>;
   readonly detailSummary?: LazyEntitySummaryComponent<never>;
   readonly recordToolTab?: RecordToolTab<never>;
+  readonly useReportSetting?: (record: never) => ReportSetting | undefined;
   readonly controlRenderers?: Readonly<
     Partial<
       Record<
