@@ -14,7 +14,7 @@ import {
 import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database } from "~/server/db";
 import { ENTITY_REPORT_BINDINGS } from "~/server/entity-kernel/plugins";
-import { AppError } from "~/server/errors/app-error";
+import { AppError, isAuthorizationError } from "~/server/errors/app-error";
 import { reportServerError } from "~/server/errors/report-error";
 import {
   ReportExecution,
@@ -103,7 +103,10 @@ export async function buildEntityReports(
       : [],
   );
   if (failed.length === 0) return { reports };
-  // Nothing was built: the record is missing or refused, which is one answer for the whole read.
+  // A refusal is about the caller, so no other slot's result or failure stands in for it.
+  const refused = failed.find(({ error }) => isAuthorizationError(error));
+  if (refused) throw refused.error;
+  // Nothing was built: the record is missing, which is one answer for the whole read.
   if (reports.length === 0) throw failed[0]!.error;
   return {
     reports,

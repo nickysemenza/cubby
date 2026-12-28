@@ -159,7 +159,6 @@ describe("RunTelemetryCharts", () => {
       wakeSource: null,
       lastTool: null,
       stallReason: null,
-      lastWatchdogNudgeAt: null,
       externalGate: null,
       debug: { passes: [] },
       cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },

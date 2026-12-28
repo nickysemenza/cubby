@@ -45,7 +45,6 @@ export const imageDerivativeStatus = z.enum([
   "ready",
   "skipped",
   "failed",
-  "abandoned",
 ]);
 export type ImageDerivativeStatus = z.infer<typeof imageDerivativeStatus>;
 

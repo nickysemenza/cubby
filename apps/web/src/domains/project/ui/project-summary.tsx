@@ -1136,6 +1136,31 @@ function recordedRows(model: ScheduleModel | null): TimelineRow[] {
   }));
 }
 
+type RecordReport = ReturnType<typeof useRecordReport>;
+
+/**
+ * What to say and retry when either report fails. A page reads both in one
+ * request, so when that request fails there is one failure and one retry.
+ */
+function reportFailures(budget: RecordReport, schedule: RecordReport) {
+  if (budget.error && budget.error === schedule.error)
+    return [{ title: "project budget and schedule", query: budget }];
+  return [
+    { title: "project budget", query: budget },
+    { title: "project schedule", query: schedule },
+  ].filter(({ query }) => query.error);
+}
+
+function ReportFailures({
+  failures,
+}: {
+  failures: ReturnType<typeof reportFailures>;
+}) {
+  return failures.map(({ title, query }) => (
+    <QueryError key={title} query={query} title={title} />
+  ));
+}
+
 function useProjectFinancialData(
   record: Parameters<DetailSlotComponent<"project">>[0]["record"],
   options: { includePaid?: boolean } = {},
@@ -1145,11 +1170,8 @@ function useProjectFinancialData(
   const scheduleReport = useRecordReport("project.schedule", record.id);
   const reports = {
     isPending: budgetReport.isPending || scheduleReport.isPending,
-    error: budgetReport.error ?? scheduleReport.error,
-    refetch: () => {
-      budgetReport.refetch();
-      scheduleReport.refetch();
-    },
+    budgetLoaded: budgetReport.loaded,
+    failures: reportFailures(budgetReport, scheduleReport),
   };
   const analytics = useQuery({
     ...expense.analytics.queryOptions({
@@ -1290,9 +1312,7 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      {reports.error ? (
-        <QueryError query={reports} title="project budget and schedule" />
-      ) : null}
+      <ReportFailures failures={reports.failures} />
       <ProjectReport
         projectId={record.id}
         name={record.name}
@@ -1358,16 +1378,15 @@ export const ProjectAnalyticsSlot: DetailSlotComponent<"project"> = ({
 
   return (
     <div className="flex min-w-0 flex-col gap-8">
-      {reports.error ? (
-        <QueryError query={reports} title="project budget" />
-      ) : (
+      <ReportFailures failures={reports.failures} />
+      {reports.budgetLoaded ? (
         <FinancialsMode
           budget={budget}
           budgetNotes={budgetNotes}
           model={model}
           analytics={analytics.data}
         />
-      )}
+      ) : null}
       {analytics.isPending ? (
         <Skeleton
           aria-busy

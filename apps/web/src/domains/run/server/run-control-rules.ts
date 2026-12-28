@@ -72,6 +72,10 @@ const DISPATCHABLE = new Set(["running", "dispatch_failed"]);
 const ACTIVE = new Set<string>(ACTIVE_RUN_STATUSES);
 const WORKFLOW_ACTIVE = new Set(["running", "paused", "paused_auth"]);
 
+/** Its dispatch failed and no coordinator ever picked it up. */
+const neverStarted = (row: RunControlRow) =>
+  row.status === "dispatch_failed" && !row.coordinatorStarted;
+
 /** Why a workflow Run cannot relaunch, whatever its status. */
 function relaunchRefusal(row: RunControlRow): string | null {
   if (row.purpose === "ai_refresh")
@@ -121,7 +125,7 @@ export function runControlRefusal(
   if (row.purpose === "agent_work") return "This Run is retained as history.";
   if (row.purpose === "mail_search")
     return "Historical vendor-search Runs cannot execute again; start current research instead.";
-  if (row.receiptRepair && verb !== "cancel" && verb !== "abort")
+  if (row.receiptRepair && verb !== "cancel")
     return "This receipt belongs to its initiating investigation. Control that Run instead.";
   if (verb === "wake_now" || verb === "retry_failed_slice")
     return row.status === "running" && !row.retired
@@ -141,11 +145,10 @@ export function runControlRefusal(
         return `Purchase import run is fenced in ${row.status}`;
       return coordinated ? null : "Only agent import runs can be resumed";
     case "cancel":
-      return ACTIVE.has(row.status)
+      return ACTIVE.has(row.status) || neverStarted(row)
         ? null
         : `Purchase import run is immutable in ${row.status}`;
     case "retry":
-    case "escalate_sol":
       if (!AGENT_RETRYABLE.has(row.status))
         return `Purchase import run is not terminal in ${row.status}`;
       // A retried Run answers with its live successor; a deleted successor
@@ -164,15 +167,11 @@ export function runControlRefusal(
         return "This Run no longer holds any inputs. Check the current Run or discovery.";
       return coordinated ? null : "Only agent import runs can be started again";
     case "retry_dispatch":
-    case "abort":
       return coordinated &&
         DISPATCHABLE.has(row.status) &&
         !row.coordinatorStarted
         ? null
-        : `Only an unacknowledged dispatch can be ${verb === "abort" ? "aborted" : "retried"}`;
-    case "upload_evidence":
-    case "no_evidence_available":
-      return `Unsupported Run control: ${verb}`;
+        : `Only an unacknowledged dispatch can be retried`;
   }
 }
 
@@ -204,7 +203,6 @@ export const RUN_COMMAND_VERB = {
   wake_now: "wake_now",
   retry_failed_slice: "retry_failed_slice",
   retry_dispatch: "retry_dispatch",
-  abort_dispatch: "abort",
   cancel: "cancel",
   abort_agent: "cancel",
   retry: "retry",
@@ -259,6 +257,7 @@ export function runCommandRefusal(
   if (
     id === "abort_agent" &&
     (facts.receiptRepair ||
+      neverStarted(facts) ||
       !agentImportRunPurpose.safeParse(facts.purpose).success)
   )
     return "This Run has no agent of its own to abort.";
@@ -306,17 +305,11 @@ const COMMAND_COPY: Record<
     tone: "primary",
     confirm: true,
   }),
-  abort_dispatch: () => ({
-    label: "Abort dispatch",
-    description:
-      "Ends this Run for good before its coordinator starts. Finished writes stay recorded.",
-    tone: "destructive",
-    confirm: true,
-  }),
-  cancel: () => ({
+  cancel: (facts) => ({
     label: "Stop run",
-    description:
-      "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
+    description: neverStarted(facts)
+      ? "Ends this Run for good before its coordinator starts. Finished writes stay recorded."
+      : "Stops this Run after any in-flight tool settles. Already committed records remain intact.",
     tone: "destructive",
     confirm: true,
   }),

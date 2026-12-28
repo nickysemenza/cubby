@@ -106,7 +106,6 @@ import {
 import {
   createCaptureHandlers,
   isNativeBearerCaptureRequest,
-  PINNED_CHROME_EXTENSION_ORIGIN,
   type ActiveGrant,
 } from "./capture-endpoint";
 import {
@@ -130,16 +129,9 @@ import { attachStagedMedia, kernelContext, kernelCreate } from "./staged-media";
 
 const gapLog = createLogger("purchase-gap");
 
-// The browser supplies Origin. Native bearer transport alone cannot
-// establish which native app initiated the capture.
-const actorFor = (member: CaptureMember, request: Request) =>
+const actorFor = (member: CaptureMember) =>
   buildActorContext(member.userId, "api", {
-    writeSource:
-      request.headers.get("origin") === PINNED_CHROME_EXTENSION_ORIGIN
-        ? "chrome_capture"
-        : isNativeBearerCaptureRequest(request)
-          ? "native_capture"
-          : "capture",
+    writeSource: "capture",
   });
 
 function clipPorts(
@@ -718,9 +710,9 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    clip: async (grant, input, request) => {
+    clip: async (grant, input) => {
       const timing = phaseLog("clip");
-      const actor = actorFor(grant.member, request);
+      const actor = actorFor(grant.member);
       const handedOver = new Set<string>();
       try {
         return await handleClip(
@@ -845,8 +837,8 @@ export function captureDepsForDatabase(
         ),
       };
     },
-    quickAction: async (grant, input, request) => {
-      const actor = actorFor(grant.member, request);
+    quickAction: async (grant, input) => {
+      const actor = actorFor(grant.member);
       if (input.action === "fill_charges") {
         const timing = phaseLog("fill charges");
         const work = fillCharges(db, grant, input, timing).finally(() =>

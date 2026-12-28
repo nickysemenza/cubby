@@ -58,6 +58,7 @@ import {
 import { kernelMergeEntityActionDefinition } from "./merge-entity-actions";
 
 export {
+  type EntityActionAvailability,
   type EntityActionClipboardPort,
   EntityActionClipboardProvider,
   type EntityActionHandles,

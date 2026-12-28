@@ -7,7 +7,6 @@ export const runCommandId = z.enum([
   "wake_now",
   "retry_failed_slice",
   "retry_dispatch",
-  "abort_dispatch",
   "cancel",
   "abort_agent",
   "retry",

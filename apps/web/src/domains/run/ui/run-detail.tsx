@@ -17,6 +17,7 @@ import { RecordList } from "~/ui/domain/record-list";
 import { Picker } from "~/ui/forms/picker";
 import { StackIcon } from "~/ui/icons/stack.gen";
 import { Button } from "~/ui/primitives/button";
+import { QueryError } from "~/ui/primitives/error-display";
 
 import { DecisionLedger } from "./decision-ledger";
 import { decisionFacetCounts, presenterFor } from "./decision-presenters";
@@ -165,7 +166,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
   if (steps.isPending)
     return <RecordList state={{ status: "pending", rows: 4 }} />;
-  if (steps.isError || !overview)
+  if (!overview)
     return (
       <RecordList
         state={{
@@ -271,6 +272,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
 
   return (
     <div className="grid min-w-0 gap-4">
+      {steps.isError ? <QueryError query={steps} title="newer steps" /> : null}
       {figures.length ? (
         <KeyNumbers layout="inline" label="Run figures" items={figures} />
       ) : null}
@@ -290,7 +292,7 @@ export function RunStepsDetail({ record }: { record: RunOut }) {
         linksOf={linksOf}
         actionsOf={(step) =>
           !runIsActive &&
-          steps.data.canRetrySteps &&
+          steps.data?.canRetrySteps === true &&
           (step.failed > 0 || step.phase === "failed") ? (
             <Button
               type="button"

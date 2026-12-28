@@ -88,8 +88,8 @@ const verdictText = (
       return `The ${name} add up to the stated total.`;
     case "refund_adjusted":
       return open
-        ? `The ${name} come to ${gapWords(open)}. Posted refunds explain the difference.`
-        : "Posted refunds explain the difference from the stated total.";
+        ? `The ${name} come to ${gapWords(open)}. Refunds explain the difference.`
+        : "Refunds explain the difference from the stated total.";
     case "mismatch": {
       const fact = open
         ? `The ${name} come to ${gapWords(open)}.`

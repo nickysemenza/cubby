@@ -1,9 +1,9 @@
-import { productDetailOut } from "@cubby/schemas/entities/product";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { isServiceProductFeature } from "@cubby/schemas/product-category-fields";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import { VerbMenuItem } from "~/entity/actions/action-verb-ui";
 import type {
@@ -11,9 +11,14 @@ import type {
   EntityActionRow,
 } from "~/entity/actions/entity-actions";
 import { entityDetailFor } from "~/entity/entity-detail";
+import { showErrorToast } from "~/ui/primitives/error-toast";
 
 import type { BulkAddProduct } from "./product-bulk-add-to-inventory-dialog";
 import { ProductBulkAddToInventoryDialog } from "./product-bulk-add-to-inventory-dialog";
+import {
+  rowCategoryFeature,
+  useRowCategoryFeature,
+} from "./product-row-feature";
 
 /**
  * "Add to inventory" for one product or a whole selection.
@@ -44,55 +49,73 @@ const asBulkAddProduct = (row: EntityActionRow): BulkAddProduct => {
   };
 };
 
-export function useAddToInventoryAction(): EntityActionHandles {
-  const [staged, setStaged] = useState<BulkAddProduct[]>([]);
+const isServiceRow = (row: unknown) =>
+  isServiceProductFeature(rowCategoryFeature(row));
 
-  const stage = useCallback((rows: readonly EntityActionRow[]) => {
-    setStaged(rows.map(asBulkAddProduct));
-  }, []);
+/** The row-menu entry, left out for a service once the row or its record says so. */
+function AddToInventoryMenuItem({
+  row,
+  onSelect,
+}: {
+  row: EntityActionRow;
+  onSelect: () => void;
+}) {
+  const { feature, isPending } = useRowCategoryFeature(row);
+  if (isServiceProductFeature(feature)) return null;
+  return (
+    <VerbMenuItem
+      verb="addToInventory"
+      disabled={isPending}
+      onSelect={(event) => {
+        event.stopPropagation();
+        onSelect();
+      }}
+    />
+  );
+}
+
+export function useAddToInventoryAction(): EntityActionHandles {
+  const queryClient = useQueryClient();
+  const [staged, setStaged] = useState<BulkAddProduct[]>([]);
 
   const run = useCallback(
     async (rows: readonly EntityActionRow[]) => {
-      stage(rows);
+      try {
+        // A row that does not say what its product is waits for the record that does.
+        const products = await Promise.all(
+          rows.map(async (row) =>
+            rowCategoryFeature(row) === undefined
+              ? queryClient.fetchQuery(
+                  entityDetailFor("product").queryOptions(row.id),
+                )
+              : row,
+          ),
+        );
+        if (products.some(isServiceRow)) {
+          toast.error("Services are not kept in inventory");
+          return { success: false };
+        }
+      } catch (error) {
+        showErrorToast(error, "Couldn't check the product");
+        return { success: false };
+      }
+      setStaged(rows.map(asBulkAddProduct));
       // The write happens in the dialog, so the bar's job is done once the
       // rows are staged — and the selection survives, because a cancelled
       // dialog should leave the operator where they were.
       return { success: true };
     },
-    [stage],
+    [queryClient],
   );
-
   return {
-    availability: ({ rows }) => {
-      for (const row of rows) {
-        if (
-          !("fields" in row) ||
-          !row.fields ||
-          typeof row.fields !== "object" ||
-          !("categoryFeature" in row.fields)
-        )
-          continue;
-        const feature =
-          productDetailOut.shape.fields.shape.categoryFeature.safeParse(
-            row.fields.categoryFeature,
-          );
-        if (
-          feature.success &&
-          isServiceProductFeature(fieldValueOf(feature.data))
-        )
-          return { status: "hidden" };
-      }
-      return { status: "available" };
-    },
+    availability: ({ rows }) =>
+      rows.some(isServiceRow) ? { status: "hidden" } : { status: "available" },
     run,
     rowMenuItem: (row) => (
-      <VerbMenuItem
+      <AddToInventoryMenuItem
         key="add-to-inventory"
-        verb="addToInventory"
-        onSelect={(event) => {
-          event.stopPropagation();
-          stage([row]);
-        }}
+        row={row}
+        onSelect={() => void run([row])}
       />
     ),
     // Mounted only while staged: every list, table and detail plate holds an

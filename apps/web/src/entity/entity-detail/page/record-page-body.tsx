@@ -53,7 +53,7 @@ import {
   resolvePageActionAllowed,
 } from "./page-actions";
 import { PageFigures } from "./page-figures";
-import { type PageVisit, TAB_PREFIX, usePageLinks } from "./page-links";
+import { fullViewTarget, type PageVisit, usePageLinks } from "./page-links";
 import { usePageLoads } from "./page-loads";
 import { PageLoadsProvider, usePublishPageLoads } from "./page-loads-context";
 import { InspectorMore, PageMoreMenu, SIMILAR } from "./page-more";
@@ -405,6 +405,30 @@ function countSectionRecordedFacts<E extends GenericDetailEntity>(
   ).length;
 }
 
+/**
+ * Relation sections that also list deeper levels, on the overview and in their
+ * tab. A link to a full view says how wide the list was where it was followed,
+ * which has to be known before the page plans whether there is a full view.
+ */
+function useWidenedSections(
+  visit: PageVisit,
+  open: ReturnType<typeof usePageLinks>["open"],
+) {
+  const [widened, setWidened] = useState<Readonly<Record<string, boolean>>>({});
+  const widen = (sectionId: string, include: boolean) =>
+    setWidened((previous) => ({ ...previous, [sectionId]: include }));
+  const [followed, setFollowed] = useState<PageVisit | null>(null);
+  if (visit !== followed) {
+    setFollowed(visit);
+    if (visit.kind === "full" && visit.descendants) widen(visit.id, true);
+  }
+  const openFull = (
+    sectionId: string,
+    how?: { focus?: boolean; replace?: boolean },
+  ) => open(fullViewTarget(sectionId, widened[sectionId]), how);
+  return { widened, widen, openFull };
+}
+
 function PageSheet<E extends GenericDetailEntity>({
   entity,
   record,
@@ -469,10 +493,7 @@ function PageSheet<E extends GenericDetailEntity>({
   const [adding, setAdding] = useState<{ id: string; seq: number } | null>(
     null,
   );
-  /** Relation sections that also list deeper levels, on the overview and in their tab. */
-  const [widened, setWidened] = useState<Readonly<Record<string, boolean>>>({});
-  const widen = (sectionId: string, include: boolean) =>
-    setWidened((previous) => ({ ...previous, [sectionId]: include }));
+  const { widened, widen, openFull } = useWidenedSections(visit, open);
   const onAdding = useCallback(
     () => setAdding((previous) => previous && { ...previous, seq: 0 }),
     [],
@@ -634,7 +655,7 @@ function PageSheet<E extends GenericDetailEntity>({
         included: widened[section.id] ?? false,
         setIncluded: (include) => widen(section.id, include),
       }}
-      onOpenAll={() => open(`${TAB_PREFIX}${section.id}`)}
+      onOpenAll={() => openFull(section.id)}
     />
   );
 
@@ -803,7 +824,7 @@ function PageSheet<E extends GenericDetailEntity>({
                       tabId={tabId}
                       panelId={panelId}
                       onSelect={(tab, how) =>
-                        open(fullViews.has(tab) ? `${TAB_PREFIX}${tab}` : tab, {
+                        (fullViews.has(tab) ? openFull : open)(tab, {
                           focus: false,
                           replace: how === "keys",
                         })

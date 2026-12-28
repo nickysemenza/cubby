@@ -40,7 +40,6 @@ const base = {
   endedAt: null,
   lastTool: undefined,
   cost: { micros: 0, tokensIn: 0, tokensOut: 0, byTier: {} },
-  lastWatchdogNudgeAt: null,
 };
 
 describe("buildRunHealth on a long step", () => {

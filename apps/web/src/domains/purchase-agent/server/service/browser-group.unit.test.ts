@@ -1,4 +1,7 @@
-import { browserPageReference } from "@cubby/schemas/browser-repair";
+import {
+  browserLiveStateSchema,
+  browserPageReference,
+} from "@cubby/schemas/browser-repair";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import {
   createModels,
@@ -951,4 +954,34 @@ it("settles a resumed read and reuses its authorized section without another vis
   );
   expect(readBrowserCommand).not.toHaveBeenCalled();
   expect(enqueueBrowserCommand).toHaveBeenCalledTimes(1);
+});
+
+it("normalizes retired proposal statuses stored in older Durable Object docs", () => {
+  const makeDoc = (rawStatus: string) =>
+    fromPartial<BrowserInvestigationDocState>({
+      stage: "completed",
+      observationsUsed: 1,
+      pageOrder: [],
+      pages: {},
+      latestProposal: {
+        proposalId: "11111111-1111-4111-8111-111111111111",
+        taskId: "task-1",
+        generation: "legacy",
+        status: rawStatus as never,
+        proposal: { summary: "Legacy report", findings: [], actions: [] },
+        approvedActionIds: null,
+        applyResult: null,
+      },
+    });
+  for (const [stored, expected] of [
+    ["proposed", "findings_only"],
+    ["partially_applied", "applied"],
+    ["expired", "findings_only"],
+    ["reverted", "reverted"],
+  ] as const) {
+    const projected = browserLiveStateSchema.parse(
+      projectBrowserLiveState(makeDoc(stored)),
+    );
+    expect(projected.latestProposal?.status).toBe(expected);
+  }
 });

@@ -67,7 +67,7 @@ import { RunCommands } from "./run-commands";
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
 import { RunDecisions, RunStepsDetail } from "./run-detail";
 import { RunEvaluations } from "./run-evaluations";
-import { clockTime, formatCountdown, verdictReason } from "./run-health-model";
+import { formatCountdown, verdictReason } from "./run-health-model";
 import { RunPhaseWaterfall } from "./run-phase-waterfall";
 import { RunTargetsTable } from "./run-targets";
 import { humanizeKey } from "./run-view-model";
@@ -480,9 +480,8 @@ function RunNeedsYou({
     "retry",
     "restart",
   ]);
-  const availableCommands = run.availableCommands?.length
-    ? run.availableCommands
-    : record.availableCommands;
+  // An empty answer is an answer: the commands were withdrawn.
+  const availableCommands = run.availableCommands ?? record.availableCommands;
   const stallCommands = isStalled
     ? availableCommands.filter((command) => stallCommandIds.has(command.id))
     : [];
@@ -570,11 +569,6 @@ function RunNeedsYou({
                   </Link>
                 ) : null}
                 <RunAuthorizeAgentLink run={run} />
-                {health.lastWatchdogNudgeAt ? (
-                  <span className="text-xs text-muted-foreground">
-                    Nudged {clockTime(health.lastWatchdogNudgeAt)}
-                  </span>
-                ) : null}
               </Row>
             </AlertDescription>
           </Alert>

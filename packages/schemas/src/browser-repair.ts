@@ -499,15 +499,9 @@ const browserRepairAction = z.discriminatedUnion("kind", [
 export type BrowserRepairAction = z.infer<typeof browserRepairAction>;
 
 export const browserRepairProposalStatus = z.enum([
-  "proposed",
-  "approved",
-  "rejected",
-  "applied",
-  "partially_applied",
-  "failed",
   "findings_only",
+  "applied",
   "reverted",
-  "expired",
 ]);
 export type BrowserRepairProposalStatus = z.infer<
   typeof browserRepairProposalStatus

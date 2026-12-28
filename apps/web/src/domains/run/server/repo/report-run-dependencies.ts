@@ -1,7 +1,10 @@
 import { auditEntitySchema } from "@cubby/schemas/audit";
 import { type RunOut } from "@cubby/schemas/entities/run";
 import { entityRefKey } from "@cubby/schemas/entity";
-import type { EntityReportOut } from "@cubby/schemas/entity-report";
+import type {
+  EntityReportOut,
+  ReportBlock,
+} from "@cubby/schemas/entity-report";
 import { parseEntityRef, runShortcode } from "@cubby/schemas/identifiers";
 import {
   hasImportRunReports,
@@ -16,8 +19,12 @@ import { loadRunReportedWork } from "~/domains/run/server/repo/import-review-gap
 import {
   aiUsageBlocks,
   changesBlocks,
-  importReportBlocks,
-  isImportReportSlot,
+  importPreparedOrdersBlocks,
+  importProgressBlocks,
+  importPurchasesBlocks,
+  importStatsBlocks,
+  importTargetsBlocks,
+  isLiveRunStatus,
   liveProgressBlocks,
   runDiagnosticsBlocks,
   type RunWork,
@@ -28,18 +35,23 @@ import {
   type RunReportSlot,
 } from "~/domains/run/server/repo/report-run";
 import { runResultsBlocks } from "~/domains/run/server/repo/report-run-results";
+import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import {
   readRunCommands,
   readRunStepRetryRefusal,
 } from "~/domains/run/server/repo/run-commands";
 import {
-  loadRunDetail,
+  describeRunTargets,
   loadRunLog,
+  loadRunPreparedOrders,
+  loadRunProgressEvidence,
+  loadRunPurchases,
   loadRunTimeline,
 } from "~/domains/run/server/repo/run-detail";
 import { runPassMemberRequestedSql } from "~/domains/run/server/repo/run-execution";
 import { getRunLiveProgress } from "~/domains/run/server/repo/run-progress";
 import { readRunSteps } from "~/domains/run/server/repo/run-step";
+import { runTargets } from "~/domains/run/server/repo/run-targets";
 import { listAiUsageForRun } from "~/server/ai/repo/ai-usage";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -117,12 +129,30 @@ async function runWork(
 
 type ReportRunHeader = Pick<
   typeof runTable.$inferSelect,
-  "purpose" | "status" | "input" | "cause" | "trigger"
+  | "purpose"
+  | "status"
+  | "input"
+  | "cause"
+  | "trigger"
+  | "ordersSeen"
+  | "imported"
+  | "updated"
+  | "skipped"
 > & { passMemberRequested: boolean };
 
 const reportHeaderReader = createEntityReader<
   ReportRunHeader,
-  Pick<RunOut, "purpose" | "status" | "cause" | "trigger"> &
+  Pick<
+    RunOut,
+    | "purpose"
+    | "status"
+    | "cause"
+    | "trigger"
+    | "ordersSeen"
+    | "imported"
+    | "updated"
+    | "skipped"
+  > &
     Pick<ReportRunHeader, "input" | "passMemberRequested">,
   "run"
 >({
@@ -135,6 +165,10 @@ const reportHeaderReader = createEntityReader<
         input: runTable.input,
         cause: runTable.cause,
         trigger: runTable.trigger,
+        ordersSeen: runTable.ordersSeen,
+        imported: runTable.imported,
+        updated: runTable.updated,
+        skipped: runTable.skipped,
         passMemberRequested: runPassMemberRequestedSql(
           sql`${outer(runTable.id)}::text`,
         ),
@@ -150,46 +184,39 @@ const reportHeaderReader = createEntityReader<
     status: runStatus.parse(row.status),
     cause: row.cause,
     trigger: row.trigger,
+    ordersSeen: row.ordersSeen,
+    imported: row.imported,
+    updated: row.updated,
+    skipped: row.skipped,
     passMemberRequested: row.passMemberRequested,
   }),
 });
 const runHeader = reportDependency(async (execution) =>
   reportHeaderReader.getByID(execution.request.db, await execution.read(runId)),
 );
-const runDetail = reportDependency((execution) =>
-  loadRunDetail(execution.request.db, execution.request.id),
+
+/** The Run row alone. Every slot reads it, so what one slot shows stays in that
+ * slot's own dependency: a broken one can then only fail its own report. */
+const runBase = reportDependency(async (execution) => ({
+  ...(await execution.read(runHeader)),
+  code: parseInput(runShortcode, execution.request.id),
+}));
+
+const runTimeline = reportDependency(async (execution) =>
+  loadRunTimeline(execution.request.db, await execution.read(runId)),
 );
 
-/** Only applicable import reports need full detail. Findings and a standalone
- * timeline use their own evidence projections. */
-const runBase = reportDependency(async (execution) => {
-  const code = parseInput(runShortcode, execution.request.id);
-  const header = await execution.read(runHeader);
-  const needsDetail =
-    hasImportRunReports(header.purpose) &&
-    execution.request.slots.some(
-      (slot) =>
-        slot !== "run.open-work" &&
-        slot !== "run.import-timeline" &&
-        isImportReportSlot(slot),
-    );
-  const detail = needsDetail ? await execution.read(runDetail) : undefined;
-  return {
-    code,
-    detail,
-    status: runStatus.parse((detail ?? header).status),
-    purpose: (detail ?? header).purpose,
-    input: header.input,
-  };
+/** The roster with each target's state and outcome, which the counts need. */
+const runTargetRoster = reportDependency(async (execution) => {
+  const [id, { purpose }] = await Promise.all([
+    execution.read(runId),
+    execution.read(runBase),
+  ]);
+  return runTargets(getDb(execution.request.db), { id, purpose });
 });
-
-const runTimeline = reportDependency(async (execution) => {
-  const { detail } = await execution.read(runBase);
-  return (
-    detail?.operations ??
-    loadRunTimeline(execution.request.db, await execution.read(runId))
-  );
-});
+const runProgressEvidence = reportDependency(async (execution) =>
+  loadRunProgressEvidence(execution.request.db, await execution.read(runId)),
+);
 
 const runProgress = reportDependency(async (execution) => {
   const { code } = await execution.read(runBase);
@@ -239,12 +266,19 @@ function runSlot(
   });
 }
 
-const importSlot = (slot: Parameters<typeof importReportBlocks>[0]) =>
+type RunBase = Awaited<ReturnType<(typeof runBase)["load"]>>;
+
+/** Import evidence is read only for the workflows that keep it. */
+const importSlot = (
+  blocks: (execution: ReportExecution, run: RunBase) => Promise<ReportBlock[]>,
+) =>
   runSlot(async (execution) => {
-    const { detail, purpose } = await execution.read(runBase);
-    if (!hasImportRunReports(purpose)) return { blocks: [] };
-    if (!detail) throw new Error("An import report requires the Run detail.");
-    return { blocks: importReportBlocks(slot, detail) };
+    const run = await execution.read(runBase);
+    return {
+      blocks: hasImportRunReports(run.purpose)
+        ? await blocks(execution, run)
+        : [],
+    };
   });
 
 export const RUN_REPORTS = {
@@ -317,10 +351,30 @@ export const RUN_REPORTS = {
         : [{ kind: "note", text: "Run progress is unavailable." }],
     };
   }),
-  "run.import-stats": importSlot("run.import-stats"),
-  "run.import-progress-live": importSlot("run.import-progress-live"),
-  "run.import-progress-stopped": importSlot("run.import-progress-stopped"),
-  "run.import-purchases": importSlot("run.import-purchases"),
+  "run.import-stats": importSlot(async (execution, run) =>
+    importStatsBlocks({
+      ...run,
+      targets: await execution.read(runTargetRoster),
+    }),
+  ),
+  "run.import-progress-live": importSlot(async (execution, run) =>
+    isLiveRunStatus(run.status)
+      ? importProgressBlocks(await execution.read(runProgressEvidence))
+      : [],
+  ),
+  "run.import-progress-stopped": importSlot(async (execution, run) =>
+    isLiveRunStatus(run.status)
+      ? []
+      : importProgressBlocks(await execution.read(runProgressEvidence)),
+  ),
+  "run.import-purchases": importSlot(async (execution) =>
+    importPurchasesBlocks({
+      affectedPurchases: await loadRunPurchases(
+        execution.request.db,
+        await execution.read(runId),
+      ),
+    }),
+  ),
   "run.open-work": runSlot(async (execution) => {
     const id = await execution.read(runId);
     const db = execution.request.db;
@@ -337,8 +391,38 @@ export const RUN_REPORTS = {
       ],
     };
   }),
-  "run.import-targets": importSlot("run.import-targets"),
-  "run.import-prepared-orders": importSlot("run.import-prepared-orders"),
+  "run.import-targets": importSlot(async (execution, run) => {
+    const { db } = execution.request;
+    const roster = await execution.read(runTargetRoster);
+    // Only a vendor's whole order history is named by the Run's vendor.
+    const vendorRef = roster.some(
+      (target) => target.sourceKind === "vendor_purchases",
+    )
+      ? ((await getRunHeaderByShortcode(db, run.code))?.vendorId ?? null)
+      : null;
+    return importTargetsBlocks({
+      purpose: run.purpose,
+      targets: await describeRunTargets(
+        db,
+        {
+          id: await execution.read(runId),
+          purpose: run.purpose,
+          vendorRef,
+        },
+        roster,
+      ),
+    });
+  }),
+  "run.import-prepared-orders": importSlot(async (execution, run) =>
+    importPreparedOrdersBlocks({
+      ...run,
+      publicId: run.code,
+      preparedOrders: await loadRunPreparedOrders(
+        execution.request.db,
+        await execution.read(runId),
+      ),
+    }),
+  ),
   "run.import-timeline": runSlot(async (execution) => ({
     blocks: runTimelineBlocks({
       operations: await execution.read(runTimeline),
