@@ -14,6 +14,7 @@ import { imageExecutionReceipts } from "~/domains/image-processing/server/repo/e
 import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+  IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
 import * as companionDispatch from "~/domains/image-processing/server/service/dispatch";
 import {
@@ -259,6 +260,47 @@ describe("background companion leases", () => {
       );
     expect(leased).toHaveLength(12);
     expect(leased.every((row) => row.attemptId && row.leaseUntil)).toBe(true);
+  });
+
+  it("gives subject lifts only to clients running the current algorithm", async () => {
+    const row = await createUploadedImageRecord(ctx.db, {
+      key: `tests/${crypto.randomUUID()}.jpg`,
+      filename: "item.jpg",
+      contentType: "image/jpeg",
+      size: 512,
+    });
+    const hash = "c".repeat(64);
+    await getDb(ctx.db)
+      .update(image)
+      .set({ sha256: hash })
+      .where(eq(image.id, row.id));
+    const lift = await createImageProcessingJob(ctx.db, {
+      imageId: parseEntityId("image", row.id),
+      kind: "subject_lift",
+      sourceContentHash: hash,
+      processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+    });
+    const pull = async (revision: number) => {
+      const device = hello();
+      const pulled = await pullCompanionImageProcessing(
+        ctx.db,
+        {
+          hello: {
+            ...device,
+            capabilities: {
+              ...device.capabilities,
+              visionSubjectLift: { available: true, revision },
+            },
+          },
+          leaseSeconds: 60,
+          maxCommands: 1,
+        },
+        userId,
+      );
+      return pulled.commands.map((command) => command.jobId);
+    };
+    expect(await pull(1)).toEqual([]);
+    expect(await pull(2)).toEqual([lift]);
   });
 
   it("defaults an old client's pull to one command", async () => {

@@ -79,16 +79,42 @@ struct ImageEncodingTests {
     }
 }
 
-@Suite("SubjectLift", .requiresVisionHardware)
+@Suite("SubjectLift", .requiresSubjectLiftModels)
 struct SubjectLiftTests {
     @Test func liftsADarkSquareOffAPaleCanvas() async throws {
         let image = TestImages.canvas(width: 600, height: 600, subject: true)
-        let lifted = try await SubjectLift.lift(image, background: .white, cropToSubject: true)
+        let lifted = try await SubjectLift.lift(image)
         #expect(lifted.foundSubject)
         // Cropped to the subject's extent, so strictly smaller than the canvas.
         #expect(lifted.image.width < image.width)
         #expect(lifted.image.height < image.height)
         #expect(lifted.image.width > 0)
+    }
+
+    /// A ring standing on a table: its cast shadow goes and its opening shows through.
+    @Test func dropsTheShadowAndOpensTheRing() async throws {
+        let size = 900
+        let context = try #require(
+            CGContext(
+                data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0.86, green: 0.8, blue: 0.7, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.setShadow(
+            offset: CGSize(width: 36, height: -36), blur: 24,
+            color: CGColor(srgbRed: 0.2, green: 0.15, blue: 0.1, alpha: 0.6))
+        context.setStrokeColor(CGColor(srgbRed: 0.1, green: 0.2, blue: 0.5, alpha: 1))
+        context.setLineWidth(90)
+        context.strokeEllipse(in: CGRect(x: 225, y: 225, width: 450, height: 450))
+        let lifted = try await SubjectLift.lift(try #require(context.makeImage()))
+        #expect(lifted.foundSubject)
+        // The ring alone is 540 across; its shadow reaches 36 further.
+        #expect(abs(lifted.image.width - 540) < 16)
+        #expect(abs(lifted.image.height - 540) < 16)
+        let middle = CGRect(x: lifted.image.width / 2, y: lifted.image.height / 2, width: 1, height: 1)
+        let center = try #require(lifted.image.cropping(to: middle.insetBy(dx: -20, dy: -20)))
+        #expect(CompanionImageProcessor.alphaCoverage(center)?.interiorTransparency == 1)
     }
 
     @Test func uniformCanvasHasNoSubjectAndComesBackUntouched() async throws {
@@ -98,9 +124,9 @@ struct SubjectLiftTests {
         #expect(lifted.image === image)
     }
 
-    @Test func transparentBackgroundCarriesAlpha() async throws {
+    @Test func cutoutCarriesAlpha() async throws {
         let image = TestImages.canvas(width: 600, height: 600, subject: true)
-        let lifted = try await SubjectLift.lift(image, background: .transparent, cropToSubject: false)
+        let lifted = try await SubjectLift.lift(image)
         #expect(lifted.foundSubject)
         #expect(
             lifted.image.alphaInfo != .none && lifted.image.alphaInfo != .noneSkipLast

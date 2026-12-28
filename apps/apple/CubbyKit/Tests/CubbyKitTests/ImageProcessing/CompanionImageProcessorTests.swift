@@ -216,7 +216,7 @@ struct CompanionImageProcessorTests {
         #expect(encoded.contains(reason))
     }
 
-    @Test("Uploads a transparent PNG derived from an unchanged source", .requiresVisionHardware)
+    @Test("Uploads a transparent PNG derived from an unchanged source", .requiresSubjectLiftModels)
     func uploadsTransparentPNGFromUnchangedSource() async throws {
         let sourceBytes = try ImageEncoding.encode(
             TestImages.canvas(width: 600, height: 600, subject: true), as: .png)
@@ -271,7 +271,7 @@ struct CompanionImageProcessorTests {
 
     // Regression: full-resolution lifts from 48 MP photos exceeded the server's 64 MB decode
     // limit and every such cutout failed.
-    @Test("Caps the uploaded cutout's longer side", .requiresVisionHardware)
+    @Test("Caps the uploaded cutout's longer side", .requiresSubjectLiftModels)
     func capsCutoutPixelSize() async throws {
         // Keep the same oversized subject for Vision to crop, with less empty background.
         let sourceBytes = try ImageEncoding.encode(
@@ -297,7 +297,10 @@ struct CompanionImageProcessorTests {
         }
         let captured = try #require(await upload.latest)
         let pixelSize = try #require(ImageEncoding.pixelSize(of: captured.data))
-        #expect(max(pixelSize.width, pixelSize.height) == CompanionImageProcessor.maximumCutoutPixelSize)
+        // The cap covers the subject and the margin around it.
+        let longerSide = max(pixelSize.width, pixelSize.height)
+        #expect(longerSide <= SubjectLift.maximumPixelSize)
+        #expect(longerSide > SubjectLift.maximumPixelSize * 3 / 4)
         #expect(pixelSize.width == artifact.width)
         #expect(pixelSize.height == artifact.height)
     }
@@ -351,7 +354,7 @@ struct CompanionImageProcessorTests {
         #expect(CompanionImageProcessor.isCutout(try #require(cutout.makeImage())))
     }
 
-    @Test("Lifts the subject of a photo padded onto a transparent canvas", .requiresVisionHardware)
+    @Test("Lifts the subject of a photo padded onto a transparent canvas", .requiresSubjectLiftModels)
     func liftsPaddedOriginal() async throws {
         let sourceBytes = try ImageEncoding.encode(
             Self.padded(TestImages.canvas(width: 600, height: 400, subject: true)), as: .png)

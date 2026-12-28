@@ -110,7 +110,8 @@ export async function ensureCurrentImageWork(
       },
       {
         replaceOutdated:
-          options.reidentify === true && kind === "identify_image",
+          options.reidentify === true &&
+          (kind === "identify_image" || kind === "subject_lift"),
       },
     );
     if (id) jobIds.push(id);
@@ -247,8 +248,9 @@ export async function persistImageProcessingSubmission(
     kinds: readonly ImageProcessingJobKind[];
     automatic?: boolean;
     /**
-     * Someone asked for this image: a finished identification from an earlier
-     * model runs again. Cubby's own scheduling leaves it unset and reuses it.
+     * Someone asked for this image: a finished identification or subject lift
+     * from an earlier processor runs again. Cubby's own scheduling leaves it
+     * unset and reuses it.
      */
     reidentify?: boolean;
     submission?: { id: string; publicId: string };

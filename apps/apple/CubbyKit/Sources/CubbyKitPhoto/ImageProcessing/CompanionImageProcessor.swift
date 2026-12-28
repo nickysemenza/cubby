@@ -96,7 +96,9 @@ public struct CompanionImageProcessor: Sendable {
         case unsupportedOutputContentType(String)
     }
 
-    static let maximumCutoutPixelSize = 2048
+    /// Decoded longer side. Twice the cutout's, so a small subject in a wide frame keeps its
+    /// detail, while a 48 MP original never expands into a full bitmap.
+    static let maximumSourcePixelSize = SubjectLift.maximumPixelSize * 2
 
     private let download: Download
     private let put: Put
@@ -151,14 +153,13 @@ public struct CompanionImageProcessor: Sendable {
         } catch PhotoFile.Failure.unsupportedContentType {
             return .unsupportedFormat
         }
-        let image = try file.decodeFullResolution()
+        let image = try file.thumbnail(maxPixelSize: Self.maximumSourcePixelSize)
         if Self.isCutout(image) { return .alreadyTransparent }
         let decodeMilliseconds = Self.milliseconds(since: decodeStarted)
         let orientation = Self.orientation(in: data)
         try Task.checkCancellation()
         let processingStarted = ContinuousClock.now
-        let lifted = try await SubjectLift.lift(
-            image, background: .transparent, cropToSubject: true)
+        let lifted = try await SubjectLift.lift(image)
         guard lifted.foundSubject else { return .noSubject }
         if let metrics = lifted.maskMetrics, metrics.rejectionReason != nil {
             return .notSuitable(metrics)
@@ -170,10 +171,7 @@ public struct CompanionImageProcessor: Sendable {
         }
         try Task.checkCancellation()
 
-        // The server decodes the derivative to verify transparency and rejects more than 64 MB of
-        // RGBA (`image-transparency.ts`); a full-resolution 48 MP lift is ~195 MB.
-        let cutout = try ImageEncoding.downscaled(
-            lifted.image, maxPixelSize: Self.maximumCutoutPixelSize)
+        let cutout = lifted.image
         let png = try ImageEncoding.encode(cutout, as: .png)
         let processingMilliseconds = Self.milliseconds(since: processingStarted)
         let digest = png.sha256Hex

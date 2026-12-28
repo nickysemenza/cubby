@@ -510,6 +510,68 @@ describe("durable image representations", () => {
     ).toBe("ready");
   });
 
+  it("lifts an earlier revision's image again only when asked, keeping its cutout until then", async () => {
+    const row = await source();
+    await getDb(ctx.db)
+      .update(imageDerivative)
+      .set({
+        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION - 1,
+        status: "ready",
+        key: "synthetic/earlier-cutout.png",
+        sha256: "e".repeat(64),
+        width: 10,
+        height: 10,
+        contentType: "image/png",
+      })
+      .where(eq(imageDerivative.id, row.derivativeId));
+    await getDb(ctx.db)
+      .update(imageProcessingJob)
+      .set({
+        state: "ready",
+        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION - 1,
+      })
+      .where(eq(imageProcessingJob.id, row.jobId));
+    const schedule = async (reidentify?: boolean) =>
+      (
+        await persistImageProcessingSubmission(ctx.db, {
+          id: row.shortcode,
+          kinds: ["subject_lift"],
+          reidentify,
+        })
+      ).jobIds;
+    const displayed = async () =>
+      (await loadImageRepresentations(ctx.db, [row.shortcode])).get(
+        row.shortcode,
+      )?.transparent;
+
+    expect(await schedule()).toEqual([row.jobId]);
+    const rerun = await schedule(true);
+    expect(rerun).toHaveLength(1);
+    expect(rerun).not.toEqual([row.jobId]);
+    expect(await schedule(true)).toEqual(rerun);
+    expect(await displayed()).toContain("synthetic/earlier-cutout.png");
+
+    const [original] = await getDb(ctx.db)
+      .select({ sha256: image.sha256 })
+      .from(image)
+      .where(eq(image.id, parseEntityId("image", row.id)));
+    await getDb(ctx.db)
+      .insert(imageDerivative)
+      .values({
+        imageId: parseEntityId("image", row.id),
+        purpose: "transparent",
+        status: "ready",
+        key: "synthetic/current-cutout.png",
+        sourceContentHash: original!.sha256!,
+        processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
+        sha256: "f".repeat(64),
+        width: 10,
+        height: 10,
+        contentType: "image/png",
+      });
+    expect(await displayed()).toContain("synthetic/current-cutout.png");
+  });
+
   it("attempts subject lift for label-only and shared item images", async () => {
     const labelOnly = await source();
     const labelOwner = await createProductIdentityFixture(

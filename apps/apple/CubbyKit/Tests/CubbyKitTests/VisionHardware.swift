@@ -1,6 +1,8 @@
 import Testing
 
-/// Vision's foreground-instance masks (`SubjectLift`) and image feature prints
+@testable import CubbyKitPhoto
+
+/// Vision's foreground-instance masks and image feature prints
 /// (`FeaturePrintIndex`) need the host's Vision models: on the iOS Simulator the mask request
 /// finds no subject and feature prints are degenerate, so those contracts only hold on a real
 /// Mac (`pnpm apple test`, `swift test`). Hosted CI runs these tests on macOS;
@@ -10,6 +12,15 @@ extension Trait where Self == ConditionTrait {
         .disabled(
             if: runningOnSimulator,
             "Vision subject lifting and feature prints are unavailable on the iOS Simulator")
+    }
+
+    /// `SubjectLift` also needs the segmentation model the system downloads on demand, which a
+    /// hosted runner may be unable to fetch. `SubjectMatteTests` covers the rules without it.
+    static var requiresSubjectLiftModels: Self {
+        .enabled("The Vision segmentation model is unavailable on this host") {
+            guard !runningOnSimulator else { return false }
+            return (try? await SubjectSegmentation.prepare()) != nil
+        }
     }
 }
 

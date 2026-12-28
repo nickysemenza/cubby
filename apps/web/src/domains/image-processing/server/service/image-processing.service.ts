@@ -370,9 +370,11 @@ function companionClaimCapabilities(
 ) {
   const revisions: number[] = [];
   const kinds: CompanionWorkKind[] = [];
+  // Clients declaring lift revision 1 run the algorithm behind job revisions 1
+  // and 2, so their output must not be stored as the current revision.
   if (
     hello.capabilities.visionSubjectLift.available &&
-    hello.capabilities.visionSubjectLift.revision === 1
+    hello.capabilities.visionSubjectLift.revision === 2
   ) {
     kinds.push("subject_lift");
     revisions.push(IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION);

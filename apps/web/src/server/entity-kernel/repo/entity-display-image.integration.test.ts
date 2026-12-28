@@ -1740,20 +1740,28 @@ describe("entity display image resolver", () => {
         imageId: cover.id,
         sortOrder: 0,
       });
-      await getDb(ctx.db)
-        .insert(imageDerivative)
-        .values({
-          imageId: parseEntityId("image", cover.id),
-          purpose: "transparent",
-          status: "ready",
-          key: derivativeKey,
-          sourceContentHash: sourceHash,
-          processorRevision: IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION,
-          contentType: "image/png",
-          sha256: "b".repeat(64),
-          width: 10,
-          height: 10,
-        });
+      // The cutout of an earlier processor revision is still there and loses.
+      for (const [processorRevision, key] of [
+        [IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION, derivativeKey],
+        [
+          IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION - 1,
+          `images/${crypto.randomUUID()}.png`,
+        ],
+      ] as const)
+        await getDb(ctx.db)
+          .insert(imageDerivative)
+          .values({
+            imageId: parseEntityId("image", cover.id),
+            purpose: "transparent",
+            status: "ready",
+            key,
+            sourceContentHash: sourceHash,
+            processorRevision,
+            contentType: "image/png",
+            sha256: "b".repeat(64),
+            width: 10,
+            height: 10,
+          });
       const ref = [
         { entityKind: "product" as const, entityId: owner.entityId },
       ];

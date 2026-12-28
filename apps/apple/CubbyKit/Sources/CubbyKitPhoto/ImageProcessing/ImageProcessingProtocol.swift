@@ -79,9 +79,11 @@ extension ImageProcessingHello {
             machineKey: machineKey.map { .value($0) } ?? .absent,
             bundle: bundle.map { .value($0) } ?? .absent,
             capabilities: ImageProcessingCapabilities(
+                // The lift algorithm's own revision. The server hands current subject-lift jobs
+                // only to devices that declare it, so raise both together.
                 visionSubjectLift: .init(
                     available: subjectLiftAvailable,
-                    revision: subjectLiftAvailable ? 1 : nil),
+                    revision: subjectLiftAvailable ? 2 : nil),
                 actualImageDescription: .init(
                     available: imageDescriptionAvailable,
                     revision: imageDescriptionAvailable ? 1 : nil),
