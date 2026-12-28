@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import type { GeneratedGroupChoice } from "@cubby/schemas/entity-list-fields";
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import type {
   ListBatch,
@@ -314,6 +315,7 @@ export interface UseEntityListOptions<
    * entity declares, leaves the list flat.
    */
   groupBy?: ListGroupBy[];
+  groupingChoices?: readonly GeneratedGroupChoice[];
   /**
    * Lets column header menus switch `groupBy` (null ungroups). Omit to keep
    * grouping fixed by the caller.
@@ -629,6 +631,7 @@ export function useEntityList<
   namePrefix,
   hiddenFilterColumns,
   groupBy,
+  groupingChoices,
   onGroupByChange,
   onGroupByDrill,
   summaryOnly,
@@ -644,9 +647,10 @@ export function useEntityList<
 > {
   const queryClient = useQueryClient();
   const metadata = useEntityMetadata(entity);
+  const choices = groupingChoices ?? metadata.listFields.grouping;
   const routeSearch = routeSearchSchema.parse(useSearch({ strict: false }));
   const groupChoice = groupBy
-    ? metadata.listFields.grouping.find(
+    ? choices.find(
         (choice) => choice.key === groupBy[0]?.key && choice.reason === null,
       )
     : undefined;
@@ -654,7 +658,7 @@ export function useEntityList<
   const tableGrouping = useMemo(
     () =>
       onGroupByChange && {
-        choices: metadata.listFields.grouping.flatMap((choice) =>
+        choices: choices.flatMap((choice) =>
           (choice.listed ||
             (choice.key === groupChoiceKey &&
               listGroupingMenuKey(queryClient, entity, choice.key) ===
@@ -678,14 +682,12 @@ export function useEntityList<
         // differ within it, so that column stays.
         groupedColumnIds: (groupBy ?? []).flatMap((dimension) => {
           if (dimension.bucket || dimension.level) return [];
-          const choice = metadata.listFields.grouping.find(
-            ({ key }) => key === dimension.key,
-          );
+          const choice = choices.find(({ key }) => key === dimension.key);
           return choice?.filter ? [choice.filter.columnId] : [];
         }),
         onChange: onGroupByChange,
       },
-    [metadata, groupChoiceKey, groupBy, onGroupByChange, queryClient, entity],
+    [choices, groupChoiceKey, groupBy, onGroupByChange, queryClient, entity],
   );
   const inspection = useEntityPreview(
     fixedPreviewEntity(entity, previewOptions),
@@ -932,7 +934,7 @@ export function useEntityList<
     if (!groupChoice || !groups) return undefined;
     const drill: GroupDrillContext = {
       groupBy,
-      grouping: metadata.listFields.grouping,
+      grouping: choices,
       fields: getEntityFilters(queryClient, entity),
       groups,
     };
@@ -1088,7 +1090,9 @@ export function useEntityList<
     groupBy,
     memberships,
     queryClient,
-    metadata,
+    choices,
+    metadata.summary.list.evidenceMetrics,
+    metadata.listFields.metrics,
     phaseGrouped,
     hidesOlder,
     recentDays,
@@ -1098,7 +1102,7 @@ export function useEntityList<
     if (!groupBy?.length || !groups) return undefined;
     const drill: GroupDrillContext = {
       groupBy,
-      grouping: metadata.listFields.grouping,
+      grouping: choices,
       fields: getEntityFilters(queryClient, entity),
       groups,
     };
@@ -1122,7 +1126,7 @@ export function useEntityList<
     groups,
     infiniteResult.margins,
     infiniteResult.metrics,
-    metadata,
+    choices,
     queryClient,
     setColumnFilters,
     totalCount,

@@ -7,14 +7,22 @@ import {
   type ComponentProps,
   type KeyboardEvent,
   type MouseEvent,
+  useMemo,
   useState,
 } from "react";
 import { z } from "zod";
 
+import {
+  ComparisonFact,
+  ComparisonGroupBand,
+  ComparisonStock,
+  LastPaidCell,
+  UnitPriceCell,
+} from "~/domains/product/ui/product-comparison-cells";
+import { ProductPurchasedCell } from "~/domains/product/ui/product-purchased";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { useLocalStorage } from "~/lib/hooks/use-local-storage";
 import { formatCount } from "~/lib/number-format";
-import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import {
   StaticTable,
   type StaticTableColumn,
@@ -78,26 +86,6 @@ function rowCountText(matching: number, total: number, filtered: boolean) {
   return `${formatCount(total)} ${noun}`;
 }
 
-function GroupHeadingBand({
-  entry,
-}: {
-  readonly entry: Extract<CatalogDisplayEntry, { kind: "group" }>;
-}) {
-  return (
-    <div
-      data-catalog-group={entry.id}
-      className="sticky left-0 inline-flex max-w-full items-center gap-2"
-    >
-      <span className="text-xs font-semibold text-foreground-strong">
-        {entry.title}
-      </span>
-      <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-        {formatCount(entry.rowCount)}
-      </span>
-    </div>
-  );
-}
-
 function CatalogTableBlock({
   table,
   photoSize,
@@ -118,7 +106,11 @@ function CatalogTableBlock({
 
   const { showSizeColumn, specColumns, filterColumns } = table;
   const activeFilterCount = countActiveFilters(filters);
-  const processed = filterAndSortCatalogTable(table, filters, sort);
+  const processed = useMemo(
+    () => filterAndSortCatalogTable(table, filters, sort),
+    [table, filters, sort],
+  );
+  const hasUnitPrice = table.rows.some((row) => row.unitPrice != null);
 
   const handleSort = (column: CatalogSortKey) => {
     setSort((current) => toggleCatalogSort(current, column));
@@ -130,7 +122,8 @@ function CatalogTableBlock({
 
   const cellPadding = photoSize === "large" ? "py-1.5" : "py-1";
   const interactive = onOpen != null;
-  const totalColumnCount = 4 + (showSizeColumn ? 1 : 0) + specColumns.length;
+  const totalColumnCount =
+    6 + Number(showSizeColumn) + Number(hasUnitPrice) + specColumns.length;
 
   const rowCellClick = (row: CatalogRowOut) =>
     interactive
@@ -182,7 +175,7 @@ function CatalogTableBlock({
   });
   const priceSort = sortableColumn({
     column: "lastPrice",
-    label: "Last price",
+    label: "Last paid",
     align: "end",
     sort,
     onSort: handleSort,
@@ -206,7 +199,13 @@ function CatalogTableBlock({
             },
       cell: (entry) => {
         if (entry.kind === "group") {
-          return <GroupHeadingBand entry={entry} />;
+          return (
+            <ComparisonGroupBand
+              catalogGroupId={entry.id}
+              title={entry.title}
+              detail={formatCount(entry.rowCount)}
+            />
+          );
         }
         return (
           <CatalogPhoto
@@ -322,10 +321,51 @@ function CatalogTableBlock({
         cell: (entry) => {
           if (entry.kind === "group") return null;
           const text = entry.row.specs[column.key]?.text?.trim() || null;
-          return text ?? <UnknownCell />;
+          return text ? (
+            <ComparisonFact
+              label={column.label}
+              value={text}
+              brand={entry.row.brand}
+              name={entry.row.name}
+            />
+          ) : (
+            <UnknownCell />
+          );
         },
       };
     }),
+    {
+      id: "onHand",
+      header: "On hand",
+      numeric: true,
+      cellProps: (entry) =>
+        entry.kind === "group"
+          ? null
+          : {
+              className: cellPadding,
+              onClick: rowCellClick(entry.row),
+            },
+      cell: (entry) =>
+        entry.kind === "row" ? (
+          <ComparisonStock units={entry.row.onHandUnits} />
+        ) : null,
+    },
+    {
+      id: "purchased",
+      header: "Purchased",
+      align: "right",
+      cellProps: (entry) =>
+        entry.kind === "group"
+          ? null
+          : {
+              className: cellPadding,
+              onClick: rowCellClick(entry.row),
+            },
+      cell: (entry) =>
+        entry.kind === "row" ? (
+          <ProductPurchasedCell purchased={entry.row.purchased} />
+        ) : null,
+    },
     {
       id: "lastPrice",
       header: priceSort.header,
@@ -340,14 +380,41 @@ function CatalogTableBlock({
             },
       cell: (entry) => {
         if (entry.kind === "group") return null;
-        return entry.row.lastPrice != null ? (
-          <CurrencyValue value={entry.row.lastPrice} tone={false} />
-        ) : (
-          <UnknownCell />
+        const { lastPrice, lastPriceDate, lastPricePosition } = entry.row;
+        return (
+          <LastPaidCell
+            price={lastPrice}
+            date={lastPriceDate}
+            position={lastPricePosition}
+          />
         );
       },
     },
   ];
+  if (hasUnitPrice) {
+    columns.push({
+      id: "unitPrice",
+      header: "Unit price",
+      align: "right",
+      cellProps: (entry) =>
+        entry.kind === "group"
+          ? null
+          : {
+              className: cellPadding,
+              onClick: rowCellClick(entry.row),
+            },
+      cell: (entry) => {
+        if (entry.kind === "group") return null;
+        const { unitPrice, unitPricePosition } = entry.row;
+        return (
+          <UnitPriceCell
+            label={unitPrice?.label}
+            position={unitPricePosition}
+          />
+        );
+      },
+    });
+  }
 
   const sectionHeadingProps = hideHeading
     ? {}

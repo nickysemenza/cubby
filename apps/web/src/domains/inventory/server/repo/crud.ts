@@ -21,6 +21,7 @@ import {
 import { and, eq, inArray, not, or, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import { inventoryCatalogGrouping } from "~/domains/inventory/server/repo/catalog-grouping";
 import { inventorySearch } from "~/domains/inventory/server/repo/search-read-inventory";
 import {
   assertValidRawInventoryOwnership,
@@ -197,6 +198,7 @@ export const inventoryScaffold = listScaffold<
 >("inventory", inventoryEntry, {
   readSchema: inventoryRepositoryReadSchema,
   population: liveProductAndLocation,
+  dynamicGrouping: inventoryCatalogGrouping,
   derived: {
     ownerLedgerPartyId: ownerGroupKey,
     sourcePurchaseId: {

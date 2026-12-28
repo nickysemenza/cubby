@@ -392,6 +392,12 @@ export async function loadRelatedViewDomainHooks() {
   return { expenseDerivedReadSql, expenseProjectCandidateIdsSql };
 }
 
+export async function loadConnectedRecordDomainHooks() {
+  const { loadVendorProductPurchased } =
+    await import("~/domains/product/server/repo/product-purchased");
+  return { loadVendorProductPurchased };
+}
+
 export async function loadDataQualityExceptionHooks() {
   const [
     { upsertNeedsYouQuestion },

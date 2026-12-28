@@ -1,11 +1,16 @@
 /** Product groups as a finished answer for every client (ADR 0040). */
 import {
+  catalogCellsSchema,
+  catalogTableColumnSchema,
+} from "@cubby/schemas/catalog-table";
+import {
   productCategoryShortcode,
   productId,
   productShortcode,
   vendorId,
   vendorShortcode,
   type ProductId,
+  type VendorId,
 } from "@cubby/schemas/identifiers";
 import {
   differingGroupFactKeys,
@@ -29,10 +34,17 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
+  currentCatalogCellsSql,
+  resolvedCatalogSpecs,
+} from "./catalog-table-cells";
+import { productGroupSlot } from "./catalog-tables-plan";
+import {
   comparableUnitPrices,
+  readProductGroupFacts,
   sortProductGroupMembers,
 } from "./product-group-facts";
 import { groupDisplayTitle } from "./product-group-title";
+import { loadProductPurchased } from "./product-purchased";
 
 const memberRow = z.object({
   id: productId,
@@ -41,15 +53,18 @@ const memberRow = z.object({
   size: z.string().nullable(),
   color: z.string().nullable(),
   facts: productGroupFacts,
+  categoryName: z.string().nullish(),
+  catalogTableTitle: z.string().nullish(),
 });
 type MemberRow = z.infer<typeof memberRow>;
 
 /** Photo, own stock and last paid price for each Product; nothing is summed or averaged. */
 async function loadMemberDetails(db: Database, ids: ProductId[]) {
-  const [covers, quantities, lastPaid] = await Promise.all([
+  const [covers, quantities, lastPaid, purchased] = await Promise.all([
     getProductCoverImageUrlsByProductIds(db, ids),
     loadProductQuantitySummaries(db, ids),
     loadLatestProductPaidPrices(db, ids),
+    loadProductPurchased(db, ids),
   ]);
   return (members: readonly MemberRow[]) => {
     const unitPrices = comparableUnitPrices(
@@ -65,6 +80,7 @@ async function loadMemberDetails(db: Database, ids: ProductId[]) {
       facts,
       onHandUnits: quantities.get(id)?.onHandUnits ?? null,
       lastPaid: lastPaid.get(shortcode) ?? null,
+      purchased: purchased.get(id),
       unitPrice: unitPrices.get(id) ?? null,
     }));
   };
@@ -80,6 +96,58 @@ const peerGroupRow = memberRow.extend({
   brandId: vendorId.nullable(),
   groupKey: z.uuid(),
 });
+
+/** Include live family members regardless of their catalog category or table. */
+export async function loadProductGroupFamilies(
+  db: Database,
+  seeds: Iterable<{ brandId: VendorId | null; groupKey: string | null }>,
+) {
+  const wantedBuckets = new Set<string>();
+  const groupKeysSet = new Set<string>();
+  for (const row of seeds) {
+    if (row.brandId && row.groupKey) {
+      wantedBuckets.add(`${row.brandId}:${row.groupKey}`);
+      groupKeysSet.add(row.groupKey);
+    }
+  }
+
+  if (groupKeysSet.size === 0) return new Map<string, MemberRow[]>();
+
+  const { rows: rawPeerRows } = await repositoryQueries(db).execute<
+    Record<string, unknown>
+  >(sql`
+    SELECT p.id, p.shortcode, p.name, p.size, p.color,
+      p."brandId", peer."groupKey",
+      cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
+      coalesce(peer.facts, '{}'::jsonb) AS facts
+    FROM "ProductCatalogEntry" peer
+    JOIN "Product" p ON p.id = peer."productId" AND ${notDeleted("p")}
+    LEFT JOIN "ProductCategory" cat ON cat.id = p."categoryId" AND ${notDeleted("cat")}
+    LEFT JOIN "CatalogTable" tbl ON tbl.id = peer."tableId" AND tbl."categoryId" = cat.id
+    WHERE peer."groupKey" = ANY(${uuidArrayParam([...groupKeysSet])})
+    ORDER BY p.name, p.id`);
+
+  const membersByBucket = new Map<string, MemberRow[]>();
+  for (const row of z.array(peerGroupRow).parse(rawPeerRows)) {
+    const bucket = productGroupSlot(row.brandId, row.groupKey);
+    if (!bucket || !wantedBuckets.has(bucket)) continue;
+    const list = membersByBucket.get(bucket);
+    const member: MemberRow = {
+      id: row.id,
+      shortcode: row.shortcode,
+      name: row.name,
+      size: row.size,
+      color: row.color,
+      categoryName: row.categoryName,
+      catalogTableTitle: row.catalogTableTitle,
+      facts: readProductGroupFacts(row),
+    };
+    if (list) list.push(member);
+    else membersByBucket.set(bucket, [member]);
+  }
+
+  return membersByBucket;
+}
 
 const emptyProductGroup = (
   shortcode: z.infer<typeof productShortcode>,
@@ -133,47 +201,7 @@ export async function readProductGroups(
     }
   }
 
-  const wantedBuckets = new Set<string>();
-  const groupKeysSet = new Set<string>();
-  for (const row of ownById.values()) {
-    if (row.brandId && row.groupKey) {
-      wantedBuckets.add(`${row.brandId}:${row.groupKey}`);
-      groupKeysSet.add(row.groupKey);
-    }
-  }
-
-  if (groupKeysSet.size === 0) {
-    return ids.map((id) => emptyProductGroup(ownById.get(id)!.shortcode));
-  }
-
-  const { rows: rawPeerRows } = await repositoryQueries(db).execute<
-    Record<string, unknown>
-  >(sql`
-    SELECT p.id, p.shortcode, p.name, p.size, p.color,
-      p."brandId", peer."groupKey",
-      coalesce(peer.facts, '{}'::jsonb) AS facts
-    FROM "ProductCatalogEntry" peer
-    JOIN "Product" p ON p.id = peer."productId" AND ${notDeleted("p")}
-    WHERE peer."groupKey" = ANY(${uuidArrayParam([...groupKeysSet])})
-    ORDER BY p.name, p.id`);
-
-  const membersByBucket = new Map<string, MemberRow[]>();
-  for (const row of z.array(peerGroupRow).parse(rawPeerRows)) {
-    if (!row.brandId) continue;
-    const bucket = `${row.brandId}:${row.groupKey}`;
-    if (!wantedBuckets.has(bucket)) continue;
-    const list = membersByBucket.get(bucket);
-    const member: MemberRow = {
-      id: row.id,
-      shortcode: row.shortcode,
-      name: row.name,
-      size: row.size,
-      color: row.color,
-      facts: row.facts,
-    };
-    if (list) list.push(member);
-    else membersByBucket.set(bucket, [member]);
-  }
+  const membersByBucket = await loadProductGroupFamilies(db, ownById.values());
 
   const sortedByBucket = new Map<string, MemberRow[]>();
   const detailMemberIds = new Set<ProductId>();
@@ -211,8 +239,7 @@ export async function readProductGroups(
 
   return ids.map((id) => {
     const own = ownById.get(id)!;
-    const bucket =
-      own.brandId && own.groupKey ? `${own.brandId}:${own.groupKey}` : null;
+    const bucket = productGroupSlot(own.brandId, own.groupKey);
     const built = bucket ? builtByBucket.get(bucket) : undefined;
     // A correction can move the Product between the two reads above.
     if (!built?.members.some((member) => member.id === own.shortcode))
@@ -242,6 +269,8 @@ const versionRow = memberRow.extend({
   brandName: z.string(),
   categoryCode: productCategoryShortcode.nullable(),
   categoryName: z.string().nullable(),
+  cells: catalogCellsSchema,
+  columns: z.array(catalogTableColumnSchema),
 });
 type VersionRow = z.infer<typeof versionRow>;
 
@@ -277,18 +306,29 @@ export async function readProductVersions(
     SELECT p.id, p.shortcode, p.name, p.size, p.color,
       coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey",
       brand.shortcode AS "brandCode", brand.name AS "brandName",
-      cat.shortcode AS "categoryCode", cat.name AS "categoryName"
+      cat.shortcode AS "categoryCode", cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
+      ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns
     FROM "Product" p
     JOIN "ProductCatalogEntry" entry
       ON entry."productId" = p.id AND entry."groupKey" IS NOT NULL
     JOIN "Vendor" brand ON brand.id = p."brandId" AND ${namesMakerSql("brand")}
     LEFT JOIN "ProductCategory" cat ON cat.id = p."categoryId" AND ${notDeleted("cat")}
+    LEFT JOIN "CatalogTable" tbl ON tbl.id = entry."tableId" AND tbl."categoryId" = cat.id
     WHERE ${notDeleted("p")}
     ORDER BY p.name, p.id`);
   const byGroup = new Map<string, VersionRow[]>();
+  const specsByShortcode = new Map<
+    VersionRow["shortcode"],
+    Record<string, string>
+  >();
   for (const row of z.array(versionRow).parse(rows)) {
     const key = `${row.brandCode}:${row.groupKey}`;
-    byGroup.set(key, [...(byGroup.get(key) ?? []), row]);
+    const specs = resolvedCatalogSpecs(row);
+    if (specs) specsByShortcode.set(row.shortcode, specs);
+    const member = { ...row, facts: readProductGroupFacts(row, specs) };
+    const list = byGroup.get(key);
+    if (list) list.push(member);
+    else byGroup.set(key, [member]);
   }
   const groups = [...byGroup.values()]
     .filter((members) => members.length > 1)
@@ -309,6 +349,8 @@ export async function readProductVersions(
           category: sharedCategory(members),
           versions: details(members).map(({ facts, ...version }) => ({
             ...version,
+            facts,
+            specs: specsByShortcode.get(version.id),
             label: formatGroupMemberDiff(facts, keys),
             missing: keys
               .filter((key) => !facts[key]?.value.trim())

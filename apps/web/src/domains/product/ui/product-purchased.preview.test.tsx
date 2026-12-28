@@ -1,0 +1,102 @@
+import type { ProductPurchased } from "@cubby/schemas/product-purchased";
+import { testShortcode } from "@cubby/schemas/testing";
+import { render, screen, within } from "@testing-library/react";
+import { expect, it } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtures.ts";
+
+import { ProductPurchasedCell } from "./product-purchased";
+
+const lines: ProductPurchased["lines"] = [1, 2, 6].map((quantity) => ({
+  expenseId: testShortcode("expense", `line-${quantity}`),
+  expenseName: `Synthetic receipt line ${quantity}`,
+  purchase: {
+    id: testShortcode("purchase", `order-${quantity}`),
+    name: `Synthetic order ${quantity}`,
+  },
+  date: "2026-03-14",
+  quantity,
+}));
+
+it("opens matching expense and purchase links from the quantity and order total", async () => {
+  const harness = createEditorBrowserTestHarness();
+  try {
+    render(
+      <main className="p-8">
+        <table className="border-separate border-spacing-x-3 text-left">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Purchased</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Synthetic widget</td>
+              <td>
+                <ProductPurchasedCell
+                  purchased={{
+                    knownUnitCount: 9,
+                    orderCount: 3,
+                    unknownQuantityCount: 0,
+                    lines,
+                  }}
+                />
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </main>,
+      { wrapper: harness.wrapper },
+    );
+    screen.getByRole("button", { name: "9 units · 3 orders" }).focus();
+    await userEvent.keyboard("{Enter}");
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getAllByRole("listitem")).toHaveLength(3);
+    expect(
+      within(dialog).getByRole("link", { name: "Synthetic receipt line 2" }),
+    ).toBeVisible();
+    expect(
+      within(dialog).getByRole("link", { name: "Synthetic order 2" }),
+    ).toBeVisible();
+    const capturePath = import.meta.env.VITE_PURCHASED_CAPTURE_PATH as
+      | string
+      | undefined;
+    if (capturePath) await page.screenshot({ path: capturePath });
+    await userEvent.keyboard("{Escape}");
+    expect(
+      screen.queryByRole("heading", { name: "Paid purchase lines" }),
+    ).toBeNull();
+  } finally {
+    harness.dispose();
+  }
+});
+
+it("shows unknown quantities without counting standalone lines as orders", async () => {
+  const harness = createEditorBrowserTestHarness();
+  try {
+    render(
+      <ProductPurchasedCell
+        purchased={{
+          knownUnitCount: 0,
+          orderCount: 0,
+          unknownQuantityCount: lines.length,
+          lines: lines.map((line) => ({
+            ...line,
+            quantity: null,
+            purchase: null,
+          })),
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+    await userEvent.click(
+      screen.getByRole("button", { name: "Unknown units · 0 orders" }),
+    );
+    expect(screen.getByText("3 lines have unknown quantities.")).toBeVisible();
+    expect(screen.getAllByText("Without a live order")).toHaveLength(3);
+  } finally {
+    harness.dispose();
+  }
+});

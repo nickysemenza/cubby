@@ -51,6 +51,11 @@ it.each([
     "Copper Press Elbow",
   ],
   [
+    "removes a measured size shared by the entire family",
+    [size("Alder Cable 2 m Red", "2 m"), size("Alder Cable 2 m Blue", "2 m")],
+    "Alder Cable",
+  ],
+  [
     "uses the shortest name when the names share too little",
     [flavor("Lime Soda", "Lime"), flavor("Sparkling Plum Soda", "Plum")],
     "Lime Soda",

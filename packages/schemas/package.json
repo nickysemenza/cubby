@@ -153,6 +153,7 @@
     "./product-read-fields": "./src/product-read-fields.ts",
     "./product-capture": "./src/product-capture.ts",
     "./product-fields": "./src/product-fields.ts",
+    "./product-purchased": "./src/product-purchased.ts",
     "./product-workflow": "./src/product-workflow.ts",
     "./product-components": "./src/product-components.ts",
     "./product-group": "./src/product-group.ts",

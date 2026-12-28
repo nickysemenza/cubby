@@ -55,6 +55,20 @@ const groupMembers = [
     imageUrl: samplePhoto("#4a7c59", "16 oz"),
     facts: { amount: { value: "16 oz", from: "size" as const } },
     onHandUnits: 2,
+    purchased: {
+      knownUnitCount: 2,
+      orderCount: 1,
+      unknownQuantityCount: 0,
+      lines: [
+        {
+          expenseId: testShortcode("expense", "oil16"),
+          expenseName: "Olive oil purchase",
+          purchase: null,
+          date: "2026-04-12",
+          quantity: 2,
+        },
+      ],
+    },
     lastPaid: { date: "2026-04-12", price: 11.99, quantity: 1 },
     unitPrice: { price: 0.75, unit: "oz" as const, label: "$0.75/oz" },
   },
@@ -212,6 +226,15 @@ it("renders Product Sizes table cleanly", async () => {
   await screen.findByRole("heading", { name: "Sizes" });
   expect(screen.getAllByText("Current").length).toBeGreaterThan(0);
   expect(screen.getByRole("button", { name: /Add a size/i })).toBeTruthy();
+  expect(screen.getByRole("columnheader", { name: "Purchased" })).toBeVisible();
+  expect(
+    screen.getByRole("button", { name: "2 units · 1 order" }),
+  ).toBeVisible();
+  const first = screen.getByRole("row", {
+    name: /Bramble Cold-Pressed Olive Oil 16 oz/u,
+  });
+  expect(within(first).getByText("Low", { exact: false })).toBeVisible();
+  expect(within(first).getByText("High", { exact: false })).toBeVisible();
 });
 
 it("renders folded and opened Products list with leading diffs and selection state", async () => {
