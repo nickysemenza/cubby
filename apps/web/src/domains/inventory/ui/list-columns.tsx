@@ -38,6 +38,7 @@ import {
   InventoryEntriesCell,
   type InventoryEntriesCellProps,
 } from "~/entity/table/inventory-entries-cell";
+import { useDenseCell } from "~/ui/data-ink/stacked-value";
 import type {
   InventoryEntryBase,
   InventoryRelatedEntity,
@@ -79,6 +80,44 @@ function InventoryProductLink({
       entity="product"
       data={product}
     />
+  );
+}
+
+/**
+ * Dense desktop rows are one line tall (28px); stacking GTIN underneath clips
+ * the row. Keep product identity and GTIN on one line in dense table cells,
+ * and stacked in taller phone/card layouts.
+ */
+export function InventoryProductCell({
+  product,
+}: {
+  product: InventoryListItem["product"];
+}) {
+  const dense = useDenseCell();
+  const gtin = fieldValueOf(product.fields.primaryGtin);
+  if (dense) {
+    return (
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <InventoryProductLink product={product} />
+        </div>
+        {gtin ? (
+          <span className="max-w-28 shrink-0 overflow-hidden text-xs text-muted-foreground">
+            <ProductGtin gtin={gtin} />
+          </span>
+        ) : null}
+      </div>
+    );
+  }
+  return (
+    <Stack gap="xs" className="min-w-0 flex-1">
+      <InventoryProductLink product={product} />
+      {gtin && (
+        <div className="text-xs text-muted-foreground">
+          <ProductGtin gtin={gtin} />
+        </div>
+      )}
+    </Stack>
   );
 }
 
@@ -190,20 +229,9 @@ export const inventoryListOverride = defineListOverride<
                 className: "min-w-0 w-64",
                 filterConfig: { placeholder: "Filter product..." },
               },
-              cell: (info) => {
-                const product = info.getValue();
-                const gtin = fieldValueOf(product.fields.primaryGtin);
-                return (
-                  <Stack gap="xs" className="min-w-0 flex-1">
-                    <InventoryProductLink product={product} />
-                    {gtin && (
-                      <div className="text-xs text-muted-foreground">
-                        <ProductGtin gtin={gtin} />
-                      </div>
-                    )}
-                  </Stack>
-                );
-              },
+              cell: (info) => (
+                <InventoryProductCell product={info.getValue()} />
+              ),
             }),
           );
           add(

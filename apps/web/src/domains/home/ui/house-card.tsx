@@ -140,7 +140,7 @@ function TodayAttentionContent() {
               key={item.id ?? item.title}
               className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-b border-hairline-soft py-1.5 text-sm last:border-b-0"
             >
-              <div className="min-w-0 space-y-0.5">
+              <div className="min-w-0 space-y-0.5 overflow-hidden">
                 <DenseCellContext.Provider value={UNLINKED_DENSE_CELL}>
                   {item.id ? (
                     <EntityRefLink
@@ -148,17 +148,17 @@ function TodayAttentionContent() {
                       id={item.id}
                       name={item.title}
                       bare
-                      className="max-w-full"
+                      className="flex max-w-full min-w-0"
                     />
                   ) : (
-                    <span className="block truncate">{item.title}</span>
+                    <span className="block min-w-0 truncate">{item.title}</span>
                   )}
-                  <div className="min-w-0 text-xs text-muted-foreground">
+                  <div className="min-w-0 overflow-hidden text-xs text-muted-foreground">
                     <BriefingProjectLine line={item.lines?.[0]} />
                   </div>
                 </DenseCellContext.Provider>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 {item.trailing ? (
                   <DateDisplay
                     start={item.trailing}
@@ -197,9 +197,17 @@ function BriefingProjectLine({
   if (!line) return null;
   if (line.ref?.entity === "project")
     return (
-      <EntityRefLink bare entity="project" id={line.ref.id} name={line.text} />
+      <EntityRefLink
+        bare
+        entity="project"
+        id={line.ref.id}
+        name={line.text}
+        className="flex max-w-full min-w-0"
+      />
     );
   return (
-    <span className="min-w-0 truncate text-muted-foreground">{line.text}</span>
+    <span className="block min-w-0 truncate text-muted-foreground">
+      {line.text}
+    </span>
   );
 }

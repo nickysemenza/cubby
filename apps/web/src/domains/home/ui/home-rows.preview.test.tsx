@@ -102,6 +102,44 @@ it("gives Today tasks and projects separate readable lines with bounded due date
                       },
                     },
                   ],
+                  commands: [
+                    {
+                      id: "complete",
+                      label: "Done",
+                      prominent: true,
+                      confirm: null,
+                      request: {
+                        kind: "operation",
+                        operation: "entity.mutate",
+                        body: {},
+                      },
+                    },
+                  ],
+                },
+                {
+                  entity: "task",
+                  id: testShortcode("task", "preview-long-task"),
+                  title:
+                    "Inspect roof gutter leaf guards and clear every downspout around the back patio before autumn rain",
+                  trailing: "2026-10-12",
+                  lines: [
+                    {
+                      text: "Annual seasonal exterior upkeep and winterization checklist across all sheds",
+                    },
+                  ],
+                  commands: [
+                    {
+                      id: "complete",
+                      label: "Done",
+                      prominent: true,
+                      confirm: null,
+                      request: {
+                        kind: "operation",
+                        operation: "entity.mutate",
+                        body: {},
+                      },
+                    },
+                  ],
                 },
               ],
             },
@@ -158,6 +196,23 @@ it("gives Today tasks and projects separate readable lines with bounded due date
         expect(project.getBoundingClientRect().top).toBeGreaterThanOrEqual(
           task.getBoundingClientRect().bottom,
         ),
+      );
+
+      // Long task title and plain-text subtitle stay clear of trailing date and Done button.
+      const longTask = screen.getByRole("link", {
+        name: /Inspect roof gutter/,
+      });
+      const longRow = longTask.closest("li");
+      if (!longRow) throw new Error("Missing task list item");
+      const doneButton = longRow.querySelector("button");
+      const subtitle = screen.getByText(/Annual seasonal exterior upkeep/);
+      if (!doneButton) throw new Error("Missing trailing Done button");
+      const trailingBox = doneButton.parentElement!;
+      expect(longTask.getBoundingClientRect().right).toBeLessThanOrEqual(
+        trailingBox.getBoundingClientRect().left + 1,
+      );
+      expect(subtitle.getBoundingClientRect().right).toBeLessThanOrEqual(
+        trailingBox.getBoundingClientRect().left + 1,
       );
       expect(screen.getByTestId("today-frame").scrollWidth).toBeLessThanOrEqual(
         width,
