@@ -55,23 +55,6 @@ pub struct QueryOrderId {
     pub shown: bool,
 }
 
-/// One block from `PageBundle.evidenceDoc`, used to find priced item rows.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct BundleEvidenceBlock {
-    pub text: String,
-    pub priced: bool,
-}
-
-/// View of `PageBundle.evidenceDoc` needed for client classification.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[cfg_attr(feature = "wasm", derive(Tsify))]
-#[serde(default, rename_all = "camelCase")]
-pub struct BundleEvidenceDoc {
-    pub blocks: Vec<BundleEvidenceBlock>,
-}
-
 /// Structural provenance measured by the DOM reader so passive receipt
 /// eligibility can distinguish a genuine primary receipt from an inbox, feed,
 /// search list or unrelated table row without site blocklists.
@@ -137,10 +120,8 @@ pub struct PageBundle {
     #[cfg_attr(feature = "wasm", tsify(type = "Record<string, string>"))]
     pub identifiers: Map<String, Value>,
     pub lines: Vec<String>,
+    /// Item evidence reported by the DOM reader for this read mode.
     pub has_item_row: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "wasm", tsify(optional))]
-    pub evidence_doc: Option<BundleEvidenceDoc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "wasm", tsify(optional))]
     pub passive_context: Option<BundlePassiveContext>,
@@ -178,8 +159,6 @@ pub struct PageInspection {
     #[cfg_attr(feature = "wasm", tsify(type = "string | null"))]
     pub order_locator_url: Option<String>,
     pub identifiers: Vec<ProductIdentifier>,
-    /// Whether the page contains at least one priced order-item row.
-    pub has_item_row: bool,
     /// Same-row order numbers and detail links of an order list.
     pub visible_orders: Vec<BundleOrderRow>,
     /// The order's printed total.
@@ -821,12 +800,7 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
 
     let total = order_total(bundle);
     let has_order_ld = !ld_numbers.is_empty();
-    let has_item_row = bundle.has_item_row
-        || bundle.evidence_doc.as_ref().is_some_and(|doc| {
-            doc.blocks
-                .iter()
-                .any(|block| block.priced && !js::trim(&block.text).is_empty())
-        });
+    let has_item_row = bundle.has_item_row;
     let receipt_signals =
         has_order_ld || (!strong_ids.is_empty() && (has_item_row || total.is_some()));
 
@@ -884,7 +858,6 @@ pub fn inspect_page_bundle(bundle: &PageBundle) -> PageInspection {
         candidate_order_ids: candidates.into_iter().take(5).collect(),
         order_locator_url,
         identifiers: product_identifiers(bundle),
-        has_item_row: is_order && has_item_row,
         visible_orders: if kind == "order_list" {
             navigable_orders(&bundle.order_rows)
         } else {
@@ -916,17 +889,6 @@ mod tests {
             "kind": "page",
             "lines": ["Order #501234", "Order total: $42.50"],
             "hasItemRow": true,
-            "evidenceDoc": {
-                "blocks": [{
-                    "text": "  Widget \n Deluxe  qty 2 $21.25",
-                    "groupId": "g1",
-                    "linkIds": ["L1"],
-                    "imageIds": ["I1"],
-                    "priced": true
-                }],
-                "links": [{"id": "L1", "href": "https://shop.example/p/widget", "groupId": "g1"}],
-                "images": [{"id": "I1", "url": "https://cdn.shop.example/w.jpg", "groupId": "g1"}]
-            },
             "orderRows": [],
             "queryOrderIds": [],
             "identifiers": {"sku": " W-1 ", "gtin13": "0012345678905", "color": "red"}
@@ -937,7 +899,6 @@ mod tests {
         assert_eq!(inspection.total, Some(42.5));
         assert_eq!(inspection.store_host.as_deref(), Some("shop.example"));
         assert!(inspection.receipt_signals);
-        assert!(inspection.has_item_row);
         // The opaque detail path is a locator.
         assert_eq!(
             inspection.order_locator_url.as_deref(),
@@ -995,6 +956,7 @@ mod tests {
             let page = bundle(json!({
                 "pageUrl": "https://store.example/archive",
                 "title": title,
+                "hasItemRow": true,
                 "lines": ["Order #SYN-1001", "Order #SYN-1002", "Total $11.00"],
                 "compactText": "View order details\nView order details",
             }));
@@ -1042,7 +1004,6 @@ mod tests {
         assert_eq!(inspection.kind, "order_list");
         assert!(inspection.strong_order_ids.is_empty());
         assert_eq!(inspection.visible_orders.len(), 2);
-        assert!(!inspection.has_item_row);
     }
 
     #[test]
@@ -1212,7 +1173,7 @@ mod tests {
 
     #[test]
     fn passive_decision_suggests_incomplete_receipt_and_checkout_form() {
-        let sparse = inspect_page_bundle(&bundle(json!({
+        let mut page = bundle(json!({
             "pageUrl": "https://shop.example/status",
             "title": "Status",
             "kind": "page",
@@ -1223,13 +1184,22 @@ mod tests {
                 "hasTotalLine": false,
                 "hasTransactionContext": true
             }
-        })));
+        }));
+        let sparse = inspect_page_bundle(&page);
+        assert!(!sparse.receipt_signals);
         assert_eq!(
             sparse.passive_decision,
             PassiveDecision::Suggest {
                 reason: "incomplete_receipt".to_owned()
             }
         );
+
+        // On the same page without a total, a priced item completes the receipt.
+        page.has_item_row = true;
+        let receipt = inspect_page_bundle(&page);
+        assert_eq!(receipt.total, None);
+        assert!(receipt.receipt_signals);
+        std::assert_matches!(receipt.passive_decision, PassiveDecision::Capture { .. });
 
         let checkout = inspect_page_bundle(&bundle(json!({
             "pageUrl": "https://shop.example/checkout",
