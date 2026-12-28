@@ -113,10 +113,6 @@ struct EntityManifestTests {
                 "totals", "product-group", "stocked-at",
             ])
         #expect(product.heroBreadcrumb == "primaryPlacement")
-        #expect(
-            !EntityCatalog.all.contains { descriptor in
-                descriptor.presentation.detailSections.contains { $0.id.hasPrefix("fields-") }
-            })
     }
 
     // Declared quick actions reach native in order; an entity that declares none omits the keys
@@ -189,9 +185,12 @@ struct EntityManifestTests {
         try check(
             FilterWire.range(from: "start", to: "end", presence: nil),
             #"{"range":{"from":"start","to":"end"}}"#)
-        try check(DetailSection.Kind.fields(["name"]), #"{"fields":{"_0":["name"]}}"#)
-        try check(DetailSection.Kind.timeline(mode: .lifecycles), #"{"timeline":{"mode":"lifecycles"}}"#)
-        try check(DetailSection.Kind.slot, #"{"slot":{}}"#)
+        try check(
+            RecordPageSection.Body.facts(fields: ["name"]), #"{"facts":{"fields":["name"]}}"#)
+        try check(
+            RecordPageSection.Body.timeline(mode: .lifecycles),
+            #"{"timeline":{"mode":"lifecycles"}}"#)
+        try check(RecordPageSection.Body.photos, #"{"photos":{}}"#)
         try check(ListView.table, #"{"table":{}}"#)
         try check(
             ListView.slot(id: "synthetic.view", label: "Shelf", searchKeys: ["query"]),

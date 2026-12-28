@@ -4,7 +4,6 @@ import {
   manifestWire,
   structuredTextFormats,
   type ManifestWireName,
-  type ManifestWire,
 } from "@cubby/schemas/compiler/manifest-wire";
 import { generatedHeader } from "../../artifacts.ts";
 
@@ -27,6 +26,42 @@ const swiftType = (type: string): string => {
 const identifier = (name: string) =>
   ["enum", "default"].includes(name) ? `\`${name}\`` : name;
 
+/**
+ * Legacy pre-RecordPage Swift types and fields retired from native output while web finishes
+ * removing its own shims from `packages/schemas/src/manifest-wire.ts`.
+ */
+export const RETIRED_SWIFT_WIRE_TYPES: ReadonlySet<string> = new Set([
+  "SectionGroup",
+  "DetailSection",
+  "DetailSection.Kind",
+  "DetailVariant",
+  "DetailLens",
+  "DetailSummaryLayout",
+]);
+
+export const RETIRED_SWIFT_WIRE_FIELDS: Readonly<
+  Record<string, ReadonlySet<string>>
+> = {
+  EntityPresentation: new Set([
+    "detailVariant",
+    "detailDefaultLens",
+    "detailSummaryLayout",
+    "summarySlots",
+    "detailSections",
+  ]),
+};
+
+export const activeSwiftWireFields = (
+  owner: string,
+  fields: Readonly<Record<string, string>>,
+): Record<string, string> => {
+  const retired = RETIRED_SWIFT_WIRE_FIELDS[owner];
+  if (!retired) return { ...fields };
+  return Object.fromEntries(
+    Object.entries(fields).filter(([key]) => !retired.has(key)),
+  );
+};
+
 export const renderManifestWire = (): string => {
   const render = (name: string, indent = ""): string => {
     // SAFETY: names are enumerated from this same declaration dictionary, including nested types.
@@ -44,16 +79,17 @@ export const renderManifestWire = (): string => {
     ];
     const prefix = `${indent}    `;
     if (definition.kind === "struct") {
-      for (const [key, type] of Object.entries(definition.fields))
+      const fields = activeSwiftWireFields(name, definition.fields);
+      for (const [key, type] of Object.entries(fields))
         lines.push(`${prefix}public let ${key}: ${swiftType(type)}`);
       if (definition.defaults !== undefined) {
         const defaults: Readonly<Record<string, string>> = definition.defaults;
-        const args = Object.entries(definition.fields).map(
+        const args = Object.entries(fields).map(
           ([key, type]) =>
             `${key}: ${swiftType(type)}${key in defaults ? ` = ${defaults[key]}` : ""}`,
         );
         lines.push("", `${prefix}public init(${args.join(", ")}) {`);
-        for (const key of Object.keys(definition.fields))
+        for (const key of Object.keys(fields))
           lines.push(`${prefix}    self.${key} = ${key}`);
         lines.push(`${prefix}}`);
       }
@@ -77,7 +113,9 @@ export const renderManifestWire = (): string => {
     }
     for (const child of Object.keys(manifestWire).filter(
       (key) =>
-        key.startsWith(`${name}.`) && !key.slice(name.length + 1).includes("."),
+        !RETIRED_SWIFT_WIRE_TYPES.has(key) &&
+        key.startsWith(`${name}.`) &&
+        !key.slice(name.length + 1).includes("."),
     ))
       lines.push("", render(child, prefix));
     lines.push(`${indent}}`);
@@ -87,7 +125,9 @@ export const renderManifestWire = (): string => {
     generatedHeader +
     "// swift-format-ignore-file\n\nimport CubbyAPISupport\nimport Foundation\n\n" +
     Object.keys(manifestWire)
-      .filter((name) => !name.includes("."))
+      .filter(
+        (name) => !name.includes(".") && !RETIRED_SWIFT_WIRE_TYPES.has(name),
+      )
       .map((name) => render(name))
       .join("\n\n") +
     "\n"
@@ -116,7 +156,7 @@ const wireSchema = (type: string): z.ZodType =>
       const definition = manifestWire[type as ManifestWireName];
       if (definition.kind === "struct")
         return object({
-          ...definition.fields,
+          ...activeSwiftWireFields(type, definition.fields),
           ...definition.wireOnly,
         });
       if (definition.kind === "raw")
@@ -158,9 +198,6 @@ const wireSchema = (type: string): z.ZodType =>
   });
 
 /** Reject wire drift without stripping properties or supplying decode defaults. */
-export const assertManifestWire: <N extends ManifestWireName>(
-  name: N,
-  value: unknown,
-) => asserts value is ManifestWire<N> = (name, value) => {
+export const assertManifestWire = (name: ManifestWireName, value: unknown) => {
   wireSchema(name).parse(value);
 };

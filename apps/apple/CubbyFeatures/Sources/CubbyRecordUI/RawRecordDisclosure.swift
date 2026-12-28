@@ -4,7 +4,7 @@ import CubbyKit
 import SwiftUI
 
 /// Pretty-printed JSON. The record-level disclosure is developer-overlay content
-/// (`EntityDetailContent`); USDA detail also uses it for supplied values it cannot itemize.
+/// (`RecordPageContent`); USDA detail also uses it for supplied values it cannot itemize.
 package struct RawRecordDisclosure: View {
     let raw: JSONValue
 

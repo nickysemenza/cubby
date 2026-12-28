@@ -11,15 +11,12 @@ import Testing
 @Suite("Record page renderer and load states")
 @MainActor
 struct RecordPageTests {
-    @Test("Every entity declares page sections and uses the shared record page")
+    @Test("Every entity declares page sections for the shared record page")
     func migratedEntitiesUseRecordPage() {
         for descriptor in EntityCatalog.all {
             #expect(
                 !descriptor.presentation.page.sections.isEmpty,
                 "Expected \(descriptor.key.rawValue) to declare page sections")
-            #expect(
-                EntityDetailView.usesRecordPage(descriptor.key),
-                "Expected \(descriptor.key.rawValue) to use RecordPage")
         }
     }
 

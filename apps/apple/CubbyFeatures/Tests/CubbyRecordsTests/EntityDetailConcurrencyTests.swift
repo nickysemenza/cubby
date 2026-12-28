@@ -10,7 +10,7 @@ import Testing
 
 private typealias DetailStub = StubURLProtocol<EntityDetailConcurrencyTests>
 
-@Suite("Entity detail concurrency and lens gating", .timeLimit(.minutes(1)), .serialized)
+@Suite("Entity detail concurrency", .timeLimit(.minutes(1)), .serialized)
 @MainActor
 struct EntityDetailConcurrencyTests {
     private func makeClient() throws -> CubbyClient {
@@ -69,7 +69,7 @@ struct EntityDetailConcurrencyTests {
             """.utf8)
     }
 
-    @Test func summaryLensSkipsFullRecordSidecarsAndSwitchingLoadsThemConcurrently() async throws {
+    @Test func fullRecordSidecarsLoadConcurrentlyAndSkipRedundantFetches() async throws {
         defer { DetailStub.handler.withLock { $0 = nil } }
 
         let gate = Gate()
@@ -97,14 +97,9 @@ struct EntityDetailConcurrencyTests {
             subject: EntityRef(entity: .purchase, id: row.id), client: client)
         var state = FullRecordSidecarState()
 
-        // Summary lens: P1 Purchase, P4 Meal, and P5 Inventory default to Summary.
-        #expect(EntityCatalog[.purchase].presentation.detailDefaultLens == .summary)
-        #expect(EntityCatalog[.meal].presentation.detailDefaultLens == .summary)
-        #expect(EntityCatalog[.inventory].presentation.detailDefaultLens == .summary)
         #expect(state.action(for: row.id, showsFullRecord: false) == nil)
         #expect(operations.withLock { $0 }.isEmpty)
 
-        // Switching Summary -> Full Record must trigger connectedRecords and quality concurrently.
         let action = try #require(state.action(for: row.id, showsFullRecord: true))
         #expect(action == .loadInitial)
 
@@ -116,7 +111,6 @@ struct EntityDetailConcurrencyTests {
                 refreshing: action == .refresh)
         }
 
-        // Both HTTP calls must be in flight simultaneously before either is released.
         await gate.arrivals(2)
         gate.open()
         await loadTask.value
@@ -130,79 +124,14 @@ struct EntityDetailConcurrencyTests {
                 == Set(["entity.connectedRecordsPreview", "fieldExplanation.explain"]))
 
         state.markLoaded(rowID: row.id)
-        // Re-entering Full Record without an intervening refresh performs no redundant fetch.
         #expect(state.action(for: row.id, showsFullRecord: true) == nil)
 
-        // Refreshing while in Summary marks the sidecars stale without fetching them.
         state.markStaleIfLoaded()
         #expect(state.action(for: row.id, showsFullRecord: false) == nil)
         #expect(state.action(for: row.id, showsFullRecord: true) == .refresh)
     }
 
-    @Test func purchaseSummaryLoadsAllRelationSectionsInOneParallelWaveWithIdenticalCounts()
-        async throws
-    {
-        defer { DetailStub.handler.withLock { $0 = nil } }
-
-        let descriptor = EntityCatalog[.purchase]
-        let expectedCountsByTarget: [String: Int] = [
-            "expense": 4,
-            "product": 3,
-            "financialAccount": 1,
-            "email": 2,
-            "shipment": 0,
-            "inventory": 5,
-            "shopOrder": 0,
-        ]
-
-        // 1) Parallel load behind a gate that requires every relation section to be in flight at once.
-        let gate = Gate()
-        let parallelSections = RelationSectionModel.sections(
-            of: descriptor, recordID: "PUR-4K7M", client: try makeClient())
-        #expect(parallelSections.count == 7)
-
-        DetailStub.handler.withLock { handler in
-            handler = { request in
-                let target = StubNetworking.operationInput(of: request)?["entity"]?.stringValue ?? ""
-                gate.holdBlocking()
-                return (200, Self.listPageData(totalCount: expectedCountsByTarget[target] ?? 0))
-            }
-        }
-
-        let parallelTask = Task {
-            await EntitySummaryView.loadRelationSections(parallelSections)
-        }
-        await gate.arrivals(parallelSections.count)
-        gate.open()
-        await parallelTask.value
-
-        // 2) Reference serial load with the exact same stubbed responses.
-        let serialSections = RelationSectionModel.sections(
-            of: descriptor, recordID: "PUR-4K7M", client: try makeClient())
-        DetailStub.handler.withLock { handler in
-            handler = { request in
-                let target = StubNetworking.operationInput(of: request)?["entity"]?.stringValue ?? ""
-                return (200, Self.listPageData(totalCount: expectedCountsByTarget[target] ?? 0))
-            }
-        }
-        for section in serialSections {
-            await section.list.loadInitial()
-        }
-
-        // Exact section-by-section count equivalence for both visible connections and bridge links.
-        let parallelConnected = EntitySummaryView.connectedRows(from: parallelSections)
-        let serialConnected = EntitySummaryView.connectedRows(from: serialSections)
-        #expect(parallelConnected == serialConnected)
-        #expect(parallelConnected.map(\.count) == [4, 3, 1, 2, 5])
-
-        let parallelBridge = EntitySummaryView.bridgeLinks(
-            presentation: descriptor.presentation, relationSections: parallelSections)
-        let serialBridge = EntitySummaryView.bridgeLinks(
-            presentation: descriptor.presentation, relationSections: serialSections)
-        #expect(parallelBridge == serialBridge)
-    }
-
-    @Test func refreshSecondarySkipsFullRecordWorkInSummaryAndOverlapsAllWorkInFullRecord()
+    @Test func refreshSecondaryOverlapsAllPageRelationSectionsAndSidecarsConcurrently()
         async throws
     {
         defer { DetailStub.handler.withLock { $0 = nil } }
@@ -212,48 +141,12 @@ struct EntityDetailConcurrencyTests {
         let previewData = Self.emptyConnectedPreviewData()
         let qualityData = Self.qualityExplanationData(entity: "purchase", id: row.id)
 
-        // Summary refresh: only relation section list refreshes fire, all concurrently.
-        let summaryGate = Gate()
-        let summaryOps = Mutex<[String]>([])
-        let summaryClient = try makeClient()
-        let summarySections = RelationSectionModel.sections(
-            of: descriptor, recordID: row.id, client: summaryClient)
-        let summaryConnected = ConnectedRecordsPreviewModel(
-            source: EntityRef(entity: .purchase, id: row.id), client: summaryClient)
-        let summaryQuality = DetailQualityModel(
-            subject: EntityRef(entity: .purchase, id: row.id), client: summaryClient)
-
-        DetailStub.handler.withLock { handler in
-            handler = { request in
-                let op = request.url?.lastPathComponent ?? ""
-                summaryOps.withLock { $0.append(op) }
-                summaryGate.holdBlocking()
-                return (200, Self.listPageData(totalCount: 1))
-            }
-        }
-
-        let summaryRefresh = Task {
-            await EntityDetailConcurrency.refreshSecondary(
-                relationSections: summarySections,
-                connectedRecords: nil,
-                quality: nil,
-                row: row,
-                includeConnectionEvidence: false)
-        }
-        await summaryGate.arrivals(summarySections.count)
-        summaryGate.open()
-        await summaryRefresh.value
-
-        #expect(summaryOps.withLock { $0 }.allSatisfy { $0 == "entity.list" })
-        #expect(summaryConnected.preview == nil)
-        #expect(summaryQuality.checkCount == nil)
-
-        // Full Record refresh: all relation sections + connectedRecords + quality overlap concurrently.
         let fullGate = Gate()
         let fullOps = Mutex<[String]>([])
         let fullClient = try makeClient()
-        let fullSections = RelationSectionModel.sections(
+        let fullSections = RelationSectionModel.pageSections(
             of: descriptor, recordID: row.id, client: fullClient)
+        #expect(!fullSections.isEmpty)
         let fullConnected = ConnectedRecordsPreviewModel(
             source: EntityRef(entity: .purchase, id: row.id), client: fullClient)
         let fullQuality = DetailQualityModel(

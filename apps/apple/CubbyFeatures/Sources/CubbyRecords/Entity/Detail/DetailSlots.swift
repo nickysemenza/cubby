@@ -74,12 +74,11 @@ enum DetailSlotRegistry {
                 })
         case .purchaseReceiving:
             return AnyView(PurchaseReceivingSlot(purchaseID: row.id))
-        case .productCategoryCatalog:
-            return AnyView(ProductCategoryCatalogDetailSlot(row: row))
-        // Category Spending (`productCategory.spending-classification`) and Run custom sections
-        // (`work`, `trace`, `changes`, `telemetry`) render directly inside `RecordPageSectionViews`
-        // through the shared planner-driven page shell.
-        case .productCategorySpendingClassification, .runWork, .runTrace, .runChanges, .runTelemetry:
+        // Category Catalog & Spending, Run custom sections, Product group, Recipe workflow,
+        // Cookbook TOC, Meal composition, and Purchase settlement/reconciliation render directly
+        // inside `RecordPageSectionViews` through the shared planner-driven page shell.
+        case .productCategoryCatalog, .productCategorySpendingClassification,
+            .runWork, .runTrace, .runChanges, .runTelemetry:
             return nil
         default:
             return reportSlot(ReportSlot(rawValue: slot.rawValue), row, onChanged: onChanged)
@@ -181,35 +180,6 @@ enum DetailSlotRegistry {
     }
 }
 
-private struct ProductCategoryCatalogDetailSlot: View {
-    let row: EntityRow
-    @Environment(\.detailRefreshToken) private var detailRefreshToken
-
-    private var groupOnly: Bool {
-        row.raw.recordValue("groupOnly")?.boolValue ?? false
-    }
-
-    private var subtreeProductCount: Int? {
-        row.raw.recordValue("productCount")?.doubleValue.map(Int.init)
-    }
-
-    var body: some View {
-        Section {
-            CategoryCatalogView(
-                categoryId: row.id,
-                groupOnly: groupOnly,
-                subtreeProductCount: subtreeProductCount,
-                refreshToken: detailRefreshToken
-            )
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-        } header: {
-            Text("Catalog").detailContentsHeader()
-        }
-    }
-}
-
 private struct ProductJourneySummaryView: View {
     let product: ProductDetail
 
@@ -285,17 +255,11 @@ extension NativePresentationCoverage {
     /// slots that apply to this row, then hero actions. The More menu lists each once.
     package static func recordHandoffs(_ descriptor: EntityDescriptor, row: EntityRow) -> [NativeWebHandoff] {
         let fields = descriptor.fields.filter(\.showInDetail).compactMap(detailHandoff)
-        let legacySlots = descriptor.presentation.detailSections.compactMap {
-            section -> NativeWebHandoff? in
-            guard case .slot = section.kind else { return nil }
-            return DetailSlotRegistry.handoff(slot: section.id, row: row)
-        }
-        let pageSlots = descriptor.presentation.page.sections.compactMap {
+        let slots = descriptor.presentation.page.sections.compactMap {
             section -> NativeWebHandoff? in
             guard case .custom(let id, _, _) = section.body else { return nil }
             return DetailSlotRegistry.handoff(slot: id, row: row)
         }
-        let slots = legacySlots.isEmpty ? pageSlots : legacySlots
         let controls = descriptor.fields.compactMap { controlHandoff($0, entity: descriptor.key) }
         let actions = descriptor.presentation.heroActions.compactMap(heroActionHandoff)
         var seen = Set<String>()
