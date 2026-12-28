@@ -68,6 +68,7 @@ import {
   loadPurchaseRepairMcpContext,
   runMcpClient,
 } from "~/domains/purchase-agent/server/service/cubby-mcp";
+import type { PurchaseCoordinatorClaim } from "~/domains/purchase-agent/server/service/environment";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { readCodeExtension } from "~/domains/purchase-agent/server/service/read-code";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
@@ -113,7 +114,7 @@ import { summarizesRun } from "~/server/ai/fields/analysis";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import * as conversion from "~/server/ai/markdown-conversion";
 import { cubbyPiProviders, piTokenUsage } from "~/server/ai/pi-providers";
-import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import { runWithExecutionCtx, setCfEnv, withCfEnv } from "~/server/cf-env";
 import * as mediaStore from "~/server/clients/s3";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
 import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
@@ -174,6 +175,7 @@ import { MCP_TOOL_BINDINGS } from "~/server/mcp/tool-bindings";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 import { mcpTestPrincipal } from "~/server/testing/mcp-test-utils";
 import { createTestRequestContext } from "~/server/testing/request-context";
+import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 
 import { authorizePurchaseAgent } from "../repo/purchase-agent-workerd.fixtures";
@@ -267,7 +269,7 @@ describe("non-agent host service authority", () => {
       losesAnswer?: () => boolean;
     } = {},
   ) {
-    const stub: RunServiceRpc = {
+    const stub: Pick<RunServiceRpc, "call"> = {
       call: async (sentTurn, method, args, caller) => {
         const answer = await executeRunServiceCall(
           env,
@@ -2827,6 +2829,218 @@ describe("non-agent host service authority", () => {
       expect(retries).toEqual([]);
       expect(await step("member_prompt")).toMatchObject({ status: "waiting" });
       expect(retries).toHaveLength(1);
+    },
+  );
+
+  it.each(["overlap", "forward lost", "page lost", "scheduled"] as const)(
+    "admits a fresh repair start with the queue as backup (%s)",
+    async (scenario) => {
+      const { party, env } = await services();
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const product = await insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic repair target",
+      });
+      const queued: { kind: string; reason?: string }[] = [];
+      const forwarded: unknown[] = [];
+      const objectTasks: Promise<unknown>[] = [];
+      const dispatchStarted = Promise.withResolvers<void>();
+      const resumeDispatch = Promise.withResolvers<void>();
+      const pageStarted = Promise.withResolvers<void>();
+      const finishPage = Promise.withResolvers<void>();
+      const dispatch = vi.fn(async () => {
+        dispatchStarted.resolve();
+        if (scenario === "overlap") await resumeDispatch.promise;
+        return { accepted: true };
+      });
+      let leaseHeld = false;
+      const firstTurn = vi.fn();
+      const work = vi.fn(async (claim: PurchaseCoordinatorClaim) => {
+        if (scenario === "page lost" && work.mock.calls.length === 1)
+          throw new Error("Synthetic page RPC lost before the first turn");
+        firstTurn();
+        pageStarted.resolve();
+        if (scenario === "overlap") {
+          await finishPage.promise;
+          return { state: "checkpoint" as const };
+        }
+        await getDb(ctx.db)
+          .update(run)
+          .set({ status: "paused" })
+          .where(eq(run.id, parseEntityId("run", claim.runId)));
+        return { state: "idle" as const };
+      });
+      const step = (runId: string, reason: string) =>
+        withCfEnv(bindings, () =>
+          executeRunStepJob(ctx.db, {
+            runId,
+            purpose: "purchase_repair",
+            reason,
+          }),
+        );
+      const bindings = fromPartial<Env>({
+        ...env,
+        BETTER_AUTH_SECRET: "synthetic-secret",
+        CRON_GATE: {
+          idFromName: () => fromPartial({}),
+          get: () =>
+            fromPartial({
+              acquireSlot: async () => {
+                if (leaseHeld)
+                  return {
+                    acquired: false,
+                    reason: "already_held",
+                    activeCount: 1,
+                    earliestExpiryMs: Date.now() + 180_000,
+                  };
+                leaseHeld = true;
+                return {
+                  acquired: true,
+                  activeCount: 1,
+                  expiresAtMs: Date.now() + 180_000,
+                };
+              },
+              checkProviderGate: async () => ({ admitted: true }),
+              releaseSlot: async () => {
+                leaseHeld = false;
+                return true;
+              },
+            }),
+        },
+        PURCHASE_IMPORT_RUN: {
+          getByName: (name: string) =>
+            fromPartial({
+              dispatch,
+              work,
+              startNow: async () => {
+                forwardMemberRunStep(
+                  bindings,
+                  { waitUntil: (task) => objectTasks.push(task) },
+                  parseEntityId("run", name.slice("purchase-repair:".length)),
+                  "purchase_repair",
+                );
+              },
+            }),
+        },
+        BACKGROUND_QUEUE: {
+          sendBatch: async (batch: { body: (typeof queued)[number] }[]) => {
+            queued.push(
+              ...batch
+                .filter(({ body }) => body.kind === "run_step")
+                .map(({ body }) => body),
+            );
+          },
+        },
+        BACKGROUND_WORKER: {
+          fetch: async (_url: string, init: RequestInit) => {
+            const request = JSON.parse(String(init.body));
+            forwarded.push(request);
+            if (scenario === "forward lost")
+              throw new Error("synthetic transport failure");
+            await step(request.messages[0].body.runId, "member_direct");
+            return Response.json({});
+          },
+        },
+      });
+      const start = await withCfEnv(bindings, () =>
+        runWithExecutionCtx(testExecutionCtx, () =>
+          startPurchaseRepairRun(
+            ctx.db,
+            { userId: ctx.actor.userId, name: party.name, email: null },
+            {
+              ...party,
+              shortcode: parseShortcodeFor("ledgerParty", party.shortcode),
+            },
+            {
+              mode: "investigate",
+              productShortcode: parseShortcodeFor("product", product.shortcode),
+            },
+            scenario === "scheduled"
+              ? { scheduled: { clientKey: "synthetic-scheduled" } }
+              : undefined,
+          ),
+        ),
+      );
+      const runId = parseEntityId("run", start.runId);
+      expect(queued).toMatchObject([
+        { kind: "run_step", reason: "start", runId },
+      ]);
+      const requestTasks = Promise.all(pendingWaitUntil.splice(0));
+      let backupObservation: unknown;
+      let checkpointsWhileHeld: number | undefined;
+      if (scenario === "overlap") {
+        const direct = requestTasks.then(() => Promise.all(objectTasks));
+        try {
+          const held = await Promise.race([
+            dispatchStarted.promise.then(() => true),
+            direct.then(() => false),
+          ]);
+          if (held) {
+            backupObservation = {
+              outcome: await step(runId, "start"),
+              dispatches: dispatch.mock.calls.length,
+              turns: firstTurn.mock.calls.length,
+              probes: queued.filter(
+                ({ reason }) => reason === "lease_recovery",
+              ),
+            };
+            resumeDispatch.resolve();
+            await Promise.race([pageStarted.promise, direct]);
+            // The forwarded response still depends on finishing this page.
+            await requestTasks;
+            checkpointsWhileHeld = queued.filter(
+              ({ reason }) => reason === "checkpoint",
+            ).length;
+          }
+        } finally {
+          resumeDispatch.resolve();
+          finishPage.resolve();
+          await direct;
+        }
+      } else {
+        await requestTasks;
+        await Promise.all(objectTasks);
+        if (scenario === "page lost") {
+          backupObservation = {
+            turns: firstTurn.mock.calls.length,
+          };
+        }
+        if (scenario !== "scheduled") await step(runId, "start");
+      }
+      expect(forwarded).toMatchObject(
+        scenario === "scheduled"
+          ? []
+          : [
+              {
+                messages: [
+                  {
+                    body: { kind: "run_step", reason: "member_direct", runId },
+                  },
+                ],
+              },
+            ],
+      );
+      const expectedBackup = {
+        overlap: {
+          outcome: expect.objectContaining({
+            status: "waiting",
+            detail: "coordinator_lease_recovery",
+          }),
+          dispatches: 1,
+          turns: 0,
+          probes: [expect.objectContaining({ reason: "lease_recovery" })],
+        },
+        "page lost": { turns: 0 },
+        "forward lost": undefined,
+        scheduled: undefined,
+      };
+      expect(backupObservation).toEqual(expectedBackup[scenario]);
+      expect(checkpointsWhileHeld).toBe(scenario === "overlap" ? 0 : undefined);
+      expect(
+        queued.filter(({ reason }) => reason === "checkpoint"),
+      ).toHaveLength(scenario === "overlap" ? 1 : 0);
+      const expectedCalls = scenario === "scheduled" ? 0 : 1;
+      expect(dispatch).toHaveBeenCalledTimes(expectedCalls);
+      expect(firstTurn).toHaveBeenCalledTimes(expectedCalls);
     },
   );
 

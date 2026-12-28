@@ -502,7 +502,7 @@ async function insertRepairRun(
     purpose: runPurpose.enum.purchase_repair,
     eventId,
     trigger: row.trigger,
-    memberRequested: row.trigger !== runTrigger.enum.scheduled,
+    memberRequested: row.cause === "member_request",
     isNewRun: true,
   });
   // Persist a validated fresh tab observation as completed seed command

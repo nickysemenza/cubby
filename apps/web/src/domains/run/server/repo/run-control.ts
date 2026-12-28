@@ -35,6 +35,7 @@ import {
   isExecutedRunPurpose,
   isMemberStartedRun,
   mailResearchRunInput,
+  runWorkClass,
 } from "@cubby/schemas/run-fields";
 import {
   and,
@@ -73,6 +74,11 @@ import {
   stopRunExecution,
 } from "~/domains/run/server/repo/run-work-retirement";
 import { runControlRefusal } from "~/domains/run/server/run-control-rules";
+import {
+  getExecutionCtx,
+  getPurchaseImportRunAgentNamespace,
+  runCoordinator,
+} from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { oauthRefreshToken } from "~/server/db/auth.schema";
@@ -95,6 +101,7 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -102,9 +109,11 @@ import {
 } from "~/server/worker/background-jobs";
 import { runPurposeLifecycle } from "~/server/workflows/runs/run-purposes";
 
+const log = createLogger("run-control");
+
 /**
- * Schedule a coordinator Run (`mail_import` / `photo_inventory`) via a direct
- * `BACKGROUND_QUEUE` `run_step` job after commit.
+ * Schedule a coordinator Run after commit and send fresh member repairs
+ * directly once their queued backup is in place.
  */
 export async function scheduleCoordinatorExecution(
   db: Database,
@@ -122,7 +131,7 @@ export async function scheduleCoordinatorExecution(
 ): Promise<void> {
   const parsedPurpose = agentImportRunPurpose.parse(input.purpose);
   await runAfterCommit(db, async () => {
-    await enqueueBackgroundJob(
+    const queued = await enqueueBackgroundJob(
       {
         version: BACKGROUND_JOB_MESSAGE_VERSION,
         kind: "run_step",
@@ -132,6 +141,33 @@ export async function scheduleCoordinatorExecution(
       },
       input.delaySeconds ? { delaySeconds: input.delaySeconds } : undefined,
     );
+    if (
+      queued &&
+      parsedPurpose === "purchase_repair" &&
+      input.isNewRun &&
+      input.memberRequested &&
+      runWorkClass(input) === "immediate" &&
+      input.delaySeconds === undefined
+    ) {
+      const namespace = getPurchaseImportRunAgentNamespace();
+      const ctx = getExecutionCtx();
+      if (namespace && ctx)
+        ctx.waitUntil(
+          Promise.resolve()
+            .then(() =>
+              runCoordinator(
+                namespace,
+                importRunAgentIdentity(input.runId, parsedPurpose),
+              ).startNow(),
+            )
+            .catch((error: unknown) => {
+              log.warn("repair start wake failed", {
+                runId: input.runId,
+                error,
+              });
+            }),
+        );
+    }
   });
 }
 

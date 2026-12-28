@@ -46,6 +46,10 @@ const testWorker = defineWorker({
     // The agent host's import graph reaches the app's process-env schema,
     // whose R2 and auth secrets this hermetic worker never uses.
     SKIP_ENV_VALIDATION: bindings.text("1"),
+    // The test module runner initializes the Node database adapter lazily.
+    DATABASE_URL: bindings.text("postgres://unused@127.0.0.1:1/unused"),
+    // Repair module initialization only needs a syntactically valid origin.
+    R2_PUBLIC_URL: bindings.text("https://media.example.test"),
     PURCHASE_IMPORT_RUN: bindings.durableObject({
       worker: "cubby-calendar-test",
       exportName: "PurchaseImportRunAgent",

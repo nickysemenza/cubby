@@ -20,6 +20,12 @@ const fromCoordinator = <T>(work: (stub: RunServiceRpc) => Promise<T>) =>
     (_instance, state) => work(runServiceStub(state)),
   );
 
+it("prepares repair services over loopback without a Run or database", async () => {
+  await expect(
+    fromCoordinator((stub) => stub.prepareRepair()),
+  ).resolves.toBeUndefined();
+});
+
 it.each([
   { call: "a call without a turn", turn: { ...turn, token: "" } },
   { call: "a Run that is not an id", turn: { ...turn, runId: "run" } },

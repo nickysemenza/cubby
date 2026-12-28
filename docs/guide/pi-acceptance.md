@@ -2122,6 +2122,12 @@ Run must log `service.start` with `sameIsolate: 0`. If it logs 1, the memory
 has not moved. The executing isolate is also near the limit, so watch its own
 resets. Then compare coordinator memory and resets with the baseline.
 
+**First-turn startup.** Five isolated repair Runs first logged `model.send`
+11.7–18.8 seconds after `startedAt`. Cold coordinators now start loading the
+service modules before checking their dispatch claim. Compare `service.prepare.ready`,
+`service.start`, and queue-to-`model.send` latency on cold Runs, checking isolate
+reuse and peak memory.
+
 Cloudflare allows 32 Worker invocations per request and does not say whether
 loopback calls count. A page sends out at most 24, then runs the rest in the
 coordinator, where they share Pi's memory again. The next page starts a new
