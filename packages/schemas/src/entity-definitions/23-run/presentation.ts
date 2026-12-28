@@ -81,7 +81,7 @@ export const runPresentation = defineEntityPresentation({
     },
     hero: {
       breadcrumb: "vendorAccountId",
-      // `run.control` verbs; the read's `actionReasons` says which apply.
+      // Run command verbs; the read's `availableCommands` says which apply.
       extraActions: ["retry", "resume", "restart", "pause"],
     },
     quickActions: ["retry", "resume", "restart", "pause"],
@@ -268,7 +268,7 @@ export const runPresentation = defineEntityPresentation({
   },
   list: {
     layoutRevision: 2,
-    // `run.control` verbs; each row's `actionReasons` says which apply.
+    // Run command verbs; each row's `availableCommands` says which apply.
     extraActions: ["pause", "resume", "retry", "restart"],
     quickActions: ["retry", "resume"],
     titleSubtitle: true,

@@ -29,6 +29,7 @@ import {
   runStatus,
   runTrigger,
 } from "../run-fields.js";
+import { runCommand, runCommandRefusals } from "../run-commands.js";
 import { runWorkProgress } from "../run-work-progress.js";
 import { progressValueSchema } from "../progress.js";
 import { runWaitingOn } from "../run-waiting-on.js";
@@ -1176,14 +1177,18 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(runShortcode.nullable().default(null)),
       },
       {
-        // The action-state port: why `run.control` would refuse each row verb, null when it
-        // would run. The control rechecks ownership and the work it carries.
-        key: "actionReasons",
+        // What `run.command` accepts from this reader now.
+        key: "availableCommands",
         kind: "json",
         display: { detail: false, list: false },
-        validation: readOnly(
-          z.record(z.string(), z.string().nullable()).nullable().default(null),
-        ),
+        validation: readOnly(z.array(runCommand).default([])),
+      },
+      {
+        // Why a list verb is missing from `availableCommands`.
+        key: "commandRefusals",
+        kind: "json",
+        display: { detail: false, list: false },
+        validation: readOnly(runCommandRefusals.nullable().default(null)),
       },
       {
         key: "parentRunId",

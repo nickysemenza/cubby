@@ -10,7 +10,7 @@ import {
 } from "./entity-action-states";
 
 const stateOf = (
-  entity: "vendor" | "task" | "expense",
+  entity: "vendor" | "task" | "expense" | "run",
   record: unknown,
   id: string,
 ) => entityActionStates(entity, record).find((action) => action.id === id);
@@ -88,6 +88,37 @@ describe("entityActionStates", () => {
         "receive",
       )?.enabled,
     ).toBe(true);
+  });
+
+  it("takes a Run's verbs from its offered commands and refuses the rest", () => {
+    const pause = {
+      id: "pause",
+      label: "Pause",
+      description: "Synthetic pause.",
+      tone: "outline",
+      confirm: false,
+      revision: "synthetic",
+    };
+    const record = {
+      availableCommands: [pause],
+      commandRefusals: { retry: "Synthetic refusal" },
+    };
+    expect(stateOf("run", record, "pause")).toEqual({
+      id: "pause",
+      enabled: true,
+      reason: null,
+    });
+    expect(stateOf("run", record, "retry")).toEqual({
+      id: "retry",
+      enabled: false,
+      reason: "Synthetic refusal",
+    });
+    // A read without the command list refuses instead of guessing.
+    for (const verb of ["pause", "resume", "retry", "restart"])
+      expect(stateOf("run", { status: "running" }, verb)?.enabled).toBe(false);
+    expect(entityActionReadFields("run")).toEqual(
+      expect.arrayContaining(["availableCommands", "commandRefusals"]),
+    );
   });
 
   it("reads each rule's field on every list that offers the verb", () => {

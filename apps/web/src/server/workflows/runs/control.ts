@@ -36,6 +36,7 @@ import { ledgerParty, runStep, run as runTable } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { parseInput } from "~/server/errors/parse-input";
 import { externalAccountStub } from "~/server/generic/external-account/client";
+import { hostedRunStepPurposeSchema } from "~/server/worker/background-jobs";
 
 import { launchWorkflowRun, recordRunProgress } from "./lifecycle";
 
@@ -68,7 +69,7 @@ export async function stopHostedRunWork(
 }
 
 /**
- * `run.control` stops or retries the Run and its child demand.
+ * Run control stops or retries the Run and its child demand.
  * Domain progress and receipts survive an explicit retry.
  * Only the member whose mailbox or search it is may control it.
  */
@@ -105,29 +106,15 @@ export async function controlWorkflowRun(
   if (!row) throw createAppError("RUN_NOT_FOUND", "Run was not found");
   if (!row.controlled)
     throw new Error("Only the member this Run belongs to can control it");
-  if (
-    input.action === "pause" ||
-    input.action === "resume" ||
-    input.action === "retry"
-  ) {
-    const refusal = runControlRefusal(input.action, {
-      purpose,
-      status: row.status,
-      failureCode: row.failureCode,
-      hasSuccessor: false,
-    });
-    if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
-  }
-  if (
-    purpose === "mail_discovery" &&
-    (input.action === "retry" || input.action === "resume") &&
-    row.input === null
-  ) {
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "This older mail discovery Run's input was retired after 30 days and cannot be retried in place. Start a new Gmail sync instead.",
-    );
-  }
+  const refusal = runControlRefusal(input.action, {
+    purpose,
+    status: row.status,
+    failureCode: row.failureCode,
+    hasSuccessor: false,
+    inputErased: purpose === "mail_discovery" && row.input === null,
+    hosted: hostedRunStepPurposeSchema.safeParse(purpose).success,
+  });
+  if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
   if (input.action === "pause") {
     await withTransactionDatabase(db, async (tx) => {
       await getDb(tx)
@@ -149,8 +136,6 @@ export async function controlWorkflowRun(
     });
     return;
   }
-  if (purpose === "ai_refresh")
-    throw new Error("This Run has no current fields scope to resume");
   if (input.action === "resume") {
     await launchWorkflowRun(db, {
       runId: row.id,
@@ -186,16 +171,6 @@ export async function controlWorkflowRun(
     });
     return;
   }
-  if (input.action !== "cancel")
-    throw createAppError(
-      "RUN_CONTROL_UNSUPPORTED",
-      `A ${purpose} Run supports cancel and retry only`,
-    );
-  if (!["running", "paused", "paused_auth"].includes(row.status))
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      `Only active work can be cancelled (${row.status})`,
-    );
   await withTransactionDatabase(db, async (tx) => {
     const database = getDb(tx);
     const [cancelled] = await database

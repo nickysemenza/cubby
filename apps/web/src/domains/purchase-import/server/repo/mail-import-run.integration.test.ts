@@ -2536,7 +2536,8 @@ describe("mail research admission", () => {
         throw new Error("Synthetic retry missing");
       const successorId = parseEntityId("run", successor.successorRunId);
       expect(
-        (await readRunById(ctx.db, firstId)).actionReasons?.restart,
+        (await readRunById(ctx.db, firstId, { actor: ctx.actor }))
+          .commandRefusals?.restart,
       ).toMatch(/no longer holds/);
       // The old Run still has a historical roster, but the successor now owns
       // every original. Stale controls must refuse before creating another Run.

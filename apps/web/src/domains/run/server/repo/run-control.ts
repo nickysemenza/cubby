@@ -36,7 +36,6 @@ import {
   isMemberStartedRun,
   mailResearchRunInput,
 } from "@cubby/schemas/run-fields";
-import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import {
   and,
   count,
@@ -728,11 +727,6 @@ export async function controlRun(
   const controller = await loadRunController(db, actor);
   if (!controller)
     throw new Error("Purchase import run is not owned by this member");
-  if (scope.purpose === "agent_work")
-    throw createAppError(
-      "RUN_CONTROL_REFUSED",
-      "This Run is retained as history.",
-    );
   const policy = runPurposePolicy(runPurpose.parse(scope.purpose));
   if (
     !isExecutedRunPurpose(scope.purpose) &&
@@ -776,27 +770,34 @@ export async function controlRun(
       // whose foreign keys share-lock the Run, so a full lock could deadlock.
       .for("no key update");
     if (!locked) throw new Error("Purchase import run was not found");
-    if (
-      locked.purpose === "mail_import" &&
-      mailResearchRunInput.safeParse(locked.input).data?.receiptRepair
-    ) {
-      const refusal = runControlRefusal(input.action, {
-        ...locked,
-        receiptRepair: true,
-        hasSuccessor: false,
-      });
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
-    }
     if (locked.vendorAccountId !== scope.vendorAccountId)
       throw new Error("Purchase import control account changed.");
     if (locked.ledgerPartyId !== scope.ledgerPartyId)
       throw new Error("Purchase import control owner changed.");
+    const [existingSuccessor] = await tx
+      .select({
+        id: runTable.id,
+        publicId: runTable.shortcode,
+        status: runTable.status,
+      })
+      .from(runTable)
+      .where(eq(runTable.predecessorRunId, scope.runId))
+      .orderBy(desc(runTable.startedAt))
+      .limit(1);
+    const row = {
+      ...locked,
+      hasSuccessor: existingSuccessor !== undefined,
+      receiptRepair:
+        locked.purpose === "mail_import" &&
+        Boolean(
+          mailResearchRunInput.safeParse(locked.input).data?.receiptRepair,
+        ),
+      coordinatorStarted: locked.coordinatorStartedAt !== null,
+      retired: locked.retiredAt !== null,
+    };
+    const refusal = runControlRefusal(input.action, row);
+    if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
     if (input.action === "restart") {
-      const refusal = runControlRefusal("restart", {
-        ...locked,
-        hasSuccessor: false,
-      });
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       const lifecycle = await runPurposeLifecycle(locked.purpose);
       if (!lifecycle)
         throw new Error("Only agent import runs can be started again");
@@ -804,8 +805,7 @@ export async function controlRun(
         (target) => target.transferable !== false,
       );
       const ownershipRefusal = runControlRefusal("restart", {
-        ...locked,
-        hasSuccessor: false,
+        ...row,
         hasOwnedInputs: sourceTargets.length > 0,
       });
       if (ownershipRefusal)
@@ -893,11 +893,6 @@ export async function controlRun(
           "RUN_CONTROL_REFUSED",
           "Only the member this Run belongs to can control it",
         );
-      if (locked.status !== "running" || locked.retiredAt)
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "This Run is no longer active",
-        );
       const txDb = databaseForTransaction(tx);
       const action = input.action;
       const parsedPurpose = hostedRunStepPurposeSchema.safeParse(
@@ -919,12 +914,6 @@ export async function controlRun(
       return { publicId: input.runPublicId, status: locked.status };
     }
     if (input.action === "retry_dispatch") {
-      if (
-        !new Set(["running", "dispatch_failed"]).has(locked.status) ||
-        locked.coordinatorStartedAt
-      ) {
-        throw new Error("Only an unacknowledged dispatch can be retried");
-      }
       const dispatchEventId = crypto.randomUUID();
       await tx
         .update(runTable)
@@ -958,21 +947,6 @@ export async function controlRun(
       };
     }
     if (input.action === "retry" || input.action === "escalate_sol") {
-      const [existingSuccessor] = await tx
-        .select({
-          id: runTable.id,
-          publicId: runTable.shortcode,
-          status: runTable.status,
-        })
-        .from(runTable)
-        .where(eq(runTable.predecessorRunId, scope.runId))
-        .orderBy(desc(runTable.startedAt))
-        .limit(1);
-      const refusal = runControlRefusal("retry", {
-        ...locked,
-        hasSuccessor: existingSuccessor !== undefined,
-      });
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       if (existingSuccessor) {
         return {
           publicId: input.runPublicId,
@@ -997,11 +971,12 @@ export async function controlRun(
           target.transferable !== false &&
           UNRESOLVED_TARGET_STATES.has(target.state),
       );
-      if (!unresolvedTargets.length)
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          "This Run has no unresolved targets to retry",
-        );
+      const targetRefusal = runControlRefusal("retry", {
+        ...row,
+        unresolvedTargets: unresolvedTargets.length,
+      });
+      if (targetRefusal)
+        throw createAppError("RUN_CONTROL_REFUSED", targetRefusal);
       const successorInput =
         lifecycle.retryInput?.(locked.input, unresolvedTargets) ?? locked.input;
       const successor = await insertWithShortcode(tx, "run", {
@@ -1062,16 +1037,6 @@ export async function controlRun(
     }
     if (input.action === "cancel" || input.action === "abort") {
       const dispatchAbort = input.action === "abort";
-      if (
-        dispatchAbort
-          ? !new Set(["running", "dispatch_failed"]).has(locked.status) ||
-            locked.coordinatorStartedAt !== null
-          : !ACTIVE_RUN_STATUSES.some((status) => status === locked.status)
-      )
-        throw createAppError(
-          "RUN_CONTROL_REFUSED",
-          `Purchase import run is immutable in ${locked.status}`,
-        );
       await tx
         .update(runTable)
         .set({
@@ -1096,11 +1061,6 @@ export async function controlRun(
       return { publicId: input.runPublicId, status: "cancelled" as const };
     }
     if (input.action === "pause") {
-      const refusal = runControlRefusal("pause", {
-        ...locked,
-        hasSuccessor: false,
-      });
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       await tx
         .update(runTable)
         .set({ status: "paused", updatedAt: new Date() })
@@ -1112,19 +1072,6 @@ export async function controlRun(
       };
     }
     if (input.action === "resume") {
-      const fenced = {
-        ...locked,
-        hasSuccessor:
-          (
-            await tx
-              .select({ id: runTable.id })
-              .from(runTable)
-              .where(eq(runTable.predecessorRunId, scope.runId))
-              .limit(1)
-          ).length > 0,
-      };
-      const refusal = runControlRefusal("resume", fenced);
-      if (refusal) throw createAppError("RUN_CONTROL_REFUSED", refusal);
       const dispatchEventId = crypto.randomUUID();
       await tx
         .update(runTable)

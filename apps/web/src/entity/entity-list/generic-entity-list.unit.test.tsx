@@ -448,7 +448,7 @@ it("loads the named Run history columns and keeps record and list navigation", a
         pageSize={15}
         columns={["status", "startedAt"]}
         readProjection={specialistListReadProjection({
-          always: ["actionReasons"],
+          always: ["availableCommands"],
         })}
         allLink
       />,
@@ -466,7 +466,7 @@ it("loads the named Run history columns and keeps record and list navigation", a
         "displayName",
         "displayStatus",
         "startedAt",
-        "actionReasons",
+        "availableCommands",
       ]),
     ]);
     expect(reads[0]).not.toContain("aiSummary");

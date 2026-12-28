@@ -1,13 +1,12 @@
 import { activityIconEntity } from "@cubby/schemas/activity";
 import { browserEvidenceRunInput } from "@cubby/schemas/browser-repair";
 import { runRawOut as rawRunOut } from "@cubby/schemas/entity-contracts/run";
-import { parseShortcodeFor, runEntityId } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { mailboxDiscoveryInput } from "@cubby/schemas/mailbox-research";
 import {
   mailResearchRunInput,
   RUN_PURPOSE_LABEL,
   runDisplayStatus,
-  runInputsErased,
   runPurpose,
   runStatus,
   sweepRunInput,
@@ -52,9 +51,7 @@ import { uuidArrayParam } from "~/server/db/helpers/query";
 import { outer } from "~/server/db/helpers/related";
 import {
   email as emailTable,
-  image as imageTable,
   ledgerParty,
-  photoRunImage,
   run as runTable,
 } from "~/server/db/schema";
 import { aiUsage } from "~/server/db/schema";
@@ -70,7 +67,6 @@ import {
 } from "~/server/generic/list/repo/list-projection";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-import { AGENT_RETRYABLE, runActionReasons } from "../run-control-rules";
 import {
   runOpenItems,
   runOutcomeLine,
@@ -82,11 +78,10 @@ import {
   runWhyLine,
   type RunPhraseContext,
 } from "../run-phrases";
-import { UNRESOLVED_TARGET_STATES } from "./purpose-lifecycle";
+import { readRunCommands } from "./run-commands";
 import { readRunStepsForRuns } from "./run-step";
 import {
   emptyMailRunOutcomeCounts,
-  listRunTargetOutcomes,
   readMailRunOutcomeCounts,
 } from "./run-target";
 import {
@@ -202,10 +197,7 @@ const runRead = {
     });
     const lineage = bind.batch(async ({ db, rows }) => {
       const ids = rows.map((row) => row.id);
-      const mailIds = rows
-        .filter((row) => row.purpose === "mail_import")
-        .map((row) => row.id);
-      const [successors, rollups, held] = await Promise.all([
+      const [successors, rollups] = await Promise.all([
         ids.length
           ? unwrapDb(db)
               .select({
@@ -225,148 +217,27 @@ const runRead = {
           isTransaction(db) ? databaseForTransaction(db) : db,
           rows.map((row) => row.id),
         ),
-        mailIds.length
-          ? unwrapDb(db)
-              .selectDistinct({ id: emailTable.runId })
-              .from(emailTable)
-              .where(
-                and(inArray(emailTable.runId, mailIds), notDeleted(emailTable)),
-              )
-          : Promise.resolve([]),
       ]);
-      const mailOwners = new Set(held.map((row) => row.id));
       const successorOf = new Map<string, string>();
       // Newest first: the first successor seen for a Run is its latest retry.
       for (const entry of successors)
         if (entry.predecessorRunId && !successorOf.has(entry.predecessorRunId))
           successorOf.set(entry.predecessorRunId, entry.shortcode);
-      // Retry carries only unresolved targets; a row offers it only when
-      // there are some, so the action is disabled rather than refused.
-      // Batch by purpose to avoid per-row N+1 waterfalls across list pages.
-      const unresolvedOf = new Map<string, number>();
-      const retryable = rows.filter(
-        (row) => AGENT_RETRYABLE.has(row.status) && !successorOf.has(row.id),
-      );
-      const photoIds = retryable
-        .filter((row) => row.purpose === runPurpose.enum.photo_inventory)
-        .map((row) => runEntityId.parse(row.id));
-      const mailRetryIds = retryable
-        .filter((row) => row.purpose === runPurpose.enum.mail_import)
-        .map((row) => runEntityId.parse(row.id));
-      for (const row of retryable) {
-        if (row.purpose === runPurpose.enum.purchase_repair)
-          unresolvedOf.set(row.id, 0);
-      }
-      const client = unwrapDb(db);
-      const [photoCounts, mailOwnersRows] = await Promise.all([
-        photoIds.length
-          ? client
-              .select({
-                runId: photoRunImage.runId,
-                count: sql<number>`count(*)::int`,
-              })
-              .from(photoRunImage)
-              .innerJoin(imageTable, eq(imageTable.id, photoRunImage.imageId))
-              .where(
-                and(
-                  inArray(photoRunImage.runId, photoIds),
-                  sql`${photoRunImage.state} = ANY(${textArrayParam([...UNRESOLVED_TARGET_STATES])})`,
-                ),
-              )
-              .groupBy(photoRunImage.runId)
-          : Promise.resolve([]),
-        mailRetryIds.length
-          ? client
-              .select({
-                id: runTable.id,
-                input: runTable.input,
-                retirementReason: runTable.retirementReason,
-              })
-              .from(runTable)
-              .where(inArray(runTable.id, mailRetryIds))
-          : Promise.resolve([]),
-      ]);
-      if (photoIds.length) {
-        const byRun = new Map(photoCounts.map((c) => [c.runId, c.count]));
-        for (const id of photoIds) unresolvedOf.set(id, byRun.get(id) ?? 0);
-      }
-      if (mailRetryIds.length) {
-        const [receipts, ownedEmails] = await Promise.all([
-          listRunTargetOutcomes(client, mailRetryIds),
-          client
-            .select({
-              runId: emailTable.runId,
-              orderMailId: emailTable.orderMailId,
-              status: emailTable.status,
-            })
-            .from(emailTable)
-            .where(inArray(emailTable.runId, mailRetryIds)),
-        ]);
-        const receiptsByRun = new Map<string, typeof receipts>();
-        for (const receipt of receipts) {
-          const group = receiptsByRun.get(receipt.runId) ?? [];
-          group.push(receipt);
-          receiptsByRun.set(receipt.runId, group);
-        }
-        const ownedByRun = new Map<string, Map<string, string>>();
-        for (const email of ownedEmails) {
-          if (!email.runId || !email.orderMailId) continue;
-          const map = ownedByRun.get(email.runId) ?? new Map<string, string>();
-          map.set(email.orderMailId, email.status);
-          ownedByRun.set(email.runId, map);
-        }
-        for (const owner of mailOwnersRows) {
-          if (runInputsErased(owner.retirementReason) && owner.input === null) {
-            unresolvedOf.set(owner.id, 0);
-            continue;
-          }
-          const parsed = mailResearchRunInput.safeParse(owner.input);
-          if (!parsed.success) continue;
-          const owned = ownedByRun.get(owner.id);
-          if (!owned?.size) {
-            unresolvedOf.set(owner.id, 0);
-            continue;
-          }
-          const runReceipts = receiptsByRun.get(owner.id) ?? [];
-          let unresolved = 0;
-          for (const source of parsed.data.sources) {
-            const status = owned.get(source.orderMailId);
-            // Unowned sources have transferable: false and are never counted.
-            if (status === undefined) continue;
-            const outcome = runReceipts
-              .filter(
-                (item) =>
-                  item.workKey === source.orderMailId &&
-                  (item.targetFingerprint === source.checksum ||
-                    // Migrated hashes include a retired research version.
-                    (item.operationId.startsWith("migrated-target:") &&
-                      item.entityKind === "run" &&
-                      item.entityId === owner.id &&
-                      item.sourceKind === "mail_message" &&
-                      item.sourceExternalKey === source.orderMailId)),
-              )
-              .sort((a, b) =>
-                (b.completedAt ?? "").localeCompare(a.completedAt ?? ""),
-              )[0];
-            const state =
-              outcome?.state ??
-              (status === "completed"
-                ? "completed"
-                : status === "researching"
-                  ? "pending"
-                  : "unresolved");
-            if (UNRESOLVED_TARGET_STATES.has(state)) unresolved += 1;
-          }
-          unresolvedOf.set(owner.id, unresolved);
-        }
-      }
       return {
         successorOf,
-        mailOwners,
-        unresolvedOf,
         rollupOf: new Map(rollups.map((rollup) => [rollup.runId, rollup])),
       };
     });
+    // Commands are relative to their reader; an actorless read offers none.
+    const commands = bind.batch(async ({ db, rows, context }) =>
+      context.actor
+        ? readRunCommands(
+            isTransaction(db) ? databaseForTransaction(db) : db,
+            rows.map((row) => row.id),
+            context.actor,
+          )
+        : null,
+    );
     // Linked records and Email subjects the phrases name: one query each.
     const links = bind.batch(async ({ db, rows }) => {
       const subjectIds = new Map<string, string[]>();
@@ -668,9 +539,8 @@ const runRead = {
           successorRunId: true,
           waitingOn: true,
           stalled: true,
-          actionReasons: true,
         }),
-        (row, { successorOf, unresolvedOf, rollupOf, mailOwners }) => {
+        (row, { successorOf, rollupOf }) => {
           const successor = successorOf.get(row.id) ?? null;
           const rollup = rollupOf.get(parseShortcodeFor("run", row.shortcode));
           return {
@@ -679,22 +549,15 @@ const runRead = {
               : null,
             waitingOn: rollup?.waitingOn ?? null,
             stalled: rollup?.stalled ?? false,
-            actionReasons: runActionReasons({
-              ...row,
-              hasSuccessor: successor !== null,
-              receiptRepair:
-                row.purpose === "mail_import" &&
-                Boolean(
-                  mailResearchRunInput.safeParse(row.input).data?.receiptRepair,
-                ),
-              unresolvedTargets: unresolvedOf.get(row.id),
-              hasOwnedInputs:
-                row.purpose === "mail_import"
-                  ? mailOwners.has(row.id)
-                  : undefined,
-            }),
           };
         },
+      ),
+      commands.fields(
+        rawRunOut.pick({ availableCommands: true, commandRefusals: true }),
+        (row, loaded) => ({
+          availableCommands: loaded?.get(row.id)?.availableCommands ?? [],
+          commandRefusals: loaded?.get(row.id)?.commandRefusals ?? null,
+        }),
       ),
       vendors.fields(
         rawRunOut.pick({ vendorId: true, vendorName: true }),
@@ -902,7 +765,11 @@ export const readRunById = reader.getByID;
 
 /** Import status needs the shared projection, without unrelated entity-quality hydration. */
 export async function getRunHeaderByShortcode(db: Database, shortcode: string) {
-  const schema = rawRunOut.omit({ dataQuality: true });
+  const schema = rawRunOut.omit({
+    dataQuality: true,
+    availableCommands: true,
+    commandRefusals: true,
+  });
   const [row] = (
     await runScaffold.get(
       db,
