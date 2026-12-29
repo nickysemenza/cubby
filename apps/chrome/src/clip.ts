@@ -15,7 +15,7 @@ import type { WorkerStep } from "./messages.ts";
 import {
   browserClipOut,
   browserContextOut,
-} from "@cubby/schemas/browser-companion";
+} from "@cubby/schemas/browser-clip-response";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
