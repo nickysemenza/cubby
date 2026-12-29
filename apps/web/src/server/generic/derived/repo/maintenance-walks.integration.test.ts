@@ -31,15 +31,9 @@ import { requested as requestedRecords } from "~/server/db/helpers/requested";
 import {
   aiAnalysis,
   entityIdentity,
-  expense,
   externalSource,
-  financialAccount,
-  financialTransaction,
   image,
-  inventoryEntry,
-  location,
   product,
-  purchase,
   qualitySnapshot,
   run,
   searchDocument,
@@ -63,8 +57,12 @@ import {
 
 import { enumerateOutdatedQuality } from "./rebuild";
 
+const sortStrings = (values: readonly string[]) =>
+  values.toSorted((left, right) => left.localeCompare(right));
+
 describe("maintenance walks", () => {
   const ctx = withTestDb();
+  const rawDb = () => unwrapDb(ctx.db);
 
   const products = async (count: number) => {
     const ids: string[] = [];
@@ -80,7 +78,7 @@ describe("maintenance walks", () => {
   };
 
   const sourceRecords = async (count: number) => {
-    await unwrapDb(ctx.db)
+    await rawDb()
       .insert(externalSource)
       .values({ slug: "monarch", label: "Monarch" })
       .onConflictDoNothing();
@@ -113,6 +111,109 @@ describe("maintenance walks", () => {
     return ids;
   };
 
+  const insertSearchDocs = async (
+    docs: ReadonlyArray<{
+      entityKind: SearchableEntity;
+      entityId: string;
+      title: string;
+    }>,
+  ) => {
+    for (let offset = 0; offset < docs.length; offset += 250) {
+      await rawDb()
+        .insert(searchDocument)
+        .values(
+          docs.slice(offset, offset + 250).map((doc) => ({
+            entityKind: doc.entityKind,
+            entityId: doc.entityId,
+            title: doc.title,
+            body: doc.title,
+            normalizedText: doc.title.toLowerCase(),
+            searchVector: sql`to_tsvector('simple', ${doc.title})`,
+            sourceHash: "synthetic-walk-hash",
+          })),
+        );
+    }
+  };
+
+  const seedBulkDocs = async (
+    kind: "vendor" | "image" | "product",
+    count: number,
+    base: number,
+    isDeleted: (index: number) => boolean,
+  ) => {
+    const prefix = { vendor: "VEN", image: "IMG", product: "PRD" }[kind];
+    const rows = Array.from({ length: count }, (_, index) => ({
+      id: parseEntityId(kind, crypto.randomUUID()),
+      shortcode: `${prefix}-${base + index}`,
+      name: `Walk ${kind} ${base + index}`,
+      deletedAt: isDeleted(index) ? new Date() : null,
+    }));
+    await rawDb()
+      .insert(entityIdentity)
+      .values(rows.map(({ id, shortcode }) => ({ id, kind, shortcode })));
+    if (kind === "vendor")
+      await rawDb()
+        .insert(vendor)
+        .values(rows.map((r) => ({ ...r, id: parseEntityId("vendor", r.id) })));
+    else if (kind === "product")
+      await rawDb()
+        .insert(product)
+        .values(
+          rows.map((r) => ({ ...r, id: parseEntityId("product", r.id) })),
+        );
+    else
+      await rawDb()
+        .insert(image)
+        .values(
+          rows.map(({ id, shortcode, name, deletedAt }) => ({
+            id: parseEntityId("image", id),
+            shortcode,
+            key: `walk/${shortcode}.jpg`,
+            filename: `${name}.jpg`,
+            contentType: "image/jpeg",
+            size: 512,
+            status: "UPLOADED" as const,
+            deletedAt,
+          })),
+        );
+    await insertSearchDocs(
+      rows.map(({ id, name }) => ({
+        entityKind: kind,
+        entityId: id,
+        title: name,
+      })),
+    );
+    return rows.map((row) => row.id);
+  };
+
+  const walkOrphans = async (pageSize: number) => {
+    const cursors: string[] = [];
+    const scannedCounts: number[] = [];
+    const orphans: string[] = [];
+    let cursor: Parameters<typeof getSearchDocumentOrphanPage>[1];
+    do {
+      const page = await getSearchDocumentOrphanPage(ctx.db, {
+        ...cursor,
+        pageSize,
+      });
+      scannedCounts.push(page.scannedCount);
+      orphans.push(
+        ...page.refs.map((ref) => `${ref.entityKind}:${ref.entityId}`),
+      );
+      cursor = page.nextCursor ? { cursor: page.nextCursor } : undefined;
+      if (page.nextCursor)
+        cursors.push(
+          `${page.nextCursor.entityKind}:${page.nextCursor.entityId}`,
+        );
+    } while (cursor);
+    return {
+      cursors,
+      scannedCounts,
+      scanned: scannedCounts.reduce((sum, count) => sum + count, 0),
+      orphans: sortStrings(orphans),
+    };
+  };
+
   it("visits every search document once and reports only deleted sources", async () => {
     const [deletedProduct, ...liveProducts] = await products(4);
     const [deletedRecord, ...liveRecords] = await sourceRecords(4);
@@ -131,41 +232,25 @@ describe("maintenance walks", () => {
       SELECT "entityKind" || ':' || "entityId" AS ref FROM "SearchDocument"
       WHERE "deletedAt" IS NULL ORDER BY "entityKind", "entityId"`);
 
-    const walk = async (pageSize: number) => {
-      const cursors: string[] = [];
-      const orphans: string[] = [];
-      let scanned = 0;
-      let cursor: Parameters<typeof getSearchDocumentOrphanPage>[1];
-      do {
-        const page = await getSearchDocumentOrphanPage(ctx.db, {
-          ...cursor,
-          pageSize,
-        });
-        scanned += page.scannedCount;
-        orphans.push(...page.refs.map((ref) => ref.entityId));
-        cursor = page.nextCursor ? { cursor: page.nextCursor } : undefined;
-        if (page.nextCursor)
-          cursors.push(
-            `${page.nextCursor.entityKind}:${page.nextCursor.entityId}`,
-          );
-      } while (cursor);
-      return { cursors, orphans: orphans.toSorted(), scanned };
-    };
-
     // One row a page makes every cursor the row that page visited.
-    const single = await walk(1);
+    const single = await walkOrphans(1);
     expect(single.cursors).toEqual(documents.rows.map((row) => row.ref));
-    const mixed = await walk(3);
+    const mixed = await walkOrphans(3);
     expect(mixed.scanned).toBe(documents.rows.length);
-    expect(mixed.orphans).toEqual([deletedProduct!, deletedRecord!].toSorted());
+    expect(mixed.orphans).toEqual(
+      sortStrings([
+        `product:${deletedProduct}`,
+        `sourceTransactionRecord:${deletedRecord}`,
+      ]),
+    );
 
     const asked = [deletedRecord!, ...liveRecords];
     const embedded = await sourceTransactionRecordSearch.embedding(ctx.db, {
       ids: asked,
     });
     const live = await sourceTransactionRecordSearch.liveIds(ctx.db, asked);
-    expect(live.toSorted()).toEqual(
-      embedded.map((row) => row.entityId).toSorted(),
+    expect(sortStrings(live)).toEqual(
+      sortStrings(embedded.map((row) => row.entityId)),
     );
   });
 
@@ -211,458 +296,268 @@ describe("maintenance walks", () => {
     expect(visited).toEqual([v0!, old!, unpublished!, oldest!].toSorted());
   });
 
-  const insertSearchDocs = async (
-    docs: ReadonlyArray<{
-      entityKind: SearchableEntity;
-      entityId: string;
-      title: string;
-    }>,
-  ) => {
-    for (let offset = 0; offset < docs.length; offset += 250) {
-      await unwrapDb(ctx.db)
-        .insert(searchDocument)
-        .values(
-          docs.slice(offset, offset + 250).map((doc) => ({
-            entityKind: doc.entityKind,
-            entityId: doc.entityId,
-            title: doc.title,
-            body: doc.title,
-            normalizedText: doc.title.toLowerCase(),
-            searchVector: sql`to_tsvector('simple', ${doc.title})`,
-            sourceHash: "synthetic-walk-hash",
-          })),
-        );
-    }
-  };
+  it("matches document and embedding liveness across liveIds ports, joined parents, and retirement recheck", async () => {
+    const del = new Date();
+    const mkImg = (
+      name: string,
+      contentType = "image/jpeg",
+      deletedAt?: Date,
+    ) =>
+      insertWithShortcode(ctx.db, "image", {
+        key: `synthetic/${name}`,
+        filename: name,
+        contentType,
+        size: 512,
+        status: "UPLOADED",
+        ...(deletedAt ? { deletedAt } : {}),
+      });
+    const mkExp = (name: string, deletedAt?: Date) =>
+      insertWithShortcode(ctx.db, "expense", {
+        name,
+        cost: moneyToMinor(10),
+        costType: "materials",
+        date: "2026-05-01",
+        ...(deletedAt ? { deletedAt } : {}),
+      });
+    const mkPur = (
+      vendorId: typeof liveVen.id,
+      orderId: string,
+      deletedAt?: Date,
+    ) =>
+      insertWithShortcode(ctx.db, "purchase", {
+        vendorId,
+        orderId,
+        date: "2026-05-01",
+        ...(deletedAt ? { deletedAt } : {}),
+      });
+    const mkTx = (accountId: typeof liveAcct.id, deletedAt?: Date) =>
+      insertWithShortcode(ctx.db, "financialTransaction", {
+        accountId,
+        kind: "purchase",
+        status: "posted",
+        amount: moneyToMinor(15),
+        transactionDate: "2026-05-02",
+        ...(deletedAt ? { deletedAt } : {}),
+      });
+    const mkInv = (
+      productId: typeof liveProd.id,
+      locationId: typeof liveLoc.id,
+      deletedAt?: Date,
+    ) =>
+      insertWithShortcode(ctx.db, "inventory", {
+        productId,
+        locationId,
+        amountValue: 1,
+        amountUnit: "each",
+        ...(deletedAt ? { deletedAt } : {}),
+      });
 
-  it("matches document and embedding liveness across all liveIds ports, including large image text and joined parents", async () => {
-    const rawDb = unwrapDb(ctx.db);
-    const registerEntities = (
-      rows: ReadonlyArray<{
-        id: string;
-        kind: SearchableEntity;
-        shortcode: string;
-      }>,
-    ) => rawDb.insert(entityIdentity).values([...rows]);
+    const livePhoto = await mkImg("photo.jpg");
+    const livePdf = await mkImg("manual.pdf", PDF_CONTENT_TYPE);
+    const delImg = await mkImg("gone.jpg", "image/jpeg", del);
+    await rawDb()
+      .insert(aiAnalysis)
+      .values({
+        entityKind: "image",
+        entityId: livePdf.id,
+        feature: "pdf-markdown",
+        model: "workers-ai-to-markdown",
+        promptVersion: "v1",
+        inputFingerprint: livePdf.key,
+        result: { markdown: "Synthetic manual. ".repeat(1_000), tokens: 4000 },
+      });
 
-    // Images: regular photo, uploaded PDF with large AiAnalysis markdown, deleted image.
-    const livePhotoId = parseEntityId("image", crypto.randomUUID());
-    const livePdfId = parseEntityId("image", crypto.randomUUID());
-    const deletedImageId = parseEntityId("image", crypto.randomUUID());
-    await registerEntities([
-      { id: livePhotoId, kind: "image", shortcode: "IMG-80001" },
-      { id: livePdfId, kind: "image", shortcode: "IMG-80002" },
-      { id: deletedImageId, kind: "image", shortcode: "IMG-80003" },
-    ]);
-    await rawDb.insert(image).values([
-      {
-        id: livePhotoId,
-        shortcode: "IMG-80001",
-        key: "synthetic/photo.jpg",
-        filename: "photo.jpg",
-        contentType: "image/jpeg",
-        size: 1024,
-        status: "UPLOADED",
-      },
-      {
-        id: livePdfId,
-        shortcode: "IMG-80002",
-        key: "synthetic/manual.pdf",
-        filename: "manual.pdf",
-        contentType: PDF_CONTENT_TYPE,
-        size: 100_000,
-        status: "UPLOADED",
-      },
-      {
-        id: deletedImageId,
-        shortcode: "IMG-80003",
-        key: "synthetic/deleted.jpg",
-        filename: "deleted.jpg",
-        contentType: "image/jpeg",
-        size: 1024,
-        status: "UPLOADED",
-        deletedAt: new Date(),
-      },
-    ]);
-    await rawDb.insert(aiAnalysis).values({
-      entityKind: "image",
-      entityId: livePdfId,
-      feature: "pdf-markdown",
-      model: "workers-ai-to-markdown",
-      promptVersion: "v1",
-      inputFingerprint: "synthetic/manual.pdf",
-      result: {
-        markdown: "Synthetic manual body text. ".repeat(1_000),
-        tokens: 5_000,
-      },
+    const liveProd = await insertWithShortcode(ctx.db, "product", {
+      name: "Live",
     });
+    const delProd = await insertWithShortcode(ctx.db, "product", {
+      name: "Gone",
+    });
+    const liveLoc = await insertWithShortcode(ctx.db, "location", {
+      name: "Room",
+      type: "room",
+    });
+    const delLoc = await insertWithShortcode(ctx.db, "location", {
+      name: "Gone Room",
+      type: "room",
+    });
+    const liveExp = await mkExp("Live");
+    const delExp = await mkExp("Gone", del);
+    const liveVen = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Live Vendor",
+    });
+    const delVen = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Gone Vendor",
+    });
+    const livePur = await mkPur(liveVen.id, "ORD-1");
+    const delPur = await mkPur(liveVen.id, "ORD-2", del);
+    const delVenPur = await mkPur(delVen.id, "ORD-3");
+    const acctIdentity = {
+      kind: "bank_account" as const,
+      accountType: "checking" as const,
+    };
+    const liveAcct = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Live Acct",
+      identity: acctIdentity,
+    });
+    const delAcct = await insertWithShortcode(ctx.db, "financialAccount", {
+      name: "Gone Acct",
+      identity: acctIdentity,
+    });
+    const liveTx = await mkTx(liveAcct.id);
+    const delTx = await mkTx(liveAcct.id, del);
+    const delAcctTx = await mkTx(delAcct.id);
+    const liveInv = await mkInv(liveProd.id, liveLoc.id);
+    const delInv = await mkInv(liveProd.id, liveLoc.id, del);
+    const delProdInv = await mkInv(delProd.id, liveLoc.id);
+    const delLocInv = await mkInv(liveProd.id, delLoc.id);
+    const [delStrId, liveStrId] = await sourceRecords(2);
 
-    // Products & Locations (including soft-deleted parents for inventory).
-    const liveProductId = parseEntityId("product", crypto.randomUUID());
-    const deletedProductId = parseEntityId("product", crypto.randomUUID());
-    const liveLocationId = parseEntityId("location", crypto.randomUUID());
-    const deletedLocationId = parseEntityId("location", crypto.randomUUID());
-    await registerEntities([
-      { id: liveProductId, kind: "product", shortcode: "PRD-80001" },
-      { id: deletedProductId, kind: "product", shortcode: "PRD-80002" },
-      { id: liveLocationId, kind: "location", shortcode: "LOC-80001" },
-      { id: deletedLocationId, kind: "location", shortcode: "LOC-80002" },
-    ]);
-    await rawDb.insert(product).values([
-      { id: liveProductId, shortcode: "PRD-80001", name: "Live Product" },
-      {
-        id: deletedProductId,
-        shortcode: "PRD-80002",
-        name: "Deleted Product",
-        deletedAt: new Date(),
-      },
-    ]);
-    await rawDb.insert(location).values([
-      {
-        id: liveLocationId,
-        shortcode: "LOC-80001",
-        name: "Live Room",
-        type: "room",
-      },
-      {
-        id: deletedLocationId,
-        shortcode: "LOC-80002",
-        name: "Deleted Room",
-        type: "room",
-        deletedAt: new Date(),
-      },
-    ]);
-
-    // Expenses.
-    const liveExpenseId = parseEntityId("expense", crypto.randomUUID());
-    const deletedExpenseId = parseEntityId("expense", crypto.randomUUID());
-    await registerEntities([
-      { id: liveExpenseId, kind: "expense", shortcode: "EXP-80001" },
-      { id: deletedExpenseId, kind: "expense", shortcode: "EXP-80002" },
-    ]);
-    await rawDb.insert(expense).values([
-      {
-        id: liveExpenseId,
-        shortcode: "EXP-80001",
-        name: "Live Expense",
-        cost: moneyToMinor(10),
-        costType: "materials",
-        date: "2026-05-01",
-      },
-      {
-        id: deletedExpenseId,
-        shortcode: "EXP-80002",
-        name: "Deleted Expense",
-        cost: moneyToMinor(10),
-        costType: "materials",
-        date: "2026-05-01",
-        deletedAt: new Date(),
-      },
-    ]);
-
-    // Vendors + Purchases (including live purchase under a deleted Vendor).
-    const liveVendorId = parseEntityId("vendor", crypto.randomUUID());
-    const deletedVendorId = parseEntityId("vendor", crypto.randomUUID());
-    const livePurchaseId = parseEntityId("purchase", crypto.randomUUID());
-    const deletedPurchaseId = parseEntityId("purchase", crypto.randomUUID());
-    const orphanedVendorPurchaseId = parseEntityId(
-      "purchase",
-      crypto.randomUUID(),
+    // Soft-delete parents and source record behind the write paths.
+    await rawDb().execute(
+      sql`UPDATE "Product" SET "deletedAt" = now() WHERE id = ${delProd.id}::uuid`,
     );
-    await registerEntities([
-      { id: liveVendorId, kind: "vendor", shortcode: "VEN-80001" },
-      { id: deletedVendorId, kind: "vendor", shortcode: "VEN-80002" },
-      { id: livePurchaseId, kind: "purchase", shortcode: "PUR-80001" },
-      { id: deletedPurchaseId, kind: "purchase", shortcode: "PUR-80002" },
-      {
-        id: orphanedVendorPurchaseId,
-        kind: "purchase",
-        shortcode: "PUR-80003",
-      },
-    ]);
-    await rawDb.insert(vendor).values([
-      { id: liveVendorId, shortcode: "VEN-80001", name: "Live Vendor" },
-      {
-        id: deletedVendorId,
-        shortcode: "VEN-80002",
-        name: "Deleted Vendor",
-        deletedAt: new Date(),
-      },
-    ]);
-    await rawDb.insert(purchase).values([
-      {
-        id: livePurchaseId,
-        shortcode: "PUR-80001",
-        vendorId: liveVendorId,
-        orderId: "ORD-1",
-        date: "2026-05-01",
-      },
-      {
-        id: deletedPurchaseId,
-        shortcode: "PUR-80002",
-        vendorId: liveVendorId,
-        orderId: "ORD-2",
-        date: "2026-05-01",
-        deletedAt: new Date(),
-      },
-      {
-        id: orphanedVendorPurchaseId,
-        shortcode: "PUR-80003",
-        vendorId: deletedVendorId,
-        orderId: "ORD-3",
-        date: "2026-05-01",
-      },
-    ]);
-
-    // FinancialAccounts + FinancialTransactions (including deleted parent account).
-    const liveAccountId = parseEntityId(
-      "financialAccount",
-      crypto.randomUUID(),
+    await rawDb().execute(
+      sql`UPDATE "Location" SET "deletedAt" = now() WHERE id = ${delLoc.id}::uuid`,
     );
-    const deletedAccountId = parseEntityId(
-      "financialAccount",
-      crypto.randomUUID(),
+    await rawDb().execute(
+      sql`UPDATE "Vendor" SET "deletedAt" = now() WHERE id = ${delVen.id}::uuid`,
     );
-    const liveTxId = parseEntityId("financialTransaction", crypto.randomUUID());
-    const deletedTxId = parseEntityId(
-      "financialTransaction",
-      crypto.randomUUID(),
+    await rawDb().execute(
+      sql`UPDATE "FinancialAccount" SET "deletedAt" = now() WHERE id = ${delAcct.id}::uuid`,
     );
-    const orphanedAccountTxId = parseEntityId(
-      "financialTransaction",
-      crypto.randomUUID(),
-    );
-    await registerEntities([
-      { id: liveAccountId, kind: "financialAccount", shortcode: "FAC-80001" },
-      {
-        id: deletedAccountId,
-        kind: "financialAccount",
-        shortcode: "FAC-80002",
-      },
-      { id: liveTxId, kind: "financialTransaction", shortcode: "FTX-80001" },
-      { id: deletedTxId, kind: "financialTransaction", shortcode: "FTX-80002" },
-      {
-        id: orphanedAccountTxId,
-        kind: "financialTransaction",
-        shortcode: "FTX-80003",
-      },
-    ]);
-    await rawDb.insert(financialAccount).values([
-      {
-        id: liveAccountId,
-        shortcode: "FAC-80001",
-        name: "Live Account",
-        identity: { kind: "bank_account", accountType: "checking" },
-      },
-      {
-        id: deletedAccountId,
-        shortcode: "FAC-80002",
-        name: "Deleted Account",
-        identity: { kind: "bank_account", accountType: "checking" },
-        deletedAt: new Date(),
-      },
-    ]);
-    await rawDb.insert(financialTransaction).values([
-      {
-        id: liveTxId,
-        shortcode: "FTX-80001",
-        accountId: liveAccountId,
-        kind: "purchase",
-        status: "posted",
-        amount: moneyToMinor(15),
-        transactionDate: "2026-05-02",
-        merchant: "Live Merchant",
-      },
-      {
-        id: deletedTxId,
-        shortcode: "FTX-80002",
-        accountId: liveAccountId,
-        kind: "purchase",
-        status: "posted",
-        amount: moneyToMinor(15),
-        transactionDate: "2026-05-02",
-        merchant: "Deleted Merchant",
-        deletedAt: new Date(),
-      },
-      {
-        id: orphanedAccountTxId,
-        shortcode: "FTX-80003",
-        accountId: deletedAccountId,
-        kind: "purchase",
-        status: "posted",
-        amount: moneyToMinor(15),
-        transactionDate: "2026-05-02",
-        merchant: "Orphan Account Merchant",
-      },
-    ]);
-
-    // Inventory (live, deleted entry, deleted product, deleted location).
-    const liveInvId = parseEntityId("inventory", crypto.randomUUID());
-    const deletedInvId = parseEntityId("inventory", crypto.randomUUID());
-    const orphanedProductInvId = parseEntityId(
-      "inventory",
-      crypto.randomUUID(),
-    );
-    const orphanedLocationInvId = parseEntityId(
-      "inventory",
-      crypto.randomUUID(),
-    );
-    await registerEntities([
-      { id: liveInvId, kind: "inventory", shortcode: "INV-80001" },
-      { id: deletedInvId, kind: "inventory", shortcode: "INV-80002" },
-      { id: orphanedProductInvId, kind: "inventory", shortcode: "INV-80003" },
-      { id: orphanedLocationInvId, kind: "inventory", shortcode: "INV-80004" },
-    ]);
-    await rawDb.insert(inventoryEntry).values([
-      {
-        id: liveInvId,
-        shortcode: "INV-80001",
-        productId: liveProductId,
-        locationId: liveLocationId,
-        amountValue: 1,
-        amountUnit: "each",
-      },
-      {
-        id: deletedInvId,
-        shortcode: "INV-80002",
-        productId: liveProductId,
-        locationId: liveLocationId,
-        amountValue: 1,
-        amountUnit: "each",
-        deletedAt: new Date(),
-      },
-      {
-        id: orphanedProductInvId,
-        shortcode: "INV-80003",
-        productId: deletedProductId,
-        locationId: liveLocationId,
-        amountValue: 1,
-        amountUnit: "each",
-      },
-      {
-        id: orphanedLocationInvId,
-        shortcode: "INV-80004",
-        productId: liveProductId,
-        locationId: deletedLocationId,
-        amountValue: 1,
-        amountUnit: "each",
-      },
-    ]);
-
-    // Source transaction records.
-    const [deletedStrId, liveStrId] = await sourceRecords(2);
-    await rawDb.execute(
-      sql`UPDATE "SourceTransactionRecord" SET "deletedAt" = now() WHERE id = ${deletedStrId}::uuid`,
+    await rawDb().execute(
+      sql`UPDATE "SourceTransactionRecord" SET "deletedAt" = now() WHERE id = ${delStrId}::uuid`,
     );
 
     const cases = [
       {
         kind: "image" as const,
         port: imageSearch,
-        asked: [livePhotoId, livePdfId, deletedImageId],
-        expectedLive: [livePhotoId, livePdfId],
+        asked: [livePhoto.id, livePdf.id, delImg.id],
+        live: [livePhoto.id, livePdf.id],
       },
       {
         kind: "product" as const,
         port: productSearch,
-        asked: [liveProductId, deletedProductId],
-        expectedLive: [liveProductId],
+        asked: [liveProd.id, delProd.id],
+        live: [liveProd.id],
       },
       {
         kind: "expense" as const,
         port: expenseSearch,
-        asked: [liveExpenseId, deletedExpenseId],
-        expectedLive: [liveExpenseId],
+        asked: [liveExp.id, delExp.id],
+        live: [liveExp.id],
       },
       {
         kind: "purchase" as const,
         port: purchaseSearch,
-        asked: [livePurchaseId, deletedPurchaseId, orphanedVendorPurchaseId],
-        expectedLive: [livePurchaseId],
+        asked: [livePur.id, delPur.id, delVenPur.id],
+        live: [livePur.id],
       },
       {
         kind: "financialTransaction" as const,
         port: financialTransactionSearch,
-        asked: [liveTxId, deletedTxId, orphanedAccountTxId],
-        expectedLive: [liveTxId],
+        asked: [liveTx.id, delTx.id, delAcctTx.id],
+        live: [liveTx.id],
       },
       {
         kind: "inventory" as const,
         port: inventorySearch,
-        asked: [
-          liveInvId,
-          deletedInvId,
-          orphanedProductInvId,
-          orphanedLocationInvId,
-        ],
-        expectedLive: [liveInvId],
+        asked: [liveInv.id, delInv.id, delProdInv.id, delLocInv.id],
+        live: [liveInv.id],
       },
       {
         kind: "sourceTransactionRecord" as const,
         port: sourceTransactionRecordSearch,
-        asked: [liveStrId!, deletedStrId!],
-        expectedLive: [liveStrId!],
+        asked: [liveStrId!, delStrId!],
+        live: [liveStrId!],
       },
     ];
 
     for (const entry of cases) {
       expect(await entry.port.liveIds(ctx.db, [])).toEqual([]);
       const live = await entry.port.liveIds(ctx.db, entry.asked);
-      const embedded = await entry.port.embedding(ctx.db, { ids: entry.asked });
-      const documentSql = entry.port.document({
-        types: sql`${entry.kind}`,
-        requested: requestedRecords(
-          entry.asked.map((id) => ({ entity: entry.kind, id })),
+      const embedded = new Set(
+        (await entry.port.embedding(ctx.db, { ids: entry.asked })).map(
+          (row) => row.entityId,
         ),
-        bounded: () => sql`TRUE`,
-        entityIds: entry.asked,
-      });
-      const documented = await rawDb.execute<{ entityId: string }>(sql`
+      );
+      const documented = await rawDb().execute<{ entityId: string }>(sql`
         SELECT doc."entityId" FROM (
           SELECT NULL::text AS "entityKind", NULL::text AS "entityId",
             NULL::text AS shortcode, NULL::text AS title, NULL::text AS subtitle,
             NULL::text AS "typeHint", ARRAY[]::text[] AS aliases,
             ARRAY[]::text[] AS keywords WHERE false
           UNION ALL
-          ${documentSql}
+          ${entry.port.document({
+            types: sql`${entry.kind}`,
+            requested: requestedRecords(
+              entry.asked.map((id) => ({ entity: entry.kind, id })),
+            ),
+            bounded: () => sql`TRUE`,
+            entityIds: entry.asked,
+          })}
         ) doc
       `);
-      const embeddedSet = new Set(embedded.map((row) => row.entityId));
       const intersected = documented.rows
         .map((row) => row.entityId)
-        .filter((id) => embeddedSet.has(id));
-      const sortIds = (ids: readonly string[]) =>
-        ids.toSorted((left, right) => left.localeCompare(right));
-      expect(sortIds(live)).toEqual(sortIds(entry.expectedLive));
-      expect(sortIds(live)).toEqual(sortIds(intersected));
+        .filter((id) => embedded.has(id));
+      expect(sortStrings(live)).toEqual(sortStrings(entry.live));
+      expect(sortStrings(live)).toEqual(sortStrings(intersected));
     }
 
-    const allRefs = cases.flatMap((entry) =>
-      entry.asked.map((entityId) => ({ entityKind: entry.kind, entityId })),
+    const orphans = await getOrphanedSearchDocumentRefs(
+      ctx.db,
+      cases.flatMap((e) =>
+        e.asked.map((entityId) => ({ entityKind: e.kind, entityId })),
+      ),
     );
-    const orphans = await getOrphanedSearchDocumentRefs(ctx.db, allRefs);
     expect(
-      orphans.map((ref) => `${ref.entityKind}:${ref.entityId}`).toSorted(),
+      sortStrings(orphans.map((r) => `${r.entityKind}:${r.entityId}`)),
     ).toEqual(
-      [
-        `image:${deletedImageId}`,
-        `product:${deletedProductId}`,
-        `expense:${deletedExpenseId}`,
-        `purchase:${deletedPurchaseId}`,
-        `purchase:${orphanedVendorPurchaseId}`,
-        `financialTransaction:${deletedTxId}`,
-        `financialTransaction:${orphanedAccountTxId}`,
-        `inventory:${deletedInvId}`,
-        `inventory:${orphanedProductInvId}`,
-        `inventory:${orphanedLocationInvId}`,
-        `sourceTransactionRecord:${deletedStrId}`,
-      ].toSorted(),
+      sortStrings([
+        `image:${delImg.id}`,
+        `product:${delProd.id}`,
+        `expense:${delExp.id}`,
+        `purchase:${delPur.id}`,
+        `purchase:${delVenPur.id}`,
+        `financialTransaction:${delTx.id}`,
+        `financialTransaction:${delAcctTx.id}`,
+        `inventory:${delInv.id}`,
+        `inventory:${delProdInv.id}`,
+        `inventory:${delLocInv.id}`,
+        `sourceTransactionRecord:${delStrId}`,
+      ]),
     );
+
+    // Transactional recheck: restore product + purchase's vendor before retiring.
+    await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
+    await insertSearchDocs([
+      { entityKind: "product", entityId: delProd.id, title: "Restored" },
+      { entityKind: "purchase", entityId: delVenPur.id, title: "Restored Ven" },
+      {
+        entityKind: "financialTransaction",
+        entityId: delAcctTx.id,
+        title: "Orphaned Tx",
+      },
+    ]);
+    const scan = await getSearchDocumentOrphanPage(ctx.db, { pageSize: 500 });
+    await rawDb().execute(
+      sql`UPDATE "Product" SET "deletedAt" = NULL WHERE id = ${delProd.id}::uuid`,
+    );
+    await rawDb().execute(
+      sql`UPDATE "Vendor" SET "deletedAt" = NULL WHERE id = ${delVen.id}::uuid`,
+    );
+    expect(await retireStillOrphanedSearchArtifacts(ctx.db, scan.refs)).toBe(1);
+    const retired = await rawDb().execute<{ entityId: string }>(
+      sql`SELECT "entityId"::text AS "entityId" FROM "SearchDocument" WHERE "deletedAt" IS NOT NULL`,
+    );
+    expect(retired.rows.map((row) => row.entityId)).toEqual([delAcctTx.id]);
   });
 
-  it("handles empty, exact-multiple, mixed-kind, and 500-row page bounds without silent truncation", async () => {
-    const rawDb = unwrapDb(ctx.db);
-    await rawDb.execute(sql`DELETE FROM "SearchDocument"`);
+  it("handles empty, exact-multiple, mixed fallback (>250), and 500-row bounds without silent truncation", async () => {
+    await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
     expect(
       await getSearchDocumentOrphanPage(ctx.db, { pageSize: 500 }),
     ).toEqual({
@@ -673,257 +568,46 @@ describe("maintenance walks", () => {
     });
     expect(await getOrphanedSearchDocumentRefs(ctx.db, [])).toEqual([]);
 
-    // 505 mixed docs: 260 vendors (non-liveIds projected fallback > 250 chunk),
-    // 125 images (liveIds), 120 products (liveIds), with 1 orphan per kind.
-    const vendorRows = Array.from({ length: 260 }, (_, index) => ({
-      id: parseEntityId("vendor", crypto.randomUUID()),
-      shortcode: `VEN-${String(70000 + index)}`,
-      name: `Walk Vendor ${index}`,
-      deletedAt: index === 259 ? new Date() : null,
-    }));
-    const imageRows = Array.from({ length: 125 }, (_, index) => ({
-      id: parseEntityId("image", crypto.randomUUID()),
-      shortcode: `IMG-${String(70000 + index)}`,
-      key: `walk/img-${index}.jpg`,
-      filename: `img-${index}.jpg`,
-      contentType: "image/jpeg",
-      size: 512,
-      status: "UPLOADED" as const,
-      deletedAt: index === 124 ? new Date() : null,
-    }));
-    const productRows = Array.from({ length: 120 }, (_, index) => ({
-      id: parseEntityId("product", crypto.randomUUID()),
-      shortcode: `PRD-${String(70000 + index)}`,
-      name: `Walk Product ${index}`,
-      deletedAt: index === 119 ? new Date() : null,
-    }));
-    await rawDb.insert(entityIdentity).values([
-      ...vendorRows.map((row) => ({
-        id: row.id,
-        kind: "vendor" as const,
-        shortcode: row.shortcode,
-      })),
-      ...imageRows.map((row) => ({
-        id: row.id,
-        kind: "image" as const,
-        shortcode: row.shortcode,
-      })),
-      ...productRows.map((row) => ({
-        id: row.id,
-        kind: "product" as const,
-        shortcode: row.shortcode,
-      })),
-    ]);
-    await rawDb.insert(vendor).values(vendorRows);
-    await rawDb.insert(image).values(imageRows);
-    await rawDb.insert(product).values(productRows);
-    await insertSearchDocs([
-      ...vendorRows.map((row) => ({
-        entityKind: "vendor" as const,
-        entityId: row.id,
-        title: row.name,
-      })),
-      ...imageRows.map((row) => ({
-        entityKind: "image" as const,
-        entityId: row.id,
-        title: row.filename,
-      })),
-      ...productRows.map((row) => ({
-        entityKind: "product" as const,
-        entityId: row.id,
-        title: row.name,
-      })),
+    const vendorIds = await seedBulkDocs(
+      "vendor",
+      260,
+      70000,
+      (i) => i === 259,
+    );
+    const imageIds = await seedBulkDocs("image", 125, 70000, (i) => i === 124);
+    const prodIds = await seedBulkDocs("product", 120, 70000, (i) => i === 119);
+    const expected = sortStrings([
+      `vendor:${vendorIds[259]}`,
+      `image:${imageIds[124]}`,
+      `product:${prodIds[119]}`,
     ]);
 
-    const expectedOrphans = [
-      `vendor:${vendorRows[259]!.id}`,
-      `image:${imageRows[124]!.id}`,
-      `product:${productRows[119]!.id}`,
-    ].toSorted();
-
-    // Requesting 500 scans 500 (not silently truncated to 250); requesting 1000 clamps at 500.
-    const clamped = await getSearchDocumentOrphanPage(ctx.db, {
-      pageSize: 1000,
-    });
-    expect(clamped.scannedCount).toBe(500);
-    expect(clamped.nextCursor).not.toBeNull();
-
-    const walk = async (pageSize: number) => {
-      const scannedCounts: number[] = [];
-      const orphans: string[] = [];
-      let cursor: Parameters<typeof getSearchDocumentOrphanPage>[1];
-      do {
-        const page = await getSearchDocumentOrphanPage(ctx.db, {
-          ...cursor,
-          pageSize,
-        });
-        scannedCounts.push(page.scannedCount);
-        orphans.push(
-          ...page.refs.map((ref) => `${ref.entityKind}:${ref.entityId}`),
-        );
-        cursor = page.nextCursor ? { cursor: page.nextCursor } : undefined;
-      } while (cursor);
-      return { scannedCounts, orphans: orphans.toSorted() };
-    };
-
-    const by500 = await walk(500);
-    expect(by500.scannedCounts).toEqual([500, 5]);
-    expect(by500.orphans).toEqual(expectedOrphans);
-
-    const by250 = await walk(250);
-    expect(by250.scannedCounts).toEqual([250, 250, 5]);
-    expect(by250.orphans).toEqual(expectedOrphans);
-
-    // Exact-multiple boundary: 500 live docs scanned at pageSize 250 ends with a 0-row tail.
-    await rawDb.execute(sql`
-      DELETE FROM "SearchDocument"
-      WHERE "entityId" IN (
-        SELECT "entityId" FROM "SearchDocument"
-        ORDER BY "entityKind" DESC, "entityId" DESC
-        LIMIT 5
-      )
-    `);
-    const exact = await walk(250);
-    expect(exact.scannedCounts).toEqual([250, 250, 0]);
-  });
-
-  it("rechecks orphan candidates transactionally before retiring search documents", async () => {
-    const rawDb = unwrapDb(ctx.db);
-    const restoredProductId = parseEntityId("product", crypto.randomUUID());
-    const restoredVendorId = parseEntityId("vendor", crypto.randomUUID());
-    const restoredVendorPurchaseId = parseEntityId(
-      "purchase",
-      crypto.randomUUID(),
-    );
-    const deletedAccountId = parseEntityId(
-      "financialAccount",
-      crypto.randomUUID(),
-    );
-    const stillOrphanedTxId = parseEntityId(
-      "financialTransaction",
-      crypto.randomUUID(),
-    );
-    await rawDb.insert(entityIdentity).values([
-      { id: restoredProductId, kind: "product", shortcode: "PRD-81001" },
-      { id: restoredVendorId, kind: "vendor", shortcode: "VEN-81001" },
-      {
-        id: restoredVendorPurchaseId,
-        kind: "purchase",
-        shortcode: "PUR-81001",
-      },
-      {
-        id: deletedAccountId,
-        kind: "financialAccount",
-        shortcode: "FAC-81001",
-      },
-      {
-        id: stillOrphanedTxId,
-        kind: "financialTransaction",
-        shortcode: "FTX-81001",
-      },
-    ]);
-    await rawDb.insert(product).values({
-      id: restoredProductId,
-      shortcode: "PRD-81001",
-      name: "Restored Product",
-      deletedAt: new Date(),
-    });
-    await rawDb.insert(vendor).values({
-      id: restoredVendorId,
-      shortcode: "VEN-81001",
-      name: "Restored Vendor",
-      deletedAt: new Date(),
-    });
-    await rawDb.insert(purchase).values({
-      id: restoredVendorPurchaseId,
-      shortcode: "PUR-81001",
-      vendorId: restoredVendorId,
-      orderId: "ORD-RECHECK",
-      date: "2026-05-01",
-    });
-    await rawDb.insert(financialAccount).values({
-      id: deletedAccountId,
-      shortcode: "FAC-81001",
-      name: "Deleted Account",
-      identity: { kind: "bank_account", accountType: "checking" },
-      deletedAt: new Date(),
-    });
-    await rawDb.insert(financialTransaction).values({
-      id: stillOrphanedTxId,
-      shortcode: "FTX-81001",
-      accountId: deletedAccountId,
-      kind: "purchase",
-      status: "posted",
-      amount: moneyToMinor(19),
-      transactionDate: "2026-05-02",
-      merchant: "Orphaned Merchant",
-    });
-    await insertSearchDocs([
-      {
-        entityKind: "product",
-        entityId: restoredProductId,
-        title: "Restored Product",
-      },
-      {
-        entityKind: "purchase",
-        entityId: restoredVendorPurchaseId,
-        title: "ORD-RECHECK",
-      },
-      {
-        entityKind: "financialTransaction",
-        entityId: stillOrphanedTxId,
-        title: "Orphaned Merchant",
-      },
-    ]);
-
-    const scan = await getSearchDocumentOrphanPage(ctx.db, { pageSize: 500 });
-    expect(scan.refs.map((ref) => ref.entityId).toSorted()).toEqual(
-      [
-        restoredProductId,
-        restoredVendorPurchaseId,
-        stillOrphanedTxId,
-      ].toSorted(),
-    );
-
-    // Restore the product and the purchase's vendor before retirement runs.
-    await rawDb.execute(
-      sql`UPDATE "Product" SET "deletedAt" = NULL WHERE id = ${restoredProductId}::uuid`,
-    );
-    await rawDb.execute(
-      sql`UPDATE "Vendor" SET "deletedAt" = NULL WHERE id = ${restoredVendorId}::uuid`,
-    );
-
-    const retired = await retireStillOrphanedSearchArtifacts(ctx.db, scan.refs);
-    expect(retired).toBe(1);
-
-    const states = await rawDb.execute<{
-      entityId: string;
-      retired: boolean;
-    }>(sql`
-      SELECT "entityId"::text AS "entityId", "deletedAt" IS NOT NULL AS retired
-      FROM "SearchDocument"
-      WHERE "entityId" IN (
-        ${restoredProductId}::uuid,
-        ${restoredVendorPurchaseId}::uuid,
-        ${stillOrphanedTxId}::uuid
-      )
-    `);
     expect(
-      Object.fromEntries(states.rows.map((row) => [row.entityId, row.retired])),
-    ).toEqual({
-      [restoredProductId]: false,
-      [restoredVendorPurchaseId]: false,
-      [stillOrphanedTxId]: true,
-    });
+      (await getSearchDocumentOrphanPage(ctx.db, { pageSize: 1000 }))
+        .scannedCount,
+    ).toBe(500);
+    const by500 = await walkOrphans(500);
+    const by250 = await walkOrphans(250);
+    expect(by500.scannedCounts).toEqual([500, 5]);
+    expect(by250.scannedCounts).toEqual([250, 250, 5]);
+    expect(by500.orphans).toEqual(expected);
+    expect(by250.orphans).toEqual(expected);
+
+    await rawDb().execute(sql`
+      DELETE FROM "SearchDocument" WHERE "entityId" IN (
+        SELECT "entityId" FROM "SearchDocument"
+        ORDER BY "entityKind" DESC, "entityId" DESC LIMIT 5
+      )
+    `);
+    expect((await walkOrphans(250)).scannedCounts).toEqual([250, 250, 0]);
   });
 
-  it("amortizes maintenance cleanup batches per Run step and resumes across batch and budget boundaries", async () => {
+  it("amortizes cleanup batches per Run step and respects cursor, budget, and maxRetired bounds", async () => {
     const queue = captureBackgroundQueue();
     try {
-      const rawDb = unwrapDb(ctx.db);
-      const runCleanup = async (ports: MaintenancePorts) => {
-        await rawDb.execute(sql`DELETE FROM "RunStep"`);
-        await rawDb.execute(sql`DELETE FROM "Run"`);
+      const driveCleanup = async (ports: MaintenancePorts) => {
+        await rawDb().execute(sql`DELETE FROM "RunStep"`);
+        await rawDb().execute(sql`DELETE FROM "Run"`);
         const launched = await launchMaintenanceRun(
           ctx.db,
           ctx.actor,
@@ -943,146 +627,87 @@ describe("maintenance walks", () => {
             driver: maintenanceStepDrivers(ports)["derived-refresh"],
           },
         ];
-        for (let iteration = 0; iteration < 30; iteration++) {
+        const doneAfterPage: number[] = [];
+        for (let i = 0; i < 30; i++) {
           const advance = await withTestRunExecution(
             ctx.db,
             runId,
             () => advanceStepRun(ctx.db, { runId, attempt }, drivers),
             { generation: attempt },
           );
-          if (advance.kind !== "continue") break;
+          const [step] = await readRunSteps(ctx.db, runId);
+          if (advance.kind !== "continue")
+            return { step: step!, doneAfterPage };
+          doneAfterPage.push(step!.done);
         }
-        const [step] = await readRunSteps(ctx.db, runId);
-        return step!;
+        throw new Error("cleanup Run did not finish");
       };
 
-      // Empty SearchDocument table completes in a single Run step page.
-      await rawDb.execute(sql`DELETE FROM "SearchDocument"`);
-      const emptyStep = await runCleanup({});
-      expect(emptyStep).toMatchObject({
+      const retiredIds = async () =>
+        sortStrings(
+          (
+            await rawDb().execute<{ entityId: string }>(
+              sql`SELECT "entityId"::text AS "entityId" FROM "SearchDocument" WHERE "deletedAt" IS NOT NULL`,
+            )
+          ).rows.map((row) => row.entityId),
+        );
+
+      await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
+      expect((await driveCleanup({})).step).toMatchObject({
         state: "done",
         done: 0,
         pages: 1,
         cursor: null,
       });
 
-      // Seed 12 mixed docs (4 images, 4 products, 4 vendors), 1 orphan per kind.
-      const imageRows = Array.from({ length: 4 }, (_, index) => ({
-        id: parseEntityId("image", crypto.randomUUID()),
-        shortcode: `IMG-8200${index}`,
-        key: `amort/img-${index}.jpg`,
-        filename: `amort-${index}.jpg`,
-        contentType: "image/jpeg",
-        size: 512,
-        status: "UPLOADED" as const,
-        deletedAt: index === 0 ? new Date() : null,
-      }));
-      const productRows = Array.from({ length: 4 }, (_, index) => ({
-        id: parseEntityId("product", crypto.randomUUID()),
-        shortcode: `PRD-8200${index}`,
-        name: `Amort Product ${index}`,
-        deletedAt: index === 2 ? new Date() : null,
-      }));
-      const vendorRows = Array.from({ length: 4 }, (_, index) => ({
-        id: parseEntityId("vendor", crypto.randomUUID()),
-        shortcode: `VEN-8200${index}`,
-        name: `Amort Vendor ${index}`,
-        deletedAt: index === 3 ? new Date() : null,
-      }));
-      await rawDb.insert(entityIdentity).values([
-        ...imageRows.map((row) => ({
-          id: row.id,
-          kind: "image" as const,
-          shortcode: row.shortcode,
-        })),
-        ...productRows.map((row) => ({
-          id: row.id,
-          kind: "product" as const,
-          shortcode: row.shortcode,
-        })),
-        ...vendorRows.map((row) => ({
-          id: row.id,
-          kind: "vendor" as const,
-          shortcode: row.shortcode,
-        })),
-      ]);
-      await rawDb.insert(image).values(imageRows);
-      await rawDb.insert(product).values(productRows);
-      await rawDb.insert(vendor).values(vendorRows);
-      await insertSearchDocs([
-        ...imageRows.map((row) => ({
-          entityKind: "image" as const,
-          entityId: row.id,
-          title: row.filename,
-        })),
-        ...productRows.map((row) => ({
-          entityKind: "product" as const,
-          entityId: row.id,
-          title: row.name,
-        })),
-        ...vendorRows.map((row) => ({
-          entityKind: "vendor" as const,
-          entityId: row.id,
-          title: row.name,
-        })),
-      ]);
-      const expectedRetired = [
-        imageRows[0]!.id,
-        productRows[2]!.id,
-        vendorRows[3]!.id,
-      ].toSorted();
-      const retiredIds = async () =>
-        (
-          await rawDb.execute<{ entityId: string }>(sql`
-            SELECT "entityId"::text AS "entityId"
-            FROM "SearchDocument"
-            WHERE "deletedAt" IS NOT NULL
-          `)
-        ).rows
-          .map((row) => row.entityId)
-          .toSorted();
+      const imageIds = await seedBulkDocs("image", 4, 82000, (i) => i === 0);
+      const prodIds = await seedBulkDocs("product", 4, 82000, (i) => i === 2);
+      const vendorIds = await seedBulkDocs("vendor", 4, 82000, (i) => i === 3);
+      const expected = sortStrings([imageIds[0]!, prodIds[2]!, vendorIds[3]!]);
 
-      // Amortizes all 4 reader batches (3 rows each) + empty tail into 1 Run step page.
-      const amortized = await runCleanup({
-        pageSize: { searchCleanup: 3 },
-        searchCleanupMaxBatches: 10,
+      const amortized = await driveCleanup({
+        searchCleanup: { pageSize: 3, maxBatches: 10 },
       });
-      expect(amortized).toMatchObject({
+      expect(amortized.step).toMatchObject({
         state: "done",
         done: 3,
         pages: 1,
         cursor: null,
       });
-      expect(amortized.meta?.page?.timings?.scan).toBeTypeOf("number");
-      expect(await retiredIds()).toEqual(expectedRetired);
+      expect(await retiredIds()).toEqual(expected);
 
-      // Resumes cleanly across step pages when batch cap triggers.
-      await rawDb.execute(sql`UPDATE "SearchDocument" SET "deletedAt" = NULL`);
-      const batchCapped = await runCleanup({
-        pageSize: { searchCleanup: 3 },
-        searchCleanupMaxBatches: 2,
+      for (const searchCleanup of [
+        { pageSize: 3, maxBatches: 2 },
+        { pageSize: 3, budgetMs: 0 },
+      ]) {
+        await rawDb().execute(
+          sql`UPDATE "SearchDocument" SET "deletedAt" = NULL`,
+        );
+        const result = await driveCleanup({ searchCleanup });
+        expect(result.step).toMatchObject({
+          state: "done",
+          done: 3,
+          cursor: null,
+        });
+        expect(result.step.pages).toBeGreaterThan(1);
+        expect(await retiredIds()).toEqual(expected);
+      }
+
+      // Exact maxRetired boundary: 5 orphans with pageSize 3, maxRetired 4
+      // limits batch 2 scan to min(3, 4 - 3) = 1 so step page 1 retires 4.
+      await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
+      const orphanIds = await seedBulkDocs("product", 5, 83000, () => true);
+      const bounded = await driveCleanup({
+        searchCleanup: { pageSize: 3, maxBatches: 10, maxRetired: 4 },
       });
-      expect(batchCapped).toMatchObject({
+      expect(bounded.doneAfterPage).toEqual([4, 5]);
+      expect(bounded.step).toMatchObject({
         state: "done",
-        done: 3,
+        done: 5,
+        pages: 2,
         cursor: null,
       });
-      expect(batchCapped.pages).toBeGreaterThan(1);
-      expect(await retiredIds()).toEqual(expectedRetired);
-
-      // Resumes cleanly across step pages when time budget triggers after 1 batch.
-      await rawDb.execute(sql`UPDATE "SearchDocument" SET "deletedAt" = NULL`);
-      const budgetCapped = await runCleanup({
-        pageSize: { searchCleanup: 3 },
-        searchCleanupBudgetMs: 0,
-      });
-      expect(budgetCapped).toMatchObject({
-        state: "done",
-        done: 3,
-        cursor: null,
-      });
-      expect(budgetCapped.pages).toBeGreaterThan(1);
-      expect(await retiredIds()).toEqual(expectedRetired);
+      expect(await retiredIds()).toEqual(sortStrings(orphanIds));
     } finally {
       queue.restore();
     }

@@ -72,10 +72,14 @@ const COORDINATOR_RETIREMENT_CONCURRENCY = 5;
 /** External seams a test replaces; everything else runs for real. */
 export type MaintenancePorts = {
   metadata?: ExtractImageMetadataPorts;
-  pageSize?: { exif?: number; coordinators?: number; searchCleanup?: number };
+  pageSize?: { exif?: number; coordinators?: number };
   coordinatorBudgetMs?: number;
-  searchCleanupBudgetMs?: number;
-  searchCleanupMaxBatches?: number;
+  searchCleanup?: {
+    pageSize?: number;
+    budgetMs?: number;
+    maxBatches?: number;
+    maxRetired?: number;
+  };
 };
 
 const failureText = (error: unknown) =>
@@ -147,12 +151,22 @@ const searchCleanupCursor = z
 
 /** Retire orphaned search documents; the cleanup drain then deletes their vectors. */
 function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
-  const pageSize = ports.pageSize?.searchCleanup ?? SEARCH_CLEANUP_PAGE;
-  const budgetMs = ports.searchCleanupBudgetMs ?? SEARCH_CLEANUP_PAGE_BUDGET_MS;
+  const pageSize = Math.max(
+    1,
+    Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
+  );
+  const budgetMs =
+    ports.searchCleanup?.budgetMs ?? SEARCH_CLEANUP_PAGE_BUDGET_MS;
   const maxBatches = Math.max(
     1,
     Math.trunc(
-      ports.searchCleanupMaxBatches ?? SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE,
+      ports.searchCleanup?.maxBatches ?? SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE,
+    ),
+  );
+  const maxRetired = Math.max(
+    1,
+    Math.trunc(
+      ports.searchCleanup?.maxRetired ?? SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE,
     ),
   );
   return {
@@ -167,8 +181,12 @@ function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
       let batches = 0;
       let nextCursor: SearchDocumentCursor | null;
       do {
+        const remainingRetire = maxRetired - retired;
         const page = await work.time("scan", () =>
-          getSearchDocumentOrphanPage(db, { cursor, pageSize }),
+          getSearchDocumentOrphanPage(db, {
+            cursor,
+            pageSize: Math.min(pageSize, remainingRetire),
+          }),
         );
         if (page.refs.length > 0) {
           retired += await work.time("retire", () =>
@@ -181,7 +199,7 @@ function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
       } while (
         nextCursor !== null &&
         batches < maxBatches &&
-        retired < SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE &&
+        retired < maxRetired &&
         performance.now() < deadline
       );
       return {

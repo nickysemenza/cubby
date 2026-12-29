@@ -724,16 +724,16 @@ async function getSearchDocumentPage(
     MAX_SEARCH_DOCUMENT_PAGE_SIZE,
   );
   const cursor = options.cursor
-    ? sql`AND ("SearchDocument"."entityKind", "SearchDocument"."entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
+    ? sql`AND ("entityKind", "entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
     : sql``;
   const result = await unwrapDb(db).execute<{
     entityKind: SearchableEntity;
     entityId: string;
   }>(sql`
-    SELECT "SearchDocument"."entityKind", "SearchDocument"."entityId"::text AS "entityId"
+    SELECT "entityKind", "entityId"::text AS "entityId"
     FROM "SearchDocument"
     WHERE ${notDeleted("SearchDocument")} ${cursor}
-      ${options.createdBefore ? sql`AND "SearchDocument"."createdAt" <= ${options.createdBefore}::timestamp` : sql``}
+      ${options.createdBefore ? sql`AND "createdAt" <= ${options.createdBefore}::timestamp` : sql``}
     -- Qualified: a bare "entityId" here names the text output column, which no
     -- index orders, so each page would sort the rest of its kind.
     ORDER BY "SearchDocument"."entityKind", "SearchDocument"."entityId"
