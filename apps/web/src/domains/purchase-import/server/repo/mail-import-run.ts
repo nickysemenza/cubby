@@ -2247,6 +2247,7 @@ async function currentExactOrderWaits(
 }
 
 const UNREADABLE_ORIGINAL = "The stored original could not be read.";
+const UNREADABLE_RETRY_SECONDS = 60 * 60;
 
 /** Tried again after an hour, then after as long as it has been unreadable, up to a day. */
 const recentlyUnreadable = sql`coalesce((
@@ -2322,9 +2323,13 @@ async function orderKeyAdmission<
     const originals = await readableOriginals(db, rows, errors);
     for (const { id } of rows)
       if (!originals.some((mail) => mail.id === id)) unreadable.add(id);
-    // When a first failure's hold ends. After a longer one, the next sweep retries.
+    // When a first failure's hold ends. After a longer one, the next sweep
+    // retries. A sweep that begins before then still leaves these Emails out.
     if (unreadable.size)
-      await wakePurchaseDiscovery("unreadable_original", "repair", 60 * 60);
+      await wakePurchaseDiscovery("unreadable_original", "repair", {
+        delaySeconds: UNREADABLE_RETRY_SECONDS,
+        at: Date.now() + UNREADABLE_RETRY_SECONDS * 1000,
+      });
     for (const [id, keys] of await transaction((tx) =>
       readEmailMailKeysForMails(tx, originals),
     ))

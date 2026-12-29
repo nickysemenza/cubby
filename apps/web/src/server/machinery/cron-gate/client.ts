@@ -15,6 +15,7 @@ import type {
   SweepClaimInput,
   SweepClaimResult,
   SweepHold,
+  SweepOutcome,
   SweepSettlement,
 } from "./rpc";
 
@@ -145,8 +146,7 @@ export async function renewCronGateSweep(
   token: string,
   leaseMs: number,
 ): Promise<SweepHold> {
-  if (!stub)
-    return { held: true, expiresAtMs: Date.now() + leaseMs, manual: false };
+  if (!stub) return { held: true, expiresAtMs: Date.now() + leaseMs };
   return retryDoCall(() => stub.renewSweep(pool, token, leaseMs), {
     maxAttempts: 2,
   });
@@ -156,12 +156,21 @@ export async function settleCronGateSweep(
   stub: CronGateRpc | null,
   pool: string,
   token: string,
-  outcome: { done: boolean; leaseMs: number },
+  outcome: SweepOutcome,
 ): Promise<SweepSettlement> {
-  if (!stub) return { held: true, more: false, manual: false };
+  if (!stub) return { held: true, more: false };
   return retryDoCall(() => stub.settleSweep(pool, token, outcome), {
     maxAttempts: 2,
   });
+}
+
+export async function pauseCronGateSweep(
+  stub: CronGateRpc | null,
+  pool: string,
+  from: string,
+): Promise<{ paused: boolean }> {
+  if (!stub) return { paused: true };
+  return retryDoCall(() => stub.pauseSweep(pool, from), { maxAttempts: 2 });
 }
 
 export async function recordCronJobOutcome(

@@ -1362,21 +1362,24 @@ async function acquireEligible(
           }
           if (observation)
             await recordEmailClassificationApplication(tx, observation.id);
+          // Fresh mail admission leaves out an Email a Mail import already
+          // holds, so a changed original also needs the full walk's recheck.
+          const changedWhileHeld =
+            current?.checksum !== checksum && Boolean(current?.runId);
           if (
             decision.classification === "related" &&
-            (session ||
-              input.reclassify ||
-              (current?.checksum !== checksum && current?.runId))
+            (session || input.reclassify || changedWhileHeld)
           )
             await publishBackgroundTasks(
               tx,
-              [
-                {
-                  kind: "maintenance.purchase-discovery",
-                  wake: "mail",
-                  requestedAt: new Date().toISOString(),
-                },
-              ],
+              (changedWhileHeld
+                ? (["mail", "repair"] as const)
+                : (["mail"] as const)
+              ).map((wake) => ({
+                kind: "maintenance.purchase-discovery",
+                wake,
+                requestedAt: new Date().toISOString(),
+              })),
               { source: "mail-classified" },
             );
           return {

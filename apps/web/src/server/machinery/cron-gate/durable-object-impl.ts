@@ -27,6 +27,7 @@ import type {
   SweepClaimInput,
   SweepClaimResult,
   SweepHold,
+  SweepOutcome,
   SweepSettlement,
 } from "./rpc";
 
@@ -146,10 +147,17 @@ const SCHEMA_SQL = [
     revivals INTEGER NOT NULL DEFAULT 0,
     revive_after_ms INTEGER NOT NULL DEFAULT 0
   )`,
+  // Messages that asked a chain for work, so a replay asks for nothing again.
+  `CREATE TABLE IF NOT EXISTS sweep_request (
+    pool TEXT NOT NULL,
+    message TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    PRIMARY KEY (pool, message)
+  )`,
 ];
 
 /** The one lease holder in a singleton sweep's pool. */
-export const SWEEP_SLOT_HOLDER_ID = "singleton";
+const SWEEP_SLOT_HOLDER_ID = "singleton";
 
 /** Work a sweep chain owes, as bits of `sweep_chain.doing` and `.wanted`. */
 const OWES_MAIL = 1;
@@ -160,6 +168,9 @@ const BEGINS_WALK = 8;
 
 /** Clock difference allowed between a repair's sender and this object. */
 const REPAIR_CLOCK_MARGIN_MS = 5_000;
+
+/** Longer than the queue takes to deliver one message for the last time. */
+const REQUEST_MEMORY_MS = 24 * 60 * 60_000;
 
 type SweepChainRow = {
   token: string;
@@ -202,6 +213,7 @@ function asJobStatus(value: string | null): "ok" | "error" | "running" | null {
  * - `cron_state`: daytime job dispatch slots and last-run status
  * - `slot_lease`: token-owned concurrency leases per pool and holder
  * - `sweep_chain`: which delivery owns a sweep chain, and what it still owes
+ * - `sweep_request`: the messages whose requests a chain has already taken on
  */
 export class CronGateDurableObjectImpl implements CronGateRpc {
   private initialized = false;
@@ -595,7 +607,6 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     const now = input.nowMs ?? Date.now();
     const chain = this.readChain(pool);
     const liveUntil = this.liveSweepLease(pool, now);
-    const manual = input.manual ? OWES_MANUAL : 0;
 
     if (chain && chain.claimed_by === input.from) {
       // An empty token marks a step its own delivery gave up on; this
@@ -612,50 +623,83 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       if (chain?.token !== input.from) return { status: "stale" };
       return this.ownSweep(pool, input, now, chain, false);
     }
-    const owes = chain ? chain.doing | chain.wanted : 0;
-    if (chain && input.ask === "repair" && this.walkCovers(chain, input.atMs))
-      return { status: "noted" };
-    if (chain && owes && liveUntil !== null) {
-      const asks =
-        input.ask === "mail"
-          ? OWES_MAIL
-          : input.ask !== "repair" && owes & OWES_FULL
-            ? 0
-            : OWES_FULL;
+    const owed = chain ? (chain.doing | chain.wanted) & ~BEGINS_WALK : 0;
+    // An older Worker's chain holds its lease under a shared token.
+    if (!owed && liveUntil !== null && input.ask !== "adopt")
+      return { status: "busy", retryAtMs: liveUntil };
+
+    const asks = this.takeRequest(pool, input, chain, owed, now);
+    if (chain && owed && liveUntil !== null) {
       this.sql.exec(
         `UPDATE sweep_chain SET wanted = ? WHERE pool = ?`,
-        chain.wanted | asks | manual,
+        chain.wanted | asks,
         pool,
       );
       return { status: "noted" };
     }
-    // An older Worker's chain holds its lease under a shared token.
-    if (liveUntil !== null && input.ask !== "adopt")
-      return { status: "busy", retryAtMs: liveUntil };
-
-    const owed = owes & (OWES_MAIL | OWES_FULL);
-    const asks = input.ask === "mail" ? OWES_MAIL : OWES_FULL;
-    const adopted = !owes && input.ask === "adopt";
+    if (!asks && !owed) return { status: "stale" };
+    // Work a lost delivery owed starts over, and this message owns it.
+    const adoptedAt = !owed && input.ask === "adopt" ? input.atMs : undefined;
+    const adopted = adoptedAt !== undefined;
     return this.ownSweep(
       pool,
       input,
       now,
       {
-        doing: adopted ? OWES_FULL | manual : 0,
-        wanted: adopted ? 0 : owed | asks | manual,
-        // An adopted walk began at a time nobody recorded, so it covers nothing.
-        walk_started_at_ms: 0,
+        doing: adopted ? asks : 0,
+        wanted: adopted ? 0 : owed | asks,
+        walk_started_at_ms: adoptedAt ?? 0,
       },
       false,
     );
   }
 
-  /** Whether a full walk that finished or still runs began after the evidence. */
-  private walkCovers(chain: SweepChainRow, atMs: number | undefined): boolean {
-    return (
-      atMs !== undefined &&
-      atMs + REPAIR_CLOCK_MARGIN_MS < this.lastWalkStart(chain)
+  /** The bits a new message adds to a chain, once however often it is delivered. */
+  private takeRequest(
+    pool: string,
+    input: SweepClaimInput,
+    chain: SweepChainRow | null,
+    owed: number,
+    now: number,
+  ): number {
+    const [taken] = [
+      ...this.sql.exec<{ message: string }>(
+        `SELECT message FROM sweep_request WHERE pool = ? AND message = ?`,
+        pool,
+        input.from,
+      ),
+    ];
+    if (taken) return 0;
+    this.sql.exec(
+      `DELETE FROM sweep_request WHERE at_ms < ?`,
+      now - REQUEST_MEMORY_MS,
     );
+    this.sql.exec(
+      `INSERT INTO sweep_request (pool, message, at_ms) VALUES (?, ?, ?)`,
+      pool,
+      input.from,
+      now,
+    );
+    const manual = input.manual ? OWES_MANUAL : 0;
+    switch (input.ask) {
+      case "mail":
+        return OWES_MAIL;
+      case "sweep":
+        // A walk that runs or waits answers it.
+        return (owed & OWES_FULL ? 0 : OWES_FULL) | manual;
+      default:
+        return chain && this.walkCovers(chain, input) ? 0 : OWES_FULL | manual;
+    }
+  }
+
+  /**
+   * Whether a full walk that finished or still runs began after the evidence.
+   * An older Worker's walk is superseded by any that began no earlier.
+   */
+  private walkCovers(chain: SweepChainRow, input: SweepClaimInput): boolean {
+    if (input.atMs === undefined) return false;
+    const margin = input.ask === "repair" ? REPAIR_CLOCK_MARGIN_MS : 0;
+    return input.atMs + margin <= this.lastWalkStart(chain);
   }
 
   private lastWalkStart(chain: SweepChainRow): number {
@@ -733,28 +777,46 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       this.liveSweepLease(pool, now) ?? 0,
     );
     this.writeLease(pool, SWEEP_SLOT_HOLDER_ID, token, expiresAtMs, now);
-    return {
-      held: true,
-      expiresAtMs,
-      manual: ((chain.doing | chain.wanted) & OWES_MANUAL) !== 0,
-    };
+    return { held: true, expiresAtMs };
+  }
+
+  async pauseSweep(
+    pool: string,
+    from: string,
+    nowMs?: number,
+  ): Promise<{ paused: boolean }> {
+    this.ensureSchema();
+    const chain = this.readChain(pool);
+    // A spent step, or a new request that quiet hours turn away.
+    if (!chain || (chain.token !== from && chain.claimed_by !== from))
+      return { paused: true };
+    const twinRuns =
+      chain.claimed_by === from &&
+      chain.token !== "" &&
+      this.liveSweepLease(pool, nowMs ?? Date.now()) !== null;
+    if (twinRuns || (chain.doing | chain.wanted) & OWES_MANUAL)
+      return { paused: false };
+    // One turn reads the bit and frees the chain, so a member either is seen
+    // here or finds no owner and starts the sweep.
+    this.freeLease(pool);
+    return { paused: true };
   }
 
   async settleSweep(
     pool: string,
     token: string,
-    outcome: { done: boolean; leaseMs: number },
+    outcome: SweepOutcome,
     nowMs?: number,
   ): Promise<SweepSettlement> {
     this.ensureSchema();
     const now = nowMs ?? Date.now();
     const chain = this.readChain(pool);
-    if (chain?.token !== token)
-      return { held: false, more: false, manual: false };
+    if (chain?.token !== token) return { held: false, more: false };
     // The full walk that just ended answered a member's request for one. What
     // else is wanted is routine and must not run overnight on its account.
     const wanted =
-      chain.doing & OWES_FULL ? chain.wanted & ~OWES_MANUAL : chain.wanted;
+      (chain.doing & OWES_FULL ? chain.wanted & ~OWES_MANUAL : chain.wanted) |
+      (outcome.mailWaits ? OWES_MAIL : 0);
     if (outcome.done)
       this.sql.exec(
         `UPDATE sweep_chain SET doing = 0, wanted = ?, walked_at_ms = ?
@@ -774,13 +836,8 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
          WHERE pool = ?`,
         pool,
       );
-      this.sql.exec(
-        `DELETE FROM slot_lease WHERE pool = ? AND holder = ?`,
-        pool,
-        SWEEP_SLOT_HOLDER_ID,
-      );
-      this.sql.exec(`DELETE FROM sweep_progress WHERE pool = ?`, pool);
-      return { held: true, more: false, manual: false };
+      this.freeLease(pool);
+      return { held: true, more: false };
     }
     this.writeLease(
       pool,
@@ -789,11 +846,16 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       now + outcome.leaseMs,
       now,
     );
-    return {
-      held: true,
-      more: outcome.done,
-      manual: (wanted & OWES_MANUAL) !== 0,
-    };
+    return { held: true, more: outcome.done };
+  }
+
+  private freeLease(pool: string): void {
+    this.sql.exec(
+      `DELETE FROM slot_lease WHERE pool = ? AND holder = ?`,
+      pool,
+      SWEEP_SLOT_HOLDER_ID,
+    );
+    this.sql.exec(`DELETE FROM sweep_progress WHERE pool = ?`, pool);
   }
 
   /**

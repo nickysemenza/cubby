@@ -2,6 +2,7 @@
  * attachment upload becomes completed; legacy checksums skip new routing; mailbox
  * identities collide; provider/auth failures become negative classifications;
  * persisted classification-only retries escalate uncertainty to Luna or lose headers. */
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq } from "drizzle-orm";
 import { seedEmailLinkDecision } from "tooling/test/shared-suggestion-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -15,6 +16,7 @@ import {
 } from "~/domains/mail/server/repo/retained-mail";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { withCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -561,6 +563,66 @@ describe("Gmail acquisition retention and replay", () => {
     expect(ledger?.subject).toBe("Synthetic notice");
     expect(JSON.stringify(ledger)).not.toContain(
       "A synthetic original message",
+    );
+  });
+  it("asks for a full repair when an original changes under the Run that imported it", async () => {
+    const party = await member();
+    const runId = await ordinaryImportRun(party);
+    const input = {
+      ledgerPartyId: party.id,
+      mailboxId: "google-one",
+      messageIds: ["changed-after-import"],
+      runId,
+      storage,
+      triage: async () => "related" as const,
+    };
+    const sent: { body: { jobKey?: string; cursor?: unknown } }[] = [];
+    const ingest = (gmail: GmailProvider) =>
+      withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (batch: Iterable<(typeof sent)[number]>) => {
+              sent.push(...batch);
+            },
+          },
+        }),
+        () => ingestGmailMessages(ctx.db, gmail, input),
+      );
+    await ingest(provider());
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ runId })
+      .where(eq(emailTable.messageId, "changed-after-import"));
+    sent.length = 0;
+    const message = await provider().getMessage("changed-after-import");
+    // The changed original is published first. Only its preview is refused.
+    await expect(
+      ingest(
+        provider({
+          getMessage: async () => ({
+            ...message,
+            payload: {
+              ...message.payload,
+              body: {
+                data: Buffer.from("A changed synthetic original").toString(
+                  "base64url",
+                ),
+              },
+            },
+          }),
+        }),
+      ),
+    ).rejects.toThrow("Email candidate original source changed");
+    // The fresh mail pass leaves out an Email a Mail import already holds.
+    expect(
+      sent.flatMap(({ body }) =>
+        body.jobKey === "purchase-discovery" ? [body.cursor] : [],
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        { wake: "mail" },
+        { wake: "repair", at: expect.any(Number) },
+      ]),
     );
   });
   it("returns an unchanged researching source for dispatch replay while completed sources stay completed", async () => {

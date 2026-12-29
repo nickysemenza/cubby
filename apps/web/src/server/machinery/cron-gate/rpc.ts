@@ -56,10 +56,12 @@ export type CronGateSlotOptions = {
  * - `continue`: run the chain's next step; `from` is the token that sent it.
  * - `mail`: admit fresh mail now.
  * - `repair`: evidence recorded at `atMs` needs a full walk that begins later.
+ *   Without `atMs` its age is unknown, so no earlier walk covers it.
  * - `sweep`: a full walk; one already running answers it.
- * - `adopt`: a continuation an older Worker sent without a token.
+ * - `adopt`: a continuation an older Worker sent without a token, for a walk
+ *   that began at `atMs`. A newer walk replaces it; without `atMs` it restarts.
  */
-export type SweepAsk = "continue" | "mail" | "repair" | "sweep" | "adopt";
+type SweepAsk = "continue" | "mail" | "repair" | "sweep" | "adopt";
 
 export type SweepClaimInput = {
   ask: SweepAsk;
@@ -90,19 +92,22 @@ export type SweepClaimResult =
   | { status: "noted" }
   /** This message's twin is still running. Try again once its lease ends. */
   | { status: "busy"; retryAtMs: number }
-  /** The chain moved past this message. */
+  /** The chain moved past this message, or a finished walk answered it. */
   | { status: "stale" };
 
-export type SweepHold =
-  | { held: true; expiresAtMs: number; manual: boolean }
-  | { held: false };
+export type SweepHold = { held: true; expiresAtMs: number } | { held: false };
+
+export type SweepOutcome = {
+  done: boolean;
+  leaseMs: number;
+  /** The walk ended with ready mail it could not admit. */
+  mailWaits?: boolean;
+};
 
 export type SweepSettlement = {
   held: boolean;
   /** The chain still owes work and expects a continuation from this token. */
   more: boolean;
-  /** A member asked for that work. */
-  manual: boolean;
 };
 
 export type CronGateJobKey = LiveScheduledJobKey;
@@ -217,9 +222,19 @@ export interface CronGateRpc {
   settleSweep(
     pool: string,
     token: string,
-    outcome: { done: boolean; leaseMs: number },
+    outcome: SweepOutcome,
     nowMs?: number,
   ): Promise<SweepSettlement>;
+  /**
+   * Ask whether quiet hours may hold back the message that `from` names. Only
+   * a member's request keeps a chain running overnight. A paused chain frees
+   * its lease and keeps what it owes for its next request.
+   */
+  pauseSweep(
+    pool: string,
+    from: string,
+    nowMs?: number,
+  ): Promise<{ paused: boolean }>;
   recordJobOutcome(
     jobKey: CronGateJobKey,
     outcome: {

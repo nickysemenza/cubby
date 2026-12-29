@@ -22,7 +22,6 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   backgroundJobLabel,
   backgroundJobMessageSchema,
-  discoveryChainCursor,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -337,6 +336,18 @@ function quietHoursRoutine(job: BackgroundJobMessage): boolean {
   return QUIET_HOURS_ROUTINE_V4_KINDS.has(job.kind);
 }
 
+/**
+ * Routine work quiet hours acknowledge unread. Purchase discovery asks
+ * CronGate first (`handleZeroDbBackgroundJob`), because a member may have
+ * joined the walk after its next step was sent.
+ */
+function quietHoursDrop(job: BackgroundJobMessage): boolean {
+  return (
+    quietHoursRoutine(job) &&
+    !(job.kind === "scheduled_job" && job.jobKey === "purchase-discovery")
+  );
+}
+
 function v4JobPriority(job: BackgroundJobMessage): number {
   switch (job.kind) {
     case "run_step":
@@ -378,19 +389,15 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
   // One drain per batch: a drain rechecks for captured writes when it ends.
   if (job.kind === "derived_drain") return job.kind;
   if (job.kind === "cloud_image_jobs") return job.kind;
+  // `purchase-discovery` is left to CronGate, which knows each message by its
+  // ID: here a replay of a finished wake would stand in for a new one.
   if (
     job.kind === "scheduled_job" &&
-    (job.jobKey === "purchase-discovery" || job.jobKey === "retention") &&
+    job.jobKey === "retention" &&
     job.cursor == null &&
     !job.manual
   )
-    return job.jobKey === "retention" ? "retention" : "purchase_discovery";
-  if (
-    job.kind === "scheduled_job" &&
-    job.jobKey === "purchase-discovery" &&
-    discoveryChainCursor.safeParse(job.cursor).data?.wake === "mail"
-  )
-    return "purchase_discovery:mail";
+    return job.jobKey;
   return null;
 }
 
@@ -403,7 +410,7 @@ async function staleRoutineBatch(batch: QueueDelivery): Promise<boolean> {
   if (r2Events.length > 0 || unparseable.length > 0) return false;
   if (v4Jobs.length === 0) return true;
   if (!quietHoursEnd()) return false;
-  return v4Jobs.every((entry) => quietHoursRoutine(entry.job));
+  return v4Jobs.every((entry) => quietHoursDrop(entry.job));
 }
 
 // A background batch wakes the bounded kernel runner; the kernel rows own
@@ -495,7 +502,7 @@ async function runQueueInvocation(
               const quietEnd = quietHoursEnd();
               const seenFreshSweeps = new Set<string>();
               for (const entry of partitioned.v4Jobs) {
-                if (quietEnd && quietHoursRoutine(entry.job)) {
+                if (quietEnd && quietHoursDrop(entry.job)) {
                   entry.message.ack();
                   continue;
                 }
@@ -522,7 +529,9 @@ async function runQueueInvocation(
                   }
                   seenFreshSweeps.add(sweepKey);
                 }
-                if (await handleZeroDbBackgroundJob(entry.job)) {
+                if (
+                  await handleZeroDbBackgroundJob(entry.job, entry.message.id)
+                ) {
                   entry.message.ack();
                   continue;
                 }

@@ -18,6 +18,7 @@ import type {
   SweepClaimInput,
   SweepClaimResult,
   SweepHold,
+  SweepOutcome,
   SweepSettlement,
 } from "./rpc";
 
@@ -103,10 +104,18 @@ export class CronGateDurableObject
   async settleSweep(
     pool: string,
     token: string,
-    outcome: { done: boolean; leaseMs: number },
+    outcome: SweepOutcome,
     nowMs?: number,
   ): Promise<SweepSettlement> {
     return this.impl.settleSweep(pool, token, outcome, nowMs);
+  }
+
+  async pauseSweep(
+    pool: string,
+    from: string,
+    nowMs?: number,
+  ): Promise<{ paused: boolean }> {
+    return this.impl.pauseSweep(pool, from, nowMs);
   }
 
   async recordJobOutcome(

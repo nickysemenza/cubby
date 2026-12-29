@@ -89,12 +89,14 @@ async function runScheduledInvocation(
             for (const jobKey of tickResult.dueJobs) {
               const staggerMinutes =
                 liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
-              await enqueueBackgroundJob(
-                { version: 4, kind: "scheduled_job", jobKey },
-                staggerMinutes > 0
-                  ? { delaySeconds: staggerMinutes * 60 }
-                  : undefined,
-              );
+              const delaySeconds = staggerMinutes * 60;
+              if (jobKey === "purchase-discovery")
+                await enqueuePurchaseDiscovery("sweep", { delaySeconds });
+              else
+                await enqueueBackgroundJob(
+                  { version: 4, kind: "scheduled_job", jobKey },
+                  { delaySeconds },
+                );
             }
             // The wake takes over what the lost walk owed, mail or full.
             if (tickResult.lostDiscovery)

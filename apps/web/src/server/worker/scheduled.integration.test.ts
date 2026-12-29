@@ -69,7 +69,12 @@ it("delegates daytime cron ticks to CronGateDO and enqueues each due job once", 
   vi.stubGlobal(Symbol.for("cubby.test.admission-clock-offset"), 0);
   vi.useFakeTimers({ toFake: ["Date"], now: daytime });
   const tick = vi.fn(async () => ({
-    dueJobs: ["shop-sync", "mailbox-discovery", "calendar-sync"],
+    dueJobs: [
+      "shop-sync",
+      "mailbox-discovery",
+      "calendar-sync",
+      "purchase-discovery",
+    ],
   }));
   const sent: unknown[] = [];
   await handleScheduledInvocation(
@@ -84,6 +89,13 @@ it("delegates daytime cron ticks to CronGateDO and enqueues each due job once", 
       jobKey: "mailbox-discovery",
     }),
     expect.objectContaining({ kind: "scheduled_job", jobKey: "calendar-sync" }),
+    // Told apart from an older Worker's bare message, which may be a repair.
+    {
+      version: 4,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      cursor: { wake: "sweep" },
+    },
   ]);
 });
 

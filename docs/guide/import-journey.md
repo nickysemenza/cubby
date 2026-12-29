@@ -135,6 +135,12 @@ If a walk is already running, CronGate remembers what arrived. The next
 step checks for ready mail, and another walk covers evidence that arrived
 after the current walk began.
 
+When every Mail import slot stays full, the walk goes on without the mail
+that waits and asks for another full pass half an hour after it ends. An
+unreadable original is tried again an hour after it fails. Overnight, a walk
+pauses unless a member asked for one with **Run now**; the morning walk takes
+over what it left.
+
 Daytime purchase discovery admits retained Emails whose relevance classifier
 still owes a verdict. The Reclassify Run uses the current checksum and reads
 stored Answers before requesting a model call. It admits up to 32 new classifier

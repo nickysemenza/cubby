@@ -10,21 +10,18 @@ import {
 } from "vite-plus/test";
 
 import { quietHoursEnd } from "~/lib/household-date";
-import { withCfEnv } from "~/server/cf-env";
 import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import type { CronGateRpc } from "~/server/machinery/cron-gate/rpc";
-import { mockWhereDatabase } from "~/server/testing/mock-db";
 import {
   DISCOVERY_REPAIR_DELAY_SECONDS,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
+import { handleQueueInvocation } from "~/server/worker/queue";
 import type {
   DirectPageClaim,
   DirectPageResult,
 } from "~/server/workflows/background-tasks/direct-page";
-
-import { executeBackgroundJobV4 } from "./dispatch-v4";
 
 const { admitStart, discoverPurchases } = vi.hoisted(() => ({
   admitStart: vi.fn(async () => {}),
@@ -78,6 +75,8 @@ const request = (
 });
 const MAIL = () => request({ wake: "mail" });
 const repairAt = (at: number) => request({ wake: "repair", at });
+/** The daily start this Worker's cron sends. An older one sent `request()`. */
+const START = () => request({ wake: "sweep" });
 
 type Delivery = {
   id: string;
@@ -88,10 +87,10 @@ type Delivery = {
 };
 
 /**
- * The real dispatcher and gate SQL over a simulated queue: at-least-once
- * delivery, four attempts, and quiet hours dropping routine messages.
+ * The real queue handler, dispatcher and gate SQL over a simulated queue:
+ * at-least-once delivery and four attempts.
  */
-function simulate(options: { firstPageMs?: number } = {}) {
+function simulate(options: { firstPageMs?: number; pages?: number } = {}) {
   const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
   const walks: number[][] = [];
   const mailPasses: number[] = [];
@@ -99,6 +98,7 @@ function simulate(options: { firstPageMs?: number } = {}) {
   const deadLettered: BackgroundJobMessage[] = [];
   const deliveries: Delivery[] = [];
   const stats = { active: 0, peak: 0 };
+  const pageCount = options.pages ?? PAGES;
   let sent = 0;
   let sendFailures = 0;
   let firstPageMs = options.firstPageMs ?? PAGE_MS;
@@ -138,18 +138,12 @@ function simulate(options: { firstPageMs?: number } = {}) {
     onPage(page, current);
     await work(PAGE_MS);
     await claim.renew();
-    return page + 1 >= PAGES
+    return page + 1 >= pageCount
       ? { cursor: null, done: true }
       : { cursor: { phase: "shipments", after: page + 1 }, done: false };
   });
 
   const deliver = async (delivery: Delivery): Promise<void> => {
-    if (
-      quietHoursEnd() &&
-      delivery.body.kind === "scheduled_job" &&
-      !delivery.body.manual
-    )
-      return;
     current = delivery;
     deliveries.push(delivery);
     const never = new Promise<never>(() => {});
@@ -166,9 +160,12 @@ function simulate(options: { firstPageMs?: number } = {}) {
       claimSweep: (...args) => reach(() => gate.claimSweep(...args)),
       renewSweep: (...args) => reach(() => gate.renewSweep(...args)),
       settleSweep: (...args) => reach(() => gate.settleSweep(...args)),
+      pauseSweep: (...args) => reach(() => gate.pauseSweep(...args)),
       recordJobOutcome: async () => {},
     };
     const env = fromPartial<Env>({
+      CF_VERSION_METADATA: { id: "synthetic" },
+      HYPERDRIVE_BACKGROUND: { connectionString: "postgres://synthetic" },
       CRON_GATE: {
         idFromName: () => fromPartial({}),
         get: () => fromPartial(stub),
@@ -189,16 +186,27 @@ function simulate(options: { firstPageMs?: number } = {}) {
         },
       },
     });
-    let retrySeconds: number | null;
-    try {
-      const deferral = await withCfEnv(env, () =>
-        executeBackgroundJobV4(mockWhereDatabase(), delivery.body, delivery.id),
-      );
-      retrySeconds = deferral?.retryInSeconds ?? null;
-    } catch {
-      retrySeconds = 60;
-    }
-    if (retrySeconds !== null) redeliver(delivery, retrySeconds);
+    const retry = vi.fn();
+    const ack = vi.fn();
+    await handleQueueInvocation(
+      {
+        queue: "cubby-background",
+        messages: [
+          {
+            id: delivery.id,
+            attempts: delivery.attempt,
+            body: delivery.body,
+            ack,
+            retry,
+          },
+        ],
+      },
+      env,
+      { waitUntil: () => {} },
+    );
+    expect(ack.mock.calls.length + retry.mock.calls.length).toBe(1);
+    if (retry.mock.calls.length)
+      redeliver(delivery, retry.mock.calls[0]![0].delaySeconds);
   };
   const redeliver = (delivery: Delivery, seconds: number) => {
     if (delivery.attempt >= 4) {
@@ -253,9 +261,14 @@ function simulate(options: { firstPageMs?: number } = {}) {
 
 const EVERY_PAGE = Array.from({ length: PAGES }, (_, page) => page);
 
-// The heartbeat's lazy import must settle before the clock is simulated.
+// The handler's lazy imports must settle before the clock is simulated.
 beforeAll(async () => {
-  await import("~/server/lib/effect-runtime");
+  await Promise.all([
+    import("~/server/lib/effect-runtime"),
+    import("~/server/db"),
+    import("~/server/db/freshness/client"),
+    import("./dispatch-v4"),
+  ]);
 });
 beforeEach(() => {
   vi.useFakeTimers();
@@ -270,7 +283,7 @@ afterEach(() => {
 describe("purchase discovery ownership", () => {
   it("keeps one walk through a first page of 127s when mail arrives at 92s", async () => {
     const sim = simulate({ firstPageMs: 127_000 });
-    sim.send(request());
+    sim.send(START());
     sim.at(92, () => sim.send(MAIL()));
     await sim.minutes(10);
     expect(sim.stats.peak).toBe(1);
@@ -282,8 +295,8 @@ describe("purchase discovery ownership", () => {
 
   it("runs two starts that arrive together as one walk", async () => {
     const sim = simulate();
-    sim.send(request());
-    sim.send(request());
+    sim.send(START());
+    sim.send(START());
     await sim.minutes(10);
     expect(sim.stats.peak).toBe(1);
     expect(sim.walks).toEqual([EVERY_PAGE]);
@@ -291,7 +304,7 @@ describe("purchase discovery ownership", () => {
 
   it("drops messages replayed at once or after their step moved on", async () => {
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     // Replay each delivery at once and again after its step has moved on.
     sim.at(1, () => {
       const replay = () => {
@@ -317,7 +330,7 @@ describe("purchase discovery ownership", () => {
     ["after its handoff", 1],
   ])("recovers a delivery killed %s", async (_, handedOff) => {
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     let killed = false;
     sim.onPage((page, delivery) => {
       if (killed || page !== 4 + handedOff) return;
@@ -339,7 +352,7 @@ describe("purchase discovery ownership", () => {
   it("retries the same step when its continuation cannot be queued", async () => {
     const sim = simulate();
     sim.failSends(1);
-    sim.send(request());
+    sim.send(START());
     // A wake during the wait must not start the walk over beside the retry.
     sim.at(30, () => sim.send(MAIL()));
     await sim.minutes(15);
@@ -352,7 +365,7 @@ describe("purchase discovery ownership", () => {
 
   it("stops an owner the gate no longer knows, without a second handoff", async () => {
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     let cut = false;
     sim.onPage((page, delivery) => {
       if (cut || page !== 4) return;
@@ -381,7 +394,7 @@ describe("purchase discovery ownership", () => {
 
   it("does no work without the gate, then resumes when it answers", async () => {
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     let failed = 0;
     sim.onPage((page, delivery) => {
       if (page === 2 && failed++ === 0) delivery.gateDown = true;
@@ -396,14 +409,14 @@ describe("purchase discovery ownership", () => {
   it("leaves a cut-off walk to the morning and drops nothing it owed", async () => {
     vi.setSystemTime(new Date("2026-06-16T05:59:30Z")); // 22:59:30
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     sim.at(5, () => sim.send(repairAt(Date.now())));
     await sim.minutes(30);
     const evening = sim.walks.flat().length;
     expect(evening).toBeLessThan(PAGES);
     expect(sim.stats.active).toBe(0);
     vi.setSystemTime(new Date("2026-06-16T14:00:00Z")); // 07:00
-    sim.send(request());
+    sim.send(START());
     await sim.minutes(10);
     expect(sim.walks).toHaveLength(2);
     expect(sim.walks[1]).toEqual(EVERY_PAGE);
@@ -413,7 +426,7 @@ describe("purchase discovery ownership", () => {
   it("carries a member's request through quiet hours, even one made mid-walk", async () => {
     vi.setSystemTime(new Date("2026-06-16T05:59:20Z")); // 22:59:20
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     sim.at(8, () => sim.send(request(undefined, true)));
     await sim.minutes(10);
     expect(sim.walks).toEqual([EVERY_PAGE]);
@@ -426,7 +439,7 @@ describe("purchase discovery ownership", () => {
     "keeps a %s wake that lands during the final check",
     async (wake, walks, mailPasses) => {
       const sim = simulate();
-      sim.send(request());
+      sim.send(START());
       sim.onPage((page) => {
         if (page === PAGES - 1 && sim.walks.length === 1)
           // The gate hears it while the last page is still looking.
@@ -487,7 +500,7 @@ describe("purchase discovery ownership", () => {
 
   it("wakes a walk whose message was lost, again after a second loss", async () => {
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     sim.onPage((page, delivery) => {
       // Killed on a chain whose message the queue never delivers again.
       if (page === 4) delivery.dead = true;
@@ -535,7 +548,7 @@ describe("purchase discovery ownership", () => {
   it("leaves routine work for the morning after a member's walk ends at night", async () => {
     vi.setSystemTime(new Date("2026-06-16T05:58:56Z")); // 22:58:56
     const sim = simulate();
-    sim.send(request());
+    sim.send(START());
     // Both land in the walk's last step, with no later claim to sort them out.
     sim.onPage((page) => {
       if (page !== PAGES - 1 || sim.walks.length > 1) return;
@@ -547,7 +560,7 @@ describe("purchase discovery ownership", () => {
     await sim.minutes(30);
     expect(sim.walks).toEqual([EVERY_PAGE]);
     vi.setSystemTime(new Date("2026-06-16T14:00:00Z")); // 07:00
-    sim.send(request());
+    sim.send(START());
     await sim.minutes(10);
     expect(sim.walks).toEqual([EVERY_PAGE, EVERY_PAGE]);
     await sim.idle();
@@ -572,11 +585,146 @@ describe("purchase discovery ownership", () => {
     await sim.gate.acquireSlot(POOL, "singleton", "sweep-chain", {
       leaseMs: 60_000,
     });
-    sim.send(request({ phase: "shipments", after: 3 }));
-    sim.send(request({ phase: "shipments", after: 7 }));
+    const sweepStartedAt = new Date(Date.now() - 60_000).toISOString();
+    sim.send(request({ phase: "shipments", after: 3, sweepStartedAt }));
+    sim.send(request({ phase: "shipments", after: 7, sweepStartedAt }));
     await sim.minutes(10);
     expect(sim.stats.peak).toBe(1);
     expect(sim.walks).toEqual([EVERY_PAGE.slice(3)]);
+    await sim.idle();
+  });
+
+  it.each([
+    ["finished in one message", 1],
+    ["finished across handoffs", PAGES],
+  ])("drops a start's twin once its walk %s", async (_, pages) => {
+    const sim = simulate({ pages });
+    sim.send(START());
+    sim.at(1, () => sim.redeliver(sim.deliveries[0]!, 0));
+    await sim.minutes(20);
+    // A replay later still, when nothing runs.
+    sim.redeliver(sim.deliveries[0]!, 0);
+    await sim.minutes(20);
+    expect(sim.stats.peak).toBe(1);
+    expect(sim.walks).toHaveLength(1);
+    expect(sim.deadLettered).toEqual([]);
+    await sim.idle();
+  });
+
+  it("drops the replay of a start that joined another walk", async () => {
+    const sim = simulate();
+    sim.send(START());
+    sim.at(20, () => sim.send(START()));
+    await sim.minutes(10);
+    const joined = sim.deliveries.findLast(
+      ({ body }) =>
+        body.kind === "scheduled_job" &&
+        (body.cursor as { wake?: string }).wake === "sweep",
+    )!;
+    sim.redeliver(joined, 0);
+    await sim.minutes(10);
+    expect(sim.walks).toEqual([EVERY_PAGE]);
+  });
+
+  it("walks again for an older Worker's bare wake, whose evidence has no time", async () => {
+    const sim = simulate();
+    sim.send(START());
+    // It may be a vendor edit about records this walk is already past.
+    sim.at(30, () => sim.send(request()));
+    // This Worker's own start asks for nothing the running walk leaves out.
+    sim.at(31, () => sim.send(START()));
+    await sim.minutes(15);
+    expect(sim.walks).toEqual([EVERY_PAGE, EVERY_PAGE]);
+    await sim.idle();
+  });
+
+  it.each([
+    ["that a newer walk has passed", true, 1],
+    ["with no start time", false, 2],
+  ])("does not adopt an older Worker's cursor %s", async (_, dated, walks) => {
+    const sim = simulate();
+    const sweepStartedAt = new Date(Date.now() - 60 * 60_000).toISOString();
+    sim.send(START());
+    await sim.minutes(5);
+    sim.send(
+      request({
+        phase: "shipments",
+        after: 9,
+        ...(dated ? { sweepStartedAt } : {}),
+      }),
+    );
+    await sim.minutes(10);
+    // Never the old position, whose last page would write the old times.
+    expect(sim.walks).toEqual(Array.from({ length: walks }, () => EVERY_PAGE));
+    await sim.idle();
+  });
+
+  it("runs a member's request that joins after the last daytime handoff", async () => {
+    vi.setSystemTime(new Date("2026-06-16T05:59:50Z")); // 22:59:50
+    const sim = simulate();
+    sim.send(START());
+    let joined: string | undefined;
+    vi.spyOn(sim.gate, "renewSweep").mockImplementation(
+      async (pool, token, leaseMs, nowMs) => {
+        const held = await CronGateDurableObjectImpl.prototype.renewSweep.call(
+          sim.gate,
+          pool,
+          token,
+          leaseMs,
+          nowMs,
+        );
+        // The handoff's own lease is the long one; ask right behind it.
+        if (leaseMs > 60_000 && quietHoursEnd() && !joined)
+          ({ status: joined } = await sim.gate.claimSweep(pool, {
+            ask: "sweep",
+            from: "synthetic-member-request",
+            token: "synthetic-member",
+            leaseMs: 60_000,
+            manual: true,
+          }));
+        return held;
+      },
+    );
+    await sim.minutes(10);
+    expect(joined).toBe("noted");
+    expect(sim.walks).toEqual([EVERY_PAGE]);
+    await sim.idle();
+  });
+
+  it.each([
+    ["a step's continuation", 0],
+    ["a start that failed", 1],
+  ])(
+    "gives a member the sweep when quiet hours held %s back",
+    async (_, failures) => {
+      vi.setSystemTime(new Date("2026-06-16T05:59:50Z")); // 22:59:50
+      const sim = simulate();
+      sim.failSends(failures);
+      sim.send(START());
+      // Well inside the lease the held message left behind.
+      sim.at(100, () => sim.send(request(undefined, true)));
+      await sim.minutes(10);
+      expect(quietHoursEnd()).not.toBeNull();
+      expect(sim.walks).toHaveLength(2);
+      expect(sim.walks[1]).toEqual(EVERY_PAGE);
+      await sim.idle();
+    },
+  );
+
+  it("keeps a member's request with a walk that was lost", async () => {
+    const sim = simulate();
+    sim.send(START());
+    sim.at(8, () => sim.send(request(undefined, true)));
+    sim.onPage((page, delivery) => {
+      if (page === 4) delivery.dead = true;
+    });
+    await sim.minutes(20);
+    sim.onPage(() => {});
+    vi.setSystemTime(new Date("2026-06-16T05:59:45Z")); // 22:59:45
+    sim.send(MAIL());
+    await sim.minutes(10);
+    expect(quietHoursEnd()).not.toBeNull();
+    expect(sim.walks.at(-1)).toEqual(EVERY_PAGE);
     await sim.idle();
   });
 });

@@ -15,7 +15,6 @@ import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations
 import { gmailOAuthConfigured } from "~/domains/purchase-import/server/repo/gmail/provider";
 import {
   hasEmailReadyForMailImport,
-  hasMailImportRunCapacity,
   importPendingEmails,
   pendingAdmissionCursor,
   retainedAdmissionCursor,
@@ -46,7 +45,7 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
-  wakePurchaseDiscovery,
+  enqueuePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
 import type {
   DirectPageClaim,
@@ -570,6 +569,18 @@ async function runConvergencePhase(
 }
 
 /**
+ * Ask again once Mail import slots may have freed. The page fails, and so runs
+ * again, when the queue does not take it: nothing else records what is owed.
+ */
+async function retryWhenSlotsFree(wake: "mail" | "repair"): Promise<void> {
+  const queued = await enqueuePurchaseDiscovery(wake, {
+    delaySeconds: MAIL_CAPACITY_RETRY_SECONDS,
+  });
+  if (!queued)
+    throw new Error("Could not queue the Mail import capacity retry.");
+}
+
+/**
  * One page of a fresh mail wake: the newest-first pass alone, waiting a while
  * for a free Mail import slot. Every other phase is left to a full sweep.
  */
@@ -595,11 +606,7 @@ async function admitFreshMail(
   if (!mail.capacityReached)
     return { next: { ...cursor, pending, capacityWaits: 0 }, errors };
   if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS) {
-    await wakePurchaseDiscovery(
-      "mail_capacity_full",
-      "mail",
-      MAIL_CAPACITY_RETRY_SECONDS,
-    );
+    await retryWhenSlotsFree("mail");
     return { next: null, errors };
   }
   return {
@@ -619,7 +626,12 @@ export async function discoverPurchases(
   db: Database,
   raw: PageJson | null,
   claim: DirectPageClaim,
-): Promise<DirectPageResult> {
+): Promise<
+  DirectPageResult & {
+    /** The walk is over, but ready mail still waits for its own pass. */
+    mailWaits?: boolean;
+  }
+> {
   let cursor = discoveryCursor.parse(raw ?? {});
   if (raw === null && cursor.sweepStartedAt === null) {
     const now = new Date();
@@ -778,13 +790,10 @@ export async function discoverPurchases(
       }
       case "browser_evidence": {
         await expireBrowserEvidenceApprovals(db);
-        if (
-          cursor.deferredMail &&
-          gmailOAuthConfigured() &&
-          (await hasEmailReadyForMailImport(db)) &&
-          (await hasMailImportRunCapacity(db))
-        )
-          return page(startPhase("pending_emails", false, sweep));
+        // The recheck stopped for want of a slot. It also covers mail tried
+        // before, which no fresh mail wake looks at.
+        if (cursor.deferredMail && gmailOAuthConfigured())
+          await retryWhenSlotsFree("repair");
         if (cursor.sweepStartedAt) {
           const now = new Date();
           const prev = await readDiscoveryWatermark(db);
@@ -805,11 +814,10 @@ export async function discoverPurchases(
         // Mail stored after this look sends its own wake, which the gate keeps.
         sweep.mailWanted ||= cursor.deferredMail;
         await admitStoredMail();
-        return page(
-          sweep.mailWanted
-            ? { ...startPhase("pending_emails"), mailOnly: true }
-            : null,
-        );
+        return {
+          ...page(null),
+          ...(sweep.mailWanted ? { mailWaits: true } : {}),
+        };
       }
       default: {
         const unreachable: never = cursor.phase;

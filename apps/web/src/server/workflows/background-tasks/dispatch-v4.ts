@@ -19,12 +19,13 @@ import {
   getCronGateStub,
   recordCronJobOutcome,
   releaseCronGateSlot,
+  pauseCronGateSweep,
   renewCronGateSweep,
   settleCronGateSweep,
 } from "~/server/machinery/cron-gate/client";
 import type {
   CronGateJobKey,
-  SweepAsk,
+  SweepClaimInput,
   SweepClaimResult,
 } from "~/server/machinery/cron-gate/rpc";
 import {
@@ -696,7 +697,6 @@ function holdDiscoveryStep(
     if (!hold.held) controller.abort(new SweepOwnershipLostError());
     else ownedUntil = hold.expiresAtMs;
     signal.throwIfAborted();
-    return hold.held && hold.manual;
   };
   /** Run `work` under a heartbeat that has stopped by the time this returns. */
   const whileOwned = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -729,29 +729,46 @@ function holdDiscoveryStep(
   return { claim, extend, whileOwned };
 }
 
+type DiscoveryDelivery = { manual: boolean; messageId?: string };
+
+/** What a `purchase-discovery` message asks CronGate for, and by what name. */
+function discoveryRequest(
+  cursor: PageJson | null,
+  { manual, messageId = crypto.randomUUID() }: DiscoveryDelivery,
+): Pick<SweepClaimInput, "ask" | "from" | "atMs"> {
+  const { chain, wake, at, sweepStartedAt } =
+    discoveryChainCursor.safeParse(cursor ?? {}).data ?? {};
+  if (chain) return { ask: "continue", from: chain };
+  const from = messageId;
+  if (wake) return { ask: wake, from, atMs: at };
+  // An older Worker's bare message may be a repair, so a running walk does not
+  // answer it. Only a member's request is certain to be a plain start.
+  if (cursor === null) return { ask: manual ? "sweep" : "repair", from };
+  return {
+    ask: "adopt",
+    from,
+    atMs: sweepStartedAt ? Date.parse(sweepStartedAt) : undefined,
+  };
+}
+
 /**
  * Run the next step of the one `purchase-discovery` chain. `CronGateDO` lets
- * exactly one message claim each step (`claimSweep`), so a wake, a replay or
- * an outdated continuation never walks beside it.
+ * exactly one message claim each step (`claimSweep`) and alone records what
+ * the chain owes and for whom. The cursor holds only the walk's position.
  */
 async function runPurchaseDiscovery(
   db: Database,
   messageCursor: PageJson | null,
-  delivery: { manual: boolean; messageId?: string },
+  delivery: DiscoveryDelivery,
 ): Promise<BackgroundJobDeferral | undefined> {
   const gate = getCronGateStub();
-  const parsed = discoveryChainCursor.safeParse(messageCursor ?? {});
-  const { chain, wake, at } = parsed.success ? parsed.data : {};
-  const ask = chain
-    ? "continue"
-    : (wake ?? (messageCursor === null ? "sweep" : "adopt"));
+  const request = discoveryRequest(messageCursor, delivery);
+  const { ask } = request;
   const token = crypto.randomUUID();
   const owned = await claimCronGateSweep(gate, DISCOVERY_POOL, {
-    ask,
-    from: chain ?? delivery.messageId ?? crypto.randomUUID(),
+    ...request,
     token,
     leaseMs: SWEEP_SLOT_LEASE_MS,
-    atMs: at,
     manual: delivery.manual,
     progress: cursorProgress(messageCursor),
   });
@@ -771,11 +788,7 @@ async function runPurchaseDiscovery(
   }
 
   const step = holdDiscoveryStep(db, gate, token, owned.expiresAtMs);
-  const sendNext = async (
-    cursor: PageJson | null,
-    manual: boolean,
-    delaySeconds = 0,
-  ) => {
+  const sendNext = async (cursor: PageJson | null, delaySeconds = 0) => {
     const position =
       cursor && typeof cursor === "object" && !Array.isArray(cursor)
         ? cursor
@@ -786,12 +799,12 @@ async function runPurchaseDiscovery(
         kind: "scheduled_job",
         jobKey: "purchase-discovery",
         cursor: { ...position, chain: token },
-        ...(manual ? { manual: true } : {}),
       },
       delaySeconds > 0 ? { delaySeconds } : undefined,
     );
     if (!sent) throw new Error("Could not queue the next discovery page.");
   };
+  let mailWaits = false;
   try {
     const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
       if (cursor === null) {
@@ -801,28 +814,29 @@ async function runPurchaseDiscovery(
         if (await admitDailyQuestions(db))
           await enqueueBackgroundJob({ version: 4, kind: "push_deliver" });
       }
-      return discoverPurchases(db, cursor, claim);
+      const page = await discoverPurchases(db, cursor, claim);
+      mailWaits = page.mailWaits === true;
+      return page;
     };
     const { next } = await step.whileOwned(() =>
       runSweepPages(
-        discoveryStepCursor(messageCursor, ask, owned),
+        discoveryStepCursor(messageCursor, owned),
         step.claim,
         runPage,
         { passName: "purchase.discovery", respectQuietHours: !owned.manual },
       ),
     );
     if (next) {
-      const manual = await step.extend(
-        next.delaySeconds * 1000 + DISCOVERY_HANDOFF_LEASE_MS,
-      );
-      await sendNext(next.cursor, owned.manual || manual, next.delaySeconds);
+      await step.extend(next.delaySeconds * 1000 + DISCOVERY_HANDOFF_LEASE_MS);
+      await sendNext(next.cursor, next.delaySeconds);
       return undefined;
     }
     const settled = await settleCronGateSweep(gate, DISCOVERY_POOL, token, {
       done: true,
       leaseMs: DISCOVERY_HANDOFF_LEASE_MS,
+      mailWaits,
     });
-    if (settled.more) await sendNext(null, settled.manual);
+    if (settled.more) await sendNext(null);
     return undefined;
   } catch (error) {
     if (error instanceof SweepOwnershipLostError) {
@@ -845,10 +859,9 @@ async function runPurchaseDiscovery(
 /** Where a claimed step starts: `null` begins a full walk. */
 function discoveryStepCursor(
   messageCursor: PageJson | null,
-  ask: SweepAsk,
   owned: Extract<SweepClaimResult, { status: "owned" }>,
 ): PageJson | null {
-  if (owned.restart || (ask !== "continue" && ask !== "adopt"))
+  if (owned.restart)
     return owned.full ? null : { phase: "pending_emails", mailOnly: true };
   if (
     !messageCursor ||
@@ -895,13 +908,48 @@ function makeDirectClaim(db: Database): DirectPageClaim {
 }
 
 /**
+ * Whether quiet hours hold back a `purchase-discovery` message. CronGate knows
+ * if a member waits for its walk, even one who asked after it was sent.
+ */
+async function pausedOvernight(
+  message: Extract<BackgroundJobMessage, { kind: "scheduled_job" }>,
+  messageId: string | undefined,
+): Promise<boolean> {
+  if (quietHoursEnd() === null || message.manual) return false;
+  const { from } = discoveryRequest(message.cursor ?? null, {
+    manual: false,
+    messageId,
+  });
+  try {
+    const { paused } = await pauseCronGateSweep(
+      getCronGateStub(),
+      DISCOVERY_POOL,
+      from,
+    );
+    return paused;
+  } catch (error) {
+    // The step's own claim asks the gate again, and its delivery retries.
+    log.warn("purchase discovery could not ask for a pause", {
+      error: getErrorMessage(error),
+    });
+    return false;
+  }
+}
+
+/**
  * Handles v4 background jobs that require NO Postgres connection (e.g.,
  * `calendar_invalidate`), preventing unnecessary Neon wakeups (ADR 0036).
  * Returns `true` if the message was handled without opening Postgres.
  */
 export async function handleZeroDbBackgroundJob(
   message: BackgroundJobMessage,
+  messageId?: string,
 ): Promise<boolean> {
+  if (
+    message.kind === "scheduled_job" &&
+    message.jobKey === "purchase-discovery"
+  )
+    return pausedOvernight(message, messageId);
   if (message.kind !== "calendar_invalidate") return false;
   const state = await calendarFeedStateFor(message.origin);
   await state.markDirty(message.reason);
