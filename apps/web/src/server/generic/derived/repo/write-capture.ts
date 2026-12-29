@@ -362,8 +362,9 @@ export async function assertSourceRevisionCommitFence(
 
 /**
  * Which source-revision checks guard a publish:
- * - `"full"` (default): full table digests, broad sentinels, captured rows, and
- *   non-blocking source-table advisory locks (plus optional `trackDrainXmin`).
+ * - `"full"` (default): full table digests, broad sentinels, captured rows (at
+ *   capture), and non-blocking source-table advisory locks (plus optional
+ *   `trackDrainXmin`).
  * - `"drain_xmin"`: only tracks `"DerivedDrain".xmin`, allowing uncontended
  *   sweeps to finish while source writes queue for the next drain.
  * - `"lease_only"`: no-op fence for sweeps holding and renewing the drain lease.
@@ -379,8 +380,6 @@ export type SourceRevisionFenceMode = "full" | "drain_xmin" | "lease_only";
 export type SourceRevisionFence = {
   /** Which freshness checks apply to this fence. */
   readonly mode: SourceRevisionFenceMode;
-  /** Exact captured source rows `(compute, entityId, version)` read before compute. */
-  readonly capturedRows: readonly CapturedSourceRow[];
   /** Contributing `table:<TableName>` compute keys read by the declaration. */
   readonly tableComputes: readonly string[];
   /** Per-table deterministic `(entityId, version)` digest & row count observed before compute. */
@@ -397,9 +396,10 @@ export type SourceRevisionFence = {
   readonly trackDrainXmin: boolean;
   readonly drainRowXmin: string | null;
   /**
-   * A captured row or broad baseline had already advanced when this was read.
-   * Versions never go back, and only the drain lease's holder deletes captured
-   * rows, so no publication under this fence can pass: skip its preparation.
+   * A captured row or broad baseline had already advanced when this was read,
+   * so `isSourceRevisionFresh` always refuses it: skip its preparation. When
+   * false, an unchanged digest proves no captured row has advanced since: both
+   * came from one snapshot, and the digest covers every captured row's version.
    */
   readonly staleAtCapture: boolean;
 };
@@ -453,7 +453,7 @@ async function readDrainRowXminForShareNowait(
 async function readSourceRevisions(
   db: RepositoryQueryInput,
   computes: readonly string[],
-  capturedRows: readonly CapturedSourceRow[],
+  capturedRows: readonly CapturedSourceRow[] = [],
 ) {
   const seenRows = capturedRows.map(({ compute, entityId, version }) => ({
     compute,
@@ -522,7 +522,6 @@ export async function captureSourceRevisionFence(
   if (mode === "lease_only") {
     return {
       mode,
-      capturedRows: [],
       tableComputes: [],
       tableDigests: {},
       broadSentinelVersions: {},
@@ -534,7 +533,6 @@ export async function captureSourceRevisionFence(
   if (mode === "drain_xmin") {
     return {
       mode,
-      capturedRows: [],
       tableComputes: [],
       tableDigests: {},
       broadSentinelVersions: {},
@@ -558,7 +556,6 @@ export async function captureSourceRevisionFence(
   if (!computes.length) {
     return {
       mode,
-      capturedRows: [],
       tableComputes: [],
       tableDigests: {},
       broadSentinelVersions: {},
@@ -593,7 +590,6 @@ export async function captureSourceRevisionFence(
   }
   return {
     mode,
-    capturedRows: relevantCapturedRows,
     tableComputes: computes,
     tableDigests,
     broadSentinelVersions,
@@ -607,7 +603,8 @@ export async function captureSourceRevisionFence(
  * Inside a publish transaction, verify via lock-free MVCC reads (never locking
  * `DerivedDirtyTarget` ahead of domain tables, avoiding lock inversion with
  * `Recipe` and other source tables) that:
- * 1. No explicitly captured source row advanced past its observed `version`,
+ * 1. No explicitly captured source row had advanced past its observed `version`
+ *    when the fence was captured (the digest in 3 catches any later advance),
  * 2. No contributing table's broad sentinel advanced past its baseline,
  * 3. Every contributing table's exact `(entityId, version)` digest is unchanged
  *    (catching newly inserted narrow rows, previously absent broad sentinels,
@@ -620,6 +617,7 @@ export async function isSourceRevisionFresh(
   tx: RepositoryQueryInput,
   fence: SourceRevisionFence,
 ): Promise<boolean> {
+  if (fence.staleAtCapture) return false;
   if (fence.mode === "lease_only") return true;
   if (fence.mode === "drain_xmin") {
     const currentDrainXmin = await readDrainRowXmin(tx);
@@ -631,12 +629,7 @@ export async function isSourceRevisionFresh(
   }
 
   if (fence.tableComputes.length > 0) {
-    const { rows, capturedAdvanced } = await readSourceRevisions(
-      tx,
-      fence.tableComputes,
-      fence.capturedRows,
-    );
-    if (capturedAdvanced) return false;
+    const { rows } = await readSourceRevisions(tx, fence.tableComputes);
     const currentByCompute = new Map(rows.map((row) => [row.compute, row]));
     for (const compute of fence.tableComputes) {
       const expected = fence.tableDigests[compute] ?? {

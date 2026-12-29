@@ -29,6 +29,7 @@ import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
   captureSourceRevisionFence,
+  deleteCapturedWrites,
   DERIVED_SOURCE_LOCK_PREFIX,
   DrainLeaseLost,
   drainLeaseRemainingMs,
@@ -354,6 +355,14 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
           ids: [DERIVED_BROAD_ENTITY_ID],
         });
       expect(await isSourceRevisionFresh(ctx.db, fresh)).toBe(false);
+      const stale = await captureSourceRevisionFence(
+        ctx.db,
+        ["Project"],
+        capturedRows,
+        broadBaseline,
+      );
+      expect(stale.staleAtCapture).toBe(true);
+      expect(await isSourceRevisionFresh(ctx.db, stale)).toBe(false);
 
       let prepared = 0;
       const computes = {
@@ -399,6 +408,24 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       });
     },
   );
+
+  it("refuses a fence once its captured row is deleted, and after it is written again", async () => {
+    const item = await project("deleted and rewritten");
+    await drainAll();
+    await updateProjectCost(item.id, 200);
+    const capturedRows = await readCapturedWrites(ctx.db, 100);
+    const fence = await captureSourceRevisionFence(
+      ctx.db,
+      ["Project"],
+      capturedRows,
+      await readBroadSentinelVersions(ctx.db),
+    );
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(true);
+    await deleteCapturedWrites(ctx.db, capturedRows, async () => {});
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+    await updateProjectCost(item.id, 300);
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+  });
 
   it("fences out-of-order sequence commits where a lower version commits after a higher version was captured", async () => {
     const p1 = await project("out-of-order low");
