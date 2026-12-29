@@ -110,6 +110,7 @@ import {
   checkpointMailboxCoverage,
   loadGmailCursor,
   persistGmailEvents,
+  updateLockedGmailCoverage,
 } from "../../repo/gmail/persistence";
 import { gmailProviderForUser } from "../../repo/gmail/provider";
 import {
@@ -1393,32 +1394,29 @@ export async function saveMailDiscoveryBatch(
         mailboxId: claimed.input.mailboxId,
         events: page.events,
       });
-      const { coverage } = await loadGmailCursor(tx, {
-        ledgerPartyId: claimed.ledgerPartyId,
-        mailboxId: claimed.input.mailboxId,
-        // Merge into the latest position while the short cursor write is locked.
-        lock: true,
-      });
-      const rebased =
-        coverage &&
-        rebaseMailboxPage({
-          page,
-          coverage,
-          restoreScopedQuery: Boolean(claimed.input.controlled),
-        });
-      const checkpointed =
-        rebased &&
-        (await checkpointMailboxCoverage(tx, {
+      const checkpointed = await updateLockedGmailCoverage(
+        tx,
+        {
           ledgerPartyId: claimed.ledgerPartyId,
           mailboxId: claimed.input.mailboxId,
-          from: rebased.startCoverage,
-          to: creditScopedPage(
-            rebased,
-            retained.length,
-            new Date(),
-            runShortcode.parse(claimed.row.shortcode),
-          ),
-        }));
+        },
+        (coverage) => {
+          const rebased = rebaseMailboxPage({
+            page,
+            coverage,
+            restoreScopedQuery: Boolean(claimed.input.controlled),
+          });
+          return (
+            rebased &&
+            creditScopedPage(
+              rebased,
+              retained.length,
+              new Date(),
+              runShortcode.parse(claimed.row.shortcode),
+            )
+          );
+        },
+      );
       const progress = {
         ...batchProgress,
         phase: "listing" as const,

@@ -70,6 +70,7 @@ import { describeErrorCauses } from "~/lib/error-diagnostics";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { account } from "~/server/db/auth.schema";
 import {
+  boundTransaction,
   databaseForTransaction,
   withTransaction,
   withTransactionDatabase,
@@ -103,11 +104,14 @@ const publicationTransaction = <T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
 ) => joinGmailPublication(db, work, withTransaction);
 
+type GmailMailboxIdentity = {
+  ledgerPartyId: string;
+  mailboxId: string;
+};
+
 export const loadGmailCursor = async (
   db: Database,
-  input: {
-    ledgerPartyId: string;
-    mailboxId: string;
+  input: GmailMailboxIdentity & {
     provider?: string;
     /** Hold through the caller's checkpoint transaction before merging coverage. */
     lock?: true;
@@ -128,11 +132,7 @@ export const loadGmailCursor = async (
   };
 };
 
-const mailboxWhere = (input: {
-  ledgerPartyId: string;
-  mailboxId: string;
-  provider?: string;
-}) =>
+const mailboxWhere = (input: GmailMailboxIdentity & { provider?: string }) =>
   and(
     eq(
       mailboxCursor.ledgerPartyId,
@@ -145,9 +145,7 @@ const mailboxWhere = (input: {
 /** Compare-and-swap the complete coverage, including page tokens, under its row lock. */
 export async function checkpointMailboxCoverage(
   db: Database,
-  input: {
-    ledgerPartyId: string;
-    mailboxId: string;
+  input: GmailMailboxIdentity & {
     from: MailboxCoverage | null;
     to: MailboxCoverage;
     /** False when only merging saved queries without contacting Gmail. */
@@ -176,17 +174,46 @@ export async function checkpointMailboxCoverage(
       ) !== JSON.stringify(input.from)
     )
       return false;
-    await tx
-      .update(mailboxCursor)
-      .set({
-        coverage: input.to,
-        historyId: input.to.history.historyId,
-        ...(input.polled === false ? {} : { lastPolledAt: new Date() }),
-        updatedAt: new Date(),
-      })
-      .where(mailboxWhere(input));
+    await writeMailboxCoverage(tx, input, input.to, input.polled !== false);
     return true;
   });
+}
+
+/**
+ * Derive coverage from the locked cursor, then write it under the same lock.
+ * The callback runs synchronously after the lock is acquired.
+ */
+export async function updateLockedGmailCoverage(
+  db: Database,
+  identity: GmailMailboxIdentity,
+  advance: (coverage: MailboxCoverage) => MailboxCoverage | null,
+): Promise<boolean> {
+  const tx = boundTransaction(db);
+  if (!tx)
+    throw new Error("Updating locked Gmail coverage requires a transaction");
+  const { coverage } = await loadGmailCursor(db, { ...identity, lock: true });
+  if (!coverage) return false;
+  const next = advance(coverage);
+  if (!next) return false;
+  await writeMailboxCoverage(tx, identity, next);
+  return true;
+}
+
+function writeMailboxCoverage(
+  tx: DrizzleTransaction,
+  identity: GmailMailboxIdentity,
+  coverage: MailboxCoverage,
+  polled = true,
+) {
+  return tx
+    .update(mailboxCursor)
+    .set({
+      coverage,
+      historyId: coverage.history.historyId,
+      ...(polled ? { lastPolledAt: new Date() } : {}),
+      updatedAt: new Date(),
+    })
+    .where(mailboxWhere(identity));
 }
 
 const messageWhere = (input: {
