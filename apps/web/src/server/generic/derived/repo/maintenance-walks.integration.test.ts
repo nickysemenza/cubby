@@ -761,11 +761,11 @@ describe("maintenance walks", () => {
       expect(mixed.doneAfterPage).toEqual([1, 2, 3, 3]);
       expect(await retiredIds()).toEqual(expected);
 
-      // A retirement limit smaller than the scan size caps each checkpoint.
+      // Even when every document is orphaned, each scan gets its checkpoint.
       await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
       const orphanIds = await seedBulkDocs("product", 5, 83000, () => true);
       const bounded = await driveCleanup({
-        searchCleanup: { pageSize: 3, maxBatches: 10, maxRetired: 2 },
+        searchCleanup: { pageSize: 2, maxBatches: 10 },
       });
       expect(bounded.doneAfterPage).toEqual([2, 4, 5]);
       expect(bounded.step).toMatchObject({

@@ -78,7 +78,6 @@ export type MaintenancePorts = {
     pageSize?: number;
     budgetMs?: number;
     maxBatches?: number;
-    maxRetired?: number;
   };
 };
 
@@ -141,7 +140,6 @@ function onceStep(
 const SEARCH_CLEANUP_PAGE = 500;
 const SEARCH_CLEANUP_PAGE_BUDGET_MS = 5_000;
 const SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE = 10;
-const SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE = 500;
 const searchCleanupCursor = z
   .object({
     entityKind: searchableEntitySchema.optional(),
@@ -159,18 +157,10 @@ function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
       ports.searchCleanup?.maxBatches ?? SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE,
     ),
   );
-  const maxRetired = Math.max(
+  // A productive scan ends the step, so its size also bounds retirements.
+  const pageSize = Math.max(
     1,
-    Math.trunc(
-      ports.searchCleanup?.maxRetired ?? SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE,
-    ),
-  );
-  const pageSize = Math.min(
-    maxRetired,
-    Math.max(
-      1,
-      Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
-    ),
+    Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
   );
   return {
     page: async ({ db, step, work }) => {
