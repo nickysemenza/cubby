@@ -2290,6 +2290,27 @@ each. Case 6 took 17.29 seconds (16.32 in the CLI) and case 7 took 16.77
 seconds (15.82 in the CLI). Neither needed a citation correction. This
 pair verifies the stored result and leaves recovery frequency unmeasured.
 
+### Scheduled research after a receipt · J2, J5
+
+The [catalog retry tests](../../apps/web/src/domains/purchase-import/server/repo/order-line-enrichment.integration.test.ts)
+hold a lookup until Product checks publish. The wait costs zero provider
+attempts. A duplicate delivery must leave one claim, and a stale worker
+must leave the newer evidence intact.
+
+In the [public research regression](../../apps/web/src/domains/product/server/repo/product-research-facts.integration.test.ts),
+saving a fact consumed the evidence key. The next coordinator turn got
+HTTP 403. The same transaction now records the fact and completes the Run.
+The local replay required zero further model calls. It also checked that
+the member can undo a single fact and that a later dependent decision
+blocks undo.
+
+The [Capture replay](../../apps/web/src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts)
+uses synthetic pages for a known order, two history pages, the matching
+order and a listing. Check the saved fields and the gaps separately. A
+completed browser visit alone proves neither a variant nor a saved fact.
+These tests exercise local PostgreSQL and scripted responses. Live store
+coverage, end-to-end latency, model usage and cost remain unmeasured.
+
 ### Product lookup on purchase lines
 
 The member MCP repair read uses the expense quality policy. Three synthetic
