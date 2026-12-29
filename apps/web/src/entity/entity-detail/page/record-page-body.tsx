@@ -799,6 +799,7 @@ function PageSheet<E extends GenericDetailEntity>({
         <div
           ref={workspaceRef}
           data-record-workspace
+          data-record-entity={entity}
           data-record-page-body={surface}
           className="record-workspace record-page @container/record"
         >

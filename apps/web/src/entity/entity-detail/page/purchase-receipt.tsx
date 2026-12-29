@@ -1,9 +1,21 @@
-import { dataQuality, type DataQualityGap } from "@cubby/schemas/data-quality";
+import {
+  dataCheck,
+  dataCheckLabel,
+  dataQuality,
+  type DataQualityGap,
+} from "@cubby/schemas/data-quality";
 import {
   expenseLineKindSchema,
   isPurchaseAdjustmentExpense,
 } from "@cubby/schemas/expense-line-kind";
-import { financialReconciliationSummary } from "@cubby/schemas/financial-reconciliation";
+import {
+  financialReconciliationSummary,
+  type FinancialReconciliationSummary,
+} from "@cubby/schemas/financial-reconciliation";
+import {
+  EFFECTIVE_DELIVERY_STATUS_OPTIONS,
+  effectiveDeliveryStatus,
+} from "@cubby/schemas/shipment-fields";
 import {
   spendingCategoryAllocationsSchema,
   SUGGESTED_CATEGORY_LABEL,
@@ -15,8 +27,10 @@ import { readRecordField } from "~/entity/entity-references";
 import type { BaseListRow } from "~/entity/hooks/use-entity-list";
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency, formatUnits } from "~/lib/number-format";
-import { Badge } from "~/ui/primitives/badge";
+import { RecordPillHost } from "~/ui/domain/record-pill";
+import { Badge, type BadgeVariant } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 
 import { PageTargetLink } from "./page-target";
 
@@ -25,6 +39,17 @@ const text = z.string().nullish();
 const number = z.number().nullish();
 const proofLink =
   "inline-flex min-h-11 items-center rounded-sm text-link hover:underline focus-visible:ring-2 focus-visible:ring-ring md:min-h-7";
+
+const paymentLabels = {
+  unknown: { label: "Payment status unknown", variant: "secondary" },
+  pending: { label: "Pending bank match", variant: "secondary" },
+  partly_settled: { label: "Partly settled", variant: "info" },
+  match: { label: "Payment settled", variant: "positive" },
+  mismatch: { label: "Payment mismatch", variant: "destructive" },
+} satisfies Record<
+  FinancialReconciliationSummary["status"],
+  { label: string; variant: BadgeVariant }
+>;
 
 export function PurchaseReceiptStatus({
   record,
@@ -38,21 +63,44 @@ export function PurchaseReceiptStatus({
     "financialReconciliation",
     financialReconciliationSummary.nullish(),
   );
+  const settlement = paymentLabels[payment?.status ?? "unknown"];
+  const delivery = readRecordField(
+    record,
+    "effectiveDeliveryStatus",
+    effectiveDeliveryStatus.nullish(),
+  );
+  const deliveryOption = EFFECTIVE_DELIVERY_STATUS_OPTIONS.find(
+    ({ value }) => value === delivery,
+  );
+  const deliveryLabel = deliveryOption
+    ? `Delivery · ${deliveryOption.label}`
+    : hasShipments === false
+      ? "No shipment linked"
+      : "Linked shipments";
+  const deliveryBadge = (
+    <Badge
+      variant={
+        deliveryOption?.color === "neutral-status"
+          ? "secondary"
+          : (deliveryOption?.color ?? "secondary")
+      }
+    >
+      {deliveryLabel}
+    </Badge>
+  );
   const created = readRecordField(record, "createdAt", instant);
   return (
     <div className="purchase-receipt-status">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
-        {payment?.status === "pending" ? (
-          <PageTargetLink target="financial-settlement" className={proofLink}>
-            <Badge variant="secondary">Pending bank match</Badge>
-          </PageTargetLink>
-        ) : null}
+        <PageTargetLink target="financial-settlement" className={proofLink}>
+          <Badge variant={settlement.variant}>{settlement.label}</Badge>
+        </PageTargetLink>
         {hasShipments === true ? (
           <PageTargetLink target="shipments" className={proofLink}>
-            <Badge variant="secondary">Linked shipments</Badge>
+            {deliveryBadge}
           </PageTargetLink>
-        ) : hasShipments === false ? (
-          <Badge variant="secondary">No shipment linked</Badge>
+        ) : deliveryOption || hasShipments === false ? (
+          deliveryBadge
         ) : null}
       </div>
       <PageTargetLink target="provenance" className={proofLink}>
@@ -73,6 +121,38 @@ function ReceiptAmount({ value }: { value: number | null | undefined }) {
     <span className="font-mono tabular-nums">
       {formatCurrency(value, 2, { fixedCents: true })}
     </span>
+  );
+}
+
+function ProductGaps({ gaps }: { gaps: readonly DataQualityGap[] }) {
+  const labels = new Set(
+    gaps.map(({ check }) => {
+      if (check === "product_image" || check === "product_display_image")
+        return "image";
+      const parsed = dataCheck.safeParse(check);
+      return parsed.success
+        ? dataCheckLabel[parsed.data].toLowerCase()
+        : "other details";
+    }),
+  );
+  const prefix = gaps.every(({ kind }) => kind === "missing")
+    ? "Missing"
+    : "Product checks";
+  return (
+    <Disclosure
+      summary={
+        <span className="text-xs">
+          {prefix} · {[...labels].join(", ")}
+        </span>
+      }
+      className="col-span-2 w-fit max-w-full rounded-sm bg-well px-2"
+    >
+      <ul className="list-disc space-y-0.5 ps-5 pb-2 text-xs text-muted-foreground">
+        {gaps.map((gap) => (
+          <li key={gap.check}>{gap.message}</li>
+        ))}
+      </ul>
+    </Disclosure>
   );
 }
 
@@ -158,16 +238,7 @@ function ReceiptLine({
           />
         ) : null}
       </div>
-      {productId && productGaps.length > 0 ? (
-        <div className="col-span-2 w-fit max-w-full rounded-sm bg-well px-2 py-1 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">Linked product</span>
-          <ul className="mt-1 list-disc space-y-0.5 ps-4">
-            {productGaps.map((gap) => (
-              <li key={gap.check}>{gap.message}</li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      {productGaps.length > 0 ? <ProductGaps gaps={productGaps} /> : null}
     </li>
   );
 }
@@ -191,18 +262,20 @@ export function PurchaseReceiptLines({
     kind == null || !isPurchaseAdjustmentExpense({ lineKind: kind });
   return (
     <>
-      <ul aria-label="Receipt lines" className="purchase-receipt-lines">
-        {[
-          ...ordered.filter(isItem),
-          ...ordered.filter((line) => !isItem(line)),
-        ].map(({ row }) => (
-          <ReceiptLine
-            key={row.id}
-            row={row}
-            gaps={quality?.relatedGaps ?? []}
-          />
-        ))}
-      </ul>
+      <RecordPillHost host="default" wrap="words">
+        <ul aria-label="Receipt lines" className="purchase-receipt-lines">
+          {[
+            ...ordered.filter(isItem),
+            ...ordered.filter((line) => !isItem(line)),
+          ].map(({ row }) => (
+            <ReceiptLine
+              key={row.id}
+              row={row}
+              gaps={quality?.relatedGaps ?? []}
+            />
+          ))}
+        </ul>
+      </RecordPillHost>
       {total == null ? null : (
         <div className="purchase-receipt-total">
           <span>Expense total</span>

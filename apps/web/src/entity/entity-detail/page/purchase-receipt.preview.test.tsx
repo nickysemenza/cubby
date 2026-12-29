@@ -13,6 +13,7 @@ import { overrideOperationDispatch } from "~/integrations/tanstack-query/operati
 import { mock } from "~/lib/test/mock-schema";
 import { Badge } from "~/ui/primitives/badge";
 
+import { recordStateOf } from "../record-header";
 import { RecordPageBody } from "./record-page-body";
 
 installFeatures();
@@ -49,46 +50,65 @@ const computed = <T,>(value: T) => ({
     },
   },
 });
-const record = mock(getEntityDetailOutputSchema("purchase"), {
-  seed: 7,
-  overrides: {
-    id: purchaseId,
-    displayName: "Synthetic Hardware Supply",
-    orderId: "SYNTHETIC-1042",
-    date: "2026-12-28",
-    statedTotal: 36,
-    createdAt: new Date("2026-12-29T15:03:00Z"),
-    fields: {
-      reconciliation: computed("match" as const),
-      expenseCount: computed(2),
-      expenseTotal: computed(36),
-      financialReconciliation: computed(settlement),
-      dataQuality: computed({
-        status: "complete" as const,
-        score: 100,
-        passed: 9,
-        missing: 0,
-        exempt: 0,
-        facets: [],
-        gaps: [],
-        exceptions: [],
-        relatedExceptions: [],
-        relatedGaps: [
-          {
-            check: "product_brand",
-            targetType: "product",
-            targetId: productId,
-            facet: "identity" as const,
-            kind: "missing" as const,
-            message: "Product brand is missing.",
-          },
-        ],
-      }),
+const purchaseRecord = (
+  status: "pending" | "match" | "mismatch" | "partly_settled" | "unknown",
+  count: number,
+) =>
+  mock(getEntityDetailOutputSchema("purchase"), {
+    seed: 7,
+    overrides: {
+      id: purchaseId,
+      displayName: "Synthetic Hardware Supply",
+      orderId: "SYNTHETIC-1042",
+      date: "2026-12-28",
+      statedTotal: 36,
+      createdAt: new Date("2026-12-29T15:03:00Z"),
+      fields: {
+        reconciliation: computed("match" as const),
+        ...(status === "match"
+          ? { effectiveDeliveryStatus: computed("delivered" as const) }
+          : {}),
+        expenseCount: computed(count),
+        expenseTotal: computed(36),
+        financialReconciliation: computed({ ...settlement, status }),
+        dataQuality: computed({
+          status: "complete" as const,
+          score: 100,
+          passed: 9,
+          missing: 0,
+          exempt: 0,
+          facets: [],
+          gaps: [],
+          exceptions: [],
+          relatedExceptions: [],
+          relatedGaps: [
+            {
+              check: "product_brand",
+              targetType: "product",
+              targetId: productId,
+              facet: "identity" as const,
+              kind: "missing" as const,
+              message: "Product brand is missing.",
+            },
+            ...["product_image", "product_display_image"].map((check) => ({
+              check,
+              targetType: "product",
+              targetId: productId,
+              facet: "identity" as const,
+              kind: "missing" as const,
+              message:
+                check === "product_image"
+                  ? "No original photo."
+                  : "No display image.",
+            })),
+          ],
+        }),
+      },
     },
-  },
-});
+  });
 
-const expenseName = "Brass couplings, pack of two";
+const expenseName =
+  "Brass couplings, pack of two, 3/4 inch × 1/2 inch with lead-free compression fittings";
 const productName = "Synthetic brass coupling";
 const rows = [
   {
@@ -134,13 +154,26 @@ const expenseRows = rows.map((overrides, index) => ({
 }));
 
 it.each([
-  [1440, "light"],
-  [1440, "dark"],
-  [375, "light"],
-  [375, "dark"],
+  [1440, "light", "match", "Payment settled"],
+  [1440, "dark", "partly_settled", "Partly settled"],
+  [375, "light", "pending", "Pending bank match"],
+  [375, "dark", "mismatch", "Payment mismatch"],
+  [390, "light", "unknown", "Payment status unknown"],
 ] as const)(
   "renders the synthetic purchase at %ipx in %s",
-  async (width, theme) => {
+  async (width, theme, status, paymentLabel) => {
+    const manyRows = status === "partly_settled";
+    const allExpenses = manyRows
+      ? [
+          ...expenseRows,
+          ...Array.from({ length: 6 }, (_, i) => ({
+            ...expenseRows[1]!,
+            id: testShortcode("expense", `extra-receipt-line-${i}`),
+            name: `Synthetic extra line ${i + 1}`,
+          })),
+        ]
+      : expenseRows;
+    const record = purchaseRecord(status, allExpenses.length);
     const harness = createEditorBrowserTestHarness();
     const unsubscribe = harness.router.history.subscribe(
       () => void harness.router.load(),
@@ -152,7 +185,10 @@ it.each([
           fields?: string[];
           pagination: { pageIndex: number; pageSize: number };
         };
-        const items = entity === "expense" ? expenseRows : [];
+        const rows = entity === "expense" ? allExpenses : [];
+        const start = pagination.pageIndex * pagination.pageSize;
+        const end = start + pagination.pageSize;
+        const items = rows.slice(start, end);
         return {
           ok: true,
           data: {
@@ -160,8 +196,8 @@ it.each([
             items,
             meta: {
               ...pagination,
-              hasNextPage: false,
-              totalCount: items.length,
+              hasNextPage: end < rows.length,
+              totalCount: rows.length,
               sums: {},
             },
           },
@@ -232,7 +268,14 @@ it.each([
             entity="purchase"
             workspace
             title="Synthetic Hardware Supply"
-            status={<Badge variant="positive">Reconciles</Badge>}
+            status={
+              <Badge variant="positive">
+                {
+                  recordStateOf(harness.queryClient, "purchase", record)?.option
+                    .label
+                }
+              </Badge>
+            }
             wayfinding={false}
           >
             <RecordPageBody
@@ -262,11 +305,26 @@ it.each([
       const tax = within(lines)
         .getByRole("link", { name: "Tax" })
         .closest("li")!;
-      await waitFor(() =>
-        expect(
-          within(coupling).getByText("Product brand is missing."),
-        ).toBeVisible(),
-      );
+      const gaps = within(coupling).getByRole("button", {
+        name: "Missing · brand, image",
+      });
+      await waitFor(() => expect(gaps).toBeVisible());
+      expect(
+        within(coupling).queryByText("Product brand is missing."),
+      ).toBeNull();
+      const order = document.getElementById("order");
+      const mobile = width < 768;
+      expect(Boolean(order?.getClientRects().length)).toBe(!mobile);
+      if (mobile)
+        await userEvent.click(
+          screen.getByRole("button", { name: "All details" }),
+        );
+      expect(order).toBeVisible();
+      if (mobile)
+        await userEvent.click(
+          screen.getByRole("button", { name: "Fewer details" }),
+        );
+      expect(screen.getByText("Receipt reconciles")).toBeVisible();
       expect(within(coupling).getByText("Suggested")).toBeVisible();
       expect(
         within(coupling).getByRole("link", { name: productName }),
@@ -277,11 +335,16 @@ it.each([
       ).toBeVisible();
       expect(within(tax).queryByText("Suggested")).toBeNull();
       expect(within(tax).queryByText("Product brand is missing.")).toBeNull();
-      expect(
-        screen.getByRole("link", { name: "Pending bank match" }),
-      ).toHaveAttribute("href", "#financial-settlement");
+      expect(screen.getByRole("link", { name: paymentLabel })).toHaveAttribute(
+        "href",
+        "#financial-settlement",
+      );
       await waitFor(() =>
-        expect(screen.getByText("No shipment linked")).toBeVisible(),
+        expect(
+          screen.getByText(
+            status === "match" ? "Delivery · Delivered" : "No shipment linked",
+          ),
+        ).toBeVisible(),
       );
       expect(document.documentElement.scrollWidth).toBe(width);
 
@@ -290,6 +353,16 @@ it.each([
         | undefined;
       if (capture)
         await page.screenshot({ path: `${capture}-${width}-${theme}.png` });
+
+      await userEvent.click(gaps);
+      await waitFor(() =>
+        expect(
+          within(coupling).getByText("Product brand is missing."),
+        ).toBeVisible(),
+      );
+      expect(within(coupling).getByText("No original photo.")).toBeVisible();
+      expect(within(coupling).getByText("No display image.")).toBeVisible();
+      await userEvent.click(gaps);
 
       await userEvent.click(screen.getByRole("link", { name: /^Proof/u }));
       await waitFor(() =>
@@ -316,6 +389,17 @@ it.each([
       expect(
         await screen.findByRole("table", { name: "Expenses" }),
       ).toBeVisible();
+      if (manyRows)
+        await userEvent.click(
+          screen.getByRole("button", { name: "View all expenses" }),
+        );
+      await waitFor(() =>
+        expect(
+          Boolean(
+            screen.queryByRole("link", { name: "Synthetic extra line 6" }),
+          ),
+        ).toBe(manyRows),
+      );
     } finally {
       delete document.documentElement.dataset.theme;
       restore();

@@ -173,6 +173,12 @@
 }
 
 @container record (max-width: 47.49rem) {
+  [data-record-entity="purchase"][data-record-page-body="page"]
+    .record-page-side[data-collapsed]
+    [data-phone-facts] {
+    display: none;
+  }
+
   .record-page-side[data-collapsed] [data-phone-facts="0"] {
     display: none;
   }
