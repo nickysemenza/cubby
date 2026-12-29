@@ -36,6 +36,7 @@ import {
   lockProductResearchTarget,
   type ProvenProductResearchFact,
 } from "./product-research-facts";
+import { readPublicProductListingBindings } from "./public-product-listing-bindings";
 import { scheduledProductResearchAllowed } from "./unattended-product-research";
 
 const operationKind = "public_product_research";
@@ -378,6 +379,16 @@ export function publicProductResearchHost(
             size: target.size,
             color: target.color,
             unattended: owner.trigger === "scheduled",
+            ...(owner.trigger === "scheduled" && {
+              admissionKey: owner.clientKey,
+              listingBindings: target.gtins.length
+                ? []
+                : await readPublicProductListingBindings(
+                    txDb,
+                    member,
+                    productId,
+                  ),
+            }),
           },
           ...ledger,
           async complete(
