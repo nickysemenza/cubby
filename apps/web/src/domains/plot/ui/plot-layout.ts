@@ -6,6 +6,8 @@ import type {
 
 import { formatCount } from "~/lib/number-format";
 
+import { sumTotals, summablePlotSeries } from "./plot-readout";
+
 export type EffectivePlotLayout = Exclude<PlotLayoutMode, "auto">;
 
 /** Suffixes PlotCanvas appends to derived ECharts series (compare, trend, gap bridge). */
@@ -385,19 +387,11 @@ export function resolveCardTotal(
   negativeKeys?: ReadonlySet<string>,
 ): number | null {
   const hasNegated = (negativeKeys?.size ?? 0) > 0;
-  if (!hasNegated && rollup?.total !== null && rollup?.total !== undefined) {
-    return rollup.total;
-  }
-  const included = hasNegated
-    ? plotted.filter(
-        (s) => !(s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)),
-      )
-    : plotted;
-  const summable =
-    singleUnit &&
-    included.length > 0 &&
-    included.every((s) => s.additive) &&
-    (included[0]?.aggregation === "sum" ||
-      (hasNegated && included[0]?.aggregation === "avg"));
-  return summable ? included.reduce((sum, s) => sum + (s.total ?? 0), 0) : null;
+  if (!hasNegated && rollup) return rollup.total;
+  const included = singleUnit
+    ? summablePlotSeries(plotted, negativeKeys)
+    : null;
+  return included
+    ? sumTotals(included, (series) => series.total, hasNegated)
+    : null;
 }

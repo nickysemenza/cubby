@@ -12,6 +12,7 @@ import type {
   RawRecipeGraph as RecipeGraphOut,
   RawRecipeOutput as RecipeOut,
 } from "@cubby/schemas/recipe-raw-read";
+import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 
 import {
   cookbookRecipeNotes,
@@ -19,7 +20,7 @@ import {
 } from "~/lib/import-recipe-normalizer";
 
 type RecipeSignatureContent = {
-  yield: { value: number; unit: string } | null;
+  yield: ReturnType<typeof signatureYield>;
   servings: number | null;
   tags: string[];
   notes: string | null;
@@ -30,10 +31,27 @@ type RecipeSignatureContent = {
   }[];
 };
 
-const signatureYield = (
-  recipeYield: { value: number; unit: string } | null | undefined,
-): { value: number; unit: string } | null =>
-  recipeYield ? { value: recipeYield.value, unit: recipeYield.unit } : null;
+const signatureAmount = ({
+  value,
+  unit,
+  upperValue,
+}: Pick<RecipeYield, "value" | "unit" | "upperValue">) => ({
+  value,
+  unit,
+  upperValue: upperValue ?? null,
+});
+
+const signatureYield = (recipeYield: RecipeYield | null | undefined) => {
+  if (!recipeYield) return null;
+  const { equivalents, servings } = recipeYield;
+  return {
+    ...signatureAmount(recipeYield),
+    equivalents: (equivalents ?? []).map(signatureAmount),
+    servings: servings
+      ? { min: servings.min, max: servings.max ?? servings.min }
+      : null,
+  };
+};
 
 const signature = (content: RecipeSignatureContent): string =>
   JSON.stringify(content);

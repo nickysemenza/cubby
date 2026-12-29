@@ -17,6 +17,7 @@ import {
   buildExploreLink,
   panelFromStarter,
   parseExploreQueryString,
+  validateReportFilterAddition,
 } from "./explore-link";
 import { exploreSearchSchema } from "./explore-search";
 import {
@@ -68,6 +69,40 @@ function syntheticSeriesOut(
 }
 
 describe("explore-state: dimensions (up to 3)", () => {
+  it("marks a combined date and cost-type filter as partial", () => {
+    const filter: ExploreReportFilter = {
+      id: "materials-in-june",
+      filterKey: "costType",
+      value: "materials",
+      label: "June materials",
+      dateSpan: {
+        label: "June",
+        basis: "expense",
+        from: "2026-06-01",
+        to: "2026-06-30",
+      },
+    };
+    const result = evaluatePanelFilters(
+      {
+        id: "p1",
+        layout: "lanes",
+        trendline: "none",
+        series: [
+          { metric: "expense.spending_net" },
+          { metric: "expense.purchased_weight" },
+        ],
+      },
+      [filter],
+      "2026-01-01",
+      "2026-12-31",
+      METRIC_BY_ID,
+    );
+    expect(result.effectiveDateFrom).toBe("2026-06-01");
+    expect(result.partiallyAppliedFilters).toEqual([filter]);
+    expect(result.seriesStatus[1]!.appliedFilterIds).toEqual([]);
+    expect(result.seriesStatus[1]!.unaffectedFilterIds).toEqual([filter.id]);
+  });
+
   it("preserves catalog table scope and missing-value filters in Explore links", () => {
     const table = {
       categoryId: testShortcode("productCategory", "sample"),
@@ -831,7 +866,7 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(codes).toContain("dropped_unauthorized_formula");
     expect(codes).toContain("unauthorized_overlay");
     expect(codes).toContain("unknown_active_panel");
-    expect(unauthorizedFormulaState.panels[0]!.formulas).toBeUndefined();
+    expect(unauthorizedFormulaState.panels[0]!.formulas).toEqual([]);
     expect(unauthorizedFormulaState.panels[0]!.series).toEqual([
       { seriesKey: "spend", metric: "expense.spending_net" },
     ]);
@@ -881,7 +916,35 @@ describe("explore-state: URL versioning, round-trip, swapping, and repair", () =
     expect(staleFormula.repairs.map((r) => r.code)).toContain(
       "dropped_stale_formula_ref",
     );
-    expect(staleFormula.panels[0]!.formulas).toBeUndefined();
+    expect(staleFormula.panels[0]!.formulas).toEqual([]);
+  });
+
+  it("preserves an empty starter override after rejecting a colliding formula", () => {
+    const starter = PLOT_FORMULA_STARTERS.find(
+      (entry) => entry.id === "money-refund-rate",
+    )!;
+    const state = parseExploreSearch(
+      exploreSearchSchema.parse({
+        starter: starter.id,
+        formula: JSON.stringify({
+          v: 1,
+          formulas: [{ ...starter.formulas[0], id: "gross" }],
+        }),
+        fv: "1",
+      }),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(state.repairs.map((notice) => notice.code)).toContain(
+      "dropped_duplicate_formula_id",
+    );
+    expect(state.panels[0]!.formulas).toEqual([]);
+    const reopened = parseExploreQueryString(
+      buildExploreLink(state, PLOT_PRESETS).queryString,
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    );
+    expect(reopened.panels[0]!.formulas).toEqual([]);
   });
 
   it("handles long multi-panel links and safely repairs truncated long links", () => {
@@ -2248,4 +2311,47 @@ describe("metricDateBasis catalog-driven resolution", () => {
     };
     expect(metricDateBasis(legacyDesc)).toBe("expense");
   });
+});
+
+it("repairs duplicate filter IDs without losing either filter", () => {
+  const filters = [
+    { id: "f0", k: "costType", v: "materials", l: "Materials" },
+    { id: "f0", k: "costType", v: "services", l: "Services" },
+    { id: "filter-1", k: "costType", v: "tools", l: "Tools" },
+  ];
+  const state = parseExploreSearch(
+    { filters: JSON.stringify(filters) },
+    PLOT_PRESETS,
+    PLOT_METRICS,
+  );
+  expect(state.filters.map((filter) => filter.label)).toEqual(
+    filters.map((filter) => filter.l),
+  );
+  expect(new Set(state.filters.map((filter) => filter.id)).size).toBe(3);
+  expect(state.filters[2]?.id).toBe("filter-1");
+  expect(
+    parseExploreSearch(
+      serializeExploreState(state, PLOT_PRESETS),
+      PLOT_PRESETS,
+      PLOT_METRICS,
+    ).filters,
+  ).toEqual(state.filters);
+});
+
+it("guards the report filter limit and serialized field lengths before navigation", () => {
+  const filter = {
+    id: "new",
+    filterKey: "costType",
+    value: "materials",
+    label: "Materials",
+  } as const;
+  const existing = Array.from({ length: 12 }, (_, i) => ({
+    ...filter,
+    id: `filter-${i}`,
+  }));
+  expect(validateReportFilterAddition(filter, existing.slice(1))).toBeNull();
+  expect(validateReportFilterAddition(filter, existing)).toMatch(/up to 12/);
+  expect(
+    validateReportFilterAddition({ ...filter, label: "x".repeat(121) }, []),
+  ).toMatch(/cannot be saved/);
 });

@@ -14,13 +14,15 @@ package actor PlotCatalogCache {
     private struct Entry {
         let value: PlotCatalogOutput
         let storedAt: ContinuousClock.Instant
+        let revision: Int
     }
 
     private let ttl: Duration
     private let now: @Sendable () -> ContinuousClock.Instant
     private var entries: [String?: Entry] = [:]
-    private var inFlight: [String?: (id: UUID, task: Task<PlotCatalogOutput, any Error>)] = [:]
-    package private(set) var revision = 0
+    private var inFlight: [String?: (revision: Int, task: Task<PlotCatalogOutput, any Error>)] = [:]
+    private var revision = 0
+    private var invalidatedAt = 0
 
     package init(
         ttl: Duration = defaultTTL,
@@ -36,12 +38,22 @@ package actor PlotCatalogCache {
     }
 
     package func seed(_ output: PlotCatalogOutput, for member: String?, ifRevision expected: Int? = nil) {
-        if let expected, expected != revision || Task.isCancelled { return }
-        entries[member] = Entry(value: output, storedAt: now())
+        guard !Task.isCancelled else { return }
+        let requestedAt = expected ?? beginRead()
+        guard requestedAt > invalidatedAt, requestedAt >= (entries[member]?.revision ?? 0),
+            requestedAt >= (inFlight[member]?.revision ?? 0)
+        else { return }
+        inFlight[member] = nil
+        entries[member] = Entry(value: output, storedAt: now(), revision: requestedAt)
+    }
+
+    func beginRead() -> Int {
+        revision += 1
+        return revision
     }
 
     package func invalidate() {
-        revision += 1
+        invalidatedAt = beginRead()
         entries.removeAll()
         inFlight.removeAll()
     }
@@ -57,19 +69,18 @@ package actor PlotCatalogCache {
         if !forceRefresh, let active = inFlight[member] {
             return try await active.task.value
         }
-        let capturedRevision = revision
-        let taskID = UUID()
+        let requestedAt = beginRead()
         let task = Task { try await fetch() }
-        inFlight[member] = (taskID, task)
+        inFlight[member] = (requestedAt, task)
         do {
             let output = try await task.value
-            if inFlight[member]?.id == taskID { inFlight[member] = nil }
-            if revision == capturedRevision {
-                entries[member] = Entry(value: output, storedAt: now())
+            if inFlight[member]?.revision == requestedAt {
+                seed(output, for: member, ifRevision: requestedAt)
+                inFlight[member] = nil
             }
             return output
         } catch {
-            if inFlight[member]?.id == taskID { inFlight[member] = nil }
+            if inFlight[member]?.revision == requestedAt { inFlight[member] = nil }
             throw error
         }
     }
@@ -103,8 +114,9 @@ extension CubbyClient {
         await plotCatalogCache.seed(output, for: input.member)
     }
 
+    /// Reserves the batch read's place in the cache write order before it leaves the client.
     package nonisolated func plotCatalogRevision() async -> Int {
-        await plotCatalogCache.revision
+        await plotCatalogCache.beginRead()
     }
 
     package nonisolated func seedPlotCatalog(_ output: PlotCatalogOutput, ifRevision revision: Int) async {

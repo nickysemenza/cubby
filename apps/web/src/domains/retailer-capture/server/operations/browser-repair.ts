@@ -3620,9 +3620,14 @@ export async function bindCoverPhoto(
       },
     });
     return { evidenceRef, reservationId, grantId, bound, linked: false };
-  } catch {
-    // SILENT: a photo that cannot be bound is reported as gone.
-    return null;
+  } catch (error) {
+    if (
+      error instanceof AppError &&
+      (error.reason === "IMAGE_ATTACH_FAILED" ||
+        error.reason === "IMAGE_UPLOAD_RESERVED")
+    )
+      return null;
+    throw error;
   }
 }
 

@@ -67,6 +67,13 @@ it.each<Citation>([
   expect(cite(citation)).toBe(true);
 });
 
+it.each(["Total CAD $40.00", "Total -$40.00"])(
+  "refuses a USD 40 claim with the verbatim quote %s",
+  (total) => {
+    expect(cite(["verbatim", "Order SYN-1001"], total)).toBe(false);
+  },
+);
+
 const visa = "Visa ending in 4242 $40.00";
 const receipt = (item = "Pine mug $40.00", paymentRows = visa) =>
   `${item}\nGrand total $40.00\n${paymentRows}`;

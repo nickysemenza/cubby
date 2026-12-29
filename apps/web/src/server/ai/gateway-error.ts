@@ -1,6 +1,6 @@
 import { AppErrors } from "@cubby/schemas/values/error-utils";
 
-import { describeErrorCauses } from "~/lib/error-diagnostics";
+import { describeErrorCauses, findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { retryAfterMs } from "~/lib/retry";
 import type {
@@ -94,11 +94,14 @@ function isAiGatewayRateLimit(error: UnparsedError): boolean {
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60_000;
 const MAX_RATE_LIMIT_DELAY_MS = 15 * 60_000;
 
-const retryAfterHeader = (error: UnparsedError): string | null => {
-  for (let current = error; current instanceof Error; current = current.cause)
-    if (current instanceof GatewayHttpError) return current.retryAfter;
-  return null;
-};
+const retryAfterHeader = (error: UnparsedError) =>
+  findErrorCause(
+    error,
+    (cause): cause is GatewayHttpError =>
+      cause instanceof GatewayHttpError &&
+      cause.status === 429 &&
+      cause.retryAfter !== null,
+  )?.retryAfter ?? null;
 
 /**
  * How long to wait before retrying a rate-limited AI Gateway call, or null

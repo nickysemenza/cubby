@@ -272,6 +272,27 @@ struct PhotoAnalysisStoreTests {
         #expect(try await store.pruneMissing([]) == 1)
     }
 
+    @Test func anEditedAssetLosesStaleClassificationAndFullAnalysis() async throws {
+        let store = try makeStore()
+        let id = "edited"
+        try await store.upsertFullAnalysis(
+            localIdentifier: id, analysis: Data([1, 2, 3]), version: 1, categories: ["food"],
+            topLabels: [], classifyVersion: 3)
+        let originalDate = Date(timeIntervalSinceReferenceDate: 10)
+        try await store.upsertHash(
+            localIdentifier: id, modificationDate: originalDate, perceptualHash: .init(value: 1))
+        #expect(try await store.classifiedLocalIdentifiers(classifyVersion: 3) == [id])
+
+        try await store.upsertHash(
+            localIdentifier: id, modificationDate: originalDate.addingTimeInterval(10),
+            perceptualHash: .init(value: 2))
+        #expect(try await store.classifiedLocalIdentifiers(classifyVersion: 3).isEmpty)
+        let row = try #require(try await store.snapshots(for: [id])[id])
+        #expect(row.categories.isEmpty)
+        #expect(row.fullAnalysis == nil)
+        #expect(row.fullAnalysisVersion == nil)
+    }
+
     @Test func batchClassificationWritesEveryRowAndSkipsTheFullAnalysisBlobOnRequest() async throws {
         let store = try makeStore()
         try await store.upsertFullAnalysis(

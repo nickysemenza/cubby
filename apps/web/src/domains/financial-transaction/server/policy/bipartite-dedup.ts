@@ -89,15 +89,20 @@ export function computeBipartiteCopyMatches<T extends BipartiteCopy>(
   if (others.some(([, list]) => list.length !== own.length)) {
     return { kind: "ambiguous" };
   }
-  const reference = others
-    .map(([, list]) => list)
-    .find(
-      (list) =>
-        list.every((row) => row.transactionId !== null) &&
-        new Set(list.map((row) => row.transactionId)).size === list.length,
+  const bookedSets = others.flatMap(([, list]) => {
+    const ids = list.flatMap((row) =>
+      row.transactionId ? [row.transactionId] : [],
     );
+    return ids.length === list.length && new Set(ids).size === list.length
+      ? [ids]
+      : [];
+  });
+  const [reference, ...otherReferences] = bookedSets;
   if (!reference) return { kind: "ambiguous" };
-  const targets = new Set(reference.map((row) => row.transactionId!));
+  const targets = new Set(reference);
+  if (otherReferences.some((ids) => ids.some((id) => !targets.has(id)))) {
+    return { kind: "ambiguous" };
+  }
   const ownBooked = own.flatMap((row) =>
     row.transactionId ? [row.transactionId] : [],
   );

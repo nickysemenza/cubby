@@ -13,6 +13,7 @@ import { withErrorReporting } from "~/server/errors/report-error";
 import { systemPrincipal } from "~/server/http/authenticate";
 import { requireActor } from "~/server/http/request-context";
 import type { AppSpan } from "~/server/observability/tracing";
+import * as operationRuntime from "~/server/operation-runtime/operation.server";
 import type {
   AuthenticatedOperationContext,
   OperationRequest,
@@ -194,5 +195,59 @@ describe("workflow stream freshness notifications", () => {
     await vi.waitFor(() => {
       expect(recordDatabaseWrite.mock.calls.length).toBeGreaterThanOrEqual(2);
     });
+  });
+
+  it("errors the stream if observation fails before running the workflow", async () => {
+    const error = new Error("Synthetic observation failure");
+    const run = vi.fn(async function* () {
+      yield { n: 1 };
+    });
+    const response = workflowStream(
+      {
+        request: request(),
+        input: {},
+        operation: "ai.backfillLocationDescriptions",
+        inputSchema: z.object({}),
+        eventSchema: z.object({ n: z.number() }),
+        run,
+      },
+      {
+        ...runtime,
+        observe: async () => {
+          throw error;
+        },
+      },
+    );
+    await expect(collect(response)).rejects.toBe(error);
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it("can be cancelled while the terminal frame's read marker resolves", async () => {
+    const preparing = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const signed = Promise.withResolvers<void>();
+    const mark = vi.spyOn(operationRuntime, "withReadMarker");
+    mark.mockImplementation(async (result) => {
+      preparing.resolve();
+      await resume.promise;
+      signed.resolve();
+      return result;
+    });
+    try {
+      const response = responseFor(
+        "ai.backfillLocationDescriptions",
+        async function* () {},
+      );
+      const reader = response.getReader();
+      const read = reader.read();
+      await preparing.promise;
+      await reader.cancel("Synthetic cancellation during marker signing");
+      await expect(read).resolves.toMatchObject({ done: true });
+      resume.resolve();
+      await signed.promise;
+    } finally {
+      resume.resolve();
+      mark.mockRestore();
+    }
   });
 });

@@ -35,6 +35,7 @@ public final class EntityProvenanceModel {
 
     public let subject: EntityRef
     private let fetcher: @Sendable (EntityProvenanceGraphInput) async throws -> EntityProvenanceGraphOutput
+    @ObservationIgnored private var generation = 0
 
     public private(set) var graph: EntityProvenanceGraphOutput?
     public private(set) var facts: [ProvenanceFactRow] = []
@@ -74,37 +75,43 @@ public final class EntityProvenanceModel {
     }
 
     public func reload() async {
+        generation += 1
+        let request = generation
         isLoading = true
+        isLoadingMore = false
         errorMessage = nil
-        defer { isLoading = false }
+        defer { if request == generation { isLoading = false } }
         do {
             let result = try await fetcher(
                 EntityProvenanceGraphInput(entity: subject.entity, id: subject.id, pageSize: 16)
             )
+            guard request == generation, !Task.isCancelled else { return }
             graph = result
             facts = result.facts
             nextCursor = result.page.nextCursor
         } catch {
-            if !Task.isCancelled {
+            if request == generation, !Task.isCancelled {
                 errorMessage = error.userMessage
             }
         }
     }
 
     public func loadMore() async {
-        guard let cursor = nextCursor, !isLoadingMore else { return }
+        guard let cursor = nextCursor, !isLoading, !isLoadingMore else { return }
+        let request = generation
         isLoadingMore = true
         errorMessage = nil
-        defer { isLoadingMore = false }
+        defer { if request == generation { isLoadingMore = false } }
         do {
             let page = try await fetcher(
                 EntityProvenanceGraphInput(
                     entity: subject.entity, id: subject.id, cursor: cursor, pageSize: 16)
             )
+            guard request == generation, !Task.isCancelled else { return }
             facts.append(contentsOf: page.facts)
             nextCursor = page.page.nextCursor
         } catch {
-            if !Task.isCancelled {
+            if request == generation, !Task.isCancelled {
                 errorMessage = error.userMessage
             }
         }

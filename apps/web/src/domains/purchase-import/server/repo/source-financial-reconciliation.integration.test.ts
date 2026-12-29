@@ -560,6 +560,69 @@ describe("accepted source financial reconciliation", () => {
     },
   );
 
+  it("previews the project cleared when a retained Expense becomes a fee", async () => {
+    const w = await retainedReviewWorld();
+    const item = w.initial.expenses[0]!;
+    const project = await insertWithShortcode(ctx.db, "project", {
+      name: "Synthetic reconciliation project",
+    });
+    await expect(
+      w.database
+        .update(expense)
+        .set({ lineKind: "unclassified", projectId: project.id })
+        .where(eq(expense.id, item.id)),
+    ).rejects.toMatchObject({
+      cause: { constraint: "Expense_classification_lineKind_projectId_check" },
+    });
+    await w.database
+      .update(expense)
+      .set({ projectId: project.id })
+      .where(eq(expense.id, item.id));
+    const finding = await w.propose("synthetic-fee", "d".repeat(64), {
+      ...candidate,
+      lines: [{ ...candidate.lines[0]!, lineKind: "fee" }],
+    });
+    const expenseId = parseShortcodeFor("expense", item.shortcode);
+    const review = await prepareSourceOrderReconciliation(
+      ctx.db,
+      {
+        id: finding.id,
+        resolution: {
+          kind: "replace_lines",
+          expenseIds: [expenseId],
+          lines: [{ lineIndex: 0, expenseId, productId: null }],
+        },
+      },
+      ctx.actor,
+    );
+    const [before] = await w.database
+      .select()
+      .from(expense)
+      .where(eq(expense.id, item.id));
+    expect(before).toMatchObject({ projectId: project.id });
+    expect(review.classificationChanges).toContain(
+      `${expenseId} will lose its recorded Project.`,
+    );
+    await reviewImportEvidence(
+      ctx.db,
+      {
+        id: finding.id,
+        action: "apply",
+        reviewedFingerprint: review.reviewedFingerprint,
+      },
+      ctx.actor,
+    );
+    const [after] = await w.database
+      .select()
+      .from(expense)
+      .where(eq(expense.id, item.id));
+    expect(after).toMatchObject({
+      projectId: null,
+      lineKind: "fee",
+      cost: before?.cost,
+    });
+  });
+
   it("commits an explicitly reviewed cost correction once and retains the first extraction", async () => {
     const { submit, state, accepted, database } = await world();
     const [original] = await database
@@ -704,6 +767,14 @@ describe("accepted source financial reconciliation", () => {
       action: "apply" as const,
       reviewedFingerprint: preview.reviewedFingerprint,
     };
+    await expect(
+      reviewImportEvidence(
+        ctx.db,
+        { ...input, reviewedFingerprint: "f".repeat(64) },
+        ctx.actor,
+      ),
+    ).rejects.toThrow("Review the replacement again");
+    expect(await state()).toEqual(pending);
     expect(await reviewImportEvidence(ctx.db, input, ctx.actor)).toMatchObject({
       status: "applied",
     });

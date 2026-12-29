@@ -45,10 +45,16 @@ async function loadEmbeddingText(
       ),
     })
     .from(recipe)
-    .leftJoin(recipeSection, eq(recipeSection.recipeId, recipe.id))
+    .leftJoin(
+      recipeSection,
+      and(eq(recipeSection.recipeId, recipe.id), notDeleted(recipeSection)),
+    )
     .leftJoin(
       recipeSectionIngredient,
-      eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
+      and(
+        eq(recipeSectionIngredient.recipeSectionId, recipeSection.id),
+        notDeleted(recipeSectionIngredient),
+      ),
     )
     .leftJoin(
       ingredient,

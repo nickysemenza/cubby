@@ -369,7 +369,8 @@ package final class PhotoEntityChooserModel {
         let endDay = calendar.date(byAdding: .day, value: after, to: calendar.startOfDay(for: last)) ?? last
         var result = EntityFilterState()
         if descriptor.field(key)?.kind == .timestamp {
-            let end = calendar.date(byAdding: .day, value: 1, to: endDay)?.addingTimeInterval(-1) ?? endDay
+            let nextDay = calendar.date(byAdding: .day, value: 1, to: endDay)
+            let end = nextDay?.addingTimeInterval(-0.001) ?? endDay
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             result.set([formatter.string(from: start)], for: from)

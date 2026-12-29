@@ -29,6 +29,7 @@ import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import {
   boundTransaction,
+  databaseForTransaction,
   withTransaction,
   withTransactionOn,
 } from "~/server/db/helpers/core";
@@ -65,7 +66,6 @@ import {
   resolveAllOrThrow,
   resolveAllPresent,
   resolveOrThrow,
-  resolveRowOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -485,16 +485,23 @@ const updateTaskWithOutput = async <TOutput>(
   savedColumns: { name: string };
   detachedImageKeys: string[];
 }> => {
-  const before = await resolveRowOrThrow(db, "task", shortcode);
-  const id = before.id;
-  const beforeBlockedBy =
-    data.blockedByIds !== undefined
-      ? ((await taskDependencyIds(db, [id])).blockedBy.get(id) ?? [])
-      : undefined;
-
   let detachedImageKeys: string[] = [];
   const updated = await withTransactionOn(transaction ?? db, async (tx) => {
+    const id = await resolveOrThrow(tx, "task", shortcode);
+    const [before] = await tx
+      .select()
+      .from(task)
+      .where(and(eq(task.id, id), notDeleted(task)))
+      .for("no key update");
+    if (!before)
+      throw createAppError("TASK_NOT_FOUND", `Task ${shortcode} not found`);
     await hooks?.beforeUpdate?.(tx, id);
+    const beforeBlockedBy =
+      data.blockedByIds !== undefined
+        ? ((
+            await taskDependencyIds(databaseForTransaction(tx), [id])
+          ).blockedBy.get(id) ?? [])
+        : undefined;
     const assignments = await resolveTaskUpdateAssignments(
       tx,
       id,
@@ -600,7 +607,7 @@ const updateTaskWithOutput = async <TOutput>(
   return {
     output: await readOutput(db, updated),
     savedColumns: { name: updated.name },
-    entityId: id,
+    entityId: updated.id,
     detachedImageKeys,
   };
 };
@@ -658,6 +665,10 @@ export const reorderTasks = async (
         db,
         taskFiltersSchema.parse({
           topLevelOnly: true,
+          // A board column is one effective project, not a project subtree.
+          ...(position.group.projectId !== undefined && {
+            includeSubProjects: false,
+          }),
           ...Object.fromEntries(
             Object.entries(position.group).map(([key, value]) =>
               value === null
@@ -705,13 +716,21 @@ export const reorderTasks = async (
           .select()
           .from(task)
           .where(and(eq(task.id, moveId), notDeleted(task)))
-          .limit(1);
+          .for("no key update");
+        if (!before)
+          throw createAppError("TASK_NOT_FOUND", `Task ${move.id} not found`);
         const axisValues = buildPartialUpdateValues({
           status: move.patch.status,
-          completedOn: before
-            ? resolveUpdatedCompletedOn(move.patch.status, undefined, before)
-            : undefined,
+          completedOn: resolveUpdatedCompletedOn(
+            move.patch.status,
+            undefined,
+            before,
+          ),
           projectId: movePatchProjectId,
+          projectMode:
+            movePatchProjectId === undefined
+              ? undefined
+              : ("explicit" as const),
           trade: move.patch.trade,
         });
         const fields = holdFieldsValues("task", axisValues);
@@ -721,16 +740,20 @@ export const reorderTasks = async (
           fields.values,
           moveId,
         );
-        await fields.settle(tx, actor, updated, before ?? {});
+        await fields.settle(tx, actor, updated, before);
         await assertEffectiveTaskTrade(tx, moveId);
-        const changes = before
-          ? computeChanges(before, updated, [
-              "status",
-              "completedOn",
-              "projectId",
-              "trade",
-            ])
-          : undefined;
+        if (movePatchProjectId !== undefined || move.patch.trade !== undefined)
+          await validateLiveEffectiveTrades(tx, {
+            kind: "task",
+            ids: [moveId],
+          });
+        const changes = computeChanges(before, updated, [
+          "status",
+          "completedOn",
+          "projectId",
+          "projectMode",
+          "trade",
+        ]);
         if (changes) {
           await logAuditEntry(tx, actor, {
             entityKind: "task",

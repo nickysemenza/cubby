@@ -227,8 +227,8 @@ function columnToFieldMap(entity: ShortcodeEntity): Map<string, string> {
 function parseAuditChanges(
   raw: unknown,
   columnToField: ReadonlyMap<string, string>,
-): Record<string, TraceChange> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+): Record<string, TraceChange> | null {
+  if (raw == null) return {};
   try {
     return Object.fromEntries(
       Object.entries(readStoredChanges(raw)).map(([key, diff]) => [
@@ -237,7 +237,7 @@ function parseAuditChanges(
       ]),
     );
   } catch {
-    return {};
+    return null;
   }
 }
 
@@ -383,6 +383,7 @@ async function readAuditEvents(
     ...nonCreateRows.slice(0, AUDIT_HISTORY_LIMIT).reverse(),
   ];
 
+  let malformedChanges = false;
   const events = keptRows.map((row) => {
     const isCreate = row.action === auditLogActionSchema.enum.create;
     const isSession = row.runPurpose === runPurpose.enum.member_session;
@@ -400,6 +401,8 @@ async function readAuditEvents(
           ? (row.actor ?? "Cubby")
           : "Cubby"
         : row.actor;
+    const changes = parseAuditChanges(row.changes, columnToField);
+    if (changes === null) malformedChanges = true;
     return makeEvent({
       kind: isCreate ? "creation" : "update",
       at: row.at,
@@ -408,7 +411,7 @@ async function readAuditEvents(
       clientName: row.clientName ? clientAppName(row.clientName) : null,
       run: isSession ? null : makeRef("run", row.runId, row.runShortcode),
       visible: row.runId === null || row.runVisible,
-      changes: parseAuditChanges(row.changes, columnToField),
+      changes: changes ?? {},
       ids: row.runId && !isSession ? [row.runId] : [],
       follows: compact([
         row.parentRunId,
@@ -422,7 +425,7 @@ async function readAuditEvents(
 
   return {
     events,
-    truncated: nonCreateRows.length > AUDIT_HISTORY_LIMIT,
+    truncated: malformedChanges || nonCreateRows.length > AUDIT_HISTORY_LIMIT,
     createAt: createRow?.at ?? null,
   };
 }

@@ -150,9 +150,9 @@ function compareTimelineSortKeys(
     if (byClock !== 0) return byClock;
   }
   if (a.estimate !== b.estimate) return a.estimate ? 1 : -1;
-  if (a.instantMs !== null && b.instantMs !== null)
-    return a.instantMs - b.instantMs;
-  return 0;
+  if (a.instantMs === null) return b.instantMs === null ? 0 : -1;
+  if (b.instantMs === null) return 1;
+  return a.instantMs - b.instantMs;
 }
 
 function normalizedLocalTimeKey(value: string): string | null {

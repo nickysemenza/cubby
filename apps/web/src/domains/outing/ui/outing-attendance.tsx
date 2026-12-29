@@ -48,6 +48,18 @@ interface AttendanceDraft {
   review: string;
 }
 
+function blankAttendanceDraft(
+  ledgerPartyId: LedgerPartyShortcode | null,
+): AttendanceDraft {
+  return {
+    ledgerPartyId,
+    tier: null,
+    rating: null,
+    publishToSite: false,
+    review: "",
+  };
+}
+
 function attendanceDraftFromOut(att: OutingAttendanceOut): AttendanceDraft {
   return {
     ledgerPartyId: att.ledgerPartyId,
@@ -72,10 +84,6 @@ export function OutingAttendance({
     ...outing.upsertAttendance.mutationOptions(),
     onSuccess: () => {
       toast.success("Attendance saved");
-      setAttendanceDraft(null);
-    },
-    onError: (error) => {
-      showErrorToast(error);
     },
   });
 
@@ -103,30 +111,30 @@ export function OutingAttendance({
       setAttendanceDraft(attendanceDraftFromOut(existingForDefault));
       return;
     }
-    setAttendanceDraft({
-      ledgerPartyId: defaultMemberId,
-      tier: null,
-      rating: null,
-      publishToSite: false,
-      review: "",
-    });
+    setAttendanceDraft(blankAttendanceDraft(defaultMemberId));
   };
 
-  const submitAttendance = () => {
-    if (!attendanceDraft?.ledgerPartyId) {
+  const submitAttendance = async () => {
+    const submitted = attendanceDraft;
+    if (!submitted?.ledgerPartyId) {
       toast.error("Choose a household member");
       return;
     }
-    upsertAttendance.mutate({
-      outingId: outingRecord.id,
-      attendance: {
-        ledgerPartyId: attendanceDraft.ledgerPartyId,
-        tier: attendanceDraft.tier,
-        rating: attendanceDraft.rating,
-        review: attendanceDraft.review.trim() || null,
-        publishToSite: attendanceDraft.publishToSite,
-      },
-    });
+    try {
+      await upsertAttendance.mutateAsync({
+        outingId: outingRecord.id,
+        attendance: {
+          ledgerPartyId: submitted.ledgerPartyId,
+          tier: submitted.tier,
+          rating: submitted.rating,
+          review: submitted.review.trim() || null,
+          publishToSite: submitted.publishToSite,
+        },
+      });
+      setAttendanceDraft((current) => (current === submitted ? null : current));
+    } catch (error) {
+      showErrorToast(error);
+    }
   };
 
   return (
@@ -167,13 +175,14 @@ export function OutingAttendance({
                     onValueChange={(next) => {
                       const partyId =
                         (next as LedgerPartyShortcode | null) ?? null;
+                      if (partyId === attendanceDraft.ledgerPartyId) return;
                       const existing = outingRecord.attendances.find(
                         (row) => row.ledgerPartyId === partyId,
                       );
                       setAttendanceDraft(
                         existing
                           ? attendanceDraftFromOut(existing)
-                          : { ...attendanceDraft, ledgerPartyId: partyId },
+                          : blankAttendanceDraft(partyId),
                       );
                     }}
                     placeholder="Select member"

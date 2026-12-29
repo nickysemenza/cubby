@@ -55,6 +55,7 @@ final class RecordPageLoadStore {
     private(set) var activityCursor: String?
     private(set) var olderActivityError: String?
     private(set) var loadingOlderActivity = false
+    let runPhotoRecovery = RunPhotoRecovery()
     /// The page's eager report batch (`first`). Nil on a Run, whose screen polls its own.
     private(set) var reportBatch: ReportBatchModel?
     /// The page's closed-evidence report batch (`aside`), loaded once beside the rest without
@@ -398,15 +399,20 @@ final class RecordPageLoadStore {
         if let store = reportBatches ?? self.reportBatches {
             if let existing = store.existingBatch(for: slot, id: recordID) { return existing }
             if store.plan.isOnOpening(slot) { return nil }
-            if store.plan.closedEvidence.contains(slot) { return closedEvidenceBatch }
+            if store.plan.closedEvidence.contains(slot),
+                let aside = closedEvidenceBatch, aside.id == recordID, aside.contains(slot)
+            {
+                return aside
+            }
         }
-        if slotPlan.isOnOpening(slot) {
-            return reportBatch?.contains(slot) == true ? reportBatch : nil
+        let supplied = reportBatch.flatMap { batch in
+            batch.id == recordID && batch.contains(slot) ? batch : nil
         }
-        if let reportBatch, reportBatch.contains(slot) { return reportBatch }
-        if let own = self.reportBatch, own.contains(slot) { return own }
-        if let aside = closedEvidenceBatch, aside.contains(slot) { return aside }
-        return reportBatch
+        if slotPlan.isOnOpening(slot) { return supplied }
+        if let supplied { return supplied }
+        if let own = self.reportBatch, own.id == recordID, own.contains(slot) { return own }
+        if let aside = closedEvidenceBatch, aside.id == recordID, aside.contains(slot) { return aside }
+        return nil
     }
 
     // MARK: What the planner hears

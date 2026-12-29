@@ -26,6 +26,11 @@ HEADERS = {
     },
 }
 
+AMOUNT_TOKEN = re.compile(
+    r"(?P<prefix>[+-]\s*\$?|\$\s*[+-]?)?\s*"
+    r"(?P<number>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)"
+)
+
 
 def plain_date(value):
     value = value.strip()
@@ -39,12 +44,17 @@ def plain_date(value):
 
 def amount(value):
     value = value.strip()
-    normalized = re.sub(r"[$,()\s]", "", value)
-    if not value or not re.fullmatch(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)", normalized):
+    accounting = value.startswith("(") and value.endswith(")")
+    token = value[1:-1].strip() if accounting else value
+    match = AMOUNT_TOKEN.fullmatch(token)
+    if not match:
         raise ValueError("invalid amount")
-    parsed = Decimal(normalized)
-    if value.startswith("(") and value.endswith(")"):
-        parsed = -abs(parsed)
+    prefix = match["prefix"] or ""
+    if accounting and ("+" in prefix or "-" in prefix):
+        raise ValueError("invalid amount")
+    parsed = Decimal(match["number"].replace(",", ""))
+    if accounting or "-" in prefix:
+        parsed = parsed.copy_negate()
     if not parsed.is_finite() or not math.isfinite(float(parsed)):
         raise ValueError("non-finite amount")
     return parsed
@@ -58,7 +68,7 @@ def normalize(source, record, position, fingerprint, args):
     if source == "monarch":
         day, signed, account = record["Date"], amount(record["Amount"]), record["Account"]
         merchant = optional(record, "Merchant")
-        description = optional(record, "Original Statement") or merchant or ""
+        description = optional(record, "Original Statement") or ""
         category, notes = optional(record, "Category"), optional(record, "Notes")
         amount_column, convention = "Amount", "charges-negative"
     elif source == "mint":
@@ -68,7 +78,7 @@ def normalize(source, record, position, fingerprint, args):
         signed = abs(amount(record["Amount"])) * (-1 if direction == "debit" else 1)
         day, account = record["Date"], record["Account Name"]
         merchant = optional(record, "Description")
-        description = optional(record, "Original Description") or merchant or ""
+        description = optional(record, "Original Description") or ""
         category, notes = optional(record, "Category"), optional(record, "Notes")
         amount_column, convention = "Amount", "direction-column"
     elif source == "copilot":
@@ -78,19 +88,19 @@ def normalize(source, record, position, fingerprint, args):
         if digits and digits not in account:
             account += f" (...{digits})"
         merchant = optional(record, "name")
-        description = merchant or ""
+        description = ""
         category, notes = optional(record, "category"), optional(record, "note")
         amount_column, convention = "amount", "charges-positive"
     else:
         day, signed = record["Transaction Date"], -amount(record["Amount (USD)"])
         account = "Apple Card"
         merchant = optional(record, "Merchant")
-        description = optional(record, "Description") or merchant or ""
+        description = optional(record, "Description") or ""
         category, notes = optional(record, "Category"), optional(record, "Type")
         amount_column, convention = "Amount (USD)", "charges-positive"
 
-    if not account.strip() or (not description and signed != 0):
-        raise ValueError("missing account or nonzero description")
+    if not account.strip() or (signed != 0 and not (description or merchant)):
+        raise ValueError("missing account or nonzero row description and merchant")
     status_column = args.status_column or ("status" if source == "copilot" else "Status")
     status = (optional(record, status_column) or "").lower()
     provider_status = status if status in ("pending", "posted") else None

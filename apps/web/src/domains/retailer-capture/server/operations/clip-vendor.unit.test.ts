@@ -19,6 +19,13 @@ describe("order Email corroboration", () => {
     ).toBe(true);
   });
 
+  it("treats missing evidence as neutral without masking contradictions", () => {
+    const neutral = [{ extraction: null }, { extraction: { candidate: {} } }];
+    expect(mailVerdict(neutral, clip)).toBeNull();
+    expect(mailVerdict([...neutral, mail(12.5)], clip)).toBe(true);
+    expect(mailVerdict([...neutral, mail(99)], clip)).toBe(false);
+  });
+
   it("fails on any contradicting Email", () => {
     expect(mailVerdict([mail(12.5), mail(99)], clip)).toBe(false);
     expect(mailVerdict([mail(12.5, "2026-03-01")], clip)).toBe(false);

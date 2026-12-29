@@ -182,7 +182,13 @@ export class RecipeCostingService {
       ids.map((id) => [id, null]),
     );
     for (const recipe of recipes) {
-      result.set(recipe.internalId, computed.get(recipe.id)?.totals ?? null);
+      const value = computed.get(recipe.id);
+      if (!value?.complete) {
+        throw new Error(
+          `Recipe ${recipe.id} totals are incomplete and must be retried`,
+        );
+      }
+      result.set(recipe.internalId, value.totals);
     }
     return result;
   }

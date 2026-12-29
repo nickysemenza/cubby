@@ -127,16 +127,22 @@ export async function admitShipmentMilestoneAlerts(
       FROM "Shipment" s
       JOIN "ShipmentObservation" o ON o."shipmentId" = s.id AND o."supersededById" IS NULL
       CROSS JOIN LATERAL (SELECT CASE
-        WHEN o.event->'time'->>'kind' = ${"instant"} THEN ((o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
+        WHEN o.event->'time'->>'kind' = ${"instant"} THEN (o.event->'time'->>'value')::timestamptz AT TIME ZONE ${HOUSEHOLD_TIMEZONE}
+        WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp
+      END AS clock) t
+      CROSS JOIN LATERAL (SELECT CASE
         WHEN o.event->'time'->>'kind' = ${"date"} THEN (o.event->'time'->>'value')::date
-        WHEN o.event->'time'->>'kind' = ${"local"} AND pg_input_is_valid(o.event->'time'->>'value', ${"timestamp"}) THEN (o.event->'time'->>'value')::timestamp::date
+        ELSE t.clock::date
       END AS day) d
       WHERE s.id = ANY(${columnArrayParam(shipmentIds)}) AND ${notDeleted("s")}
         AND s.purpose NOT IN (${shipmentPurpose.enum.outgoing}, ${shipmentPurpose.enum.return})
         AND o.event->>'timeBasis' IS DISTINCT FROM ${shipmentTimeBasis.enum.estimate}
         AND o.event->>'kind' = ANY(${textArrayParam(shipmentMilestoneKind.options)})
         AND d.day >= ${today} - 1 AND d.day <= ${today} + 1 AND o."firstSeenAt" > ${now.toISOString()}::timestamp - interval '36 hours'
-      ORDER BY s.id, d.day DESC, o."lastSeenAt" DESC, o.id
+      -- Known scan times rank before date-only observations. For equal
+      -- timestamps or date-only ties, prefer a confirmed delivery.
+      ORDER BY s.id, d.day DESC, t.clock DESC NULLS LAST,
+        (o.event->>'kind' = ${shipmentEventKind.enum.delivered}) DESC, o."lastSeenAt" DESC, o.id
     )
     INSERT INTO "DeviceAlertDelivery" ("deviceId", "auditId", "creationKey", registration, "batchId", "availableAt")
     SELECT install.id, m."observationId", ${SHIPMENT_MILESTONE_KEY_PREFIX} || m."shipmentId"::text || ':' || m.kind,

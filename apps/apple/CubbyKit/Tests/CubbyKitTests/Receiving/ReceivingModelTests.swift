@@ -19,6 +19,9 @@ struct ReceivingModelTests {
         var snapshot: ReceivingSnapshot
         var failure: Error?
         private(set) var received: [(String, LocationCode, ReceivingAction)] = []
+        private(set) var attemptKeys: [String] = []
+        var loseResponse = false
+        private var applied: Set<String> = []
 
         init(snapshot: ReceivingSnapshot) { self.snapshot = snapshot }
 
@@ -30,10 +33,13 @@ struct ReceivingModelTests {
             ]
         }
         func receive(
-            expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction
+            expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction,
+            idempotencyKey: String
         ) async throws {
+            attemptKeys.append(idempotencyKey)
             if let failure { throw failure }
-            received.append((expenseID, locationID, action))
+            if applied.insert(idempotencyKey).inserted { received.append((expenseID, locationID, action)) }
+            if loseResponse { throw URLError(.networkConnectionLost) }
         }
     }
 
@@ -47,7 +53,8 @@ struct ReceivingModelTests {
         func receivingSnapshot(productID: ProductCode) async throws -> ReceivingSnapshot { throw Refusal() }
         func receivingLocations() async throws -> [ReceivingLocation] { [] }
         func receive(
-            expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction
+            expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction,
+            idempotencyKey: String
         )
             async throws
         {}
@@ -171,7 +178,12 @@ struct ReceivingModelTests {
 
     @Test func serverRefusalIsShownVerbatimAndNothingIsMarkedReceived() async {
         let service = FakeService(snapshot: Self.snapshot())
-        service.failure = Refusal()
+        service.failure = CubbyAPIError(
+            status: 409, operationID: "inventory.receiveExpense",
+            detail: .init(
+                code: "CONSTRAINT_VIOLATION",
+                message: "This Product is already stocked here; review and choose Add to count.",
+                reason: nil, requestId: nil))
         let (model, _) = await loaded(service.snapshot, service: service)
         model.locationID = Self.pantry
         await model.receive()
@@ -181,6 +193,30 @@ struct ReceivingModelTests {
                 == "CONSTRAINT_VIOLATION: This Product is already stocked here; review and choose Add to count."
         )
         #expect(model.canReceive)
+    }
+
+    @Test func retryAfterALostReceiveResponseReusesTheAppliedAttempt() async {
+        let (model, service) = await loaded(
+            Self.snapshot(
+                stock: [Self.pantryStock], alreadyCounted: true,
+                locationPlans: [Self.pantry: .add(entry: Self.pantryStock.id, unit: "each")]))
+        model.chooseAdditionalUnits()
+        model.locationID = Self.pantry
+        model.quantityText = "2"
+        service.loseResponse = true
+        await model.receive()
+        #expect(!model.didReceive)
+        model.quantityText = "3"
+        #expect(!model.canReceive)
+        model.quantityText = "2"
+        service.loseResponse = false
+        await model.receive()
+        #expect(model.didReceive)
+        #expect(!model.canReceive)
+        await model.receive()
+        #expect(service.received.count == 1)
+        #expect(service.attemptKeys.count == 2)
+        #expect(Set(service.attemptKeys).count == 1)
     }
 
     @Test func loadFailureSurfacesTheRawError() async {

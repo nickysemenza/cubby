@@ -195,12 +195,16 @@ function makeInMemoryCoachingRepo() {
           r.deletedAt == null,
       );
       if (existing) {
-        Object.assign(existing, input, { updatedAt: now });
+        Object.assign(existing, input, {
+          note: input.note === undefined ? existing.note : input.note,
+          updatedAt: now,
+        });
         return existing;
       }
       const created: CoachingDayReviewRow = {
         id: nextId(),
         ...input,
+        note: input.note ?? null,
         createdAt: now,
         updatedAt: now,
         deletedAt: null,
@@ -826,10 +830,18 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     });
     expect(previewBefore.existingDecision).toBeNull();
     expect(previewBefore.liveProposal.isHeld).toBe(false);
+    await expect(
+      service.decideCheckIn(ownerA, {
+        checkInDate: "2026-01-26",
+        decision: "accept",
+        expectedPreviewFingerprint: "0".repeat(64),
+      }),
+    ).rejects.toThrow(/proposal changed/);
 
     const decided = await service.decideCheckIn(ownerA, {
       checkInDate: "2026-01-26",
       decision: "accept",
+      expectedPreviewFingerprint: previewBefore.previewFingerprint,
     });
     expect(decided.status).toBe("accepted");
     expect(decided.algorithmVersion).toBe(COACHING_ALGORITHM_VERSION);
@@ -850,6 +862,14 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       completeness: "partial",
       note: "Forgot dinner",
     });
+    expect(
+      (
+        await service.saveDayReview(ownerA, {
+          date: "2026-01-20",
+          completeness: "partial",
+        })
+      ).review.note,
+    ).toBe("Forgot dinner");
 
     // Recompute runs cleanly, and accepted check-in target MUST remain untouched!
     const previewAfter = await service.previewCheckIn(ownerA, {

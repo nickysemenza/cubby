@@ -1,6 +1,6 @@
 import type { ProductIdentification } from "@cubby/schemas/ai";
 import { PRODUCT_PACKAGE_FORM_LABELS } from "@cubby/schemas/product-fields";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 
 import { VerbButton } from "~/entity/actions/action-verb-ui";
 import type { PendingImage } from "~/entity/entity-media/pending-image-upload";
@@ -75,17 +75,22 @@ export function IdentifyProductButton({
     [existingImages, pendingImages],
   );
   const basisKey = imageUrls.join("\0");
+  const nextRun = useRef(0);
 
   const runIdentify = useCallback(
-    () => ai.identifyProduct.call({ imageUrls }),
+    async () => ({
+      run: ++nextRun.current,
+      identification: await ai.identifyProduct.call({ imageUrls }),
+    }),
     [imageUrls],
   );
 
-  const { proposal, isLoading, request } = useAiProposal<ProductIdentification>(
-    { basisKey, run: runIdentify },
-  );
+  const { proposal, isLoading, request } = useAiProposal({
+    basisKey,
+    run: runIdentify,
+  });
 
-  const identification = proposal?.result ?? null;
+  const identification = proposal?.result.identification ?? null;
 
   const rows: AiProposalRow[] = identification
     ? IDENTITY_FIELDS.flatMap<AiProposalRow>(({ id, label }) => {
@@ -100,15 +105,17 @@ export function IdentifyProductButton({
       })
     : [];
 
-  const applyField = (id: string) => {
+  const applyField = async (id: string) => {
     if (!identification) return;
     if (id === "manufacturer") {
-      void brands
-        .resolve(identification.manufacturer)
-        .then((value) => {
-          if (value) form.setValue({ field: "brandId", value });
-        })
-        .catch(showErrorToast);
+      try {
+        const value = await brands.resolve(identification.manufacturer);
+        if (!value) throw new Error("Choose a Brand from the vendor list.");
+        form.setValue({ field: "brandId", value });
+      } catch (error) {
+        showErrorToast(error);
+        throw error;
+      }
     } else if (id === "name" || id === "model" || id === "packageForm") {
       const value = identification[id];
       if (value) form.setValue({ field: id, value });
@@ -137,8 +144,9 @@ export function IdentifyProductButton({
         </Description>
       )}
 
-      {identification && rows.length > 0 && (
+      {proposal && identification && rows.length > 0 && (
         <AiProposalList
+          key={proposal.result.run}
           heading="Read from the photos"
           description={`${identification.confidence} confidence · ${identification.reasoning}`}
           provenance={
@@ -146,7 +154,7 @@ export function IdentifyProductButton({
             // model or timestamp, so the honest provenance is when it was
             // asked. `productIdentificationSchema` would have to carry the
             // rest (`packages/schemas/src/ai.ts`).
-            <AiProvenance analyzedAt={proposal?.at} />
+            <AiProvenance analyzedAt={proposal.at} />
           }
           // One confidence for the whole read, so it belongs to the run, not
           // to each row: stamping it four times claims the model is equally

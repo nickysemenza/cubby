@@ -18,7 +18,11 @@ package nonisolated enum IntentContext {
     }
 
     package static func client() async throws -> CubbyClient {
-        guard let client = await MainActor.run(body: { AppModel.active?.client }) else {
+        let client = await MainActor.run { () -> CubbyClient? in
+            guard let model = AppModel.active, model.phase != .signedOut else { return nil }
+            return model.client
+        }
+        guard let client else {
             throw Failure.signedOut
         }
         return client

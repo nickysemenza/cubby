@@ -13,7 +13,7 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sentenceCase } from "@cubby/schemas/values/text-case";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -182,55 +182,59 @@ function useRuleActions() {
   const update = useMutation(standingRules.update.mutationOptions());
   const remove = useMutation(standingRules.delete.mutationOptions());
   const [pendingId, setPendingId] = useState<string | null>(null);
-  const settle = { onSettled: () => setPendingId(null) };
+  const inFlight = useRef(false);
+  const run = async (rule: StandingRuleRecord, action: () => Promise<void>) => {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setPendingId(rule.id);
+    try {
+      await action();
+    } finally {
+      inFlight.current = false;
+      setPendingId(null);
+    }
+  };
   return {
     pendingId,
     removing: remove.isPending,
-    approve: (rule: StandingRuleRecord) => {
-      setPendingId(rule.id);
-      approve.mutate(
-        { id: rule.shortcode },
-        {
-          ...settle,
-          onSuccess: (saved) =>
-            toast.success(`Approved ${saved.label}; it applies from now on.`),
-          onError: (error) => showErrorToast(error, "Couldn't approve rule"),
-        },
-      );
-    },
-    setStatus: (rule: StandingRuleRecord, status: "active" | "disabled") => {
-      setPendingId(rule.id);
-      update.mutate(
-        { id: rule.shortcode, status },
-        {
-          ...settle,
-          onSuccess: (saved) =>
-            toast.success(
-              status === "active"
-                ? `Enabled ${saved.label}.`
-                : `Disabled ${saved.label}.`,
-            ),
-          onError: (error) => showErrorToast(error, "Couldn't change rule"),
-        },
-      );
-    },
-    remove: (rule: StandingRuleRecord, onSettled: () => void) => {
-      setPendingId(rule.id);
-      remove.mutate(
-        { id: rule.shortcode },
-        {
-          onSettled: () => {
-            setPendingId(null);
-            onSettled();
-          },
-          onSuccess: (result) =>
-            toast.success(
-              result.deleted ? `Deleted ${rule.label}.` : "Already deleted.",
-            ),
-          onError: (error) => showErrorToast(error, "Couldn't delete rule"),
-        },
-      );
-    },
+    approve: (rule: StandingRuleRecord) =>
+      run(rule, async () => {
+        try {
+          const saved = await approve.mutateAsync({ id: rule.shortcode });
+          toast.success(`Approved ${saved.label}; it applies from now on.`);
+        } catch (error) {
+          showErrorToast(error, "Couldn't approve rule");
+        }
+      }),
+    setStatus: (rule: StandingRuleRecord, status: "active" | "disabled") =>
+      run(rule, async () => {
+        try {
+          const saved = await update.mutateAsync({
+            id: rule.shortcode,
+            status,
+          });
+          toast.success(
+            status === "active"
+              ? `Enabled ${saved.label}.`
+              : `Disabled ${saved.label}.`,
+          );
+        } catch (error) {
+          showErrorToast(error, "Couldn't change rule");
+        }
+      }),
+    remove: (rule: StandingRuleRecord, onSettled: () => void) =>
+      run(rule, async () => {
+        try {
+          const result = await remove.mutateAsync({ id: rule.shortcode });
+          toast.success(
+            result.deleted ? `Deleted ${rule.label}.` : "Already deleted.",
+          );
+        } catch (error) {
+          showErrorToast(error, "Couldn't delete rule");
+        } finally {
+          onSettled();
+        }
+      }),
   };
 }
 
@@ -265,7 +269,6 @@ function TriageRuleRows({
     <>
       <RecordList aria-label={label}>
         {rules.map((rule) => {
-          const pending = actions.pendingId === rule.id;
           return (
             <RecordRow
               key={rule.id}
@@ -314,7 +317,7 @@ function TriageRuleRows({
                   {rule.status === "proposed" ? (
                     <Button
                       size="sm"
-                      disabled={pending}
+                      disabled={actions.pendingId !== null}
                       aria-label={`Approve ${rule.label}`}
                       onClick={() => actions.approve(rule)}
                     >
@@ -325,7 +328,7 @@ function TriageRuleRows({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={pending}
+                      disabled={actions.pendingId !== null}
                       aria-label={`Enable ${rule.label}`}
                       onClick={() => actions.setStatus(rule, "active")}
                     >
@@ -335,7 +338,7 @@ function TriageRuleRows({
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={pending}
+                      disabled={actions.pendingId !== null}
                       aria-label={`Disable ${rule.label}`}
                       onClick={() => actions.setStatus(rule, "disabled")}
                     >
@@ -345,7 +348,7 @@ function TriageRuleRows({
                   <Button
                     size="sm"
                     variant="ghost"
-                    disabled={pending}
+                    disabled={actions.pendingId !== null}
                     aria-label={`Delete ${rule.label}`}
                     onClick={() => setConfirming(rule)}
                   >
@@ -377,7 +380,8 @@ function TriageRuleRows({
           if (!open) setConfirming(null);
         }}
         onConfirm={() => {
-          if (confirming) actions.remove(confirming, () => setConfirming(null));
+          if (confirming)
+            void actions.remove(confirming, () => setConfirming(null));
         }}
       />
     </>
@@ -504,7 +508,7 @@ function CreateRuleForm({
               ...(cluster.accountShortcode
                 ? { accountId: cluster.accountShortcode }
                 : {}),
-              field: "descriptor",
+              field: "merchant",
               patternKind: "contains",
               pattern: pattern.trim(),
               direction: cluster.direction,
@@ -539,7 +543,9 @@ function CreateRuleForm({
         />
       </span>
       <span className="grid gap-1 text-xs">
-        <label htmlFor={`${ids}-pattern`}>Descriptor contains</label>
+        <label htmlFor={`${ids}-pattern`}>
+          Merchant or statement description contains
+        </label>
         <Input
           id={`${ids}-pattern`}
           className="h-8 w-48 max-sm:w-full"

@@ -66,7 +66,7 @@ const fetchGraphRows = async (db: Database): Promise<GraphRows> => {
           name: project.name,
           status: project.status,
           parentProjectId: project.parentProjectId,
-          locations: project.locations,
+          locations: effectiveFieldSql<string[]>("project", "locations"),
         })
         .from(project)
         .where(notDeleted(project)),

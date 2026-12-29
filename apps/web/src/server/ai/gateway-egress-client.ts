@@ -10,7 +10,11 @@ import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-date";
 import { retryAfterMs, sleep } from "~/lib/retry";
-import { gatewayFundingRefused } from "~/server/ai/funding-refusal";
+import {
+  gatewayFundingRefusalStatus,
+  gatewayFundingRefused,
+  readFundingErrorBody,
+} from "~/server/ai/funding-refusal";
 import type {
   GatewayControls,
   GatewayFetchRequest,
@@ -152,11 +156,9 @@ export async function coordinatedGatewayRequest(
 export async function receivedGatewayResponse(
   response: Response,
 ): Promise<Response> {
-  if (response.ok) return response;
-  const body = await response
-    .clone()
-    .text()
-    .catch(() => "");
+  if (response.status !== 401 && !gatewayFundingRefusalStatus(response.status))
+    return response;
+  const body = await readFundingErrorBody(response);
   const stop = gatewayProviderStop(response.status, body);
   if (stop) refusedBeforeSending(stop);
   return response;

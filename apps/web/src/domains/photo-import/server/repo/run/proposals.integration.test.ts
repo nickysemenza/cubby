@@ -3,6 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import type { PhotoGroupProposalGroup } from "@cubby/schemas/photo-import-run";
 import { testUserId } from "@cubby/schemas/testing";
+import { generateShortcode } from "@cubby/schemas/values/shortcode";
 import { and, desc, eq, ilike, sql } from "drizzle-orm";
 import { buildEntity } from "tooling/factories/build";
 import { createRepoEntity } from "tooling/factories/repo";
@@ -10,6 +11,7 @@ import { TEST_HOME_SHORTCODE, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
+import { IMAGE_DESCRIPTION_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
 import { mergeLedgerParties } from "~/domains/ledger-party/server/repo/ledger-party";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
@@ -26,6 +28,7 @@ import { withMoneyLock } from "~/server/db/money-lock";
 import {
   aiAnalysis,
   image,
+  imageProcessingJob,
   run as runTable,
   photoRunImage,
   inventoryEntry,
@@ -45,6 +48,7 @@ import {
   createProductIdentityFixture,
   makeLocationInput,
   makeProductInput,
+  insertEntityFixtures,
 } from "~/server/testing/repo.fixtures";
 
 import {
@@ -52,6 +56,7 @@ import {
   loadRejectedPhotoProductCandidates,
   photoRunCandidates,
 } from "../photo-group-candidates";
+import { excludeFailedPhotoRunImages } from "./lifecycle";
 import {
   readRemainingPhotoRunContext,
   approvePhotoGroupProposals,
@@ -181,6 +186,82 @@ describe("photo group proposals", () => {
       );
     return row;
   };
+
+  it("keeps a failed photo pending when a proposal claims it under the Run lock", async () => {
+    const { run, codes } = await seedRun(1);
+    const code = parseShortcodeFor("image", codes[0]!);
+    const sha256 = "a".repeat(64);
+    const [target] = await getDb(ctx.db)
+      .update(image)
+      .set({ sha256 })
+      .where(eq(image.shortcode, code))
+      .returning({ id: image.id });
+    await insertEntityFixtures(ctx.db, imageProcessingJob, "imageJob", [
+      {
+        lane: "cloud",
+        shortcode: generateShortcode("imageJob"),
+        imageId: target!.id,
+        kind: "describe_image",
+        state: "failed",
+        sourceContentHash: sha256,
+        processorRevision: IMAGE_DESCRIPTION_PROCESSOR_REVISION,
+        runId: run.id,
+        lastError: "synthetic failure",
+      },
+    ]);
+    let excluded: Promise<unknown> | undefined;
+    await editWhileWaiting(
+      run.id,
+      () => {
+        excluded = excludeFailedPhotoRunImages(ctx.db, {
+          runId: run.shortcode,
+          imageIds: [code],
+        }).catch((error: unknown) => error);
+      },
+      (holder) =>
+        getDb(holder)
+          .insert(photoGroupProposal)
+          .values({
+            runId: run.id,
+            groupKey: "claimed",
+            productKind: "create",
+            productCreate: { name: "Synthetic shirt" },
+            images: [],
+            skip: [{ imageId: target!.id, reason: "Member review" }],
+            state: "proposed",
+          }),
+    );
+    expect(await excluded).toMatchObject({
+      message: expect.stringContaining("in proposed group claimed"),
+    });
+    const [member] = await getDb(ctx.db)
+      .select({ state: photoRunImage.state })
+      .from(photoRunImage)
+      .where(eq(photoRunImage.runId, run.id));
+    expect(member?.state).toBe("pending");
+  });
+
+  it("returns unresolved photos when a remaining-context read waits for a stop", async () => {
+    const { run, codes } = await seedRun(1);
+    let context: ReturnType<typeof readRemainingPhotoRunContext> | undefined;
+    await editWhileWaiting(
+      run.id,
+      () => {
+        context = readRemainingPhotoRunContext(ctx.db, run.shortcode);
+      },
+      async (holder) => {
+        await getDb(holder)
+          .update(photoRunImage)
+          .set({ state: "unresolved" })
+          .where(eq(photoRunImage.runId, run.id));
+        await getDb(holder)
+          .update(runTable)
+          .set({ status: "needs_review" })
+          .where(eq(runTable.id, run.id));
+      },
+    );
+    expect((await context)?.images.map(({ id }) => id)).toEqual(codes);
+  });
 
   it("checkpoints an unfinished item atomically and resumes without repeating member decisions", async () => {
     const { run, codes } = await seedRun(4);
@@ -906,6 +987,35 @@ describe("photo group proposals", () => {
     expect(review.proposals[0]).toMatchObject({
       inventory: null,
       review: { stockIntent: "evidence" },
+    });
+    await expectApprovalSkipsOnly(seeded);
+  });
+
+  it("approves surviving skips after the attached target and chosen Product disappear", async () => {
+    const seeded = await seedReceiveWithSkip();
+    const { run, codes } = seeded;
+    const [attachment] = await getDb(ctx.db)
+      .select({ id: image.id })
+      .from(image)
+      .where(eq(image.shortcode, codes[0]!));
+    await getDb(ctx.db)
+      .delete(photoRunImage)
+      .where(
+        and(
+          eq(photoRunImage.runId, run.id),
+          eq(photoRunImage.imageId, attachment!.id),
+        ),
+      );
+    await getDb(ctx.db)
+      .update(photoGroupProposal)
+      .set({ productKind: "existing", productId: null, productCreate: null })
+      .where(eq(photoGroupProposal.runId, run.id));
+    const review = await listPhotoGroupProposals(ctx.db, run.shortcode);
+    expect(review.proposals[0]).toMatchObject({
+      inventory: null,
+      review: { stockIntent: "evidence" },
+      images: [],
+      missingImageCount: 1,
     });
     await expectApprovalSkipsOnly(seeded);
   });

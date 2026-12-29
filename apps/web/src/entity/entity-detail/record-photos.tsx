@@ -123,7 +123,7 @@ export function photosContent<E extends GenericDetailEntity>({
         : null;
     return (
       <SingularMediaTile
-        entity={entity}
+        {...shared}
         recordId={record.id}
         image={{
           id: primary.id,
@@ -134,7 +134,6 @@ export function photosContent<E extends GenericDetailEntity>({
               ? fieldValueOf(primary.fields.representations)
               : undefined) ?? undefined,
         }}
-        explainImageChain={explainImageChain}
       />
     );
   }

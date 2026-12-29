@@ -98,6 +98,16 @@ function harness(
 }
 
 describe("ParcelClient", () => {
+  it("rejects an all-malformed delivery list as a key probe without changing the gate", async () => {
+    const h = harness(() => Response.json({ success: true, deliveries: [{}] }));
+    expect(await h.client.probeKey(API_KEY)).toMatchObject({
+      kind: "failed",
+      httpStatus: 200,
+    });
+    expect(h.outcomes).toEqual([]);
+    expect(h.reserved).toEqual([]);
+  });
+
   it("reads recent deliveries under the hourly quota and traces without the key", async () => {
     const h = harness(() =>
       Response.json({

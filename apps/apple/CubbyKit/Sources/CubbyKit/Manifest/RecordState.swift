@@ -180,18 +180,22 @@ public struct ProgressValue: Sendable, Hashable {
     public init(_ value: JSONValue) throws {
         let reader = JSONRead(value: value, context: "ProgressValue")
         func count(_ key: String) throws -> Int {
-            guard let number = value[key]?.doubleValue, number >= 0, number == number.rounded() else {
+            guard let number = value[key]?.doubleValue, let count = Int(exactly: number), count >= 0 else {
                 throw reader.malformed(key, expected: "a non-negative integer")
             }
-            return Int(number)
+            return count
         }
         let total: Int?
         if value["total"] == .null { total = nil } else { total = try count("total") }
+        let rawParts = value["parts"]
+        if let rawParts, rawParts.arrayValue == nil {
+            throw reader.malformed("parts", expected: "an array of labelled part states")
+        }
         self.init(
             done: try count("done"), failed: try count("failed"), active: try count("active"),
             stalled: try count("stalled"), queued: try count("queued"), total: total,
             unit: try reader.string("unit"),
-            parts: try value["parts"]?.arrayValue?.map { part in
+            parts: try rawParts?.arrayValue?.map { part in
                 guard let label = part["label"]?.stringValue,
                     let state = part["state"]?.stringValue.flatMap(UnitState.init(rawValue:))
                 else { throw reader.malformed("parts", expected: "labelled part states") }
@@ -230,7 +234,7 @@ public struct ProgressValue: Sendable, Hashable {
                 (.done, done), (.failed, failed), (.active, active), (.stalled, stalled), (.queued, total),
             ]
             for (state, count) in counts {
-                for _ in 0..<count where units.count < total {
+                for _ in 0..<max(0, min(count, total - units.count)) {
                     units.append(Segment(state: state, label: nil))
                 }
             }

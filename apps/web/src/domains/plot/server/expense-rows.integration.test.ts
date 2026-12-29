@@ -26,6 +26,92 @@ import { buildTimeSpine } from "./spine";
 describe("executePlotExpenseRows", () => {
   const ctx = withTestDb("mcp");
 
+  it("pages equal tax contributions in cost type and trade order", async () => {
+    const context = {
+      db: ctx.db,
+      actorContext: ctx.actor,
+    } as AuthenticatedOperationContext;
+    const date = "2030-04-09";
+    const vendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic tax supplier",
+    });
+    const order = await createRepoEntity(ctx, "purchase", {
+      vendorId: vendor.output.id,
+      date,
+      displayLabel: "Synthetic tax allocation",
+    });
+    for (const [costType, trade] of [
+      ["tools", "other"],
+      ["materials", "plumbing"],
+      ["materials", "electrical"],
+    ] as const) {
+      await createRepoEntity(ctx, "expense", {
+        name: "Synthetic principal",
+        cost: 1,
+        date,
+        lineKind: "principal",
+        costType,
+        trade,
+        purchaseId: order.output.id,
+        future: false,
+      });
+    }
+    const tax = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic tax",
+      cost: 0.03,
+      date,
+      lineKind: "tax",
+      purchaseId: order.output.id,
+      future: false,
+    });
+
+    for (const sortBy of [
+      "date",
+      "allocatedCents",
+      "receiptCents",
+      "name",
+    ] as const) {
+      const pages = await Promise.all(
+        [1, 2, 3].map((page) =>
+          executePlotExpenseRows(context, {
+            metric: "expense.spending_net",
+            dateFrom: date,
+            dateTo: date,
+            filters: { lineKind: "tax" },
+            mode: "contributions",
+            page,
+            pageSize: 1,
+            sortBy,
+            sortDirection: "desc",
+          }),
+        ),
+      );
+      expect(pages.flatMap(({ rows }) => rows)).toMatchObject([
+        {
+          expenseId: tax.entityId,
+          expenseShortcode: tax.output.id,
+          allocatedCents: 1,
+          costType: "materials",
+          trade: "electrical",
+        },
+        {
+          expenseId: tax.entityId,
+          expenseShortcode: tax.output.id,
+          allocatedCents: 1,
+          costType: "materials",
+          trade: "plumbing",
+        },
+        {
+          expenseId: tax.entityId,
+          expenseShortcode: tax.output.id,
+          allocatedCents: 1,
+          costType: "tools",
+          trade: "other",
+        },
+      ]);
+    }
+  });
+
   it("reconciles signed split allocations, Other complement drills, distinct expenses, and gross/credit metrics", async () => {
     const context = {
       db: ctx.db,

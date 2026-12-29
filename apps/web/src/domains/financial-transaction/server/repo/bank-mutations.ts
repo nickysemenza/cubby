@@ -2,13 +2,14 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { FinancialTransactionCreateInput } from "@cubby/schemas/financial-transaction";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { reconcileBankTransaction } from "~/domains/financial-transaction/server/repo/reconcile-bank-transaction";
 import { syncBankEventKindDecision } from "~/domains/financial-transaction/server/repo/transaction-kind-guard";
 import { dismissNeedsYouByDedupeKeys } from "~/domains/needs-you/server/repo/needs-you";
 import type { Database } from "~/server/db/database";
 import { textArrayParam } from "~/server/db/helpers/array-param";
+import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   repositoryQueries,
@@ -120,6 +121,7 @@ async function insertDirectBankTransaction(
         rawDescription: created.rawDescription,
         sourceCategory: created.sourceCategory,
         notes: created.notes,
+        itemizationExpectation: created.itemizationExpectation,
       },
       [
         "accountId",
@@ -132,6 +134,7 @@ async function insertDirectBankTransaction(
         "rawDescription",
         "sourceCategory",
         "notes",
+        "itemizationExpectation",
       ],
     ),
   });
@@ -220,7 +223,12 @@ export async function createBankTransactions(
         const outcome = await reconcileBankTransaction(
           tx,
           occurrence.currentObservationId ?? occurrence.id,
-          { actor, kindHint: data.kind, skipDownstream: true },
+          {
+            actor,
+            kindHint: data.kind,
+            itemizationExpectation: data.itemizationExpectation,
+            skipDownstream: true,
+          },
         );
 
         let txRow: typeof financialTransaction.$inferSelect | undefined;
@@ -297,7 +305,10 @@ export async function updateBankTransactions(
       .select()
       .from(financialTransaction)
       .where(
-        sql`${financialTransaction.id} = ANY(${textArrayParam(ids)}::uuid[])`,
+        and(
+          sql`${financialTransaction.id} = ANY(${textArrayParam(ids)}::uuid[])`,
+          notDeleted(financialTransaction),
+        ),
       );
     const rowById = new Map(existingRows.map((row) => [row.id, row]));
 

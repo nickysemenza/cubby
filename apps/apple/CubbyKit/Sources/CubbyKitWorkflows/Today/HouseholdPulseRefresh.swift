@@ -76,7 +76,8 @@ public enum HouseholdPulseRefresh {
 
     /// The quiet-hours refusal: the server will not wake the database for an uncached session.
     public static func isQuietHoursRefusal(_ error: any Error) -> Bool {
-        (error as? CubbyAPIError)?.status == 503
+        (error as? CubbyAPIError).map { $0.status == 503 && $0.reason == "QUIET_HOURS_SESSION_UNAVAILABLE" }
+            ?? false
     }
 
     public static func resolve(

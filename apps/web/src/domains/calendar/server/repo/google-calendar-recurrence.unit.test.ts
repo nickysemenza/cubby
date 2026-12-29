@@ -312,7 +312,13 @@ describe("expired recurrence rules", () => {
     const master = allDay("malformed", "2026-01-01", "2026-01-02", {
       recurrence: ["RRULE:FREQ=DAILY;UNTIL=invalid"],
     });
-    expect(expand([master], "2026-03-01", "2026-03-02")).toHaveLength(1);
+    expect(() => expand([master], "2026-03-01", "2026-03-02")).toThrow(
+      "Invalid Google Calendar recurrence UNTIL",
+    );
+    master.recurrence = ["RRULE:FREQ=DAILY;UNTIL=20260230"];
+    expect(() => expand([master], "2026-03-01", "2026-03-02")).toThrow(
+      "Invalid Google Calendar recurrence UNTIL",
+    );
     master.recurrence = ["RRULE:FREQ=WEEKLY;BYMONTHDAY=1;UNTIL=20260201"];
     expect(() => expand([master], "2026-03-01", "2026-03-02")).toThrow(
       "For WEEKLY recurrences neither BYMONTHDAY nor BYYEARDAY may appear",
@@ -320,7 +326,46 @@ describe("expired recurrence rules", () => {
   });
 });
 
+it("retains a slot before a UTC UNTIL within the repeated fall-back hour", () => {
+  const master = timed(
+    "repeated-hour",
+    "2026-11-01T08:45:00Z",
+    "2026-11-01T08:55:00Z",
+    {
+      recurrence: ["RRULE:FREQ=DAILY;UNTIL=20261101T091500Z"],
+    },
+  );
+  expect(instants(expand([master], "2026-11-01", "2026-11-03"))).toEqual([
+    "2026-11-01T08:45:00.000Z",
+  ]);
+});
+
+it("reports an exhausted hourly rule instead of returning a silently incomplete window", () => {
+  const master = timed(
+    "hourly",
+    "2020-01-01T00:00:00Z",
+    "2020-01-01T00:10:00Z",
+    {
+      startTimeZone: "UTC",
+      recurrence: ["RRULE:FREQ=HOURLY"],
+    },
+  );
+  expect(() => expand([master], "2026-11-01", "2026-11-02")).toThrow(
+    /occurrence limit/,
+  );
+});
+
 describe("layout days", () => {
+  it("includes the next household day when a timed event ends just after midnight", () => {
+    expect(
+      householdDaysOfInstants(
+        new Date("2026-07-01T06:00:00.000Z"),
+        new Date("2026-07-01T07:00:00.500Z"),
+        LA,
+      ),
+    ).toEqual({ startDate: "2026-06-30", endDateExclusive: "2026-07-02" });
+  });
+
   it("keeps all-day end dates exclusive", () => {
     const [out] = expand(
       [allDay("trip", "2026-05-01", "2026-05-03")],

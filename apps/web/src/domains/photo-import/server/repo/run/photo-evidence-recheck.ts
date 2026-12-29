@@ -151,8 +151,15 @@ function leanedOn(text: string, departed: string, staying: string): boolean {
 }
 
 const digits = (text: string) => text.replace(/(?<=\d)[ \t-]+(?=\d)/g, "");
-const printsGtin = (text: string, gtin: string) =>
-  digits(text).includes(gtin.replace(/^0+/, ""));
+const printedGtins = (text: string) =>
+  [...digits(text).matchAll(/(?<![\p{L}\p{N}])\d+(?![\p{L}\p{N}])/gu)].flatMap(
+    ([token]) => normalizeGtin(token) ?? [],
+  );
+
+const printsGtin = (text: string, gtin: string) => {
+  const canonical = normalizeGtin(gtin);
+  return canonical !== null && printedGtins(text).includes(canonical);
+};
 
 function supports(
   field: TextFact,
@@ -490,7 +497,7 @@ export function joinedBarcodes(
     .map((image) => photos.get(image.id)?.printed ?? "")
     .join("\n");
   const stated = gtinsOf(facts);
-  return (digits(printed).match(/(?<!\d)\d{12,14}(?!\d)/g) ?? [])
-    .flatMap((code) => normalizeGtin(code) ?? [])
-    .filter((code) => !stated.includes(code));
+  return [...new Set(printedGtins(printed))].filter(
+    (code) => !stated.includes(code),
+  );
 }

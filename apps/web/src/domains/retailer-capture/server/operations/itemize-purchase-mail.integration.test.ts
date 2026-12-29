@@ -2843,6 +2843,8 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ),
       ).toBe("wrong_target");
 
+      // A different evidence bundle needs its own claim and repair Run.
+      const { itemize: itemizeCancelled } = await repairRun(home, target);
       const cancelled = await receive(home, target, {
         mark: "o3",
         text: `Order # ${ORDER}\nOak tray $9.00\nOrder Total: $20.00`,
@@ -2856,7 +2858,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       });
       expect(
         await refusal(() =>
-          itemize({
+          itemizeCancelled({
             pageRef: undefined,
             emailShortcodes: [
               own.cite.emailShortcode,
@@ -2905,9 +2907,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         ),
       ).toBe("wrong_store");
 
+      const { itemize: itemizeNumberless } = await repairRun(home, target);
       expect(
         await refusal(() =>
-          itemize({
+          itemizeNumberless({
             pageRef: undefined,
             emailShortcodes: [
               confirm.cite.emailShortcode,
@@ -2930,9 +2933,10 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         orderId: ORDER,
         sourceKey: "cancel-p5",
       });
+      const { itemize: itemizeUnindexedCancel } = await repairRun(home, target);
       expect(
         await refusal(() =>
-          itemize({
+          itemizeUnindexedCancel({
             pageRef: undefined,
             emailShortcodes: [
               confirm.cite.emailShortcode,

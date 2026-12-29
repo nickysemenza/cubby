@@ -523,25 +523,31 @@ export async function emailShipmentAnchor(
   db: Database,
   emailId: string,
 ): Promise<{ shipmentId: string | null; purchaseId: string | null }> {
-  const rows = await getDb(db).execute<{
-    shipmentId: string;
+  const [anchor] = await getDb(db).execute<{
+    shipmentId: string | null;
     purchaseId: string | null;
   }>(
-    sql`SELECT DISTINCT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
-    FROM "ShipmentSourceCapture" c
-    JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
-    JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
-    WHERE c."emailId" = ${emailId}::uuid
-    LIMIT 20`,
+    sql`WITH captured AS (
+      SELECT DISTINCT s.id::text AS "shipmentId", s."purchaseId"::text AS "purchaseId"
+      FROM "ShipmentSourceCapture" c
+      CROSS JOIN LATERAL (
+        SELECT oc."observationId" AS id FROM "ShipmentObservationCapture" oc
+        WHERE oc."captureId" = c.id
+        UNION
+        SELECT legacy.id FROM "ShipmentObservation" legacy
+        WHERE legacy."sourceCaptureId" = c.id
+      ) observed
+      JOIN "ShipmentObservation" o ON o.id = observed.id AND o."supersededById" IS NULL
+      JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+      WHERE c."emailId" = ${emailId}::uuid
+    )
+    SELECT CASE WHEN count(*) = 1 THEN min("shipmentId") END AS "shipmentId",
+      CASE WHEN count(DISTINCT "purchaseId") = 1 AND count("purchaseId") = count(*)
+        THEN min("purchaseId") END AS "purchaseId"
+    FROM captured HAVING count(*) > 0`,
     "objects",
   );
-  const list = [...rows];
-  if (!list.length) return orderShipmentAnchor(db, emailId);
-  const purchases = new Set(list.map((row) => row.purchaseId));
-  return {
-    shipmentId: list.length === 1 ? list[0]!.shipmentId : null,
-    purchaseId: purchases.size === 1 ? ([...purchases][0] ?? null) : null,
-  };
+  return anchor ?? orderShipmentAnchor(db, emailId);
 }
 
 async function orderShipmentAnchor(

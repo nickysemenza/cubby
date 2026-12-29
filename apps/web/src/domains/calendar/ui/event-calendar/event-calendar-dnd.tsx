@@ -2,6 +2,7 @@
 
 import {
   DndContext,
+  type DndContextProps,
   DragOverlay,
   type DragEndEvent,
   type DragMoveEvent,
@@ -12,6 +13,7 @@ import {
 } from "@dnd-kit/core";
 import { addDays, differenceInCalendarDays } from "date-fns";
 import {
+  type ComponentType,
   createContext,
   useCallback,
   useEffect,
@@ -55,17 +57,52 @@ export type EventCalendarDropData = {
   allDay: boolean;
 };
 
-// A zero timestamp treats every click during the first suppression window
-// after hydration as a completed gesture. Start outside the window so the
-// first blank-day click is never swallowed.
-let lastGestureEndedAt = Number.NEGATIVE_INFINITY;
-let lastChipPressAt = Number.NEGATIVE_INFINITY;
-export const wasRecentDrag = () => performance.now() - lastGestureEndedAt < 250;
-export const markChipPress = () => {
-  lastChipPressAt = performance.now();
-};
-export const wasRecentChipPress = () =>
-  performance.now() - lastChipPressAt < 300;
+/** A press released over the chip's container can dispatch its click there. */
+export function guardCalendarChipClick(press: PointerEvent, chip: HTMLElement) {
+  const onRelease = (release: PointerEvent) => {
+    if (release.pointerId !== press.pointerId) return;
+    cleanup();
+    if (release.type === "pointerup")
+      suppressGestureClick(
+        press.pointerId,
+        (target) =>
+          target instanceof Node && target !== chip && target.contains(chip),
+      );
+  };
+  const cleanup = () => {
+    window.removeEventListener("pointerup", onRelease);
+    window.removeEventListener("pointercancel", onRelease);
+    window.removeEventListener("blur", cleanup);
+  };
+  window.addEventListener("pointerup", onRelease);
+  window.addEventListener("pointercancel", onRelease);
+  window.addEventListener("blur", cleanup);
+}
+
+function suppressGestureClick(
+  pointerId: number,
+  shouldSuppress: (target: EventTarget | null) => boolean,
+) {
+  const cleanup = () => {
+    window.removeEventListener("click", onClick, true);
+    window.removeEventListener("pointerdown", cleanup, true);
+    window.clearTimeout(timeout);
+  };
+  const onClick = (click: MouseEvent) => {
+    if (click.detail === 0) return;
+    if (click instanceof PointerEvent && click.pointerId !== pointerId) return;
+    if (shouldSuppress(click.target)) {
+      click.preventDefault();
+      click.stopPropagation();
+    }
+    cleanup();
+  };
+  // A new press ends the guard, so intentional clicks can act on any
+  // calendar immediately. The timeout also covers releases without a click.
+  const timeout = window.setTimeout(cleanup, 300);
+  window.addEventListener("click", onClick, true);
+  window.addEventListener("pointerdown", cleanup, true);
+}
 
 /** Preserve feedback for a genuine move attempt on a locked event. */
 export function beginBlockedEventCalendarGesture<T>(
@@ -81,15 +118,15 @@ export function beginBlockedEventCalendarGesture<T>(
       ? "disabled"
       : "interactions-off";
   let activated = false;
+  let priorCursor = "";
   const cleanup = () => {
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onRelease);
     window.removeEventListener("pointercancel", onRelease);
     window.removeEventListener("blur", cleanup);
     if (activated) {
-      document.body.style.cursor = "";
+      document.body.style.cursor = priorCursor;
       document.body.classList.remove("ec-drag-blocked");
-      lastGestureEndedAt = performance.now();
     }
   };
   const onMove = (pointerEvent: PointerEvent) => {
@@ -101,17 +138,21 @@ export function beginBlockedEventCalendarGesture<T>(
       return;
     }
     activated = true;
+    priorCursor = document.body.style.cursor;
     document.body.style.cursor = "not-allowed";
     document.body.classList.add("ec-drag-blocked");
-    window.addEventListener("blur", cleanup);
     instance.settings.onDragBlocked?.(segment.occurrence, {
       gesture: "move",
       reason,
     });
   };
   const onRelease = (pointerEvent: PointerEvent) => {
-    if (pointerEvent.pointerId === pointerId) cleanup();
+    if (pointerEvent.pointerId !== pointerId) return;
+    cleanup();
+    if (!activated || pointerEvent.type !== "pointerup") return;
+    suppressGestureClick(pointerId, () => true);
   };
+  window.addEventListener("blur", cleanup);
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onRelease);
   window.addEventListener("pointercancel", onRelease);
@@ -143,10 +184,7 @@ export function proposeEventCalendarDrop<T>(
   timeZone: string,
 ): EventCalendarProposedUpdate<T> | null {
   const occurrence = data.segment.occurrence;
-  const sourceDay = zonedStartOfDay(
-    data.segment?.day ?? occurrence.start,
-    timeZone,
-  );
+  const sourceDay = zonedStartOfDay(data.segment.day, timeZone);
   const targetDay = zonedStartOfDay(target.day, timeZone);
   const delta = differenceInCalendarDays(
     toZoned(targetDay, timeZone),
@@ -154,7 +192,9 @@ export function proposeEventCalendarDrop<T>(
   );
   const duration = occurrence.end.getTime() - occurrence.start.getTime();
   const start = addDays(toZoned(occurrence.start, timeZone), delta);
-  const end = new Date(start.getTime() + duration);
+  const end = occurrence.allDay
+    ? addDays(toZoned(occurrence.end, timeZone), delta)
+    : new Date(start.getTime() + duration);
   if (start >= end) return null;
   return {
     event: occurrence.event,
@@ -174,8 +214,10 @@ const CalendarDndContext = createContext<State<unknown>>({
 
 export function EventCalendarDndProvider<T>({
   children,
+  DragContext = DndContext,
 }: {
   children: React.ReactNode;
+  DragContext?: ComponentType<DndContextProps>;
 }) {
   const instance = useEventCalendar<T>();
   const { settings } = instance;
@@ -188,23 +230,28 @@ export function EventCalendarDndProvider<T>({
   // Hydration-stable id; see TableHeaderLayout for why the counter default breaks.
   const describedById = `DndDescribedBy-${useId()}`;
   const [active, setActive] = useState<EventCalendarDragData<T> | null>(null);
-  const activeRef = useRef(false);
-  const scopeKey = useEventCalendarSelector<T, string>(
-    (state) =>
-      `${state.visibleRange.start.getTime()}:${state.visibleRange.end.getTime()}`,
-    { calendar: instance },
-  );
-  const previousScopeKey = useRef(scopeKey);
+  const gestureScope = useRef<string | null>(null);
+  const readScope = useCallback(() => {
+    const { period, visibleRange } = instance.getState();
+    return `${period}:${visibleRange.start.getTime()}:${visibleRange.end.getTime()}:${instance.settings.timeZone}`;
+  }, [instance]);
+  const scopeKey = useEventCalendarSelector<T, string>(readScope, {
+    calendar: instance,
+  });
   const [valid, setValid] = useState(true);
   const movingRef = useRef<{
     data: EventCalendarDragData<T>;
     target: EventCalendarDropData;
   } | null>(null);
   const apply = useCallback(
-    (data: EventCalendarDragData<T>, target: EventCalendarDropData | null) => {
-      if (!target) return;
+    (data: EventCalendarDragData<T>, target: EventCalendarDropData) => {
+      const { settings } = instance;
       const update = proposeEventCalendarDrop(data, target, settings.timeZone);
-      if (!update) return;
+      if (!update) {
+        instance.internals.setDrag(null);
+        setValid(false);
+        return;
+      }
       const allowed = settings.canDropEvent?.(update) ?? true;
       setValid(allowed);
       instance.internals.setDrag({
@@ -217,36 +264,48 @@ export function EventCalendarDndProvider<T>({
         valid: allowed,
       });
     },
-    [instance, settings],
+    [instance],
   );
+  const edgeSize = settings.activation?.autoScrollEdgePx ?? 48;
+  const maxSpeed = settings.activation?.autoScrollMaxStepPx ?? 15;
   const autoScroller = useMemo(
     () =>
       createDndAutoScroller({
         axis: "both",
-        edgeSize: settings.activation?.autoScrollEdgePx ?? 48,
-        maxSpeed: settings.activation?.autoScrollMaxStepPx ?? 15,
+        edgeSize,
+        maxSpeed,
         onScroll: () => {
           const moving = movingRef.current;
           if (moving) apply(moving.data, moving.target);
         },
       }),
-    [apply, settings.activation],
+    [apply, edgeSize, maxSpeed],
   );
   useEffect(() => () => autoScroller.stop(), [autoScroller]);
-  const onStart = useCallback(({ active: item }: DragStartEvent) => {
-    const data = item.data.current;
-    if (isDrag(data)) {
-      activeRef.current = true;
-      setValid(true);
-      // SAFETY: every draggable in this provider is an event chip of this calendar's T.
-      setActive(data as EventCalendarDragData<T>);
-    }
-  }, []);
+  const onStart = useCallback(
+    ({ active: item }: DragStartEvent) => {
+      const data = item.data.current;
+      if (isDrag(data)) {
+        gestureScope.current = readScope();
+        setValid(true);
+        // SAFETY: every draggable in this provider is an event chip of this calendar's T.
+        setActive(data as EventCalendarDragData<T>);
+      }
+    },
+    [readScope],
+  );
   const onMove = useCallback(
     ({ active: item, over }: DragMoveEvent | DragOverEvent) => {
       const dragged = item.data.current;
       const target = over?.data.current;
-      if (!isDrag(dragged) || !isDrop(target)) return;
+      if (gestureScope.current !== readScope()) return;
+      if (!isDrag(dragged) || !isDrop(target)) {
+        movingRef.current = null;
+        autoScroller.stop();
+        instance.internals.setDrag(null);
+        setValid(false);
+        return;
+      }
       // SAFETY: every draggable in this provider is an event chip of this calendar's T.
       const data = dragged as EventCalendarDragData<T>;
       movingRef.current = { data, target };
@@ -262,46 +321,63 @@ export function EventCalendarDndProvider<T>({
         ],
       );
     },
-    [apply, autoScroller],
+    [apply, autoScroller, instance, readScope],
   );
   const clear = useCallback(() => {
-    if (activeRef.current) lastGestureEndedAt = performance.now();
     instance.internals.setDrag(null);
     movingRef.current = null;
     autoScroller.stop();
-    activeRef.current = false;
+    gestureScope.current = null;
     setActive(null);
   }, [autoScroller, instance]);
   useEffect(() => {
-    if (previousScopeKey.current !== scopeKey && activeRef.current) {
+    if (gestureScope.current !== null && gestureScope.current !== scopeKey)
       clear();
-    }
-    previousScopeKey.current = scopeKey;
   }, [clear, scopeKey]);
-  useEffect(() => () => clear(), [clear]);
+  useEffect(() => () => instance.internals.setDrag(null), [instance]);
   const onEnd = useCallback(
     ({ active: item, over }: DragEndEvent) => {
       const data = item.data.current;
       const target = over?.data.current;
-      if (!isDrag(data) || !isDrop(target)) return clear();
-      const drag = instance.getState().drag;
-      if (drag?.valid)
-        instance.internals.applyProposedUpdate({
-          event: drag.occurrence.event,
-          occurrence: drag.occurrence,
-          start: drag.proposedStart,
-          end: drag.proposedEnd,
-          allDay: drag.proposedAllDay,
-          source: "drag",
-        });
-      clear();
+      try {
+        if (
+          gestureScope.current !== readScope() ||
+          !isDrag(data) ||
+          !isDrop(target)
+        )
+          return;
+        const source = data.segment.occurrence.event;
+        const current = instance
+          .getState()
+          .events.find((event) => event.id === source.id);
+        if (
+          !current ||
+          current.readOnly ||
+          current.draggable === false ||
+          current.start.getTime() !== source.start.getTime() ||
+          current.end.getTime() !== source.end.getTime() ||
+          current.allDay !== source.allDay
+        )
+          return;
+        const { timeZone, canDropEvent } = instance.settings;
+        // The final collision can differ from the last preview.
+        const update = proposeEventCalendarDrop(
+          data as EventCalendarDragData<T>,
+          target,
+          timeZone,
+        );
+        if (update && (canDropEvent?.(update) ?? true))
+          instance.internals.applyProposedUpdate(update);
+      } finally {
+        clear();
+      }
     },
-    [clear, instance],
+    [clear, instance, readScope],
   );
   const state = useMemo(() => ({ active, valid }), [active, valid]);
   return (
     <CalendarDndContext.Provider value={state}>
-      <DndContext
+      <DragContext
         id={describedById}
         sensors={sensors}
         autoScroll={false}
@@ -325,7 +401,7 @@ export function EventCalendarDndProvider<T>({
             </DragPreviewFrame>
           ) : null}
         </DragOverlay>
-      </DndContext>
+      </DragContext>
     </CalendarDndContext.Provider>
   );
 }

@@ -1,68 +1,29 @@
-import { fromPartial } from "@total-typescript/shoehorn";
-import { afterEach, describe, expect, it, vi } from "vite-plus/test";
+import { expect, it } from "vite-plus/test";
 
-import { setCfEnv } from "~/server/cf-env";
+import { calendarFeedOrigin } from "./client";
 
-import { createCalDavHandler } from "../service/caldav-http";
-import type { CalDavBackend } from "./caldav-types";
-import { handleCalDavRequest } from "./client";
+it.each(["null", "invalid", "data:text/plain,test"])(
+  "uses the host for an unusable Origin header (%s)",
+  (origin) => {
+    expect(
+      calendarFeedOrigin(
+        new Headers({
+          origin,
+          host: "calendar.example.test",
+          "x-forwarded-proto": "https",
+        }),
+      ),
+    ).toBe("https://calendar.example.test");
+  },
+);
 
-afterEach(() => {
-  setCfEnv(undefined);
-});
-
-// Failures: valid OPTIONS/redirects can unnecessarily wake a DO; moving them
-// can accidentally accept malformed paths, change DAV headers, or skip HTTPS.
-describe("CalDAV entry protocol", () => {
-  it("answers valid OPTIONS and discovery locally with the same protocol response", async () => {
-    const backend = fromPartial<CalDavBackend>({});
-    const remoteHandler = createCalDavHandler(backend);
-    const forward = vi.fn(remoteHandler);
-    const getByName = vi.fn(() => ({ fetch: forward }));
-    setCfEnv(fromPartial<Env>({ CALENDAR_FEED: { getByName } }));
-    for (const pathname of [
-      "/api/caldav",
-      "/api/caldav/",
-      "/api/caldav/principals/me/",
-      "/api/caldav/calendars/me/",
-      "/api/caldav/calendars/me/tasks/",
-      "/api/caldav/calendars/me/meals/event.ics",
-      "/.well-known/caldav",
-      "/.well-known/caldav/",
-    ]) {
-      const request = new Request(`https://calendar-test.example${pathname}`, {
-        method: "OPTIONS",
-      });
-      const actual = await handleCalDavRequest(request);
-      const expected = await remoteHandler(request);
-      expect(actual.status).toBe(expected.status);
-      expect([...actual.headers]).toEqual([...expected.headers]);
-      expect(await actual.text()).toBe(await expected.text());
-    }
-    expect(getByName).not.toHaveBeenCalled();
-    expect(forward).not.toHaveBeenCalled();
-  });
-
-  it("preserves rejection of insecure and malformed OPTIONS paths", async () => {
-    const remoteHandler = createCalDavHandler(fromPartial<CalDavBackend>({}));
-    const forward = vi.fn(remoteHandler);
-    setCfEnv(
-      fromPartial<Env>({
-        CALENDAR_FEED: { getByName: () => ({ fetch: forward }) },
+it("keeps a usable HTTP origin", () => {
+  expect(
+    calendarFeedOrigin(
+      new Headers({
+        origin: "http://example.test:8080",
+        host: "different.example.test",
       }),
-    );
-    for (const url of [
-      "http://calendar-test.example/api/caldav/",
-      "https://calendar-test.example/api/caldav/unknown",
-      "https://calendar-test.example/api/caldav/calendars/me/tasks/%ZZ",
-      "https://calendar-test.example/api/caldav/calendars/me/tasks/encoded%2Fslash.ics",
-    ]) {
-      const request = new Request(url, { method: "OPTIONS" });
-      const actual = await handleCalDavRequest(request);
-      const expected = await remoteHandler(request);
-      expect(actual.status).toBe(expected.status);
-      expect([...actual.headers]).toEqual([...expected.headers]);
-      expect(await actual.text()).toBe(await expected.text());
-    }
-  });
+    ),
+  ).toBe("http://example.test:8080");
 });

@@ -12,6 +12,10 @@
  * sent when the page shows another.
  */
 import type { WorkerStep } from "./messages.ts";
+import {
+  browserClipOut,
+  browserContextOut,
+} from "@cubby/schemas/browser-clip-response";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { bundleLimits, RECIPE_HTML_LIMIT } from "./bundle-limits.ts";
@@ -60,6 +64,7 @@ import {
   readState,
   sameConnection,
   upsertActiveRun,
+  type ActiveRun,
   type ActivityRecord,
   type Connection,
 } from "./state.ts";
@@ -90,6 +95,8 @@ export type ClipRequest = {
   intent?: ClipIntent;
   /** Sent only when named; a popup action names none (Cubby reads `manual`). */
   trigger?: ClipTrigger;
+  /** The member chose to retry this exact receipt's unconfirmed passive save. */
+  retryUnconfirmedPassive?: boolean;
   targets?: ClipTargets;
   /**
    * The connection that started this clip. Nothing is sent unless it is still
@@ -130,6 +137,7 @@ export type ClipResult =
       ok: true;
       response: ClipResponse;
       inspection: PageInspection | null;
+      bookkeepingWarning?: string;
       /** Asks Cubby to fetch the saved recipe's photo now. */
       cover?: Partial<ClipPayload>;
     }
@@ -161,16 +169,52 @@ export async function readBundle(
   requestedPage?: string,
   listingDomain?: string,
 ): Promise<PageBundle | null> {
+  const result = await readBundleDocument(tabId, {
+    mode,
+    documentId,
+    requestedPage,
+    listingDomain,
+  });
+  return result?.bundle ?? null;
+}
+
+export async function readBundleDocument(
+  tabId: number,
+  {
+    mode = "evidence",
+    documentId,
+    requestedPage,
+    listingDomain,
+    bindAddress,
+  }: {
+    mode?: BundleReadMode;
+    documentId?: string | undefined;
+    requestedPage?: string | undefined;
+    listingDomain?: string | undefined;
+    bindAddress?: string | true;
+  } = {},
+) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const state = await readState();
-  if (!tab?.url || tab.incognito || isDenied(tab.url, state)) return null;
+  if (
+    !tab?.url ||
+    tab.incognito ||
+    (typeof bindAddress === "string" && tab.url !== bindAddress) ||
+    isDenied(tab.url, state)
+  )
+    return null;
   const jsonLdSchema = (cachedJsonLdSchema ??= (
     await captureWasm()
   ).json_ld_schema());
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId, ...(documentId && { documentIds: [documentId] }) },
     func: compactPageBundle,
-    args: [bundleLimits(mode, jsonLdSchema, requestedPage, listingDomain)],
+    args: [
+      {
+        ...bundleLimits(mode, jsonLdSchema, requestedPage, listingDomain),
+        ...(bindAddress && { expectedDocumentUrl: tab.url }),
+      },
+    ],
   });
   if (documentId && injected?.documentId !== documentId) return null;
   const bundle = injected?.result ?? null;
@@ -179,8 +223,10 @@ export async function readBundle(
   if (!bundle || isDenied(bundle.pageUrl, state)) return null;
   const after = await chrome.tabs.get(tabId).catch(() => null);
   const latest = await readState();
-  return mayRead(after, latest) && !isDenied(bundle.pageUrl, latest)
-    ? bundle
+  return mayRead(after, latest) &&
+    !isDenied(bundle.pageUrl, latest) &&
+    (!bindAddress || (after?.url === tab.url && !after.pendingUrl))
+    ? { bundle, url: tab.url, documentId: injected?.documentId }
     : null;
 }
 
@@ -526,30 +572,87 @@ function activityFor(
   };
 }
 
+/** The passive send guard lives outside the session's activeRuns list. */
+export function passiveClipMarkerKey(grantId: string, fingerprint: string) {
+  return `passiveClip:${grantId}:${fingerprint}`;
+}
+
 /** `POST /api/capture/clip`, recorded in the popup's activity list. */
 async function sendClip(
   connection: Connection,
   payload: ClipPayload,
   inspection: PageInspection,
-  { expectedGrantId, read }: Omit<ClipRequest, "tabId">,
+  {
+    expectedGrantId,
+    read,
+    retryUnconfirmedPassive,
+  }: Omit<ClipRequest, "tabId">,
 ): Promise<ClipResult> {
-  try {
-    const preState = await readState();
-    if (
-      !expectedGrantId ||
-      activeGrantId(connection, preState) !== expectedGrantId
-    )
-      return failure("refused", "The Cubby connection changed.");
-    if (read?.stopped) return failure("navigated", READ_STOPPED);
-    const { ok, status, body, revoked } = await cubby<ClipResponse>(
-      connection,
-      "clip",
-      { body: payload, expectedGrantId },
+  const preState = await readState().catch(() => null);
+  if (!preState)
+    return failure(
+      "unavailable",
+      "Capture couldn’t read its settings. Try again.",
     );
-    if (revoked) return failure("refused", "Reconnect in Cubby.");
-    if (status >= 500) throw new Error("Cubby failed");
-    if (!ok)
-      return failure("refused", body.message ?? "Cubby refused this clip.");
+  if (
+    !expectedGrantId ||
+    activeGrantId(connection, preState) !== expectedGrantId
+  )
+    return failure("refused", "The Cubby connection changed.");
+  if (read?.stopped) return failure("navigated", READ_STOPPED);
+  const marker =
+    payload.trigger === "passive" && payload.receiptFingerprint
+      ? passiveClipMarkerKey(expectedGrantId, payload.receiptFingerprint)
+      : null;
+  if (marker) {
+    try {
+      if (
+        retryUnconfirmedPassive &&
+        (await chrome.storage.local.get(marker))[marker] !== null
+      )
+        return failure("refused", "This receipt no longer needs a retry.");
+      // null holds retries if the worker stops or cannot save the response.
+      await chrome.storage.local.set({ [marker]: null });
+    } catch (error) {
+      console.warn("Couldn’t prepare passive receipt capture.", error);
+      return failure(
+        "unavailable",
+        "Capture couldn’t prepare to save this receipt. Try again.",
+      );
+    }
+  }
+  const result = await cubby<unknown>(connection, "clip", {
+    body: payload,
+    expectedGrantId,
+  }).catch(() => null);
+  if (!result)
+    return failure(
+      "unavailable",
+      "Couldn’t confirm the save. Check Cubby before trying again.",
+    );
+  const { ok, status, body: reply, revoked } = result;
+  if (marker && !retryUnconfirmedPassive && !ok && status < 500)
+    await chrome.storage.local.remove(marker).catch((error: unknown) => {
+      console.warn("Couldn’t clear the refused passive receipt.", error);
+    });
+  if (revoked) return failure("refused", "Reconnect in Cubby.");
+  if (status >= 500)
+    return failure(
+      "unavailable",
+      reply.message || `Cubby returned HTTP ${status}.`,
+    );
+  if (!ok)
+    return failure("refused", reply.message ?? "Cubby refused this clip.");
+  const accepted = browserClipOut.safeParse(reply);
+  if (!accepted.success)
+    return failure(
+      "unavailable",
+      "Cubby returned an incomplete save result. Check Cubby before trying again.",
+    );
+  const body = accepted.data;
+
+  let bookkeepingWarning: string | undefined;
+  try {
     if (isPendingOrderClip(body)) {
       const targetShortcode =
         body.entity?.kind === "purchase"
@@ -559,36 +662,51 @@ async function sendClip(
         expectedGrantId,
         payload.pageUrl,
         payload.orderId,
-      );
-      await upsertActiveRun(
-        {
-          runShortcode: body.runShortcode,
-          runUrl: `/runs/${body.runShortcode}`,
-          targetLabel: body.entity?.title || payload.title,
-          ...(targetShortcode
-            ? { targetKind: "purchase" as const, targetShortcode }
-            : {}),
-          clipScope,
-          ...(payload.trigger === "passive" && payload.receiptFingerprint
-            ? { passiveFingerprint: payload.receiptFingerprint }
-            : {}),
-          startedAt: Date.now(),
-        },
-        expectedGrantId,
-      );
+      ).catch((error: unknown) => {
+        console.warn("Couldn’t index the accepted clip’s Run by page.", error);
+        return undefined;
+      });
+      const run: ActiveRun = {
+        runShortcode: body.runShortcode,
+        runUrl: `/runs/${body.runShortcode}`,
+        targetLabel: body.entity?.title || payload.title,
+        ...(targetShortcode
+          ? { targetKind: "purchase" as const, targetShortcode }
+          : {}),
+        ...(clipScope ? { clipScope } : {}),
+        ...(payload.trigger === "passive" && payload.receiptFingerprint
+          ? { passiveFingerprint: payload.receiptFingerprint }
+          : {}),
+        startedAt: Date.now(),
+      };
+      const recordRun = () => upsertActiveRun(run, expectedGrantId);
+      // Session storage drives the popup. Local storage survives browser restarts.
+      const writes = await Promise.allSettled([
+        recordRun().catch(() => recordRun()),
+        marker && chrome.storage.local.set({ [marker]: run }),
+      ]);
+      const rejected = writes.find((write) => write.status === "rejected");
+      if (rejected) throw rejected.reason;
     } else {
-      await appendActivity(
-        connection,
-        activityFor(payload, body),
-        expectedGrantId,
-      );
+      const activity = activityFor(payload, body);
+      const recordActivity = () =>
+        appendActivity(connection, activity, expectedGrantId);
+      await recordActivity().catch(() => recordActivity());
     }
-    const { destination, pageUrl, title, coverUrls } = payload;
-    const cover = coverUrls && { destination, pageUrl, title, coverUrls };
-    return { ok: true, response: body, inspection, cover };
-  } catch {
-    return failure("unavailable", "Cubby unreachable. Try again when online.");
+  } catch (error) {
+    console.warn("Couldn’t record the accepted clip in Capture.", error);
+    bookkeepingWarning =
+      "Cubby accepted this save. Capture couldn’t update its local activity.";
   }
+  const { destination, pageUrl, title, coverUrls } = payload;
+  const cover = coverUrls && { destination, pageUrl, title, coverUrls };
+  return {
+    ok: true,
+    response: body,
+    inspection,
+    cover,
+    ...(bookkeepingWarning && { bookkeepingWarning }),
+  };
 }
 
 /**
@@ -764,6 +882,7 @@ export async function clipTab(request: ClipRequest): Promise<ClipResult> {
  */
 export async function clipDirectMedia(options: {
   tabId: number;
+  pageUrl: string | undefined;
   mediaUrl: string;
   mediaKind: "image" | "pdf";
   read: PageRead;
@@ -775,8 +894,17 @@ export async function clipDirectMedia(options: {
   const initiatingGrantId = state.config?.config.grant.id ?? null;
   if (!isHttpsUrl(options.mediaUrl) || isDenied(options.mediaUrl, state))
     return failure("denied", "Cubby doesn’t read media from this address.");
-  const bundle = await readForClip(options.tabId);
-  if ("ok" in bundle) return bundle;
+  const document =
+    options.pageUrl &&
+    (await readBundleDocument(options.tabId, {
+      bindAddress: options.pageUrl,
+    }).catch(() => null));
+  if (!document)
+    return failure(
+      "navigated",
+      "Couldn’t read the page where you selected this media.",
+    );
+  const { bundle } = document;
   const halted = async () =>
     !initiatingGrantId ||
     activeGrantId(connection, await readState()) !== initiatingGrantId
@@ -825,17 +953,27 @@ export async function clipDirectMedia(options: {
     body: contextBody,
     expectedGrantId: initiatingGrantId,
   }).catch(() => null);
-  const ctx = contextRes?.ok ? contextRes.body : null;
+  const stopped = await halted();
+  if (stopped) return stopped;
+  const context = contextRes?.ok
+    ? browserContextOut.safeParse(contextRes.body)
+    : null;
+  if (!context?.success)
+    return failure(
+      "unavailable",
+      "Couldn’t check where this media belongs. Try saving it again.",
+    );
+  const ctx = context.data;
   let match: Pick<ClipRequest, "destination" | "intent" | "targets"> = {
     destination: inspection.kind === "recipe" ? "recipe" : "product",
   };
-  if (ctx?.recipe) {
+  if (ctx.recipe) {
     const targets = { targetRecipeId: ctx.recipe.shortcode };
     match = { destination: "recipe", targets };
-  } else if (ctx?.product) {
+  } else if (ctx.product) {
     const targets = { targetProductId: ctx.product.shortcode };
     match = { destination: "product", targets };
-  } else if (ctx?.purchase) {
+  } else if (ctx.purchase) {
     const targets = { targetPurchaseId: ctx.purchase.shortcode };
     match = { destination: "order", intent: "enrich", targets };
   }

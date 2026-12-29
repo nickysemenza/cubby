@@ -36,6 +36,7 @@ import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { ActionGlyph } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryError } from "~/ui/primitives/error-display";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
@@ -214,21 +215,25 @@ export function LinkProductsDialog({
         value={searchInput}
         onChange={setSearchInput}
       />
-      <div className="max-h-96 overflow-y-auto">
-        <ListWorkbench
-          model={workbench}
-          mode="embedded"
-          ariaLabel="Products available to attach"
-          emptyState={
-            <EmptyState
-              size="page"
-              description={searchQuery.data?.message ?? "Nothing to attach."}
-            >
-              No products found
-            </EmptyState>
-          }
-        />
-      </div>
+      {searchQuery.isError ? (
+        <QueryError query={searchQuery} title="products available to attach" />
+      ) : (
+        <div className="max-h-96 overflow-y-auto">
+          <ListWorkbench
+            model={workbench}
+            mode="embedded"
+            ariaLabel="Products available to attach"
+            emptyState={
+              <EmptyState
+                size="page"
+                description={searchQuery.data?.message ?? "Nothing to attach."}
+              >
+                No products found
+              </EmptyState>
+            }
+          />
+        </div>
+      )}
     </Overlay>
   );
 }

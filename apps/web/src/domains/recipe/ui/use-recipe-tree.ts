@@ -6,7 +6,10 @@ import { useMemo } from "react";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import type { RecipeCostingIngredient } from "~/lib/recipe-costing";
-import { computeRecipeCosting } from "~/lib/recipe-costing";
+import {
+  computeRecipeCosting,
+  computeRecipeCostingList,
+} from "~/lib/recipe-costing";
 import {
   type DecisionRecipeGraph,
   joinLinePath,
@@ -17,17 +20,14 @@ import {
 import { buildRecipeTree } from "./recipe-tree";
 import { WASM_YIELD_PORTS } from "./yield-ports";
 
-/**
- * Find the first active line-path prefix for each expanded sub-recipe so its
- * standalone component costing inherits nested decisions authored under it.
- */
-const collectSubRecipePrefixes = (
+/** Each expanded occurrence inherits the decisions authored under its path. */
+const collectSubRecipeOccurrences = (
   root: DecisionRecipeGraph,
-  recipeMap: Readonly<Record<string, DecisionRecipeGraph>>,
+  recipeMap: Readonly<Record<string, RecipeGraphOut>>,
   decisions?: RecipeDecisions,
-): Map<string, string> => {
+) => {
   const { resolvedByPath } = resolveRecipeDecisions(root, recipeMap, decisions);
-  const prefixes = new Map<string, string>();
+  const occurrences: { recipe: RecipeGraphOut; path: string }[] = [];
   const walk = (
     recipe: DecisionRecipeGraph,
     prefix: string,
@@ -49,15 +49,13 @@ const collectSubRecipePrefixes = (
         }
         const child = recipeMap[resolved.targetId];
         if (!child) continue;
-        if (!prefixes.has(resolved.targetId)) {
-          prefixes.set(resolved.targetId, linePath);
-        }
+        occurrences.push({ recipe: child, path: linePath });
         walk(child, linePath, new Set([...visited, resolved.targetId]));
       }
     }
   };
   walk(root, "", new Set<RecipeShortcode>([root.id]));
-  return prefixes;
+  return occurrences;
 };
 
 const rebaseDecisionsForPrefix = (
@@ -107,25 +105,47 @@ export function useRecipeTree(
 
   const costingById = useMemo(() => {
     if (!enabled || !ingMap) return null;
-    const subRecipes = Object.values(recipeMap);
-    const roots = [scaledRecipe, ...subRecipes];
     if (!decisions || Object.keys(decisions).length === 0) {
-      return computeRecipeCosting(roots, ingMap, getIngredientName, recipeMap);
+      const subRecipes = Object.values(recipeMap).filter(
+        ({ id }) => id !== scaledRecipe.id,
+      );
+      return {
+        byId: computeRecipeCosting(
+          [scaledRecipe, ...subRecipes],
+          ingMap,
+          getIngredientName,
+          recipeMap,
+        ),
+      };
     }
-    const prefixes = collectSubRecipePrefixes(
+    const occurrences = collectSubRecipeOccurrences(
       scaledRecipe,
       recipeMap,
       decisions,
     );
-    const rootDecisions = [
-      decisions,
-      ...subRecipes.map((sub) =>
-        rebaseDecisionsForPrefix(decisions, prefixes.get(sub.id)),
+    const [rootCosting, ...childCosting] = computeRecipeCostingList(
+      [scaledRecipe, ...occurrences.map(({ recipe }) => recipe)],
+      ingMap,
+      getIngredientName,
+      recipeMap,
+      {
+        rootDecisions: [
+          decisions,
+          ...occurrences.map(({ path }) =>
+            rebaseDecisionsForPrefix(decisions, path),
+          ),
+        ],
+      },
+    );
+    return {
+      byId: new Map(rootCosting ? [[scaledRecipe.id, rootCosting]] : []),
+      byPath: new Map(
+        occurrences.flatMap(({ path }, index) => {
+          const costing = childCosting[index];
+          return costing ? [[path, costing] as const] : [];
+        }),
       ),
-    ];
-    return computeRecipeCosting(roots, ingMap, getIngredientName, recipeMap, {
-      rootDecisions,
-    });
+    };
   }, [enabled, scaledRecipe, ingMap, recipeMap, decisions]);
 
   const tree = useMemo(
@@ -133,17 +153,18 @@ export function useRecipeTree(
       costingById
         ? buildRecipeTree(
             scaledRecipe,
-            costingById,
+            costingById.byId,
             recipeMap,
             WASM_YIELD_PORTS,
             decisions,
             substituteNames,
+            costingById.byPath,
           )
         : null,
     [scaledRecipe, costingById, recipeMap, decisions, substituteNames],
   );
 
-  return { tree, costingById };
+  return { tree, costingById: costingById?.byId ?? null };
 }
 
 type RecipeOut = DetailRecordOf<"recipe">;

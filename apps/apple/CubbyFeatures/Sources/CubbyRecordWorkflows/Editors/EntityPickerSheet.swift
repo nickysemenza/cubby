@@ -71,7 +71,7 @@ package struct EntityPickerSheet: View {
         self.scope = scope
         self.injectedSource = source
         let resolution = RecordSelectionResolver()
-        for row in resolvedSelections { resolution.remember(row) }
+        for row in resolvedSelections { resolution.remember(row, entity: target) }
         _resolution = State(initialValue: resolution)  // state-init-ok: sheet presentation
         // Every call site presents this via `.sheet(isPresented:)`, not `.sheet(item:)` —
         // dismissing tears the subtree down, so re-presenting rebuilds this seed fresh.
@@ -451,7 +451,7 @@ package struct EntityPickerSheet: View {
 
     private func choose(_ row: EntityRow) {
         revealPending = false
-        resolution.remember(row)
+        resolution.remember(row, entity: target)
         let pick = EntityPick(id: row.id, title: resolution.title(row.id, descriptor: descriptor))
         if multiple {
             if selected.contains(where: { $0.id == row.id }) {

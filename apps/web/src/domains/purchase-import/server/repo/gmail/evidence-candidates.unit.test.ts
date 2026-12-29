@@ -112,7 +112,16 @@ describe("evidence-bound closed-set Email orders", () => {
     if (kind === "wrong_date") value.orderDate = "2026-02-30";
     const input = source(
       kind === "ambiguous_total"
-        ? [value, { ...value, price: "10.00" }]
+        ? [
+            value,
+            {
+              ...value,
+              price: "10.00",
+              priceSpecification: [
+                { name: "Shipping", price: "2.00", priceCurrency: "USD" },
+              ],
+            },
+          ]
         : value,
     );
     const prepared = await prepareEmailEvidenceCandidates(input);
@@ -226,5 +235,23 @@ describe("evidence-bound closed-set Email orders", () => {
         ],
       },
     });
+    const mixed = {
+      ...reservation,
+      reservedTicket: [
+        { ...reservation.reservedTicket[0], priceCurrency: "USD" },
+        { ...reservation.reservedTicket[1], priceCurrency: "EUR" },
+      ],
+    };
+    for (const priceCurrency of ["USD", undefined]) {
+      expect(
+        await prepareEmailEvidenceCandidates({
+          ...input,
+          content: `<script type="application/ld+json">${JSON.stringify({ ...mixed, priceCurrency })}</script>`,
+        }),
+      ).toMatchObject({
+        candidates: [],
+        reason: "incomplete_or_ambiguous_order",
+      });
+    }
   });
 });

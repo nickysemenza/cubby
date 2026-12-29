@@ -14,14 +14,11 @@ import {
   and,
   arrayContains,
   asc,
-  desc,
   eq,
   gt,
   inArray,
   isNotNull,
   isNull,
-  like,
-  notLike,
   lte,
   or,
   ne,
@@ -87,6 +84,7 @@ import {
   orderMailEvent,
   run,
 } from "~/server/db/schema";
+import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { writeGoogleOAuthTokens } from "~/server/lib/google-oauth";
 
@@ -97,12 +95,6 @@ import {
 } from "./attachment-storage";
 import { joinGmailPublication } from "./publication-context";
 import type { GmailAccountTokenRecord, GmailAccountTokenStore } from "./tokens";
-
-/** {@link withTransaction}, joining an enclosing Gmail publication instead. */
-const publicationTransaction = <T>(
-  db: Database,
-  work: (tx: DrizzleTransaction) => Promise<T>,
-) => joinGmailPublication(db, work, withTransaction);
 
 type GmailMailboxIdentity = {
   ledgerPartyId: string;
@@ -291,7 +283,7 @@ export async function saveEmail(
     status: input.status,
     orderMailId: input.orderMailId,
   };
-  return publicationTransaction(db, async (tx) => {
+  return joinGmailPublication(db, async (tx) => {
     const { row, created } = await appendEmailIdentity(
       databaseForTransaction(tx),
       {
@@ -378,7 +370,7 @@ export async function markEmailRemoved(
     status: "deleted" | "excluded";
   },
 ) {
-  await publicationTransaction(db, async (tx) => {
+  await joinGmailPublication(db, async (tx) => {
     const { row } = await appendEmailIdentity(databaseForTransaction(tx), {
       where: messageWhere(input),
       values: () => ({
@@ -419,7 +411,7 @@ export async function saveMailboxMetadata(
     mailboxId: input.mail.mailboxId,
     messageId: input.mail.messageId,
   };
-  return publicationTransaction(db, async (tx) => {
+  return joinGmailPublication(db, async (tx) => {
     const { row, created } = await appendEmailIdentity(
       databaseForTransaction(tx),
       {
@@ -490,6 +482,7 @@ async function isUnrelatedOriginalProtected(
 ): Promise<boolean> {
   const [original] = await readRetainedMailIdentity(db, {
     ledgerPartyIds: [parseEntityId("ledgerParty", input.ledgerPartyId)],
+    provider: "gmail",
     mailboxId: input.mailboxId,
     messageId: input.messageId,
   });
@@ -498,32 +491,84 @@ async function isUnrelatedOriginalProtected(
   return hasAcceptedEmailAssociation(db, input);
 }
 
+type OriginalDisposalIdentity = {
+  ledgerPartyId: string;
+  mailboxId: string;
+  messageId: string;
+  expectedOriginal?: { orderMailId: string; checksum: string };
+};
+
 /** Content disposal keeps identity, checksums and history; accepted evidence remains protected. */
 export async function clearUnrelatedOriginal(
   db: Database,
-  input: { ledgerPartyId: string; mailboxId: string; messageId: string },
+  input: OriginalDisposalIdentity,
   storage: OrderMailAttachmentStorage,
   contentStorage: OrderMailContentStorage = productionOrderMailContentStorage,
 ): Promise<{ orderMailId: string; checksum: string } | null> {
-  return publicationTransaction(db, async (tx) => {
+  const result = await disposeOriginal(db, input, storage, contentStorage);
+  return result === "skipped" || result === "cleared" ? null : result;
+}
+
+async function disposeOriginal(
+  db: Database,
+  input: OriginalDisposalIdentity,
+  storage: OrderMailAttachmentStorage,
+  contentStorage: OrderMailContentStorage,
+  maintenance?: { id: string; orderMailId: string },
+): Promise<{ orderMailId: string; checksum: string } | "cleared" | "skipped"> {
+  return joinGmailPublication(db, async (tx) => {
     // Lock Email before OrderMail to match upsertOrderMail and avoid ABBA deadlocks.
     const [email] = await tx
-      .select({ id: emailTable.id })
+      .select({
+        id: emailTable.id,
+        orderMailId: emailTable.orderMailId,
+        checksum: emailTable.checksum,
+        classification: emailTable.classification,
+        status: emailTable.status,
+        contentClearedAt: emailTable.contentClearedAt,
+      })
       .from(emailTable)
       .where(and(messageWhere(input), notDeleted(emailTable)))
       .for("update")
       .limit(1);
-    if (!email) return null;
+    if (!email) return "skipped";
+    const expected = input.expectedOriginal;
+    if (
+      (maintenance || expected) &&
+      (email.classification !== "unrelated" || email.contentClearedAt)
+    )
+      return "skipped";
+    if (
+      maintenance &&
+      (email.id !== maintenance.id ||
+        email.orderMailId !== maintenance.orderMailId)
+    )
+      return "skipped";
+    if (
+      expected &&
+      (email.status !== "completed" ||
+        email.orderMailId !== expected.orderMailId ||
+        email.checksum !== expected.checksum)
+    )
+      return "skipped";
     const [original] = await readRetainedMailIdentity(
       tx,
       {
         ledgerPartyIds: [parseEntityId("ledgerParty", input.ledgerPartyId)],
+        provider: "gmail",
         mailboxId: input.mailboxId,
         messageId: input.messageId,
       },
       "update",
     );
-    if (!original) return null;
+    if (
+      !original ||
+      (maintenance && original.id !== maintenance.orderMailId) ||
+      (expected &&
+        (original.id !== expected.orderMailId ||
+          original.rawChecksum !== expected.checksum))
+    )
+      return "skipped";
     const protectedOriginal = {
       orderMailId: original.id,
       checksum: original.rawChecksum,
@@ -557,14 +602,7 @@ export async function clearUnrelatedOriginal(
           }),
         );
       }
-    const [currentMail] = await tx
-      .select({
-        contentObjectKey: orderMail.contentObjectKey,
-      })
-      .from(orderMail)
-      .where(eq(orderMail.id, original.id))
-      .limit(1);
-    const retiredContentKey = currentMail?.contentObjectKey ?? null;
+    const retiredContentKey = original.contentObjectKey;
     await tx
       .update(orderMail)
       .set({
@@ -589,9 +627,9 @@ export async function clearUnrelatedOriginal(
     await tx
       .update(emailTable)
       .set({ contentClearedAt: new Date() })
-      .where(messageWhere(input));
+      .where(eq(emailTable.id, email.id));
     await recordChange(tx, { kind: "source", categories: ["email"] });
-    return null;
+    return "cleared";
   });
 }
 
@@ -619,33 +657,6 @@ export async function deleteRetiredContentKey(
       pendingDeleteKeys: sql`array_remove(${orderMail.pendingDeleteKeys}, ${retired.key})`,
     })
     .where(eq(orderMail.id, retired.id));
-}
-
-async function retryRetiredContentKeys(
-  db: Database,
-  storage: Pick<OrderMailContentStorage, "delete">,
-  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
-) {
-  const rows = await getDb(db)
-    .select({
-      id: orderMail.id,
-      keys: orderMail.pendingDeleteKeys,
-    })
-    .from(orderMail)
-    .where(sql`cardinality(${orderMail.pendingDeleteKeys}) > 0`)
-    .orderBy(asc(orderMail.createdAt), asc(orderMail.id))
-    .limit(limit);
-  const failures: unknown[] = [];
-  for (const row of rows) {
-    for (const key of row.keys) {
-      try {
-        await deleteRetiredContentKey(db, storage, { id: row.id, key });
-      } catch (error) {
-        failures.push(error);
-      }
-    }
-  }
-  return failures;
 }
 
 /** Only the exact retired upload is disposable; its durable receipt survives errors/crashes. */
@@ -687,40 +698,70 @@ export type OriginalDisposalPageResult = {
   cleared: number;
   more: boolean;
   nextAfterId: string | null;
+  failures?: unknown[];
   nextRetiredAfter?: RetiredAttachmentCursor | null;
 };
 
-/** A correction can restore readable bytes while unrelated retired uploads still need disposal. */
-async function retryRetiredAttachmentKeys(
+function disposalPageFailures(failures: unknown[], continueOnError: boolean) {
+  if (!failures.length) return {};
+  if (continueOnError && !failures.some(isHouseholdGateRefusal))
+    return { failures };
+  throw new AggregateError(
+    failures,
+    failures
+      .flatMap((error) =>
+        describeErrorCauses(error).causes.map((cause) => cause.message),
+      )
+      .join("\n"),
+  );
+}
+
+/** A correction can restore readable bytes while retired uploads still need disposal. */
+async function retryRetiredOriginalKeys(
   db: Database,
   storage: OrderMailAttachmentStorage,
-  limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
-  after: RetiredAttachmentCursor | null = null,
+  limit: number,
+  after: RetiredAttachmentCursor | null,
 ) {
-  const rows = await getDb(db)
-    .select({
-      id: orderMailAttachment.id,
-      keys: orderMailAttachment.pendingDeleteKeys,
-      createdAt: sql<string>`${orderMailAttachment.createdAt}::text`,
-    })
-    .from(orderMailAttachment)
-    .where(
-      and(
-        sql`cardinality(${orderMailAttachment.pendingDeleteKeys}) > 0`,
-        after
-          ? sql`(${orderMailAttachment.createdAt}, ${orderMailAttachment.id}) > (${after.createdAt}::timestamp, ${after.id}::uuid)`
-          : undefined,
-      ),
-    )
-    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id))
-    .limit(limit + 1);
-  const more = rows.length > limit;
-  const pending = more ? rows.slice(0, limit) : rows;
+  const { rows } = await getDb(db).execute<{
+    id: string;
+    keys: string[];
+    createdAt: string;
+    attachment: boolean;
+  }>(sql`
+    SELECT id, keys, "createdAt"::text, attachment
+    FROM (
+      SELECT id, "createdAt", "pendingDeleteKeys" AS keys, true AS attachment
+      FROM ${orderMailAttachment}
+      WHERE cardinality("pendingDeleteKeys") > 0
+      UNION ALL
+      SELECT id, "createdAt", "pendingDeleteKeys" AS keys, false AS attachment
+      FROM ${orderMail}
+      WHERE cardinality("pendingDeleteKeys") > 0
+    ) retired
+    ${after ? sql`WHERE ("createdAt", id) > (${after.createdAt}::timestamp, ${after.id}::uuid)` : sql``}
+    ORDER BY retired."createdAt", id
+    LIMIT ${limit + 1}
+  `);
+  // Equal cursor tuples from different tables must be retried on the same page.
+  const boundary = rows[limit - 1];
+  const next = rows[limit];
+  const includeNext =
+    boundary &&
+    next &&
+    boundary.id === next.id &&
+    boundary.createdAt === next.createdAt;
+  const pending = rows.slice(0, includeNext ? limit + 1 : limit);
   const failures: unknown[] = [];
-  for (const row of pending)
-    for (const key of row.keys) {
+  for (const { id, keys, attachment } of pending)
+    for (const key of keys) {
       try {
-        await deleteRetiredAttachmentKey(db, storage, { id: row.id, key });
+        if (!attachment)
+          await deleteRetiredContentKey(db, productionOrderMailContentStorage, {
+            id,
+            key,
+          });
+        else await deleteRetiredAttachmentKey(db, storage, { id, key });
       } catch (error) {
         failures.push(error);
       }
@@ -728,9 +769,11 @@ async function retryRetiredAttachmentKeys(
   const last = pending.at(-1);
   return {
     failures,
-    more,
+    more: rows.length > limit,
     nextRetiredAfter:
-      more && last ? { createdAt: last.createdAt, id: last.id } : null,
+      rows.length > limit && last
+        ? { createdAt: last.createdAt, id: last.id }
+        : null,
   };
 }
 
@@ -746,7 +789,9 @@ export async function disposeUnrelatedOriginalsPage(
     limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
     afterId = null,
     retiredAfter = null,
+    continueOnError = false,
   }: {
+    continueOnError?: boolean;
     limit?: number;
     afterId?: string | null;
     retiredAfter?: RetiredAttachmentCursor | null;
@@ -756,15 +801,15 @@ export async function disposeUnrelatedOriginalsPage(
   let moreRetiredKeys = false;
   let nextRetiredAfter: RetiredAttachmentCursor | null = null;
   if (!afterId || retiredAfter !== null) {
-    const retried = await retryRetiredAttachmentKeys(
+    const retried = await retryRetiredOriginalKeys(
       db,
       storage,
       limit,
       retiredAfter,
     );
     failures.push(...retried.failures);
-    moreRetiredKeys = retried.more && retried.failures.length === 0;
-    nextRetiredAfter = moreRetiredKeys ? retried.nextRetiredAfter : null;
+    moreRetiredKeys = retried.more;
+    nextRetiredAfter = retried.nextRetiredAfter;
     if (!afterId && !retiredAfter) {
       try {
         await cleanupAbandonedMailAttachmentUploads(db, storage);
@@ -779,13 +824,6 @@ export async function disposeUnrelatedOriginalsPage(
       } catch (error) {
         failures.push(error);
       }
-      failures.push(
-        ...(await retryRetiredContentKeys(
-          db,
-          productionOrderMailContentStorage,
-          limit,
-        )),
-      );
     }
   }
   let cleared = 0;
@@ -795,6 +833,7 @@ export async function disposeUnrelatedOriginalsPage(
     const retainedRows = await getDb(db)
       .select({
         id: emailTable.id,
+        orderMailId: emailTable.orderMailId,
         ledgerPartyId: emailTable.ledgerPartyId,
         mailboxId: emailTable.mailboxId,
         messageId: emailTable.messageId,
@@ -803,6 +842,7 @@ export async function disposeUnrelatedOriginalsPage(
       .where(
         and(
           eq(emailTable.provider, "gmail"),
+          notDeleted(emailTable),
           eq(emailTable.classification, "unrelated"),
           isNotNull(emailTable.orderMailId),
           isNull(emailTable.contentClearedAt),
@@ -817,29 +857,27 @@ export async function disposeUnrelatedOriginalsPage(
     const retained = moreEmails ? retainedRows.slice(0, limit) : retainedRows;
     for (const message of retained) {
       try {
-        if (await isUnrelatedOriginalProtected(db, message)) continue;
-        const protectedOriginal = await clearUnrelatedOriginal(
+        if (
+          !message.orderMailId ||
+          (await isUnrelatedOriginalProtected(db, message))
+        )
+          continue;
+        const result = await disposeOriginal(
           db,
           message,
           storage,
+          productionOrderMailContentStorage,
+          { id: message.id, orderMailId: message.orderMailId },
         );
-        if (!protectedOriginal) cleared += 1;
+        if (result === "cleared") cleared += 1;
       } catch (error) {
         failures.push(error);
       }
     }
     nextAfterId = moreEmails ? (retained.at(-1)?.id ?? null) : null;
   }
-  if (failures.length)
-    throw new AggregateError(
-      failures,
-      failures
-        .flatMap((error) =>
-          describeErrorCauses(error).causes.map((cause) => cause.message),
-        )
-        .join("\n"),
-    );
   return {
+    ...disposalPageFailures(failures, continueOnError),
     cleared,
     more: moreEmails || moreRetiredKeys,
     nextAfterId,
@@ -868,7 +906,12 @@ export async function disposeExpiredSearchOriginalsPage(
   {
     limit = ORIGINAL_DISPOSAL_PAGE_SIZE,
     afterId = null,
-  }: { limit?: number; afterId?: string | null } = {},
+    continueOnError = false,
+  }: {
+    limit?: number;
+    afterId?: string | null;
+    continueOnError?: boolean;
+  } = {},
 ): Promise<OriginalDisposalPageResult> {
   const expired = await getDb(db)
     .select()
@@ -944,17 +987,9 @@ export async function disposeExpiredSearchOriginalsPage(
       failures.push(error);
     }
   }
-  if (failures.length)
-    throw new AggregateError(
-      failures,
-      failures
-        .flatMap((error) =>
-          describeErrorCauses(error).causes.map((cause) => cause.message),
-        )
-        .join("\n"),
-    );
   const more = expired.length >= limit;
   return {
+    ...disposalPageFailures(failures, continueOnError),
     cleared,
     more,
     nextAfterId: more ? (expired.at(-1)?.id ?? null) : null,
@@ -1088,7 +1123,7 @@ export const upsertOrderMail = async (
     if (staged.kind === "uploaded") ownedUploadKey = staged.key;
   }
   try {
-    return await publicationTransaction(db, async (tx) => {
+    return await joinGmailPublication(db, async (tx) => {
       const [email] = await tx
         .select({
           id: emailTable.id,
@@ -1205,15 +1240,17 @@ export const upsertOrderMail = async (
 
 /**
  * Rows saved before part identity are keyed by Gmail's attachment id, which
- * changes on every fetch. Re-key the oldest such row of this message with the
- * same filename and type to the part, keeping its id, stored bytes and image
- * link, so a re-fetched legacy message neither duplicates the row nor stores
- * (or later attaches) its bytes twice. True when the adopted row needs no
- * fetch.
+ * changes on every fetch. Re-key a matching legacy row to the part while
+ * preserving its stored bytes and image link. Ambiguous labels need a
+ * matching payload checksum.
  */
 const adoptLegacyAttachment = async (
   database: ReturnType<typeof getDb>,
-  input: { orderMailId: string; attachment: GmailOrderMailAttachment },
+  input: {
+    orderMailId: string;
+    attachment: GmailOrderMailAttachment;
+    checksum?: string;
+  },
 ): Promise<boolean> => {
   const [adopted] = await database
     .update(orderMailAttachment)
@@ -1224,12 +1261,15 @@ const adoptLegacyAttachment = async (
     .where(
       eq(
         orderMailAttachment.id,
-        sql`(SELECT a.id FROM "OrderMailAttachment" a
+        sql`(SELECT candidate.id FROM (
+          SELECT a.id, count(*) OVER () AS matches FROM "OrderMailAttachment" a
           WHERE a."orderMailId" = ${input.orderMailId}
             AND (a."providerAttachmentId" NOT LIKE 'gmail:%' OR a."providerAttachmentId" LIKE 'gmail:me:%')
             AND a.filename = ${input.attachment.filename}
             AND a."mimeType" = ${input.attachment.mimeType}
-          ORDER BY a."createdAt", a.id LIMIT 1)`,
+            ${input.checksum ? sql`AND a.checksum = ${input.checksum}` : sql``}
+          ORDER BY a."createdAt", a.id LIMIT 1
+        ) candidate WHERE ${input.checksum ? sql`true` : sql`candidate.matches = 1`})`,
       ),
     )
     .returning({
@@ -1239,44 +1279,48 @@ const adoptLegacyAttachment = async (
   return Boolean(adopted?.pendingObjectKey || adopted?.imageId);
 };
 
-/** Stage only missing bytes; adoption itself remains inside the publication transaction. */
-export async function attachmentHasRetainedBytes(
+/** Exact part keys and unambiguous legacy labels can skip downloading bytes. */
+export async function retainedAttachmentParts(
   db: Database,
-  input: { orderMailId: string; attachment: GmailOrderMailAttachment },
-) {
-  const { attachment, orderMailId } = input;
-  const exactPart = eq(
-    orderMailAttachment.providerAttachmentId,
-    attachment.sourceKey,
-  );
-  const [row] = await getDb(db)
+  orderMailId: string | null,
+  attachments: readonly GmailOrderMailAttachment[],
+): Promise<ReadonlySet<string>> {
+  if (!orderMailId || !attachments.length) return new Set();
+  const rows = await getDb(db)
     .select({
+      key: orderMailAttachment.providerAttachmentId,
+      filename: orderMailAttachment.filename,
+      mimeType: orderMailAttachment.mimeType,
       retained: sql<boolean>`(coalesce(${orderMailAttachment.pendingObjectKey} <> '', false) or ${orderMailAttachment.imageId} is not null)`,
     })
     .from(orderMailAttachment)
-    .where(
-      and(
-        eq(orderMailAttachment.orderMailId, orderMailId),
-        or(
-          exactPart,
-          and(
-            or(
-              notLike(orderMailAttachment.providerAttachmentId, "gmail:%"),
-              like(orderMailAttachment.providerAttachmentId, "gmail:me:%"),
-            ),
-            eq(orderMailAttachment.filename, attachment.filename),
-            eq(orderMailAttachment.mimeType, attachment.mimeType),
-          ),
-        ),
-      ),
-    )
-    .orderBy(
-      desc(exactPart),
-      asc(orderMailAttachment.createdAt),
-      asc(orderMailAttachment.id),
-    )
-    .limit(1);
-  return row?.retained ?? false;
+    .where(eq(orderMailAttachment.orderMailId, orderMailId))
+    .orderBy(asc(orderMailAttachment.createdAt), asc(orderMailAttachment.id));
+  const exact = new Map(rows.map((row) => [row.key, row]));
+  const legacy = rows.filter(
+    ({ key }) => !key.startsWith("gmail:") || key.startsWith("gmail:me:"),
+  );
+  const retained = new Set<string>();
+  const label = (part: GmailOrderMailAttachment) =>
+    JSON.stringify([part.filename, part.mimeType]);
+  const labelCounts = new Map<string, number>();
+  for (const part of attachments) {
+    const key = label(part);
+    labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+  }
+  for (const attachment of attachments) {
+    let matched = exact.get(attachment.sourceKey);
+    if (!matched && labelCounts.get(label(attachment)) === 1) {
+      const candidates = legacy.filter(
+        (row) =>
+          row.filename === attachment.filename &&
+          row.mimeType === attachment.mimeType,
+      );
+      if (candidates.length === 1) [matched] = candidates;
+    }
+    if (matched?.retained) retained.add(attachment.sourceKey);
+  }
+  return retained;
 }
 
 /** Register only missing staged payloads before publication can PUT any bytes.
@@ -1287,20 +1331,17 @@ export async function reserveGmailAttachmentUploads(
     orderMailId: string | null;
     attachments: readonly GmailOrderMailAttachment[];
     payloads: ReadonlyMap<string, string>;
+    retainedParts?: ReadonlySet<string>;
   },
 ): Promise<ReadonlyMap<string, string>> {
   const keys = new Map<string, string>();
+  const retained =
+    input.retainedParts ??
+    (await retainedAttachmentParts(db, input.orderMailId, input.attachments));
   for (const attachment of input.attachments) {
     if (!(attachment.dataBase64Url ?? input.payloads.get(attachment.sourceKey)))
       continue;
-    if (
-      input.orderMailId &&
-      (await attachmentHasRetainedBytes(db, {
-        orderMailId: input.orderMailId,
-        attachment,
-      }))
-    )
-      continue;
+    if (retained.has(attachment.sourceKey)) continue;
     const attemptId = crypto.randomUUID();
     const key = `${orderMailAttachmentKey(crypto.randomUUID())}/${attemptId}`;
     await reserveMailAttachmentUpload(db, { key, attemptId });
@@ -1311,7 +1352,12 @@ export async function reserveGmailAttachmentUploads(
 
 async function preserveExistingAttachment(
   db: Database,
-  input: { orderMailId: string; attachment: GmailOrderMailAttachment },
+  input: {
+    orderMailId: string;
+    attachment: GmailOrderMailAttachment;
+    checksum?: string;
+    prepared?: PreparedOrderMailAttachment;
+  },
 ): Promise<boolean> {
   const database = getDb(db);
   const { orderMailId } = input;
@@ -1332,8 +1378,15 @@ async function preserveExistingAttachment(
   if (existing?.pendingObjectKey || existing?.imageId) return true;
   if (
     !existing &&
-    (await publicationTransaction(db, async (tx) => {
-      const adopted = await adoptLegacyAttachment(tx, input);
+    input.prepared?.kind !== "missing" &&
+    (await joinGmailPublication(db, async (tx) => {
+      const adopted = await adoptLegacyAttachment(tx, {
+        ...input,
+        checksum:
+          input.prepared?.kind === "uploaded"
+            ? input.prepared.checksum
+            : undefined,
+      });
       if (adopted)
         await recordChange(tx, { kind: "source", categories: ["email"] });
       return adopted;
@@ -1355,7 +1408,7 @@ async function writeAttachmentMetadata(
     checksum,
     ...(stagedKey === null ? {} : { pendingObjectKey: stagedKey }),
   };
-  return publicationTransaction(db, async (tx) => {
+  return joinGmailPublication(db, async (tx) => {
     const [row] = await tx
       .insert(orderMailAttachment)
       .values({

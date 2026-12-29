@@ -185,8 +185,13 @@ async function matchingExtraction(input: z.infer<typeof mailAttemptInput>) {
     sql`((${value}) #- '{extraction,detail}' #- '{products}' #- '{defaultTrade}' #- '{defaultProjectId}' #- '{defaultOutingId}')`;
   // An ordered batch has the same rule for each of its orders.
   const batchFacts = (value: SQL) =>
-    sql`(SELECT jsonb_agg(entry #- '{extraction,detail}' ORDER BY place)
-        FROM jsonb_array_elements((${value})->'orders') WITH ORDINALITY AS batch(entry, place))`;
+    sql`(SELECT jsonb_agg(
+          CASE WHEN jsonb_typeof(entry->'extraction') = 'object' THEN entry #- '{extraction,detail}'
+          ELSE entry END ORDER BY place)
+        FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof((${value})->'orders') = 'array'
+          THEN (${value})->'orders' ELSE '[]'::jsonb END
+        ) WITH ORDINALITY AS batch(entry, place))`;
   return Array.isArray(input.proposal?.orders)
     ? sql`(${runOperation.result}->>'identity' = ${input.identity} OR
           COALESCE(${batchFacts(sql`${runOperation.result}->'proposal'`)} =
@@ -536,11 +541,7 @@ export async function readMailAttemptBudget(
  */
 export async function releaseNonPendingMailAttempts(
   db: Database,
-  sources: readonly {
-    ledgerPartyId: LedgerPartyId;
-    messageId: string;
-    checksum: string;
-  }[],
+  sources: readonly (Message & { ledgerPartyId: LedgerPartyId })[],
 ): Promise<void> {
   const database = getDb(db);
   for (const source of sources) {
@@ -558,6 +559,7 @@ export async function releaseNonPendingMailAttempts(
           sql`${runOperation.kind} = 'mail_extraction_attempt'`,
           sql`md5(${runOperation.result} #>> '{source,messageId}') = ${messageHash}`,
           sql`${runOperation.result}->'source'->>'messageId' = ${source.messageId}`,
+          sql`${runOperation.result}->'source'->>'mailboxId' = ${source.mailboxId}`,
           sql`${runOperation.result}->'source'->>'checksum' = ${source.checksum}`,
           sql`${runOperation.result}->>'charged' = 'true'`,
           sql`(${runOperation.result}->>'pending' = 'false' OR ${commitApplied})`,

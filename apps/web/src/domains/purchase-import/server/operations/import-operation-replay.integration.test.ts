@@ -8,6 +8,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   commitPurchaseImport,
   preparePurchaseImport,
+  purchaseImportOperationStatus,
 } from "~/domains/purchase-import/server/operations/import-orders";
 import { startAgentRunFixture } from "~/domains/purchase-import/server/service/import-run.fixtures";
 import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
@@ -61,6 +62,37 @@ describe("RunOperation rows written by earlier code", () => {
       );
     return row;
   };
+
+  it("requires a Run when preparation and mail resolution share an operation id", async () => {
+    const { party, run } = await startRun();
+    const other = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const operationId = "synthetic-shared-operation";
+    const db = getDb(ctx.db);
+    await db
+      .update(runTable)
+      .set({ clientKey: `purchase-import:${ctx.actor.userId}:${operationId}` })
+      .where(eq(runTable.id, run.id));
+    await db
+      .update(runTable)
+      .set({ clientKey: `mail-resolve:${ctx.actor.userId}:${operationId}` })
+      .where(eq(runTable.id, other.id));
+    await expect(
+      purchaseImportOperationStatus(
+        ctx.db,
+        { _runExecution: { operationId } },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "REQUIRED_FIELD_MISSING" });
+    await expect(
+      purchaseImportOperationStatus(
+        ctx.db,
+        { _runExecution: { operationId, runId: run.id } },
+        ctx.actor,
+      ),
+    ).resolves.toMatchObject({ operationId, runId: run.publicId });
+  });
 
   it("pins the shared digests every replay identity is built from", async () => {
     expect(await sha256Hex(JSON.stringify({ value: 1 }))).toBe(

@@ -57,6 +57,7 @@ import {
   fxStatusSchema,
   money,
   positiveFxRate,
+  settledMoney,
   sourceMinorAmount,
   wholeCentAmount,
 } from "@cubby/schemas/money";
@@ -915,7 +916,10 @@ const { definition, readSchemas } = defineEntityModel({
           width: "sm",
           preview: true,
         },
-        validation: defaultVal(wholeCentAmount.nullable(), null),
+        validation: {
+          ...defaultVal(settledMoney.nullable(), null),
+          read: wholeCentAmount.nullable(),
+        },
       },
       {
         key: "sourceCurrency",
@@ -1474,6 +1478,12 @@ const { definition, readSchemas } = defineEntityModel({
             ],
           },
           {
+            table: "LedgerSourceClaim",
+            match: { expenseId: "id" },
+            columns: ["expenseId", "normalizedEvidence", "deletedAt"],
+            path: [{ table: "Expense", from: "id", to: "purchaseId" }],
+          },
+          {
             table: "EntityAttachment",
             match: { entityId: "id" },
             where: { entityKind: "purchase" },
@@ -1493,6 +1503,7 @@ const { definition, readSchemas } = defineEntityModel({
               "vendorId",
               "ledgerPartyId",
               "extraction",
+              "factKeys",
               "runId",
             ],
           },
@@ -1523,7 +1534,13 @@ const { definition, readSchemas } = defineEntityModel({
           {
             table: "FinancialAccount",
             match: { id: "id" },
-            columns: ["primaryCardholderId", "authorizedUsers", "deletedAt"],
+            columns: [
+              "primaryCardholderId",
+              "authorizedUsers",
+              "ledgerPartyId",
+              "fundingPeriods",
+              "deletedAt",
+            ],
             path: [
               { table: "FinancialTransaction", from: "accountId", to: "id" },
               {
@@ -1572,6 +1589,30 @@ const { definition, readSchemas } = defineEntityModel({
               "purpose",
               "deletedAt",
             ],
+          },
+          {
+            table: "Run",
+            match: { id: "id" },
+            columns: [
+              "vendorAccountId",
+              "vendorId",
+              "ledgerPartyId",
+              "deletedAt",
+            ],
+            path: [
+              {
+                table: "SourceOrderObservation",
+                from: "runId",
+                to: "purchaseId",
+              },
+            ],
+          },
+          {
+            table: "Decision",
+            match: { subject: "id" },
+            where: { channel: "assignment", slot: "vendorAccountId" },
+            columns: ["kind", "value", "at"],
+            peers: true,
           },
           {
             table: "LedgerParty",

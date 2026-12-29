@@ -106,11 +106,11 @@ export function savedCategorySuggestionsSql(
 ): SQL {
   const canonical = (value: SQL) => redirect(mergedCategorySql(value));
   const proposal = sql`latest.output->'proposal'`;
-  const evidenceCount = sql`latest.output->'evidenceCount'`;
   const numeric = (
     value: SQL,
   ) => sql`CASE WHEN jsonb_typeof(${value}) = jsonb_typeof('0'::jsonb)
     THEN (${value})::numeric END`;
+  const evidenceCount = numeric(sql`latest.output->'evidenceCount'`);
   const numericConfidence = numeric(sql`${proposal}->'confidence'`);
   const offered = (alias: "category" | "second", value: SQL) => {
     const id = sql.raw(`${alias}.id`);
@@ -127,8 +127,9 @@ export function savedCategorySuggestionsSql(
       category.id,
       latest.producer AS "suggestionProducer",
       ${numericConfidence} AS "suggestionConfidence",
-      CASE WHEN jsonb_typeof(${evidenceCount}) = jsonb_typeof('0'::jsonb)
-        THEN (latest.output->>'evidenceCount')::int END AS "suggestionEvidenceCount"${
+      CASE WHEN ${evidenceCount} BETWEEN 0 AND 2147483647
+        AND trunc(${evidenceCount}) = ${evidenceCount}
+        THEN (${evidenceCount})::int END AS "suggestionEvidenceCount"${
           runnerUp
             ? sql`,
       second.id AS "runnerUpId",

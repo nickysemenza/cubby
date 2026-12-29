@@ -37,7 +37,10 @@ import {
 } from "~/server/generic/search/repo/search-lexical";
 import { findOrCreateWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
-import { isSafeIngredientAlias } from "./alias-guard";
+import {
+  areIncompatibleIngredientForms,
+  isSafeIngredientAlias,
+} from "./alias-guard";
 import { buildIngredientWhere } from "./internal-types";
 import { ingredientScaffold } from "./search";
 
@@ -271,44 +274,60 @@ export const findOrCreateIngredient = async (
   // Pipe-delimited cookbook table metadata (`Water | BAKER’S %: 85%`) is never
   // an ingredient name or alias.
   const name = wasm.normalize_ingredient_line(rawName) || rawName;
-  const aliases = rawAliases?.filter((alias) => !isPipeTableMetadata(alias));
-  // Atomic find-or-create. The `Ingredient_name_key` unique index is on
-  // lower(name) (partial, WHERE deletedAt IS NULL), so it agrees with the
-  // case-insensitive matcher — "Flour" and "flour" collide and dedupe rather
-  // than both inserting. See findOrCreate for the race it closes.
-  const { row: entry } = await findOrCreateWithShortcode(db, "ingredient", {
-    where: buildIngredientWhere(true, name, aliases),
-    values: () => ({
-      name,
-      aliases: aliases || [],
-    }),
-  });
-
-  // Add new aliases, deduped CASE-INSENSITIVELY against the name and existing
-  // aliases (and against each other). Matching is case-insensitive, so appending
-  // a casing-variant of an existing alias/name would only add noise to the array.
-  const nameLower = name.toLowerCase();
-  const seenLower = new Set(entry.aliases.map((a) => a.toLowerCase()));
-  const aliasesToAdd = (aliases ?? []).filter((alias) => {
+  const seen = new Set([name.trim().toLowerCase()]);
+  const aliases: string[] = [];
+  for (const rawAlias of rawAliases ?? []) {
+    const alias = rawAlias.trim();
     const lower = alias.toLowerCase();
-    if (lower === nameLower || seenLower.has(lower)) return false;
-    seenLower.add(lower); // also dedupes casing-variants within `aliases` itself
-    return true;
-  });
-
-  if (aliasesToAdd.length === 0) {
-    return entry;
+    if (
+      seen.has(lower) ||
+      isPipeTableMetadata(alias) ||
+      !isSafeIngredientAlias(alias, name)
+    )
+      continue;
+    seen.add(lower);
+    aliases.push(alias);
   }
 
-  return await updateAndReturn(
-    db,
-    ingredient,
-    {
-      name: name,
-      aliases: [...entry.aliases, ...aliasesToAdd],
-    },
-    and(eq(ingredient.id, entry.id), notDeleted(ingredient)),
-  );
+  const run = async (tx: Database) => {
+    const findOrCreate = (lookupAliases: string[]) =>
+      findOrCreateWithShortcode(tx, "ingredient", {
+        where: buildIngredientWhere(true, name, lookupAliases),
+        lock: true,
+        values: () => ({ name, aliases }),
+      });
+    let { row: entry, created } = await findOrCreate(aliases);
+    if (areIncompatibleIngredientForms(name, entry.name)) {
+      ({ row: entry, created } = await findOrCreateWithShortcode(
+        tx,
+        "ingredient",
+        {
+          where: and(
+            notDeleted(ingredient),
+            sql`lower(${ingredient.name}) = lower(${name})`,
+          ),
+          lock: true,
+          values: () => ({ name, aliases: [] }),
+        },
+      ));
+    }
+    if (created) return entry;
+    let appended = false;
+    for (const alias of aliases) {
+      if (await appendIngredientAliasInTransaction(tx, entry.id, alias)) {
+        appended = true;
+      }
+    }
+    if (!appended) return entry;
+    const [updated] = await unwrapDb(tx)
+      .select()
+      .from(ingredient)
+      .where(eq(ingredient.id, entry.id));
+    return updated ?? entry;
+  };
+  return "rollback" in db
+    ? run(databaseForTransaction(db))
+    : withTransactionDatabase(db, run);
 };
 
 /**
@@ -323,13 +342,21 @@ export const appendIngredientAliasIfSafe = async (
   alias: string,
 ): Promise<boolean> => {
   const trimmed = alias.trim();
-  if (
-    trimmed.length === 0 ||
-    isPipeTableMetadata(trimmed) ||
-    !isSafeIngredientAlias(trimmed)
-  ) {
+  if (isPipeTableMetadata(trimmed) || !isSafeIngredientAlias(trimmed)) {
     return false;
   }
+  const run = (tx: Database) =>
+    appendIngredientAliasInTransaction(tx, ingredientId, trimmed);
+  return "rollback" in db
+    ? run(databaseForTransaction(db))
+    : withTransactionDatabase(db, run);
+};
+
+const appendIngredientAliasInTransaction = async (
+  db: Database,
+  ingredientId: IngredientId,
+  trimmed: string,
+): Promise<boolean> => {
   const trimmedLower = trimmed.toLowerCase();
 
   const [target] = await unwrapDb(db)
@@ -340,7 +367,7 @@ export const appendIngredientAliasIfSafe = async (
     })
     .from(ingredient)
     .where(and(eq(ingredient.id, ingredientId), notDeleted(ingredient)))
-    .limit(1);
+    .for("update");
 
   if (!target) return false;
   if (!isSafeIngredientAlias(trimmed, target.name)) return false;

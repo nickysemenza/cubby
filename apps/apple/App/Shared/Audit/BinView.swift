@@ -93,6 +93,7 @@ struct BinView: View {
                     session: session, row: state.row, resolution: state.resolution,
                     isDuplicate: state.isDuplicate, binName: session.currentBin?.name
                 )
+                .disabled(session.busy)
             }
         }
     }
@@ -116,6 +117,7 @@ struct BinView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(session.busy)
         }
     }
 

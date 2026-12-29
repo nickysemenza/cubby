@@ -5,6 +5,7 @@ import type {
 } from "@cubby/schemas/message-intake";
 
 import {
+  deniesDelivery,
   trackingNumbersInText,
   type SmsShipmentObservation,
   type SmsShipmentParse,
@@ -44,6 +45,15 @@ function verifiedSmsShipment(
 ): LlmShipmentReading {
   if (!extraction.isShipmentNotice)
     return { outcome: "ignored", detail: "Not a shipment notice." };
+  if (
+    extraction.status === "delivered" &&
+    !extraction.isEstimate &&
+    deniesDelivery(input.content)
+  )
+    return {
+      outcome: "rejected",
+      detail: "The message says the shipment was not delivered.",
+    };
   for (const [field, value] of [
     ["trackingNumber", extraction.trackingNumber],
     ["orderId", extraction.orderId],

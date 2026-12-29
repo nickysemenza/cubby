@@ -73,11 +73,12 @@ struct NativeHTTPTransport: Sendable {
     /// parse. A response that doesn't fit falls back to the two-step path, so a refusal or a
     /// malformed body throws exactly the error it always did.
     func send<Output: Decodable & Sendable>(
-        operationID: String, body: Data? = nil, nullInput: Bool = false, decoding: Output.Type
+        operationID: String, body: Data? = nil, nullInput: Bool = false,
+        idempotencyKey: String? = nil, decoding: Output.Type
     ) async throws -> Output {
         let (data, status) = try await mappingHTTPFailure {
             try await http.exchange(
-                operationID: operationID, body: body, nullInput: nullInput, idempotencyKey: nil)
+                operationID: operationID, body: body, nullInput: nullInput, idempotencyKey: idempotencyKey)
         }
         try Task.checkCancellation()
         if let envelope = try? Self.decoder.decode(SuccessEnvelope<Output>.self, from: data), envelope.ok {

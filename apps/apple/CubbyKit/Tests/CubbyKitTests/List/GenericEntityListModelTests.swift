@@ -459,7 +459,7 @@ struct GenericEntityListModelTests {
         #expect(model.summaryMeta == nil)
     }
 
-    @Test func changedFiltersDoNotKeepPreviousTotalsAfterFailure() async throws {
+    @Test func changedFiltersDoNotKeepPreviousRowsOrTotalsAfterFailure() async throws {
         defer { ListStub.handler.withLock { $0 = nil } }
         let calls = Mutex(0)
         let first = try productPage(
@@ -482,8 +482,8 @@ struct GenericEntityListModelTests {
         let search = try #require(EntityCatalog[.product].primarySearch)
         await model.apply(filters: EntityFilterState([search.key: ["new"]]))
 
-        #expect(model.rows.map(\.id) == ["PRD-2345"])
-        #expect(model.refreshError?.contains("Try again") == true)
+        #expect(model.rows.isEmpty)
+        #expect(model.initialError?.contains("Try again") == true)
         #expect(model.meta == nil)
     }
 

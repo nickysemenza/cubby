@@ -6,7 +6,6 @@ import {
   type Trade,
   TRADE_LABELS,
 } from "@cubby/schemas/project";
-import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import type { EChartsCoreOption } from "echarts/core";
 import { useMemo } from "react";
@@ -76,28 +75,23 @@ const buildAggregatePivot = (rows: ExpenseTradeCostAggregate[]) =>
     })),
   );
 
-/** Stacked horizontal bars — trade × cost type, positive-net trades only
- * (stacked bars can't render a negative segment; the matrix below keeps them). */
+/** Signed stacked horizontal bars for trade × cost type. */
 export function TradeBarsAggregate({
   tradeCostMatrix,
 }: {
   tradeCostMatrix: ExpenseTradeCostAggregate[];
 }) {
   const tokens = useChartTokens();
-  const { rows, hiddenCount } = useMemo(() => {
+  const rows = useMemo(() => {
     const { rows } = buildAggregatePivot(tradeCostMatrix);
-    const positive = rows
-      .filter((row) => row.total > 0)
+    return rows
+      .filter((row) => COST_KEYS.some((key) => (row.cells[key] ?? 0) !== 0))
       .map((row) => ({
         trade: row.trade ?? UNASSIGNED_TRADE_KEY,
         ...row.cells,
         total: row.total,
       }))
       .reverse();
-    return {
-      rows: positive,
-      hiddenCount: rows.filter((row) => row.total <= 0).length,
-    };
   }, [tradeCostMatrix]);
 
   const tradeLabelForKey = (value: string) => {
@@ -164,7 +158,7 @@ export function TradeBarsAggregate({
   const breakdown = (row: (typeof rows)[number]) =>
     COST_KEYS.flatMap((key) => {
       const value = Number(row[key] ?? 0);
-      return value > 0
+      return value !== 0
         ? [`${COST_TYPE_LABELS[key]} ${formatCurrency(value, 0)}`]
         : [];
     }).join(" · ");
@@ -180,7 +174,6 @@ export function TradeBarsAggregate({
         detail: breakdown(row),
       }))}
       rowsLabel="Net spend by trade"
-      totalLabel={hiddenCount > 0 ? "Total of positive trades" : "Total"}
       legend={
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-muted-foreground">
           {COST_KEYS.map((key) => (
@@ -195,12 +188,6 @@ export function TradeBarsAggregate({
       <div style={{ height: chartHeight }}>
         <EChart option={option} ariaLabel="Net spend by trade and cost type" />
       </div>
-      {hiddenCount > 0 && (
-        <p className="text-xs text-muted-foreground">
-          {countLabel(hiddenCount, "trade")} with net ≤ $0 hidden
-          (refunds/credits).
-        </p>
-      )}
     </ChartCard>
   );
 }

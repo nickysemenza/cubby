@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
@@ -10,6 +10,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { deleteExpenses } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
+import * as orderImport from "~/domains/purchase-import/server/operations/import-orders";
 import {
   memberImportWorld,
   memberImport,
@@ -18,8 +19,12 @@ import {
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
+import { propagateShipmentPurchaseToShopOrders } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
+import { associateShipment } from "~/domains/shipment/server/repo/evidence";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { decideStatement } from "~/domains/transaction-import/server/repo/statement-decisions";
@@ -36,7 +41,11 @@ import {
   expense,
   financialTransactionAllocation,
   run,
+  runOperation,
   shopOrder,
+  shipment,
+  shipmentItem,
+  shipmentObservation,
   sourceOrderObservation,
   sourceTransactionRecord,
   entityExternalId,
@@ -63,13 +72,30 @@ import {
   loadEmailsByPurchaseIds,
 } from "../repo/shop-order-emails";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
-import { intakeShopOrder, reintakeUnlinkedShopifyOrders } from "./order-intake";
+import {
+  intakeShopOrder,
+  reintakeUnlinkedShopifyOrders,
+  retainUnresolvedShopOrder,
+} from "./order-intake";
 import {
   relinkUnlinkedShopOrder,
   relinkUnlinkedShopOrdersPage,
 } from "./order-relink";
 
 const ctx = withTestDb();
+const shopParcelScan = {
+  tracking_number: "1Z999AA10123456784",
+  carrier: "UPS",
+  status: "shipped",
+  occurred_at: "2026-09-02T18:00:00Z",
+};
+
+async function shopBookingFindings(runId: RunId) {
+  return getDb(ctx.db)
+    .select({ kind: importReviewGap.kind, summary: importReviewGap.summary })
+    .from(importReviewGap)
+    .where(eq(importReviewGap.runId, runId));
+}
 
 it("relinks only the requested Shop order when its resolved Purchase agrees", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
@@ -190,7 +216,11 @@ it("retries a stored Shopify order once its seller can be distinguished from an 
     await mapShopOrder(raw),
   );
   const [unlinked] = await q.select().from(shopOrder);
-  expect(unlinked).toMatchObject({ vendorId: null, linkedPurchaseId: null });
+  expect(unlinked).toMatchObject({
+    vendorId: null,
+    linkedPurchaseId: null,
+    financialChecksum: null,
+  });
   expect(
     await reintakeUnlinkedShopifyOrders(ctx.db, ctx.actor, party.id, run),
   ).toEqual([]);
@@ -693,7 +723,7 @@ it("looks up a Product's recorded Shopify variant through the public enrichment 
   }
 });
 
-it("targets an existing bank-lump Purchase instead of creating a duplicate", async () => {
+it("holds a conflicting Shop receipt without creating a duplicate of the bank-lump Purchase", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const account = (
     await createRepoEntity(ctx, "financialAccount", {
@@ -758,18 +788,49 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
     .from(purchase)
     .where(notDeleted(purchase));
   expect(lumpPurchase).toBeTruthy();
+  const readLedger = () =>
+    q
+      .select({
+        id: expense.id,
+        cost: expense.cost,
+        productId: expense.productId,
+        deletedAt: expense.deletedAt,
+      })
+      .from(expense)
+      .where(eq(expense.purchaseId, lumpPurchase!.id))
+      .orderBy(expense.id);
+  const readAllocations = () =>
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          notDeleted(financialTransactionAllocation),
+          eq(financialTransactionAllocation.purchaseId, lumpPurchase!.id),
+        ),
+      );
+  const ledgerBefore = await readLedger();
+  const allocationsBefore = await readAllocations();
+  expect(allocationsBefore).toHaveLength(1);
 
-  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
-  const mapped = await mapShopOrder(shopOrderFixture(1500));
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture(1500);
+  const mapped = await mapShopOrder(raw);
   const outcome = await intakeShopOrder(
     ctx.db,
     ctx.actor,
     party.id,
-    run,
+    runId,
     mapped,
   );
 
-  expect(outcome.purchaseId).toBe(lumpPurchase!.id);
+  expect(outcome.purchaseId).toBeNull();
+  expect(await shopBookingFindings(runId)).toContainEqual(
+    expect.objectContaining({ kind: "source_financial_changed" }),
+  );
+  expect(await q.select().from(shopOrder)).toMatchObject([
+    { linkedPurchaseId: null, financialChecksum: null },
+  ]);
   const livePurchases = await q
     .select()
     .from(purchase)
@@ -780,16 +841,41 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
     .from(sourceOrderObservation)
     .where(notDeleted(sourceOrderObservation));
   expect(observations).toHaveLength(1);
-  const allocations = await q
-    .select()
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        notDeleted(financialTransactionAllocation),
-        eq(financialTransactionAllocation.purchaseId, lumpPurchase!.id),
-      ),
-    );
-  expect(allocations).toHaveLength(1);
+  expect(await readLedger()).toEqual(ledgerBefore);
+  expect(await readAllocations()).toEqual(allocationsBefore);
+
+  // Model an older Shop row whose checksum was stamped before its Purchase
+  // link converged. The pending review for this source still holds the money.
+  await q.update(shopOrder).set({
+    linkedPurchaseId: lumpPurchase!.id,
+    financialChecksum: mapped.row.financialChecksum,
+  });
+  const replay = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/synthetic-pending-review",
+  });
+  expect(replay.row.financialChecksum).toBe(mapped.row.financialChecksum);
+  await q.update(run).set({ status: "completed" }).where(eq(run.id, runId));
+  const replayRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "incremental",
+  );
+  expect(
+    await intakeShopOrder(ctx.db, ctx.actor, party.id, replayRun, replay),
+  ).toEqual({ purchaseId: null });
+  expect(await q.select().from(shopOrder)).toMatchObject([
+    { linkedPurchaseId: lumpPurchase!.id, financialChecksum: null },
+  ]);
+  expect(
+    await q
+      .select()
+      .from(entityExternalId)
+      .where(eq(entityExternalId.externalId, "synthetic-pending-review")),
+  ).toEqual([]);
+  expect(await readLedger()).toEqual(ledgerBefore);
+  expect(await readAllocations()).toEqual(allocationsBefore);
 });
 
 it("heals an unlinked Shopify variant and retains a late alias on unchanged replay", async () => {
@@ -835,14 +921,22 @@ it("heals an unlinked Shopify variant and retains a late alias on unchanged repl
   });
   expect(replay.row.financialChecksum).toBe(mapped.row.financialChecksum);
   const run2 = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
-  const second = await intakeShopOrder(
-    ctx.db,
-    ctx.actor,
-    party.id,
-    run2,
-    replay,
-  );
-  expect(second.purchaseId).toBe(first.purchaseId);
+  // Booking provenance outlives the Run's operation receipt.
+  await q.delete(runOperation).where(eq(runOperation.runId, run1));
+  const book = vi.spyOn(orderImport, "bookConnectedOrder");
+  try {
+    const second = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run2,
+      replay,
+    );
+    expect(second.purchaseId).toBe(first.purchaseId);
+    expect(book).not.toHaveBeenCalled();
+  } finally {
+    book.mockRestore();
+  }
   expect(
     await q
       .select({ entityId: entityExternalId.entityId })
@@ -873,6 +967,57 @@ it("heals an unlinked Shopify variant and retains a late alias on unchanged repl
     raw.line_items[0]!.quantity.total,
   );
   expect(healedLines[0]?.cost).toBe(1200n);
+});
+
+it("revalidates a legacy booking once after its Run operation receipt expires", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const initialRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "incremental",
+  );
+  const mapped = await mapShopOrder(shopOrderFixture());
+  const booked = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    initialRun,
+    mapped,
+  );
+  expect(booked.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  const [source] = await q.select().from(shopOrder);
+  await q.delete(auditLog).where(eq(auditLog.entityId, source!.id));
+  await q.delete(runOperation).where(eq(runOperation.runId, initialRun));
+  await q
+    .update(run)
+    .set({ status: "completed" })
+    .where(eq(run.id, initialRun));
+
+  const replayRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "incremental",
+  );
+  const replay = () =>
+    intakeShopOrder(ctx.db, ctx.actor, party.id, replayRun, mapped);
+  const book = vi.spyOn(orderImport, "bookConnectedOrder");
+  try {
+    expect(await replay()).toEqual(booked);
+    expect(book).toHaveBeenCalledOnce();
+    await q.delete(runOperation).where(eq(runOperation.runId, replayRun));
+    book.mockClear();
+    expect(await replay()).toEqual(booked);
+    expect(book).not.toHaveBeenCalled();
+    expect(await q.select().from(purchase)).toHaveLength(1);
+    expect(
+      await q.select().from(expense).where(notDeleted(expense)),
+    ).toHaveLength(2);
+  } finally {
+    book.mockRestore();
+  }
 });
 
 it("withholds conflicting variant owners from both Shop projections", async () => {
@@ -936,7 +1081,7 @@ it("withholds conflicting variant owners from both Shop projections", async () =
   ]);
 });
 
-it.each(["duplicate", "conflict"])(
+it.each(["duplicate", "conflict", "bare identifier"])(
   "holds a %s on unchanged Shop replay",
   async (mode) => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
@@ -998,11 +1143,12 @@ it.each(["duplicate", "conflict"])(
         .set({ productId: linked.entityId })
         .where(eq(expense.id, rows[0]!.id));
     } else {
-      await ensureExternalSources(ctx.db, [
-        "synthetic-first",
-        "synthetic-second",
-      ]);
-      for (const source of ["synthetic-first", "synthetic-second"]) {
+      const sources =
+        mode === "conflict"
+          ? ["synthetic-first", "synthetic-second"]
+          : ["synthetic-first"];
+      await ensureExternalSources(ctx.db, sources);
+      for (const source of sources) {
         const owner = await createProductIdentityFixture(
           ctx.db,
           makeProductInput({ name: source }),
@@ -1146,7 +1292,22 @@ it.each(["same", "changed"] as const)(
       run3,
       replayed,
     );
-    expect(restored.purchaseId).toBe(original.id);
+    expect(restored.purchaseId).toBe(
+      checksumMode === "changed" ? null : original.id,
+    );
+    const assertChangedChecksumHeld = async () => {
+      expect(await shopBookingFindings(run3)).toContainEqual(
+        expect.objectContaining({ kind: "source_financial_changed" }),
+      );
+      expect(await q.select().from(shopOrder)).toMatchObject([
+        { linkedPurchaseId: original.id, financialChecksum: null },
+      ]);
+      expect(await q.select().from(expense).where(notDeleted(expense))).toEqual(
+        [],
+      );
+      expect(await livePurchaseAliases()).toEqual([]);
+    };
+    if (checksumMode === "changed") await assertChangedChecksumHeld();
     expect(await q.select().from(purchase)).toHaveLength(1);
   },
 );
@@ -1186,4 +1347,296 @@ it("keeps a partially_fulfilled Shop order ambiguous in resolveOrderShipmentTarg
     candidates: [openShipment.shortcode],
     reason: "partial_order",
   });
+});
+
+it("holds a priced replay when shipment evidence disagrees with its token owner and the seller is ambiguous", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor, {
+    vendor: { name: "Example parent company" },
+  });
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const q = getDb(ctx.db);
+  const initial = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({ ...raw, fulfillment: { events: [shopParcelScan] } }),
+    seller.id,
+  );
+  expect(initial.purchaseId).toBeTruthy();
+  await q
+    .update(shopOrder)
+    .set({ linkedPurchaseId: null, vendorId: null, financialChecksum: null });
+  await q
+    .delete(entityExternalId)
+    .where(eq(entityExternalId.source, "shopify"));
+  await insertWithShortcode(ctx.db, "vendor", {
+    name: "Example brand",
+    website: `https://${raw.seller.domain}/collections/example-brand`,
+  });
+  const other = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    purchaserOverrideId: party.id,
+    orderId: "SYN-OTHER",
+    date: "2026-09-01",
+  });
+  await retainOrderAliases(ctx.db, other.id, [
+    { source: "shopify", kind: "order_status_token", value: "disputed-token" },
+  ]);
+  const replay = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/disputed-token",
+  });
+
+  await expect(
+    intakeShopOrder(ctx.db, ctx.actor, party.id, run, replay),
+  ).rejects.toMatchObject({ reason: "EXTERNAL_ID_CONFLICT" });
+  const [stored] = await q.select().from(shopOrder);
+  expect(stored?.linkedPurchaseId).toBeNull();
+  expect(stored?.financialChecksum).toBeNull();
+});
+
+it("retains a refused priced upgrade without stamping its checksum or claiming a new alias", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const initial = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({ ...raw, fulfillment: { events: [shopParcelScan] } }),
+  );
+  expect(initial.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  const expensesBefore = await q.select().from(expense).orderBy(expense.id);
+  const [parcel] = await q.select().from(shipment);
+  expect(parcel?.purchaseId).toBe(initial.purchaseId);
+  await q.update(shopOrder).set({ financialChecksum: null });
+  const upgrade = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/synthetic-conflict-alias",
+    fulfillment: {
+      events: [
+        {
+          ...shopParcelScan,
+          status: "delivered",
+          occurred_at: "2026-09-03T18:00:00Z",
+          line_items: [{ title: raw.line_items[0]!.item.title, quantity: 1 }],
+        },
+      ],
+    },
+  });
+  const book = vi
+    .spyOn(orderImport, "bookConnectedOrder")
+    .mockImplementation(async (_db, _actor, _runId, order) => ({
+      stableOrderId: order.stableOrderId,
+      outcome: "conflict",
+      purchaseId: order.targetPurchaseId ?? null,
+      findingCount: 1,
+    }));
+  try {
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await intakeShopOrder(ctx.db, ctx.actor, party.id, run, upgrade),
+      ).toEqual({ purchaseId: null });
+    }
+    expect(book).toHaveBeenCalledTimes(2);
+    expect(book.mock.calls[0]?.[3].targetPurchaseId).toBeDefined();
+    expect(
+      await q
+        .select({
+          purchaseId: shopOrder.linkedPurchaseId,
+          checksum: shopOrder.financialChecksum,
+        })
+        .from(shopOrder),
+    ).toEqual([{ purchaseId: initial.purchaseId, checksum: null }]);
+    expect(
+      await q
+        .select()
+        .from(entityExternalId)
+        .where(eq(entityExternalId.externalId, "synthetic-conflict-alias")),
+    ).toEqual([]);
+    expect(await q.select().from(shipmentObservation)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          shipmentId: parcel!.id,
+          event: expect.objectContaining({ kind: "delivered" }),
+        }),
+      ]),
+    );
+    expect(await q.select().from(shipmentObservation)).toHaveLength(2);
+    expect(await q.select().from(shipmentItem)).toEqual([]);
+    expect(await q.select().from(expense).orderBy(expense.id)).toEqual(
+      expensesBefore,
+    );
+  } finally {
+    book.mockRestore();
+  }
+});
+
+it.each(["booking conflict", "recoverable refusal"] as const)(
+  "retries identical finances after a %s and shipment convergence",
+  async (hold) => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+    const raw = shopOrderFixture();
+    const booked = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run,
+      await mapShopOrder({
+        ...raw,
+        id: "synthetic-parcel-purchase",
+        shopify_order_id: "41002",
+        permalink_url: null,
+      }),
+    );
+    expect(booked.purchaseId).toBeTruthy();
+    const q = getDb(ctx.db);
+    const [target] = await q.select().from(purchase);
+    const mapped = await mapShopOrder({
+      ...raw,
+      fulfillment: { events: [shopParcelScan] },
+    });
+    const book = vi
+      .spyOn(orderImport, "bookConnectedOrder")
+      .mockImplementation(async (_db, _actor, _runId, order) => ({
+        stableOrderId: order.stableOrderId,
+        outcome: "conflict",
+        purchaseId: order.targetPurchaseId ?? null,
+        findingCount: 1,
+      }));
+    try {
+      if (hold === "recoverable refusal") {
+        await retainUnresolvedShopOrder(
+          ctx.db,
+          ctx.actor,
+          party.id,
+          run,
+          mapped,
+        );
+      } else {
+        await intakeShopOrder(ctx.db, ctx.actor, party.id, run, mapped);
+      }
+      const readHeld = async () =>
+        (
+          await q
+            .select()
+            .from(shopOrder)
+            .where(eq(shopOrder.shopOrderId, raw.id))
+        )[0];
+      const held = await readHeld();
+      expect(held?.linkedPurchaseId).toBeNull();
+      if (hold === "recoverable refusal") {
+        // Older intake stamped the mapped checksum even after rollback.
+        await q
+          .update(shopOrder)
+          .set({ financialChecksum: mapped.row.financialChecksum })
+          .where(eq(shopOrder.shopOrderId, raw.id));
+      }
+      expect(await shopBookingFindings(run)).toEqual([]);
+      const [parcel] = await q.select().from(shipment);
+      await associateShipment(
+        ctx.db,
+        {
+          shipmentId: parcel!.shortcode,
+          purchaseId: target!.shortcode,
+        },
+        ctx.actor,
+      );
+      await propagateShipmentPurchaseToShopOrders(ctx.db, parcel!.id);
+      expect((await readHeld())?.linkedPurchaseId).toBe(target!.id);
+
+      const replay = await mapShopOrder({
+        ...raw,
+        permalink_url:
+          "https://shop.example/orders/synthetic-after-convergence",
+        fulfillment: { events: [shopParcelScan] },
+      });
+      expect(replay.row.financialChecksum).toBe(mapped.row.financialChecksum);
+      book.mockClear();
+      expect(
+        await intakeShopOrder(ctx.db, ctx.actor, party.id, run, replay),
+      ).toEqual({ purchaseId: null });
+      expect(book).toHaveBeenCalledOnce();
+      expect(book.mock.calls[0]?.[3].targetPurchaseId).toBe(target!.shortcode);
+      expect((await readHeld())?.financialChecksum).toBeNull();
+      expect(
+        await q
+          .select()
+          .from(entityExternalId)
+          .where(
+            eq(entityExternalId.externalId, "synthetic-after-convergence"),
+          ),
+      ).toEqual([]);
+    } finally {
+      book.mockRestore();
+    }
+  },
+);
+
+it("assigns parcel items after an unpriced Shop order bridges to the parcel's Purchase", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const event = shopParcelScan;
+  const booked = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({
+      ...raw,
+      fulfillment: { events: [event] },
+    }),
+  );
+  expect(booked.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  const [parcel] = await q
+    .select()
+    .from(shipment)
+    .where(eq(shipment.purchaseId, booked.purchaseId!));
+  expect(parcel).toBeDefined();
+  const [line] = await q
+    .select()
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, booked.purchaseId!),
+        eq(expense.lineKind, "principal"),
+        notDeleted(expense),
+      ),
+    );
+  expect(line?.productId).toBeTruthy();
+  const items = () =>
+    q
+      .select({
+        expenseId: shipmentItem.expenseId,
+        productId: shipmentItem.productId,
+        quantity: shipmentItem.quantity,
+      })
+      .from(shipmentItem)
+      .where(eq(shipmentItem.shipmentId, parcel!.id));
+  expect(await items()).toEqual([]);
+
+  const unpriced = await mapShopOrder({
+    ...raw,
+    id: "synthetic-unpriced-fulfillment",
+    shopify_order_id: "41002",
+    permalink_url: null,
+    totals: [],
+    fulfillment: {
+      events: [{ ...event, line_items: [{ title: line!.name, quantity: 1 }] }],
+    },
+  });
+  expect(unpriced.candidate).toBeNull();
+  expect(
+    await intakeShopOrder(ctx.db, ctx.actor, party.id, run, unpriced),
+  ).toEqual(booked);
+  expect(await items()).toEqual([
+    { expenseId: line!.id, productId: line!.productId, quantity: 1 },
+  ]);
 });

@@ -617,6 +617,10 @@ const pickerDetailBuilders = new Map<PickerEntity, PickerDetailBuilder>([
   ],
 ]);
 
+export function pickerDetailUsesMetadata(entity: PickerEntity) {
+  return !pickerDetailBuilders.has(entity);
+}
+
 export function buildPickerDetailItem<E extends PickerEntity>(
   queryClient: QueryClient,
   entity: E,

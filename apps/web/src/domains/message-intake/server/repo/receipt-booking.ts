@@ -3,7 +3,8 @@ import type {
   PurchaseId,
   VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, sql } from "drizzle-orm";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { and, asc, eq, ne, sql } from "drizzle-orm";
 
 import { acceptedOrderPurchasesSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { bookedLines } from "~/domains/purchase-money/server/repo/booked-lines";
@@ -12,6 +13,36 @@ import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { purchase, sourceOrderObservation } from "~/server/db/schema";
+
+/**
+ * Use a full-token locator for new long links. A legacy locator can be reused
+ * only when its retained sources identify the same receipt.
+ */
+export async function resolveToastOrderLocator(
+  db: Database,
+  vendorId: VendorId,
+  token: string,
+): Promise<string | null> {
+  const legacy = token.slice(0, 128);
+  if (token.length < 128) return token;
+  const orderKey = sourceOrderKey({
+    vendorId,
+    orderId: null,
+    orderLocator: legacy,
+  });
+  const externalKey = `toast:${token}`;
+  const exact = eq(sourceOrderObservation.sourceExternalKey, externalKey);
+  const [identity] = await getDb(db)
+    .select({
+      own: sql<boolean>`coalesce(bool_or(${exact}), false)`,
+      other: sql<boolean>`coalesce(bool_or(${ne(sourceOrderObservation.sourceExternalKey, externalKey)}), false)`,
+    })
+    .from(sourceOrderObservation)
+    .where(eq(sourceOrderObservation.orderKey, orderKey));
+  if (identity?.own) return identity.other ? null : legacy;
+  if (token.length === 128 && !identity?.other) return token;
+  return `toast-sha256:${await sha256Hex(token)}`;
+}
 
 /**
  * The first copy of a receipt this member sent. Only it is settled: a later
@@ -23,6 +54,7 @@ export async function readReceiptOrderObservation(
     ledgerPartyId: LedgerPartyId;
     vendorId: VendorId;
     orderLocator: string;
+    externalKey: string;
   },
 ) {
   const orderKey = sourceOrderKey({
@@ -37,6 +69,7 @@ export async function readReceiptOrderObservation(
       and(
         eq(sourceOrderObservation.ledgerPartyId, input.ledgerPartyId),
         eq(sourceOrderObservation.orderKey, orderKey),
+        eq(sourceOrderObservation.sourceExternalKey, input.externalKey),
       ),
     )
     .orderBy(

@@ -1381,7 +1381,7 @@ struct RecordPageSectionView: View {
             // A photo run that ended/failed with zero uploaded photos shows its failure once and
             // the empty-batch line with no zero-count progress blocks.
             if emptyPhotoBatchMessage != nil, slot != .runOpenWork { return false }
-            guard let presentation = reportBatch?.presentation(for: slot) else { return false }
+            guard let presentation = reportBatch(for: slot)?.presentation(for: slot) else { return false }
             let filtered = RunWorkPresentation.filterWorkReport(
                 slot: slot, report: presentation, isLive: isLive, isEnded: isEnded)
             return !filtered.blocks.isEmpty
@@ -1433,7 +1433,8 @@ struct RecordPageSectionView: View {
                         // link, and filtered work slots (never `run.results` or execution IDs).
                         if showsPhotoProgress {
                             if let runSession {
-                                RunPhotoProgressContent(runID: row.id, session: runSession)
+                                RunPhotoProgressContent(
+                                    runID: row.id, session: runSession, recovery: loads.runPhotoRecovery)
                             }
                             handoffRow(
                                 label: "Review photo groups on web",

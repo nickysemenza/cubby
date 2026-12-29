@@ -507,6 +507,18 @@ function EditableInputEditor<T>({
         multiline ? "items-start" : "items-center",
       )}
       onClick={(e) => e.stopPropagation()}
+      onMouseDownCapture={
+        multiline
+          ? (event) => {
+              // Let Save and Cancel handle the click before focus can leave the draft.
+              if (
+                event.target instanceof Element &&
+                event.target.closest("button")
+              )
+                event.preventDefault();
+            }
+          : undefined
+      }
     >
       {prefix && (
         <span className="text-sm text-muted-foreground">{prefix}</span>
@@ -516,7 +528,18 @@ function EditableInputEditor<T>({
           value={inputValue}
           onChange={(e) => setInputValue(e.target.value)}
           onKeyDown={handleKeyDown}
-          onBlur={() => void handleSave()}
+          onBlur={(event) => {
+            const next = event.relatedTarget;
+            if (
+              next instanceof Element &&
+              (next.closest("[data-cell-edit-trigger]") ||
+                event.currentTarget
+                  .closest('[data-slot="cell-editor-overlay"]')
+                  ?.contains(next))
+            )
+              return;
+            void handleSave();
+          }}
           className="w-64"
           rows={rows ?? 4}
           placeholder={placeholder}

@@ -7,13 +7,12 @@ import {
 import { wholeCentAmount } from "@cubby/schemas/money";
 import {
   importExtractionOutcome,
+  type ExtractedOrderCandidate,
   type ExtractedPurchaseLine,
 } from "@cubby/schemas/purchase-import";
-import { cents, dollars } from "@cubby/schemas/values/money";
+import { dollars, wholeCentToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { z } from "zod";
-
-import { sourceFinancialFacts } from "~/domains/purchase-money/server/policy/import-lines";
 
 const amount = z.union([
   wholeCentAmount,
@@ -56,7 +55,7 @@ const namedRef = z.looseObject({ name: z.string().trim().min(1) });
 const reservationTicket = z.looseObject({
   name: z.string().trim().min(1).optional(),
   totalPrice: amount.optional(),
-  priceCurrency: z.string().optional(),
+  priceCurrency: z.literal("USD").optional(),
 });
 const structuredEventReservation = z.looseObject({
   "@type": z.literal("EventReservation"),
@@ -114,41 +113,43 @@ function orderLines(
 }
 const structuredJson = z.json();
 type StructuredEvidence = z.infer<typeof structuredJson>;
-function readyOrder(value: StructuredEvidence) {
-  const order = structuredOrder.parse(value);
+function readyFromCompleteLines(candidate: ExtractedOrderCandidate) {
   const extraction = importExtractionOutcome.parse({
     status: "ready",
-    candidate: {
-      orderId: order.orderNumber,
-      merchant: order.seller.name,
-      orderedAt: order.orderDate,
-      currency: order.priceCurrency,
-      printedGrandTotal: order.price,
-      lines: orderLines(order),
-      payments: [],
-      shipments: [],
-    },
+    candidate,
   });
   if (extraction.status !== "ready") throw new Error("Candidate is not ready");
-  const facts = sourceFinancialFacts(extraction.candidate);
-  const total = extraction.candidate.lines.reduce(
-    (sum, line) => sum + cents(wholeCentAmount.parse(line.amount)),
-    0,
-  );
+  const { lines, printedGrandTotal } = extraction.candidate;
+  let total = 0n;
+  for (const line of lines) {
+    if (line.amount === null) throw new Error("Structured line is unpriced");
+    const minor = wholeCentToMinor(line.amount);
+    if (!Number.isSafeInteger(Number(minor)))
+      throw new Error("Structured line exceeds safe cent accounting");
+    total += minor;
+  }
   if (
-    !extraction.candidate.lines.every(
-      (line) =>
-        line.amount !== null && Number.isSafeInteger(cents(line.amount)),
-    ) ||
-    !Number.isSafeInteger(total) ||
-    total !== facts.total ||
-    order.price < 0
+    printedGrandTotal === null ||
+    printedGrandTotal < 0 ||
+    !Number.isSafeInteger(Number(total)) ||
+    dollars(Number(total)) !== printedGrandTotal
   )
-    throw new Error("Whole order lines do not conserve the printed total");
-  // Reuse the cent-domain projection; reject unsafe values rather than rounding evidence.
-  if (dollars(total) !== order.price)
-    throw new Error("Printed total is outside exact cent accounting");
+    throw new Error("Structured lines do not conserve the printed total");
   return extraction;
+}
+
+function readyOrder(value: StructuredEvidence) {
+  const order = structuredOrder.parse(value);
+  return readyFromCompleteLines({
+    orderId: order.orderNumber,
+    merchant: order.seller.name,
+    orderedAt: order.orderDate,
+    currency: order.priceCurrency,
+    printedGrandTotal: order.price,
+    lines: orderLines(order),
+    payments: [],
+    shipments: [],
+  });
 }
 
 function readyEventReservation(value: StructuredEvidence) {
@@ -176,7 +177,14 @@ function readyEventReservation(value: StructuredEvidence) {
   }
   const ticketSum =
     tickets.length > 0 && tickets.every((t) => t.totalPrice !== undefined)
-      ? dollars(tickets.reduce((sum, t) => sum + cents(t.totalPrice!), 0))
+      ? dollars(
+          Number(
+            tickets.reduce(
+              (sum, t) => sum + wholeCentToMinor(t.totalPrice!),
+              0n,
+            ),
+          ),
+        )
       : null;
   const totalPrice = reservation.totalPrice ?? ticketSum;
   if (totalPrice === null || totalPrice === undefined || totalPrice < 0) {
@@ -213,33 +221,16 @@ function readyEventReservation(value: StructuredEvidence) {
               : {}),
           },
         ];
-  const extraction = importExtractionOutcome.parse({
-    status: "ready",
-    candidate: {
-      orderId,
-      merchant,
-      orderedAt,
-      currency: "USD",
-      printedGrandTotal: totalPrice,
-      lines,
-      payments: [],
-      shipments: [],
-    },
+  return readyFromCompleteLines({
+    orderId,
+    merchant,
+    orderedAt,
+    currency: "USD",
+    printedGrandTotal: totalPrice,
+    lines,
+    payments: [],
+    shipments: [],
   });
-  if (extraction.status !== "ready") throw new Error("Candidate is not ready");
-  const facts = sourceFinancialFacts(extraction.candidate);
-  const total = extraction.candidate.lines.reduce(
-    (sum, line) => sum + cents(wholeCentAmount.parse(line.amount)),
-    0,
-  );
-  if (
-    !Number.isSafeInteger(total) ||
-    total !== facts.total ||
-    dollars(total) !== totalPrice
-  ) {
-    throw new Error("EventReservation lines do not conserve the printed total");
-  }
-  return extraction;
 }
 
 function readyCandidate(value: StructuredEvidence) {

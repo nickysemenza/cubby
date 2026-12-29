@@ -16,6 +16,7 @@ import {
   recipe,
   recipeSection,
   recipeSectionIngredient,
+  recipeSectionIngredientOption,
 } from "~/server/db/schema";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 
@@ -54,13 +55,14 @@ const findLiveRecipeUsagesOfIngredients = (
       ),
     );
 
-export const refuseLiveRecipeUsage = async (
+const refuseRecipeReferences = (
   tx: DrizzleTransaction,
-  ids: IngredientId[],
-) => {
-  const used = await findLiveRecipeUsagesOfIngredients(tx, ids);
-  await assertNoDependents({
-    offendingParentIds: used.map((row) => row.ingredientId),
+  references: { ingredientId: IngredientId | null }[],
+) =>
+  assertNoDependents({
+    offendingParentIds: references.flatMap(({ ingredientId }) =>
+      ingredientId ? [ingredientId] : [],
+    ),
     fetchNames: (failedIds: IngredientId[]) =>
       tx
         .select({ name: ingredient.name })
@@ -70,7 +72,50 @@ export const refuseLiveRecipeUsage = async (
     message: (count, names) =>
       `Cannot delete ${count} ingredient(s): ${names} are used in recipes.`,
   });
-};
+
+export const refuseLiveRecipeUsage = async (
+  tx: DrizzleTransaction,
+  ids: IngredientId[],
+) =>
+  refuseRecipeReferences(tx, await findLiveRecipeUsagesOfIngredients(tx, ids));
+
+export const refuseLiveRecipeOptionUsage = async (
+  tx: DrizzleTransaction,
+  ids: IngredientId[],
+) =>
+  refuseRecipeReferences(
+    tx,
+    await tx
+      .select({ ingredientId: recipeSectionIngredientOption.ingredientId })
+      .from(recipeSectionIngredientOption)
+      .innerJoin(
+        recipeSectionIngredient,
+        and(
+          eq(
+            recipeSectionIngredient.id,
+            recipeSectionIngredientOption.recipeSectionIngredientId,
+          ),
+          notDeleted(recipeSectionIngredient),
+        ),
+      )
+      .innerJoin(
+        recipeSection,
+        and(
+          eq(recipeSection.id, recipeSectionIngredient.recipeSectionId),
+          notDeleted(recipeSection),
+        ),
+      )
+      .innerJoin(
+        recipe,
+        and(eq(recipe.id, recipeSection.recipeId), notDeleted(recipe)),
+      )
+      .where(
+        and(
+          inArray(recipeSectionIngredientOption.ingredientId, ids),
+          notDeleted(recipeSectionIngredientOption),
+        ),
+      ),
+  );
 
 /** Ingredient deletes take uuids: the adapter and the problems sweep hold them. */
 export const deleteIngredients = (

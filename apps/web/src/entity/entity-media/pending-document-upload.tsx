@@ -2,7 +2,13 @@ import type { EntityImage } from "@cubby/schemas/entity";
 import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
 import { useMutation } from "@tanstack/react-query";
 import prettyBytes from "pretty-bytes";
-import { useCallback, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 
 import { imageUpload } from "~/integrations/tanstack-query/generated/domains/imageUpload.gen";
@@ -10,6 +16,7 @@ import { putPresignedObject } from "~/lib/presigned-upload";
 import { FileDropField } from "~/ui/forms/file-drop-field";
 import { RemoveButton } from "~/ui/forms/remove-button";
 import { DocumentIcon } from "~/ui/icons/document.gen";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Label } from "~/ui/primitives/label";
@@ -34,6 +41,7 @@ interface PendingDocumentUploadProps {
    */
   folder?: string;
   onDocumentsChange?: (documents: PendingDocument[]) => void;
+  onPendingChange?: (pending: boolean) => void;
   existingDocuments?: PendingDocument[];
   onExistingDocumentsRemove?: (removedDocumentIds: string[]) => void;
   /**
@@ -87,30 +95,43 @@ export function PendingDocumentUpload({
   entityKind,
   folder,
   onDocumentsChange,
+  onPendingChange,
   existingDocuments = EMPTY_DOCUMENTS,
   onExistingDocumentsRemove,
   label,
   dropLabel,
 }: PendingDocumentUploadProps) {
   const [uploading, setUploading] = useState(false);
+  const [failedFile, setFailedFile] = useState<File | null>(null);
+  const pending = uploading || failedFile !== null;
+  useLayoutEffect(() => {
+    onPendingChange?.(pending);
+  }, [onPendingChange, pending]);
+  useEffect(() => () => onPendingChange?.(false), [onPendingChange]);
   const [pendingDocuments, setPendingDocuments] = useState<PendingDocument[]>(
     [],
   );
-  // Seed from the prop; the render-time sync below only fires when the prop
-  // IDENTITY changes (parent refetch) — same pattern as PendingImageUpload.
-  const [currentExistingDocuments, setCurrentExistingDocuments] =
-    useState<PendingDocument[]>(existingDocuments);
+  const pendingDocumentsRef = useRef<PendingDocument[]>([]);
+  const onDocumentsChangeRef = useRef(onDocumentsChange);
+  onDocumentsChangeRef.current = onDocumentsChange;
+  const activeUpload = useRef<AbortController | null>(null);
+  useEffect(() => () => activeUpload.current?.abort(), []);
   const [removedExistingDocumentIds, setRemovedExistingDocumentIds] = useState<
     string[]
   >([]);
+  const currentExistingDocuments = existingDocuments.filter(
+    (document) => !removedExistingDocumentIds.includes(document.id),
+  );
 
-  const [prevExistingDocuments, setPrevExistingDocuments] =
-    useState(existingDocuments);
-  if (existingDocuments !== prevExistingDocuments) {
-    setPrevExistingDocuments(existingDocuments);
-    setCurrentExistingDocuments(existingDocuments);
-    setRemovedExistingDocumentIds([]);
-  }
+  const replacePendingDocuments = useCallback(
+    (update: (current: PendingDocument[]) => PendingDocument[]) => {
+      const next = update(pendingDocumentsRef.current);
+      pendingDocumentsRef.current = next;
+      setPendingDocuments(next);
+      onDocumentsChangeRef.current?.(next);
+    },
+    [],
+  );
 
   const uploadDocumentMutation = useMutation(
     imageUpload.uploadDocument.mutationOptions({
@@ -128,6 +149,9 @@ export function PendingDocumentUpload({
         return;
       }
 
+      if (activeUpload.current) return;
+      const controller = new AbortController();
+      activeUpload.current = controller;
       setUploading(true);
       try {
         const initResult = await uploadDocumentMutation.mutateAsync({
@@ -138,7 +162,11 @@ export function PendingDocumentUpload({
           folder,
         });
 
-        await putPresignedObject(initResult.uploadUrl, file, PDF_CONTENT_TYPE);
+        if (controller.signal.aborted) return;
+        await putPresignedObject(initResult.uploadUrl, file, PDF_CONTENT_TYPE, {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
 
         const newDocument: PendingDocument = {
           id: initResult.imageId,
@@ -147,23 +175,20 @@ export function PendingDocumentUpload({
           key: initResult.key,
           size: file.size,
         };
-        const updated = [...pendingDocuments, newDocument];
-        setPendingDocuments(updated);
-        onDocumentsChange?.(updated);
+        setFailedFile(null);
+        replacePendingDocuments((current) => [...current, newDocument]);
         toast.success("Manual added.");
       } catch (error) {
-        showErrorToast(error, "Upload failed");
+        if (!controller.signal.aborted) {
+          setFailedFile(file);
+          showErrorToast(error, "Upload failed");
+        }
       } finally {
-        setUploading(false);
+        activeUpload.current = null;
+        if (!controller.signal.aborted) setUploading(false);
       }
     },
-    [
-      entityKind,
-      folder,
-      uploadDocumentMutation,
-      pendingDocuments,
-      onDocumentsChange,
-    ],
+    [entityKind, folder, uploadDocumentMutation, replacePendingDocuments],
   );
 
   const handleFilesAdded = useCallback(
@@ -176,27 +201,20 @@ export function PendingDocumentUpload({
 
   const removePendingDocument = useCallback(
     (documentId: string) => {
-      const updated = pendingDocuments.filter((doc) => doc.id !== documentId);
-      setPendingDocuments(updated);
-      onDocumentsChange?.(updated);
+      replacePendingDocuments((current) =>
+        current.filter((doc) => doc.id !== documentId),
+      );
     },
-    [pendingDocuments, onDocumentsChange],
+    [replacePendingDocuments],
   );
 
   const removeExistingDocument = useCallback(
     (documentId: string) => {
       const updatedRemovedIds = [...removedExistingDocumentIds, documentId];
       setRemovedExistingDocumentIds(updatedRemovedIds);
-      setCurrentExistingDocuments(
-        currentExistingDocuments.filter((doc) => doc.id !== documentId),
-      );
       onExistingDocumentsRemove?.(updatedRemovedIds);
     },
-    [
-      removedExistingDocumentIds,
-      currentExistingDocuments,
-      onExistingDocumentsRemove,
-    ],
+    [removedExistingDocumentIds, onExistingDocumentsRemove],
   );
 
   return (
@@ -207,9 +225,32 @@ export function PendingDocumentUpload({
         label={dropLabel ?? "Choose file"}
         mode="compact"
         onFilesAdded={handleFilesAdded}
-        disabled={uploading}
+        disabled={pending}
       />
       {uploading && <Description size="xs">Uploading…</Description>}
+      {failedFile && !uploading ? (
+        <Row align="center" gap="sm">
+          <Description size="xs">
+            Upload failed for {failedFile.name}
+          </Description>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => void uploadFile(failedFile)}
+          >
+            Retry
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setFailedFile(null)}
+          >
+            Remove
+          </Button>
+        </Row>
+      ) : null}
       {(pendingDocuments.length > 0 || currentExistingDocuments.length > 0) && (
         <Stack gap="xs">
           {currentExistingDocuments.map((doc) => (

@@ -5,7 +5,6 @@ import {
   productId as productIdSchema,
   vendorId as vendorIdSchema,
   type VendorId,
-  type VendorShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   convergeProductIdentityInputSchema,
@@ -31,8 +30,13 @@ import { acceptedOrderLinesSql } from "~/domains/purchase-money/server/repo/acce
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import type { Database } from "~/server/db";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { acquireMoneyScope } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { AppError } from "~/server/errors/app-error";
 import { isUniqueViolation } from "~/server/errors/db-errors";
@@ -210,7 +214,7 @@ async function loadFreshProduct(
     SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
     FROM "Product" p
     WHERE p.id = ${id}::uuid AND ${notDeleted("p")}
-    LIMIT 1`);
+    LIMIT 1 FOR UPDATE`);
   const [row] = z.array(backfillProductRow).parse(rows);
   return row ?? null;
 }
@@ -219,7 +223,7 @@ async function vendorShortcode(db: Database, id: VendorId) {
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT v.shortcode FROM "Vendor" v WHERE v.id = ${id}::uuid AND ${notDeleted("v")}`);
+    SELECT v.shortcode FROM "Vendor" v WHERE v.id = ${id}::uuid AND ${notDeleted("v")} FOR SHARE`);
   const [row] = z.array(z.object({ shortcode: z.string() })).parse(rows);
   return row ? parseShortcodeFor("vendor", row.shortcode) : null;
 }
@@ -256,12 +260,6 @@ async function backfillRowsIndividually(
     last: null,
     reachedLimit: false,
   };
-  const vendorCodes = new Map<VendorId, VendorShortcode | null>();
-  const resolveVendorCode = async (id: VendorId) => {
-    if (!vendorCodes.has(id))
-      vendorCodes.set(id, await vendorShortcode(db, id));
-    return vendorCodes.get(id) ?? null;
-  };
   for (const row of rows) {
     if (outcome.updated >= limit) break;
     outcome.scanned += 1;
@@ -270,50 +268,63 @@ async function backfillRowsIndividually(
     if (!agreed) continue;
     const preliminary = planStructuredBackfill(row, agreed, new Set());
     if (Object.keys(preliminary.patch).length === 0) continue;
-    const current = await loadFreshProduct(db, row.id);
-    if (!current) continue;
-    const heldFields = new Set(
-      (
-        await assignmentsInForce(
-          db,
-          "product",
-          current.id,
-          BACKFILL_HELD_FIELDS,
-        )
-      ).keys(),
-    );
-    const plan = planStructuredBackfill(current, agreed, heldFields);
-    outcome.skippedMemberCleared += plan.held.length;
-    const { patch } = plan;
-    const planned = plannedIdentity(current, patch);
-    if (
-      planned &&
-      (await findProductIdentityPeer(repositoryQueries(db), planned, [
-        parseEntityId("product", current.id),
-      ]))
-    ) {
-      dropCollision(patch);
-      outcome.skippedCollisions += 1;
-    }
-    if (Object.keys(patch).length === 0) continue;
-    const { brandId, ...fields } = patch;
-    const brand = brandId ? await resolveVendorCode(brandId) : null;
-    if (brandId && !brand) continue;
+    let updated: boolean;
     try {
-      await updateProduct(
-        db,
-        parseEntityId("product", current.id),
-        { ...fields, ...(brand && { brandId: brand }) },
-        actor,
-        (_tx, updated) => Promise.resolve(updated),
-        { deferConvergence: true },
-      );
+      updated = await withTransaction(db, async (tx) => {
+        const txDb = databaseForTransaction(tx);
+        const candidateBrandId = agreed.brandId;
+        await acquireMoneyScope(tx, [
+          `product:${row.id}`,
+          ...(candidateBrandId ? [`vendor:${candidateBrandId}`] : []),
+        ]);
+        const liveBrand = candidateBrandId
+          ? await vendorShortcode(txDb, candidateBrandId)
+          : null;
+        const current = await loadFreshProduct(txDb, row.id);
+        if (!current) return false;
+        const heldFields = new Set(
+          (
+            await assignmentsInForce(
+              txDb,
+              "product",
+              current.id,
+              BACKFILL_HELD_FIELDS,
+            )
+          ).keys(),
+        );
+        const plan = planStructuredBackfill(current, agreed, heldFields);
+        outcome.skippedMemberCleared += plan.held.length;
+        const { patch } = plan;
+        const planned = plannedIdentity(current, patch);
+        if (
+          planned &&
+          (await findProductIdentityPeer(repositoryQueries(txDb), planned, [
+            parseEntityId("product", current.id),
+          ]))
+        ) {
+          dropCollision(patch);
+          outcome.skippedCollisions += 1;
+        }
+        if (Object.keys(patch).length === 0) return false;
+        const { brandId, ...fields } = patch;
+        const brand = brandId === candidateBrandId ? liveBrand : null;
+        if (brandId && !brand) return false;
+        await updateProduct(
+          txDb,
+          parseEntityId("product", current.id),
+          { ...fields, ...(brand && { brandId: brand }) },
+          actor,
+          (_tx, updated) => Promise.resolve(updated),
+          { deferConvergence: true },
+        );
+        return true;
+      });
     } catch (error) {
       if (!isBrandNameCollision(error)) throw error;
       outcome.skippedCollisions += 1;
       continue;
     }
-    outcome.updated += 1;
+    if (updated) outcome.updated += 1;
   }
   outcome.reachedLimit = outcome.updated >= limit;
   return outcome;

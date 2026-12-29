@@ -314,13 +314,14 @@ type AdmissionDecision = "available" | "capacity" | "broad_busy";
 function decideAdmission(
   owners: MailboxDiscoveryRun[],
   input: AdmissionRequest,
+  now: Date,
 ): AdmissionDecision {
   const active = owners.filter(
     (owner) => owner.id !== input.runId && owner.status === "running",
   );
   if (active.some((owner) => broadScope(scopeOf(owner)))) return "broad_busy";
   if (active.length > 0) return "capacity";
-  const observedAt = new Date().toISOString();
+  const observedAt = now.toISOString();
   const candidate = owners.find((owner) => owner.id === input.runId);
   const selfOrder: WaiterOrder = {
     tier: admissionTier(
@@ -361,7 +362,12 @@ export async function mailDiscoveryAdmission(
     now?: Date;
   },
 ): Promise<AdmissionDecision> {
-  return decideAdmission(await readMailboxDiscoveryRuns(db, input), input);
+  const now = input.now ?? new Date();
+  return decideAdmission(
+    await readMailboxDiscoveryRuns(db, { ...input, now }),
+    input,
+    now,
+  );
 }
 
 /**

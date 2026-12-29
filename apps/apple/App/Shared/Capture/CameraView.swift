@@ -47,6 +47,7 @@ struct CameraView: View {
             if wardrobeCapture { camera.captureTag = .wardrobe }
             self.camera = camera
             await camera.capture.loadLocations()
+            guard !Task.isCancelled, self.camera === camera else { return }
             loaded = true
             await applyPending()
         }
@@ -119,6 +120,13 @@ private struct CameraSurface: View {
                     if scope != nil { CountLiveActivity.shared.track(camera.recount) }
                 }
             #endif
+            .onChange(of: camera.capture.location?.id) { _, selected in
+                if case .link(.entity(.location, let id)) = camera.codes.outcome,
+                    LocationCode(id) != selected
+                {
+                    camera.codes.clear()
+                }
+            }
             .sheet(isPresented: $pickingLocation) { LocationPickerSheet(capture: camera.capture) }
             .sheet(item: $photoBatch) { batch in
                 PhotoAssignSheet(
@@ -200,7 +208,7 @@ private struct CameraSurface: View {
     /// review sheet is up, so it never holds the camera behind another tab or a second capture.
     private var cameraLive: Bool {
         visible && !camera.showsLibrary && camera.identifyPicker == nil && photoBatch == nil
-            && locationPicker == nil
+            && locationPicker == nil && !pickingLocation
     }
 
     private var showsShutter: Bool {
@@ -219,7 +227,8 @@ private struct CameraSurface: View {
                 return camera.sweeping
                     ? "Each code is stocked or confirmed at \(place)"
                     : "Start the sweep to scan into \(place)"
-            case .recount: return "Scan what you find. Nothing is saved until you finish a bin"
+            case .recount:
+                return "Finish a bin to save count decisions. Moving found items saves immediately."
             }
         case .photo: return "Shots wait in the tray until you choose where they go"
         case .identify: return "Hold steady on one item"
@@ -236,7 +245,7 @@ private struct CameraSurface: View {
                     Color.black.ignoresSafeArea()
                     if cameraLive {
                         ScannerSlot(
-                            onRead: { camera.read($0) },
+                            onRead: { if cameraLive { camera.read($0) } },
                             annotate: { camera.annotation(forScanned: $0) },
                             shutter: camera.shutter,
                             messageInsets: EdgeInsets(

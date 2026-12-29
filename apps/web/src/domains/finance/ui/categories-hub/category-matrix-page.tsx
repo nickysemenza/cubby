@@ -7,7 +7,11 @@ import {
 } from "~/domains/expense/ui/suggested-spend";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { Page } from "~/entity/page/page";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatDecimal,
+} from "~/lib/number-format";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import { MatrixSlicePanel } from "~/ui/data-ink/matrix/matrix-slice-panel";
 import {
@@ -64,6 +68,7 @@ function CategoryMatrixSlice({
   selectedSpc,
   isUncategorizedSelection,
   isDivergedSelection,
+  granularity,
   workspace,
   onClose,
 }: {
@@ -71,6 +76,7 @@ function CategoryMatrixSlice({
   selectedSpc: SpendingCategoryRow | null;
   isUncategorizedSelection: boolean;
   isDivergedSelection: boolean;
+  granularity: ColumnGranularity;
   workspace: CategoryWorkspaceData;
   onClose: () => void;
 }) {
@@ -177,7 +183,7 @@ function CategoryMatrixSlice({
             }
             onClick={() => {
               setSliceTab("expenses");
-              setReclassifyOpen((current) => !current);
+              setReclassifyOpen(sliceTab !== "expenses" || !reclassifyOpen);
             }}
           >
             Reclassify expenses
@@ -191,6 +197,7 @@ function CategoryMatrixSlice({
           productCategoryId: selectedCat?.id ?? null,
           spendingCategoryId: selectedSpc?.id ?? null,
           uncategorizedSpending: isUncategorizedSelection,
+          includeSubSpendingCategories: granularity === "roots",
         }}
         workspace={workspace}
         activeTab={sliceTab}
@@ -383,6 +390,13 @@ function CategoryMatrixWorkspace() {
             return null;
           }
           return formatCompactMatrixCurrency(metric.netCents / 100);
+        },
+        exportCell: (columnKey) => {
+          const metric = totalsMap.get(columnKey);
+          if (!metric || (metric.netCents === 0 && metric.count === 0)) {
+            return "";
+          }
+          return formatDecimal(metric.netCents / 100, 2).replace("−", "-");
         },
       },
       ...suggestedFooterRows(totalsMap),
@@ -588,7 +602,9 @@ function CategoryMatrixWorkspace() {
             const compactLabel = formatCompactMatrixCurrency(
               metric.netCents / 100,
             );
-            const fullLabel = formatCurrency(metric.netCents / 100, 0);
+            const fullLabel = formatCurrency(metric.netCents / 100, 2, {
+              fixedCents: true,
+            });
             const hasDiverged = metric.divergedCount > 0;
             const hasUnmapped = metric.unmappedCount > 0;
             const tone = col.data.isUncategorized
@@ -623,7 +639,7 @@ function CategoryMatrixWorkspace() {
               numericValue: metric.netCents / 100,
               tone,
               marker,
-              title: `${row.data.name} × ${col.data.name}: ${formatCurrency(metric.netCents / 100, 2, { fixedCents: true })} (${formatCount(metric.count)} expenses · ${detail})`,
+              title: `${row.data.name} × ${col.data.name}: ${fullLabel} (${formatCount(metric.count)} expenses · ${detail})`,
               ariaLabel: `${row.data.name} in ${col.data.name}: ${fullLabel}, ${detail}`,
             };
           }}
@@ -650,6 +666,7 @@ function CategoryMatrixWorkspace() {
           selectedSpc={selectedSpc}
           isUncategorizedSelection={isUncategorizedSelection}
           isDivergedSelection={isDivergedSelection}
+          granularity={granularity}
           workspace={workspace}
           onClose={() => setSelection(null)}
         />

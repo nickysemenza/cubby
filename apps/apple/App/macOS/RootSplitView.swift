@@ -87,7 +87,7 @@ struct RootSplitView: View {
         }
         .background {
             RootRefreshFocusedValue(refresh: refresh)
-            if didRestoreSection, isBrowser, let browsing {
+            if didRestoreSection, isBrowser, hostedBrowsePath == nil, let browsing {
                 FirstRecordSelectionObserver(browsing: browsing)
             }
         }
@@ -261,14 +261,18 @@ struct RootSplitView: View {
         .contentShape(Rectangle())
     }
 
+    private var hostedBrowsePath: HostedRecordPath? {
+        guard hostsRecords, model.navigator.section == .browse, let key = model.navigator.browseKey
+        else { return nil }
+        return HostedRecordPath(entity: key)
+    }
+
     @ViewBuilder private var browserList: some View {
         if browsing == nil {
             LoadingIndicator.screen(label: "Loading browser")
         } else if model.navigator.section == .search, let browsing {
             SearchView(search: browsing.search)
-        } else if hostsRecords, let key = model.navigator.browseKey,
-            let path = HostedRecordPath(entity: key)
-        {
+        } else if let path = hostedBrowsePath {
             HostedRecordView(path: path, selectsInBrowse: true).id(path)
         } else if let key = model.navigator.browseKey, let browsing {
             EntityListView(key: key, model: browsing.list(for: key), usesBrowseSelection: true).id(key)

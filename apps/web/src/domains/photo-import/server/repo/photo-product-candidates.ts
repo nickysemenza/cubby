@@ -36,6 +36,7 @@ import {
   ilike,
   inArray,
   lte,
+  ne,
   or,
   sql,
   type SQLWrapper,
@@ -76,6 +77,7 @@ import {
   expenseCostDollarsSql,
   expensePackCount,
 } from "~/server/db/computed/expense-aggregate-sql";
+import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
 import { ilikeContains, notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -769,6 +771,12 @@ export async function findPhotoProductCandidates(
     proven.matches.map((match) => [match.productId, match] as const),
   );
   const provenIds = [...provenById.keys()];
+  const excludedProducts = and(
+    input.excludeId ? ne(product.shortcode, input.excludeId) : undefined,
+    input.excludedProductIds?.length
+      ? sql`${product.shortcode} <> ALL(${textArrayParam(input.excludedProductIds)})`
+      : undefined,
+  );
   const exactRows = lookupIdentifiers.length
     ? await getDb(db)
         .select({
@@ -776,13 +784,19 @@ export async function findPhotoProductCandidates(
           externalId: entityExternalId.externalId,
         })
         .from(entityExternalId)
+        .innerJoin(
+          product,
+          and(eq(product.id, entityExternalId.entityId), notDeleted(product)),
+        )
         .where(
           and(
             notDeleted(entityExternalId),
             eq(entityExternalId.entityKind, "product"),
             inArray(entityExternalId.externalId, lookupIdentifiers),
+            excludedProducts,
           ),
         )
+        .orderBy(asc(entityExternalId.externalId), asc(entityExternalId.id))
         .limit(50)
     : [];
   const exactIds = [
@@ -834,6 +848,7 @@ export async function findPhotoProductCandidates(
     .where(
       and(
         notDeleted(product),
+        excludedProducts,
         or(
           exactIds.length ? inArray(product.id, exactIds) : undefined,
           visualIds.length ? inArray(product.id, visualIds) : undefined,
@@ -903,16 +918,11 @@ export async function findPhotoProductCandidates(
       hasInventory: hasInventorySql(matched.id),
     })
     .from(matched);
-  const kept = rows.filter(
-    (row) =>
-      row.shortcode !== input.excludeId &&
-      !input.excludedProductIds?.includes(row.shortcode),
-  );
   const candidateIdentifiers = await loadVerifiedIdentifiers(
     getDb(db),
-    kept.map((row) => row.id),
+    rows.map((row) => row.id),
   );
-  const candidateFacts = kept.map((row) => {
+  const candidateFacts = rows.map((row) => {
     const matchedIdentifiers = exactRows
       .filter((entry) => entry.productId === row.id)
       .map((entry) => entry.externalId);
@@ -994,53 +1004,62 @@ export async function findPhotoProductCandidates(
     ranked.map((candidate) => candidate.id),
     actor,
   );
-  return ranked.map((candidate) => ({
-    ...evidence.get(candidate.id)!,
-    id: parseShortcodeFor("product", candidate.shortcode),
-    name: candidate.name,
-    coverUrl: evidence.get(candidate.id)?.coverUrl ?? null,
-    match: {
-      source: "catalog_name" as const,
-      sharedNameTerms: candidate.sharedNameTerms,
-      brandMatches: candidate.brandMatches,
-      variant: candidate.variant,
-      score: candidate.score,
-      factors: candidate.factors,
-      matchedIdentifiers: candidate.matchedIdentifiers,
-    },
-    hasOwnPhoto: candidate.hasOwnPhoto,
-    hasPhotoImport: candidate.hasPhotoImport,
-    hasPurchase: candidate.hasPurchase,
-    hasInventory: candidate.hasInventory,
-    duplicateStrength:
-      candidate.variant.color.relation === "different" ||
-      candidate.variant.size.relation === "different"
-        ? ("weak" as const)
-        : candidate.proofTier === "proven" ||
-            candidate.proofTier === "inferred" ||
-            (brandId !== null &&
-              candidate.brandId === brandId &&
-              candidate.sharedNameTerms.length >= 2 &&
-              candidate.sharedNameTerms.length /
-                Math.max(1, productDistinctiveWords(name, brandName).size) >=
-                0.8)
-          ? ("strong" as const)
-          : ("weak" as const),
-    proofTier: candidate.proofTier,
-    provenBasis: candidate.provenBasis,
-    crossCheck: photoFieldCrossCheck(
-      evidence.get(candidate.id)!,
-      (input.evidenceTexts ?? [])
-        .filter((item) => item.source === "label_ocr")
-        .map((item) => item.text),
-      candidate.variant,
-    ),
-    variantEvidence: [
-      { source: "proposal_name" as const, text: name },
-      ...(input.evidenceTexts ?? []),
-      { source: "product_name" as const, text: candidate.name },
-    ],
-  }));
+  return ranked.flatMap((candidate) => {
+    const productEvidence = evidence.get(candidate.id);
+    if (!productEvidence) return [];
+    return [
+      {
+        ...productEvidence,
+        id: parseShortcodeFor("product", candidate.shortcode),
+        name: candidate.name,
+        coverUrl: productEvidence.coverUrl,
+        match: {
+          source: "catalog_name" as const,
+          sharedNameTerms: candidate.sharedNameTerms,
+          brandMatches: candidate.brandMatches,
+          variant: candidate.variant,
+          score: candidate.score,
+          factors: candidate.factors,
+          matchedIdentifiers: candidate.matchedIdentifiers,
+        },
+        hasOwnPhoto: candidate.hasOwnPhoto,
+        hasPhotoImport: candidate.hasPhotoImport,
+        hasPurchase: candidate.hasPurchase,
+        hasInventory: candidate.hasInventory,
+        duplicateStrength:
+          candidate.variant.color.relation === "different" ||
+          candidate.variant.size.relation === "different"
+            ? ("weak" as const)
+            : candidate.proofTier === "proven" ||
+                candidate.proofTier === "inferred" ||
+                (brandId !== null &&
+                  candidate.brandId === brandId &&
+                  candidate.sharedNameTerms.length >= 2 &&
+                  candidate.sharedNameTerms.length /
+                    Math.max(
+                      1,
+                      productDistinctiveWords(name, brandName).size,
+                    ) >=
+                    0.8)
+              ? ("strong" as const)
+              : ("weak" as const),
+        proofTier: candidate.proofTier,
+        provenBasis: candidate.provenBasis,
+        crossCheck: photoFieldCrossCheck(
+          productEvidence,
+          (input.evidenceTexts ?? [])
+            .filter((item) => item.source === "label_ocr")
+            .map((item) => item.text),
+          candidate.variant,
+        ),
+        variantEvidence: [
+          { source: "proposal_name" as const, text: name },
+          ...(input.evidenceTexts ?? []),
+          { source: "product_name" as const, text: candidate.name },
+        ],
+      },
+    ];
+  });
 }
 
 /** Bounded top-N own item photos per Product with representations hydrated only for kept rows. */
@@ -1324,8 +1343,8 @@ export async function loadPhotoProductEvidence(
         acceptedSourceLines: acceptedSourceLines.get(row.id) ?? [],
         purchaseLabel: row.purchaseLabel,
         name: row.name,
-        date: row.purchaseCode ? row.orderedDate : row.date,
-        dateLabel: row.purchaseCode ? ("Ordered" as const) : ("Paid" as const),
+        date: row.orderedDate ?? row.date,
+        dateLabel: row.orderedDate ? ("Ordered" as const) : ("Paid" as const),
         vendor: row.vendor,
         vendorId: row.vendorCode
           ? parseShortcodeFor("vendor", row.vendorCode)

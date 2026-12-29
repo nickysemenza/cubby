@@ -165,15 +165,36 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           commandId,
           expireIfPending: true,
         });
-      const claim = () =>
-        claimNextBrowserCommand(ctx.db, {
-          grantId: grant!.id,
-          member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
-          memberName: home.party.name,
-          deviceLabel: "Chrome",
-        });
+      const claim = (now?: Date) =>
+        claimNextBrowserCommand(
+          ctx.db,
+          {
+            grantId: grant!.id,
+            member: { userId: ctx.actor.userId, ledgerPartyId: home.party.id },
+            memberName: home.party.name,
+            deviceLabel: "Chrome",
+          },
+          now,
+        );
       return { ...repair, request, expire, claim, seen };
     };
+
+    it.each(["read", "poll"] as const)(
+      "keeps the untouched-command retry reason when %s expires it first",
+      async (first) => {
+        const { request, expire, claim } = await setup();
+        const { answer, commandId } = await request();
+        expect(answer.status).toBe("queued");
+        if (answer.status !== "queued")
+          throw new Error("Expected a queued command");
+        const afterExpiry = new Date(Date.parse(answer.expiresAt) + 1);
+        if (first === "poll") await claim(afterExpiry);
+        expect(await expire(commandId)).toMatchObject({
+          status: "expired",
+          errorCode: "browser_away",
+        });
+      },
+    );
 
     it("asks for no more pages once the Run has saved something", async () => {
       const { itemize, request, expire, seen } = await setup();
@@ -205,7 +226,7 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
     });
 
     it("calls a page a browser took but never returned a timeout", async () => {
-      const { itemize, request, expire, claim } = await setup();
+      const { itemize, request, expire, claim, seen } = await setup();
       const { commandId } = await request();
       expect((await claim()).command?.id).toBe(commandId);
       // Its lease lapsed, which puts it back in the queue.
@@ -221,13 +242,19 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       await itemize();
       const late = await request();
       expect(late.answer.status).toBe("queued");
-      // A browser that is back finds this one overdue. The next need not wait.
+      // The replacement was never claimed. A browser that is back can
+      // expire it, but cannot retroactively have taken it.
       await q()
         .update(browserAgentCommand)
         .set({ expiresAt: new Date(Date.now() - 1_000) })
         .where(eq(browserAgentCommand.id, late.commandId));
       expect((await claim()).command).toBeNull();
-      expect((await expire(late.commandId)).errorCode).toBe("timeout");
+      expect((await expire(late.commandId)).errorCode).toBe("browser_away");
+      expect((await request()).answer).toMatchObject({
+        status: "refused",
+        reason: expect.stringMatching(/^browser_away: /u),
+      });
+      await seen(Date.now() + 1_000);
       expect((await request()).answer.status).toBe("queued");
     });
   });
@@ -2317,7 +2344,14 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
           }),
           reading: { lines: [read("Pine mug", 20)], orderedAt: "2025-02-03" },
           wrong: ONE_MUG,
-          refused: disagree("orderedAt"),
+          refused: [
+            "Order placed 2025/02/03",
+            "Order placed 02/03/25",
+            "Order placed 3 Feb 25",
+            "Order placed 3rd Feb 25",
+          ].includes(placed)
+            ? { reason: "claim_mismatch", field: "orderedAt" }
+            : disagree("orderedAt"),
         },
       ]),
     ),
@@ -3149,6 +3183,25 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         itemize({ order: wrong, requestKey: "second", pageRef }),
       ),
     ).toBe("unclear_evidence");
+    const [different] = await q()
+      .insert(browserAgentCommand)
+      .values({
+        ...copy,
+        observation: {
+          ...copy.observation!,
+          text: `${copy.observation!.text}\nChanged receipt footer`,
+        },
+      })
+      .returning({ id: browserAgentCommand.id });
+    expect(
+      await refusal(async () =>
+        itemize({
+          order: wrong,
+          requestKey: "third",
+          pageRef: await browserPageReference(different!.id),
+        }),
+      ),
+    ).toBe("already_done");
     expect(reads).toHaveLength(1);
   });
 
@@ -3348,10 +3401,12 @@ Visa ending in 4242 $61.39`;
       expect(await refusal(() => itemize(claims(saved)))).toBe(
         "claim_mismatch",
       );
-      for (const order of [honest, birch])
-        expect(await refusal(() => itemize(claims(order, "third")))).toBe(
-          "already_done",
-        );
+      expect(await refusal(() => itemize(claims(honest, "third")))).toBe(
+        "already_done",
+      );
+      expect(await refusal(() => itemize(claims(birch, "replay")))).toBe(
+        "claim_mismatch",
+      );
       expect(reads).toEqual([]);
       applied(await (await begin()).itemize({ order: honest }));
     });
@@ -3368,7 +3423,7 @@ Visa ending in 4242 $61.39`;
       expect(reads).toEqual([]);
     });
 
-    it("takes a correction only for the page that was claimed", async () => {
+    it("keeps a claim and its correction on the original page", async () => {
       const { run: active, itemize } = await start();
       await itemize({ order: saved });
       const [{ id: _, ...copy }] = (await q()
@@ -3382,9 +3437,13 @@ Visa ending in 4242 $61.39`;
         .values(copy)
         .returning({ id: browserAgentCommand.id });
       const pageRef = await browserPageReference(again!.id);
-      expect(await refusal(() => itemize({ ...claims(honest), pageRef }))).toBe(
-        "already_done",
-      );
+      for (const [index, order] of [saved, honest].entries()) {
+        expect(
+          await refusal(() =>
+            itemize({ ...claims(order, `other-${index}`), pageRef }),
+          ),
+        ).toBe("already_done");
+      }
     });
 
     it.each<[string, string, Partial<Claim>, object?]>([

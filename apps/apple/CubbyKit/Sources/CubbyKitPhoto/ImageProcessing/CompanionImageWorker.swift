@@ -499,15 +499,18 @@ public actor CompanionImageWorker {
         } onCancel: {
             task.cancel()
         }
+        if case .updateRequired(let error) = outcome {
+            // Latch while the background window still owns work acceptance.
+            enterUpdateRequired(error)
+        }
         backgroundTask = nil
         backgroundWindowActive = false
         backgroundProcessingCount = 0
         reconcileConnection()
         deliverySnapshot = await delivery.snapshot
         switch outcome {
-        case .updateRequired(let error):
-            // Latches like a foreground 426: no later window starts, results stay recorded.
-            enterUpdateRequired(error)
+        case .updateRequired:
+            reportActivity()
             return false
         case .resumable:
             reportActivity()
@@ -636,6 +639,9 @@ public actor CompanionImageWorker {
             within: CompanionImageProcessingProtocol.openDeadline,
             receive: { try await CompanionDoorbellFrame(socket.receive()) },
             cancel: { socket.cancel(with: .goingAway, reason: nil) })
+        guard !Task.isCancelled, generation == connectionGeneration, self.socket === socket else {
+            throw CancellationError()
+        }
         connectionStep = "receive"
         greetedAt = now()
         openedSocket = socket
@@ -746,14 +752,14 @@ public actor CompanionImageWorker {
                     maxCommands: maximumConcurrentCommands - commandTasks.count,
                     maxSubjectLifts: max(0, maximumConcurrentLifts - liftKeys.count))
             }
-            syncedHello = (sent, now())
-            reportActivity()
             // The subscription ended during the pull (background, participation off, sleep,
             // stop): hand the claim back instead of running it outside the window that asked.
             if !isCurrent() {
                 for command in pulled.commands { releaseBestEffort(command) }
                 return
             }
+            syncedHello = (sent, now())
+            reportActivity()
             if pulled.remotePaused != remotePaused {
                 remotePaused = pulled.remotePaused
                 reportActivity()
@@ -791,6 +797,7 @@ public actor CompanionImageWorker {
             defer {
                 deliveryTask = nil
                 if deliveryRequested { requestDelivery() }
+                reportActivity()
             }
             while deliveryRequested, shouldRun, platformAllowsConnection, !Task.isCancelled {
                 deliveryRequested = false

@@ -44,7 +44,14 @@ final class EntityBulkEditPreview {
     private(set) var failure: String?
     private(set) var isLoading = false
     private var rows: [String: EntityRow] = [:]
-    let names = RecordSelectionResolver()
+    private var namesByTarget: [EntityKey: RecordSelectionResolver] = [:]
+
+    func names(for target: EntityKey) -> RecordSelectionResolver {
+        if let resolver = namesByTarget[target] { return resolver }
+        let resolver = RecordSelectionResolver()
+        namesByTarget[target] = resolver
+        return resolver
+    }
 
     private static let batchSize = 100
 
@@ -59,6 +66,7 @@ final class EntityBulkEditPreview {
     func load(_ field: FieldDescriptor?, ids: [String], of descriptor: EntityDescriptor, client: CubbyClient)
         async
     {
+        guard !Task.isCancelled else { return }
         failure = nil
         guard let field, Self.supports(field, of: descriptor) else {
             fieldKey = nil
@@ -75,6 +83,7 @@ final class EntityBulkEditPreview {
                 guard !Task.isCancelled else { return }
                 for row in found { read[row.id] = row }
             }
+            guard !Task.isCancelled else { return }
             rows = read
             fieldKey = field.key
         } catch {
@@ -124,7 +133,7 @@ final class EntityBulkEditPreview {
         guard fieldKey == field.key else { return nil }
         return Self.items(
             field, body: body, ids: ids, of: descriptor, rows: rows, pickedTitles: pickedTitles,
-            names: names)
+            names: field.reference.flatMap { namesByTarget[$0.entity] } ?? RecordSelectionResolver())
     }
 
     static func items(
@@ -379,7 +388,7 @@ struct EntityBulkEditSheet: View {
 
     @Environment(AppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
-    @State private var pickedTitles: [String: String] = [:]
+    @State private var pickedTitlesByField: [String: [String: String]] = [:]
     @State private var preview = EntityBulkEditPreview()
     @State private var previewAttempt = 0
     @State private var showsUnchanged = false
@@ -395,15 +404,28 @@ struct EntityBulkEditSheet: View {
         let attempt: Int
     }
 
+    private struct ReferenceRead: Hashable {
+        let target: EntityKey
+        let ids: [String]
+    }
+
     private var previewItems: [EntityBulkEditPreview.Item]? {
         guard let field = model.field, let body = model.body else { return nil }
         return preview.items(
-            field, body: body, ids: model.ids, of: model.descriptor, pickedTitles: pickedTitles)
+            field, body: body, ids: model.ids, of: model.descriptor,
+            pickedTitles: pickedTitlesByField[field.key, default: [:]])
     }
 
-    private var referenceIDs: [String] {
-        guard let field = model.field, let body = model.body else { return [] }
-        return preview.referenceIDs(field, body: body)
+    private var referenceRead: ReferenceRead? {
+        guard let field = model.field, let body = model.body, let target = field.reference?.entity
+        else { return nil }
+        return ReferenceRead(target: target, ids: preview.referenceIDs(field, body: body))
+    }
+
+    private func pickedTitles(for field: FieldDescriptor) -> Binding<[String: String]> {
+        Binding(
+            get: { pickedTitlesByField[field.key, default: [:]] },
+            set: { pickedTitlesByField[field.key] = $0 })
     }
 
     private var noun: String {
@@ -436,6 +458,7 @@ struct EntityBulkEditSheet: View {
 
     var body: some View {
         let items = previewItems
+        let referenceRead = referenceRead
         NavigationStack {
             Form {
                 if let failure = model.failure {
@@ -497,12 +520,17 @@ struct EntityBulkEditSheet: View {
                         if model.mode == .set {
                             Section {
                                 EntityFieldControl(
-                                    field: field, model: model.draft, pickedTitles: $pickedTitles)
+                                    field: field, model: model.draft, pickedTitles: pickedTitles(for: field)
+                                )
+                                .id(field.key)
                             }
                         }
                     case .addRemove?:
                         Section {
-                            EntityFieldControl(field: field, model: model.draft, pickedTitles: $pickedTitles)
+                            EntityFieldControl(
+                                field: field, model: model.draft, pickedTitles: pickedTitles(for: field)
+                            )
+                            .id(field.key)
                         } header: {
                             // Referenced records are linked; text items are new values.
                             ActionChip(outcome: field.reference == nil ? .create : .link, text: "Add")
@@ -510,7 +538,9 @@ struct EntityBulkEditSheet: View {
                         .accessibilityIdentifier("bulkEdit.add")
                         Section {
                             EntityFieldControl(
-                                field: field, model: model.removeDraft, pickedTitles: $pickedTitles)
+                                field: field, model: model.removeDraft, pickedTitles: pickedTitles(for: field)
+                            )
+                            .id(field.key)
                         } header: {
                             ActionChip(outcome: .remove, text: "Remove")
                         } footer: {
@@ -571,15 +601,17 @@ struct EntityBulkEditSheet: View {
             .task(
                 id: PreviewKey(field: model.fieldKey, failure: model.failure, attempt: previewAttempt)
             ) {
+                guard !Task.isCancelled else { return }
                 changedLimit = Self.pageSize
                 unchangedLimit = Self.pageSize
                 await preview.load(
                     model.field, ids: model.ids, of: model.descriptor, client: appModel.client)
             }
-            .task(id: referenceIDs) {
-                guard let target = model.field?.reference?.entity else { return }
-                await preview.names.resolve(
-                    referenceIDs, descriptor: EntityCatalog[target], client: appModel.client)
+            .task(id: referenceRead) {
+                guard let referenceRead, !Task.isCancelled else { return }
+                await preview.names(for: referenceRead.target).resolve(
+                    referenceRead.ids, descriptor: EntityCatalog[referenceRead.target],
+                    client: appModel.client)
             }
         }
         #if os(macOS)

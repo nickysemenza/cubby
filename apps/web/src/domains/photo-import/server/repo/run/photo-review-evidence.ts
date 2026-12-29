@@ -188,7 +188,8 @@ export async function photoBrandEvidence(
   ]);
   if (!sources.length) return [];
   const literal = ` ${brandNameKey(sources.map((source) => source.text).join(" "))} `;
-  // Filter the live roster in SQL; a photo read never loads every Vendor.
+  // ASCII names can be filtered in SQL. Keep non-ASCII names and aliases
+  // for the authoritative NFKC and Unicode letter matching below.
   const matches = await getDb(db)
     .select({
       id: vendor.shortcode,
@@ -202,7 +203,8 @@ export async function photoBrandEvidence(
         textArraySomeSql(
           sql`ARRAY[${vendor.name}] || ${vendor.aliases}`,
           (value) =>
-            sql`trim(${value}) <> '' AND position(' ' || trim(regexp_replace(lower(${value}), '[^[:alnum:]]+', ' ', 'g')) || ' ' IN ${literal}) > 0`,
+            sql`octet_length(${value}) > char_length(${value}) OR
+                position(' ' || trim(regexp_replace(lower(${value} COLLATE "C"), '[^a-z0-9]+', ' ', 'g')) || ' ' IN ${literal}) > 0`,
         ),
       ),
     );
@@ -221,9 +223,10 @@ export async function photoBrandEvidence(
     });
     for (const match of matches) {
       if (
-        ![match.name, ...match.aliases].some((name) =>
-          words.includes(` ${brandNameKey(name)} `),
-        )
+        ![match.name, ...match.aliases].some((name) => {
+          const key = brandNameKey(name);
+          return key !== "" && words.includes(` ${key} `);
+        })
       )
         continue;
       const key = brandNameKey(match.name);

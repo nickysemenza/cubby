@@ -127,15 +127,19 @@ function namedUntil(errors: ErrorFields[], now: number): number | null {
       );
       if (Number.isFinite(at) && at > now) return at;
     }
-    if (error.resets_at !== undefined && error.resets_at >= 100_000_000)
-      return error.resets_at * 1_000;
-    if (error.resets_in_seconds !== undefined && error.resets_in_seconds >= 0)
-      return now + error.resets_in_seconds * 1_000;
+    const absolute = (error.resets_at ?? 0) * 1_000;
+    if (absolute > now && absolute <= 8.64e15 && absolute >= 1e11)
+      return absolute;
+    const relative = now + (error.resets_in_seconds ?? 0) * 1_000;
+    if (relative > now && relative <= 8.64e15) return relative;
   }
   return null;
 }
 
-function allowedStatus(status: number | undefined, funding: InferenceFunding) {
+export function fundingRefusalStatus(
+  status: number | undefined,
+  funding: InferenceFunding,
+) {
   if (status === undefined) return true;
   if (funding === "paid") return [400, 402, 403].includes(status);
   if (funding === "subscription") return [400, 429].includes(status);
@@ -161,7 +165,7 @@ function classifyFields(
   { funding, status, local = false }: Omit<FundingFailure, "text">,
   errors: ErrorFields[],
   now: number,
-  http = status !== undefined,
+  http: boolean,
 ): FundingRefusal | null {
   const codes = errors.flatMap(({ code, type }) => [code ?? "", type ?? ""]);
   const messages = errors.map(({ message }) => message?.trim() ?? "");
@@ -230,7 +234,7 @@ export function classifyFundingRefusal(
   text = text.trim().replace(/^unknown:\s*/u, "");
   const prefix = failure.status === undefined ? HTTP_PREFIX.exec(text) : null;
   const status = failure.status ?? (prefix ? Number(prefix[1]) : undefined);
-  if (!allowedStatus(status, failure.funding)) return null;
+  if (!fundingRefusalStatus(status, failure.funding)) return null;
   const body = prefix ? text.slice(prefix[0].length).trim() : text;
   const json = /^[{[]/u.test(body)
     ? body
@@ -243,35 +247,57 @@ export function classifyFundingRefusal(
     { funding: failure.funding, status, local: failure.local },
     envelope ? fields(envelope) : [{ message: body }],
     now,
-    failure.status !== undefined,
+    status !== undefined,
   );
 }
 
-/** Read a complete bounded error body without consuming the SDK's response. */
-export async function readFundingErrorBody(
+const ERROR_BODY_TIMEOUT_MS = 250;
+
+/** Read only the diagnostic prefix, leaving the original response for its caller. */
+export async function readGatewayErrorBody(
   response: Response,
+  limit: number,
+  requireComplete: boolean,
 ): Promise<string> {
   const reader = response.clone().body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder();
   let body = "";
-  let remaining = 16_384;
-  try {
-    while (true) {
-      const part = await reader.read();
-      if (part.done) return body + decoder.decode();
-      remaining -= part.value.length;
-      if (remaining < 0) return "";
-      body += decoder.decode(part.value, { stream: true });
-    }
-  } catch {
-    // SILENT: an unreadable error body cannot prove a refusal.
-    return "";
-  } finally {
+  let remaining = limit;
+  let timedOut = false;
+  const cancel = () => {
     void reader.cancel().catch(() => {
       // SILENT: clone cleanup cannot replace the provider's response.
     });
+  };
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    cancel();
+  }, ERROR_BODY_TIMEOUT_MS);
+  try {
+    for (;;) {
+      const part = await reader.read();
+      if (part.done)
+        return timedOut && requireComplete ? "" : body + decoder.decode();
+      if (requireComplete && part.value.byteLength > remaining) return "";
+      const bytes = part.value.subarray(0, remaining);
+      body += decoder.decode(bytes, { stream: true });
+      remaining -= bytes.byteLength;
+      if (remaining === 0 && !requireComplete) return body + decoder.decode();
+    }
+  } catch (error) {
+    // An unreadable body cannot prove a refusal.
+    return requireComplete
+      ? ""
+      : body + `[Gateway error body read failed: ${String(error)}]`;
+  } finally {
+    clearTimeout(timeout);
+    cancel();
   }
+}
+
+export function readFundingErrorBody(response: Response): Promise<string> {
+  return readGatewayErrorBody(response, 16_384, true);
 }
 
 /**
@@ -297,3 +323,8 @@ export function gatewayFundingRefused(
     )
   );
 }
+
+/** HTTP statuses that could carry a gateway refusal, across all gateway sources. */
+export const gatewayFundingRefusalStatus = (status: number) =>
+  fundingRefusalStatus(status, "paid") ||
+  CREDIT_FUNDINGS.some((funding) => fundingRefusalStatus(status, funding));

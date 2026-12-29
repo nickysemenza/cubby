@@ -511,7 +511,7 @@ function SubgraphRollupFooter({
   rollup: GraphSubgraphRollup;
   loadedNodeCount?: number;
 }) {
-  const hasMetricsRow = rollup.spendTotal > 0 || rollup.warningCount > 0;
+  const hasMetricsRow = rollup.spendNodeCount > 0 || rollup.warningCount > 0;
 
   return (
     <footer
@@ -532,7 +532,7 @@ function SubgraphRollupFooter({
 
       {hasMetricsRow ? (
         <div className="flex flex-wrap items-center gap-1.5">
-          {rollup.spendTotal > 0 ? (
+          {rollup.spendNodeCount > 0 ? (
             <Badge
               variant="secondary"
               size="sm"

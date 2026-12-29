@@ -301,7 +301,7 @@ function RecordLensOverlay({
 }) {
   if (interaction.lens === "spend" && data.spendAmount !== undefined) {
     const ratio =
-      interaction.maxSpend > 0
+      interaction.maxSpend > 0 && data.spendAmount > 0
         ? Math.min(
             100,
             Math.max(4, (data.spendAmount / interaction.maxSpend) * 100),
@@ -316,7 +316,7 @@ function RecordLensOverlay({
           >
             {formatCurrency(data.spendAmount)}
           </Badge>
-          {!compact && interaction.maxSpend > 0 ? (
+          {!compact && interaction.maxSpend > 0 && data.spendAmount > 0 ? (
             <span className="text-2xs text-muted-foreground tabular-nums">
               {Math.round(ratio)}% of peak
             </span>
@@ -489,7 +489,7 @@ function MacroRecordCard({
 
 const GraphRecordNode = memo(function GraphRecordNode({
   data,
-  selected,
+  selected: flowSelected,
 }: NodeProps<GraphRecordFlowNode>) {
   const actions = useGraphCanvasActions();
   const interaction = useGraphCanvasInteraction();
@@ -508,6 +508,7 @@ const GraphRecordNode = memo(function GraphRecordNode({
     isHovered ||
     interaction.isolatedNodeId === data.key ||
     isPathOrigin;
+  const selected = flowSelected || interaction.focusedNodeId === data.key;
   const isDimmed = interaction.dimOthers && !isHighlighted && !selected;
 
   const isHealthWarning =
@@ -848,7 +849,7 @@ const GraphGroupNode = memo(function GraphGroupNode({
           >
             {countLabel(data.memberCount, "record")}
           </Badge>
-          {data.spendTotal !== undefined && data.spendTotal > 0 ? (
+          {data.spendTotal !== undefined ? (
             <Badge
               variant="secondary"
               className="bg-primary/12 px-2 py-0.5 text-2xs font-semibold text-primary tabular-nums"

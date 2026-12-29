@@ -41,20 +41,38 @@ export async function* readCsv<const C extends string>(
     const columnIndexes = indexes;
     yield (column) => row[columnIndexes.get(column) ?? -1] ?? "";
   }
+  if (indexes === null) throw new Error(`${file}: missing header`);
 }
 
 /** Empty CSV cells are absent values, as in the old importer. */
 export const text = (value: string): string | null =>
   value === "" ? null : value;
 
-export const number = (value: string): number | null => {
+const DECIMAL = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/u;
+const INTEGER = /^[+-]?\d+$/u;
+
+export const number = <C extends string>(
+  row: CsvRow<C>,
+  column: C,
+): number | null => {
+  const value = row(column).trim();
   if (value === "") return null;
-  const parsed = Number.parseFloat(value);
-  return Number.isNaN(parsed) ? null : parsed;
+  const parsed = Number(value);
+  if (!DECIMAL.test(value) || !Number.isFinite(parsed)) {
+    throw new Error(`invalid ${column} number ${JSON.stringify(value)}`);
+  }
+  return parsed;
 };
 
-export const integer = (value: string): number | null => {
+export const integer = <C extends string>(
+  row: CsvRow<C>,
+  column: C,
+): number | null => {
+  const value = row(column).trim();
   if (value === "") return null;
-  const parsed = Number.parseInt(value, 10);
-  return Number.isNaN(parsed) ? null : parsed;
+  const parsed = Number(value);
+  if (!INTEGER.test(value) || !Number.isSafeInteger(parsed)) {
+    throw new Error(`invalid ${column} integer ${JSON.stringify(value)}`);
+  }
+  return parsed;
 };

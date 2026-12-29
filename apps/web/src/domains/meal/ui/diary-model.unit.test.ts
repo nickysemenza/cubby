@@ -242,6 +242,18 @@ describe("diary-model", () => {
     expect(missingBudget.completeness).toBe("partial_nutrients");
   });
 
+  it("keeps compound food names and parses full macro unit phrases", () => {
+    const [fatFree, macros] = parseVoiceOrTextFoodEstimate(
+      "20g fat-free yogurt and 0/4 cups oatmeal 20g carbohydrates",
+    );
+    expect(fatFree).toMatchObject({
+      name: "Fat-free yogurt",
+      amount: { value: 20, unit: "g" },
+      fat: "",
+    });
+    expect(macros).toMatchObject({ amount: null, carbs: "20" });
+  });
+
   it("parses spoken/natural food notes without inventing unstated macros", () => {
     const parsed = parseVoiceOrTextFoodEstimate(
       "200g Greek yogurt 180 kcal 18p 10c 5f and 1 banana",

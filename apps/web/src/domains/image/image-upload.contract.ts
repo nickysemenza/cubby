@@ -1,7 +1,6 @@
 import { imageDetailOut as imageWithEntitySchema } from "@cubby/schemas/entities/image";
 import {
   attachableImageEntity,
-  validateAttachmentRole,
   attachFileFields,
   attachFileResponse,
   createFileUploadInput,
@@ -14,8 +13,8 @@ import {
   initiateDocumentUploadSchema,
   initiateUploadWithoutEntityResponseSchema,
   initiateUploadWithoutEntitySchema,
+  validateFileAttachmentTarget,
 } from "@cubby/schemas/image";
-import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { z } from "zod";
 
 import { defineContract, mutation } from "~/contracts/define";
@@ -45,22 +44,14 @@ const attachFileItem = z
     ),
   })
   .superRefine((value, ctx) => {
-    validateAttachmentRole(value.entityId, value.role, ctx);
-    const sources = [value.url, value.uploadId].filter(Boolean);
+    validateFileAttachmentTarget(value, ctx);
+    const sources = [value.url, value.uploadId].filter(
+      (source) => source !== undefined,
+    );
     if (sources.length !== 1) {
       ctx.addIssue({
         code: "custom",
         message: "Provide exactly one of `url` or `uploadId`",
-      });
-    }
-    if (
-      value.purpose !== undefined &&
-      parseShortcode(value.entityId)?.type !== "product"
-    ) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["purpose"],
-        message: "purpose is only supported for Product attachments",
       });
     }
   });

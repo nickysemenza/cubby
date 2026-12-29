@@ -90,6 +90,11 @@ pub struct WExpandedNeed {
     #[serde(default)]
     #[cfg_attr(feature = "wasm", tsify(optional, type = "WAmount | null"))]
     pub amount: Option<WAmount>,
+    /// A zero placeholder for an additive part offered only by an alternate.
+    /// Keep its position for evaluation and omit it when counting authored active parts.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "wasm", tsify(optional))]
+    pub alternate_only: bool,
     pub line_index: u32,
     pub line_path: String,
     pub active_option_index: u32,
@@ -300,7 +305,8 @@ pub fn yield_verdict_multi(
     equivalents: &[WAmount],
     amounts: &[WAmount],
 ) -> Result<f64, WNeedsBlockReason> {
-    yield_verdict_range(recipe_yield, equivalents, amounts).map(|batches| batches.value())
+    let amounts: Vec<_> = amounts.iter().map(WAmount::to_measure).collect();
+    yield_verdict_range(recipe_yield, equivalents, &amounts, &[]).map(|batches| batches.value())
 }
 
 /// The verdict ladder with both bounds: one cup of a sauce that yields 2–4 cups
@@ -308,25 +314,41 @@ pub fn yield_verdict_multi(
 fn yield_verdict_range(
     recipe_yield: Option<&WAmount>,
     equivalents: &[WAmount],
-    amounts: &[WAmount],
+    primary: &[Measure],
+    extras: &[Measure],
 ) -> Result<Measure, WNeedsBlockReason> {
-    if amounts.is_empty() {
+    if primary.is_empty() {
         return Err(WNeedsBlockReason::NoAmount);
     }
-    let all_yields: Vec<WAmount> = recipe_yield
+    let yields: Vec<_> = recipe_yield
         .into_iter()
-        .chain(equivalents.iter())
+        .chain(equivalents)
         .filter(|y| usable_yield(y))
-        .cloned()
+        .map(WAmount::to_measure)
         .collect();
-    if all_yields.is_empty() {
-        // "1 batch" / "0.5 recipe" is self-denominating even without a declared yield.
-        if let Some(batch) = yield_ratio_measure_multi(&[], amounts) {
-            return Ok(batch);
-        }
-        return Err(WNeedsBlockReason::MissingYield);
+    // With no declared denominator, only a self-denominating batch is usable.
+    let unavailable = if yields.is_empty() {
+        WNeedsBlockReason::MissingYield
+    } else {
+        WNeedsBlockReason::Unscalable
+    };
+    let batch = yield_ratio(&yields, primary).ok_or(unavailable)?;
+    let mut lower = batch.value();
+    let mut upper = batch.upper_value().unwrap_or(lower);
+    for extra in extras {
+        let batch = yield_ratio(&yields, std::slice::from_ref(extra)).ok_or(unavailable)?;
+        lower += batch.value();
+        upper += batch.upper_value().unwrap_or(batch.value());
     }
-    yield_ratio_measure_multi(&all_yields, amounts).ok_or(WNeedsBlockReason::Unscalable)
+    if !lower.is_finite() || !upper.is_finite() {
+        return Err(unavailable);
+    }
+    let unit = batch.unit().to_str();
+    Ok(if upper > lower {
+        Measure::with_range(&unit, lower, upper)
+    } else {
+        Measure::new(&unit, lower)
+    })
 }
 
 #[derive(Clone)]
@@ -334,6 +356,7 @@ struct PartialNeed {
     ingredient_id: String,
     name: String,
     amount: Option<WAmount>,
+    alternate_only: bool,
     line_path: String,
     active_option_index: u32,
     product_id: Option<String>,
@@ -639,17 +662,65 @@ impl<'a> Expander<'a> {
                     // An exact product choice is the cook's answer, so the line's
                     // other options are no longer candidates.
                     let pinned = resolved.product_id.is_some();
-                    let mut alternate_options = Vec::new();
+                    let mut alternates = Vec::new();
+                    let mut add_alternate =
+                        |option_index,
+                         ingredient_id: &str,
+                         name: &str,
+                         quantity: Option<&Quantity>,
+                         amounts: &[WAmount]| {
+                            let option = resolve_quantity(quantity, amounts);
+                            let primary: Vec<_> =
+                                option.primary.iter().map(WAmount::from).collect();
+                            let amount = canonical_w_amount(&primary);
+                            let has_extras =
+                                !resolved_extra_amounts.is_empty() || !option.extra.is_empty();
+                            // An amount-less base is dropped before availability
+                            // receives the indices. Seasoning also drops zero
+                            // parts, so only measured, matching shapes can move.
+                            if has_extras {
+                                let Some(base) = need_amount.as_ref() else {
+                                    return;
+                                };
+                                if effective_usage == IngredientUsage::Seasoning
+                                    && (base.value <= 0.0
+                                        || resolved_extra_amounts
+                                            .iter()
+                                            .any(|part| part.value <= 0.0)
+                                        || amount.as_ref().is_some_and(|amount| {
+                                            amount.value <= 0.0
+                                                || option.extra.len()
+                                                    != resolved_extra_amounts.len()
+                                                || option
+                                                    .extra
+                                                    .iter()
+                                                    .any(|part| part.value() <= 0.0)
+                                        }))
+                                {
+                                    return;
+                                }
+                            }
+                            alternates.push((
+                                WExpandedNeedOption {
+                                    option_index,
+                                    ingredient_id: ingredient_id.to_owned(),
+                                    name: name.to_owned(),
+                                    amount,
+                                },
+                                option.extra,
+                            ));
+                        };
                     if !pinned
                         && row.kind == WRowKind::Ingredient
                         && resolved.active_option_index != Some(0)
                     {
-                        alternate_options.push(WExpandedNeedOption {
-                            option_index: 0,
-                            ingredient_id: row.target_id.clone(),
-                            name: row.name.clone(),
-                            amount: canonical_w_amount(&primary_amounts),
-                        });
+                        add_alternate(
+                            0,
+                            &row.target_id,
+                            &row.name,
+                            row.quantity.as_ref(),
+                            &row.amounts,
+                        );
                     }
                     for (i, opt) in row.options.iter().enumerate() {
                         let opt_idx = u32::try_from(i + 1).unwrap_or(u32::MAX);
@@ -659,44 +730,64 @@ impl<'a> Expander<'a> {
                         {
                             let (raw_amts, raw_qty) =
                                 option_amounts_or_primary(opt, row.quantity.as_ref(), &row.amounts);
-                            let opt_amts = resolve_row_amounts(raw_qty.as_ref(), &raw_amts);
-                            alternate_options.push(WExpandedNeedOption {
-                                option_index: opt_idx,
-                                ingredient_id: opt.target_id.clone(),
-                                name: opt.name.clone(),
-                                amount: canonical_w_amount(&opt_amts),
-                            });
+                            add_alternate(
+                                opt_idx,
+                                &opt.target_id,
+                                &opt.name,
+                                raw_qty.as_ref(),
+                                &raw_amts,
+                            );
                         }
                     }
-                    out.needs.push(PartialNeed {
-                        ingredient_id: resolved.target_id.clone(),
-                        name: resolved.name.clone(),
-                        amount: need_amount,
-                        line_path: row.id.clone(),
-                        active_option_index: resolved.active_option_index.unwrap_or(0),
-                        product_id: resolved.product_id.clone(),
-                        via: Vec::new(),
-                        optional: effective_optional,
-                        usage: Some(effective_usage),
-                        density_qualifier: resolved.density_qualifier,
-                        alternate_options: alternate_options.clone(),
-                    });
-                    // Cross-dimension quantified `plus_extra` (e.g. `"200 g flour, plus 2 tbsp"`):
-                    // emit an additional contribution so availability converts both through the
-                    // ingredient's density graph and sums them without double-counting.
-                    for extra_amt in &resolved_extra_amounts {
+                    // Keep all parts of one authored line eligible together.
+                    // A zero in a counterpart's unit carries the index of a
+                    // part it does not have without adding any demand.
+                    let zero = |amount: &WAmount| WAmount {
+                        value: 0.0,
+                        upper_value: None,
+                        unit: amount.unit.clone(),
+                    };
+                    let extra_count = alternates
+                        .iter()
+                        .map(|(_, extras)| extras.len())
+                        .fold(resolved_extra_amounts.len(), usize::max);
+                    for index in 0..=extra_count {
+                        let amount = if index == 0 {
+                            need_amount.clone()
+                        } else {
+                            resolved_extra_amounts
+                                .get(index - 1)
+                                .cloned()
+                                .or_else(|| need_amount.as_ref().map(zero))
+                        };
+                        let alternate_options = alternates
+                            .iter()
+                            .map(|(alternate, extras)| {
+                                if index == 0 {
+                                    return alternate.clone();
+                                }
+                                WExpandedNeedOption {
+                                    amount: extras
+                                        .get(index - 1)
+                                        .map(WAmount::from)
+                                        .or_else(|| alternate.amount.as_ref().map(zero)),
+                                    ..alternate.clone()
+                                }
+                            })
+                            .collect();
                         out.needs.push(PartialNeed {
                             ingredient_id: resolved.target_id.clone(),
                             name: resolved.name.clone(),
-                            amount: Some(extra_amt.clone()),
+                            amount,
+                            alternate_only: index > resolved_extra_amounts.len(),
                             line_path: row.id.clone(),
                             active_option_index: resolved.active_option_index.unwrap_or(0),
                             product_id: resolved.product_id.clone(),
                             via: Vec::new(),
                             optional: effective_optional,
                             usage: Some(effective_usage),
-                            density_qualifier: resolved.density_qualifier,
-                            alternate_options: alternate_options.clone(),
+                            density_qualifier: resolved.effective_density_qualifier(),
+                            alternate_options,
                         });
                     }
                 }
@@ -724,7 +815,8 @@ impl<'a> Expander<'a> {
                     let batches = match yield_verdict_range(
                         sub.recipe_yield.as_ref(),
                         &sub.recipe_yield_equivalents,
-                        &resolved_amounts,
+                        &resolved_qty.primary,
+                        &resolved_qty.extra,
                     ) {
                         Ok(batches) => batches,
                         Err(reason) => {
@@ -743,6 +835,7 @@ impl<'a> Expander<'a> {
                             ingredient_id: need.ingredient_id,
                             name: need.name,
                             amount: need.amount.map(|a| scale_by_batches(&a, &batches)),
+                            alternate_only: need.alternate_only,
                             line_path: join_path(&row.id, &need.line_path),
                             active_option_index: need.active_option_index,
                             product_id: need.product_id,
@@ -811,6 +904,7 @@ pub fn expand_recipe_needs_impl(input: &WNeedsInput) -> Result<WNeedsResult, Str
                 ingredient_id: need.ingredient_id,
                 name: need.name,
                 amount: need.amount.map(|a| a.scale(line.scale)),
+                alternate_only: need.alternate_only,
                 line_index: line.line_index,
                 line_path: need.line_path,
                 active_option_index: need.active_option_index,
@@ -874,14 +968,15 @@ pub fn expand_recipe_needs(input: WNeedsInput) -> Result<WNeedsResult, String> {
 /// module deliberately knows nothing about costing.
 #[cfg_attr(feature = "wasm", wasm_bindgen)]
 pub fn recipe_yield_fraction(input: WYieldFractionInput) -> WYieldFraction {
-    let resolved = resolve_row_amounts(input.quantity.as_ref(), &input.amounts);
-    match yield_verdict_multi(
+    let resolved = resolve_quantity(input.quantity.as_ref(), &input.amounts);
+    match yield_verdict_range(
         input.recipe_yield.as_ref(),
         &input.recipe_yield_equivalents,
-        &resolved,
+        &resolved.primary,
+        &resolved.extra,
     ) {
         Ok(fraction) => WYieldFraction {
-            fraction: Some(fraction),
+            fraction: Some(fraction.value()),
             reason: None,
         },
         Err(reason) => WYieldFraction {

@@ -71,7 +71,7 @@ export async function assertRetirableRun(db: Database, runId: string) {
   const [row] = await getDb(db)
     .select({ status: runTable.status, purpose: runTable.purpose })
     .from(runTable)
-    .where(eq(runTable.id, runEntityId.parse(runId)))
+    .where(and(eq(runTable.id, runEntityId.parse(runId)), noResearchingEmail))
     .limit(1);
   if (!row || !TERMINAL.some((status) => status === row.status))
     throw new Error("Only a settled Run's coordinator can be retired.");
@@ -89,7 +89,11 @@ export async function assertRetirableLegacySession(
   agentSessionId: string,
 ) {
   const rows = await getDb(db)
-    .select({ status: runTable.status, purpose: runTable.purpose })
+    .select({
+      status: runTable.status,
+      purpose: runTable.purpose,
+      noResearchingEmail: sql<boolean>`${noResearchingEmail}`,
+    })
     .from(runTable)
     .where(eq(runTable.agentSessionId, agentSessionId))
     .limit(2);
@@ -98,6 +102,7 @@ export async function assertRetirableLegacySession(
     rows.length !== 1 ||
     !row ||
     !TERMINAL.some((status) => status === row.status) ||
+    !row.noResearchingEmail ||
     agentImportRunPurpose.safeParse(row.purpose).success
   )
     throw new Error(

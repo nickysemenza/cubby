@@ -29,10 +29,12 @@ struct ProductGroupFoldTests {
         return envelope["input"] ?? .null
     }
 
-    private static func listResponse(items: [JSONValue]) throws -> Data {
+    private static func listResponse(
+        items: [JSONValue], pageIndex: Int = 0, total: Int? = nil, hasNextPage: Bool = false
+    ) throws -> Data {
         let meta: JSONValue = [
-            "pageIndex": 0, "pageSize": 50, "totalCount": .number(Double(items.count)),
-            "hasNextPage": false,
+            "pageIndex": .number(Double(pageIndex)), "pageSize": 50,
+            "totalCount": .number(Double(total ?? items.count)), "hasNextPage": .bool(hasNextPage),
         ]
         return try JSONEncoder().encode(JSONValue.object(["items": .array(items), "meta": meta]))
     }
@@ -102,14 +104,17 @@ struct ProductGroupFoldTests {
         ])
 
         let baseBody = try Self.listResponse(items: [leaderItem, soloItem])
-        let membersBody = try Self.listResponse(items: [member1, member2])
+        let membersBody = try Self.listResponse(items: [member1], total: 2, hasNextPage: true)
+        let lastMembersBody = try Self.listResponse(items: [member2], pageIndex: 1, total: 2)
 
         FoldStub.handler.withLock { handler in
             handler = { request in
                 let body = Self.requestBody(request)
                 requests.withLock { $0.append(body) }
                 if body["foldGroupLeaderId"] == "PRD-2A10" {
-                    return (200, membersBody)
+                    return (
+                        200, body["pagination"]?["pageIndex"] == .number(1) ? lastMembersBody : membersBody
+                    )
                 }
                 return (200, baseBody)
             }

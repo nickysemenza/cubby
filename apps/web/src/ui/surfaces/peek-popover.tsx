@@ -182,7 +182,7 @@ export function PeekPopover({
                 crumbs={[
                   { key: "root", label: title, onSelect: drill.clear },
                   ...drill.stack.map((entry, index) => ({
-                    key: entry.key,
+                    key: entry.levelKey,
                     label: entry.title,
                     onSelect: () => drill.popTo(index + 1),
                   })),

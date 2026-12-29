@@ -5,7 +5,7 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -18,15 +18,14 @@ import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  financialTransaction,
-  sourceTransactionRecord,
-  transactionImport,
-} from "~/server/db/schema";
+import { sourceTransactionRecord } from "~/server/db/schema";
 import { operatorRows } from "~/server/generic/entity-report/repo/operator-baseline";
+
+import { sourceObservationsForPage } from "./source-observation-state";
 
 const recordRow = claimSchema.extend({
   id: z.uuid(),
+  eventId: z.uuid(),
   identityScope: z.string().nullable(),
   providerIdentity: z.string().nullable(),
   dispositionReason: z.string().nullable(),
@@ -47,57 +46,44 @@ export async function sourceTransactionRecordOperatorReport(
   db: Database,
   code: string,
 ): Promise<EntityReportOut> {
-  const [record] = await operatorRows(
-    db,
-    recordRow,
-    sql`SELECT r.id::text AS id, ${claimColumns}, r."identityScope", r."providerIdentity", r."dispositionReason",
-      r."amountMinor"::float8 AS "amountMinor", r."statementDate"::text AS "statementDate", f.shortcode AS accepted,
+  const [selected] = await repositoryQueries(db)
+    .select({ id: sourceTransactionRecord.id })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.shortcode, code),
+        notDeleted(sourceTransactionRecord),
+      ),
+    )
+    .limit(1);
+  const [record] = selected
+    ? await operatorRows(
+        db,
+        recordRow,
+        sql`SELECT r.id::text AS id, r."eventId"::text AS "eventId", ${claimColumns}, r."identityScope", r."providerIdentity", r."dispositionReason",
+      r."amountMinor"::float8 AS "amountMinor", r."statementDate"::text AS "statementDate", r."transactionShortcode" AS accepted,
       r."supersededByEventId" IS NOT NULL AS superseded, r."withdrawnAt" IS NOT NULL AS withdrawn, r."retiredAt" IS NOT NULL AS retired
-    FROM "SourceTransactionRecord" r ${claimJoins} LEFT JOIN "FinancialTransaction" f ON f.id = r."acceptedTransactionId"
-    WHERE r.shortcode = ${code} AND ${notDeleted("r")} LIMIT 1`,
-  );
+    FROM ${sourceObservationsForPage([selected.id])} r ${claimJoins}
+    WHERE ${notDeleted("r")}`,
+      )
+    : [];
   if (!record)
     return {
       blocks: [
         { kind: "note", text: "This source record is deleted.", tone: "muted" },
       ],
     };
-  const siblings = record.providerIdentity
-    ? await repositoryQueries(db)
-        .select({
-          shortcode: sourceTransactionRecord.shortcode,
-          batch: transactionImport.shortcode,
-          accepted: financialTransaction.shortcode,
-        })
-        .from(sourceTransactionRecord)
-        .leftJoin(
-          transactionImport,
-          eq(transactionImport.id, sourceTransactionRecord.batchId),
-        )
-        .leftJoin(
-          financialTransaction,
-          eq(
-            financialTransaction.id,
-            sourceTransactionRecord.acceptedTransactionId,
-          ),
-        )
-        .where(
-          and(
-            eq(
-              sourceTransactionRecord.providerIdentity,
-              record.providerIdentity,
-            ),
-            eq(sourceTransactionRecord.source, record.source),
-            ne(
-              sourceTransactionRecord.id,
-              parseEntityId("sourceTransactionRecord", record.id),
-            ),
-            notDeleted(sourceTransactionRecord),
-          ),
-        )
-        .orderBy(desc(sourceTransactionRecord.createdAt))
-        .limit(10)
-    : [];
+  const siblings = await operatorRows(
+    db,
+    z.object({ shortcode: z.string(), batch: z.string().nullable() }),
+    sql`SELECT r.shortcode, i.shortcode AS batch
+    FROM "SourceTransactionRecord" r
+    LEFT JOIN "TransactionImport" i ON i.id = r."batchId"
+    WHERE r."eventId" = ${parseEntityId("sourceTransactionRecord", record.eventId)}
+      AND r.id <> ${parseEntityId("sourceTransactionRecord", record.id)}
+      AND ${notDeleted("r")}
+    ORDER BY r."createdAt" DESC, r.id DESC LIMIT 10`,
+  );
   let health: OperatorHealth = "ok";
   const notes: string[] = [];
   if (record.reviewState && record.reviewState !== "ready") {
@@ -117,6 +103,7 @@ export async function sourceTransactionRecordOperatorReport(
     if (health === "ok") health = "warning";
     notes.push("Not accepted as a transaction");
   }
+  const inactive = record.withdrawn || record.superseded || record.retired;
   const state = record.withdrawn
     ? "Withdrawn"
     : record.superseded
@@ -168,27 +155,26 @@ export async function sourceTransactionRecordOperatorReport(
           key: "accepted",
           title: state,
           trailing: null,
-          state: record.accepted
-            ? { kind: "done", label: "Accepted" }
-            : record.withdrawn ||
-                record.superseded ||
-                record.retired ||
-                record.disposition === "ignored"
-              ? { kind: "skipped", label: state }
-              : { kind: "warning", label: "Open" },
+          state: inactive
+            ? { kind: "skipped", label: state }
+            : record.accepted
+              ? { kind: "done", label: "Accepted" }
+              : record.disposition === "ignored"
+                ? { kind: "skipped", label: state }
+                : { kind: "warning", label: "Open" },
         },
       ],
     },
     {
       kind: "records",
       key: "operator:siblings",
-      title: "Same provider identity",
-      empty: "No other record claims this provider identity.",
+      title: "Other observations",
+      empty: "No other observations for this occurrence.",
       rows: siblings.map((row): ReportRecordRow => ({
         entity: "sourceTransactionRecord",
         id: row.shortcode,
         title: row.shortcode,
-        trailing: row.accepted,
+        trailing: record.accepted,
         lines: row.batch
           ? [
               {

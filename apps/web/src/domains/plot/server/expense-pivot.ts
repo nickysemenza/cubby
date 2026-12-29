@@ -605,9 +605,6 @@ export function planExpensePivotTree(input: {
         `This expense pivot exceeds the ${formatCount(maxInputGroups)}-group input limit across ${windowSize} buckets. Narrow the date range, add a filter, use fewer breakdown dimensions, or choose a coarser interval.`,
       );
     }
-    if (dimensions.length > 0 && topN >= EXACT_PIVOT_TOP_N) {
-      assertSeriesBudget(nodeCount);
-    }
   };
 
   const current = buildPeriodPivotStore(
@@ -615,7 +612,12 @@ export function planExpensePivotTree(input: {
     metric,
     spine,
     currentRows,
-    assertInputGroupBudget,
+    (nodeCount) => {
+      assertInputGroupBudget(nodeCount);
+      if (dimensions.length > 0 && topN >= EXACT_PIVOT_TOP_N) {
+        assertSeriesBudget(nodeCount);
+      }
+    },
   );
   const previous =
     previousRows && compareSpine

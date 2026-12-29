@@ -877,10 +877,7 @@ export function filterPlotStarters(params: {
 
 const formulaUrlPayloadSchema = z.object({
   v: z.literal(PLOT_FORMULA_URL_VERSION),
-  formulas: z
-    .array(plotFormulaRequestSchema)
-    .min(1)
-    .max(PLOT_FORMULA_MAX_FORMULAS),
+  formulas: z.array(plotFormulaRequestSchema).max(PLOT_FORMULA_MAX_FORMULAS),
 });
 
 export interface StarterUrlState {
@@ -949,11 +946,13 @@ export function encodeStarterUrlState(
         : undefined
       : undefined;
 
+  // An empty override clears the starter's formulas. Omission inherits them.
   const formulasToEncode =
-    state.formulas && state.formulas.length > 0
-      ? !baseStarter || !stableJsonEqual(state.formulas, baseStarter.formulas)
-        ? state.formulas
-        : undefined
+    state.formulas !== undefined &&
+    (baseStarter
+      ? !stableJsonEqual(state.formulas, baseStarter.formulas)
+      : state.formulas.length > 0)
+      ? state.formulas
       : undefined;
 
   const formulaJson = formulasToEncode

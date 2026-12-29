@@ -305,7 +305,13 @@ fn unavailable_totals_from(
             .iter()
             .map(|entry| WNamedEstimate {
                 code: entry.code.clone(),
-                estimate: unavailable(reason),
+                estimate: match entry.estimate {
+                    WMeasureEstimate::Unavailable {
+                        reason: WUnavailableReason::NotApplicable,
+                        ..
+                    } => entry.estimate.clone(),
+                    _ => unavailable(reason),
+                },
             })
             .collect(),
     }
@@ -591,6 +597,35 @@ mod tests {
             result.totals.nutrition[0].estimate,
             from_sole_product(120.0, "product")
         );
+    }
+
+    #[test]
+    fn unresolved_recipe_portion_preserves_nutrient_opt_out() {
+        let mut batch = batch();
+        batch.nutrition.push(WNamedEstimate {
+            code: "204".to_owned(),
+            estimate: unavailable(WUnavailableReason::NotApplicable),
+        });
+        for amount in [None, Some(amount(1.0, "ladle"))] {
+            let result = recipe_food(
+                amount,
+                batch.clone(),
+                basis(400.0, None),
+                None,
+                vec![],
+                None,
+                1.0,
+            );
+            assert!(matches!(
+                result.batch_share,
+                WMeasureEstimate::Unavailable { .. }
+            ));
+            assert_eq!(result.totals.nutrition[0].estimate, result.batch_share);
+            assert_eq!(
+                result.totals.nutrition[1].estimate,
+                unavailable(WUnavailableReason::NotApplicable)
+            );
+        }
     }
 
     #[test]

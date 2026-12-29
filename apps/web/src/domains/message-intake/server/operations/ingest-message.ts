@@ -6,7 +6,7 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import {
   dispatchMessageIntake,
-  settleReceipt,
+  processMessageIntakeJob,
   type MessageIntakeDeps,
 } from "~/domains/message-intake/server/operations/process-message-job";
 import {
@@ -22,10 +22,7 @@ import {
   type SmsShipmentParse,
 } from "~/domains/message-intake/server/repo/sms-shipment-parser";
 import { extractToastReceiptUrl } from "~/domains/message-intake/server/repo/toast-receipt-parser";
-import {
-  recordSmsShipment,
-  smsShipmentEvidence,
-} from "~/domains/message-intake/server/service/shipment-handler";
+import { smsShipmentEvidence } from "~/domains/message-intake/server/service/shipment-handler";
 import { canonical } from "~/domains/shipment/server/repo/evidence-intake";
 import { householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -211,58 +208,15 @@ export async function ingestMessage(
     domain: kind === "receipt" ? "receipt" : "shipment",
     pendingContent: input.content,
   });
-  if (!created) return fromReceipt(row, "duplicate");
-
-  if (kind === "shipment" && parse) {
-    try {
-      const outcome = await recordSmsShipment(
-        db,
-        {
-          userId: member.userId,
-          externalKey,
-          sender: base.sender,
-          receivedAt,
-          content: input.content,
-        },
-        parse,
-        deps,
-        now,
-      );
-      const settled = await settleReceipt(
-        db,
-        row,
-        input.content,
-        outcome,
-        { domain: "shipment", parserStage: "deterministic" },
-        now,
-      );
-      return fromReceipt(settled ?? row);
-    } catch (error) {
-      const settled = await settleReceipt(
-        db,
-        row,
-        input.content,
-        {
-          status: "failed",
-          error:
-            error instanceof Error ? error.message.slice(0, 1000) : "Failed.",
-          summary: "Shipment evidence could not be recorded.",
-        },
-        { domain: "shipment", parserStage: "deterministic" },
-        now,
-      );
-      return fromReceipt(settled ?? row);
-    }
+  if (!created) {
+    if (row.status !== "queued" || !row.pendingContent)
+      return fromReceipt(row, "duplicate");
+    const dispatched = await dispatchMessageIntake(db, row.id, deps);
+    return fromReceipt(dispatched ?? row);
   }
-  if (kind === "shipment" && !hasDeliveryCue(input.content)) {
-    const settled = await settleReceipt(
-      db,
-      row,
-      input.content,
-      { status: "ignored", summary: "No delivery wording to read." },
-      { domain: null, parserStage: null },
-      now,
-    );
+
+  if (kind === "shipment" && (parse || !hasDeliveryCue(input.content))) {
+    const settled = await processMessageIntakeJob(db, row.id, deps);
     return fromReceipt(settled ?? row);
   }
   const processed = await dispatchMessageIntake(db, row.id, deps);

@@ -169,9 +169,17 @@ function normalizeRequestFilterEntries(
     if (value === undefined || value === null || value === "") continue;
     const canonicalKey =
       key === "vendorId" ? "vendor" : key === "member" ? "ledgerPartyId" : key;
-    const normalizedValue = Array.isArray(value)
-      ? JSON.stringify(value.map(String).sort())
-      : String(value);
+    const normalizedValue =
+      key === "catalogSpec" && filters.catalogSpec
+        ? JSON.stringify([
+            filters.catalogSpec.categoryId,
+            filters.catalogSpec.tableTitle,
+            filters.catalogSpec.columnKey,
+            filters.catalogSpec.value,
+          ])
+        : Array.isArray(value)
+          ? JSON.stringify(value.map(String).sort())
+          : String(value);
     entries.push([canonicalKey, normalizedValue]);
   }
   entries.sort(([k1, v1], [k2, v2]) =>
@@ -535,9 +543,9 @@ export function evaluatePanelFilters(
           effectiveDateFrom = nextFrom;
           effectiveDateTo = nextTo;
           appliedToAny = true;
-          appliedSeriesCount = effectiveSeries.length;
-          for (const status of seriesStatus) {
-            if (!status.appliedFilterIds.includes(filter.id)) {
+          if (!filter.filterKey || filter.value === undefined) {
+            appliedSeriesCount = effectiveSeries.length;
+            for (const status of seriesStatus) {
               status.appliedFilterIds.push(filter.id);
             }
           }

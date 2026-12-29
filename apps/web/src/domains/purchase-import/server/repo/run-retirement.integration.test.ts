@@ -366,6 +366,36 @@ describe("settled coordinator retirement", () => {
     ).rejects.toThrow(refused);
   });
 
+  it("refuses current and legacy disposal while a settled Run holds researching mail", async () => {
+    const current = await agentRun();
+    const legacy = await agentRun();
+    const name = await legacySession(legacy);
+    for (const [index, runId] of [current, legacy].entries()) {
+      await insertWithShortcode(ctx.db, "email", {
+        ledgerPartyId: member!.id,
+        mailboxId: "synthetic-mailbox",
+        messageId: `synthetic-held-${index}`,
+        checksum: "a".repeat(64),
+        status: "researching",
+        runId,
+      });
+      await settle(runId);
+    }
+    await expect(assertRetirableRun(ctx.db, current)).rejects.toThrow(
+      "Only a settled Run's coordinator can be retired.",
+    );
+    await expect(assertRetirableLegacySession(ctx.db, name)).rejects.toThrow(
+      "Only one settled Run storing this coordinator name can retire it.",
+    );
+    // A held duplicate must still make the stored name ambiguous.
+    const twin = await agentRun();
+    await legacySession(twin, name);
+    await settle(twin);
+    await expect(assertRetirableLegacySession(ctx.db, name)).rejects.toThrow(
+      "Only one settled Run storing this coordinator name can retire it.",
+    );
+  });
+
   it("retires terminal settled Runs older than 30 days and protects needs_review, recent, and non-terminal Runs", async () => {
     const DAY_MS = 24 * 60 * 60 * 1000;
     const oldDate = new Date(Date.now() - 35 * DAY_MS);

@@ -106,8 +106,11 @@ const NOT_FOUND =
   /\b(?:order|page|tracking (?:number|information)|shipment)\s+(?:was\s+)?(?:not found|could not be found|no longer available|has expired|is invalid)\b|\b(?:404|page not found)\b/iu;
 const STATUS_LABEL =
   /^(?:#{1,4}\s*)?(?:current\s+)?(?:status|shipment status|order status|tracking status)\s*[:\-–]?\s*(.*)$/iu;
+const TRACKING_NUMBER_LABEL =
+  /^(?:#{1,6}\s+)?(?:tracking|parcel)\s+(?:number|id|#)\s*[:#-]?\s+/iu;
 
-const compact = (value: string) => value.replace(/\s+/gu, "").toLowerCase();
+const normalizedLine = (value: string) =>
+  value.replace(/\s+/gu, " ").trim().toLowerCase();
 const isDay = (value: string | null): value is string =>
   !!value && /^\d{4}-\d{2}-\d{2}$/u.test(value) && isValid(parseISO(value));
 
@@ -154,7 +157,10 @@ function expectedPageDates(markdown: string, today: string) {
     const from = day(first ?? "");
     if (!from) continue;
     const until = last ? day(last) : null;
-    if (until && until >= from) return { from, until, text: line.trim() };
+    if (last !== undefined || /^(?:between)\s+/iu.test(tail)) {
+      if (!until || until < from) continue;
+      return { from, until, text: line.trim() };
+    }
     if (/\bby$/iu.test(label[0]) || /^(?:by|before)\s+/iu.test(tail))
       return { from: null, until: from, text: line.trim() };
     if (/^(?:from|after)\s+/iu.test(tail))
@@ -174,6 +180,12 @@ function parseTrackingPageText(
   const found = statusLine(markdown);
   const expected = expectedPageDates(markdown, today);
   if (!found && !expected) return null;
+  if (
+    markdown
+      .split("\n")
+      .filter((line) => TRACKING_NUMBER_LABEL.test(line.trim())).length > 1
+  )
+    return null;
   const numbers = [
     ...new Set(expectedNumbers.map(normalizeTrackingNumber)),
   ].filter(printedParcelNumbers(markdown));
@@ -197,32 +209,128 @@ function parseTrackingPageText(
   return numbers.length > 1 ? null : [parcel(numbers[0] ?? null)];
 }
 
-/** Model parcels whose every reported value is copied from the page. */
+/** A model selects an explicitly numbered section. The section supplies the evidence. */
 function verifiedModelParcels(
   output: TrackingPageExtraction,
   markdown: string,
   today: string,
+  expectedNumbers: readonly string[],
+  trackingless: boolean,
 ): TrackingPageParcel[] {
-  const printed = printedParcelNumbers(markdown);
-  const text = compact(markdown);
-  const copied = (value: string | null) =>
-    !value || text.includes(compact(value));
+  const lines = markdown.split("\n").map((line) => line.trim());
+  const anchors = lines.flatMap((line, index) =>
+    TRACKING_NUMBER_LABEL.test(line) ? [index] : [],
+  );
+  const expected = new Set(expectedNumbers.map(normalizeTrackingNumber));
+  const published = new Set([
+    ...expected,
+    ...output.parcels.flatMap((parcel) =>
+      parcel.trackingNumber
+        ? [normalizeTrackingNumber(parcel.trackingNumber)]
+        : [],
+    ),
+  ]);
   return output.parcels.flatMap((parcel) => {
-    if (!copied(parcel.statusText) || !copied(parcel.carrierName)) return [];
-    if (parcel.trackingNumber && !printed(parcel.trackingNumber)) return [];
-    const day = (value: string | null) => (isDay(value) ? value : null);
-    const eventDay = day(parcel.eventDate);
+    const trackingNumber = parcel.trackingNumber
+      ? normalizeTrackingNumber(parcel.trackingNumber)
+      : null;
+    let section: string[];
+    if (trackingNumber) {
+      if (expected.size && !expected.has(trackingNumber)) return [];
+      const matches = anchors.filter((index) =>
+        printedParcelNumbers(lines[index]!)(trackingNumber),
+      );
+      if (matches.length > 1) return [];
+      const [start] = matches;
+      if (start === undefined) {
+        // Inline cards are verifiable when one whole line names the number
+        // and no other known parcel. Never borrow the next line's details.
+        section = lines.filter((line) => {
+          const printed = printedParcelNumbers(line);
+          return (
+            printed(trackingNumber) &&
+            ![...published].some(
+              (other) => other !== trackingNumber && printed(other),
+            )
+          );
+        });
+        if (section.length !== 1) return [];
+      } else {
+        const end = lines.findIndex(
+          (line, index) =>
+            index > start &&
+            (TRACKING_NUMBER_LABEL.test(line) || /^#{1,6}\s/u.test(line)),
+        );
+        section = lines.slice(start + 1, end < 0 ? undefined : end);
+        if (
+          section.some((line) => {
+            const printed = printedParcelNumbers(line);
+            return [...published].some(
+              (other) => other !== trackingNumber && printed(other),
+            );
+          })
+        )
+          return [];
+      }
+    } else {
+      if (!trackingless || anchors.length) return [];
+      section = lines;
+    }
+    const quote = normalizedLine(parcel.statusText);
+    if (!quote) return [];
+    const quotedPhrase = new RegExp(
+      `(?<![\\p{L}\\p{N}])${quote.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}(?![\\p{L}\\p{N}])`,
+      "u",
+    );
+    const cited = section.filter((line) =>
+      quotedPhrase.test(normalizedLine(line)),
+    );
+    if (cited.length !== 1) return [];
+    const [line] = cited;
+    const status = carrierWordingStatus(line!);
+    const expectedDates = expectedPageDates(section.join("\n"), today);
+    if (parcel.status !== "unknown" && parcel.status !== status) return [];
+    if (parcel.status === "unknown" && !expectedDates) return [];
+    // An event date belongs on the cited status line, next to the wording.
+    const dateLabel = status === "delivered" ? DELIVERED_LABEL : /\bon\s+/iu;
+    const eventDay = labelledDay(line!, dateLabel, today);
+    const expectedFrom =
+      expectedDates && parcel.expectedFrom === expectedDates.from
+        ? expectedDates.from
+        : null;
+    const expectedUntil =
+      expectedDates && parcel.expectedUntil === expectedDates.until
+        ? expectedDates.until
+        : null;
+    if (parcel.status === "unknown" && !expectedFrom && !expectedUntil)
+      return [];
     return [
       {
-        trackingNumber: parcel.trackingNumber
-          ? normalizeTrackingNumber(parcel.trackingNumber)
-          : null,
-        carrierName: parcel.carrierName,
+        trackingNumber,
+        carrierName:
+          parcel.carrierName &&
+          section.some(
+            (line) =>
+              normalizedLine(line.replace(/^carrier\s*:\s*/iu, "")) ===
+              normalizedLine(parcel.carrierName!),
+          )
+            ? parcel.carrierName
+            : null,
         status: parcel.status === "unknown" ? null : parcel.status,
         rawStatus: parcel.statusText,
-        eventDay: eventDay && eventDay <= today ? eventDay : null,
-        expectedFrom: day(parcel.expectedFrom),
-        expectedUntil: day(parcel.expectedUntil),
+        eventDay:
+          status &&
+          status !== "unknown" &&
+          eventDay &&
+          eventDay <= today &&
+          parcel.eventDate === eventDay
+            ? eventDay
+            : null,
+        expectedFrom,
+        expectedUntil,
+        ...(expectedDates && (expectedFrom || expectedUntil)
+          ? { expectedText: expectedDates.text }
+          : {}),
       },
     ];
   });
@@ -471,7 +579,13 @@ export async function readTrackingPage(
       detail: `Model reading failed: ${getErrorMessage(error)}`,
     };
   }
-  const parcels = verifiedModelParcels(output, excerpt, input.today);
+  const parcels = verifiedModelParcels(
+    output,
+    excerpt,
+    input.today,
+    input.expectedNumbers,
+    input.trackingless,
+  );
   return parcels.length
     ? {
         outcome: "read",

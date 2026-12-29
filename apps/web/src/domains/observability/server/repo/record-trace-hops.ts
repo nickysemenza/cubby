@@ -132,9 +132,14 @@ function dedupeEvents(rawEvents: TraceEvent[]): TraceEvent[] {
         previous?.source === "audit" &&
         previous.kind === "update" &&
         previous.foldKey === event.foldKey &&
+        previous.at === event.at &&
         previous.visible === event.visible
       ) {
         mergeChanges(previous.changes, event.changes);
+        previous.ids = [...new Set([...previous.ids, ...event.ids])];
+        previous.follows = [
+          ...new Set([...previous.follows, ...event.follows]),
+        ];
         continue;
       }
     }
@@ -305,7 +310,7 @@ export function assembleRecordHops(input: {
   rootRow: Record<string, unknown>;
   auditsTruncated: boolean;
 }) {
-  const ordered = dedupeEvents(input.events).sort(byOrder);
+  const ordered = dedupeEvents(input.events.toSorted(byOrder));
   // A step the viewer may not see is left out, not shown as a gap.
   const visible = ordered.filter((event) => event.visible);
   const created = visible.find((event) => event.kind === "creation");

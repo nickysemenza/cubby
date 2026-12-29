@@ -60,12 +60,15 @@ export async function resolveWithProductCandidatesWorkflow(
   const [only] = resolved;
   let linkedProduct: { id: ProductShortcode } | undefined;
   if (input.linkProductId !== undefined && only) {
-    await executeEntity(context, {
-      action: "update",
-      entity: "product",
-      id: input.linkProductId,
-      data: { ingredientId: only.id },
-    });
+    await executeEntity(
+      { ...context, productIngredientLinkOnly: true },
+      {
+        action: "update",
+        entity: "product",
+        id: input.linkProductId,
+        data: { ingredientId: only.id },
+      },
+    );
     linkedProduct = { id: input.linkProductId };
   }
   const candidates = await findUnlinkedProductCandidates(

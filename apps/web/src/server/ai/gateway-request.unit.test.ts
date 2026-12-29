@@ -47,6 +47,70 @@ it("returns bounded error diagnostics without waiting for an open upstream body 
   }
 });
 
+it.each(["{", "[]", "null"])(
+  "rejects an invalid SDK query before the gateway sends %j",
+  async (body) => {
+    const transmitted = vi.fn();
+    const send = gatewayFetchThrough({
+      provider: "openai",
+      gateway: async (request) => {
+        const query = await request.query();
+        transmitted(query);
+        return Response.json(query);
+      },
+    });
+    const url = `${gatewayBaseURL("openai")}/responses`;
+    await expect(send(url, { method: "POST", body })).rejects.toThrow(
+      /JSON|Invalid input/u,
+    );
+    expect(transmitted).not.toHaveBeenCalled();
+    expect(await (await send(url, { method: "POST" })).json()).toEqual({});
+  },
+);
+
+it("keeps streamed SDK body read failures from becoming empty requests", async () => {
+  const failure = new Error("Synthetic SDK body failure");
+  const transmitted = vi.fn();
+  const send = gatewayFetchThrough({
+    provider: "openai",
+    gateway: async (request) => {
+      const query = await request.query();
+      transmitted(query);
+      return Response.json(query);
+    },
+  });
+  await expect(
+    send(`${gatewayBaseURL("openai")}/responses`, {
+      method: "POST",
+      body: new ReadableStream({
+        start(controller) {
+          controller.error(failure);
+        },
+      }),
+    }),
+  ).rejects.toBe(failure);
+  expect(transmitted).not.toHaveBeenCalled();
+});
+
+it("does not invoke the live test peer if paid admission cancels the request", async () => {
+  const controller = new AbortController();
+  const peer = vi.fn(async () => new Response("Unexpected send"));
+  const send = gatewayFetchThrough({
+    provider: "openai",
+    gateway: peer,
+    testPeer: () => peer,
+    beforePaidRequest: async () => controller.abort(),
+  });
+  await expect(
+    send(`${gatewayBaseURL("openai")}/responses`, {
+      method: "POST",
+      signal: controller.signal,
+      body: "{}",
+    }),
+  ).rejects.toMatchObject({ name: "AbortError" });
+  expect(peer).not.toHaveBeenCalled();
+});
+
 // A required disconnected plan must not silently spend through chat APIs;
 // reservations must finish before every actual paid request, including peers
 // and retries. Response/transport observers do not authorize a transmission.
@@ -776,6 +840,108 @@ describe("flex service tier", () => {
     );
     expect(await (await response).text()).toContain("response.completed");
     expect(tiers).toEqual(["flex", "standard"]);
+  });
+
+  it.each(["", "application/json", "TEXT/EVENT-STREAM; charset=utf-8"])(
+    "replays capacity refusals from data-only lifecycle frames with MIME %j",
+    async (contentType) => {
+      const first = new Response(
+        `data: ${JSON.stringify({
+          type: "response.created",
+          response: { instructions: "Synthetic input. ".repeat(5_000) },
+        })}\n\ndata: {"type":"error","error":{"code":"resource_unavailable"}}\n\n`,
+        { headers: contentType ? { "content-type": contentType } : {} },
+      );
+      if (!contentType) first.headers.delete("content-type");
+      const { tiers, response } = send(first);
+      expect(await (await response).text()).toContain("response.completed");
+      expect(tiers).toEqual(["flex", "standard"]);
+    },
+  );
+
+  it.each([true, false])(
+    "preserves a refusal beyond the hold budget (crossing chunk: %s)",
+    async (crossingChunk) => {
+      const budget = 1_048_576;
+      // One valid lifecycle event whose last delimiter falls exactly at the cap.
+      const head =
+        'data: {"type":"response.created","response":{"instructions":"';
+      const tail = '"}}\n\n';
+      const prefix =
+        head + "x".repeat(budget - head.length - tail.length) + tail;
+      const failure =
+        'data: {"type":"error","error":{"code":"resource_unavailable"}}\n\n';
+      const first = new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            const encoder = new TextEncoder();
+            if (crossingChunk)
+              controller.enqueue(encoder.encode(prefix + failure));
+            else {
+              controller.enqueue(encoder.encode(prefix));
+              controller.enqueue(encoder.encode(failure));
+            }
+            controller.close();
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+      const { tiers, response } = send(first);
+      expect(await (await response).text()).toBe(prefix + failure);
+      expect(tiers).toEqual(["flex"]);
+    },
+  );
+
+  it.each(["paid", "openai_credit"] as const)(
+    "rechecks %s admission before a flex resend",
+    async (funding) => {
+      const refusal = new Error("Synthetic Run no longer executable");
+      const admission = vi
+        .fn<() => Promise<void>>()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValueOnce(refusal);
+      const gateway = vi.fn(async () =>
+        sse({ type: "error", error: { code: "resource_unavailable" } }),
+      );
+      const send = gatewayFetchThrough({
+        provider: "openai",
+        funding,
+        flex: true,
+        gateway,
+        ...(funding === "paid"
+          ? { beforePaidRequest: admission }
+          : { beforeCreditRequest: admission }),
+      });
+      await expect(
+        send(`${gatewayBaseURL("openai")}/responses`, {
+          method: "POST",
+          body: '{"stream":true}',
+        }),
+      ).rejects.toBe(refusal);
+      expect(admission).toHaveBeenCalledTimes(2);
+      expect(gateway).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("does not resend when a flex refusal arrives after cancellation", async () => {
+    const controller = new AbortController();
+    const gateway = vi.fn(async () => {
+      controller.abort();
+      return sse({ type: "error", error: { code: "resource_unavailable" } });
+    });
+    const send = gatewayFetchThrough({
+      provider: "openai",
+      flex: true,
+      gateway,
+    });
+    await expect(
+      send(`${gatewayBaseURL("openai")}/responses`, {
+        method: "POST",
+        signal: controller.signal,
+        body: '{"stream":true}',
+      }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    expect(gateway).toHaveBeenCalledOnce();
   });
 
   it("passes a flex stream with output through unchanged", async () => {

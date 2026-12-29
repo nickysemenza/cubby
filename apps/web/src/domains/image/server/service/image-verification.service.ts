@@ -3,6 +3,7 @@ import type { ProductId } from "@cubby/schemas/identifiers";
 import type { AttachableImageRef } from "~/domains/image/server/repo/image";
 import {
   getImagesAttachedToEntity,
+  lockAttachedImageForVerification,
   updateImageIntegrity,
   withImageVerificationScope,
 } from "~/domains/image/server/repo/image";
@@ -32,7 +33,13 @@ export type ImageVerificationRow = Pick<
   | "height"
   | "detectedContentType"
   | "sha256"
->;
+> &
+  Partial<
+    Pick<
+      Awaited<ReturnType<typeof getImagesAttachedToEntity>>[number],
+      "verifiedAt" | "renderStatus" | "storageStatus" | "status"
+    >
+  >;
 
 export interface ImageVerificationPorts {
   readonly getImagesAttachedToEntity: (
@@ -164,9 +171,7 @@ const verifyEntityImages = async (
     updateImageIntegrity: async (_database, id, values) =>
       withImageVerificationScope(db, async (tx) => {
         const expected = byId.get(id);
-        const live = (await ports.getImagesAttachedToEntity(tx, entity)).find(
-          (row) => row.id === id,
-        );
+        const live = await lockAttachedImageForVerification(tx, entity, id);
         if (
           !live ||
           !expected ||
@@ -176,7 +181,11 @@ const verifyEntityImages = async (
           live.contentType !== expected.contentType ||
           live.width !== expected.width ||
           live.height !== expected.height ||
-          live.detectedContentType !== expected.detectedContentType
+          live.detectedContentType !== expected.detectedContentType ||
+          live.verifiedAt?.getTime() !== expected.verifiedAt?.getTime() ||
+          live.storageStatus !== expected.storageStatus ||
+          live.renderStatus !== expected.renderStatus ||
+          live.status !== expected.status
         )
           throw new Error(
             "The assigned attachment changed during verification.",

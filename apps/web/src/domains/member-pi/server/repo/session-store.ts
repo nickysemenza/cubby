@@ -11,7 +11,7 @@ import {
   memberPiMessage,
 } from "@cubby/schemas/member-pi";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
@@ -118,27 +118,48 @@ export async function appendPiMessages(
   messages: readonly Pick<MemberPiMessage, "role" | "text">[],
 ) {
   if (!messages.length) return;
-  const at = new Date().toISOString();
-  await insertOperation(
-    getDb(db),
-    messages.map((message, index) => {
-      const id = crypto.randomUUID();
-      return {
-        runId,
-        operationId: `member-pi-message:${id}`,
-        kind: MESSAGE,
-        inputFingerprint: id,
-        state: "completed" as const,
-        result: {
-          id,
-          role: message.role,
-          text: message.text.slice(0, 20_000),
-          at,
-          seq: index,
-        },
-      };
-    }),
-  );
+  await withTransactionDatabase(db, async (tx) => {
+    const client = getDb(tx);
+    // Use the same Run lock as insertOperation, held through the transcript write.
+    await client
+      .select({ id: run.id })
+      .from(run)
+      .where(eq(run.id, runId))
+      .for("no key update");
+    const [tail] = await client
+      .select({ result: runOperation.result })
+      .from(runOperation)
+      .where(and(eq(runOperation.runId, runId), eq(runOperation.kind, MESSAGE)))
+      .orderBy(
+        desc(sql`${runOperation.result}->>'at'`),
+        desc(sql`(${runOperation.result}->>'seq')::int`),
+      )
+      .limit(1);
+    const last = storedMessage.safeParse(tail?.result).data;
+    const now = new Date().toISOString();
+    const at = last && last.at >= now ? last.at : now;
+    const start = last?.at === at ? last.seq + 1 : 0;
+    await insertOperation(
+      client,
+      messages.map((message, index) => {
+        const id = crypto.randomUUID();
+        return {
+          runId,
+          operationId: `member-pi-message:${id}`,
+          kind: MESSAGE,
+          inputFingerprint: id,
+          state: "completed" as const,
+          result: {
+            id,
+            role: message.role,
+            text: message.text.slice(0, 20_000),
+            at,
+            seq: start + index,
+          },
+        };
+      }),
+    );
+  });
 }
 
 export async function readPiMessages(

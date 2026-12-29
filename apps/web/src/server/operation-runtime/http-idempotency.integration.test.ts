@@ -509,60 +509,75 @@ describe("HTTP browser mutation idempotency (E1-HTTP)", () => {
     }
   });
 
-  it("skips duplicate post-commit calendar invalidation on receipt replay", async () => {
-    const { shortcode: purchaseId, uuid: purchaseUuid } =
-      await createSyntheticPurchase();
-    const markCalendarDirty = vi.fn();
-    const noopSpan: AppSpan = {
-      isRecording: false,
-      setAttribute: () => undefined,
-      setAttributes: () => undefined,
-      setError: () => undefined,
-      recordException: () => undefined,
-    };
-    const executor = createOperationExecutor({
-      observe: (_def, _obs, run) => run(noopSpan),
-      markCalendarDirty,
-      recordDatabaseWrite: async () => undefined,
-    });
-
-    const attemptId = `e1-http-no-dup-effects-${crypto.randomUUID()}`;
-    const updateInput = {
-      action: "update" as const,
-      entity: "purchase" as const,
-      id: purchaseId,
-      data: { notes: "Single side-effect commit" },
-    };
-
-    const runOnce = () =>
-      executor({
-        operation: "entity.mutate",
-        type: "mutation",
-        input: updateInput,
-        inputSchema: entityBrowserMutationCommandSchema,
-        outputSchema: entityBrowserMutationResultSchema,
-        request: {
-          principal: makeBrowserPrincipal(ctx.actor.userId),
-          headers: new Headers({ "idempotency-key": attemptId }),
-          signal: new AbortController().signal,
-        },
-        run: async (context, input) =>
-          entityBrowserMutationResultSchema.parse(
-            await executeEntity(context, input),
-          ),
+  it.each([false, true])(
+    "marks the calendar once per receipt with cancellation set to %s",
+    async (cancel) => {
+      const { shortcode: purchaseId, uuid: purchaseUuid } =
+        await createSyntheticPurchase();
+      const markCalendarDirty = vi.fn();
+      const noopSpan: AppSpan = {
+        isRecording: false,
+        setAttribute: () => undefined,
+        setAttributes: () => undefined,
+        setError: () => undefined,
+        recordException: () => undefined,
+      };
+      const executor = createOperationExecutor({
+        observe: (_def, _obs, run) => run(noopSpan),
+        markCalendarDirty,
+        recordDatabaseWrite: async () => undefined,
       });
 
-    const first = await runOnce();
-    expect(first.ok).toBe(true);
-    expect(markCalendarDirty).toHaveBeenCalledTimes(1);
+      const attemptId = `e1-http-no-dup-effects-${crypto.randomUUID()}`;
+      const updateInput = {
+        action: "update" as const,
+        entity: "purchase" as const,
+        id: purchaseId,
+        data: { notes: "Single side-effect commit" },
+      };
 
-    const replay = await runOnce();
-    expect(replay).toEqual(first);
-    // Replay must NOT re-trigger calendar projection invalidation or duplicate audit rows.
-    expect(markCalendarDirty).toHaveBeenCalledTimes(1);
-    expect(await receiptRowsFor(attemptId)).toHaveLength(1);
-    expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
-  });
+      const runOnce = (
+        controller = new AbortController(),
+        cancelAfterWrite = false,
+      ) =>
+        executor({
+          operation: "entity.mutate",
+          type: "mutation",
+          input: updateInput,
+          inputSchema: entityBrowserMutationCommandSchema,
+          outputSchema: entityBrowserMutationResultSchema,
+          request: {
+            principal: makeBrowserPrincipal(ctx.actor.userId),
+            headers: new Headers({ "idempotency-key": attemptId }),
+            signal: controller.signal,
+          },
+          run: async (context, input) => {
+            const result = entityBrowserMutationResultSchema.parse(
+              await executeEntity(context, input),
+            );
+            if (cancelAfterWrite) controller.abort();
+            return result;
+          },
+        });
+
+      const first = await runOnce(new AbortController(), cancel).then(
+        (result) => ({ result }),
+        (error: unknown) => ({ error }),
+      );
+      expect(first).toMatchObject(
+        cancel ? { error: { name: "AbortError" } } : { result: { ok: true } },
+      );
+      expect(markCalendarDirty).toHaveBeenCalledTimes(1);
+
+      const replay = await runOnce();
+      const succeeded = expect.objectContaining({ ok: true });
+      expect(replay).toEqual("result" in first ? first.result : succeeded);
+      // Replay must NOT re-trigger calendar projection invalidation or duplicate audit rows.
+      expect(markCalendarDirty).toHaveBeenCalledTimes(1);
+      expect(await receiptRowsFor(attemptId)).toHaveLength(1);
+      expect(await purchaseUpdateAuditRows(purchaseUuid)).toHaveLength(1);
+    },
+  );
 
   it("recovers end-to-end across a simulated browser restart using persisted localStorage", async () => {
     const { shortcode: purchaseId, uuid: purchaseUuid } =

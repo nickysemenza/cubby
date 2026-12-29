@@ -44,6 +44,8 @@ const settledDraft = z.object({
   ),
 });
 
+const MAX_ALLOCATION_ROWS = 50;
+
 const REFUSED = "These allocations cannot be saved.";
 
 const withKeys = (
@@ -121,23 +123,29 @@ function MatchStatementReview({
   // together and an idle dialog never re-renders on a fresh array.
   const draftKey = JSON.stringify({
     transactionId: selected?.id ?? IDLE_TRANSACTION,
-    allocations: rows.map(bare),
+    allocations: rows.length <= MAX_ALLOCATION_ROWS ? rows.map(bare) : [],
   });
   const [settledKey] = useDebouncedValue(draftKey, { wait: 250 });
   const settled = useMemo(
     () => settledDraft.parse(JSON.parse(settledKey)),
     [settledKey],
   );
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   // `queryOptions` parses its input, so it needs a well-formed code even while no entry is
   // chosen; the query waits until the debounced draft is the chosen entry's.
   const check = useQuery({
     ...purchaseOperations.checkSettlementAllocation.queryOptions(settled),
-    enabled: selected !== null && settled.transactionId === selected.id,
+    enabled:
+      selected !== null &&
+      rows.length <= MAX_ALLOCATION_ROWS &&
+      settled.transactionId === selected.id,
     placeholderData: keepPreviousData,
   });
 
-  const note = saveError ?? check.data?.reason;
+  const currentCheck =
+    draftKey === settledKey && check.isSuccess && !check.isPlaceholderData
+      ? check.data
+      : undefined;
   const choose = (candidate: SettlementCandidate) => {
     setSelected(candidate.transaction);
     setRows(withKeys(candidate.proposedAllocations));
@@ -149,31 +157,31 @@ function MatchStatementReview({
       ),
     );
   const saveAllocation = async () => {
-    if (!selected) return;
-    // Ask again with exactly what is typed now: the live check may lag a keystroke.
-    const latest = await queryClient.fetchQuery({
-      ...purchaseOperations.checkSettlementAllocation.queryOptions({
-        transactionId: selected.id,
-        allocations: rows.map(bare),
-      }),
-      staleTime: 0,
-    });
-    if (!latest.allocations) {
-      setSaveError(latest.reason ?? REFUSED);
+    if (
+      !selected ||
+      !currentCheck?.allocations ||
+      rows.length > MAX_ALLOCATION_ROWS
+    )
       return;
-    }
-    setSaveError(null);
+    setSaving(true);
     try {
+      const latest = await queryClient.fetchQuery({
+        ...purchaseOperations.checkSettlementAllocation.queryOptions({
+          transactionId: selected.id,
+          allocations: rows.map(bare),
+        }),
+        staleTime: 0,
+      });
+      if (!latest.allocations) throw new Error(latest.reason ?? REFUSED);
       await update.mutateAsync({
         transactionId: selected.id,
         priorAllocations: selected.allocations,
         allocations: latest.allocations,
       });
-    } catch (error) {
-      setSaveError(error instanceof Error ? error.message : String(error));
-      return;
+      onOpenChange(false);
+    } finally {
+      setSaving(false);
     }
-    onOpenChange(false);
   };
 
   return (
@@ -184,11 +192,12 @@ function MatchStatementReview({
       title="Match statement activity"
       description="Review unallocated charges and refunds near this order. Allocate the full statement amount across Purchases before saving."
       onCancel={() => onOpenChange(false)}
-      error={note}
+      error={currentCheck?.reason}
       primary={{
         label: "Save allocation",
         pending: update.isPending,
-        disabled: !selected || !check.data?.allocations,
+        disabled:
+          !currentCheck?.allocations || rows.length > MAX_ALLOCATION_ROWS,
         onClick: saveAllocation,
       }}
     >
@@ -203,7 +212,7 @@ function MatchStatementReview({
         <QueryError query={candidatesQuery} title="statement activity" />
       ) : null}
       {review?.message ? <Description>{review.message}</Description> : null}
-      <div className="@container">
+      <div className="@container" inert={saving}>
         <div
           className={
             selected ? "grid min-w-0 gap-5 @2xl:grid-cols-2" : "min-w-0"
@@ -227,10 +236,18 @@ function MatchStatementReview({
               <div className="text-sm font-medium">
                 Allocate {formatCurrency(selected.amount)}
               </div>
+              {check.isError && draftKey === settledKey ? (
+                <QueryError query={check} title="allocation check" />
+              ) : null}
+              {rows.length > MAX_ALLOCATION_ROWS ? (
+                <Description>
+                  Remove rows to use at most {MAX_ALLOCATION_ROWS} allocations.
+                </Description>
+              ) : null}
               {rows.map((row, index) => (
                 <div
                   key={row.key}
-                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,8rem)] gap-2"
+                  className="grid grid-cols-[minmax(0,1fr)_minmax(0,8rem)_auto] items-end gap-2"
                 >
                   <label
                     htmlFor={`purchase-${row.key}`}
@@ -265,17 +282,33 @@ function MatchStatementReview({
                       }
                     />
                   </label>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    aria-label={`Remove allocation ${index + 1}`}
+                    onClick={() =>
+                      setRows((current) =>
+                        current.filter(({ key }) => key !== row.key),
+                      )
+                    }
+                  >
+                    Remove
+                  </Button>
                 </div>
               ))}
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() =>
-                  setRows((current) => [
-                    ...current,
-                    ...withKeys([{ purchaseId: "", amount: "" }]),
-                  ])
-                }
+                disabled={rows.length >= MAX_ALLOCATION_ROWS}
+                onClick={() => {
+                  const [row] = withKeys([{ purchaseId: "", amount: "" }]);
+                  if (row)
+                    setRows((current) =>
+                      current.length >= MAX_ALLOCATION_ROWS
+                        ? current
+                        : [...current, row],
+                    );
+                }}
               >
                 Add Purchase
               </Button>

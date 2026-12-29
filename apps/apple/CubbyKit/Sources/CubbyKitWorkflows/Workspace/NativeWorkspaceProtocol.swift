@@ -96,6 +96,7 @@ public struct NativeWorkspacePolicy: Sendable {
                 items.append(URLQueryItem(name: key, value: value))
             }
             parts.queryItems = items
+            parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
             return parts.url!
         case .records(let path):
             var parts = URLComponents(

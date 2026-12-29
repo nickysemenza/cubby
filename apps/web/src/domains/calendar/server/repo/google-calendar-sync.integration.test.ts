@@ -1,6 +1,6 @@
 import type { CalendarEventItem } from "@cubby/schemas/calendar";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -9,19 +9,23 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { account } from "~/server/db/auth.schema";
 import {
   googleCalendarEvent,
+  googleCalendarOccurrence,
   googleCalendarSource,
   googleCalendarSync,
   googleCalendarSyncReceipt,
 } from "~/server/db/google-calendar-schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 
 import { getCalendarOverview, getCalendarRange } from "./calendar";
+import { loadCalendarEventItems } from "./calendar-events";
 import {
   type GoogleCalendarApiEvent,
   type GoogleCalendarClient,
   GoogleCalendarNotFoundError,
   GoogleCalendarSyncExpiredError,
 } from "./google-calendar-client";
+import { googleCalendarOperatorReport } from "./google-calendar-health";
 import {
   listGoogleCalendars,
   syncGoogleCalendars,
@@ -251,6 +255,11 @@ describe("Google Calendar sync", () => {
       .returning();
     return source!;
   };
+  const readStoredEvents = (sourceId: string) =>
+    getDb(ctx.db)
+      .select()
+      .from(googleCalendarEvent)
+      .where(eq(googleCalendarEvent.sourceId, sourceId));
   const scripted = (
     script: (cursor: {
       syncToken?: string | null;
@@ -466,6 +475,298 @@ describe("Google Calendar sync", () => {
         ([, title]) => title === "Synthetic bounded",
       ),
     ).toEqual([["2031-06-15", "Synthetic bounded"]]);
+  });
+
+  it("interprets offset-free event and exception times in their supplied zones", async () => {
+    const source = await connectSource();
+    const offsetFree = (
+      pair: { dateTime?: string; timeZone?: string } | undefined,
+    ) => ({ ...pair, dateTime: pair?.dateTime?.replace(/-08:00$/, "") });
+    const outcome = await syncGoogleCalendars(ctx.db, {
+      trigger: "manual",
+      now: new Date("2026-11-15T20:00:00Z"),
+      clientFor: async () =>
+        scripted(() =>
+          page(
+            [
+              {
+                ...master,
+                start: offsetFree(master.start),
+                end: offsetFree(master.end),
+              },
+              {
+                ...moved,
+                originalStartTime: offsetFree(moved.originalStartTime),
+              },
+            ],
+            { syncToken: "initial" },
+          ),
+        ),
+    });
+
+    expect(outcome.results[0]?.status).toBe("ok");
+    const held = await readStoredEvents(source.id);
+    expect(
+      held
+        .find((row) => row.remoteEventId === master.id)
+        ?.startAt?.toISOString(),
+    ).toBe("2026-11-02T18:00:00.000Z");
+    expect(
+      held.find((row) => row.remoteEventId === master.id)?.endAt?.toISOString(),
+    ).toBe("2026-11-02T18:30:00.000Z");
+    expect(
+      held
+        .find((row) => row.remoteEventId === moved.id)
+        ?.originalStartAt?.toISOString(),
+    ).toBe("2026-11-09T18:00:00.000Z");
+    expect(
+      events((await getCalendarRange(ctx.db, november)).items).map(
+        (event) => event.startDate,
+      ),
+    ).toEqual(["2026-11-02", "2026-11-10", "2026-11-16", "2026-11-23"]);
+  });
+
+  it("publishes a changed calendar timezone on an empty nonfinal page and resumes consistently", async () => {
+    const source = await connectSource();
+    const run = (script: Parameters<typeof scripted>[0]) =>
+      syncGoogleCalendars(ctx.db, {
+        trigger: "manual",
+        now: new Date("2026-11-15T20:00:00Z"),
+        clientFor: async () => scripted(script),
+      });
+    const weekly = {
+      ...master,
+      start: { dateTime: master.start!.dateTime },
+      end: { dateTime: master.end!.dateTime },
+      recurrence: ["RRULE:FREQ=WEEKLY"],
+    };
+    await run(() => page([weekly], { syncToken: "s1" }));
+
+    const partial = await run(({ pageToken }) => {
+      if (pageToken === "next") throw new Error("Synthetic next-page failure");
+      return {
+        ...page([], { pageToken: "next" }),
+        timeZone: "America/New_York",
+      };
+    });
+
+    expect(partial).toMatchObject({
+      changed: true,
+      results: [{ status: "error", eventsUpserted: 0 }],
+    });
+    const [state] = await getDb(ctx.db)
+      .select({
+        timeZone: googleCalendarSource.timeZone,
+        revision: googleCalendarSync.revision,
+      })
+      .from(googleCalendarSource)
+      .innerJoin(
+        googleCalendarSync,
+        eq(googleCalendarSync.sourceId, googleCalendarSource.id),
+      )
+      .where(eq(googleCalendarSource.id, source.id));
+    expect(state).toMatchObject({ timeZone: "America/New_York", revision: 2 });
+    const cached = await loadCalendarEventItems(ctx.db, november);
+    const outside = await loadCalendarEventItems(ctx.db, {
+      startDate: "2029-11-01",
+      endDateExclusive: "2029-12-01",
+    });
+    expect(cached[0]?.timeZone).toBe("America/New_York");
+    expect(outside[0]?.timeZone).toBe("America/New_York");
+    const resumed = await run((cursor) => {
+      expect(cursor).toEqual({ syncToken: "s1", pageToken: "next" });
+      return { ...page([], { syncToken: "s2" }), timeZone: null };
+    });
+    expect(resumed).toMatchObject({
+      changed: false,
+      results: [{ status: "ok" }],
+    });
+  });
+
+  it("reports committed incremental rows after a later fetch fails and resumes the saved cursor", async () => {
+    const source = await connectSource();
+    const run = (script: Parameters<typeof scripted>[0]) =>
+      syncGoogleCalendars(ctx.db, {
+        trigger: "manual",
+        now: new Date("2026-11-15T20:00:00Z"),
+        clientFor: async () => scripted(script),
+      });
+    await run(() => page([], { syncToken: "s1" }));
+    const failure = await run(({ pageToken }) => {
+      if (pageToken === "next") throw new Error("Synthetic upstream failure");
+      return page([single], { pageToken: "next" });
+    });
+    expect(failure).toMatchObject({
+      changed: true,
+      results: [{ status: "error", eventsUpserted: 1, eventsDeleted: 0 }],
+    });
+    expect(await readStoredEvents(source.id)).toMatchObject([
+      { remoteEventId: single.id },
+    ]);
+    const receipts = await getDb(ctx.db)
+      .select()
+      .from(googleCalendarSyncReceipt);
+    expect(receipts).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ status: "error", eventsUpserted: 1 }),
+      ]),
+    );
+    const retry = await run((cursor) => {
+      expect(cursor).toEqual({ syncToken: "s1", pageToken: "next" });
+      return page([], { syncToken: "s2" });
+    });
+    expect(retry.results).toMatchObject([{ status: "ok", eventsUpserted: 0 }]);
+    expect(await readStoredEvents(source.id)).toHaveLength(1);
+  });
+
+  it("restarts a pending full import only when explicitly requested", async () => {
+    const source = await connectSource();
+    let clock = Date.now();
+    const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    const run = (script: Parameters<typeof scripted>[0], full = false) =>
+      syncGoogleCalendars(ctx.db, {
+        trigger: "manual",
+        full,
+        budgetMs: 1_000,
+        clientFor: async () => scripted(script),
+      });
+    try {
+      const first = await run(() => {
+        clock += 2_000;
+        return page([single], { pageToken: "expired" });
+      });
+      expect(first.results).toMatchObject([
+        { status: "ok", errorCode: "partial" },
+      ]);
+
+      const normal = await run(({ pageToken }) => {
+        expect(pageToken).toBe("expired");
+        throw new Error("Synthetic invalid page cursor");
+      });
+      expect(normal.results).toMatchObject([{ status: "error" }]);
+
+      const restart = await run(({ pageToken }) => {
+        expect(pageToken).toBeNull();
+        return page([], { syncToken: "fresh" });
+      }, true);
+      expect(restart).toMatchObject({
+        changed: true,
+        results: [{ status: "ok" }],
+      });
+      expect(await readStoredEvents(source.id)).toEqual([]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("keeps committed results and primary failures when receipt storage rejects both writes", async () => {
+    const source = await connectSource();
+    await getDb(ctx.db).execute(sql`ALTER TABLE "GoogleCalendarSyncReceipt"
+      ADD CONSTRAINT "synthetic_receipt_rejection" CHECK (false) NOT VALID`);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const run = (script: Parameters<typeof scripted>[0]) =>
+        syncGoogleCalendars(ctx.db, {
+          trigger: "manual",
+          now: new Date("2026-11-15T20:00:00Z"),
+          clientFor: async () => scripted(script),
+        });
+      const committed = await run(() => page([single], { syncToken: "s1" }));
+      expect(committed).toMatchObject({
+        changed: true,
+        results: [{ status: "ok", eventsUpserted: 1 }],
+      });
+      expect(await readStoredEvents(source.id)).toHaveLength(1);
+
+      const failed = await run(() => {
+        throw new GoogleCalendarNotFoundError("Synthetic upstream failure");
+      });
+      expect(failed.results).toMatchObject([
+        { status: "error", errorCode: "calendar_unavailable" },
+      ]);
+      expect(
+        logged.mock.calls.filter((args) =>
+          JSON.stringify(args).includes("google_calendar_receipt_write_failed"),
+        ),
+      ).toHaveLength(2);
+    } finally {
+      await getDb(ctx.db).execute(sql`ALTER TABLE "GoogleCalendarSyncReceipt"
+        DROP CONSTRAINT "synthetic_receipt_rejection"`);
+      logged.mockRestore();
+    }
+  });
+
+  it("reads cached and on-demand events from the same generation during publication", async () => {
+    await connectSource();
+    const weekly = {
+      ...master,
+      recurrence: ["RRULE:FREQ=MONTHLY;BYMONTHDAY=1"],
+    };
+    const run = (
+      db: typeof ctx.db,
+      full: boolean,
+      events: GoogleCalendarApiEvent[],
+    ) =>
+      syncGoogleCalendars(db, {
+        trigger: "manual",
+        full,
+        now: new Date("2026-11-15T20:00:00Z"),
+        clientFor: async () =>
+          scripted(() => page(events, { syncToken: full ? "s2" : "s1" })),
+      });
+    await run(ctx.db, false, [weekly]);
+    const range = { startDate: "2028-12-01", endDateExclusive: "2029-02-01" };
+    const initial = await loadCalendarEventItems(ctx.db, range);
+    expect(initial.map((item) => item.startDate)).toEqual([
+      "2028-12-01",
+      "2029-01-01",
+    ]);
+
+    let reading: ReturnType<typeof loadCalendarEventItems> | undefined;
+    await withTransactionDatabase(ctx.db, async (writer) => {
+      await getDb(writer).execute(
+        sql`LOCK TABLE ${googleCalendarOccurrence} IN ACCESS EXCLUSIVE MODE`,
+      );
+      reading = loadCalendarEventItems(ctx.db, range);
+      await vi.waitFor(async () => {
+        const { rows } = await repositoryQueries(ctx.db).execute<{
+          locked: number;
+        }>(sql`
+          SELECT 1 AS locked FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND query LIKE '%from "GoogleCalendarOccurrence"%'
+            AND pid <> pg_backend_pid()
+        `);
+        expect(rows).toHaveLength(1);
+      });
+      await run(writer, true, []);
+    });
+    expect(await reading).toEqual(initial);
+    expect(await loadCalendarEventItems(ctx.db, range)).toEqual([]);
+  });
+
+  it("keeps an unrelated ungranted account from degrading a healthy source", async () => {
+    await connectSource();
+    const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic calendar member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: "synthetic-other-account",
+      providerId: "google",
+      userId: ctx.actor.userId,
+      scope: "openid email",
+      updatedAt: new Date(),
+    });
+    await syncGoogleCalendars(ctx.db, {
+      trigger: "manual",
+      clientFor: async () => scripted(() => page([], { syncToken: "s1" })),
+    });
+
+    const report = await googleCalendarOperatorReport(ctx.db, member.shortcode);
+    expect(report.operator?.health).toBe("ok");
   });
 
   it("keeps listGoogleCalendars strictly read-only", async () => {

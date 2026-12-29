@@ -5,6 +5,7 @@ import type { PgTable } from "drizzle-orm/pg-core";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { getRelationalDb } from "~/server/db/relational";
@@ -18,9 +19,15 @@ import {
   createIngredients,
   ingredientRef,
   makeRecipeInput,
+  makeCookbookExtraction,
 } from "~/server/testing/repo.fixtures";
 
-import { getRecipesForCosting, readRecipeById, upsertRecipe } from "./crud";
+import {
+  getRecipesForCosting,
+  readRecipeById,
+  upsertRecipe,
+  upsertCookbookRecipe,
+} from "./crud";
 import { RecipeCostingService } from "./recipe-costing";
 import { commitRecipeTotals } from "./totals";
 
@@ -57,6 +64,40 @@ describe("upsertRecipe", () => {
         },
       ],
     });
+
+  it("rejects duplicate cookbook source IDs and preserves both stored recipes", async () => {
+    const book = await insertFieldsFixture(ctx.db, "cookbook", {
+      name: "Synthetic cookbook",
+      rawJson: makeCookbookExtraction(),
+      sourceLabel: "synthetic.epub",
+    });
+    const db = getDb(ctx.db);
+    for (const name of ["Stored Soup", "Stored Stew"]) {
+      await insertFieldsFixture(ctx.db, "recipe", {
+        name,
+        cookbookId: book.id,
+        cookbookSourceRecipeId: "repeated-source-id",
+      });
+    }
+    await expect(
+      upsertCookbookRecipe(
+        getMockRecipeInput(),
+        {
+          id: book.id,
+          name: "Synthetic cookbook",
+          sourceRecipeId: "repeated-source-id",
+        },
+        ctx.db,
+        ctx.actor,
+      ),
+    ).rejects.toThrow("More than one live recipe matches");
+    const rows = await db
+      .select({ name: recipe.name })
+      .from(recipe)
+      .where(eq(recipe.cookbookId, book.id))
+      .orderBy(asc(recipe.name));
+    expect(rows).toEqual([{ name: "Stored Soup" }, { name: "Stored Stew" }]);
+  });
 
   it("can be called multiple times without conflicts", async () => {
     const firstRun = await upsertRecipe(

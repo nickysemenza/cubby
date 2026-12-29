@@ -55,6 +55,7 @@ export function productMedia({
   record,
   pendingImages,
   existingImages,
+  onDocumentsPendingChange,
 }: EntityEditorMediaInput): EntityEditorMediaOutput {
   const productId = productShortcode.safeParse(record?.id).data;
   const labelImages = z
@@ -102,7 +103,11 @@ export function productMedia({
         {productId && (
           <ProductNutritionEditImpact form={form} productId={productId} />
         )}
-        <ProductManualsField form={form} record={record} />
+        <ProductManualsField
+          form={form}
+          record={record}
+          onPendingChange={onDocumentsPendingChange}
+        />
       </Suspense>
     ),
   };

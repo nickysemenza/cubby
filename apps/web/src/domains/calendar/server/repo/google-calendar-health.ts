@@ -105,7 +105,8 @@ export async function googleCalendarOperatorReport(
     const granted = hasGoogleCalendarReadonlyScope(
       (row.scope ?? "").split(/[,\s]+/).filter(Boolean),
     );
-    if (!granted && sources.length) healths.push("warning");
+    if (!granted && sources.some(({ source }) => source.accountId === row.id))
+      healths.push("warning");
     return {
       entity: null,
       id: null,

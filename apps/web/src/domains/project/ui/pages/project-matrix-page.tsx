@@ -1,6 +1,6 @@
 import { COST_TYPE_LABELS, type CostType } from "@cubby/schemas/expense-fields";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import { FILTER_ANY, FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
   ProjectShortcode,
   SpendingCategoryShortcode,
@@ -23,7 +23,11 @@ import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { useTradeOptions } from "~/entity/presentation/trade-options";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatDecimal,
+} from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { DateDisplay } from "~/ui/data-ink/date-display";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
@@ -118,6 +122,7 @@ function ProjectMatrixSliceExpenses({
   projectById: ReadonlyMap<string, ProjectRow>;
 }) {
   const isUnassigned = columnKey === UNASSIGNED_COLUMN_KEY;
+  const unsupportedVendorSlice = isUnassigned && axis === "vendor";
 
   const filters = useMemo(() => {
     const next: Record<string, unknown> = {};
@@ -143,7 +148,8 @@ function ProjectMatrixSliceExpenses({
           }
           break;
         case "costType":
-          if (!isUnassigned) next.costType = [columnKey];
+          if (isUnassigned) next.costTypePresenceFilter = "none";
+          else next.costType = [columnKey];
           break;
       }
     }
@@ -159,10 +165,12 @@ function ProjectMatrixSliceExpenses({
   });
 
   const ledgerSearch = useMemo(() => {
-    // The matrix counts everyone, so the grand total opens on everyone.
+    // Match the drawer’s allocated project scope in the ledger.
     const search: Record<string, string> = { view: "table", filters: "none" };
     if (projectIds && projectIds.length > 0) {
       search.project = projectIds.join(",");
+    } else {
+      search.project = FILTER_ANY;
     }
     if (columnKey) {
       const value = isUnassigned ? FILTER_NONE : columnKey;
@@ -185,6 +193,13 @@ function ProjectMatrixSliceExpenses({
     return search;
   }, [axis, projectIds, columnKey, isUnassigned]);
 
+  if (unsupportedVendorSlice)
+    return (
+      <Description>
+        Drill-down for expenses with no vendor is unavailable.
+      </Description>
+    );
+
   const rows = query.data?.items;
   const totalCount = query.data?.meta.totalCount;
 
@@ -198,14 +213,16 @@ function ProjectMatrixSliceExpenses({
               : `${formatCount(totalCount)} matching ${totalCount === 1 ? "expense" : "expenses"}`
             : "Loading matching expenses…"}
         </Description>
-        <Link
-          to="/finance/expenses"
-          search={ledgerSearch}
-          className="inline-flex items-center gap-1 text-link hover:underline"
-        >
-          Open Ledger
-          <ExternalLinkIcon aria-hidden="true" className="size-3" />
-        </Link>
+        {!(isUnassigned && axis === "costType") && (
+          <Link
+            to="/finance/expenses"
+            search={ledgerSearch}
+            className="inline-flex items-center gap-1 text-link hover:underline"
+          >
+            Open Ledger
+            <ExternalLinkIcon aria-hidden="true" className="size-3" />
+          </Link>
+        )}
       </div>
 
       {query.isError && <QueryError query={query} />}
@@ -441,6 +458,16 @@ function ProjectMatrixWorkspace() {
       {
         key: "totals",
         label: "Project total ($)",
+        exportPinnedCell: (pinnedKey) =>
+          pinnedKey === "total"
+            ? formatDecimal(rollup.grandTotalCents / 100, 2).replace("−", "-")
+            : undefined,
+        exportCell: (columnKey) => {
+          const metric = rollup.columnTotals.get(columnKey);
+          if (!metric || (metric.netCents === 0 && metric.count === 0))
+            return "";
+          return formatDecimal(metric.netCents / 100, 2).replace("−", "-");
+        },
         pinnedCell: (pinnedKey) =>
           pinnedKey === "total"
             ? formatCurrency(rollup.grandTotalCents / 100, 0)

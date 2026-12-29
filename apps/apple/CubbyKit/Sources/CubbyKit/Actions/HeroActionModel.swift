@@ -25,6 +25,7 @@ public final class HeroActionModel: Identifiable {
     /// The (normalized) values the current `preview` was computed for. A preview is only the
     /// answer to the form as it stood then; it never vouches for later edits.
     private var previewValues: [String: JSONValue]?
+    @ObservationIgnored private var previewGeneration = 0
     /// Keys the person has set. A server default only fills a key that is not in here.
     private var edited: Set<String> = []
 
@@ -123,6 +124,7 @@ public final class HeroActionModel: Identifiable {
     public var canSubmit: Bool {
         guard !isRunning else { return false }
         if case .editField(let field) = plan.kind { return Self.isFilled(values[field]) }
+        if case .setField(let field, nil) = plan.kind { return Self.isFilled(values[field]) }
         guard case .operation(let operation) = plan.kind else { return true }
         if operation.preview != nil {
             guard let current = currentPreview else { return false }
@@ -144,15 +146,23 @@ public final class HeroActionModel: Identifiable {
     }
 
     public func refreshPreview() async {
+        previewGeneration += 1
+        let generation = previewGeneration
         let requested = normalizedValues
         do {
             let answer = try await runner.preview(
                 plan, on: entity, rowID: row.id, itemID: itemID, values: requested)
+            guard generation == previewGeneration, !Task.isCancelled, requested == normalizedValues else {
+                return
+            }
             preview = answer
             previewValues = requested
             previewError = nil
             if let answer { applyServerDefaults(from: answer) }
         } catch {
+            guard generation == previewGeneration, !Task.isCancelled, requested == normalizedValues else {
+                return
+            }
             // Never leave a previous answer standing for a form it was not computed for.
             preview = nil
             previewValues = nil

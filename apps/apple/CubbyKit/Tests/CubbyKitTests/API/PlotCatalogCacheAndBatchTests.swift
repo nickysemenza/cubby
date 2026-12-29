@@ -33,6 +33,41 @@ struct PlotCatalogCacheAndBatchTests {
     private static let sampleCatalogJSON =
         #"{"metrics":[{"id":"expense.spending_net","source":"expense","label":"Net spend","shortLabel":"Spend","domain":"finance","description":"","unit":"currency","missingPolicy":"zero","defaultAggregation":"sum","defaultChart":"bar","additive":true,"countNoun":["item","items"],"supportedGranularities":["day"],"supportedGroupBys":[],"supportedFilters":[],"requiresHealthAccess":false,"supportsCompare":true}],"presets":[],"healthAuthorized":true}"#
 
+    @Test func slowReadCannotOverwriteForcedRefresh() async throws {
+        let cache = PlotCatalogCache()
+        let stale = try JSONDecoder.cubby().decode(
+            PlotCatalogOutput.self, from: Data(Self.sampleCatalogJSON.utf8))
+        let latest = try JSONDecoder.cubby().decode(
+            PlotCatalogOutput.self, from: Data(#"{"metrics":[],"presets":[],"healthAuthorized":false}"#.utf8))
+        let gate = Gate()
+        let earlier = Task {
+            try await cache.load(for: nil) {
+                try await gate.pass()
+                return stale
+            }
+        }
+        await gate.arrivals()
+        defer { gate.open() }
+        _ = try await cache.load(for: nil, forceRefresh: true) { latest }
+        gate.open()
+        _ = try await earlier.value
+        let retained = try await cache.load(for: nil) { stale }
+        #expect(retained.healthAuthorized == false)
+    }
+
+    @Test func staleBatchSeedCannotOverwriteANewerStandaloneCatalog() async throws {
+        let cache = PlotCatalogCache()
+        let stale = try JSONDecoder.cubby().decode(
+            PlotCatalogOutput.self, from: Data(Self.sampleCatalogJSON.utf8))
+        let latest = try JSONDecoder.cubby().decode(
+            PlotCatalogOutput.self, from: Data(#"{"metrics":[],"presets":[],"healthAuthorized":false}"#.utf8))
+        let batchRevision = await cache.beginRead()
+        _ = try await cache.load(for: nil, forceRefresh: true) { latest }
+        await cache.seed(stale, for: nil, ifRevision: batchRevision)
+        let retained = try await cache.load(for: nil) { stale }
+        #expect(retained.healthAuthorized == false)
+    }
+
     @Test func plotCatalogCacheCoalescesInFlightHonorsTTLAndInvalidates() async throws {
         let clock = Mutex(ContinuousClock.now)
         let cache = PlotCatalogCache(ttl: .seconds(900), now: { clock.withLock { $0 } })

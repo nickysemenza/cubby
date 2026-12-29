@@ -531,8 +531,12 @@ fn is_better_candidate(
         return cand_rank > curr_rank;
     }
     if cand_rank == 1 {
-        return match (candidate.shortfall, current.shortfall) {
-            (Some(c), Some(cur)) => c < cur,
+        let fraction_short = |result: &WAvailabilityGroupResult| {
+            let need = result.need_value.filter(|need| *need > 0.0)?;
+            Some(result.shortfall? / need)
+        };
+        return match (fraction_short(candidate), fraction_short(current)) {
+            (Some(candidate), Some(current)) => candidate < current,
             _ => false,
         };
     }
@@ -707,6 +711,15 @@ fn fixed_ml(measure: &Measure) -> Option<f64> {
         .map(|converted| converted.value())
 }
 
+fn authored_unit_factor(from: &str, to: &str) -> Option<f64> {
+    let from = Measure::new(from, 1.0);
+    let to = Measure::new(to, 1.0);
+    if from.unit().normalize() == to.unit().normalize() {
+        return Some(1.0);
+    }
+    Some(fixed_ml(&from)? / positive(fixed_ml(&to)?)?)
+}
+
 /// Grams and milliliters in one basis unit. `None` where this ingredient's
 /// graph does not reach that kind: grams from a cup need a density.
 struct BasisScale {
@@ -876,32 +889,25 @@ struct Cluster<'a> {
     shelves: Vec<Shelf<'a>>,
 }
 
-impl<'a> Cluster<'a> {
-    /// The product whose label speaks for the size: the cheapest, else the
-    /// first linked.
-    fn lead(&self) -> Option<&Shelf<'a>> {
-        self.shelves
-            .iter()
-            .filter(|shelf| shelf.price.is_some())
-            .min_by(|left, right| {
-                left.price
-                    .unwrap_or(f64::INFINITY)
-                    .total_cmp(&right.price.unwrap_or(f64::INFINITY))
-            })
-            .or_else(|| self.shelves.first())
-    }
-
-    fn price(&self) -> Option<f64> {
-        self.lead()?.price
-    }
-
+impl Shelf<'_> {
     fn checkout(&self, quantity: f64) -> f64 {
-        match (self.lead(), self.price()) {
-            (Some(lead), Some(price)) => {
-                package_count_for(quantity, lead.basis_per_package) * price
-            }
-            _ => f64::INFINITY,
-        }
+        self.price.map_or(f64::INFINITY, |price| {
+            package_count_for(quantity, self.basis_per_package) * price
+        })
+    }
+}
+
+impl<'a> Cluster<'a> {
+    fn lead(&self, quantity: f64) -> Option<&Shelf<'a>> {
+        self.shelves.iter().min_by(|left, right| {
+            left.checkout(quantity)
+                .total_cmp(&right.checkout(quantity))
+                .then_with(|| {
+                    left.price
+                        .unwrap_or(f64::INFINITY)
+                        .total_cmp(&right.price.unwrap_or(f64::INFINITY))
+                })
+        })
     }
 }
 
@@ -999,20 +1005,30 @@ fn choose_package(
             }),
         }
     }
-    let size_of =
-        |cluster: &Cluster<'_>| cluster.lead().map_or_default(|lead| lead.basis_per_package);
-    let surplus = |cluster: &Cluster<'_>| {
-        let size = size_of(cluster);
+    let surplus = |shelf: &Shelf<'_>| {
+        let size = shelf.basis_per_package;
         (package_count_for(quantity, size) * size - quantity).max(0.0)
     };
-    let chosen = clusters.iter().min_by(|left, right| {
-        left.checkout(quantity)
-            .total_cmp(&right.checkout(quantity))
-            .then_with(|| surplus(left).total_cmp(&surplus(right)))
-            .then_with(|| right.shelves.len().cmp(&left.shelves.len()))
-            .then_with(|| size_of(right).total_cmp(&size_of(left)))
-    })?;
-    let lead = chosen.lead()?;
+    let ranked: Vec<_> = clusters
+        .iter()
+        .filter_map(|cluster| Some((cluster, cluster.lead(quantity)?)))
+        .collect();
+    let (chosen, lead) =
+        ranked
+            .iter()
+            .copied()
+            .min_by(|(left, left_lead), (right, right_lead)| {
+                left_lead
+                    .checkout(quantity)
+                    .total_cmp(&right_lead.checkout(quantity))
+                    .then_with(|| surplus(left_lead).total_cmp(&surplus(right_lead)))
+                    .then_with(|| right.shelves.len().cmp(&left.shelves.len()))
+                    .then_with(|| {
+                        right_lead
+                            .basis_per_package
+                            .total_cmp(&left_lead.basis_per_package)
+                    })
+            })?;
     // The lead's own evidence first, then the rest of its size.
     let labelled = || {
         std::iter::once(lead.label).chain(
@@ -1029,14 +1045,9 @@ fn choose_package(
         .or(authored_noun)
         .or_else(|| labelled().find_map(|label| label.titled.clone()));
     let mut other_sizes: Vec<WAmount> = Vec::new();
-    for cluster in &clusters {
-        if std::ptr::eq(cluster, chosen) {
-            continue;
-        }
-        if let Some(size) = cluster.lead().map(|other| other.label.size.clone())
-            && !other_sizes.contains(&size)
-        {
-            other_sizes.push(size);
+    for (cluster, other) in ranked {
+        if !std::ptr::eq(cluster, chosen) && !other_sizes.contains(&other.label.size) {
+            other_sizes.push(other.label.size.clone());
         }
     }
     let product_id = products
@@ -1049,7 +1060,7 @@ fn choose_package(
             basis_per_package: lead.basis_per_package,
             noun,
             product_id,
-            package_price: chosen.price().and_then(finite),
+            package_price: lead.price,
             other_sizes,
         },
         lead.label.system,
@@ -1455,7 +1466,7 @@ impl StockLedger {
         }
         // After drawing comparable stock, any remaining demand could use
         // some or all of an entry that could not be converted.
-        if most_wanted > COVERAGE_EPSILON {
+        if most_wanted > COVERAGE_EPSILON || evaluation.unresolved_positive_need {
             for stock in evaluation
                 .stock
                 .iter()
@@ -1519,6 +1530,7 @@ fn stock_sources(
 
 struct Evaluation {
     result: WAvailabilityGroupResult,
+    unresolved_positive_need: bool,
     need: Bounds,
     stock: Vec<StockEntry>,
 }
@@ -1562,7 +1574,10 @@ fn evaluate_against(
         match needs.first() {
             None => Basis::Unit(String::new()),
             Some(first) => {
-                if needs.iter().all(|n| n.amount.unit == first.amount.unit) {
+                if needs
+                    .iter()
+                    .all(|n| authored_unit_factor(&n.amount.unit, &first.amount.unit).is_some())
+                {
                     Basis::Unit(first.amount.unit.clone())
                 } else {
                     Basis::Incoherent
@@ -1577,6 +1592,13 @@ fn evaluate_against(
         .map(|(n, weight)| {
             let (low, high) = match (&basis, weight) {
                 (Basis::Weight(_), Some(weight)) => (weight.value(), weight.upper_value()),
+                (Basis::Unit(unit), _) => {
+                    let factor = authored_unit_factor(&n.amount.unit, unit).unwrap_or(f64::NAN);
+                    (
+                        n.amount.value * factor,
+                        n.amount.upper_value.map(|v| v * factor),
+                    )
+                }
                 _ => (n.amount.value, n.amount.upper_value),
             };
             let need_value = finite(low);
@@ -1594,7 +1616,14 @@ fn evaluate_against(
     let Bounds {
         least: need_total,
         most: need_upper_total,
-    } = combine_co_products(needs, &sources);
+    } = if matches!(basis, Basis::Incoherent) {
+        Bounds {
+            least: 0.0,
+            most: 0.0,
+        }
+    } else {
+        combine_co_products(needs, &sources)
+    };
 
     let any_entries = products.iter().any(|p| !p.on_hand.is_empty());
     // Only the stock that could remain can rule out a mandatory purchase.
@@ -1611,7 +1640,9 @@ fn evaluate_against(
                 Basis::Weight(_) => graphs
                     .product_weight(i, &on_hand.to_measure())
                     .map(|g| g.value()),
-                Basis::Unit(unit) => (on_hand.unit == *unit).then_some(on_hand.value),
+                Basis::Unit(unit) => {
+                    authored_unit_factor(&on_hand.unit, unit).map(|factor| on_hand.value * factor)
+                }
                 Basis::Incoherent => None,
             };
             let value = value.and_then(finite);
@@ -1633,6 +1664,13 @@ fn evaluate_against(
         }
     }
 
+    let unresolved_positive_need = matches!(basis, Basis::Incoherent)
+        && needs.iter().any(|need| {
+            [Some(need.amount.value), need.amount.upper_value]
+                .into_iter()
+                .flatten()
+                .any(|amount| amount.is_finite() && amount > 0.0)
+        });
     let mut sources = sources;
     let (status, basis_unit, need_value, have_value) = match &basis {
         Basis::Incoherent => {
@@ -1728,6 +1766,7 @@ fn evaluate_against(
     };
     Evaluation {
         result,
+        unresolved_positive_need,
         need: Bounds {
             least: need_total,
             most: need_upper_value.or(need_value).unwrap_or(need_upper_total),
@@ -1990,6 +2029,11 @@ pub fn convert_derived_needs(input: WDerivedNeedsInput) -> WDerivedNeedsResult {
             let measures = [item.amount.to_measure()];
             let weight = graphs.resolve(&measures, item.density_qualifier, MeasureKind::Weight)?;
             let cooked_lo = weight.measure.value();
+            if cooked_lo == 0.0 && item.amount.value == 0.0 && item.amount.upper_value.is_none() {
+                // A zero counterpart follows the same derived source as its
+                // measured parts, without creating a positive stock claim.
+                return Some(WAmount::from(Measure::new("g", 0.0)));
+            }
             if !cooked_lo.is_finite() || cooked_lo <= 0.0 {
                 return None;
             }
@@ -2169,6 +2213,96 @@ mod tests {
     /// A basis figure as the UI shows it in one display unit.
     fn shown(basis_value: f64, unit: &WDisplayUnit) -> String {
         crate::format_display_quantity(basis_value * unit.per_basis, unit.unit.clone())
+    }
+
+    #[test]
+    fn clustered_package_selection_uses_checkout_and_the_winning_label() {
+        let result = eval(group(
+            "test",
+            false,
+            vec![need(100.0, "g", 0)],
+            vec![
+                listed(
+                    "smaller",
+                    "Synthetic 99 g",
+                    Some(1.0),
+                    vec![mapping(1.0, "each", 99.0, "g")],
+                ),
+                listed(
+                    "larger",
+                    "Synthetic 101 g",
+                    Some(1.10),
+                    vec![mapping(1.0, "each", 101.0, "g")],
+                ),
+            ],
+        ));
+        assert_eq!(package(&result).product_id.as_deref(), Some("larger"));
+        assert_eq!(package(&result).basis_per_package, 101.0);
+        assert_eq!(result.checkout_cost, Some(1.10));
+    }
+
+    #[test]
+    fn density_free_volume_stock_and_needs_share_an_authored_basis() {
+        let result = eval(group(
+            "test",
+            false,
+            vec![need(1.0, "cup", 0), need(15.0, "ml", 1)],
+            vec![product("volume", vec![], vec![amt(260.0, "ml")])],
+        ));
+        assert_eq!(result.basis_unit, "cup");
+        assert_eq!(result.status, WAvailabilityStatus::Ok);
+        assert!(close(result.need_value, 1.0634));
+        assert!(close(result.have_value, 1.099));
+    }
+
+    #[test]
+    fn short_alternates_rank_by_fraction_across_different_units() {
+        for (amount, available, unit) in [(2.0, 1.0, "cup"), (96.0, 48.0, "tsp")] {
+            let result = eval(WAvailabilityGroup {
+                alternates: vec![alternate(
+                    "alternative",
+                    vec![product("alt-stock", vec![], vec![amt(8.0, "g")])],
+                    vec![need(10.0, "g", 0)],
+                    vec![0],
+                )],
+                ..group(
+                    "test",
+                    false,
+                    vec![need(amount, unit, 0)],
+                    vec![product("primary-stock", vec![], vec![amt(available, unit)])],
+                )
+            });
+            assert_eq!(result.status, WAvailabilityStatus::Short);
+            assert_eq!(
+                result.satisfied_by_alternate_id.as_deref(),
+                Some("alternative")
+            );
+        }
+    }
+
+    #[test]
+    fn incomparable_negative_amount_cannot_cancel_possible_stock_claim() {
+        let stock = || product("shared", vec![], vec![amt(1.0, "each")]);
+        let results = evaluate_availability(WAvailabilityInput {
+            groups: vec![
+                scoped(group(
+                    "first",
+                    false,
+                    vec![need(1.0, "cup", 0), need(-3.0, "pinch", 0)],
+                    vec![stock()],
+                )),
+                scoped(group(
+                    "second",
+                    false,
+                    vec![need(1.0, "each", 1)],
+                    vec![stock()],
+                )),
+            ],
+        })
+        .groups;
+        assert_eq!(results[0].status, WAvailabilityStatus::Unconvertible);
+        assert_eq!(results[1].shortfall, Some(0.0));
+        assert_eq!(results[1].shortfall_upper, Some(1.0));
     }
 
     fn packages_to_buy(result: &WAvailabilityGroupResult) -> f64 {

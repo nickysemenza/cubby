@@ -104,11 +104,15 @@ const roundOrNull = (value: number | null): number | null =>
  */
 export const resolveProductPricing = (
   explicitPrice: number | null,
-  aggregate: PricingAggregate = EMPTY_AGGREGATE,
+  aggregate: PricingAggregate & {
+    derivedPrice?: number | null;
+  } = EMPTY_AGGREGATE,
 ): ProductPricing => {
   const derivedPrice = aggregate.service
     ? null
-    : roundOrNull(derivedPriceExact(aggregate));
+    : aggregate.derivedPrice === undefined
+      ? roundOrNull(derivedPriceExact(aggregate))
+      : aggregate.derivedPrice;
   const effectivePrice = aggregate.service
     ? null
     : (explicitPrice ?? derivedPrice);

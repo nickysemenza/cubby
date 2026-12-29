@@ -10,7 +10,12 @@ import {
 } from "@cubby/schemas/run-fields";
 import type { SweepStartInput } from "@cubby/schemas/sweep";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery, useQueryClient, useQueries } from "@tanstack/react-query";
+import {
+  skipToken,
+  useQuery,
+  useQueryClient,
+  useQueries,
+} from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { useState, useMemo, type ReactNode } from "react";
 import { z } from "zod";
@@ -247,9 +252,22 @@ export function FindSuggestionsDialog({
           ),
         }
       : null;
+  const estimateOptions =
+    open && input ? run.sweepEstimate.queryOptions(input) : undefined;
+  const estimateFn = estimateOptions?.queryFn;
   const estimate = useQuery({
-    ...run.sweepEstimate.queryOptions(input ?? { families: [] }),
-    enabled: open && input !== null,
+    queryKey: estimateOptions?.queryKey ?? ["sweepEstimate", "disabled"],
+    queryFn:
+      estimateOptions && estimateFn
+        ? (context) =>
+            estimateFn({ ...context, queryKey: estimateOptions.queryKey })
+        : skipToken,
+    meta: estimateOptions?.meta,
+    staleTime:
+      typeof estimateOptions?.staleTime === "function"
+        ? undefined
+        : estimateOptions?.staleTime,
+    gcTime: estimateOptions?.gcTime,
   });
 
   return (
@@ -329,8 +347,14 @@ export function FindSuggestionsDialog({
           </p>
           {estimate.error ? (
             <ErrorDisplay error={estimate.error} title="Sweep estimate" />
-          ) : input === null ? (
+          ) : families.size === 0 ? (
             <p className="text-muted-foreground">Choose at least one family.</p>
+          ) : !fieldsReady ? (
+            <p className="text-muted-foreground">
+              {metadata.error
+                ? "Decision fields unavailable."
+                : "Loading decision fields…"}
+            </p>
           ) : estimate.data ? (
             <ul aria-label="Sweep estimate" className="grid grid-cols-3 gap-2">
               {estimate.data.families.map((row) => (

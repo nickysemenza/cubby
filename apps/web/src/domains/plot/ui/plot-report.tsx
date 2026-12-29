@@ -117,6 +117,7 @@ export function PlotReport({
         id === "festival-activity" ? id : "sleep-after-concerts",
         effectiveDateFrom,
         effectiveDateTo,
+        true,
       ),
       member: effectiveMember,
     }),

@@ -35,6 +35,7 @@ final class CaptureModel {
     private(set) var seenBins: Set<LocationCode> = []
     private(set) var missingError: String?
     private var tree: LocationTree?
+    private var selectionGeneration = 0
 
     private let client: CubbyClient
 
@@ -52,14 +53,29 @@ final class CaptureModel {
     }
 
     func select(_ location: LocationOption?) {
-        session.location = location?.id
+        setLocation(location?.id)
+    }
+
+    private func setLocation(_ id: LocationCode?) {
+        guard id != session.location else { return }
+        session.location = id
+        resetMissingReview()
+    }
+
+    private func resetMissingReview() {
+        selectionGeneration += 1
         seenBins.removeAll()
         missingBins = nil
+        missingError = nil
+        checkingMissing = false
     }
 
     /// Selects by shortcode (deep links, intents). Unknown ids leave the selection alone.
-    func select(id: LocationCode) {
-        if let option = locations.first(where: { $0.id == id }) { select(option) }
+    @discardableResult
+    func select(id: LocationCode) -> Bool {
+        guard tree?[id] != nil || locations.contains(where: { $0.id == id }) else { return false }
+        setLocation(id)
+        return true
     }
 
     func loadLocations() async {
@@ -67,15 +83,23 @@ final class CaptureModel {
         loadingLocations = true
         defer { loadingLocations = false }
         do {
-            let page = try await client.locationOptions(page: 1, pageSize: 200)
-            locations = page.items.map {
+            let loadedTree = try await client.locationTree()
+            try Task.checkCancellation()
+            tree = loadedTree
+            let previous = session.location
+            session.restoreLocation { loadedTree[$0] != nil }
+            if session.location != previous { resetMissingReview() }
+
+            let options = try await ListPage<LocationChoice>.collectAll { [client] page, size in
+                try await client.locationOptions(page: page, pageSize: size)
+            }
+            try Task.checkCancellation()
+            locations = options.map {
                 LocationOption(id: $0.id, name: $0.name, path: $0.parentName, imageURL: $0.imageURL)
             }
-            let loadedTree = try await client.locationTree()
-            tree = loadedTree
-            session.restoreLocation { loadedTree[$0] != nil }
             locationError = nil
         } catch {
+            guard !error.isCancellation else { return }
             locationError = error.userMessage
             Diagnostics.report(error, context: "capture.locations")
         }
@@ -93,7 +117,7 @@ final class CaptureModel {
                 missingBins = nil
                 return
             }
-            select(LocationOption(id: LocationCode(label.code), name: label.code, path: nil, imageURL: nil))
+            setLocation(code)
             return
         }
         session.submit(value)
@@ -106,11 +130,17 @@ final class CaptureModel {
 
     /// Absence is reviewed only after the person closes the sweep explicitly.
     func checkMissing() async {
-        guard let anchor = session.location else { return }
+        guard let anchor = session.location, !checkingMissing else { return }
+        let generation = selectionGeneration
+        missingBins = nil
+        missingError = nil
         checkingMissing = true
-        defer { checkingMissing = false }
+        defer {
+            if selectionGeneration == generation { checkingMissing = false }
+        }
         do {
             let fresh = try await client.locationTree()
+            guard !Task.isCancelled, selectionGeneration == generation else { return }
             tree = fresh
             let children = fresh[anchor]?.childNodes ?? []
             missingBins = try children.filter { child in
@@ -123,33 +153,43 @@ final class CaptureModel {
             }
             missingError = nil
         } catch {
+            guard !error.isCancellation, selectionGeneration == generation else { return }
             Diagnostics.report(error, context: "capture.checkMissing")
             missingError = error.userMessage
         }
     }
 
     func moveMissing(_ id: LocationCode, to parent: LocationCode) async {
-        guard let anchor = session.location, parent != anchor, id != parent else { return }
+        guard let anchor = session.location, parent != anchor, id != parent,
+            missingBins?.contains(where: { $0.id == id }) == true
+        else { return }
+        let generation = selectionGeneration
         do {
             _ = try await client.bulkUpdate(
                 EntityCatalog[.location], ids: [id.rawValue],
                 data: ["parentId": .string(parent.rawValue)])
+            guard generation == selectionGeneration else { return }
             missingBins?.removeAll { $0.id == id }
-            tree = try await client.locationTree()
+            let fresh = try await client.locationTree()
+            guard generation == selectionGeneration else { return }
+            tree = fresh
             missingError = nil
         } catch {
             Diagnostics.report(error, context: "capture.moveMissing")
-            missingError = error.userMessage
+            if generation == selectionGeneration { missingError = error.userMessage }
         }
     }
 
     func sendMissingToUnknown(_ id: LocationCode) async {
+        guard missingBins?.contains(where: { $0.id == id }) == true else { return }
+        let generation = selectionGeneration
         do {
             let unknown = try await client.ensureGlobalUnknownLocation()
+            guard generation == selectionGeneration else { return }
             await moveMissing(id, to: unknown)
         } catch {
             Diagnostics.report(error, context: "capture.sendMissingToUnknown")
-            missingError = error.userMessage
+            if generation == selectionGeneration { missingError = error.userMessage }
         }
     }
 }

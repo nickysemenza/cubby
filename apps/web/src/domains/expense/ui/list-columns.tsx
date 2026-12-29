@@ -97,7 +97,9 @@ export function ExpenseLedgerSummary({
     ...expense.spendSummary.queryOptions(filters),
     placeholderData: keepPreviousData,
   });
-  const summary = summaryQuery.data;
+  const summary = summaryQuery.isPlaceholderData
+    ? undefined
+    : summaryQuery.data;
   const prefix =
     filters.projectId || filters.projectPresenceFilter ? "Allocated " : "";
   const money = (value: number | undefined) =>
@@ -105,7 +107,7 @@ export function ExpenseLedgerSummary({
       formatCurrency(value, 2, { fixedCents: true })
     ) : summaryQuery.isError ? (
       "Unavailable"
-    ) : summaryQuery.isPending ? (
+    ) : summaryQuery.isPending || summaryQuery.isPlaceholderData ? (
       <Skeleton className="inline-block h-3.5 w-14 align-middle" />
     ) : (
       "—"

@@ -705,6 +705,12 @@ public actor PhotoAnalysisStore {
         in db: Database, localIdentifier: String, modificationDate: Date?, perceptualHash: PerceptualHash64,
         revision: Int
     ) throws {
+        // A classification can arrive before the initial hash. Invalidate derived evidence
+        // only when there is a previously hashed asset and its modification date changes.
+        let changed = """
+            photo_analysis.perceptual_hash IS NOT NULL AND
+            photo_analysis.modification_date IS NOT excluded.modification_date
+            """
         try db.execute(
             sql: """
                 INSERT INTO photo_analysis (
@@ -714,7 +720,14 @@ public actor PhotoAnalysisStore {
                 ON CONFLICT(local_identifier) DO UPDATE SET
                   modification_date = excluded.modification_date,
                   perceptual_hash = excluded.perceptual_hash,
-                  hash_revision = excluded.hash_revision
+                  hash_revision = excluded.hash_revision,
+                  categories = CASE WHEN \(changed) THEN excluded.categories ELSE photo_analysis.categories END,
+                  top_labels = CASE WHEN \(changed) THEN excluded.top_labels ELSE photo_analysis.top_labels END,
+                  classify_version = CASE WHEN \(changed) THEN 0 ELSE photo_analysis.classify_version END,
+                  classify_ms = CASE WHEN \(changed) THEN NULL ELSE photo_analysis.classify_ms END,
+                  classified_at = CASE WHEN \(changed) THEN NULL ELSE photo_analysis.classified_at END,
+                  full_analysis = CASE WHEN \(changed) THEN NULL ELSE photo_analysis.full_analysis END,
+                  full_analysis_version = CASE WHEN \(changed) THEN NULL ELSE photo_analysis.full_analysis_version END
                 """,
             arguments: [
                 "id": localIdentifier,

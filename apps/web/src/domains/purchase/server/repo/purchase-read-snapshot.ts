@@ -37,7 +37,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { DERIVED_BROAD_ENTITY_ID } from "~/server/db/derived-write-schema";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
-import { uuidArrayParam } from "~/server/db/helpers/query";
+import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { related } from "~/server/db/helpers/related";
 import {
   financialTransaction,
@@ -45,6 +45,7 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { derivedSink } from "~/server/generic/derived/repo/compute";
+import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 
 /** Sentinel stored in `PurchaseReadSnapshot.reconciliationStatus` when `DataException` waives a paperwork mismatch. */
 export const WAIVED_RECONCILIATION_SENTINEL = "waived";
@@ -379,8 +380,47 @@ export async function refreshPurchaseReadSnapshots(
   `);
 }
 
+const assignmentChannel = sqlEnumConstant(
+  decisionChannel,
+  decisionChannel.enum.assignment,
+);
+const vendorAccountAssignment = sql`dec.channel = ${assignmentChannel} AND dec.slot = 'vendorAccountId'`;
+
+const purchasesForAssignmentSubjectsSql = (subjects: SQL) => sql`
+  SELECT DISTINCT o."purchaseId" AS id
+  FROM "SourceOrderObservation" o
+  WHERE o."purchaseId" IS NOT NULL
+    AND o."factKeys"[1] IN (
+      SELECT substring(assignments.subject FROM 15)
+      FROM (${subjects}) assignments
+      WHERE assignments.subject LIKE 'purchaseEvent:%'
+    )
+`;
+
+async function purchaseReadSnapshotPeers(
+  db: Database,
+  writes: readonly DerivedWrite[],
+  limit: number,
+): Promise<string[]> {
+  const decisions = writes.filter((write) => write.table === "Decision");
+  if (!decisions.length) return [];
+  const ids = decisions.flatMap((write) => write.ids);
+  const previous = decisions.flatMap((write) => write.previous?.subject ?? []);
+  const { rows } = await unwrapDb(db).execute<{ id: string }>(sql`
+    ${purchasesForAssignmentSubjectsSql(sql`
+      SELECT dec.subject FROM "Decision" dec
+      WHERE dec.id = ANY(${uuidArrayParam(ids)}) AND ${vendorAccountAssignment}
+      UNION
+      SELECT unnest(${textArrayParam(previous)})
+    `)}
+    LIMIT ${limit + 1}
+  `);
+  return rows.map((row) => row.id);
+}
+
 export const purchaseReadSnapshotSink = derivedSink({
   preparationBatchSize: 200,
+  peers: purchaseReadSnapshotPeers,
   prepare: async (_db, ids) => ids,
   publish: async (tx, ids) => {
     await refreshPurchaseReadSnapshots(tx, ids);
@@ -389,7 +429,7 @@ export const purchaseReadSnapshotSink = derivedSink({
 
 const PURCHASE_SNAPSHOT_DIRTY_COMPUTES = sql`
   'sweep:purchase.readSnapshot', 'purchase.readSnapshot',
-  'table:Purchase', 'table:Expense', 'table:EntityAttachment',
+  'table:Purchase', 'table:Expense', 'table:LedgerSourceClaim', 'table:EntityAttachment',
   'table:EntityLink', 'table:SourceOrderObservation',
   'table:FinancialTransactionAllocation', 'table:FinancialTransaction',
   'table:FinancialAccount', 'table:ShopOrder', 'table:Shipment',
@@ -459,6 +499,22 @@ export const dirtyPurchaseSnapshotIdsSql = (): SQL => sql`
   JOIN "Expense" e ON e.id = d."entityId"
   WHERE NOT (SELECT broad FROM is_broad)
     AND d.compute = 'table:Expense' AND e."purchaseId" IS NOT NULL
+  UNION
+  SELECT e."purchaseId"
+  FROM "DerivedDirtyTarget" d
+  JOIN "LedgerSourceClaim" claim ON claim.id = d."entityId"
+  JOIN "Expense" e ON e.id = claim."expenseId"
+  WHERE NOT (SELECT broad FROM is_broad)
+    AND d.compute = 'table:LedgerSourceClaim' AND e."purchaseId" IS NOT NULL
+  UNION
+  SELECT e."purchaseId"
+  FROM "DerivedDirtyTarget" d
+  CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'expenseId', '[]'::jsonb)) AS prior(id)
+  JOIN "Expense" e ON e.id = CASE
+    WHEN prior.id ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    THEN prior.id::uuid END
+  WHERE NOT (SELECT broad FROM is_broad)
+    AND d.compute = 'table:LedgerSourceClaim' AND e."purchaseId" IS NOT NULL
   UNION
   SELECT NULLIF(val, '')::uuid
   FROM "DerivedDirtyTarget" d
@@ -579,16 +635,24 @@ export const dirtyPurchaseSnapshotIdsSql = (): SQL => sql`
   WHERE NOT (SELECT broad FROM is_broad)
     AND d.compute = 'table:DataException' AND de."entityKind" = ${sqlEnumConstant(entitySchema, entitySchema.enum.purchase)}
   UNION
+  ${purchasesForAssignmentSubjectsSql(sql`
+    SELECT dec.subject
+    FROM "DerivedDirtyTarget" d
+    JOIN "Decision" dec ON dec.id = d."entityId"
+    WHERE NOT (SELECT broad FROM is_broad)
+      AND d.compute = 'table:Decision' AND ${vendorAccountAssignment}
+    UNION
+    SELECT prior.subject
+    FROM "DerivedDirtyTarget" d
+    CROSS JOIN LATERAL jsonb_array_elements_text(coalesce(d.previous->'subject', '[]'::jsonb)) AS prior(subject)
+    WHERE NOT (SELECT broad FROM is_broad) AND d.compute = 'table:Decision'
+  `)}
+  UNION
   SELECT o."purchaseId"
   FROM "DerivedDirtyTarget" d
-  JOIN "Decision" dec ON dec.id = d."entityId"
-  JOIN "SourceOrderObservation" o ON o."factKeys"[1] = substring(dec.subject FROM 15)
+  JOIN "SourceOrderObservation" o ON o."runId" = d."entityId"
   WHERE NOT (SELECT broad FROM is_broad)
-    AND d.compute = 'table:Decision'
-    AND dec.channel = ${sqlEnumConstant(decisionChannel, decisionChannel.enum.assignment)}
-    AND dec.slot = 'vendorAccountId'
-    AND dec.subject LIKE 'purchaseEvent:%'
-    AND o."purchaseId" IS NOT NULL
+    AND d.compute = 'table:Run' AND o."purchaseId" IS NOT NULL
   UNION
   SELECT p.id
   FROM "DerivedDirtyTarget" d

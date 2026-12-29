@@ -103,7 +103,7 @@ async function reapStaleRunsAndOrphanedEmails(
   const researchingCleared = (
     await q.execute<{ id: string; status: "completed" | "unsettled" }>(sql`
       WITH candidates AS (
-        SELECT "Email".id,
+        SELECT "Email".id, "Email"."runId", "Email"."updatedAt", "Email".checksum,
           (
             EXISTS (SELECT 1 FROM (${emailLinkedPurchaseEvidenceSql("ignore")}) linked)
             OR EXISTS (
@@ -142,6 +142,11 @@ async function reapStaleRunsAndOrphanedEmails(
           "updatedAt" = ${now.toISOString()}::timestamp
       FROM candidates
       WHERE target.id = candidates.id
+        AND ${notDeleted("target")}
+        AND target.status = ${"researching"}
+        AND target."runId" IS NOT DISTINCT FROM candidates."runId"
+        AND target."updatedAt" = candidates."updatedAt"
+        AND target.checksum IS NOT DISTINCT FROM candidates.checksum
       RETURNING target.id, target.status
     `)
   ).rows;
@@ -151,7 +156,7 @@ async function reapStaleRunsAndOrphanedEmails(
       WITH latest_outcome AS (
         SELECT DISTINCT ON (e.id)
           e.id,
-          e."runId" AS "runId",
+          e."runId" AS "runId", e."updatedAt", e.checksum,
           outcome.result #> '{mailOutcome,judgment}' AS judgment
         FROM "Email" e
         JOIN "Run" holder ON holder.id = e."runId"
@@ -168,7 +173,7 @@ async function reapStaleRunsAndOrphanedEmails(
         ORDER BY e.id, outcome."completedAt" DESC NULLS LAST, outcome.id DESC
       ),
       orphaned AS (
-        SELECT id, "runId"
+        SELECT id, "runId", "updatedAt", checksum
         FROM latest_outcome
         WHERE judgment->>'kind' = ${"unresolved"}
           AND judgment->>'category' = ${"source_held"}
@@ -181,6 +186,11 @@ async function reapStaleRunsAndOrphanedEmails(
             "updatedAt" = ${now.toISOString()}::timestamp
         FROM orphaned
         WHERE target.id = orphaned.id
+          AND ${notDeleted("target")}
+          AND target.status = ${"unsettled"}
+          AND target."runId" = orphaned."runId"
+          AND target."updatedAt" = orphaned."updatedAt"
+          AND target.checksum IS NOT DISTINCT FROM orphaned.checksum
         RETURNING target.id, orphaned."runId" AS "runId"
       )
       SELECT id, "runId" FROM released

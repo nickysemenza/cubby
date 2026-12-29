@@ -115,13 +115,12 @@ export async function handleR2EventNotifications(
         continue;
       }
       if (docKey) shouldSyncDocuments = true;
-      if (row.verifiedAt !== null && row.storageStatus !== "missing") {
-        message.ack();
-        continue;
+      if (row.verifiedAt === null || row.storageStatus === "missing") {
+        await ports.verifyImageRows(db, [row]);
+        wroteDatabase = true;
       }
-
-      await ports.verifyImageRows(db, [row]);
-      wroteDatabase = true;
+      // A retry may have already verified the row but failed to deliver extraction.
+      // The metadata publisher checks whether the current revision still needs work.
       await ports.publishImageMetadataExtraction(
         db,
         row.id,

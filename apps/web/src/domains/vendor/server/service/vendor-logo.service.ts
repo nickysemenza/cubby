@@ -13,6 +13,7 @@ import {
 } from "~/domains/image/server/repo/image-integrity";
 import {
   readVendor,
+  readVendorById,
   replaceVendorLogo,
 } from "~/domains/vendor/server/repo/vendor";
 import {
@@ -98,7 +99,7 @@ interface VendorLogoPorts<
   TEntityId,
 > extends VendorLogoCandidatePorts {
   contentTypeToExtension: typeof contentTypeToExtension;
-  deleteStoredObjects: typeof deleteStoredObjects;
+  deleteDetachedObjects: typeof deleteStoredObjects;
   deleteUploadedObject: typeof deleteS3Object;
   filenameForContentType: typeof filenameForContentType;
   generateImageKey: typeof generateImageKey;
@@ -106,15 +107,16 @@ interface VendorLogoPorts<
     database: TDatabase,
     id: VendorShortcode,
   ) => Promise<{ website: string | null } | null>;
+  readVendorById: (
+    database: TDatabase,
+    entityId: TEntityId,
+  ) => Promise<TOutput>;
   replaceVendorLogo: (
     database: TDatabase,
     input: VendorLogoReplacementInput,
     actor: TActor,
-  ) => Promise<{
-    output: TOutput;
-    entityId: TEntityId;
-    detachedImageKeys: string[];
-  }>;
+    storage: Parameters<typeof replaceVendorLogo>[3],
+  ) => Promise<TEntityId>;
   upload: typeof uploadToS3;
 }
 
@@ -259,8 +261,10 @@ async function fetchAndAttachVendorLogoWithPorts<
     contentType: candidate.inspected.contentType,
   });
 
+  let readyToCommit = false;
+  let entityId: TEntityId;
   try {
-    const result = await ports.replaceVendorLogo(
+    entityId = await ports.replaceVendorLogo(
       database,
       {
         id,
@@ -273,20 +277,27 @@ async function fetchAndAttachVendorLogoWithPorts<
         },
       },
       actor,
+      {
+        onReadyToCommit: () => {
+          readyToCommit = true;
+        },
+        deleteDetachedObjects: ports.deleteDetachedObjects,
+      },
     );
-    await ports.deleteStoredObjects(result.detachedImageKeys);
-    return { output: result.output, entityId: result.entityId };
   } catch (error) {
-    // SILENT: this is rollback for the `replaceVendorLogo` failure being
-    // rethrown below (`error`); losing the rollback itself only strands
-    // the uploaded R2 object, and must not replace the original failure.
-    await ports.deleteUploadedObject(key).catch((cleanupError) => {
-      log.error("Failed to roll back vendor logo object", {
-        error: cleanupError,
-      });
-    });
+    // A failed commit acknowledgment can leave the new object referenced.
+    if (!readyToCommit) {
+      try {
+        await ports.deleteUploadedObject(key);
+      } catch (cleanupError) {
+        log.error("Failed to roll back vendor logo object", {
+          error: cleanupError,
+        });
+      }
+    }
     throw error;
   }
+  return { output: await ports.readVendorById(database, entityId), entityId };
 }
 
 const productionVendorLogoPorts: VendorLogoPorts<
@@ -296,20 +307,21 @@ const productionVendorLogoPorts: VendorLogoPorts<
   VendorId
 > = {
   contentTypeToExtension,
-  deleteStoredObjects,
+  deleteDetachedObjects: deleteStoredObjects,
   deleteUploadedObject: deleteS3Object,
   discoverIcons: discoverHtmlIcons,
   fetchResponse: fetchExternalResponse,
   filenameForContentType,
   generateImageKey,
   getVendor: readVendor,
+  readVendorById,
   inspect: inspectImageFile,
   replaceVendorLogo,
   upload: uploadToS3,
 };
 
 /** Bind the logo workflow to real infrastructure or an explicit in-memory port. */
-function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
+export function createVendorLogoService<TDatabase, TActor, TOutput, TEntityId>(
   ports: VendorLogoPorts<TDatabase, TActor, TOutput, TEntityId>,
 ) {
   return {

@@ -382,7 +382,7 @@ export function moveImage(
       proposals.map((proposal) => proposal.groupKey),
       base,
     );
-    const sourceProduct = source ? toGroupInput(source).product : null;
+    const sourceProduct = source?.product;
     groups.push({
       groupKey,
       images: [{ id: imageId, purpose }],

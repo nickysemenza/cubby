@@ -203,6 +203,10 @@ public final class ReportBatchModel: PolledReadOwner {
     /// Reads the batch once without starting polling, or catches up if an entity mutation happened
     /// since the last load (used for closed-evidence batches on initial load and on return).
     public func loadOnce() async {
+        if isLoading {
+            await poll.waitForRead()
+            guard !Task.isCancelled, isLoaded || loadFailure == nil else { return }
+        }
         if isLoaded {
             guard !isCurrentForLatestMutation else { return }
             if let current = currentMutationRevision?() {
@@ -212,7 +216,6 @@ public final class ReportBatchModel: PolledReadOwner {
             }
             return
         }
-        guard !isLoading else { return }
         await refresh()
     }
 

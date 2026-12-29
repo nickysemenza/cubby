@@ -283,7 +283,8 @@ export function ProductOwnerEditor({
   const [saved, setSaved] = useState<{ owner: Owner; over: string } | null>(
     null,
   );
-  const published = JSON.stringify(current ?? null);
+  const published = JSON.stringify([id, current ?? null]);
+  if (saved && saved.over !== published) setSaved(null);
   const shown = saved?.over === published ? saved.owner : null;
   const row = children !== undefined;
   return (

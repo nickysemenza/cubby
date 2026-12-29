@@ -13,6 +13,7 @@ import {
   type ReleaseId,
   type ReleaseManifest,
 } from "../../src/domains/usda-release/release";
+import { holdLock } from "../dev-services/harness-lock";
 import { assembleFood } from "./assemble";
 import { stageRelease } from "./staging";
 
@@ -60,6 +61,52 @@ const stagedNutrient = z.object({
   nutrient_nbr: z.string().nullable(),
 });
 
+async function withReleaseLock(target: string, action: () => void) {
+  const release = await holdLock({
+    path: target,
+    label: "USDA release",
+    staleMs: 10_000,
+  });
+  try {
+    action();
+  } finally {
+    try {
+      await release();
+    } catch (error) {
+      process.emitWarning(
+        `Could not release the USDA build lock for ${target}: ${String(error)}`,
+      );
+    }
+  }
+}
+
+function recoverRelease(target: string, backup: string) {
+  if (!fs.existsSync(target) && fs.existsSync(backup)) {
+    fs.renameSync(backup, target);
+  }
+}
+
+function promoteRelease(staged: string, target: string, backup: string) {
+  const hasPrevious = fs.existsSync(target);
+  if (hasPrevious) fs.renameSync(target, backup);
+  try {
+    fs.renameSync(staged, target);
+  } catch (promotionError) {
+    if (hasPrevious) {
+      try {
+        fs.renameSync(backup, target);
+      } catch (restoreError) {
+        throw new AggregateError(
+          [promotionError, restoreError],
+          `Could not replace ${target} or restore it. Previous release is at ${backup}`,
+          { cause: restoreError },
+        );
+      }
+    }
+    throw promotionError;
+  }
+}
+
 /**
  * Build one USDA release from an FDC CSV download into gzipped NDJSON shards
  * plus `manifest.json` under `<outDir>/<release>/` (the R2 layout in
@@ -71,18 +118,36 @@ export async function buildRelease(
 ): Promise<BuildReleaseResult> {
   const log = options.log ?? (() => {});
   const foodsPerShard = options.foodsPerShard ?? FOODS_PER_SHARD;
-  const scratch = fs.mkdtempSync(
-    path.join(options.scratchDir ?? os.tmpdir(), "usda-release-"),
-  );
   fs.mkdirSync(options.outDir, { recursive: true });
+  const outDir = fs.realpathSync(options.outDir);
+  const target = path.join(outDir, options.release);
+  const backup = path.join(outDir, `.${options.release}-previous`);
+  await withReleaseLock(target, () => recoverRelease(target, backup));
+
   const staging = fs.mkdtempSync(
-    path.join(options.outDir, `.${options.release}-building-`),
+    path.join(outDir, `.${options.release}-building-`),
   );
-  const scratchFile = path.join(scratch, "stage.sqlite");
+  let scratch: string | undefined;
   let db: Database.Database | null = null;
   let reader: Database.Database | null = null;
+  let result: BuildReleaseResult;
+  const cleanupScratch = () => {
+    reader?.close();
+    reader = null;
+    db?.close();
+    db = null;
+    if (scratch !== undefined) {
+      fs.rmSync(scratch, { recursive: true, force: true });
+      scratch = undefined;
+    }
+  };
   try {
-    db = await stageRelease(options.csvDir, scratchFile, log);
+    scratch = fs.mkdtempSync(
+      path.join(options.scratchDir ?? os.tmpdir(), "usda-release-"),
+    );
+    const scratchFile = path.join(scratch, "stage.sqlite");
+    db = new Database(scratchFile);
+    await stageRelease(db, options.csvDir, log);
     reader = new Database(scratchFile, { readonly: true });
 
     const nutrientsOf = db.prepare(`
@@ -179,21 +244,50 @@ export async function buildRelease(
       `${JSON.stringify(manifest, null, 2)}\n`,
     );
 
-    const target = path.join(options.outDir, options.release);
-    fs.rmSync(target, { recursive: true, force: true });
-    fs.renameSync(path.join(staging, options.release), target);
-
-    return {
+    result = {
       manifest,
       lineCount,
       uncompressedBytes,
       gzipBytes,
       lineBytes: lineBytes.slice(0, lineCount),
     };
-  } finally {
-    reader?.close();
-    db?.close();
-    fs.rmSync(scratch, { recursive: true, force: true });
-    fs.rmSync(staging, { recursive: true, force: true });
+
+    cleanupScratch();
+    await withReleaseLock(target, () => {
+      recoverRelease(target, backup);
+      if (fs.existsSync(backup)) {
+        // A prior promotion committed but did not retire its backup.
+        fs.renameSync(backup, path.join(staging, "retired"));
+      }
+      promoteRelease(path.join(staging, options.release), target, backup);
+      try {
+        if (fs.existsSync(backup))
+          fs.renameSync(backup, path.join(staging, "previous"));
+      } catch (error) {
+        process.emitWarning(
+          `Published ${target}. Could not retire backup ${backup}: ${String(error)}`,
+        );
+      }
+    });
+  } catch (buildError) {
+    try {
+      cleanupScratch();
+      fs.rmSync(staging, { recursive: true, force: true });
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [buildError, cleanupError],
+        `USDA release build and cleanup failed: ${String(buildError)}`,
+        { cause: cleanupError },
+      );
+    }
+    throw buildError;
   }
+  try {
+    fs.rmSync(staging, { recursive: true, force: true });
+  } catch (error) {
+    process.emitWarning(
+      `Published ${target}. Could not clean staging ${staging}: ${String(error)}`,
+    );
+  }
+  return result;
 }

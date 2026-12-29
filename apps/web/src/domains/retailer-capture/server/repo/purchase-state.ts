@@ -270,6 +270,7 @@ export async function readPurchaseStates(
         .orderBy(
           sourceOrderObservation.purchaseId,
           desc(sourceOrderObservation.createdAt),
+          desc(sourceOrderObservation.id),
         ),
       q
         .selectDistinct({ purchaseId: sourceOrderObservation.purchaseId })

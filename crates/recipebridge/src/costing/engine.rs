@@ -824,7 +824,7 @@ impl<'a> Engine<'a> {
     fn subrecipe_yield_unit_mismatch_for_row(&self, p: &Planned<'_, '_>) -> bool {
         if p.resolved.kind != WRowKind::Recipe
             || p.measures.is_empty()
-            || has_positive_batch_measure(&p.measures)
+            || (has_positive_batch_measure(&p.measures) && p.extra_measures.is_empty())
             || self.subrecipe_lacks_weight_yield_for_row(p)
         {
             return false;
@@ -838,18 +838,23 @@ impl<'a> Engine<'a> {
         }
         let pairs = yield_mappings(&yields);
         let graph = make_graph(&pairs);
-        resolve_on_graph(
-            &p.measures,
-            p.resolved.effective_density_qualifier(),
-            &graph,
-            MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
-        )
-        .is_none()
+        let qualifier = p.resolved.effective_density_qualifier();
+        std::iter::once(p.measures.as_slice())
+            .chain(p.extra_measures.iter().map(std::slice::from_ref))
+            .any(|part| {
+                resolve_on_graph(
+                    part,
+                    qualifier,
+                    &graph,
+                    MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
+                )
+                .is_none()
+            })
     }
 
     fn unavailable_reason_for_row(&self, p: &Planned<'_, '_>) -> WUnavailableReason {
         if p.resolved.kind == WRowKind::Recipe
-            && !has_positive_batch_measure(&p.measures)
+            && (!has_positive_batch_measure(&p.measures) || !p.extra_measures.is_empty())
             && (self
                 .recipe(&p.resolved.target_id)
                 .is_some_and(|recipe| usable_yield_measures(recipe).is_empty())
@@ -1118,18 +1123,22 @@ impl<'a> Engine<'a> {
     /// is one physical quantity). Per-target failures simply drop that nutrient.
     fn sub_recipe_measures(
         &self,
-        amounts: &[Measure],
+        parts: &[&[Measure]],
         qualifier: Option<DensityQualifier>,
         sub: &SubRecipePairs,
         graph: &ingredient::unit::MeasureGraph,
     ) -> Trio {
-        let conv = |kind| resolve_on_graph(amounts, qualifier, graph, kind);
+        let conv = |kind: MeasureKind| {
+            sum_parts(parts.iter().map(|amounts| {
+                resolve_on_graph(amounts, qualifier, graph, kind.clone()).map(MeasureVal::from)
+            }))
+        };
         // A mean survives only an exact share of the batch.
         let batches = conv(MeasureKind::Other(FULL_RECIPE_UNIT.to_string()))
-            .filter(|share| share.measure.upper_value().is_none())
-            .map(|share| share.measure.value());
+            .filter(|share| share.upper.is_none())
+            .map(|share| share.value);
         let resolved = self.targets.iter().map(|target| {
-            let value = conv(target.kind.clone()).map(MeasureVal::from)?;
+            let value = conv(target.kind.clone())?;
             let totals = sub.nutrients.iter().find(|n| n.code == target.code)?;
             let mut alternatives = totals.alternatives.clone();
             alternatives.mean = alternatives
@@ -1140,12 +1149,8 @@ impl<'a> Engine<'a> {
         });
         let (nutrients, calorie_steps) = self.nutrient_entries(resolved);
         Trio {
-            price: conv(MeasureKind::Money)
-                .map(MeasureVal::from)
-                .ok_or_else(|| "Error converting to money".to_string()),
-            gram: conv(MeasureKind::Weight)
-                .map(MeasureVal::from)
-                .ok_or_else(|| "Error converting to weight".to_string()),
+            price: conv(MeasureKind::Money).ok_or_else(|| "Error converting to money".to_string()),
+            gram: conv(MeasureKind::Weight).ok_or_else(|| "Error converting to weight".to_string()),
             nutrients,
             unresolved_alternatives: sub.unresolved_alternatives.clone(),
             calorie_steps,
@@ -1318,9 +1323,14 @@ impl<'a> Engine<'a> {
             upper: span.range_upper(),
             sibling_steps: measured
                 .iter()
-                .filter(|m| m.product.id != span.lower_id)
                 .filter_map(|m| m.gram.as_ref())
-                .flat_map(|gram| gram.steps.iter().cloned())
+                .flat_map(|gram| {
+                    gram.steps
+                        .iter()
+                        .filter(|_| !std::ptr::eq(gram, span.lower))
+                        .chain(&gram.sibling_steps)
+                        .cloned()
+                })
                 .collect(),
             alternatives,
             ..span.lower.clone()
@@ -1518,6 +1528,9 @@ impl<'a> Engine<'a> {
                 let mut nutrients = source.nutrients;
                 if let Ok(entries) = &mut nutrients {
                     entries.retain(|entry| !opted_out_nutrient_codes.contains(&entry.code));
+                    if entries.is_empty() {
+                        nutrients = Err("No nutrient conversions succeeded".to_string());
+                    }
                 }
                 Trio {
                     price,
@@ -1583,6 +1596,9 @@ impl<'a> Engine<'a> {
             };
         }
         let qualifier = p.resolved.effective_density_qualifier();
+        let parts: Vec<&[Measure]> = std::iter::once(measures.as_slice())
+            .chain(p.extra_measures.iter().map(std::slice::from_ref))
+            .collect();
         let (trio, propagated, propagated_nutrient_codes) = match p.resolved.kind {
             WRowKind::Recipe => {
                 let allow_batch_without_yield = has_positive_batch_measure(measures);
@@ -1596,18 +1612,21 @@ impl<'a> Engine<'a> {
                 ) {
                     Some(sub) => {
                         let graph = make_graph(&sub.pairs);
-                        let mut trio = self.sub_recipe_measures(measures, qualifier, &sub, &graph);
+                        let mut trio = self.sub_recipe_measures(&parts, qualifier, &sub, &graph);
                         if trio.gram.is_err()
                             && let Some((w_lo, w_hi)) = sub.fallback_batch_weight
-                            && let Some(batch_res) = resolve_on_graph(
-                                measures,
-                                qualifier,
-                                &graph,
-                                MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
-                            )
+                            && let Some(batch_res) = sum_parts(parts.iter().map(|amounts| {
+                                resolve_on_graph(
+                                    amounts,
+                                    qualifier,
+                                    &graph,
+                                    MeasureKind::Other(FULL_RECIPE_UNIT.to_string()),
+                                )
+                                .map(MeasureVal::from)
+                            }))
                         {
-                            let b_lo = batch_res.measure.value();
-                            let b_hi = batch_res.measure.upper_value();
+                            let b_lo = batch_res.value;
+                            let b_hi = batch_res.upper;
                             let lo = b_lo * w_lo;
                             if lo.is_finite() {
                                 let hi = match (b_hi, w_hi) {
@@ -1628,7 +1647,7 @@ impl<'a> Engine<'a> {
                                     unit: "g".to_string(),
                                     upper: hi,
                                     steps,
-                                    sibling_steps: Vec::new(),
+                                    sibling_steps: batch_res.sibling_steps,
                                     alternatives: AlternativeEvidence::default(),
                                 });
                                 trio.used_raw_weight_fallback = true;
@@ -1654,9 +1673,6 @@ impl<'a> Engine<'a> {
                 }
             }
             WRowKind::Ingredient => {
-                let parts: Vec<&[Measure]> = std::iter::once(measures.as_slice())
-                    .chain(p.extra_measures.iter().map(std::slice::from_ref))
-                    .collect();
                 let trio = self.ingredient_measures(&parts, qualifier, self.line_ctx(p));
                 (trio, WRowMissing::default(), HashSet::new())
             }

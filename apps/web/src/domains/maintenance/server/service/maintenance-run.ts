@@ -38,7 +38,6 @@ import {
 import { refreshStaleMailKeysPage } from "~/domains/purchase-import/server/repo/mail-rule-evidence";
 import type { StepDriversFor } from "~/domains/run/server/service/run-step-registry";
 import {
-  pageRetryRefs,
   type StepContext,
   type StepDriver,
 } from "~/domains/run/server/service/step-driver";
@@ -223,19 +222,50 @@ function exifStep(
     },
     page: async (context) => {
       const { db, step } = context;
-      const retried = await pageRetryRefs(context, pageSize, async (refs) => {
+      const retryRefs = step.meta?.retryRefs ?? [];
+      if (context.retrying || retryRefs.length > 0) {
+        const refs = retryRefs.slice(0, pageSize);
         const ids = refs.flatMap((ref) =>
           ref.startsWith("image:")
             ? [imageId.parse(ref.slice("image:".length))]
             : [],
         );
-        const readmitted = await clearImageMetadataOutcomes(db, ids);
-        const counts = await extractImages(db, readmitted, ports);
-        // A ref someone else already re-admitted or fixed is not retried.
-        counts.delta.skipped += refs.length - readmitted.length;
-        return { delta: counts.delta, errors: counts.errors };
-      });
-      if (retried) return retried;
+        const counts = await extractImages(db, ids, ports, { readmit: true });
+        counts.delta.skipped += refs.length - ids.length;
+        const remaining = [
+          ...ids.slice(counts.processed).map(imageRef),
+          ...retryRefs.slice(refs.length),
+        ];
+        const previousRetries = step.meta?.detail?.exifGateRetries;
+        const retries = counts.gateBusy
+          ? (counts.processed > 0 || typeof previousRetries !== "number"
+              ? 0
+              : previousRetries) + 1
+          : 0;
+        if (retries > MAX_GATE_BUSY_RETRIES) {
+          const ref = remaining.shift();
+          counts.delta.failed += 1;
+          counts.errors.push(
+            failure(
+              "EXIF/GPS extraction deferred after repeated write-gate contention",
+              ref,
+            ),
+          );
+        }
+        return {
+          kind: "progress",
+          delta: counts.delta,
+          errors: counts.errors,
+          meta: {
+            retryRefs: remaining,
+            detail: {
+              exifGateRetries: retries > MAX_GATE_BUSY_RETRIES ? 0 : retries,
+            },
+          },
+          ...(counts.gateBusy && { waitSeconds: GATE_BUSY_WAIT_SECONDS }),
+          done: remaining.length === 0,
+        };
+      }
       const parsedCursor = z
         .object({
           createdAt: z.string(),
@@ -318,7 +348,7 @@ async function extractImages(
   db: Database,
   ids: readonly ImageId[],
   ports: MaintenancePorts,
-  options?: { deadline?: number },
+  options?: { deadline?: number; readmit?: boolean },
 ) {
   const delta = { done: 0, failed: 0, skipped: 0 };
   const errors: RunStepError[] = [];
@@ -332,6 +362,9 @@ async function extractImages(
     )
       break;
     try {
+      // Reopen one image at a time. A still-stale row can also be resumed
+      // after an admission succeeded but the extraction page did not finish.
+      if (options?.readmit) await clearImageMetadataOutcomes(db, [id]);
       const outcome = await extractAndStoreImageMetadata(
         db,
         id,
@@ -655,6 +688,7 @@ function originalDisposalStep(): StepDriver {
             {
               afterId: state.unrelatedAfter,
               retiredAfter: state.retiredAfter,
+              continueOnError: true,
             },
           ).then(
             (value) => ({ status: "fulfilled" as const, value }),
@@ -677,7 +711,7 @@ function originalDisposalStep(): StepDriver {
               db,
               productionOrderMailAttachmentStorage,
               new Date(),
-              { afterId: state.expiredAfter },
+              { afterId: state.expiredAfter, continueOnError: true },
             ).then(
               (value) => ({ status: "fulfilled" as const, value }),
               (reason: unknown) => ({ status: "rejected" as const, reason }),
@@ -687,11 +721,15 @@ function originalDisposalStep(): StepDriver {
         isHouseholdGateRefusal(expiredResult.reason);
       const gateBusy = unrelatedBusy || expiredBusy;
       const results = [unrelatedResult, expiredResult];
-      const errors = results.flatMap((result) =>
-        result.status === "rejected" && !isHouseholdGateRefusal(result.reason)
-          ? failuresOf(result.reason)
-          : [],
-      );
+      const errors = results.flatMap((result) => {
+        if (result.status === "fulfilled")
+          return "failures" in result.value
+            ? (result.value.failures ?? []).flatMap(failuresOf)
+            : [];
+        return isHouseholdGateRefusal(result.reason)
+          ? []
+          : failuresOf(result.reason);
+      });
       const doneCount = results.reduce(
         (total, result) =>
           total + (result.status === "fulfilled" ? result.value.cleared : 0),

@@ -238,6 +238,28 @@ function renderProducts(
   };
 }
 
+async function openLeafCorrection() {
+  const { inputs } = renderProducts(
+    { category: teaCategory },
+    {
+      "entity.mutate": ({ action, entity, id }) => ({
+        action,
+        entity,
+        item: { id },
+      }),
+    },
+  );
+  render(<Toaster />);
+  fireEvent.click(
+    await screen.findByRole("button", {
+      name: "More actions for Synthetic Leaf",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Correct tea" }));
+  const dialog = await screen.findByRole("dialog", { name: "Correct tea" });
+  return { dialog, inputs };
+}
+
 describe("Product rankings", () => {
   it("words the latest experience from the category's profile", async () => {
     renderProducts({ category: teaCategory });
@@ -419,46 +441,38 @@ describe("Product rankings", () => {
     );
   });
 
-  it("fixes only the changed facts of a Product, and can put them back", async () => {
-    const { inputs } = renderProducts(
-      { category: teaCategory },
-      {
-        "entity.mutate": ({ action, entity, id }) => ({
-          action,
-          entity,
-          item: { id },
-        }),
-      },
-    );
-    render(<Toaster />);
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: "More actions for Synthetic Leaf",
-      }),
-    );
-    fireEvent.click(
-      await screen.findByRole("menuitem", { name: "Correct tea" }),
-    );
-    const dialog = await screen.findByRole("dialog", { name: "Correct tea" });
+  it("corrects an attribute while preserving the other facts and withholds unsafe Undo", async () => {
+    const { dialog, inputs } = await openLeafCorrection();
     fireEvent.change(within(dialog).getByRole("textbox", { name: "Harvest" }), {
       target: { value: "2019" },
     });
     fireEvent.submit(dialog.querySelector("form")!);
-    await waitFor(() =>
-      expect(inputs("entity.mutate")[0]).toMatchObject({
-        action: "update",
-        id: teaA,
-        data: { attributes: { harvest: "2019", region: "North" } },
-      }),
-    );
-    expect(inputs("entity.mutate")[0]?.data).not.toHaveProperty("name");
+    await screen.findByText("Tea corrected");
+    expect(inputs("entity.mutate")).toHaveLength(1);
+    expect(inputs("entity.mutate")[0]).toMatchObject({
+      action: "update",
+      id: teaA,
+    });
+    expect(inputs("entity.mutate")[0]?.data).toEqual({
+      attributes: { harvest: "2019", region: "North" },
+    });
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  it("can undo a name-only correction without writing any attributes", async () => {
+    const { dialog, inputs } = await openLeafCorrection();
+    fireEvent.change(within(dialog).getByRole("textbox", { name: /^Tea/ }), {
+      target: { value: "Synthetic renamed leaf" },
+    });
+    fireEvent.submit(dialog.querySelector("form")!);
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
-    await waitFor(() =>
-      expect(inputs("entity.mutate")[1]).toMatchObject({
-        id: teaA,
-        data: { attributes: { region: "North" } },
-      }),
-    );
+    await screen.findByText("Correction undone");
+    expect(
+      inputs("entity.mutate").map(({ id, data }) => ({ id, data })),
+    ).toEqual([
+      { id: teaA, data: { name: "Synthetic renamed leaf" } },
+      { id: teaA, data: { name: "Synthetic Leaf" } },
+    ]);
   });
 
   it("offers any category, and a ready setup only until one uses it", async () => {

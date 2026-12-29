@@ -79,6 +79,7 @@ export async function lookupUPCitemdb(
         item.offers,
         item.title,
         runtime.decideOfferComparability,
+        item.currency,
       );
     }
 

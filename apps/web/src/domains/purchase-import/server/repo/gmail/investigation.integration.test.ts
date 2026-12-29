@@ -123,7 +123,7 @@ describe("targeted Gmail investigations", () => {
     const source = fixtures([
       mail(
         "exact",
-        `Tracking ${tracking.value} Order #${order.value} ${"line ".repeat(800)}`,
+        `Tracking 1z 123 456 78 9123 456 7 Order #${order.value} ${"line ".repeat(800)}`,
       ),
       mail("substring", `Tracking ${tracking.value}8`),
       mail("trash", tracking.value, { labelIds: ["TRASH"] }),
@@ -171,7 +171,13 @@ describe("targeted Gmail investigations", () => {
       mail("different-sender", "Order SYN-9182", {
         payload: {
           ...mail("different-sender", "Order SYN-9182").payload,
-          headers: [{ name: "From", value: "receipt@other.example.net" }],
+          headers: [
+            { name: "From", value: "receipt@other.example.net" },
+            {
+              name: "Authentication-Results",
+              value: "mx.google.com; dmarc=pass header.from=other.example.net",
+            },
+          ],
         },
       }),
     ]);

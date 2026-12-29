@@ -1079,82 +1079,70 @@ export async function setOutingExpenses(
       input.unassignExpenseIds.length > 0
         ? await resolveAllOrThrow(tx, "expense", uniq(input.unassignExpenseIds))
         : [];
-    const now = new Date();
-    let updatedCount = 0;
     const touchedIds = uniq([...assignIds, ...unassignIds]);
-    const before = touchedIds.length
-      ? await tx
-          .select({ id: expense.id, outingId: expense.outingId })
-          .from(expense)
-          .where(and(inArray(expense.id, touchedIds), notDeleted(expense)))
-          .for("update")
-      : [];
+    if (!touchedIds.length) return { updatedCount: 0 };
+    const before = await tx
+      .select({ id: expense.id, outingId: expense.outingId })
+      .from(expense)
+      .where(and(inArray(expense.id, touchedIds), notDeleted(expense)))
+      .orderBy(expense.id)
+      .for("update");
 
-    if (assignIds.length > 0) {
-      const updated = await tx
+    const assign = new Set(assignIds);
+    const unassign = new Set(unassignIds);
+    const changes = before.flatMap(({ id, outingId: from }) => {
+      const afterAssign = assign.has(id) ? resolvedOutingId : from;
+      // Unassigning wins for an Expense named in both lists.
+      const to =
+        unassign.has(id) && afterAssign === resolvedOutingId
+          ? null
+          : afterAssign;
+      return from === to ? [] : [{ id, from, to }];
+    });
+    if (!changes.length) return { updatedCount: 0 };
+    const assigned = changes
+      .filter(({ to }) => to !== null)
+      .map(({ id }) => id);
+    const unassigned = changes
+      .filter(({ to }) => to === null)
+      .map(({ id }) => id);
+    const now = new Date();
+    if (assigned.length > 0) {
+      await tx
         .update(expense)
         .set({ outingId: resolvedOutingId, updatedAt: now })
-        .where(and(inArray(expense.id, assignIds), notDeleted(expense)))
-        .returning({ id: expense.id });
-      updatedCount += updated.length;
+        .where(inArray(expense.id, assigned));
     }
-    if (unassignIds.length > 0) {
-      const updated = await tx
+    if (unassigned.length > 0) {
+      await tx
         .update(expense)
         .set({ outingId: null, updatedAt: now })
-        .where(
-          and(
-            inArray(expense.id, unassignIds),
-            eq(expense.outingId, resolvedOutingId),
-            notDeleted(expense),
-          ),
-        )
-        .returning({ id: expense.id });
-      updatedCount += updated.length;
+        .where(inArray(expense.id, unassigned));
     }
 
-    if (updatedCount > 0) {
-      await logAuditEntry(tx, actor, {
-        entityKind: "outing",
-        entityId: resolvedOutingId,
+    await logAuditEntry(tx, actor, {
+      entityKind: "outing",
+      entityId: resolvedOutingId,
+      action: "update",
+      changes: {
+        linkedExpenses: { from: unassigned.length, to: assigned.length },
+      },
+    });
+    await logAuditEntries(
+      tx,
+      actor,
+      changes.map(({ id, from, to }) => ({
+        entityKind: "expense",
+        entityId: id,
         action: "update",
-        changes: {
-          linkedExpenses: {
-            from: unassignIds.length,
-            to: assignIds.length,
-          },
-        },
-      });
-      const assigned = new Set(assignIds);
-      const unassigned = new Set(unassignIds);
-      await logAuditEntries(
-        tx,
-        actor,
-        before.flatMap(({ id, outingId: from }) => {
-          // Unassigning runs last, so it wins for an Expense named in both.
-          const afterAssign = assigned.has(id) ? resolvedOutingId : from;
-          const to =
-            unassigned.has(id) && afterAssign === resolvedOutingId
-              ? null
-              : afterAssign;
-          return from === to
-            ? []
-            : [
-                {
-                  entityKind: "expense" as const,
-                  entityId: id,
-                  action: "update" as const,
-                  changes: { outingId: { from, to } },
-                },
-              ];
-        }),
-      );
-      await recordChange(tx, {
-        kind: "source",
-        categories: ["outing", "expense"],
-      });
-    }
-    return { updatedCount };
+        changes: { outingId: { from, to } },
+      })),
+    );
+    await recordChange(tx, {
+      kind: "source",
+      categories: ["outing", "expense"],
+    });
+    return { updatedCount: changes.length };
   });
 }
 
@@ -1374,10 +1362,15 @@ export async function getPlaceOutings(
       b.startDate.localeCompare(a.startDate) || a.name.localeCompare(b.name),
   );
 
-  const placeRows = await queryDb
-    .select({ id: place.id, name: place.name, shortcode: place.shortcode })
-    .from(place)
-    .where(and(inArray(place.id, placeIds), notDeleted(place)));
+  const outingPlaceIds = uniq(
+    allOutings.flatMap((row) => (row.placeId ? [row.placeId] : [])),
+  );
+  const placeRows = outingPlaceIds.length
+    ? await queryDb
+        .select({ id: place.id, name: place.name })
+        .from(place)
+        .where(and(inArray(place.id, outingPlaceIds), notDeleted(place)))
+    : [];
   const placeById = new Map(placeRows.map((p) => [p.id, p]));
 
   return {

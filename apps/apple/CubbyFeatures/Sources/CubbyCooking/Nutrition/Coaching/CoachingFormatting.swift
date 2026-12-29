@@ -107,6 +107,29 @@ enum CoachingFormat {
         )
     }
 
+    static func parseDecimal(_ text: String, locale: Locale = .current) -> Double? {
+        let separator = locale.decimalSeparator ?? "."
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A literal dot groups digits in some locales, where it must not become a decimal.
+        guard separator == "." || !trimmed.contains(".") else { return nil }
+        let parts = trimmed.components(separatedBy: separator)
+        guard parts.count <= 2 else { return nil }
+        var normalized = ""
+        for character in parts.joined(separator: ".") {
+            if character == "." || character == "+" || character == "-" {
+                normalized.append(character)
+            } else if character.unicodeScalars.allSatisfy(CharacterSet.decimalDigits.contains),
+                let digit = character.wholeNumberValue
+            {
+                normalized += String(digit)
+            } else {
+                return nil
+            }
+        }
+        guard let value = Double(normalized), value.isFinite else { return nil }
+        return value
+    }
+
     static func shortDay(_ plainDate: PlainDate) -> String {
         DatePresentation.format(day: plainDate.rawValue, as: .monthDay) ?? plainDate.rawValue
     }

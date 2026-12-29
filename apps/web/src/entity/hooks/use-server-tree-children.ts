@@ -447,6 +447,15 @@ export function useServerTreeChildren<TData extends { id: string }>({
         0,
         { filters: { phase: ["active"] }, pageSize: LIST_BATCH_COMMAND_LIMIT },
       ).execute(signal, "strong");
+      signal.throwIfAborted();
+      if (
+        page.meta.hasNextPage ||
+        (page.meta.totalCount !== undefined &&
+          page.meta.totalCount !== page.items.length)
+      )
+        throw new Error(
+          "The complete active batch could not be loaded. Open the batch and run the action from its member list.",
+        );
       return page.items;
     },
     [planFor],

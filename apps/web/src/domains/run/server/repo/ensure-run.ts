@@ -26,7 +26,7 @@ import {
   runWorkSamples,
   type RunWorkItems,
 } from "@cubby/schemas/run-work-progress";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 
 import { PASS_MEMBER_KEY } from "~/domains/run/server/repo/run-timing";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
@@ -336,6 +336,19 @@ export async function startCookbookExtractionRunRecord(
   return { id, runId: parseShortcodeFor("run", created.shortcode) };
 }
 
+function assertCookbookRunOwner(
+  row: { purpose: RunPurpose; actorUserId: UserId },
+  actor: ActorContext,
+  runCode: RunShortcode,
+) {
+  if (row.purpose !== "file_import" || row.actorUserId !== actor.userId) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Run ${runCode} is not a cookbook extraction Run owned by this member`,
+    );
+  }
+}
+
 /**
  * Resolve and validate a `file_import` cookbook extraction Run shortcode for
  * attributing in-flight AI decision / extraction calls to that Run.
@@ -350,6 +363,8 @@ export async function resolveCookbookExtractionRunId(
       id: runTable.id,
       purpose: runTable.purpose,
       actorUserId: runTable.actorUserId,
+      status: runTable.status,
+      retiredAt: runTable.retiredAt,
     })
     .from(runTable)
     .where(and(eq(runTable.shortcode, runCode), notDeleted(runTable)))
@@ -357,12 +372,12 @@ export async function resolveCookbookExtractionRunId(
   if (!row) {
     throw createAppError("RUN_NOT_FOUND", `Run ${runCode} not found`);
   }
-  if (row.purpose !== "file_import" && row.actorUserId !== actor.userId) {
+  assertCookbookRunOwner(row, actor, runCode);
+  if (row.status === "cancelled" || row.retiredAt)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Run ${runCode} is not a cookbook extraction Run owned by this member`,
+      `Run ${runCode} is no longer active`,
     );
-  }
   return row.id;
 }
 
@@ -382,70 +397,79 @@ export async function updateFileImportRunWorkProgress(
   input: FileImportWorkProgressUpdate,
   now = new Date(),
 ): Promise<void> {
-  const database = getDb(db);
-  const [current] = await database
-    .select({
-      startedAt: runTable.startedAt,
-      liveProgress: runTable.liveProgress,
-    })
-    .from(runTable)
-    .where(and(eq(runTable.id, runId), notDeleted(runTable)))
-    .limit(1);
-  if (!current) return;
+  await withTransactionDatabase(db, async (tx) => {
+    const database = getDb(tx);
+    const active = and(
+      eq(runTable.id, runId),
+      ne(runTable.status, "cancelled"),
+      isNull(runTable.retiredAt),
+      notDeleted(runTable),
+    );
+    const [current] = await database
+      .select({
+        startedAt: runTable.startedAt,
+        liveProgress: runTable.liveProgress,
+      })
+      .from(runTable)
+      .where(active)
+      .limit(1)
+      .for("update");
+    if (!current) return;
 
-  const previousLive = current.liveProgress;
-  const previousWork = runWorkSamples.safeParse(previousLive?.work).data;
-  const phaseChanged = !previousLive || previousLive.phase !== input.phase;
-  const sequence = (previousLive?.sequence ?? 0) + 1;
-  const work = sampleRunWork(
-    previousWork,
-    {
+    const previousLive = current.liveProgress;
+    const previousWork = runWorkSamples.safeParse(previousLive?.work).data;
+    const phaseChanged = !previousLive || previousLive.phase !== input.phase;
+    const sequence = (previousLive?.sequence ?? 0) + 1;
+    const work = sampleRunWork(
+      previousWork,
+      {
+        phase: input.phase,
+        label: input.label,
+        unit: input.unit,
+        processed: input.processed,
+        total: input.total,
+        failures: input.failures,
+        activity: input.activity ?? "computing",
+      },
+      {
+        startedAt:
+          phaseChanged && previousWork ? now : (current.startedAt ?? now),
+        sampledAt: now,
+        finished: input.finished ?? false,
+      },
+    );
+    const event = runProgressEvent.parse({
+      generation: previousLive?.generation ?? "file-import",
+      sequence,
+      eventId: `file-import:${input.phase}:${sequence}`,
       phase: input.phase,
-      label: input.label,
-      unit: input.unit,
-      processed: input.processed,
-      total: input.total,
-      failures: input.failures,
-      activity: input.activity ?? "computing",
-    },
-    {
-      startedAt:
-        phaseChanged && previousWork ? now : (current.startedAt ?? now),
-      sampledAt: now,
-      finished: input.finished ?? false,
-    },
-  );
-  const event = runProgressEvent.parse({
-    generation: previousLive?.generation ?? "file-import",
-    sequence,
-    eventId: `file-import:${input.phase}:${sequence}`,
-    phase: input.phase,
-    currentItem: input.label,
-    awaitingApproval: false,
-    detail: input.detail ?? null,
-    createdAt: now.toISOString(),
-  });
-  const nextLive: RunLiveProgressEvent = {
-    ...event,
-    work: runWorkSamples.parse(work),
-  };
+      currentItem: input.label,
+      awaitingApproval: false,
+      detail: input.detail ?? null,
+      createdAt: now.toISOString(),
+    });
+    const nextLive: RunLiveProgressEvent = {
+      ...event,
+      work: runWorkSamples.parse(work),
+    };
 
-  await database
-    .update(runTable)
-    .set({
-      liveProgress: nextLive,
-      heartbeatAt: now,
-      ...(phaseChanged
-        ? {
-            progressHistory: sql`jsonb_path_query_array(
-              coalesce(nullif(${runTable.progressHistory}, 'null'::jsonb), '[]'::jsonb)
-                || ${JSON.stringify([event])}::jsonb,
-              '$[last - 99 to last]'
-            )`,
-          }
-        : {}),
-    })
-    .where(and(eq(runTable.id, runId), notDeleted(runTable)));
+    await database
+      .update(runTable)
+      .set({
+        liveProgress: nextLive,
+        heartbeatAt: now,
+        ...(phaseChanged
+          ? {
+              progressHistory: sql`jsonb_path_query_array(
+                coalesce(nullif(${runTable.progressHistory}, 'null'::jsonb), '[]'::jsonb)
+                  || ${JSON.stringify([event])}::jsonb,
+                '$[last - 99 to last]'
+              )`,
+            }
+          : {}),
+      })
+      .where(active);
+  });
 }
 
 /**
@@ -501,19 +525,24 @@ export async function finishCookbookExtractionRunRecord(
         purpose: runTable.purpose,
         actorUserId: runTable.actorUserId,
         liveProgress: runTable.liveProgress,
+        status: runTable.status,
+        retiredAt: runTable.retiredAt,
       })
       .from(runTable)
       .where(and(eq(runTable.shortcode, input.runId), notDeleted(runTable)))
-      .limit(1);
+      .limit(1)
+      .for("update");
     if (!row) {
       throw createAppError("RUN_NOT_FOUND", `Run ${input.runId} not found`);
     }
-    if (row.purpose !== "file_import" && row.actorUserId !== actor.userId) {
+    assertCookbookRunOwner(row, actor, input.runId);
+    if (!row.retiredAt && row.status === input.status)
+      return { ok: true as const };
+    if (row.status !== "running" || row.retiredAt)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
-        `Run ${input.runId} cannot be finished by this member`,
+        `Run ${input.runId} is no longer active`,
       );
-    }
     const existingWork = runWorkSamples.safeParse(row.liveProgress?.work).data;
     const finalizedLive: RunLiveProgressEvent | undefined =
       row.liveProgress && existingWork
@@ -528,10 +557,7 @@ export async function finishCookbookExtractionRunRecord(
     await database
       .update(runTable)
       .set({
-        status:
-          input.status === "completed"
-            ? runStatus.enum.completed
-            : runStatus.enum.failed,
+        status: input.status,
         endedAt: new Date(),
         ...(finalizedLive ? { liveProgress: finalizedLive } : {}),
         ...(input.summary !== undefined ? { notes: input.summary } : {}),

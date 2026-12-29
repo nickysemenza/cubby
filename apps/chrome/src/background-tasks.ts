@@ -528,7 +528,8 @@ export async function waitingSite(except: string | null) {
     if (except && key === signInKey(except)) continue;
     const site = `https://${key.slice(SIGN_IN_TAB.length)}`;
     const id = !isDenied(site, state) && (await signInTab(site));
-    if (id && !(await chrome.tabs.get(id)).active) return site;
+    const tab = id && (await chrome.tabs.get(id).catch(() => null));
+    if (tab && !tab.active) return site;
   }
   return null;
 }
@@ -729,8 +730,8 @@ function recoverEvidenceTabs() {
  * Cleans up after a worker that stopped mid-command. Runs on every worker
  * start; a no-op while a live command holds the lock.
  */
-export function recoverInterruptedWork(): Promise<void> {
-  return Promise.all([
+export async function recoverInterruptedWork(): Promise<void> {
+  const results = await Promise.allSettled([
     recoverEvidenceTabs(),
     navigator.locks.request(
       RUNNER_LOCK,
@@ -744,11 +745,10 @@ export function recoverInterruptedWork(): Promise<void> {
         });
       },
     ),
-  ])
-    .then(() => undefined)
-    .finally(() => {
-      activatedDuringRecovery = undefined;
-    });
+  ]);
+  for (const result of results)
+    if (result.status === "rejected") throw result.reason;
+  activatedDuringRecovery = undefined;
 }
 
 const pagePath = (url: URL) => url.pathname.replace(/\/+$/u, "") || "/";
@@ -2310,7 +2310,9 @@ async function executeEvidenceClaim(
         ? (ack.verifiedStatus?.replaceAll("_", " ") ??
           "Couldn’t verify the current parcel status")
         : result.reason === "permission"
-          ? "Check site access in Capture settings."
+          ? paused
+            ? "Restore site access, then resume tracking in Capture settings."
+            : "Check site access in Capture settings."
           : paused
             ? "Tracking paused. " +
               (explanation ? explanation.replace(/\.+$/u, "") + ". " : "") +

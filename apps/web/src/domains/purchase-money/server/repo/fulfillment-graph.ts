@@ -66,6 +66,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwithdrawnMailEventSql } from "~/server/db/helpers/mail-event";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
+import { requestedRows } from "~/server/db/helpers/requested";
 import {
   repositoryQueries,
   type RepositoryQueryInput,
@@ -112,10 +113,12 @@ export const extractShopPayloadOrderId = (
 ): string | null => {
   const parsed = shopPayloadOrderIdSchema.safeParse(rawPayload);
   if (!parsed.success) return null;
-  const raw = parsed.data.merchant_order_id ?? parsed.data.order_number;
-  if (raw === null || raw === undefined) return null;
-  const text = String(raw).trim();
-  return text.length > 0 ? text : null;
+  const { merchant_order_id, order_number } = parsed.data;
+  return (
+    String(merchant_order_id ?? "").trim() ||
+    String(order_number ?? "").trim() ||
+    null
+  );
 };
 
 export interface ShopOrderBridgeCandidate {
@@ -348,6 +351,13 @@ export async function readShopOrderBridgeCandidates(
   return byOrder;
 }
 
+function emailWithinShipmentIdentityPeriodSql(receivedAt: SQL): SQL {
+  const receivedDay = sql`(${receivedAt} AT TIME ZONE 'UTC' AT TIME ZONE 'America/Los_Angeles')::date`;
+  return sql`${receivedDay}
+    BETWEEN w.last_day - ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int
+        AND w.first_day + ${SHIPMENT_IDENTITY_PERIOD_DAYS}::int`;
+}
+
 /**
  * Resolves a unique live `Purchase` for a `ShopOrder` via shared live `Shipment`
  * rows (`ShopOrder <- ShipmentSourceCapture -> ShipmentObservation -> Shipment -> Purchase`).
@@ -434,15 +444,20 @@ export async function findPurchaseForShopOrderViaShipment(
 
   const trackingRefBranch = emailTrackingRefCandidatesSql(trackingNums);
   if (trackingRefBranch) {
+    const candidates = requestedRows(
+      vendorMismatchCandidates.filter((c) => c.normalizedTracking),
+      { shipmentId: "uuid", purchaseId: "uuid", normalizedTracking: "text" },
+      "shipment_candidate",
+    );
     const confirmedByTracking = await q.execute<{
-      trackingNumber: string;
+      shipmentId: string;
       purchaseId: string;
     }>(sql`
       WITH candidate_emails AS MATERIALIZED (
         ${trackingRefBranch}
       )
       SELECT DISTINCT
-        ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} AS "trackingNumber",
+        ${candidates.col("shipmentId")} AS "shipmentId",
         assoc."purchaseId"
       FROM candidate_emails c
       JOIN "Email" ON "Email".id = c.id
@@ -450,20 +465,16 @@ export async function findPurchaseForShopOrderViaShipment(
         CASE WHEN jsonb_typeof("Email"."trackingKeys") = 'array' THEN "Email"."trackingKeys" ELSE '[]'::jsonb END
       ) tk
       CROSS JOIN LATERAL (${directEmailPurchaseAssociationsSql()}) assoc
+      JOIN ${candidates.from}
+        ON ${candidates.col("purchaseId")} = assoc."purchaseId"
+       AND ${candidates.col("normalizedTracking")} = ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)}
+      CROSS JOIN LATERAL ${shipmentIdentityWindowSql(candidates.col("shipmentId"))} w
       WHERE ${notDeleted("Email")}
         AND "Email"."ledgerPartyId" = ${shopOrderRow.ledgerPartyId}::uuid
-        AND ${shipmentTrackingComparisonKeySql(sql`tk->>'number'`)} = ANY(${textArrayParam(trackingNums)})
-        AND assoc."purchaseId" = ANY(${uuidArrayParam(purchaseIds)})
+        AND ${emailWithinShipmentIdentityPeriodSql(sql`"Email"."receivedAt"`)}
     `);
     for (const hit of confirmedByTracking.rows) {
-      for (const candidate of vendorMismatchCandidates) {
-        if (
-          candidate.normalizedTracking === hit.trackingNumber &&
-          candidate.purchaseId === hit.purchaseId
-        ) {
-          confirmedPairs.add(`${candidate.shipmentId}:${candidate.purchaseId}`);
-        }
-      }
+      confirmedPairs.add(`${hit.shipmentId}:${hit.purchaseId}`);
     }
   }
 
@@ -1444,7 +1455,9 @@ export async function findPurchasesForEmailViaShipment(
         ON ${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}
            = ${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}
        AND ${notDeleted("s_tk")}
-      WHERE e_tk.id = ${emailId}::uuid
+      CROSS JOIN LATERAL ${shipmentIdentityWindowSql(sql`s_tk.id`)} w
+      WHERE ${emailWithinShipmentIdentityPeriodSql(sql`e_tk."receivedAt"`)}
+        AND e_tk.id = ${emailId}::uuid
         AND ${notDeleted("e_tk")}
         AND NULLIF(${shipmentTrackingKeySql(sql`tk.entry->>'number'`)}, '') IS NOT NULL
         AND NULLIF(${shipmentTrackingKeySql(sql`s_tk."trackingNumber"`)}, '') IS NOT NULL

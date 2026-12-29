@@ -2,7 +2,7 @@ import type { ActorContext } from "@cubby/schemas/context";
 import type { PurchaseId } from "@cubby/schemas/identifiers";
 import type { IngestMessageInput } from "@cubby/schemas/message-intake";
 import type { ShipmentEvidence } from "@cubby/schemas/shipment-evidence";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -28,9 +28,15 @@ import {
 } from "~/server/db/schema";
 
 import { messageIntakeOperatorReport } from "../repo/operator-provenance";
+import { resolveToastOrderLocator } from "../repo/receipt-booking";
+import { pruneReceiptsBefore } from "../repo/receipt-queries";
 import { messageIntakeOperatorBlock } from "../repo/report-message-intake";
 import { ingestMessage } from "./ingest-message";
-import type { MessageIntakeDeps } from "./process-message-job";
+import {
+  processMessageIntakeJob,
+  retryMessageIntake,
+  type MessageIntakeDeps,
+} from "./process-message-job";
 import type { ToastReceiptDeps } from "./toast-receipt-handler";
 
 // All senders, numbers, merchants and links below are synthetic.
@@ -666,6 +672,275 @@ describe("imports.ingestMessage", () => {
     });
   });
 
+  it("recovers queue rejection and handles an accepted duplicate delivery once", async () => {
+    const owner = await member();
+    const text = message("https://toasttab.com/receipts/synthetic-retry");
+    let deliveredId: string | undefined;
+    await expect(
+      ingestMessage(
+        ctx.db,
+        owner,
+        text,
+        deps({
+          enqueue: async (job) => {
+            if (job.kind === "message_intake_process")
+              deliveredId = job.receiptId;
+            throw new Error("The queue response was lost");
+          },
+        }),
+      ),
+    ).rejects.toThrow("The queue response was lost");
+    const [queued] = await receipts();
+    expect(queued).toMatchObject({
+      id: deliveredId,
+      status: "queued",
+      pendingContent: text.content,
+    });
+    expect(await pruneReceiptsBefore(ctx.db, new Date("2100-01-01"))).toBe(0);
+    const id = queued!.id;
+    let fetches = 0;
+    const reading = deps({
+      fetchPage: (url, options) => {
+        fetches++;
+        return fetchPage(TOAST_PAGE)(url, options);
+      },
+    });
+    const [retry] = await Promise.all([
+      ingestMessage(ctx.db, owner, text, reading),
+      processMessageIntakeJob(ctx.db, id, reading),
+    ]);
+    expect(["duplicate", "queued", "recorded"]).toContain(retry.status);
+    expect(fetches).toBe(1);
+    expect(await receipts()).toEqual([
+      expect.objectContaining({ status: "recorded", pendingContent: null }),
+    ]);
+  });
+
+  it("redispatches a queued receipt without an accepted duplicate delivery", async () => {
+    const owner = await member();
+    const text = message("https://toasttab.com/receipts/synthetic-resubmit");
+    await expect(
+      ingestMessage(
+        ctx.db,
+        owner,
+        text,
+        deps({
+          enqueue: async () => {
+            throw new Error("Synthetic queue rejection");
+          },
+        }),
+      ),
+    ).rejects.toThrow("Synthetic queue rejection");
+    const [queued] = await receipts();
+    expect(queued).toMatchObject({ status: "queued" });
+    const retried = await ingestMessage(
+      ctx.db,
+      owner,
+      text,
+      deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+    );
+    expect(retried).toMatchObject({
+      status: "recorded",
+      receiptId: queued!.id,
+    });
+    expect(await receipts()).toEqual([
+      expect.objectContaining({ id: queued!.id, status: "recorded" }),
+    ]);
+  });
+
+  it("preserves a failed receipt's text across a rejected requeue", async () => {
+    const body = message(
+      "https://toasttab.com/receipts/synthetic-failed-retry",
+    );
+    const failed = await ingestMessage(
+      ctx.db,
+      await member(),
+      body,
+      deps({ fetchPage: fetchPage(TOAST_PAGE.replaceAll("$38.26", "$39.26")) }),
+    );
+    const id = failed.receiptId!;
+    expect(failed.status).toBe("failed");
+    expect(await receipts()).toEqual([
+      expect.objectContaining({
+        retainedSnippet: body.content,
+        error: expect.stringContaining("No model in tests."),
+      }),
+    ]);
+    await expect(
+      retryMessageIntake(
+        ctx.db,
+        id,
+        deps({
+          enqueue: async () => {
+            throw new Error("Synthetic requeue rejected");
+          },
+        }),
+      ),
+    ).rejects.toThrow("Synthetic requeue rejected");
+    expect(await receipts()).toEqual([
+      expect.objectContaining({
+        status: "queued",
+        pendingContent: body.content,
+        retainedSnippet: null,
+      }),
+    ]);
+    expect(
+      await retryMessageIntake(
+        ctx.db,
+        id,
+        deps({
+          fetchPage: fetchPage(TOAST_PAGE),
+        }),
+      ),
+    ).toMatchObject({ status: "recorded" });
+  });
+
+  it("uses the shipment hint retained on the queued receipt", async () => {
+    let readings = 0;
+    const outcome = await ingestMessage(
+      ctx.db,
+      await member(),
+      message("Your Amazon order has been delivered https://example.com/syn", {
+        hint: "shipment",
+      }),
+      deps({
+        extractors: {
+          sms: async () => {
+            readings++;
+            throw new Error("Synthetic model unavailable");
+          },
+        },
+      }),
+    );
+    expect(readings).toBe(1);
+    expect(outcome).toMatchObject({ status: "failed", domain: "shipment" });
+  });
+
+  it("keeps shipment evidence recorded when Parcel handoff fails", async () => {
+    let parcelJobs = 0;
+    const result = await ingestMessage(
+      ctx.db,
+      await member(),
+      message(`UPS package ${TRACKING} delivered today at 2pm`),
+      deps({
+        enqueue: async (job) => {
+          if (job.kind === "parcel_register_shipment") parcelJobs++;
+          throw new Error("Synthetic queue unavailable");
+        },
+      }),
+    );
+    expect(parcelJobs).toBe(1);
+    expect(result.status).toBe("recorded");
+    expect(result.entityRefs).toEqual([
+      expect.objectContaining({ entity: "shipment" }),
+    ]);
+  });
+
+  it("rolls back a Toast Meal when receipt settlement fails and can retry", async () => {
+    const owner = await member();
+    const text = message("https://toasttab.com/receipts/synthetic-rollback");
+    const queued = await ingestMessage(
+      ctx.db,
+      owner,
+      text,
+      deps({ enqueue: async () => true }),
+    );
+    const id = queued.receiptId!;
+    await getDb(ctx.db).execute(sql`
+      ALTER TABLE "MessageIntakeReceipt"
+      ADD CONSTRAINT "synthetic_no_settlement" CHECK ("completedAt" IS NULL)
+    `);
+    try {
+      await expect(
+        processMessageIntakeJob(
+          ctx.db,
+          id,
+          deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+        ),
+      ).rejects.toThrow(/synthetic_no_settlement|Failed query/u);
+      expect(await getDb(ctx.db).select().from(meal)).toHaveLength(0);
+      expect(await receipts()).toEqual([
+        expect.objectContaining({
+          status: "queued",
+          pendingContent: text.content,
+        }),
+      ]);
+    } finally {
+      await getDb(ctx.db).execute(sql`
+        ALTER TABLE "MessageIntakeReceipt" DROP CONSTRAINT "synthetic_no_settlement"
+      `);
+    }
+    expect(
+      await retryMessageIntake(
+        ctx.db,
+        id,
+        deps({
+          fetchPage: fetchPage(TOAST_PAGE),
+        }),
+      ),
+    ).toMatchObject({ status: "recorded" });
+    expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
+  });
+
+  it("separates Toast checks whose long tokens share a 128-character prefix", async () => {
+    const owner = await member();
+    const prefix = "a".repeat(128);
+    const run = (suffix: string) =>
+      ingestMessage(
+        ctx.db,
+        owner,
+        message(`https://toasttab.com/receipts/${prefix}${suffix}`),
+        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+      );
+    const first = await run("first");
+    const second = await run("second");
+    expect(first.status).toBe("recorded");
+    expect(second.status).toBe("recorded");
+    expect(
+      first.entityRefs.find((ref) => ref.entity === "purchase"),
+    ).not.toEqual(second.entityRefs.find((ref) => ref.entity === "purchase"));
+    expect(await getDb(ctx.db).select().from(meal)).toHaveLength(2);
+  });
+
+  it("reuses a legacy Toast locator only for its exact retained token", async () => {
+    const owner = await member();
+    const prefix = "b".repeat(128);
+    const oldToken = `${prefix}old`;
+    const newToken = `${prefix}new`;
+    const run = (token: string) =>
+      ingestMessage(
+        ctx.db,
+        owner,
+        message(`https://toasttab.com/receipts/${token}`),
+        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+      );
+    const old = await run(oldToken);
+    const [observation] = await getDb(ctx.db)
+      .select()
+      .from(sourceOrderObservation);
+    const legacy = `${observation!.vendorId}/receipt/${prefix}`;
+    await getDb(ctx.db)
+      .update(sourceOrderObservation)
+      .set({ orderKey: legacy })
+      .where(eq(sourceOrderObservation.id, observation!.id));
+    expect(
+      await resolveToastOrderLocator(ctx.db, observation!.vendorId, oldToken),
+    ).toBe(prefix);
+    const next = await run(newToken);
+    expect(next.status).toBe("recorded");
+    expect(old.entityRefs.find((ref) => ref.entity === "purchase")).not.toEqual(
+      next.entityRefs.find((ref) => ref.entity === "purchase"),
+    );
+    // Simulate a historical capture whose different full token reused this prefix.
+    await getDb(ctx.db)
+      .update(sourceOrderObservation)
+      .set({ orderKey: legacy })
+      .where(eq(sourceOrderObservation.sourceExternalKey, `toast:${newToken}`));
+    expect(
+      await resolveToastOrderLocator(ctx.db, observation!.vendorId, oldToken),
+    ).toBeNull();
+  });
+
   it("books a Toast receipt as a Vendor, Purchase and Meal", async () => {
     const who = await member();
     const result = await ingestMessage(
@@ -756,23 +1031,59 @@ describe("imports.ingestMessage", () => {
     const who = await member();
     const link = "https://www.toasttab.com/receipts/synthetic-token-4/again";
     // The restaurant re-sends the receipt the next day, worded differently.
-    for (const [content, receivedAt] of [
+    const copies = [
       [`Receipt: ${link}`, "2026-07-15T16:00:00-07:00"],
       [
         `Your tip was added. Updated receipt: ${link}`,
         "2026-07-16T09:00:00-07:00",
       ],
-    ] as const) {
-      const result = await ingestMessage(
-        ctx.db,
-        who,
-        message(content, { receivedAt }),
-        deps({ fetchPage: fetchPage(TOAST_PAGE) }),
-      );
-      expect(result.status).toBe("recorded");
-    }
+    ] as const;
+    const results = await Promise.all(
+      copies.map(([content, receivedAt]) =>
+        ingestMessage(
+          ctx.db,
+          who,
+          message(content, { receivedAt }),
+          deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+        ),
+      ),
+    );
+    expect(results.map((result) => result.status)).toEqual([
+      "recorded",
+      "recorded",
+    ]);
     expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
     expect(await getDb(ctx.db).select().from(purchase)).toHaveLength(1);
+  });
+
+  it("reuses the Toast Meal after intake receipts are pruned", async () => {
+    const who = await member();
+    const link = "https://www.toasttab.com/receipts/synthetic-pruned-meal";
+    const first = await ingestMessage(
+      ctx.db,
+      who,
+      message(link),
+      deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+    );
+    expect(first.status).toBe("recorded");
+    const priorMeal = first.entityRefs.find(({ entity }) => entity === "meal");
+    const priorPurchase = first.entityRefs.find(
+      ({ entity }) => entity === "purchase",
+    );
+    expect(priorMeal).toBeDefined();
+    expect(priorPurchase).toBeDefined();
+    expect(await pruneReceiptsBefore(ctx.db, new Date("2100-01-01"))).toBe(1);
+
+    const replay = await ingestMessage(
+      ctx.db,
+      who,
+      message(link),
+      deps({ fetchPage: fetchPage(TOAST_PAGE) }),
+    );
+    expect(replay.status).toBe("recorded");
+    expect(replay.entityRefs).toContainEqual(priorMeal);
+    expect(replay.entityRefs).toContainEqual(priorPurchase);
+    expect(await getDb(ctx.db).select().from(meal)).toHaveLength(1);
   });
 
   describe("a Toast receipt sent again with a tip", () => {

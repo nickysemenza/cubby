@@ -948,6 +948,26 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         .from(purchase)
         .where(inArray(purchase.id, [bankLumpPurchase.id]));
       expect(liveLump?.deletedAt).toBeNull();
+      const [originalOrder] = await db
+        .select({ amount: purchase.statedTotal })
+        .from(purchase)
+        .where(and(eq(purchase.id, orderPurchase.id), notDeleted(purchase)));
+      expect(originalOrder?.amount).toBe(orderMinor);
+      const allocations = await db
+        .select({
+          purchaseId: financialTransactionAllocation.purchaseId,
+          amountMinor: financialTransactionAllocation.amountMinor,
+        })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.transactionId, charge.id),
+            notDeleted(financialTransactionAllocation),
+          ),
+        );
+      expect(allocations).toEqual([
+        { purchaseId: bankLumpPurchase.id, amountMinor: 2100n },
+      ]);
     },
   );
 
@@ -2312,11 +2332,14 @@ describe("order reconciliation of an itemized Purchase and bank duplicate", () =
         .where(
           and(eq(expense.purchaseId, atomicLump!.id), notDeleted(expense)),
         );
-      expect(atomicLines).toHaveLength(2);
-      expect(atomicLines.every((row) => row.cost !== null)).toBe(true);
-      expect(atomicLines.reduce((sum, row) => sum + (row.cost ?? 0n), 0n)).toBe(
-        2_015n,
-      );
+      expect(
+        atomicLines
+          .map(({ name, cost }) => ({ name, cost }))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      ).toEqual([
+        { name: "Base fare", cost: 1679n },
+        { name: "Service fee", cost: 336n },
+      ]);
     } finally {
       snapSpy.mockRestore();
     }
@@ -4288,6 +4311,29 @@ describe("multi-charge settlement set convergence", () => {
     const before = await h.summarizeLiveLedger();
     expect(before.livePurchaseCount).toBe(3);
     expect(before.totalSpendMinor).toBe(53_500n);
+    const readLiveRows = () =>
+      Promise.all([
+        h.db
+          .select({
+            id: expense.id,
+            purchaseId: expense.purchaseId,
+            cost: expense.cost,
+          })
+          .from(expense)
+          .where(notDeleted(expense))
+          .orderBy(expense.id),
+        h.db
+          .select({
+            id: financialTransactionAllocation.id,
+            transactionId: financialTransactionAllocation.transactionId,
+            purchaseId: financialTransactionAllocation.purchaseId,
+            amountMinor: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(notDeleted(financialTransactionAllocation))
+          .orderBy(financialTransactionAllocation.id),
+      ]);
+    const liveRowsBefore = await readLiveRows();
 
     const obs = await h.insertOrderObs(
       "SYN-ATOM-1",
@@ -4323,6 +4369,7 @@ describe("multi-charge settlement set convergence", () => {
 
     // Verify complete rollback: all 3 bank lumps, all 3 lump expenses, and all 3 allocations intact!
     const after = await h.summarizeLiveLedger();
+    expect(await readLiveRows()).toEqual(liveRowsBefore);
     expect(after.livePurchaseCount).toBe(3);
     expect(after.livePurchaseIds.sort()).toEqual(before.livePurchaseIds.sort());
     expect(after.totalSpendMinor).toBe(53_500n);
@@ -4860,6 +4907,37 @@ describe("multi-charge settlement set convergence", () => {
       { actor: ctx.actor },
     );
     expect(lumpRes.kind).toBe("created_from_transaction");
+    if (lumpRes.kind !== "created_from_transaction")
+      throw new Error("Expected a separate Day-15 bank purchase");
+    const lumpId = parseEntityId("purchase", lumpRes.purchaseId);
+    const readLump = () =>
+      Promise.all([
+        h.db
+          .select({ orderId: purchase.orderId })
+          .from(purchase)
+          .where(and(eq(purchase.id, lumpId), notDeleted(purchase))),
+        h.db
+          .select({ id: expense.id, cost: expense.cost })
+          .from(expense)
+          .where(and(eq(expense.purchaseId, lumpId), notDeleted(expense))),
+        h.db
+          .select({
+            id: financialTransactionAllocation.id,
+            purchaseId: financialTransactionAllocation.purchaseId,
+            amountMinor: financialTransactionAllocation.amountMinor,
+          })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.transactionId, day15Tx.id),
+              notDeleted(financialTransactionAllocation),
+            ),
+          ),
+      ]);
+    const before = await readLump();
+    expect(before[0]).toEqual([{ orderId: null }]);
+    expect(before[1]).toEqual([{ id: lumpRes.expenseId, cost: 10000n }]);
+    expect(before[2]).toHaveLength(1);
 
     const obs = await h.insertOrderObs("SYN-D15-NOTIF", {
       orderId: "SYN-D15-NOTIF",
@@ -4919,6 +4997,7 @@ describe("multi-charge settlement set convergence", () => {
     );
     expect(outcome.kind).not.toBe("enriched_bank_purchase");
     expect(outcome.kind).not.toBe("merged_duplicate");
+    expect(await readLump()).toEqual(before);
   });
 
   it("refuses automatic fold when competing unpinned/shared-account orders have null ledgerPartyId (P1 #8)", async () => {
@@ -5184,11 +5263,18 @@ describe("multi-charge settlement set convergence", () => {
     expect(postFoldIdentities.every((r) => r.mergedIntoId === survivorId)).toBe(
       true,
     );
+    expect(postFoldIdentities).toHaveLength(2);
     const postFoldTxs = await h.db
       .select()
       .from(financialTransaction)
       .where(inArray(financialTransaction.id, [tx1.id, tx2.id, tx3.id]));
     expect(postFoldTxs.every((r) => r.proofTier === "proven")).toBe(true);
+    expect(postFoldTxs).toHaveLength(3);
+    const [boundObservation] = await h.db
+      .select({ purchaseId: sourceOrderObservation.purchaseId })
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, obs.id));
+    expect(boundObservation?.purchaseId).toBe(survivorId);
 
     // Execute dependency-checked undo.
     const undone = await undoOrderSettlementSetFold(
@@ -5237,13 +5323,14 @@ describe("multi-charge settlement set convergence", () => {
       .select()
       .from(purchase)
       .where(eq(purchase.id, survivorId));
-    expect(deletedSurvivor?.deletedAt).not.toBeNull();
+    expect(deletedSurvivor?.deletedAt).toBeInstanceOf(Date);
 
     // 2. Entity merge redirects cleared.
     const restoredIdentities = await h.db
       .select()
       .from(entityIdentity)
       .where(inArray(entityIdentity.id, [lump1Id, lump2Id]));
+    expect(restoredIdentities).toHaveLength(2);
     expect(
       restoredIdentities.every(
         (r) => r.mergedIntoId === null && r.deletedAt === null,
@@ -5287,6 +5374,7 @@ describe("multi-charge settlement set convergence", () => {
       .select()
       .from(financialTransaction)
       .where(inArray(financialTransaction.id, [tx1.id, tx2.id, tx3.id]));
+    expect(restoredTxs).toHaveLength(3);
     expect(restoredTxs.every((r) => r.proofTier === "inferred")).toBe(true);
 
     // 6. Re-fold succeeds cleanly, and mutating a survivor Expense afterwards blocks undo!
@@ -5914,6 +6002,13 @@ describe("multi-charge settlement set convergence", () => {
       .update(sourceOrderObservation)
       .set({ purchaseId: null })
       .where(eq(sourceOrderObservation.id, postObs.id));
+    await expect(
+      undoOrderSettlementSetFold(
+        ctx.db,
+        { purchaseId: survivor2Id, foldId: fold2Id },
+        ctx.actor,
+      ),
+    ).resolves.toMatchObject({ foldId: fold2Id, replayed: false });
   });
 
   it("enforces 60-day ORDER_ID_REUSE_DAYS even when an older >60-day bound observation exists in priorScopeObservations (#6)", async () => {
@@ -6819,7 +6914,9 @@ describe("multi-charge settlement set convergence", () => {
     // already linked, bank-triggered retry of the $60 charge refuses with
     // conservation_mismatch instead of restoring the cancelled $60 purchase.
     const orderIdConflictingSingle = "SYN-BANK-CANCEL-RETRY-3";
-    const conflictingDate = "2026-06-25";
+    // Keep the earlier cancelled order outside this charge's matching window.
+    const conflictingDate = "2026-07-25";
+    const conflictingChargeDate = "2026-07-26";
     const initialObs3 = await h.insertOrderObs(orderIdConflictingSingle, {
       orderId: orderIdConflictingSingle,
       merchant,
@@ -6862,7 +6959,7 @@ describe("multi-charge settlement set convergence", () => {
     const conflictingTx60 = await h.seedVerifiedCharge({
       amountMinor: 6_000n,
       providerId: "prov-bank-retry-conflict-60",
-      date: "2026-06-26",
+      date: conflictingChargeDate,
     });
 
     const revisionObs3 = await h.insertOrderObs(orderIdConflictingSingle, {
@@ -6881,7 +6978,7 @@ describe("multi-charge settlement set convergence", () => {
           amount: 60,
           tender: "card",
           cardLastFour: "4242",
-          chargedAt: "2026-06-26T12:00:00.000Z",
+          chargedAt: `${conflictingChargeDate}T12:00:00.000Z`,
           description: "Leg 1",
         },
       ],
@@ -6933,6 +7030,9 @@ describe("multi-charge settlement set convergence", () => {
 
     // Case (d): A $60 revision carrying an explicit zero payment must also fail
     // conservation before linking and block bank-triggered restoration.
+    await h.db
+      .delete(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.id, revisionObs3.id));
     const zeroPayObs = await h.insertOrderObs(orderIdConflictingSingle, {
       orderId: orderIdConflictingSingle,
       merchant,
@@ -6946,7 +7046,7 @@ describe("multi-charge settlement set convergence", () => {
           amount: 0,
           tender: "card",
           cardLastFour: "4242",
-          chargedAt: "2026-06-26T12:00:00.000Z",
+          chargedAt: `${conflictingChargeDate}T12:00:00.000Z`,
           description: "Zero payment",
         },
       ],
@@ -6962,6 +7062,43 @@ describe("multi-charge settlement set convergence", () => {
       .from(sourceOrderObservation)
       .where(eq(sourceOrderObservation.id, zeroPayObs.id));
     expect(zeroPayObsRow?.purchaseId).toBeNull();
+    await expect(
+      reconcilePurchaseOrder(
+        ctx.db,
+        { kind: "transaction", transactionId: conflictingTx60.id },
+        { actor: ctx.actor },
+      ),
+    ).resolves.toMatchObject({
+      kind: "conservation_mismatch",
+      observationId: zeroPayObs.id,
+      expectedMinor: 6000n,
+      actualMinor: 0n,
+    });
+    const [afterBankRetry] = await h.db
+      .select({
+        lifecycleDisposition: purchase.lifecycleDisposition,
+        statedTotal: purchase.statedTotal,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, cancelledPurchaseId3));
+    expect(afterBankRetry).toEqual({
+      lifecycleDisposition: "cancelled",
+      statedTotal: 0n,
+    });
+    expect(
+      await h.db
+        .select({ id: financialTransactionAllocation.id })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(
+              financialTransactionAllocation.transactionId,
+              conflictingTx60.id,
+            ),
+            notDeleted(financialTransactionAllocation),
+          ),
+        ),
+    ).toEqual([]);
   });
 
   it("rolls back sibling vendor, account, and purchaser ownership changes when cancelled-order reinstatement refuses with conservation_mismatch", async () => {

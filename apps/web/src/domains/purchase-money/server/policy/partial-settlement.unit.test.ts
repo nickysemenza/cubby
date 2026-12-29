@@ -248,6 +248,11 @@ describe("orderOnStatement", () => {
     [["SYNTHETIC ORDER #R70010020"], "R700100200", null],
     [["SYNTHETIC ORDER #R700100200"], "R700100200-1", null],
     [["ORDER #S900800700 ORDER #S900800701"], "R700100200", null],
+    [
+      ["ORDER #R700100200 ORDER #S900800700", "ORDER #S900800700"],
+      "R700100200",
+      null,
+    ],
     [["SYNTHETIC S900800700"], "R700100200", null],
     [[null], "R700100200", null],
   ])("%j beside %s: %s", (texts, orderId, whose) => {

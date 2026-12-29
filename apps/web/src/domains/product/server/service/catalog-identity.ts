@@ -15,7 +15,7 @@
  * for the caller's retry rather than guessed around.
  */
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
-import { displayGtin, normalizeGtin } from "@cubby/schemas/external-id";
+import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
@@ -187,7 +187,13 @@ async function barcodeEvidence(
   ];
   const foods = codes(true);
   const cache = await getCachedUpcRows(db, [
-    ...new Set(codes(false).flatMap((code) => [code, displayGtin(code)])),
+    ...new Set(
+      codes(false).flatMap((code) =>
+        [8, 12, 13, 14]
+          .map((length) => code.slice(-length))
+          .filter((encoding) => normalizeGtin(encoding) === code),
+      ),
+    ),
   ]);
   const now = new Date();
   const hits = cache.filter((row) => isUpcHit(row) && isFreshUpcRow(row, now));

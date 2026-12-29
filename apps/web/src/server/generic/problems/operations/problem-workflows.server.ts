@@ -92,7 +92,7 @@ export function reparseStaleWorkflow(
     });
   return streamCoordinator({
     signal,
-    select: () => findStaleIngredientParses(context.db, { parseLines }),
+    select: () => findStaleIngredientParses(context.db, { parseLines, signal }),
     total: (selection) => selection.length,
     commit: async (selection) => {
       const updated = await reparseStaleIngredientParsesBatch(

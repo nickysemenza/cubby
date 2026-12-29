@@ -78,6 +78,7 @@ import { EstimateMarker } from "./estimate-marker";
 import { FloorGlyph, FloorLegend } from "./floor-glyph";
 import { MissingMeasureCell } from "./recipe-costing-coverage";
 import { RecipeLineChoiceControls } from "./recipe-line-choice-controls";
+import { scaleAmountList } from "./recipe-scaling";
 import {
   computeScalingPercentages,
   formatScalingPct,
@@ -149,13 +150,7 @@ const scaleResolvedAmounts = (
     ? resolved
     : {
         ...resolved,
-        amounts: resolved.amounts.map((amt) => ({
-          ...amt,
-          value: amt.value * factor,
-          ...(amt.upperValue != null
-            ? { upperValue: amt.upperValue * factor }
-            : {}),
-        })),
+        amounts: scaleAmountList(resolved.amounts, factor),
       };
 
 function buildSubRecipeScalingRows(

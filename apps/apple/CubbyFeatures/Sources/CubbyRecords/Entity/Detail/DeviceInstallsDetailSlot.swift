@@ -38,7 +38,7 @@ struct DeviceInstallsDetailSlot: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(settingAllPaused)
+                        .disabled(settingAllPaused || !busyIDs.isEmpty)
                         .accessibilityIdentifier("device.installs.pauseAll")
                     }
                     if anyPaused {
@@ -47,7 +47,7 @@ struct DeviceInstallsDetailSlot: View {
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
-                        .disabled(settingAllPaused)
+                        .disabled(settingAllPaused || !busyIDs.isEmpty)
                         .accessibilityIdentifier("device.installs.resumeAll")
                     }
                 }
@@ -190,6 +190,7 @@ struct DeviceInstallsDetailSlot: View {
     }
 
     private func setAllPaused(_ remotePaused: Bool) async {
+        guard !settingAllPaused, busyIDs.isEmpty else { return }
         settingAllPaused = true
         actionError = nil
         defer { settingAllPaused = false }
@@ -208,7 +209,7 @@ struct DeviceInstallsDetailSlot: View {
     }
 
     private func setInstallPaused(_ installID: String, remotePaused: Bool) async {
-        busyIDs.insert(installID)
+        guard !settingAllPaused, busyIDs.insert(installID).inserted else { return }
         actionError = nil
         defer { busyIDs.remove(installID) }
         do {

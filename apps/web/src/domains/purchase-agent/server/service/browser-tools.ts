@@ -4,7 +4,6 @@ import {
   BROWSER_READ_BATCH_SIZE,
   browserPageLimit,
   BROWSER_COMMAND_TTL_MS,
-  browserInterventionKind,
   browserRepairProposalStatus,
   piRepairReport,
   savedOrderProgress,
@@ -847,9 +846,11 @@ const rereadInput = z.object({
 });
 
 const askMemberInput = z.strictObject({
-  kind: browserInterventionKind.describe(
-    "Why you need the member: sign_in or captcha. Report anything else as a finding.",
-  ),
+  kind: z
+    .enum(["sign_in", "captcha"])
+    .describe(
+      "Why you need the member: sign_in or captcha. Report anything else as a finding.",
+    ),
   prompt: z
     .string()
     .trim()
@@ -1399,8 +1400,6 @@ export function browserRepairExtension(input: {
         parameters: askMemberSchema,
         replay: "safe",
         execute: async (rawArgs, api, context) => {
-          const parsed = askMemberInput.parse(rawArgs);
-
           if (api.wake && api.checkpoint) {
             const checkpoint = z
               .object({ interventionId: z.string() })
@@ -1451,6 +1450,18 @@ export function browserRepairExtension(input: {
             });
           }
 
+          const request = askMemberInput.safeParse(rawArgs);
+          if (!request.success)
+            return jsonResult(
+              {
+                ok: false,
+                error:
+                  "Provide a sign-in or CAPTCHA blocker and a member instruction. Report other gaps as findings.",
+              },
+              { isError: true },
+            );
+          const parsed = request.data;
+
           // A search from the store's home page is not worth a member's time.
           const target = await loadContext(api, context);
           if (
@@ -1467,31 +1478,10 @@ export function browserRepairExtension(input: {
               { isError: true },
             );
 
-          // A new start cannot establish its own date. Do not park a task
-          // for a URL the member cannot authorize through this selection.
           const sourcePage =
             parsed.sourcePage && Object.keys(parsed.sourcePage).length
               ? parsed.sourcePage
               : undefined;
-          const selection =
-            parsed.kind === "missing_url"
-              ? sourcePage
-                ? await loadContext(api, context, sourcePage)
-                : target
-              : undefined;
-          if (
-            selection?.targetKind === "vendor_account" &&
-            (selection.reconciliation?.from || selection.reconciliation?.to)
-          ) {
-            return jsonResult(
-              {
-                ok: false,
-                error:
-                  "Use saved pages, follow verified links or reread a visited page for this date range. Report any remaining gap.",
-              },
-              { isError: true },
-            );
-          }
 
           let verifiedOpenUrl = "";
           if (parsed.openUrl) {
@@ -1527,10 +1517,9 @@ export function browserRepairExtension(input: {
             // The target already verified the live Run. A current observed
             // URL does not depend on a saved-order cursor remaining valid.
             const repairCtx =
-              selection ??
-              (sourcePage && !allowedUrls.has(candidate)
+              sourcePage && !allowedUrls.has(candidate)
                 ? await loadContext(api, context, sourcePage)
-                : target);
+                : target;
             addUrl(repairCtx.initialUrl);
             addUrl(repairCtx.purchase?.orderUrl);
             addUrl(repairCtx.purchase?.locatorDetailUrl);

@@ -19,7 +19,7 @@ export function formatSharePercent(value: number, total: number): string {
   const absPct = Math.abs(pct);
   if (absPct === 0) return "0%";
   if (absPct < 0.5) return pct < 0 ? ">-1%" : "<1%";
-  return `${Math.round(pct)}%`;
+  return `${pct < 0 ? "-" : ""}${Math.round(absPct)}%`;
 }
 
 /**

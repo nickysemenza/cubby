@@ -728,6 +728,7 @@ describe("order-line enrichment", () => {
     await finishCatalogLookup(ctx.db, claim!, { status: "no_match" });
     expect(await runCatalogPage(ctx.db)).toBe(1);
 
+    await finishCatalogLookup(ctx.db, claim!, { status: "filled" });
     expect(await q().select().from(productCatalogLookup)).toMatchObject([
       {
         attempts: 5,

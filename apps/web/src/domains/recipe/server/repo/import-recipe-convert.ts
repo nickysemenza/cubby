@@ -372,6 +372,47 @@ const canonicalCreationName = (item: {
     : `${form} ${base}`;
 };
 
+export function indexCookbookRecipeSources(
+  extraction: CookbookExtraction,
+  stored: readonly {
+    id: RecipeId;
+    name: string;
+    sourceRecipeId: string | null;
+  }[],
+): Map<string, RecipeId> {
+  const ids = new Map<string, RecipeId>();
+  const seenSourceIds = new Set<string>();
+  const storedTitles = new Map<string, (typeof stored)[number] | null>();
+  for (const row of stored) {
+    if (row.sourceRecipeId) {
+      if (seenSourceIds.has(row.sourceRecipeId)) {
+        ids.delete(row.sourceRecipeId);
+      } else {
+        seenSourceIds.add(row.sourceRecipeId);
+        ids.set(row.sourceRecipeId, row.id);
+      }
+    }
+    const title = normalizeTitle(row.name);
+    storedTitles.set(title, storedTitles.has(title) ? null : row);
+  }
+
+  const sourceTitles = new Map<string, string | null>();
+  for (const { recipe } of flattenCookbookRecipes(extraction)) {
+    const title = normalizeTitle(recipe.name);
+    sourceTitles.set(title, sourceTitles.has(title) ? null : recipe.id);
+  }
+  for (const [title, sourceId] of sourceTitles) {
+    const row = storedTitles.get(title);
+    if (
+      sourceId &&
+      !seenSourceIds.has(sourceId) &&
+      row?.sourceRecipeId === null
+    )
+      ids.set(sourceId, row.id);
+  }
+  return ids;
+}
+
 /**
  * Optional batch resolver injected by service/operation callers to run the full
  * 4-stage AI ingredient & sub-recipe resolver while keeping this repo module
@@ -382,11 +423,23 @@ type BatchIngredientLineResolver = (
   options: Omit<ResolveIngredientLinesOptions, "db">,
 ) => Promise<ResolvedIngredientLine[]>;
 
+type DeterministicLookups = {
+  findRecipes: typeof findHouseholdRecipesByExactTitles;
+  findIngredients: typeof findExactIngredientCandidatesBatch;
+};
+
+const deterministicLookups: DeterministicLookups = {
+  findRecipes: findHouseholdRecipesByExactTitles,
+  findIngredients: findExactIngredientCandidatesBatch,
+};
+
 type DeterministicResolveOpts = {
   cookbookId?: CookbookId;
   titleToId?: ReadonlyMap<string, RecipeId>;
   extractionNameById?: ReadonlyMap<string, string>;
+  sourceToId?: ReadonlyMap<string, RecipeId>;
   sharedIds?: Map<string, IngredientShortcode>;
+  lookups?: DeterministicLookups;
 };
 
 type DeterministicRecipeMatch = {
@@ -397,7 +450,7 @@ type DeterministicRecipeMatch = {
 async function resolveDeterministicRecipes(
   exec: Database | DrizzleTransaction,
   lines: readonly ResolvableIngredientLine[],
-  canQueryDb: boolean,
+  lookups: DeterministicLookups,
   opts: DeterministicResolveOpts,
 ): Promise<Map<number, DeterministicRecipeMatch>> {
   const recipeMatchByLine = new Map<number, DeterministicRecipeMatch>();
@@ -415,15 +468,18 @@ async function resolveDeterministicRecipes(
     const ingredientRef = line.cookbookRefs?.find(
       (ref) => ref.kind === "ingredient",
     );
-    if (ingredientRef && opts.extractionNameById && opts.titleToId) {
-      const targetName = opts.extractionNameById.get(ingredientRef.target_id);
-      const targetId = targetName
-        ? opts.titleToId.get(normalizeTitle(targetName))
-        : undefined;
+    if (ingredientRef) {
+      const targetName = opts.extractionNameById?.get(ingredientRef.target_id);
+      const targetId = opts.sourceToId
+        ? opts.sourceToId.get(ingredientRef.target_id)
+        : targetName
+          ? opts.titleToId?.get(normalizeTitle(targetName))
+          : undefined;
       if (targetId) {
         cookbookIdsByLine.set(i, { id: targetId, matchStage: "cookbook_ref" });
         continue;
       }
+      if (opts.sourceToId) continue;
     }
     const hintTitle = line.parsed.sub_recipe_hint?.referenced_title.trim();
     if (hintTitle) {
@@ -471,7 +527,7 @@ async function resolveDeterministicRecipes(
     }
   }
 
-  if (canQueryDb && householdTitleQueries.size > 0) {
+  if (householdTitleQueries.size > 0) {
     const allTitles = [
       ...new Set(
         [...householdTitleQueries.values()]
@@ -481,7 +537,7 @@ async function resolveDeterministicRecipes(
       ),
     ];
     if (allTitles.length > 0) {
-      const matches = await findHouseholdRecipesByExactTitles(exec, allTitles);
+      const matches = await lookups.findRecipes(exec, allTitles);
       const byTitle = new Map<string, typeof matches>();
       for (const m of matches) {
         const key = normalizeTitle(m.name);
@@ -495,11 +551,14 @@ async function resolveDeterministicRecipes(
           (t) => byTitle.get(normalizeTitle(t)) ?? [],
         );
         const unique = [...new Map(found.map((m) => [m.id, m])).values()];
+        const sameBook = opts.cookbookId
+          ? unique.filter((match) => match.cookbookId === opts.cookbookId)
+          : [];
         const picked =
           unique.length === 1
             ? unique[0]
-            : opts.cookbookId
-              ? unique.find((m) => m.cookbookId === opts.cookbookId)
+            : sameBook.length === 1
+              ? sameBook[0]
               : undefined;
         if (picked) {
           recipeMatchByLine.set(lineIdx, {
@@ -551,7 +610,7 @@ async function resolveDeterministicIngredients(
   exec: Database | DrizzleTransaction,
   requiredItems: ReadonlyMap<string, DeterministicItemInfo>,
   readOnlyItems: ReadonlyMap<string, DeterministicItemInfo>,
-  canQueryDb: boolean,
+  lookups: DeterministicLookups,
   sharedIds: Map<string, IngredientShortcode> | undefined,
 ): Promise<{
   resolvedIds: Map<string, IngredientShortcode>;
@@ -562,25 +621,11 @@ async function resolveDeterministicIngredients(
     ...requiredItems,
   ]);
   const resolvedIds = new Map<string, IngredientShortcode>();
-  if (sharedIds) {
-    for (const [key, info] of allItems) {
-      for (const lk of info.lookupKeys) {
-        const hit = sharedIds.get(lk.toLowerCase());
-        if (hit) {
-          resolvedIds.set(key, hit);
-          break;
-        }
-      }
-    }
-  }
-
-  const uncachedAll = [...allItems.values()].filter(
-    (info) => !resolvedIds.has(info.dedupeKey),
-  );
-  if (canQueryDb && uncachedAll.length > 0) {
-    const exactRows = await findExactIngredientCandidatesBatch(
+  if (allItems.size > 0) {
+    const items = [...allItems.values()];
+    const exactRows = await lookups.findIngredients(
       exec,
-      uncachedAll.flatMap((info) => info.lookupKeys),
+      items.flatMap((info) => info.lookupKeys),
     );
     const exactIndex = new Map<string, IngredientShortcode>();
     const canonIndex = new Map<string, IngredientShortcode>();
@@ -597,13 +642,12 @@ async function resolveDeterministicIngredients(
           canonIndex.set(canon, row.shortcode);
       }
     }
-    for (const info of uncachedAll) {
+    for (const info of items) {
       for (const lk of info.lookupKeys) {
         const lower = lk.toLowerCase();
         const hit = exactIndex.get(lower) ?? canonIndex.get(lower);
         if (hit) {
           resolvedIds.set(info.dedupeKey, hit);
-          for (const k of info.lookupKeys) sharedIds?.set(k.toLowerCase(), hit);
           break;
         }
       }
@@ -615,6 +659,12 @@ async function resolveDeterministicIngredients(
 
   for (const info of requiredItems.values()) {
     if (resolvedIds.has(info.dedupeKey)) continue;
+    // A prior creation cannot stand in for exact lookup of this line's own text.
+    const priorCreation = sharedIds?.get(info.dedupeKey);
+    if (priorCreation) {
+      resolvedIds.set(info.dedupeKey, priorCreation);
+      continue;
+    }
     const aliases =
       info.surfaceName &&
       info.surfaceName.toLowerCase() !== info.creationName.toLowerCase() &&
@@ -628,7 +678,7 @@ async function resolveDeterministicIngredients(
     );
     const shortcode = parseShortcodeFor("ingredient", created.shortcode);
     resolvedIds.set(info.dedupeKey, shortcode);
-    for (const k of info.lookupKeys) sharedIds?.set(k.toLowerCase(), shortcode);
+    sharedIds?.set(info.dedupeKey, shortcode);
   }
 
   return { resolvedIds, existingOnlyIds };
@@ -644,15 +694,12 @@ async function resolveLinesDeterministicBatch(
   opts: DeterministicResolveOpts = {},
 ): Promise<ResolvedIngredientLine[]> {
   if (lines.length === 0) return [];
-  const canQueryDb =
-    typeof exec === "object" &&
-    exec !== null &&
-    ("select" in exec || "query" in exec);
+  const lookups = opts.lookups ?? deterministicLookups;
 
   const recipeMatchByLine = await resolveDeterministicRecipes(
     exec,
     lines,
-    canQueryDb,
+    lookups,
     opts,
   );
 
@@ -707,7 +754,7 @@ async function resolveLinesDeterministicBatch(
       exec,
       requiredItems,
       readOnlyItems,
-      canQueryDb,
+      lookups,
       opts.sharedIds,
     );
 
@@ -844,16 +891,15 @@ const buildSectionIngredientInput = (
  * which keep the original per-recipe behavior.
  */
 export type CookbookImportContext = {
-  // normalizeTitle(name) → recipe id. Seeded from the cookbook once, appended
-  // after each upsert so forward cross-recipe references still link.
-  titleToId: Map<string, RecipeId>;
-  // The stored book tree: a sub-recipe reference names its target by item id,
-  // which resolves to a recipe through the target item's unique name.
+  titleToId?: ReadonlyMap<string, RecipeId>;
+  sourceToId?: Map<string, RecipeId>;
+  // The stored book tree supplies source IDs for explicit sub-recipe refs.
   extraction: CookbookExtraction;
   // name.trim().toLowerCase() → committed ingredient id. Fills lazily: the first
   // recipe to use an ingredient pays the find-or-create round trip; the rest of
   // the book reuses it for free.
   ingredientIdByName: Map<string, IngredientShortcode>;
+  deterministicIngredientIds?: Map<string, IngredientShortcode>;
   /** Optional cookbook ID so exact household recipe lookups prefer same-book matches. */
   cookbookId?: CookbookId;
   /** Precomputed source recipe item id → recipe name map (avoids re-flattening per recipe). */
@@ -972,6 +1018,7 @@ export type CookbookRecipeConvertOptions = {
    */
   parseLines?: BatchIngredientLineParser;
   /** Optional full 4-stage service-layer batch resolver. */
+  deterministicLookups?: DeterministicLookups;
   resolveLines?: BatchIngredientLineResolver;
 };
 
@@ -994,12 +1041,14 @@ export const cookbookRecipeToRecipeInput = async (
   const parsedYield = normalizeImportYield(item.meta.recipe_yield ?? undefined);
   const extractionNameById =
     importCtx.extractionNameById ??
-    new Map(
-      flattenCookbookRecipes(importCtx.extraction).map((entry) => [
-        entry.recipe.id,
-        entry.recipe.name,
-      ]),
-    );
+    (importCtx.titleToId
+      ? new Map(
+          flattenCookbookRecipes(importCtx.extraction).map((entry) => [
+            entry.recipe.id,
+            entry.recipe.name,
+          ]),
+        )
+      : undefined);
   const equipment = item.meta.equipment.filter((line) => line.trim() !== "");
 
   // Drop baker's-% table header rows and clean every line's text before it is
@@ -1063,6 +1112,7 @@ export const cookbookRecipeToRecipeInput = async (
         cookbookContext: {
           cookbookId: importCtx.cookbookId,
           titleToId: importCtx.titleToId,
+          sourceToId: importCtx.sourceToId,
           extractionNameById,
         },
         sharedIngredientCache: importCtx.ingredientIdByName,
@@ -1070,8 +1120,10 @@ export const cookbookRecipeToRecipeInput = async (
     : await resolveLinesDeterministicBatch(db, flatLines, {
         cookbookId: importCtx.cookbookId,
         titleToId: importCtx.titleToId,
+        sourceToId: importCtx.sourceToId,
         extractionNameById,
-        sharedIds: importCtx.ingredientIdByName,
+        sharedIds: (importCtx.deterministicIngredientIds ??= new Map()),
+        lookups: options.deterministicLookups,
       });
 
   let cursor = 0;
@@ -1148,7 +1200,13 @@ export const upsertCookbookRecipeFromCookbook = async (
     item,
     chapter,
     db,
-    { ...importCtx, cookbookId: importCtx.cookbookId ?? cookbookRef.id },
+    {
+      ...importCtx,
+      cookbookId: importCtx.cookbookId ?? cookbookRef.id,
+      deterministicIngredientIds: options.resolveLines
+        ? undefined
+        : (importCtx.deterministicIngredientIds ??= new Map()),
+    },
     options,
   );
 
@@ -1159,6 +1217,9 @@ export const upsertCookbookRecipeFromCookbook = async (
     {
       ...cookbookRef,
       sourceRecipeId: cookbookRef.sourceRecipeId ?? item.id,
+      legacyRecipeId: importCtx.sourceToId?.get(
+        cookbookRef.sourceRecipeId ?? item.id,
+      ),
       extractionRevision:
         cookbookRef.extractionRevision ?? importCtx.extraction.source.sha256,
     },
@@ -1166,11 +1227,7 @@ export const upsertCookbookRecipeFromCookbook = async (
     actor,
   );
 
-  // Record the committed (title → id) so a later recipe's forward reference to
-  // this one resolves against the running map instead of a fresh DB read. Keyed
-  // exactly like getCookbookRecipeIdsByTitle (normalizeTitle of the stored name,
-  // which normalizeImportRecipe sets to meta.title).
-  importCtx.titleToId.set(normalizeTitle(recipeInput.name), result.id);
+  importCtx.sourceToId?.set(cookbookRef.sourceRecipeId ?? item.id, result.id);
 
   return result;
 };

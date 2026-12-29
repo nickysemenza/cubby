@@ -5,18 +5,24 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sameLineTitle } from "./import-lines";
 import { normalizeOrderKey } from "./order-identity";
 
-export function statementOrderReference(description: string | null) {
+function statementOrderReferences(description: string | null) {
   const matches = [
     ...(description ?? "").matchAll(
       /\border\s*(?:number\s*|no\.\s*|id\s*)?[#:]+\s*([a-z0-9-]{8,100})(?![a-z0-9_-])/giu,
     ),
   ];
-  const refs = new Set(
-    matches
-      .map((match) => normalizeOrderKey(match[1]!))
-      .filter((value) => /\d/u.test(value)),
-  );
-  return refs.size === 1 ? [...refs][0]! : null;
+  return [
+    ...new Set(
+      matches
+        .map((match) => normalizeOrderKey(match[1]!))
+        .filter((value) => /\d/u.test(value)),
+    ),
+  ];
+}
+
+export function statementOrderReference(description: string | null) {
+  const refs = statementOrderReferences(description);
+  return refs.length === 1 ? refs[0]! : null;
 }
 
 /** Whose order these bank texts name. Another order's only when a labelled
@@ -26,9 +32,13 @@ export function orderOnStatement(
   orderId: string,
 ) {
   const own = normalizeOrderKey(orderId);
-  const labelled = texts.flatMap((text) => statementOrderReference(text) ?? []);
+  const references = texts.map(statementOrderReferences);
+  const labelled = references.flatMap((refs) =>
+    refs.length === 1 ? refs : [],
+  );
   if (labelled.includes(own)) return "this";
-  return labelled.length > 0 &&
+  return references.every((refs) => refs.length <= 1) &&
+    labelled.length > 0 &&
     labelled.every((key) => !key.includes(own) && !own.includes(key))
     ? "another"
     : null;

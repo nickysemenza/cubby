@@ -192,8 +192,15 @@ export async function readEmailOriginalTransient(
   actor: ActorContext,
 ): Promise<z.infer<typeof mailReadOut>> {
   const input = mailReadInput.parse(rawInput);
-  const { email } = await exactMemberEmail(db, input, actor);
-  const providerCall = async <T>(read: () => Promise<T>): Promise<T> => {
+  const { email, connectedAccountId } = await exactMemberEmail(
+    db,
+    input,
+    actor,
+  );
+  const providerCall = async <T>(
+    read: () => Promise<T>,
+    kind?: "message" | "attachment",
+  ): Promise<T> => {
     try {
       return await read();
     } catch (error) {
@@ -204,14 +211,26 @@ export async function readEmailOriginalTransient(
         httpStatus: error instanceof GmailApiError ? error.status : null,
         error: error instanceof Error ? error.message : String(error),
       });
-      throw missingGmailOriginal(error);
+      if (kind === "message") throw missingGmailOriginal(error);
+      if (
+        kind === "attachment" &&
+        error instanceof GmailApiError &&
+        error.status === 404
+      )
+        throw createAppError(
+          "MAIL_REQUEST_REFUSED",
+          "Gmail no longer has the requested attachment original.",
+          error,
+        );
+      throw error;
     }
   };
   const provider = await providerCall(() =>
     gmailProviderForUser(db, actor.userId, input.mailboxId),
   );
-  const message = await providerCall(() =>
-    provider.getMessage(input.messageId),
+  const message = await providerCall(
+    () => provider.getMessage(input.messageId),
+    "message",
   );
   if (message.id !== input.messageId)
     throw new Error("Gmail original response message identity changed.");
@@ -237,8 +256,9 @@ export async function readEmailOriginalTransient(
       );
     const payload = requested.dataBase64Url
       ? { data: requested.dataBase64Url, size: requested.size }
-      : await providerCall(() =>
-          provider.getAttachment(input.messageId, input.attachmentId!),
+      : await providerCall(
+          () => provider.getAttachment(input.messageId, input.attachmentId!),
+          "attachment",
         );
     const bytes = boundedAttachment(requested, payload);
     originalAttachment = mailAttachmentOriginal.parse({
@@ -249,7 +269,15 @@ export async function readEmailOriginalTransient(
       dataBase64: encodeBase64(bytes),
     });
   }
-  await exactMemberEmail(db, input, actor);
+  const current = await exactMemberEmail(db, input, actor);
+  if (
+    current.email.id !== email.id ||
+    current.connectedAccountId !== connectedAccountId
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Email or connected account changed during the Gmail original read.",
+    );
   return mailReadOut.parse({
     ...input,
     id: parseShortcodeFor("email", email.shortcode),

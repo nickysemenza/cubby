@@ -177,18 +177,22 @@ async function startReceipts(db: Database, afterFailure: boolean) {
   for (const { ledgerPartyId, userId, memberName } of members) {
     if (!userId) continue;
     const member = { ledgerPartyId, userId };
-    const receipt = await nextReceipt(db, member, { afterFailure });
-    if (receipt)
-      await start(db, { member, memberName }, receipt, async (tx) =>
-        (await unattendedEnabled(tx, ledgerPartyId))
-          ? nextReceipt(tx, member, {
-              only: {
-                clientKey: receipt.scheduled.clientKey,
-                purchaseId: receipt.purchaseId,
-              },
-            })
-          : null,
-      );
+    try {
+      const receipt = await nextReceipt(db, member, { afterFailure });
+      if (receipt)
+        await start(db, { member, memberName }, receipt, async (tx) =>
+          (await unattendedEnabled(tx, ledgerPartyId))
+            ? nextReceipt(tx, member, {
+                only: {
+                  clientKey: receipt.scheduled.clientKey,
+                  purchaseId: receipt.purchaseId,
+                },
+              })
+            : null,
+        );
+    } catch (error) {
+      log.warn("member receipt admission failed", { ledgerPartyId, error });
+    }
   }
 }
 
@@ -221,6 +225,16 @@ async function start(
           const locked = await again(tx);
           if (locked?.scheduled.clientKey !== candidate.scheduled.clientKey)
             throw new RepairNotAdmitted();
+          if (
+            locked.scheduled.search?.knownPurchaseId !==
+              candidate.scheduled.search?.knownPurchaseId ||
+            (locked.scheduled.search &&
+              (!("url" in locked.target) ||
+                !("url" in candidate.target) ||
+                locked.target.url !== candidate.target.url))
+          )
+            throw new RepairNotAdmitted();
+          candidate.scheduled.search = locked.scheduled.search;
           // Saved as it was verified here, not as it was first read.
           candidate.scheduled.admission = locked.scheduled.admission;
           if (locked.recent !== undefined)

@@ -4,16 +4,24 @@ import type {
   EntityGraphEdge,
   EntityGraphNode,
 } from "@cubby/schemas/entity-graph";
+import { round2 } from "@cubby/schemas/values/money";
 import { useQueries, useQueryClient } from "@tanstack/react-query";
 import {
   type Connection,
   MarkerType,
   type NodeChangeset,
-  type OnSelectionChangeParams,
   type ReactFlowInstance,
   type Viewport,
 } from "@xyflow/react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 
 import {
   entityPreviewFacts,
@@ -95,6 +103,11 @@ export interface GraphMapCamera {
 interface PositionSnapshot {
   positions: Record<string, GraphMapRect>;
   pinned: string[];
+  mode: GraphLayoutMode;
+}
+
+export interface GraphMapControls {
+  togglePin: (key: string) => void;
 }
 
 function containerGroupFor(
@@ -176,6 +189,7 @@ export function GraphMapCanvas({
   highlightedNodes = EMPTY_STRING_SET,
   pathEdgeSteps,
   camera,
+  onCameraChange,
   branches = EMPTY_BRANCHES,
   counts = EMPTY_COUNTS,
   busy = EMPTY_BUSY,
@@ -185,7 +199,9 @@ export function GraphMapCanvas({
   onFindPath,
   pathStartKey,
   onStartPathFrom,
+  selectionKeys = EMPTY_STRING_SET,
   onSelectionChangeNodes,
+  controlsRef,
   onNodeViewModelsChange,
   onToggleBranch,
   showSiblings = false,
@@ -210,6 +226,7 @@ export function GraphMapCanvas({
   highlightedNodes?: ReadonlySet<string>;
   pathEdgeSteps?: ReadonlyMap<string, number>;
   camera: GraphMapCamera;
+  onCameraChange: (change: Partial<GraphMapCamera>) => void;
   toolbarTarget?: HTMLElement | null;
   branches?: EntityGraphBranch[];
   counts?: ReadonlyMap<string, number>;
@@ -220,7 +237,9 @@ export function GraphMapCanvas({
   onFindPath?: (startKey: string, targetKey: string) => void;
   pathStartKey?: string;
   onStartPathFrom?: (key: string) => void;
+  selectionKeys?: ReadonlySet<string>;
   onSelectionChangeNodes?: (keys: string[]) => void;
+  controlsRef?: Ref<GraphMapControls>;
   onNodeViewModelsChange?: (viewModels: GraphNodeViewModel[]) => void;
   onToggleBranch?: (branch: EntityGraphBranch) => void;
   showSiblings?: boolean;
@@ -273,6 +292,8 @@ export function GraphMapCanvas({
     future: PositionSnapshot[];
   }>({ past: [], future: [] });
 
+  const selectionKeysRef = useRef(selectionKeys);
+  selectionKeysRef.current = selectionKeys;
   const positionsRef = useRef(positions);
   positionsRef.current = positions;
   const pinnedRef = useRef(pinnedSet);
@@ -284,12 +305,17 @@ export function GraphMapCanvas({
   // current layout job even though the layout signature did not change.
   const [layoutWorker, setLayoutWorker] = useState<Worker | null>(null);
   const requestID = useRef(0);
+  const pendingLayout = useRef(false);
+  const skipRestoredLayout = useRef(false);
+  const layoutModeRef = useRef(layoutMode);
+  layoutModeRef.current = layoutMode;
   const flowRef = useRef<ReactFlowInstance<
     GraphCanvasFlowNode,
     GraphFlowEdge
   > | null>(null);
   const containerRef = useRef<HTMLElement | null>(null);
   const needsInitialCenter = useRef(Object.keys(camera.positions).length === 0);
+  const layoutDeferredForDrag = useRef(false);
   const dragStartSnapshotRef = useRef<PositionSnapshot | null>(null);
   const animationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -449,7 +475,7 @@ export function GraphMapCanvas({
         label: string;
         entityKind?: Entity;
         memberCount: number;
-        spendTotal: number;
+        spendTotal?: number;
       }
     >();
 
@@ -519,10 +545,11 @@ export function GraphMapCanvas({
           label: group.label,
           entityKind: group.entityKind,
           memberCount: 0,
-          spendTotal: 0,
         };
         entry.memberCount += 1;
-        if (spendAmount !== undefined) entry.spendTotal += spendAmount;
+        if (spendAmount !== undefined) {
+          entry.spendTotal = (entry.spendTotal ?? 0) + spendAmount;
+        }
         groupInfoMap.set(group.id, entry);
       }
 
@@ -593,15 +620,18 @@ export function GraphMapCanvas({
       if (!active) return;
       const result = graphMapLayoutOutputSchema.safeParse(event.data);
       if (!result.success || result.data.revision !== requestID.current) return;
+      pendingLayout.current = false;
+      positionsRef.current = result.data.positions;
       setPositions(result.data.positions);
       setGroupFrames(result.data.groupFrames ?? {});
-      camera.positions = result.data.positions;
+      onCameraChange({ positions: result.data.positions });
       setLayingOut(false);
       setError(null);
       setReady(true);
     });
     worker.addEventListener("error", (event) => {
       if (!active) return;
+      pendingLayout.current = false;
       setError(
         event.error ?? new Error(event.message || "Graph layout worker failed"),
       );
@@ -612,7 +642,7 @@ export function GraphMapCanvas({
       worker.terminate();
       setLayoutWorker(null);
     };
-  }, [camera]);
+  }, [onCameraChange]);
 
   // Memoized layout descriptor (avoids JSON.stringify on every unrelated render).
   const layoutDescriptor = useMemo(() => {
@@ -717,11 +747,20 @@ export function GraphMapCanvas({
       last.trigger === layoutTrigger
     )
       return;
+    if (dragStartSnapshotRef.current) {
+      layoutDeferredForDrag.current = true;
+      return;
+    }
     lastPostedRef.current = {
       worker: layoutWorker,
       signature: layoutDescriptor.signature,
       trigger: layoutTrigger,
     };
+
+    if (skipRestoredLayout.current) {
+      skipRestoredLayout.current = false;
+      return;
+    }
 
     let previousPositions = positionsRef.current;
     if (clearUnpinnedOnNextLayoutRef.current) {
@@ -735,6 +774,7 @@ export function GraphMapCanvas({
     }
 
     requestID.current++;
+    pendingLayout.current = true;
     setLayingOut(true);
     setError(null);
     layoutWorker.postMessage(
@@ -808,6 +848,7 @@ export function GraphMapCanvas({
 
     return {
       lens: lensMode,
+      focusedNodeId: selected,
       hoveredNodeId,
       hoveredEdgeId,
       isolatedNodeId,
@@ -832,6 +873,7 @@ export function GraphMapCanvas({
     edgesByNode,
     edges,
     lensMode,
+    selected,
     pathStartKey,
   ]);
 
@@ -865,7 +907,10 @@ export function GraphMapCanvas({
             label: meta.label,
             entityKind: meta.entityKind,
             memberCount: meta.memberCount,
-            spendTotal: meta.spendTotal > 0 ? meta.spendTotal : undefined,
+            spendTotal:
+              meta.spendTotal === undefined
+                ? undefined
+                : round2(meta.spendTotal),
             collapsed,
           },
         });
@@ -882,7 +927,7 @@ export function GraphMapCanvas({
         position: { x: position.x, y: position.y },
         width: position.width,
         height: position.height,
-        selected: vm.key === selected,
+        selected: selectionKeys.has(vm.key),
         draggable: !locked,
         ariaLabel: `Inspect ${vm.record.label}`,
         data: vm,
@@ -922,7 +967,7 @@ export function GraphMapCanvas({
     groupFrames,
     nodeViewModels,
     positions,
-    selected,
+    selectionKeys,
     locked,
     groups,
     busy,
@@ -1032,18 +1077,6 @@ export function GraphMapCanvas({
     return [...relationshipEdges, ...stemEdges];
   }, [edges, groups, positions, selectedEdge, pathEdgeSteps]);
 
-  // React Flow re-runs its selection listener whenever this callback's identity
-  // changes, so an inline handler that sets parent state loops forever.
-  const handleSelectionChange = useCallback(
-    ({ nodes: selectedFlowNodes }: OnSelectionChangeParams) => {
-      const recordIds = selectedFlowNodes
-        .filter((item) => item.type === "record")
-        .map((item) => item.id);
-      onSelectionChangeNodes?.(recordIds);
-    },
-    [onSelectionChangeNodes],
-  );
-
   // Camera navigation helpers.
   const centerSelection = useCallback(() => {
     const rect = positionsRef.current[selected];
@@ -1108,93 +1141,108 @@ export function GraphMapCanvas({
     }
   }, [positions, selected]);
 
-  // Layout / pinning / undo-redo handlers.
+  const snapshot = useCallback(
+    (): PositionSnapshot => ({
+      positions: positionsRef.current,
+      pinned: [...pinnedRef.current],
+      mode: layoutModeRef.current,
+    }),
+    [],
+  );
+
+  const updatePins = useCallback(
+    (next: Set<string>) => {
+      pinnedRef.current = next;
+      setPinnedSet(next);
+      onCameraChange({ pinned: [...next] });
+    },
+    [onCameraChange],
+  );
+
+  const invalidateLayout = useCallback(() => {
+    requestID.current++;
+    pendingLayout.current = false;
+    setLayingOut(false);
+  }, []);
+
   const handleReorganize = useCallback(
     (nextMode?: GraphLayoutMode) => {
-      pushHistory({
-        positions: { ...positionsRef.current },
-        pinned: [...pinnedRef.current],
-      });
+      pushHistory(snapshot());
+      invalidateLayout();
       clearUnpinnedOnNextLayoutRef.current = true;
       if (nextMode) {
+        layoutModeRef.current = nextMode;
         setLayoutMode(nextMode);
-        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-        camera.layoutMode = nextMode;
+        onCameraChange({ layoutMode: nextMode });
       }
       triggerAnimation();
       setLayoutTrigger((n) => n + 1);
     },
-    [pushHistory, camera, triggerAnimation],
+    [pushHistory, snapshot, invalidateLayout, onCameraChange, triggerAnimation],
   );
 
   const handleClearPins = useCallback(() => {
     if (pinnedRef.current.size === 0) return;
-    pushHistory({
-      positions: { ...positionsRef.current },
-      pinned: [...pinnedRef.current],
-    });
-    const empty = new Set<string>();
-    setPinnedSet(empty);
-    pinnedRef.current = empty;
-    // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-    camera.pinned = [];
-    clearUnpinnedOnNextLayoutRef.current = true;
-    triggerAnimation();
-    setLayoutTrigger((n) => n + 1);
-  }, [pushHistory, camera, triggerAnimation]);
+    handleReorganize();
+    updatePins(new Set());
+  }, [handleReorganize, updatePins]);
 
   const handleTogglePin = useCallback(
     (key: string) => {
-      setPinnedSet((old) => {
-        const next = toggleInSet(old, key);
-        camera.pinned = [...next];
-        return next;
-      });
+      pushHistory(snapshot());
+      updatePins(toggleInSet(pinnedRef.current, key));
+      if (pendingLayout.current) {
+        invalidateLayout();
+        setLayoutTrigger((n) => n + 1);
+      }
     },
-    [camera],
+    [pushHistory, snapshot, updatePins, invalidateLayout],
   );
 
-  const handleUndo = useCallback(() => {
-    setHistoryState((old) => {
-      const previous = old.past[old.past.length - 1];
-      if (!previous) return old;
-      const current: PositionSnapshot = {
-        positions: { ...positionsRef.current },
-        pinned: [...pinnedRef.current],
-      };
-      setPositions(previous.positions);
-      camera.positions = previous.positions;
-      const nextPinned = new Set(previous.pinned);
-      setPinnedSet(nextPinned);
-      camera.pinned = previous.pinned;
-      triggerAnimation();
-      return {
-        past: old.past.slice(0, -1),
-        future: [current, ...old.future.slice(0, MAX_HISTORY_ENTRIES - 1)],
-      };
-    });
-  }, [camera, triggerAnimation]);
+  useImperativeHandle(controlsRef, () => ({ togglePin: handleTogglePin }), [
+    handleTogglePin,
+  ]);
 
-  const handleRedo = useCallback(() => {
-    setHistoryState((old) => {
-      const next = old.future[0];
-      if (!next) return old;
-      const current: PositionSnapshot = {
-        positions: { ...positionsRef.current },
-        pinned: [...pinnedRef.current],
-      };
-      setPositions(next.positions);
-      camera.positions = next.positions;
-      const nextPinned = new Set(next.pinned);
-      setPinnedSet(nextPinned);
-      camera.pinned = next.pinned;
-      triggerAnimation();
-      return {
-        past: [...old.past.slice(-(MAX_HISTORY_ENTRIES - 1)), current],
-        future: old.future.slice(1),
-      };
+  const restore = (entry: PositionSnapshot) => {
+    invalidateLayout();
+    clearUnpinnedOnNextLayoutRef.current = false;
+    positionsRef.current = entry.positions;
+    setPositions(entry.positions);
+    onCameraChange({ positions: entry.positions });
+    updatePins(new Set(entry.pinned));
+    if (entry.mode !== layoutModeRef.current) {
+      skipRestoredLayout.current = true;
+      layoutModeRef.current = entry.mode;
+      setLayoutMode(entry.mode);
+      onCameraChange({ layoutMode: entry.mode });
+    }
+    triggerAnimation();
+  };
+
+  const handleUndo = () => {
+    const previous = historyState.past.at(-1);
+    if (!previous) return;
+    const current = snapshot();
+    restore(previous);
+    setHistoryState({
+      past: historyState.past.slice(0, -1),
+      future: [
+        current,
+        ...historyState.future.slice(0, MAX_HISTORY_ENTRIES - 1),
+      ],
     });
-  }, [camera, triggerAnimation]);
+  };
+
+  const handleRedo = () => {
+    const next = historyState.future[0];
+    if (!next) return;
+    const current = snapshot();
+    restore(next);
+    setHistoryState({
+      past: [...historyState.past.slice(-(MAX_HISTORY_ENTRIES - 1)), current],
+      future: historyState.future.slice(1),
+    });
+  };
 
   const handleExportSvg = useCallback(() => {
     const svg = containerRef.current?.querySelector("svg.react-flow__edges");
@@ -1215,12 +1263,18 @@ export function GraphMapCanvas({
   const handleNodesChange = useCallback(
     (changes: NodeChangeset<GraphCanvasFlowNode>) => {
       let positionsChanged = false;
+      let selectionChanged = false;
+      const nextSelection = new Set(selectionKeysRef.current);
       const updated = { ...positionsRef.current };
       for (const change of changes) {
-        if (change.type === "select" && change.selected) {
-          if (change.id !== selected && !change.id.startsWith("branch:")) {
-            onSelect(change.id);
-          }
+        if (
+          change.type === "select" &&
+          !pathStartKey &&
+          nodesByKey.has(change.id)
+        ) {
+          if (change.selected) nextSelection.add(change.id);
+          else nextSelection.delete(change.id);
+          selectionChanged = true;
         } else if (change.type === "position" && change.position) {
           const existing = updated[change.id];
           if (existing) {
@@ -1233,14 +1287,27 @@ export function GraphMapCanvas({
           }
         }
       }
+      if (selectionChanged) {
+        selectionKeysRef.current = nextSelection;
+        onSelectionChangeNodes?.([...nextSelection]);
+      }
       if (positionsChanged) {
+        if (pendingLayout.current) {
+          invalidateLayout();
+          setLayoutTrigger((n) => n + 1);
+        }
         positionsRef.current = updated;
-        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-        camera.positions = updated;
+        onCameraChange({ positions: updated });
         setPositions(updated);
       }
     },
-    [selected, onSelect, camera],
+    [
+      onCameraChange,
+      pathStartKey,
+      nodesByKey,
+      onSelectionChangeNodes,
+      invalidateLayout,
+    ],
   );
 
   // Dragging a connection line between any two nodes finds the shortest path between them!
@@ -1269,10 +1336,22 @@ export function GraphMapCanvas({
     onShortcut: (event) => {
       const key = event.key.toLowerCase();
       if (event.metaKey || event.ctrlKey) {
-        if (key === "z") {
-          event.preventDefault();
-          if (event.shiftKey) handleRedo();
-          else handleUndo();
+        if (
+          key === "z" &&
+          !event.defaultPrevented &&
+          event.target instanceof Node &&
+          containerRef.current?.contains(event.target) &&
+          !containerRef.current.closest("[inert]")
+        ) {
+          if (
+            event.shiftKey
+              ? historyState.future.length > 0
+              : historyState.past.length > 0
+          ) {
+            event.preventDefault();
+            if (event.shiftKey) handleRedo();
+            else handleUndo();
+          }
         }
         return;
       }
@@ -1357,19 +1436,21 @@ export function GraphMapCanvas({
             flowRef.current = instance;
           }}
           onNodeClick={(_, node) => {
-            if (node.type === "record") {
-              if (pathStartKey && node.id !== pathStartKey) {
-                onFindPath?.(pathStartKey, node.id);
-              } else {
-                onSelect(node.id);
-              }
-            }
+            if (node.type === "record") actions.onSelectNode(node.id);
+          }}
+          onKeyDown={(event) => {
+            if (event.key !== "Enter" || !(event.target instanceof HTMLElement))
+              return;
+            if (!event.target.classList.contains("react-flow__node")) return;
+            const key = event.target.dataset.id;
+            if (key && nodesByKey.has(key)) actions.onSelectNode(key);
           }}
           onNodeDragStart={() => {
-            dragStartSnapshotRef.current = {
-              positions: { ...positionsRef.current },
-              pinned: [...pinnedRef.current],
-            };
+            dragStartSnapshotRef.current = snapshot();
+            if (pendingLayout.current) {
+              invalidateLayout();
+              layoutDeferredForDrag.current = true;
+            }
           }}
           onNodeDragStop={(_, node) => {
             if (dragStartSnapshotRef.current) {
@@ -1377,12 +1458,11 @@ export function GraphMapCanvas({
               dragStartSnapshotRef.current = null;
             }
             if (node.type === "record" || node.type === "branch") {
-              setPinnedSet((old) => {
-                if (old.has(node.id)) return old;
-                const next = new Set(old).add(node.id);
-                camera.pinned = [...next];
-                return next;
-              });
+              updatePins(new Set(pinnedRef.current).add(node.id));
+            }
+            if (layoutDeferredForDrag.current) {
+              layoutDeferredForDrag.current = false;
+              setLayoutTrigger((n) => n + 1);
             }
           }}
           onNodesChange={handleNodesChange}
@@ -1396,7 +1476,6 @@ export function GraphMapCanvas({
             if (selection) onSelectEdge(selection.id);
           }}
           onConnect={handleConnect}
-          onSelectionChange={handleSelectionChange}
           onPaneClick={() => {
             setIsolatedNodeId(undefined);
             onSelectEdge(undefined);
@@ -1406,10 +1485,7 @@ export function GraphMapCanvas({
           minZoom={MIN_ZOOM}
           maxZoom={MAX_ZOOM}
           defaultViewport={camera.viewport ?? DEFAULT_VIEWPORT}
-          onMoveEnd={(_, viewport) => {
-            // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-            camera.viewport = viewport;
-          }}
+          onMoveEnd={(_, viewport) => onCameraChange({ viewport })}
         >
           <GraphCanvasDock
             toolMode={panMode ? "pan" : "select"}

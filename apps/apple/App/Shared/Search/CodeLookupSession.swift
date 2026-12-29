@@ -14,34 +14,51 @@ final class CodeLookupSession {
     /// When each raw value was last accepted. Keyed per code because the scanner reports every
     /// code in frame, so two labels alternating (A, B, A…) must each keep their own window.
     private var recentReads: [String: Date] = [:]
+    private var lookup: Task<Void, Never>?
     private let context: String
 
     /// `context` names the screen in diagnostics.
     init(context: String) { self.context = context }
 
     /// `handled` acts on what the code resolved to; true means the screen moved on and keeps no panel.
-    func read(_ raw: String, client: CubbyClient, handled: @escaping (LookupOutcome) -> Bool) {
+    @discardableResult
+    func read(
+        _ raw: String, service: any LookupService, handled: @escaping (LookupOutcome) -> Bool
+    ) -> Task<Void, Never>? {
         let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty else { return }
+        // The first code to reach the server wins while its read is in flight.
+        guard !value.isEmpty, !resolving, !creatingProduct else { return nil }
         let now = Date.now
-        if let last = recentReads[value], now.timeIntervalSince(last) < ScanSession.debounceInterval {
-            return
-        }
+        recentReads = recentReads.filter { now.timeIntervalSince($0.value) < ScanSession.debounceInterval }
+        guard recentReads[value] == nil else { return nil }
         recentReads[value] = now
-        // The first code to reach the server wins: a second read racing it would swap the result
-        // the panel's Create and Stock buttons act on.
-        guard !resolving else { return }
         resolving = true
-        error = nil
-        Task {
-            defer { resolving = false }
+        clear()
+        let task = Task {
+            defer {
+                if !Task.isCancelled {
+                    resolving = false
+                    lookup = nil
+                }
+            }
             do {
-                let result = try await CodeLookup(service: client).resolve(value)
+                let result = try await CodeLookup(service: service).resolve(value)
+                guard !Task.isCancelled else { return }
                 if !handled(result) { outcome = result }
             } catch {
+                guard !Task.isCancelled, !error.isCancellation else { return }
                 fail(error, "resolve")
             }
         }
+        lookup = task
+        return task
+    }
+
+    func cancelLookup() {
+        lookup?.cancel()
+        lookup = nil
+        resolving = false
+        recentReads.removeAll()
     }
 
     func clear() {
@@ -51,6 +68,7 @@ final class CodeLookupSession {
 
     /// Creates the product for an unknown code; returns its id so the caller can open it.
     func createProduct(code: String, client: CubbyClient) async -> String? {
+        guard !creatingProduct, !resolving else { return nil }
         creatingProduct = true
         error = nil
         defer { creatingProduct = false }

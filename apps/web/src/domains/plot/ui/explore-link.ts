@@ -587,6 +587,7 @@ const serializedPanelSchema = z.object({
 });
 
 /** Compact JSON schema for serialized report filters in `?filters=`. */
+const MAX_REPORT_FILTERS = 12;
 const serializedFilterSchema = z.object({
   id: z.string().min(1).max(120),
   k: z.string().min(1).max(64).optional(),
@@ -601,6 +602,30 @@ const serializedFilterSchema = z.object({
     })
     .optional(),
 });
+
+function encodeReportFilter(filter: ExploreReportFilter) {
+  return {
+    id: filter.id,
+    ...(filter.filterKey ? { k: filter.filterKey } : {}),
+    ...(filter.value !== undefined ? { v: filter.value } : {}),
+    l: filter.label,
+    ...(filter.dateSpan ? { d: filter.dateSpan } : {}),
+  };
+}
+
+export function validateReportFilterAddition(
+  filter: ExploreReportFilter,
+  existing: readonly ExploreReportFilter[],
+): string | null {
+  if (existing.length >= MAX_REPORT_FILTERS) {
+    return `Remove a report filter before adding another. This report supports up to ${MAX_REPORT_FILTERS} filters.`;
+  }
+  const encoded = encodeReportFilter(filter);
+  if (parseFiltersParam(JSON.stringify([encoded]), []).status !== "ok") {
+    return "This selection cannot be saved as a report filter. Choose a shorter label or a different selection.";
+  }
+  return null;
+}
 
 interface RepairSeriesResult {
   series: PlotSeriesRequest[];
@@ -869,7 +894,8 @@ function repairFormulasList(
   unauthorizedRequestIds: ReadonlySet<string>,
   repairs: ExploreRepairNotice[],
 ): PlotFormulaRequest[] | undefined {
-  if (!rawFormulas || rawFormulas.length === 0) return undefined;
+  if (!rawFormulas) return undefined;
+  if (rawFormulas.length === 0) return [];
 
   const validRequestIds = new Set<string>();
   for (let i = 0; i < series.length; i++) {
@@ -882,6 +908,7 @@ function repairFormulasList(
   }
 
   const valid: PlotFormulaRequest[] = [];
+  const usedFormulaIds = new Set(validRequestIds);
   for (const item of rawFormulas.slice(0, PLOT_FORMULA_MAX_FORMULAS)) {
     const parsed = plotFormulaRequestSchema.safeParse(item);
     if (!parsed.success) {
@@ -923,10 +950,18 @@ function repairFormulasList(
       continue;
     }
 
+    if (usedFormulaIds.has(formula.id)) {
+      repairs.push({
+        code: "dropped_duplicate_formula_id",
+        message: `Skipped formula "${formula.label}" because its ID belongs to another calculation or measure.`,
+      });
+      continue;
+    }
+    usedFormulaIds.add(formula.id);
     valid.push(cloneFormulaRequest(formula));
   }
 
-  return valid.length > 0 ? valid : undefined;
+  return valid;
 }
 
 function parseRelationshipValue(
@@ -1031,14 +1066,18 @@ function parseDateRangeParams(
 ): { from?: string; to?: string } {
   let from = rawFrom;
   let to = rawTo;
-  if (from && from !== ALL_TIME_SEARCH_VALUE && !isValidCalendarDate(from)) {
+  if (
+    from !== undefined &&
+    from !== ALL_TIME_SEARCH_VALUE &&
+    !isValidCalendarDate(from)
+  ) {
     repairs.push({
       code: "invalid_from_date",
       message: `Ignored invalid start date "${from}".`,
     });
     from = undefined;
   }
-  if (to && !isValidCalendarDate(to)) {
+  if (to !== undefined && !isValidCalendarDate(to)) {
     repairs.push({
       code: "invalid_to_date",
       message: `Ignored invalid end date "${to}".`,
@@ -1321,7 +1360,10 @@ function parseFiltersParam(
   }
   try {
     const rawJson: unknown = JSON.parse(rawFilters);
-    const parsed = z.array(serializedFilterSchema).max(12).safeParse(rawJson);
+    const parsed = z
+      .array(serializedFilterSchema)
+      .max(MAX_REPORT_FILTERS)
+      .safeParse(rawJson);
     if (!parsed.success) {
       repairs.push({
         code: "invalid_filters_param",
@@ -1330,6 +1372,9 @@ function parseFiltersParam(
       return { status: "rejected", filters: [] };
     }
     const filters: ExploreReportFilter[] = [];
+    const reservedIds = new Set(parsed.data.map((item) => item.id));
+    const usedIds = new Set<string>();
+    let nextId = 1;
     let hadInvalid = false;
     for (const item of parsed.data) {
       if (
@@ -1357,8 +1402,21 @@ function parseFiltersParam(
         });
         continue;
       }
+      let id = item.id;
+      if (usedIds.has(id)) {
+        do {
+          id = `filter-${nextId++}`;
+        } while (reservedIds.has(id));
+        reservedIds.add(id);
+        repairs.push({
+          code: "duplicate_filter_id",
+          message:
+            "Repaired duplicate report filter IDs. All valid filters were kept.",
+        });
+      }
+      usedIds.add(id);
       filters.push({
-        id: item.id,
+        id,
         filterKey: item.k as ExploreFilterKey | undefined,
         value: item.v,
         label: item.l,
@@ -1936,15 +1994,7 @@ export function serializeExploreState(
   const hasReport = state.report !== undefined;
 
   const serializedFilters = hasFilters
-    ? JSON.stringify(
-        state.filters.map((f) => ({
-          id: f.id,
-          ...(f.filterKey ? { k: f.filterKey } : {}),
-          ...(f.value !== undefined ? { v: f.value } : {}),
-          l: f.label,
-          ...(f.dateSpan ? { d: f.dateSpan } : {}),
-        })),
-      )
+    ? JSON.stringify(state.filters.map(encodeReportFilter))
     : undefined;
 
   const serializedReport = hasReport ? JSON.stringify(state.report) : undefined;

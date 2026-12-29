@@ -30,12 +30,23 @@ package nonisolated struct PhotoImportSelectionCheckpoint: Codable {
         package var unavailable: [Unavailable] = []
     }
 
+    private enum RecoveryError: LocalizedError {
+        case missingSource
+
+        var errorDescription: String? { "The saved selection has no photo source." }
+    }
+
     package static func prepare(
         items: [PhotoSelectionItem], runID: RunShortcode?, createRun: PhotoImportCreateRunInput?,
         notificationsRequested: Bool, at url: URL
     ) throws -> Self {
         let directory = url.deletingPathExtension().appendingPathExtension("files")
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var committed = false
+        defer {
+            if !committed { try? FileManager.default.removeItem(at: directory) }
+        }
         var journalDirectory = url.deletingLastPathComponent()
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -48,9 +59,7 @@ package nonisolated struct PhotoImportSelectionCheckpoint: Codable {
                     filename: item.importFilename, capturedAt: item.capturedAt)
             case .file(let file):
                 let destination = directory.appendingPathComponent("\(index)")
-                if !FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.copyItem(at: file.url, to: destination)
-                }
+                try FileManager.default.copyItem(at: file.url, to: destination)
                 return Entry(
                     id: item.id, fileURL: destination, filename: file.filename, capturedAt: file.capturedAt)
             }
@@ -59,12 +68,14 @@ package nonisolated struct PhotoImportSelectionCheckpoint: Codable {
             entries: entries, runID: runID, createRun: createRun,
             notificationsRequested: notificationsRequested)
         try JSONEncoder().encode(archive).write(to: url, options: .atomic)
+        committed = true
         return archive
     }
 
     @MainActor package func selection() async -> Recovery {
         var result = Recovery()
         for entry in entries {
+            guard !Task.isCancelled else { break }
             do {
                 if let identifier = entry.assetIdentifier {
                     guard
@@ -84,9 +95,22 @@ package nonisolated struct PhotoImportSelectionCheckpoint: Codable {
                     }
                     result.items.append(PhotoSelectionItem(asset: asset, preview: preview))
                 } else if let url = entry.fileURL {
-                    let file = try PhotoFile.importing(url, filename: entry.filename)
+                    let imported = try PhotoFile.importing(url, filename: entry.filename)
+                    let file: PhotoFile
+                    if let capturedAt = entry.capturedAt, capturedAt != imported.capturedAt {
+                        file = try PhotoFile(
+                            url: imported.url, filename: imported.filename, contentType: imported.contentType,
+                            size: imported.size, width: imported.width, height: imported.height,
+                            capturedAt: capturedAt,
+                            captureTimeZoneOffsetMinutes: imported.captureTimeZoneOffsetMinutes,
+                            camera: imported.camera, gpsLocation: imported.gpsLocation)
+                    } else {
+                        file = imported
+                    }
                     result.items.append(
                         PhotoSelectionItem(file: file, preview: try file.thumbnail(), id: entry.id))
+                } else {
+                    throw RecoveryError.missingSource
                 }
             } catch {
                 result.unavailable.append(Unavailable(entry: entry, error: error.userMessage))

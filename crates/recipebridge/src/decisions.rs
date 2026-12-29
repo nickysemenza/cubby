@@ -620,11 +620,7 @@ pub fn resolve_recipe_decisions(
             v.remove(recipe_id);
         });
         for line in &recipe.lines {
-            let line_path = if prefix.is_empty() {
-                line.id.clone()
-            } else {
-                format!("{prefix}/{}", line.id)
-            };
+            let line_path = join_path(prefix, &line.id);
             if line.kind == WRowKind::Recipe {
                 sub_recipe_paths
                     .entry(line.target_id.clone())

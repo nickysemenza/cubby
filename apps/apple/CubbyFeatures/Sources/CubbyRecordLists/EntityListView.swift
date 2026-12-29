@@ -503,6 +503,20 @@ package struct EntityListView: View {
     private var visibleListRows: [EntityRow] {
         guard let model else { return [] }
         if model.isSearching { return model.searchModel?.rows ?? [] }
+        if model.nests {
+            let nodes =
+                model.visibleSections.map { sections in
+                    sections.filter { !$0.isParentGroup && !model.isCollapsed($0) }.flatMap {
+                        model.treeNodes(roots: $0.rows, batches: model.rootBatches(in: $0))
+                    }
+                }
+                ?? model.treeNodes(roots: model.visibleRows, batches: model.rootBatches(in: nil))
+            var seen = Set<String>()
+            return nodes.compactMap { node in
+                guard case .record(let row) = node.content, seen.insert(row.id).inserted else { return nil }
+                return row
+            }
+        }
         let hidden = model.collapsedRowIDs
         let base = hidden.isEmpty ? model.rows : model.rows.filter { !hidden.contains($0.id) }
         return model.selectableRows(in: base)

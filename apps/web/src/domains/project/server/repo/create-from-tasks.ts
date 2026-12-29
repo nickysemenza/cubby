@@ -14,6 +14,7 @@ import type { CreateProjectFromTasksInput } from "@cubby/schemas/project";
 import type { RawProjectOut, RawTaskOut } from "@cubby/schemas/work-raw-read";
 import { and, inArray } from "drizzle-orm";
 
+import { resolveMemberAssignee } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import { setProjectExternalUrls } from "~/domains/project/server/repo/external-links";
 import { readTasksByIds } from "~/domains/task/server/repo/crud";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
@@ -73,6 +74,14 @@ export async function createProjectFromTasks(
         locationsMode:
           projectInput.locationsMode ??
           (projectInput.locations.length ? "explicit" : "inherit"),
+        assigneeId:
+          projectInput.assigneeMode === "inherit"
+            ? null
+            : ((await resolveMemberAssignee(tx, projectInput.assigneeId)) ??
+              null),
+        assigneeMode:
+          projectInput.assigneeMode ??
+          (projectInput.assigneeId === undefined ? "inherit" : "explicit"),
         defaultTrade: projectInput.defaultTrade,
         costEstimate: projectInput.costEstimate,
         costEstimateUpper: upperEstimateToStore(null, projectInput),

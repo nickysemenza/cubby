@@ -14,7 +14,10 @@ import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, lte, sql } from "drizzle-orm";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";
-import { loadInventoryOwnershipTraces } from "~/domains/inventory/server/repo/ownership";
+import {
+  applicablePurchaseProductLines,
+  loadInventoryOwnershipTraces,
+} from "~/domains/inventory/server/repo/ownership";
 import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
@@ -58,6 +61,9 @@ async function loadApplicablePurchaseAcquisitionExpenses(
       id: expense.id,
       shortcode: expense.shortcode,
       productId: expense.productId,
+      isAcquisition: sql<boolean>`${sql.raw(
+        expenseAcquisitionSql(quotedTable(expense)),
+      )}`,
     })
     .from(expense)
     .where(
@@ -66,14 +72,11 @@ async function loadApplicablePurchaseAcquisitionExpenses(
         notDeleted(expense),
         actualExpense(),
         lte(expense.date, householdLocalDate()),
-        sql.raw(expenseAcquisitionSql(quotedTable(expense))),
       ),
     );
-  const productLines = lines.filter((line) => line.productId === productId);
-  const applicable =
-    productLines.length > 0
-      ? productLines
-      : lines.filter((line) => line.productId === null);
+  const applicable = applicablePurchaseProductLines(lines, productId).filter(
+    (line) => line.isAcquisition,
+  );
   return {
     ids: applicable.map((line) => line.id),
     shortcodes: applicable.map((line) => line.shortcode).sort(),

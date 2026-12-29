@@ -35,8 +35,9 @@ final class HostedWorkspaceHost: NSObject, HostedWorkspaceSession, HostedRecordR
     /// The last committed workspace document URL, updated across in-page edits and navigations.
     private(set) var currentURL: URL?
     private(set) var isDirty = false
-    /// The hosted record page the screen asked for; nil on every other surface.
+    /// The path to open or reload, updated if the web page resolves it to a merged record's survivor.
     private(set) var requested: HostedRecordPath?
+    var canonicalPath: HostedRecordPath? { requested }
     @ObservationIgnored var handlers = Handlers()
     /// Tells the pool about anything that changes what it may keep. `shown` marks a page's arrival.
     @ObservationIgnored var onRetentionChange: ((_ shown: Bool) -> Void)?

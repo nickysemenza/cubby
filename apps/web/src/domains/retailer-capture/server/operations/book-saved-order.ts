@@ -943,7 +943,14 @@ async function enrichLines(
             // Another line of this title, or a link that was undone before, is
             // the member's to settle.
             if (item.doubt) return "ambiguous";
-            if (!name || item.name !== line.name || !isPrintedAs(row, item))
+            if (
+              !name ||
+              item.name !== line.name ||
+              !isPrintedAs(row, item) ||
+              item.cost !== line.cost ||
+              Boolean(item.productQuantityUnit) !== line.measured ||
+              (!line.measured && item.productQuantity !== line.packCount)
+            )
               return "skipped";
             const found = await findProductMatch(
               tx,

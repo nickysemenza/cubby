@@ -91,10 +91,14 @@ export async function executeRunServiceCall(
     const services = runServicesFor(env, ctx, runId, {
       fence: async (db) => {
         // Postgres knows the dispatch, only the coordinator its claim.
+        const probe = new AbortController();
         const held = await Promise.race([
           caller.holds().catch(() => false),
-          sleep(CLAIM_ANSWER_MS, abort.signal).then(() => false),
-        ]);
+          sleep(
+            CLAIM_ANSWER_MS,
+            AbortSignal.any([abort.signal, probe.signal]),
+          ).then(() => false),
+        ]).finally(() => probe.abort());
         if (!held) throw new Error("Coordinator has no Pass claim");
         await fenceDispatchOnDb(db, runId, token, generation);
       },

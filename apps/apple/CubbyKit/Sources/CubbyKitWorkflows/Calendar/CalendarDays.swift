@@ -64,11 +64,17 @@ public enum CalendarDays {
 
     /// Parses `YYYY-MM-DD`; nil when it is not one.
     public static func epochDay(_ plainDate: String) -> EpochDay? {
+        guard plainDate.utf8.count == 10,
+            plainDate.utf8.enumerated().allSatisfy({ index, byte in
+                index == 4 || index == 7 ? byte == 45 : (48...57).contains(byte)
+            })
+        else { return nil }
         let parts = plainDate.split(separator: "-")
         guard parts.count == 3, parts[0].count == 4, let year = Int(parts[0]), let month = Int(parts[1]),
             let day = Int(parts[2])
         else { return nil }
-        return epochDay(year: year, month: month, day: day)
+        let result = epochDay(year: year, month: month, day: day)
+        return self.plainDate(result) == plainDate ? result : nil
     }
 
     public static func epochDay(_ plainDate: PlainDate) -> EpochDay? { epochDay(plainDate.rawValue) }

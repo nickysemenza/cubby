@@ -5,7 +5,7 @@ import {
   type MealShortcode,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lte, or, type SQL } from "drizzle-orm";
 
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 import {
@@ -61,16 +61,21 @@ export type CopiedMeals = {
 const copyMealsTx = async (
   tx: DrizzleTransaction,
   actor: ActorContext,
-  sourceIds: readonly MealId[],
+  sourceFilter: SQL,
   targetDate: (sourceDate: string) => string,
 ): Promise<CopiedMeals> => {
-  if (sourceIds.length === 0)
-    return { mealIds: [], mealShortcodes: [], skippedPortions: 0 };
   const sources = await tx
     .select()
     .from(meal)
-    .where(and(inArray(meal.id, [...sourceIds]), notDeleted(meal)))
-    .orderBy(asc(meal.date), asc(meal.sortOrder), asc(meal.createdAt));
+    .where(and(sourceFilter, notDeleted(meal)))
+    .orderBy(
+      asc(meal.date),
+      asc(meal.sortOrder),
+      asc(meal.createdAt),
+      asc(meal.id),
+    );
+  if (sources.length === 0)
+    return { mealIds: [], mealShortcodes: [], skippedPortions: 0 };
 
   const mealMap = new Map<MealId, MealId>();
   const shortcodeMap = new Map<MealId, MealShortcode>();
@@ -167,24 +172,32 @@ const copyMealsTx = async (
   }
 
   const portions = await tx
-    .select()
+    .select({ portion: mealRecipePortion })
     .from(mealRecipePortion)
+    .innerJoin(mealRecipe, eq(mealRecipe.id, mealRecipePortion.mealRecipeId))
     .where(
       and(
-        inArray(mealRecipePortion.mealId, copiedSourceIds),
+        or(
+          inArray(mealRecipePortion.mealId, copiedSourceIds),
+          and(
+            inArray(mealRecipe.mealId, copiedSourceIds),
+            notDeleted(mealRecipe),
+          ),
+        ),
         notDeleted(mealRecipePortion),
       ),
     )
     .orderBy(asc(mealRecipePortion.createdAt));
-  const copiable = portions.flatMap((portion) => {
+  const copiable = portions.flatMap(({ portion }) => {
     const mealRecipeId = occurrenceMap.get(portion.mealRecipeId);
-    return mealRecipeId ? [{ portion, mealRecipeId }] : [];
+    const mealId = mealMap.get(portion.mealId);
+    return mealRecipeId && mealId ? [{ portion, mealRecipeId, mealId }] : [];
   });
   if (copiable.length > 0) {
     await tx.insert(mealRecipePortion).values(
-      copiable.map(({ portion, mealRecipeId }) => ({
+      copiable.map(({ portion, mealRecipeId, mealId }) => ({
         mealRecipeId,
-        mealId: mealMap.get(portion.mealId)!,
+        mealId,
         ledgerPartyId: portion.ledgerPartyId,
         amountValue: portion.amountValue,
         amountUnit: portion.amountUnit,
@@ -213,7 +226,7 @@ export const duplicateMeal = (
     const copied = await copyMealsTx(
       tx,
       actor,
-      [mealId],
+      eq(meal.id, mealId),
       (sourceDate) => date ?? sourceDate,
     );
     if (copied.mealIds.length === 0)
@@ -242,22 +255,12 @@ export const copyMealRange = (
       `Copy range spans ${span + 1} days; the limit is ${MAX_COPY_RANGE_DAYS}.`,
     );
   const offset = plainDateDaysBetween(range.from, range.targetFrom);
-  return withTransaction(db, async (tx) => {
-    const inRange = await tx
-      .select({ id: meal.id })
-      .from(meal)
-      .where(
-        and(
-          gte(meal.date, range.from),
-          lte(meal.date, range.to),
-          notDeleted(meal),
-        ),
-      );
-    return copyMealsTx(
+  return withTransaction(db, (tx) =>
+    copyMealsTx(
       tx,
       actor,
-      inRange.map((row) => row.id),
+      and(gte(meal.date, range.from), lte(meal.date, range.to))!,
       (sourceDate) => shiftPlainDate(sourceDate, offset),
-    );
-  });
+    ),
+  );
 };

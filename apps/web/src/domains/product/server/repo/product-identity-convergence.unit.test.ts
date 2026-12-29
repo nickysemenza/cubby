@@ -693,6 +693,55 @@ describe("non-apparel quantity and flavor convergence guards", () => {
     expect(evaluation.provenBasis).toBe("gtin");
   });
 
+  it("keeps verified barcode proof when only title-derived color and size disagree", () => {
+    const verifiedIdentifiers = { gtins: [GTIN_A] };
+    const left = { name: "Black Small Synthetic Jacket", verifiedIdentifiers };
+    const right = { name: "White Large Synthetic Jacket", verifiedIdentifiers };
+    expect(evaluateProductIdentityConvergence(left, right)).toMatchObject({
+      provenBasis: "gtin",
+      tier: "auto_merge",
+    });
+    expect(
+      evaluateProductIdentityConvergence(
+        { ...left, color: "Black" },
+        { ...right, color: "White" },
+      ).tier,
+    ).toBe("distinct_variant");
+  });
+
+  it("keeps quantity and flavor vetoes when the shared identifier only ranks", () => {
+    expect(
+      evaluateProductIdentityConvergence(
+        pantryItem("Synthetic Dental Chews Original 36 ct"),
+        pantryItem("Synthetic Dental Chews Blueberry 30 ct"),
+        { exactIdentifierMatch: true },
+      ),
+    ).toMatchObject({
+      exactIdentifierMatch: true,
+      flavorRelation: "different",
+      quantityRelation: "different",
+      tier: "distinct_variant",
+    });
+  });
+
+  it("buckets different encodings of the same barcode without text overlap", () => {
+    const photo = makeCatalogProduct({
+      shortcode: "PRD-PHO1",
+      name: "Celestial Astronomer Optics",
+      hasOwnPhoto: true,
+      verifiedIdentifiers: { gtins: [GTIN_A] },
+    });
+    const purchased = makeCatalogProduct({
+      shortcode: "PRD-PUR1",
+      name: "Synthetic Telescope",
+      hasPurchase: true,
+      verifiedIdentifiers: { gtins: ["036000291452"] },
+    });
+    expect(
+      findDuplicatePairsFromCatalog([photo, purchased]).autoMerge,
+    ).toMatchObject([{ evaluation: { provenBasis: "gtin" } }]);
+  });
+
   it("ignores flavor vocabulary for apparel and keeps visual apparel candidates in review", () => {
     const evaluation = evaluateProductIdentityConvergence(
       {

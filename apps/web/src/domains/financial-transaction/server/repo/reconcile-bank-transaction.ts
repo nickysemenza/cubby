@@ -209,6 +209,8 @@ export type ReconcileBankTransactionOptions = {
    * the amount's sign may be created instead of held for review.
    */
   allowSignKind?: boolean;
+  /** Explicit expectation for a newly created transaction. */
+  itemizationExpectation?: FinancialTransactionRow["itemizationExpectation"];
   /** Skip downstream `matchTransferPair` / `reconcilePurchaseOrder` convergence. */
   skipDownstream?: boolean;
   /**
@@ -1215,6 +1217,8 @@ export function syncPageCacheCreated(
     const direction = amountDirection(created.amount);
     if (
       history &&
+      (created.proofTier === "member_pinned" ||
+        created.proofTier === "proven") &&
       !history.some((e) => e.kind === created.kind && e.direction === direction)
     ) {
       history.push({ kind: created.kind, direction });
@@ -2075,7 +2079,10 @@ async function isP2pPassThrough(
       vendorName: input.vendorName,
     },
     rows.flatMap((row) => {
-      const date = row.transactionDate ?? row.postedDate;
+      const date = [row.transactionDate, row.postedDate].find(
+        (candidate) =>
+          candidate !== null && candidate >= minDate && candidate <= maxDate,
+      );
       const accountKind = kindById.get(row.accountId);
       return date && accountKind
         ? [
@@ -2569,9 +2576,9 @@ export function p2pRowHasCounterpartyAndMemo(input: {
   if (merch && !isAppName(merch) && raw.length > merch.length) {
     const lowerRaw = raw.toLowerCase();
     const lowerMerch = merch.toLowerCase();
-    if (lowerRaw.startsWith(lowerMerch)) {
-      const remainder = raw
-        .slice(merch.length)
+    const suffix = raw.slice(merch.length);
+    if (lowerRaw.startsWith(lowerMerch) && /^[\s\-—–:"]/u.test(suffix)) {
+      const remainder = suffix
         .replace(/^[\s\-—–:"]+/u, "")
         .replace(/["\s]+$/u, "");
       if (remainder.length > 0 && !isAppName(remainder)) return true;
@@ -3000,7 +3007,7 @@ async function createBankTransaction(
         spendingCategoryId: plan.spendingCategoryId
           ? parseEntityId("spendingCategory", plan.spendingCategoryId)
           : null,
-        itemizationExpectation: null,
+        itemizationExpectation: input.options?.itemizationExpectation ?? null,
       },
     ),
   );
@@ -3047,6 +3054,7 @@ async function createBankTransaction(
           transactionDate: createdTx.transactionDate,
           postedDate: createdTx.postedDate,
           merchant: createdTx.merchant,
+          itemizationExpectation: createdTx.itemizationExpectation,
         },
         [
           "accountId",
@@ -3057,6 +3065,7 @@ async function createBankTransaction(
           "transactionDate",
           "postedDate",
           "merchant",
+          "itemizationExpectation",
         ],
       ),
     }),
@@ -3587,7 +3596,7 @@ async function inspectBankRecord(
   }
   const observationDescription = resolveRawDescription(record);
   // The occurrence stays open, because the settled charge may reuse its id.
-  if (!acceptedTx && isAuthorizationHold(observationDescription))
+  if (isAuthorizationHold(observationDescription))
     return dismiss({ kind: "skipped", reason: "authorization_hold" });
   if (acceptedAdmission.kind === "ignore_zero_amount") {
     return { step: "ignore_zero_amount", record, owner };

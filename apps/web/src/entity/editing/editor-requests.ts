@@ -18,7 +18,13 @@ import { entityMetadata } from "~/entity/metadata";
 
 import { readReferenceField } from "../entity-references";
 import type { EntityEditDraft } from "./intent-types";
-import type { EditableEntity, EntityEditRequest } from "./types";
+import type {
+  EditableEntity,
+  EntityEditRecord,
+  EntityEditRequest,
+  RuntimeEntityEditRequest,
+} from "./types";
+import type { EntityEditValueBag } from "./value-schema";
 
 type DialogRequest<E extends EditableEntity> = Omit<
   EntityEditRequest<E, "create">,
@@ -205,97 +211,84 @@ export const projectCaptureRequest = (input?: {
   };
 };
 
-const financialAccountEditRequest = (
-  account: FinancialAccountOut,
-): Omit<EntityEditRequest<"financialAccount", "update", "full">, "surface"> & {
-  intent: "full";
-} => ({
-  entity: "financialAccount",
-  operation: "update",
-  intent: "full",
-  record: account,
-  seed: {
-    name: account.name,
-    sourceAliases: account.sourceAliases,
-    notes: account.notes ?? null,
-  },
-});
-
-export const financialTransactionEditRequest = (
-  transaction: FinancialTransactionOut,
-): Omit<
-  EntityEditRequest<"financialTransaction", "update", "full">,
-  "surface"
-> & {
-  intent: "full";
-} => {
-  const effectiveTransactionMerchant = fieldValueOf(
-    transaction.fields.merchant,
-  );
-  const effectiveTransactionSourceRefs = fieldValueOf(
-    transaction.fields.sourceRefs,
-  );
-  return {
-    entity: "financialTransaction",
-    operation: "update",
-    intent: "full",
-    record: transaction,
-    seed: {
-      accountId: transaction.accountId,
-      purchaseId: transaction.purchaseId ?? null,
-      kind: transaction.kind,
-      status: transaction.status,
-      amount: transaction.amount,
-      transactionDate: transaction.transactionDate ?? "",
-      postedDate: transaction.postedDate ?? "",
-      merchant: effectiveTransactionMerchant ?? "",
-      rawDescription: transaction.rawDescription ?? "",
-      sourceCategory: transaction.sourceCategory ?? "",
-      sourceRefs: effectiveTransactionSourceRefs ?? [],
-      notes: transaction.notes ?? "",
-    },
-  };
-};
-
-const inventoryEditRequest = (
-  item: z.infer<typeof inventoryWithLocationAndProductOut>,
-): Omit<EntityEditRequest<"inventory", "update", "full">, "surface"> & {
-  intent: "full";
-} => ({
-  entity: "inventory",
-  operation: "update",
-  intent: "full",
-  record: item,
-  // `productId`/`locationId` project only as the nested `product`/`location`
-  // relation objects on this read shape — the generic `initial` lookup reads
-  // the record by field key, so the bare ids need an explicit seed.
-  seed: {
-    productId: item.product.id,
-    locationId: item.location.id,
-  },
-});
-
-const locationEditRequest = (
-  location: InfLocation,
-): Omit<EntityEditRequest<"location", "update", "full">, "surface"> & {
-  intent: "full";
-} => ({
-  entity: "location",
-  operation: "update",
-  intent: "full",
-  record: location,
-  // `productId`/`parentId` project only as the nested `product`/`parent`
-  // relation objects — same reasoning as `inventoryEditRequest` above.
-  seed: {
-    productId: fieldValueOf(location.fields.product)?.id ?? null,
-    parentId: location.parent?.id ?? null,
-  },
-});
-
 type UpdateRequest<E extends EditableEntity> = Omit<
   EntityEditRequest<E, "update">,
   "surface" | "intent"
-> & { intent: "full" };
+> & {
+  intent: "full";
+  recordSeed?: (record: EntityEditRecord) => EntityEditValueBag;
+};
+
+/** Resolve the request against the record admitted by the dialog's baseline read. */
+export function dialogSessionRequest<E extends EditableEntity>(
+  request: EntityEditDialogRequest<E>,
+  record: EntityEditRecord | undefined,
+): RuntimeEntityEditRequest<E> {
+  const { recordSeed, ...input } = request;
+  return {
+    ...input,
+    record,
+    seed:
+      record && recordSeed
+        ? { ...recordSeed(record), ...input.seed }
+        : input.seed,
+    surface: "dialog",
+  };
+}
+
+/** The dialog supplies the detail projection for this entity and record ID. */
+function projectedUpdate<E extends EditableEntity, R extends EntityEditRecord>(
+  entity: E,
+  record: R,
+  project: (record: R) => EntityEditValueBag,
+): UpdateRequest<E> {
+  return {
+    entity,
+    operation: "update",
+    intent: "full",
+    record,
+    recordSeed: (baseline) => project(baseline as R),
+  };
+}
+
+const financialAccountEditRequest = (record: FinancialAccountOut) =>
+  projectedUpdate("financialAccount", record, (account) => ({
+    name: account.name,
+    sourceAliases: account.sourceAliases,
+    notes: account.notes ?? null,
+  }));
+
+export const financialTransactionEditRequest = (
+  record: FinancialTransactionOut,
+) =>
+  projectedUpdate("financialTransaction", record, (transaction) => ({
+    accountId: transaction.accountId,
+    purchaseId: transaction.purchaseId ?? null,
+    kind: transaction.kind,
+    status: transaction.status,
+    amount: transaction.amount,
+    transactionDate: transaction.transactionDate ?? "",
+    postedDate: transaction.postedDate ?? "",
+    merchant: fieldValueOf(transaction.fields.merchant) ?? "",
+    rawDescription: transaction.rawDescription ?? "",
+    sourceCategory: transaction.sourceCategory ?? "",
+    sourceRefs: fieldValueOf(transaction.fields.sourceRefs) ?? [],
+    notes: transaction.notes ?? "",
+  }));
+
+const inventoryEditRequest = (
+  record: z.infer<typeof inventoryWithLocationAndProductOut>,
+) =>
+  projectedUpdate("inventory", record, (item) => ({
+    productId: item.product.id,
+    locationId: item.location.id,
+  }));
+
+const locationEditRequest = (record: InfLocation) =>
+  projectedUpdate("location", record, (location) => ({
+    productId: fieldValueOf(location.fields.product)?.id ?? null,
+    parentId: location.parent?.id ?? null,
+  }));
 
 /**
  * The per-entity update requests whose seed cannot be read off the record
@@ -341,23 +334,16 @@ export function detailEditRequest<E extends EditableEntity>(
     if (fieldScope) built.fieldScope = fieldScope;
     return built;
   }
-  const seed: Partial<Record<string, string | null>> = {};
-  for (const field of entityMetadata(queryClient, entity).fields.fields) {
-    if (field.reference === null || field.reference.multiple) continue;
-    const reference = readReferenceField(record, field);
-    if (reference === null) continue;
-    seed[field.key] = reference.items[0]?.id ?? null;
-  }
-  // SAFETY: the seed names this entity's own single-reference fields with
-  // the shortcodes its record carries; the registry validates every value,
-  // which is what lets this generic builder stand in for a typed draft.
-  const request: UpdateRequest<E> = {
-    entity,
-    operation: "update",
-    intent: "full",
-    record,
-    seed,
-  } as UpdateRequest<E>;
+  const request = projectedUpdate(entity, record, (baseline) => {
+    const seed: EntityEditValueBag = {};
+    for (const field of entityMetadata(queryClient, entity).fields.fields) {
+      if (field.reference === null || field.reference.multiple) continue;
+      const reference = readReferenceField(baseline, field);
+      if (reference === null) continue;
+      seed[field.key] = reference.items[0]?.id ?? null;
+    }
+    return seed;
+  });
   if (fieldScope) request.fieldScope = fieldScope;
   return request;
 }

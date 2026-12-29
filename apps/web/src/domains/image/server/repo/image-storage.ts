@@ -45,6 +45,8 @@ import {
   deleteImages,
   deleteUnconsumedPendingBrowserImages,
   discardStagedUploads,
+  repeatedSingularAttachmentError,
+  repeatedSingularAttachmentTargets,
   findAttachmentsByIdempotencyKeys,
   findStagedUploads,
   getImageByKey,
@@ -119,6 +121,7 @@ type WithoutDatabase<TFunction> = TFunction extends (
   : never;
 
 type AttachedImageRecord = {
+  id: string;
   shortcode: string;
   key: string;
   filename: string;
@@ -161,7 +164,7 @@ export interface ImageStoragePorts<TDatabase> {
     discardStagedUploads: (
       database: TDatabase,
       ...args: WithoutDatabase<typeof discardStagedUploads>
-    ) => Promise<void>;
+    ) => ReturnType<typeof discardStagedUploads>;
     findAttachmentsByIdempotencyKeys: (
       database: TDatabase,
       ...args: WithoutDatabase<typeof findAttachmentsByIdempotencyKeys>
@@ -333,43 +336,20 @@ const initiatePendingUpload = async <TDatabase>(
   };
 };
 
-// Allocate readable document keys consistently for every upload path. When a
-// folder is supplied, it is the owning entity's public shortcode. The image
-// table is authoritative for collisions and includes soft-deleted rows, whose
-// R2 objects may still exist.
-const allocateDocumentKey = async <TDatabase>(
+// A presigned PUT must never share an object key with another attempt, even
+// after the earlier row was deleted. Keep the original filename in the record.
+const allocateAttachmentDocumentKey = <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
-  db: TDatabase,
   filename: string,
   folder?: string,
-): Promise<string> => {
-  let key = ports.objectStorage.generateDocumentKey(filename, folder);
-  if (await ports.repository.getImageByKey(db, key)) {
-    const dot = filename.lastIndexOf(".");
-    const deduped =
-      dot > 0
-        ? `${filename.slice(0, dot)}-${Date.now()}${filename.slice(dot)}`
-        : `${filename}-${Date.now()}`;
-    key = ports.objectStorage.generateDocumentKey(deduped, folder);
-  }
-  return key;
-};
-
-// Server-side MCP attempts may race and a losing attempt is required to delete
-// only its own object. Unlike browser document uploads, readable keys are not
-// worth sharing here: append a UUID before allocation to make that guarantee.
-const allocateAttachmentDocumentKey = async <TDatabase>(
-  ports: ImageStoragePorts<TDatabase>,
-  db: TDatabase,
-  filename: string,
-  folder: string,
-): Promise<string> => {
+): string => {
   const dot = filename.lastIndexOf(".");
+  const suffix = `-${crypto.randomUUID()}`;
   const attemptFilename =
     dot > 0
-      ? `${filename.slice(0, dot)}-${crypto.randomUUID()}${filename.slice(dot)}`
-      : `${filename}-${crypto.randomUUID()}`;
-  return await allocateDocumentKey(ports, db, attemptFilename, folder);
+      ? `${filename.slice(0, dot)}${suffix}${filename.slice(dot)}`
+      : `${filename}${suffix}`;
+  return ports.objectStorage.generateDocumentKey(attemptFilename, folder);
 };
 
 const initiateImageUploadWithoutEntityWithPorts = async <TDatabase>(
@@ -393,9 +373,8 @@ const initiateDocumentUploadWithPorts = async <TDatabase>(
   input: InitiateDocumentUploadInput,
   shouldCullPending: () => boolean,
 ) => {
-  const key = await allocateDocumentKey(
+  const key = allocateAttachmentDocumentKey(
     ports,
-    db,
     input.filename,
     input.folder,
   );
@@ -421,12 +400,7 @@ const stageBrowserUploadsWithPorts = async <TDatabase>(
         `browser-clip-${index + 1}.${file.contentType === PDF_CONTENT_TYPE ? "pdf" : file.contentType.split("/")[1]}`;
       const key =
         file.contentType === PDF_CONTENT_TYPE
-          ? await allocateAttachmentDocumentKey(
-              ports,
-              db,
-              filename,
-              "browser-companion",
-            )
+          ? allocateAttachmentDocumentKey(ports, filename, "browser-companion")
           : ports.objectStorage.generateImageKey(filename);
       return {
         filename,
@@ -643,12 +617,7 @@ const createFileUploadWithPorts = async <TDatabase>(
   }
 
   const key = isDocument
-    ? await allocateAttachmentDocumentKey(
-        ports,
-        db,
-        input.filename,
-        input.entityId,
-      )
+    ? allocateAttachmentDocumentKey(ports, input.filename, input.entityId)
     : ports.objectStorage.generateImageKey(input.filename);
   const { uploadUrl, imageId } = await initiatePendingUpload(
     ports,
@@ -847,12 +816,14 @@ const openUrlAttachmentSource = async <TDatabase>(
       );
     }
     return {
-      size: responseSize(response),
+      size: response.headers.has("content-encoding")
+        ? undefined
+        : responseSize(response),
       cancel: () => cancelResponse(response),
-      read: async () => {
+      read: async (limit) => {
         const bytes = Buffer.from(
           await ports.externalFetch
-            .readResponseWithLimit(response, MAX_IMAGE_UPLOAD_BYTES)
+            .readResponseWithLimit(response, limit)
             .catch(mapExternalFetchError),
         );
         const header = response.headers
@@ -980,7 +951,6 @@ const attachmentResponse = <TDatabase>(
 
 async function prepareAttachmentFile<TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
-  db: TDatabase,
   input: Pick<
     McpAttachFileInput,
     | "contentType"
@@ -1049,7 +1019,7 @@ async function prepareAttachmentFile<TDatabase>(
     contentType,
   );
   const key = isDocument
-    ? await allocateAttachmentDocumentKey(ports, db, filename, folder)
+    ? allocateAttachmentDocumentKey(ports, filename, folder)
     : ports.objectStorage.generateImageKey(filename);
 
   // A URL-fetched file defaults to "catalog" (it came from somewhere else on
@@ -1089,11 +1059,11 @@ const pendingRecordOf = (file: ValidatedAttachmentFile) => ({
 async function reserveAttachmentFile<TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
-  input: Parameters<typeof prepareAttachmentFile>[2],
+  input: Parameters<typeof prepareAttachmentFile>[1],
   source: AttachmentSource,
   folder: string,
 ): Promise<PreparedFileAttachment> {
-  const file = await prepareAttachmentFile(ports, db, input, source, folder);
+  const file = await prepareAttachmentFile(ports, input, source, folder);
   const [pending] = await ports.repository.createPendingImageRecords(db, [
     pendingRecordOf(file),
   ]);
@@ -1354,13 +1324,24 @@ const attachFailure = (error: unknown): AttachFileOutcome => ({
   error,
 });
 
-/**
- * The losing upload of an idempotency race, then the staging rows and objects
- * that served their purpose — the attachment owns its own copy. Best-effort:
- * `findCullablePendingImages` sweeps an unassociated PENDING row anyway, so a
- * failure here strands bytes for a day rather than leaking them, and must not
- * fail an attachment that succeeded.
- */
+type PendingUploadToDiscard = { id: ImageId; key: string };
+
+const discardPendingObjects = <TDatabase>(
+  ports: ImageStoragePorts<TDatabase>,
+  db: TDatabase,
+  uploads: readonly PendingUploadToDiscard[],
+) =>
+  ports.repository.discardStagedUploads(db, uploads, async (key) => {
+    try {
+      await ports.objectStorage.deleteObject(key);
+      return true;
+    } catch (error) {
+      log.error("Failed to retire pending upload storage", { key, error });
+      return false;
+    }
+  });
+
+/** Retire idempotency losers and staging objects after successful publication. */
 const retireConsumedUploads = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
@@ -1368,16 +1349,12 @@ const retireConsumedUploads = async <TDatabase>(
     item: UploadedAttachment;
     response: AttachFileResponse;
   }>,
-  /** Pending rows whose objects are already gone. */
-  discardIds: readonly ImageId[],
+  refused: readonly PendingUploadToDiscard[],
   warn: (index: number, warning: string) => void,
 ) => {
-  const retired: Array<{
-    index: number;
-    key: string;
-    id: ImageId;
-    warning: string;
-  }> = [];
+  const retired: Array<
+    PendingUploadToDiscard & { index: number; warning: string }
+  > = [];
   for (const { item, response } of attached) {
     if (response.reused)
       retired.push({
@@ -1396,32 +1373,15 @@ const retireConsumedUploads = async <TDatabase>(
           "The attachment succeeded, but its staged upload could not be cleaned up.",
       });
   }
-  const removedObjects = await mapConcurrently(
-    retired,
-    ATTACHMENT_IO_CONCURRENCY,
-    async (entry) => {
-      try {
-        await ports.objectStorage.deleteObject(entry.key);
-        return entry;
-      } catch (cleanupError) {
-        // SILENT: see above; `cleanupWarning` already tells the caller.
-        log.error("Failed to clean up consumed upload", {
-          error: cleanupError,
-        });
-        warn(entry.index, entry.warning);
-        return null;
-      }
-    },
-  );
-  const discarded = removedObjects.filter((entry) => entry !== null);
-  const rowIds = [...discardIds, ...discarded.map((entry) => entry.id)];
-  if (rowIds.length === 0) return;
+  if (refused.length === 0 && retired.length === 0) return;
+  let removed: Set<ImageId> | undefined;
   try {
-    await ports.repository.discardStagedUploads(db, rowIds);
-  } catch (cleanupError) {
-    // SILENT: see above; `cleanupWarning` already tells the caller.
-    log.error("Failed to discard consumed uploads", { error: cleanupError });
-    for (const entry of discarded) warn(entry.index, entry.warning);
+    removed = await discardPendingObjects(ports, db, [...refused, ...retired]);
+  } catch (error) {
+    log.error("Failed to discard pending attachments", { error });
+  }
+  for (const entry of retired) {
+    if (!removed?.has(entry.id)) warn(entry.index, entry.warning);
   }
 };
 
@@ -1487,6 +1447,15 @@ const attachFilesWithPorts = async <TDatabase>(
     });
   }
 
+  const repeatedSingular = repeatedSingularAttachmentTargets(
+    pending.map(({ entity }) => entity),
+  );
+  pending = pending.filter(({ index, entity }) => {
+    if (!repeatedSingular.has(entity.id)) return true;
+    outcomes[index] = attachFailure(repeatedSingularAttachmentError());
+    return false;
+  });
+
   // A cheap retry can return before fetching/uploading bytes. The same lookup
   // runs under the target-row lock in the repo to close the upload race.
   const winners = await ports.repository.findAttachmentsByIdempotencyKeys(
@@ -1497,11 +1466,23 @@ const attachFilesWithPorts = async <TDatabase>(
         : [],
     ),
   );
+  const metadataReplays: Array<{
+    index: number;
+    imageId: ImageId;
+    contentType: string;
+  }> = [];
+  const publishedIds = new Map<number, ImageId>();
   pending = pending.filter(({ index, entity, input }) => {
     const winner = input.idempotencyKey
       ? winners.get(`${entity.id}\u0000${input.idempotencyKey}`)
       : undefined;
     if (!winner) return true;
+    if (winner.contentType.startsWith("image/"))
+      metadataReplays.push({
+        index,
+        imageId: parseEntityId("image", winner.id),
+        contentType: winner.contentType,
+      });
     outcomes[index] = {
       ok: true,
       response: attachmentResponse(ports, winner, input, true),
@@ -1520,7 +1501,7 @@ const attachFilesWithPorts = async <TDatabase>(
   // Read and verify bytes in waves that bound what the batch holds, register
   // each wave's PENDING rows before writing its objects, then release them.
   const uploaded: UploadedAttachment[] = [];
-  const discardIds: ImageId[] = [];
+  const refusedUploads: PendingUploadToDiscard[] = [];
   let cursor = 0;
   while (cursor < pending.length) {
     const wave: Array<{ item: ResolvedAttachment; source: AttachmentSource }> =
@@ -1610,9 +1591,12 @@ const attachFilesWithPorts = async <TDatabase>(
             return {
               item,
               source: await source.read(
-                turn && canReadAhead
-                  ? MAX_ATTACHMENT_READ_AHEAD_BYTES
-                  : MAX_IMAGE_UPLOAD_BYTES,
+                Math.min(
+                  source.size ?? MAX_IMAGE_UPLOAD_BYTES,
+                  turn && canReadAhead
+                    ? MAX_ATTACHMENT_READ_AHEAD_BYTES
+                    : MAX_IMAGE_UPLOAD_BYTES,
+                ),
               ),
             };
           } catch (error) {
@@ -1639,7 +1623,6 @@ const attachFilesWithPorts = async <TDatabase>(
             source,
             file: await prepareAttachmentFile(
               ports,
-              db,
               item.input,
               source,
               item.input.entityId,
@@ -1679,7 +1662,14 @@ const attachFilesWithPorts = async <TDatabase>(
           });
         } catch (error) {
           try {
-            await ports.objectStorage.deleteObject(record.key);
+            const removed = await discardPendingObjects(ports, db, [
+              { id: record.pendingImageId, key: record.key },
+            ]);
+            if (!removed.has(record.pendingImageId))
+              throw new Error("Pending upload cleanup left a retryable row", {
+                cause: error,
+              });
+            outcomes[item.index] = attachFailure(error);
           } catch (cleanupError) {
             outcomes[item.index] = attachFailure(
               createAppError(
@@ -1688,10 +1678,7 @@ const attachFilesWithPorts = async <TDatabase>(
                 { uploadError: error, cleanupError },
               ),
             );
-            return;
           }
-          discardIds.push(record.pendingImageId);
-          outcomes[item.index] = attachFailure(error);
           return;
         }
         const { bytes: _released, ...kept } = source;
@@ -1725,20 +1712,16 @@ const attachFilesWithPorts = async <TDatabase>(
       for (const [position, item] of uploaded.entries()) {
         const outcome = published.outcomes[position];
         if (!outcome?.ok) {
-          // Refused alone: its object and pending row have no owner.
-          await ports.objectStorage
-            .deleteObject(item.record.key)
-            .then(() => discardIds.push(item.record.pendingImageId))
-            .catch((cleanupError) =>
-              log.error("Failed to clean up refused attachment", {
-                error: cleanupError,
-              }),
-            );
+          refusedUploads.push({
+            id: item.record.pendingImageId,
+            key: item.record.key,
+          });
           outcomes[item.index] = attachFailure(
             outcome?.error ?? new Error("Attachment publication lost a file"),
           );
           continue;
         }
+        publishedIds.set(item.index, parseEntityId("image", outcome.row.id));
         outcomes[item.index] = {
           ok: true,
           response: attachmentResponse(
@@ -1766,29 +1749,23 @@ const attachFilesWithPorts = async <TDatabase>(
               { attachmentError: error, cleanupError },
             ),
           );
-        const removed = await mapConcurrently(
-          uploaded,
-          ATTACHMENT_IO_CONCURRENCY,
-          async (item) => {
-            try {
-              await ports.objectStorage.deleteObject(item.record.key);
-              return item;
-            } catch (cleanupError) {
-              outcomes[item.index] = cleanupFailed(cleanupError);
-              return null;
-            }
-          },
-        );
-        const orphans = removed.filter((item) => item !== null);
         try {
-          await ports.repository.discardStagedUploads(
+          const removed = await discardPendingObjects(
+            ports,
             db,
-            orphans.map((item) => item.record.pendingImageId),
+            uploaded.map(({ record }) => ({
+              id: record.pendingImageId,
+              key: record.key,
+            })),
           );
-          for (const item of orphans)
-            outcomes[item.index] = { ok: false, error, unpublished: true };
+          for (const { index, record } of uploaded)
+            outcomes[index] = removed.has(record.pendingImageId)
+              ? { ok: false, error, unpublished: true }
+              : cleanupFailed(
+                  new Error("The pending upload could not be retired"),
+                );
         } catch (cleanupError) {
-          for (const item of orphans)
+          for (const item of uploaded)
             outcomes[item.index] = cleanupFailed(cleanupError);
         }
         uploaded.length = 0;
@@ -1800,24 +1777,12 @@ const attachFilesWithPorts = async <TDatabase>(
     const outcome = outcomes[item.index];
     return outcome?.ok ? [{ item, response: outcome.response }] : [];
   });
-  // A reused row (idempotency-key dedupe) was already extracted the first
-  // time it was uploaded; only a genuinely new row needs the wakeup.
-  const extracted = attached.filter(
-    ({ response }) => !response.reused && response.kind === "image",
-  );
-  if (extracted.length > 0)
-    await ports.backgroundTasks.publishImageMetadataExtractions(
-      db,
-      extracted.map(({ item, response }) => ({
-        imageId: item.record.pendingImageId,
-        contentType: response.contentType,
-      })),
-      "image.attachFile",
-    );
-
   const warn = (index: number, warning: string) => {
     const outcome = outcomes[index];
-    if (outcome?.ok) outcome.response.cleanupWarning = warning;
+    if (outcome?.ok)
+      outcome.response.cleanupWarning = outcome.response.cleanupWarning
+        ? `${outcome.response.cleanupWarning} ${warning}`
+        : warning;
   };
   if (detachedImageKeys.length > 0) {
     try {
@@ -1835,7 +1800,37 @@ const attachFilesWithPorts = async <TDatabase>(
           );
     }
   }
-  await retireConsumedUploads(ports, db, attached, discardIds, warn);
+  await retireConsumedUploads(ports, db, attached, refusedUploads, warn);
+
+  // A keyed retry can recover the hand-off for an already-published row.
+  // The publisher only enqueues rows whose extraction revision is still due.
+  const metadata = [
+    ...metadataReplays,
+    ...attached.flatMap(({ item, response }) => {
+      const imageId = publishedIds.get(item.index);
+      return imageId && response.kind === "image"
+        ? [{ index: item.index, imageId, contentType: response.contentType }]
+        : [];
+    }),
+  ];
+  if (metadata.length > 0) {
+    try {
+      await ports.backgroundTasks.publishImageMetadataExtractions(
+        db,
+        metadata,
+        "image.attachFile",
+      );
+    } catch (error) {
+      log.error("Failed to enqueue metadata for committed attachments", {
+        error,
+      });
+      for (const { index } of metadata)
+        warn(
+          index,
+          "The attachment succeeded, but metadata extraction could not be queued.",
+        );
+    }
+  }
 
   // SAFETY: every index was refused, reused or attached above.
   return outcomes as AttachFileOutcome[];
@@ -1919,12 +1914,11 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
   } catch (error) {
     // SILENT: rollback for the upload failure rethrown below; the PENDING
     // row is sweepable if this cleanup also fails.
-    await ports.objectStorage
-      .deleteObject(record.key)
-      .then(() => ports.repository.deleteImages(db, [record.pendingImageId]))
-      .catch((cleanupError) =>
-        log.error("Failed to roll back bound upload", { error: cleanupError }),
-      );
+    await discardPendingObjects(ports, db, [
+      { id: record.pendingImageId, key: record.key },
+    ]).catch((cleanupError) =>
+      log.error("Failed to roll back bound upload", { error: cleanupError }),
+    );
     throw error;
   }
   return {
@@ -1951,23 +1945,23 @@ const releaseBoundImageUploadWithPorts = async <TDatabase>(
 ): Promise<void> => {
   const staged = { key: bound.stagedKey, id: bound.stagedImageId };
   const copy = { key: bound.record.key, id: bound.record.pendingImageId };
-  const released =
-    outcome === "attached"
-      ? [staged]
-      : outcome === "adopted"
-        ? [{ key: staged.key, id: undefined }]
+  try {
+    if (outcome === "adopted") {
+      // The committed writer moved this row to the verified copy's unique key.
+      await ports.objectStorage.deleteObject(staged.key);
+      return;
+    }
+    await discardPendingObjects(
+      ports,
+      db,
+      outcome === "attached"
+        ? [staged]
         : outcome === "failed"
           ? [copy]
-          : [staged, copy];
-  for (const { key, id } of released) {
-    try {
-      // Object first: a row outliving its object is swept; the reverse leaks.
-      await ports.objectStorage.deleteObject(key);
-      if (id) await ports.repository.deleteImages(db, [id]);
-    } catch (error) {
-      // SILENT: see the comment above — the cull reaps what this leaves.
-      log.error("Failed to release bound upload", { error, outcome });
-    }
+          : [staged, copy],
+    );
+  } catch (error) {
+    log.error("Failed to release bound upload", { error, outcome });
   }
 };
 
@@ -2132,8 +2126,8 @@ export const presignStagedUpload = productionImageStorage.presignStagedUpload;
 
 /**
  * Release unconsumed PENDING Browser Companion uploads that a clip submitted
- * without attaching or retaining: deletes the DB rows (and reservations) under
- * the grant's ownership check, then best-effort deletes their R2 objects.
+ * without attaching or retaining. Keep the grant reservation until object
+ * deletion succeeds under the locked pending-row eligibility check.
  */
 export async function releaseUnusedBrowserUploads(
   db: Database,
@@ -2144,11 +2138,15 @@ export async function releaseUnusedBrowserUploads(
     db,
     owner,
     shortcodes,
+    async (key) => {
+      try {
+        await productionImageStoragePorts.objectStorage.deleteObject(key);
+        return true;
+      } catch (error) {
+        log.error("Failed to release unused browser upload", { key, error });
+        return false;
+      }
+    },
   );
-  if (result.deletedKeys.length > 0) {
-    await productionImageStorage
-      .deleteStoredObjects(result.deletedKeys)
-      .catch(() => undefined);
-  }
   return { deletedCount: result.deletedIds.length };
 }

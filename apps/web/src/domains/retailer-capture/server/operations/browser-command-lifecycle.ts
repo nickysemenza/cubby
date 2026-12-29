@@ -929,6 +929,20 @@ const expiry = (away: string, slow: string) =>
   sql<string>`CASE WHEN ${browserAgentCommand.status} = ${browserCommandStatus.enum.pending}
     AND ${browserAgentCommand.updatedAt} = ${browserAgentCommand.createdAt} THEN ${away} ELSE ${slow} END`;
 
+const expiredCommand = (now: Date) => ({
+  status: "expired" as const,
+  claimedByGrantId: null,
+  claimToken: null,
+  claimExpiresAt: null,
+  errorCode: expiry(BROWSER_AWAY, "timeout"),
+  errorMessage: expiry(
+    "No browser picked this page up in time. The computer may be asleep, Chrome closed or Capture paused.",
+    "Timed out waiting for Chrome to complete the page observation.",
+  ),
+  updatedAt: now,
+  completedAt: now,
+});
+
 /** Whether the Run's last page met no browser and none that may take its next
  * one was heard from since. */
 async function browserStillAway(tx: Database, runId: RunId, dispatch: string) {
@@ -1616,19 +1630,7 @@ export async function readBrowserCommand(
     const now = new Date();
     let [latest] = await repositoryQueries(db)
       .update(browserAgentCommand)
-      .set({
-        status: "expired",
-        claimedByGrantId: null,
-        claimToken: null,
-        claimExpiresAt: null,
-        errorCode: expiry(BROWSER_AWAY, "timeout"),
-        errorMessage: expiry(
-          "No browser picked this page up in time. The computer may be asleep, Chrome closed or Capture paused.",
-          "Timed out waiting for Chrome to complete the page observation.",
-        ),
-        updatedAt: now,
-        completedAt: now,
-      })
+      .set(expiredCommand(now))
       .where(
         and(
           eq(browserAgentCommand.id, row.id),
@@ -1731,16 +1733,7 @@ export async function claimNextBrowserCommand(
     // Expire overdue pending/claimed commands.
     await q
       .update(browserAgentCommand)
-      .set({
-        status: "expired",
-        errorCode: "timeout",
-        errorMessage: "Command expired before Chrome returned a result.",
-        claimedByGrantId: null,
-        claimToken: null,
-        claimExpiresAt: null,
-        updatedAt: now,
-        completedAt: now,
-      })
+      .set(expiredCommand(now))
       .where(
         and(
           eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
@@ -1775,99 +1768,116 @@ export async function claimNextBrowserCommand(
         ),
       );
 
-    const candidates = await q
-      .select({
-        command: browserAgentCommand,
-        runShortcode: runTable.shortcode,
-        runStatus: runTable.status,
-        runGeneration: runTable.dispatchEventId,
-        runInput: runTable.input,
-        runTrigger: runTable.trigger,
-        currentTarget: currentRepairTarget(),
-      })
-      .from(browserAgentCommand)
-      .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
-      .where(
-        and(
-          eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
-          eq(browserAgentCommand.userId, grant.member.userId),
-          eq(browserAgentCommand.status, "pending"),
-          captureReady
-            ? undefined
-            : sql`NOT starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
-          gt(browserAgentCommand.expiresAt, now),
-          or(
-            isNull(browserAgentCommand.targetGrantId),
-            eq(browserAgentCommand.targetGrantId, grant.grantId),
-          ),
-          or(
-            eq(runTable.purpose, runPurpose.enum.purchase_repair),
+    const batchSize = 10;
+    type Cursor = { cursorTime: string; command: { id: string } };
+    const batch = (after?: Cursor) =>
+      q
+        .select({
+          command: browserAgentCommand,
+          // A JS Date loses microseconds and can shift a timestamp without time zone.
+          cursorTime: sql<string>`${browserAgentCommand.createdAt}::text`,
+          runShortcode: runTable.shortcode,
+          runStatus: runTable.status,
+          runGeneration: runTable.dispatchEventId,
+          runInput: runTable.input,
+          runTrigger: runTable.trigger,
+          currentTarget: currentRepairTarget(),
+        })
+        .from(browserAgentCommand)
+        .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
+        .where(
+          and(
+            eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
+            eq(browserAgentCommand.userId, grant.member.userId),
+            eq(browserAgentCommand.status, "pending"),
             captureReady
-              ? and(
-                  eq(runTable.purpose, runPurpose.enum.product_enrichment),
-                  sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
-                )
+              ? undefined
+              : sql`NOT starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
+            gt(browserAgentCommand.expiresAt, now),
+            or(
+              isNull(browserAgentCommand.targetGrantId),
+              eq(browserAgentCommand.targetGrantId, grant.grantId),
+            ),
+            or(
+              eq(runTable.purpose, runPurpose.enum.purchase_repair),
+              captureReady
+                ? and(
+                    eq(runTable.purpose, runPurpose.enum.product_enrichment),
+                    sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
+                  )
+                : undefined,
+            ),
+            eq(runTable.actorUserId, grant.member.userId),
+            eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
+            isNull(runTable.deletedAt),
+            isNull(runTable.retiredAt),
+            after
+              ? sql`(${browserAgentCommand.createdAt}, ${browserAgentCommand.id}) >
+                (${after.cursorTime}::timestamp, ${after.command.id}::uuid)`
               : undefined,
           ),
-          eq(runTable.actorUserId, grant.member.userId),
-          eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
-          isNull(runTable.deletedAt),
-          isNull(runTable.retiredAt),
-        ),
-      )
-      .orderBy(asc(browserAgentCommand.createdAt))
-      .limit(10);
+        )
+        .orderBy(
+          asc(browserAgentCommand.createdAt),
+          asc(browserAgentCommand.id),
+        )
+        .limit(batchSize);
 
-    const valid: typeof candidates = [];
+    const valid: Awaited<ReturnType<typeof batch>> = [];
     const staleIds: string[] = [];
     let waiting = 0;
-    for (const item of candidates) {
-      const before = await pageBefore(tx, item.command.afterCommandId);
-      if (before === "open") waiting += 1;
-      // Pi removes one that will never open once it reads how the other ended.
-      if (before !== "read") continue;
-      const run = { id: item.command.runId, trigger: item.runTrigger };
-      if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
-        continue;
-      if (item.command.piTaskId.startsWith(PRODUCT_CAPTURE_COMMAND)) {
-        if (
+    let after: Cursor | undefined;
+    do {
+      const candidates = await batch(after);
+      for (const item of candidates) {
+        const before = await pageBefore(tx, item.command.afterCommandId);
+        if (before === "open") waiting += 1;
+        // Pi removes one that will never open once it reads how the other ended.
+        if (before !== "read") continue;
+        const run = { id: item.command.runId, trigger: item.runTrigger };
+        if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
+          continue;
+        if (item.command.piTaskId.startsWith(PRODUCT_CAPTURE_COMMAND)) {
+          if (
+            item.runStatus === "running" &&
+            item.runGeneration === item.command.generation &&
+            (await productCaptureClaimAllowed(
+              tx,
+              grant,
+              item.runInput,
+              item.command,
+              now,
+            ))
+          )
+            valid.push(item);
+          else staleIds.push(item.command.id);
+          continue;
+        }
+        const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
+        const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
+        const ok =
+          item.currentTarget &&
           item.runStatus === "running" &&
           item.runGeneration === item.command.generation &&
-          (await productCaptureClaimAllowed(
-            tx,
-            grant,
-            item.runInput,
-            item.command,
-            now,
-          ))
+          parsedRunInput.success &&
+          parsedUrl !== null &&
+          isOriginAllowedForRun(
+            parsedUrl.hostname,
+            parsedRunInput.data.allowedOrigins,
+          );
+        const target = ok
+          ? { input: parsedRunInput.data, member: grant.member, run }
+          : null;
+        if (
+          target &&
+          (await mayContinue(tx, target)) &&
+          (await commandStillAllowed(tx, target, item.command))
         )
           valid.push(item);
         else staleIds.push(item.command.id);
-        continue;
       }
-      const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
-      const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
-      const ok =
-        item.currentTarget &&
-        item.runStatus === "running" &&
-        item.runGeneration === item.command.generation &&
-        parsedRunInput.success &&
-        parsedUrl !== null &&
-        isOriginAllowedForRun(
-          parsedUrl.hostname,
-          parsedRunInput.data.allowedOrigins,
-        );
-      const target = ok
-        ? { input: parsedRunInput.data, member: grant.member, run }
-        : null;
-      if (
-        target &&
-        (await mayContinue(tx, target)) &&
-        (await commandStillAllowed(tx, target, item.command))
-      )
-        valid.push(item);
-      else staleIds.push(item.command.id);
-    }
+      after = candidates.length === batchSize ? candidates.at(-1) : undefined;
+    } while (!valid.length && after);
     if (staleIds.length > 0) {
       await q
         .update(browserAgentCommand)

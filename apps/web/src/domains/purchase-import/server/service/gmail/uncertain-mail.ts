@@ -29,6 +29,7 @@ import {
 } from "~/domains/purchase-import/server/repo/gmail/types";
 import {
   gmailOriginalComplete,
+  gmailHasDroppedBodyParts,
   unreadableMailImages,
 } from "~/domains/purchase-import/server/service/gmail/triage";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
@@ -91,6 +92,7 @@ export function uncertainMailEvidence(
   return classificationEvidence(
     original.mail,
     original.attachments.map(({ filename }) => filename),
+    gmailHasDroppedBodyParts(raw),
   );
 }
 
@@ -124,6 +126,7 @@ function normalizeClassificationText(value: string): string {
 function classificationEvidence(
   mail: Pick<GmailOrderMail, "bodyText" | "bodyHtml" | "headers">,
   filenames: readonly string[],
+  omittedMimeParts = false,
 ): ClassificationEvidence | null {
   const plain = mail.bodyText ? normalizeClassificationText(mail.bodyText) : "";
   const markup = mail.bodyHtml;
@@ -141,8 +144,7 @@ function classificationEvidence(
     ? htmlWasm.compact_email_html(compactSource)
     : null;
   const htmlText = html?.text ? normalizeClassificationText(html.text) : "";
-  const text = (!html?.truncated && htmlText) || plain || htmlText;
-  // Labels add context without opening remote URLs or including a second MIME body.
+  // Labels add context without opening remote URLs.
   const labels = [
     html?.preheader,
     ...(html?.links.map(({ text }) => text) ?? []),
@@ -151,38 +153,39 @@ function classificationEvidence(
     ...(html?.structured_data ?? []),
   ].flatMap((label) => (label?.trim() ? [label.trim()] : []));
   const attachments = filenames.filter(Boolean);
-  const attachmentLine = attachments.length
-    ? `Attachments (contents not included): ${attachments.join(", ")}`
-    : null;
-  const subjectLine = mail.headers.subject?.trim() || null;
-  const primary = text || subjectLine || "";
+  const subject = mail.headers.subject?.trim() ?? "";
+  const primary = [subject, plain, htmlText].filter(
+    (section, index, sections) =>
+      section &&
+      !sections.some(
+        (other, otherIndex) =>
+          index !== otherIndex &&
+          other.includes(section) &&
+          (other !== section || otherIndex < index),
+      ),
+  );
   const extraLabels = [
-    ...new Set(labels.filter((label) => !primary.includes(label))),
+    ...new Set(
+      labels.filter((label) => !primary.some((text) => text.includes(label))),
+    ),
   ];
-  const rawBody = [primary, ...extraLabels, attachmentLine]
-    .filter(Boolean)
-    .join("\n")
-    .trim();
-  if (!rawBody) return null;
-  let body = rawBody;
-  if (Buffer.byteLength(body) > MAX_CLASSIFICATION_EVIDENCE_BYTES) {
-    const suffix = attachmentLine ? `\n${attachmentLine}` : "";
-    const budget =
-      MAX_CLASSIFICATION_EVIDENCE_BYTES - Buffer.byteLength(suffix);
-    const trimmedPrimary = truncateUtf8Bytes(
-      [primary, ...extraLabels].filter(Boolean).join("\n"),
-      Math.max(0, budget),
-    ).trim();
-    body = `${trimmedPrimary}${suffix}`.trim();
-    if (!body)
-      body = truncateUtf8Bytes(
-        rawBody,
-        MAX_CLASSIFICATION_EVIDENCE_BYTES,
-      ).trim();
-  }
+  // A long list of attachment names must leave room for the message itself.
+  const suffix = attachments.length
+    ? "\n" +
+      truncateUtf8Bytes(
+        `Attachments (contents not included): ${attachments.join(", ")}`,
+        2_000,
+      )
+    : "";
+  const text = [...primary, ...extraLabels].join("\n");
+  const textBudget =
+    MAX_CLASSIFICATION_EVIDENCE_BYTES - Buffer.byteLength(suffix);
+  const body = (truncateUtf8Bytes(text, textBudget) + suffix).trim();
   if (!body) return null;
   const unavailableEvidence =
-    (oversizedHtml && !plain) ||
+    omittedMimeParts ||
+    oversizedHtml ||
+    Buffer.byteLength(text) > textBudget ||
     filenames.length > 0 ||
     Boolean(
       html &&
@@ -190,7 +193,8 @@ function classificationEvidence(
         unreadableMailImages(html, plain) ||
         html.cue_links_omitted ||
         html.cue_images_omitted ||
-        html.cues_omitted),
+        html.cues_omitted ||
+        html.structured_data_omitted),
     );
   return { text: body, unavailableEvidence };
 }
@@ -288,6 +292,8 @@ function makeUncertainMailProduceSpec(
               headers: { subject: retained.subject ?? "" },
             },
             filenames,
+            // Retained normalized bodies cannot establish that another MIME part was preserved.
+            true,
           ),
         };
       })().catch((error: unknown) => {
@@ -417,14 +423,24 @@ export async function classifyIsolatedGmail(
   classify: (message: PreparedMessageRef) => Promise<UncertainMailDecision>,
 ): Promise<MailboxClassificationDecision> {
   const complete = gmailOriginalComplete(raw, original);
+  const omittedMimeParts = gmailHasDroppedBodyParts(raw);
   const rule = mailRelevanceRule(
     original.mail,
-    complete && !original.attachments.length,
+    complete && !omittedMimeParts && !original.attachments.length,
   );
   if (rule) return { ...rule, stage: "rule" };
-  const evidence = uncertainMailEvidence(raw, original);
+  const evidence = complete
+    ? classificationEvidence(
+        original.mail,
+        original.attachments.map(({ filename }) => filename),
+        omittedMimeParts,
+      )
+    : null;
   const result = evidence ? await classify({ ...ref, evidence }) : null;
-  if (evidence?.text && result?.disposition === "classified")
+  if (
+    result?.disposition === "classified" &&
+    (result.relevance !== "unrelated" || !evidence?.unavailableEvidence)
+  )
     return {
       classification: result.relevance,
       stage: "model",

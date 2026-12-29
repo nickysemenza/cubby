@@ -1452,7 +1452,21 @@ export async function commitFinancialBooking(
       ...review,
       spendingCategoryId: review.categoryOverride,
     });
-    if (fresh.snapshot !== review.snapshot || fresh.name !== review.name)
+    const reviewedInput = financialBookingInput.parse({
+      ...review,
+      spendingCategoryId: review.categoryOverride,
+    });
+    const freshInput = financialBookingInput.parse({
+      ...fresh,
+      spendingCategoryId: fresh.categoryOverride,
+    });
+    if (
+      fresh.snapshot !== review.snapshot ||
+      fresh.name !== review.name ||
+      fresh.date !== review.date ||
+      fresh.action !== review.action ||
+      !isEqual(reviewedInput, freshInput)
+    )
       return constraintViolation(
         "Booking changed after review; preview it again",
       );
@@ -1466,10 +1480,7 @@ export async function commitFinancialBooking(
           : ("member" as const);
     const actorId = actor.agentId ?? actor.userId;
     const choices = Object.entries({
-      ...financialBookingInput.parse({
-        ...review,
-        spendingCategoryId: review.categoryOverride,
-      }),
+      ...freshInput,
       book: true,
       bookingReview: review,
     })
@@ -1519,15 +1530,15 @@ export async function commitFinancialBooking(
         .from(acceptedOrdersBoundTo((boundId) => eq(boundId, purchaseUuid!)));
       if (orders.length) await settleOrderEvidence(database, orders, { actor });
     } else {
-      if (!review.vendorId) {
+      if (!fresh.vendorId) {
         return constraintViolation(
           "Select a Vendor before creating a Purchase.",
         );
       }
       const [vendorUuid, purchaserUuid] = await Promise.all([
-        resolveOrThrow(database, "vendor", review.vendorId),
-        review.purchaserId
-          ? resolveOrThrow(database, "ledgerParty", review.purchaserId)
+        resolveOrThrow(database, "vendor", fresh.vendorId),
+        fresh.purchaserId
+          ? resolveOrThrow(database, "ledgerParty", fresh.purchaserId)
           : Promise.resolve(null),
       ]);
       const createdPurchase = await createPurchaseEventRecord(
@@ -1536,7 +1547,7 @@ export async function commitFinancialBooking(
         {
           vendorId: vendorUuid,
           defaultTrade: review.trade,
-          date: review.date,
+          date: fresh.date,
           displayLabel: review.name,
           purchaserOverrideId: purchaserUuid,
           spendingCategoryId: null,
@@ -1545,7 +1556,7 @@ export async function commitFinancialBooking(
       );
       purchaseUuid = createdPurchase.id;
     }
-    const confirmsMerchant = review.confirmsMerchant ?? true;
+    const confirmsMerchant = fresh.confirmsMerchant ?? true;
     // Reload live allocations under lock AFTER `settleOrderEvidence` and route
     // through the shared complete-set settlement writer, refusing unexpected
     // pre-existing splits while preserving explicit reviewed `confirmsMerchant`.
@@ -1581,7 +1592,7 @@ export async function commitFinancialBooking(
         },
       },
     );
-    if (review.action === "create_aggregate") {
+    if (fresh.action === "create_aggregate") {
       const categoryUuid = review.categoryOverride
         ? await resolveOrThrow(
             database,
@@ -1596,7 +1607,7 @@ export async function commitFinancialBooking(
           purchaseId: purchaseUuid,
           name: review.name,
           cost: ft.amount,
-          date: review.date,
+          date: fresh.date,
           lineKind: "principal",
           lineBasis: "allocation",
           economicRole: review.economicRole,
@@ -1631,7 +1642,7 @@ export async function commitFinancialBooking(
       await refreshAllocatedOrderReview(database, purchaseUuid);
     if (
       review.purchaseId &&
-      review.action === "create_aggregate" &&
+      fresh.action === "create_aggregate" &&
       (await recordOpenOrderJoin(database, actor, purchaseUuid))
     )
       await reconcileSiblingSettlementReviews(database, actor, purchaseUuid);

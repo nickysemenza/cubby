@@ -187,6 +187,7 @@ export async function runProductCoverLookupPage(
       const outcome = await fenced((tx) =>
         recordProductCoverLookupFailure(tx, claim, message),
       );
+      if (outcome === "superseded") continue;
       failures.push(
         new Error(
           `${message} (attempt ${claim.attempts}, ${outcome === "failed" ? "giving up" : "will retry"})`,
@@ -218,6 +219,11 @@ export async function runDirectProductCoverLookup(
     productCoverLookupFence(db),
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
+  if (page.failures.length > 0)
+    log.warn("Product cover lookup attempts failed", {
+      failures: page.failures.map((failure) => failure.message),
+      claimed: page.claimed,
+    });
   const claimed = page.claimed + page.retired + catalogClaimed;
   const after =
     claimed === 0 && options.skipOverdueWhenIdle ? claimCutoff : undefined;

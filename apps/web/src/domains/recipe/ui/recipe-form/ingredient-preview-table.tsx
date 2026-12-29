@@ -80,7 +80,8 @@ function useParsedIngredientMatches(ingredientLines: string[]) {
     const map = new Map<string, IngredientMatch | null>();
     if (!isLoading) {
       for (const name of uniqueIngredientNames) {
-        map.set(name, matchMap.get(name.toLowerCase()) ?? null);
+        const match = matchMap.get(ingredientNameKey(name));
+        if (match !== undefined) map.set(name, match);
       }
     }
     return map;
@@ -93,10 +94,13 @@ interface ParsedIngredientWithMatch {
   rowKey: string;
   raw: string;
   parsed: ParsedIngredientLine["parsed"];
-  match: {
-    id: string;
-    name: string;
-  } | null;
+  match:
+    | {
+        id: string;
+        name: string;
+      }
+    | null
+    | undefined;
   isLoading: boolean;
 }
 
@@ -117,17 +121,17 @@ export function IngredientPreviewTable({
     const occurrences = new Map<string, number>();
     return parsedIngredients.map((p) => {
       const name = primaryIngredientName(p.parsed);
-      const match = ingredientMatchMap.get(name) ?? null;
+      const match = ingredientMatchMap.get(name);
       const occurrence = occurrences.get(p.raw) ?? 0;
       occurrences.set(p.raw, occurrence + 1);
       return {
         ...p,
         rowKey: `${p.raw}\u0000${occurrence}`,
-        match: match ? { id: match.id, name: match.name } : null,
-        isLoading: !ingredientMatchMap.has(name),
+        match,
+        isLoading: isLoadingIngredients && match === undefined,
       };
     });
-  }, [parsedIngredients, ingredientMatchMap]);
+  }, [parsedIngredients, ingredientMatchMap, isLoadingIngredients]);
   const imageRefs = useMemo(
     () =>
       ingredientsWithMatch.flatMap((item) =>
@@ -292,7 +296,6 @@ function IngredientNameCell({
   displayImage: ImageUrlSummary | null;
   onCreateClick: () => void;
 }) {
-  const isMatched = item.match !== null;
   const isLoading = item.isLoading;
   const name = primaryIngredientName(item.parsed);
   return (
@@ -303,7 +306,7 @@ function IngredientNameCell({
             <Spinner className="text-muted-foreground" />
             <span className="min-w-0 truncate">{name}</span>
           </>
-        ) : isMatched && item.match ? (
+        ) : item.match ? (
           <EntityRefLink
             displayImage={displayImage}
             entity="ingredient"
@@ -312,7 +315,7 @@ function IngredientNameCell({
               name: item.match.name,
             }}
           />
-        ) : (
+        ) : item.match === null ? (
           <>
             <ErrorIcon className="size-4 text-warning" />
             <span className="min-w-0 truncate text-warning-ink">{name}</span>
@@ -322,10 +325,15 @@ function IngredientNameCell({
               size="sm"
               className="size-6 p-0 text-warning hover:bg-warning/15 hover:text-warning"
               onClick={onCreateClick}
+              aria-label={`Create ingredient ${name}`}
             >
               <AddIcon className="size-4" />
             </Button>
           </>
+        ) : (
+          <span className="min-w-0 truncate" title="Match unavailable">
+            {name}
+          </span>
         )}
       </Row>
     </>
@@ -354,17 +362,10 @@ export function useIngredientImport(ingredientLines: string[]) {
       }
     });
 
-    // Parsed names with no existing match (created on import). A still-loading
-    // name has no map entry yet, so it counts as missing until the lookup settles.
     const missing = uniq(
-      parsedIngredients
-        .map((p) => primaryIngredientName(p.parsed))
-        .filter(
-          (name) =>
-            name.length > 0 &&
-            (!ingredientMatchMap.has(name) ||
-              ingredientMatchMap.get(name) === null),
-        ),
+      parsedIngredientNames(parsedIngredients)
+        .filter((name) => ingredientMatchMap.get(name) === null)
+        .map(ingredientNameKey),
     );
 
     return {
@@ -410,7 +411,7 @@ export function useIngredientImport(ingredientLines: string[]) {
     missingCount: missingIngredients.length,
     matchedCount: parsedIngredients.filter((p) => {
       const name = primaryIngredientName(p.parsed);
-      return name.length > 0 && ingredientMatchMap.get(name) !== null;
+      return Boolean(ingredientMatchMap.get(name));
     }).length,
     totalCount: parsedIngredients.filter(
       (p) => primaryIngredientName(p.parsed).length > 0,

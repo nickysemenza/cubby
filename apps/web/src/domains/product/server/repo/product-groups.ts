@@ -277,6 +277,7 @@ export type GroupPlacement = {
 /** Whether a Product and its entry still read as they did. */
 export const unmoved = (before: GroupInput, now: GroupInput | undefined) =>
   now?.inputsHash === before.inputsHash &&
+  now.model === before.model &&
   canonicalJson(now.entry) === canonicalJson(before.entry);
 
 const EMPTY: Entry = {

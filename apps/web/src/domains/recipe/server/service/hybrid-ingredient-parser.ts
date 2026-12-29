@@ -574,13 +574,13 @@ export async function parseIngredientLinesHybrid(
 
   if (hardInputs.length === 0) return results;
 
-  const chunkSize = Math.max(
-    1,
-    Math.min(
-      options?.chunkSize ?? DEFAULT_BATCH_CHUNK_SIZE,
-      MAX_BATCH_CHUNK_SIZE,
-    ),
-  );
+  const requestedChunkSize = options?.chunkSize ?? DEFAULT_BATCH_CHUNK_SIZE;
+  const chunkSize = Number.isFinite(requestedChunkSize)
+    ? Math.max(
+        1,
+        Math.min(MAX_BATCH_CHUNK_SIZE, Math.floor(requestedChunkSize)),
+      )
+    : DEFAULT_BATCH_CHUNK_SIZE;
   const runBatchRepair =
     options?.runBatchRepair ??
     ((request: AiChatRequest, ctx: AiRunContext<IngredientBatchParseOutput>) =>

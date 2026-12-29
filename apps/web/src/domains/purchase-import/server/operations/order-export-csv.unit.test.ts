@@ -142,6 +142,18 @@ describe("retailer CSV formats", () => {
     });
   });
 
+  it("holds both copies when only one omits an invalid settlement amount", () => {
+    const missingFee = refund.replace(",0.96,", ",--,");
+    const invalidFee = refund.replace(",0.96,", ",invalid,");
+    const parsed = parseOrderExport(
+      `${ebayHeader}\n${invalidFee}\n${missingFee}`,
+    );
+    expect(parsed.rows.map(({ row }) => row.status)).toEqual([
+      "conflict",
+      "conflict",
+    ]);
+  });
+
   it("rejects a malformed record so it cannot appear to be a complete order", () => {
     expect(() =>
       parseOrderExport(`${amazonHeader}\n${first}\n"unterminated`),

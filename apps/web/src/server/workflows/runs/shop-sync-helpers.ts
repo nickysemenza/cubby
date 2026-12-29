@@ -249,14 +249,6 @@ export function buildShopSearchRequest(
   };
 }
 
-function nextShopCursorToken(rawPagination: unknown): string | undefined {
-  const parsed = shopPaginationSchema.safeParse(rawPagination).data;
-  if (!parsed?.has_next_page) return undefined;
-  const raw = parsed.next_cursor ?? parsed.end_cursor ?? parsed.cursor;
-  const token = typeof raw === "string" ? raw.trim() : "";
-  return token || undefined;
-}
-
 export type FullHistoryPaginationResult =
   | { kind: "exhausted" }
   | { kind: "next"; cursor: string }
@@ -267,10 +259,9 @@ export type FullHistoryPaginationResult =
     };
 
 /**
- * Strict pagination parser for full-history backfills: ONLY an explicit
- * `has_next_page: false` ends the backfill. Missing/malformed pagination,
+ * Only an explicit `has_next_page: false` proves exhaustion. Missing or malformed pagination,
  * `has_next_page: true` without a usable cursor, or a repeated cursor must
- * never complete the Run.
+ * never complete a window or Run.
  */
 export function parseFullHistoryPagination(
   rawPagination: unknown,
@@ -504,12 +495,13 @@ export function planNextShopCursor(input: {
     };
   }
   const bounded = shopWindowBounded(parsedInput.mode, page);
-  const nextToken = nextShopCursorToken(rawPagination);
-  if (nextToken) {
+  const pagination = parseFullHistoryPagination(rawPagination, page.cursor);
+  if (pagination.kind === "invalid") throw new Error(pagination.detail);
+  if (pagination.kind === "next") {
     return {
       nextCursor: {
         ...page,
-        cursor: nextToken,
+        cursor: pagination.cursor,
         counts,
         windowOrderIds,
         consecutiveFailures: 0,

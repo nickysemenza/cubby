@@ -7,14 +7,17 @@ const BANK_STATUS_RANK = {
   posted: 3,
 } as const;
 
+// ECMAScript String.trim whitespace, shared with the SQL payload reader.
+export const DESCRIPTION_TRIM_CHARACTERS =
+  " \t\r\n\f\v\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+
 /**
  * Uber names its authorization in the descriptor, and a provider can still
  * export that row as posted, or with no status, and often under an id the
  * settled charge does not keep. Case-insensitive, and limited to syntax that
  * JavaScript and Postgres read alike, because statement selectors apply it too.
  */
-export const AUTHORIZATION_DESCRIPTOR =
-  "^ *((aplpay|apple pay|google pay|gpay) +)?ube?r *[*] *pending";
+export const AUTHORIZATION_DESCRIPTOR = `^[${DESCRIPTION_TRIM_CHARACTERS}]*((aplpay|apple pay|google pay|gpay) +)?ube?r *[*] *pending`;
 const authorizationDescriptor = new RegExp(AUTHORIZATION_DESCRIPTOR, "i");
 
 /**

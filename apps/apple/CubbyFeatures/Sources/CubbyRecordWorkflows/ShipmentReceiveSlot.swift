@@ -10,7 +10,12 @@ import SwiftUI
 package struct ShipmentReceiveSlot: View {
     let shipmentID: String
     @Environment(AppModel.self) private var appModel
-    @State private var lines: [HouseholdPulseDataArrivingItemReceivableItem] = []
+    @State private var loaded: (shipmentID: String, lines: [HouseholdPulseDataArrivingItemReceivableItem])?
+
+    private var lines: [HouseholdPulseDataArrivingItemReceivableItem] {
+        guard let loaded, loaded.shipmentID == shipmentID else { return [] }
+        return loaded.lines
+    }
 
     package init(shipmentID: String) {
         self.shipmentID = shipmentID
@@ -45,8 +50,10 @@ package struct ShipmentReceiveSlot: View {
     private func load() async {
         // The Pulse is best-effort here: without it the tracking report still renders. Its arrivals
         // are everyone's, so any member can receive a box someone else ordered.
-        guard let pulse = try? await appModel.client.householdPulse(.init()) else { return }
-        let arrival = pulse.data?.arriving.first { $0.shipmentShortcode == shipmentID }
-        lines = arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : []
+        guard !Task.isCancelled else { return }
+        let pulse = try? await appModel.client.householdPulse(.init())
+        guard !Task.isCancelled else { return }
+        let arrival = pulse?.data?.arriving.first { $0.shipmentShortcode == shipmentID }
+        loaded = (shipmentID, arrival?.convergence.delivered == true ? arrival?.receivable ?? [] : [])
     }
 }

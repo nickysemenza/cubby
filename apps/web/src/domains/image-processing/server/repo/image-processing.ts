@@ -581,6 +581,129 @@ export async function createImageProcessingJob(
   });
 }
 
+const retiringImageJobColumns = {
+  id: imageProcessingJob.id,
+  imageId: imageProcessingJob.imageId,
+  attemptId: imageProcessingJob.attemptId,
+  leaseUntil: imageProcessingJob.leaseUntil,
+  derivativeId: imageProcessingJob.derivativeId,
+  sourceContentHash: imageProcessingJob.sourceContentHash,
+  processorRevision: imageProcessingJob.processorRevision,
+};
+
+type RetiringImageJob = Pick<
+  typeof imageProcessingJob.$inferSelect,
+  keyof typeof retiringImageJobColumns
+>;
+
+async function closeRunningImageReceipt(
+  tx: DrizzleTransaction,
+  jobId: ImageJobId,
+  attemptId: string,
+  reason: string,
+) {
+  const previous = latestImageExecutionReceipt(jobId, attemptId);
+  const [running] = await tx
+    .select({ id: previous.id })
+    .from(previous)
+    .where(eq(previous.state, "running"));
+  if (running)
+    await appendExecutionReceipt(tx, {
+      id: attemptId,
+      jobId,
+      patch: {
+        state: "released",
+        completedAt: new Date().toISOString(),
+        error: reason,
+      },
+    });
+}
+
+/** The owning job row is locked and its attempt is being permanently fenced. */
+async function retireLockedImageAttempt(
+  tx: DrizzleTransaction,
+  job: RetiringImageJob,
+  reason: string,
+) {
+  const { id, attemptId, leaseUntil, derivativeId } = job;
+  if (!leaseUntil || !attemptId) return;
+  await closeRunningImageReceipt(tx, id, attemptId, reason);
+  if (!derivativeId) return;
+  const [output] = await tx
+    .select({ key: imageDerivative.key })
+    .from(imageDerivative)
+    .where(
+      and(
+        eq(imageDerivative.id, derivativeId),
+        eq(imageDerivative.imageId, job.imageId),
+        eq(imageDerivative.sourceContentHash, job.sourceContentHash),
+        eq(imageDerivative.processorRevision, job.processorRevision),
+        ne(imageDerivative.status, "ready"),
+      ),
+    )
+    .for("update");
+  if (output)
+    await tx
+      .insert(imageProcessingOrphan)
+      .values({ key: output.key, attemptId, reason })
+      .onConflictDoNothing();
+}
+
+async function supersedeImageJobsForChangedSource(
+  tx: DrizzleTransaction,
+  inputs: readonly JobIdentity[],
+) {
+  if (inputs.length === 0) return;
+  const wanted = inputs.map((input) => ({
+    imageId: input.imageId,
+    kind: input.kind,
+    hash: input.sourceContentHash,
+    comparison:
+      input.kind === "describe_image" &&
+      imageProcessingLane(input) === "device",
+  }));
+  const jobs = await tx
+    .select(retiringImageJobColumns)
+    .from(imageProcessingJob)
+    .where(
+      and(
+        notDeleted(imageProcessingJob),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb)
+            AS w("imageId" uuid, kind text, hash text, comparison boolean)
+          WHERE ${imageProcessingJob.imageId} = w."imageId"
+            AND ${imageProcessingJob.sourceContentHash} <> w.hash
+            AND (
+              (NOT w.comparison
+                AND ${imageProcessingJob.kind} = w.kind
+                AND ${imageProcessingJob.supersededAt} IS NULL)
+              OR
+              (${eq(imageProcessingJob.lane, "device")}
+                AND ${imageProcessingJob.state} = ${imageProcessingJobState.enum.pending})
+            )
+        )`,
+      ),
+    )
+    .orderBy(asc(imageProcessingJob.id))
+    .for("update");
+  if (jobs.length === 0) return;
+  const reason = "Image source content changed before processing";
+  for (const job of jobs) await retireLockedImageAttempt(tx, job, reason);
+  const pending = sql`${imageProcessingJob.state} = ${imageProcessingJobState.enum.pending}`;
+  await tx
+    .update(imageProcessingJob)
+    .set({
+      supersededAt: sql`coalesce(${imageProcessingJob.supersededAt}, now())`,
+      leaseUntil: null,
+      state: sql`CASE WHEN ${pending} THEN ${imageProcessingJobState.enum.skipped} ELSE ${imageProcessingJob.state} END`,
+      completedAt: sql`CASE WHEN ${pending} THEN coalesce(${imageProcessingJob.completedAt}, now()) ELSE ${imageProcessingJob.completedAt} END`,
+      lastError: sql`CASE WHEN ${pending} THEN coalesce(${imageProcessingJob.lastError}, ${reason}) ELSE ${imageProcessingJob.lastError} END`,
+    })
+    .where(
+      sql`${imageProcessingJob.id} = ANY(${uuidArrayParam(jobs.map(({ id }) => id))})`,
+    );
+}
+
 /**
  * {@link createImageProcessingJob} for many jobs at once: one image lock, one
  * supersede, one lookup and one multi-row insert however many images a write
@@ -613,19 +736,9 @@ export async function createImageProcessingJobs(
     const batched = current.filter((input) => !isComparison(input));
     const jobIds: ImageJobId[] = [];
     if (batched.length > 0) {
-      const wanted = batched.map((input) => ({
-        imageId: input.imageId,
-        kind: input.kind,
-        hash: input.sourceContentHash,
-      }));
-      await tx.execute(sql`
-        UPDATE "ImageProcessingJob" j SET "supersededAt" = now(), "leaseUntil" = NULL,
-          state = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE j.state END,
-          "completedAt" = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN coalesce(j."completedAt", now()) ELSE j."completedAt" END,
-          "lastError" = CASE WHEN j.state = ${imageProcessingJobState.enum.pending} THEN coalesce(j."lastError", 'Image source content changed before processing') ELSE j."lastError" END
-        FROM jsonb_to_recordset(${JSON.stringify(wanted)}::jsonb) AS w("imageId" uuid, kind text, hash text)
-        WHERE j."imageId" = w."imageId" AND j.kind = w.kind
-          AND j."supersededAt" IS NULL AND j."sourceContentHash" <> w.hash`);
+      // Pending device attempts become unclaimable after a source change even
+      // when the replacement batch asks only for cloud work.
+      await supersedeImageJobsForChangedSource(tx, current);
       const existing = await tx
         .select({
           id: imageProcessingJob.id,
@@ -709,8 +822,10 @@ export async function createImageProcessingJobs(
       for (const [requesterId, ids] of cancelledByRequester)
         for (const id of await reopenCancelledImageJobs(tx, ids, requesterId))
           reopened.add(id);
+      const requested = new Set(batched.map(identity));
       const replaced = await replaceOutdatedSubjectLifts(tx, {
-        jobIds: [...found.values()].flatMap((row) =>
+        jobIds: [...found].flatMap(([key, row]) =>
+          requested.has(key) &&
           isOutdatedSubjectLift(row) &&
           (row.state === "pending" || reopened.has(row.id))
             ? [row.id]
@@ -757,14 +872,7 @@ async function ensureImageProcessingJob(
   return withTransactionOn(db, async (tx) => {
     const lane = imageProcessingLane(values);
     const comparison = values.kind === "describe_image" && lane === "device";
-    if (!comparison)
-      await tx.execute(sql`
-        UPDATE "ImageProcessingJob" SET "supersededAt" = now(), "leaseUntil" = NULL,
-          state = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN ${imageProcessingJobState.enum.skipped} ELSE state END,
-          "completedAt" = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN coalesce("completedAt", now()) ELSE "completedAt" END,
-          "lastError" = CASE WHEN state = ${imageProcessingJobState.enum.pending} THEN coalesce("lastError", 'Image source content changed before processing') ELSE "lastError" END
-        WHERE "imageId" = ${values.imageId}::uuid AND kind = ${values.kind}
-          AND "supersededAt" IS NULL AND "sourceContentHash" <> ${values.sourceContentHash}`);
+    await supersedeImageJobsForChangedSource(tx, [values]);
     const id = parseEntityId("imageJob", crypto.randomUUID());
     const { row } = await findOrCreateWithShortcode(tx, "imageJob", {
       lock: true,
@@ -1149,7 +1257,7 @@ export async function retireCancelledImageProcessingJobs(
       ),
     );
     const candidates = await tx
-      .select({ id: imageProcessingJob.id })
+      .select(retiringImageJobColumns)
       .from(imageProcessingJob)
       .where(exclusive)
       .orderBy(asc(imageProcessingJob.id))
@@ -1178,6 +1286,10 @@ export async function retireCancelledImageProcessingJobs(
       });
     if (!jobs.length) return 0;
     const ids = jobs.map(({ id }) => id);
+    const retiredIds = new Set(ids);
+    for (const job of candidates)
+      if (retiredIds.has(job.id))
+        await retireLockedImageAttempt(tx, job, REQUESTER_CANCELLED);
     await tx
       .update(imageDerivative)
       .set({ status: "skipped", failureReason: REQUESTER_CANCELLED })
@@ -1222,51 +1334,64 @@ export async function retireObsoleteImageProcessingJobs(
   input: { jobId: ImageJobId } | { limit: number; lane?: "cloud" },
 ): Promise<number> {
   const dbc = getDb(db);
-  const scoped = "jobId" in input;
-  const obsolete = and(
-    inArray(imageProcessingJob.state, ["pending", "failed"]),
-    scoped ? imageJobReference(input.jobId) : undefined,
-    !scoped && input.lane
-      ? and(eq(imageProcessingJob.lane, input.lane), imageJobClaimable())
-      : undefined,
-    // includes-deleted: retire work whose source image was removed.
-    sql`EXISTS (SELECT 1 FROM ${image} WHERE ${image.id}=${imageProcessingJob.imageId} AND (${obsoleteImageProcessingSource()} OR NOT ${currentImageProcessingProcessor()}))`,
-  );
-  const candidates = await dbc
-    .select({ id: imageProcessingJob.id })
-    .from(imageProcessingJob)
-    .where(obsolete)
-    .orderBy(asc(imageProcessingJob.id))
-    .limit(scoped ? 1 : input.limit);
-  if (!candidates.length) return 0;
-  const batch = candidates.map((row) => row.id);
-  const result = {
-    rows: await dbc
+  return withTransactionOn(isTransaction(dbc) ? dbc : db, async (tx) => {
+    const scoped = "jobId" in input;
+    const obsolete = and(
+      inArray(imageProcessingJob.state, ["pending", "failed"]),
+      scoped ? imageJobReference(input.jobId) : undefined,
+      !scoped && input.lane
+        ? and(eq(imageProcessingJob.lane, input.lane), imageJobClaimable())
+        : undefined,
+      // includes-deleted: retire work whose source image was removed.
+      sql`EXISTS (SELECT 1 FROM ${image} WHERE ${image.id}=${imageProcessingJob.imageId} AND (${obsoleteImageProcessingSource()} OR NOT ${currentImageProcessingProcessor()}))`,
+    );
+    const candidates = await tx
+      .select(retiringImageJobColumns)
+      .from(imageProcessingJob)
+      .where(obsolete)
+      .orderBy(asc(imageProcessingJob.id))
+      .limit(scoped ? 1 : input.limit)
+      .for("update");
+    if (!candidates.length) return 0;
+    const reason = "Image source, type or processor is obsolete";
+    const jobs = await tx
       .update(imageProcessingJob)
       .set({
         state: "skipped",
         completedAt: new Date(),
         leaseUntil: null,
-        lastError: sql`coalesce(${imageProcessingJob.lastError}, 'Image source, type or processor is obsolete')`,
+        lastError: sql`coalesce(${imageProcessingJob.lastError}, ${reason})`,
       })
-      .where(and(obsolete, inArray(imageProcessingJob.id, batch)))
+      .where(
+        and(
+          obsolete,
+          inArray(
+            imageProcessingJob.id,
+            candidates.map(({ id }) => id),
+          ),
+        ),
+      )
       .returning({
         id: imageProcessingJob.id,
         imageId: imageProcessingJob.imageId,
-      }),
-  };
-  const ids = result.rows.map((row) => row.id);
-  if (!ids.length) return 0;
-  const change = await imageProcessingRecordChanges(db, {
-    jobIds: ids,
-    statusImageIds: result.rows.map((row) => row.imageId),
+      });
+    if (!jobs.length) return 0;
+    const ids = jobs.map(({ id }) => id);
+    const retiredIds = new Set(ids);
+    for (const job of candidates)
+      if (retiredIds.has(job.id))
+        await retireLockedImageAttempt(tx, job, reason);
+    const change = await imageProcessingRecordChanges(tx, {
+      jobIds: ids,
+      statusImageIds: jobs.map(({ imageId }) => imageId),
+    });
+    await recordChange(tx, {
+      kind: "projection",
+      ...change,
+      ringFromBackground: true,
+    });
+    return ids.length;
   });
-  await recordChange(db, {
-    kind: "projection",
-    ...change,
-    ringFromBackground: true,
-  });
-  return ids.length;
 }
 
 /**
@@ -1638,34 +1763,23 @@ export async function claimImageProcessingJob(
         attemptId,
       );
       const reclaimFailure = Boolean(previousLease) && !previousCloudUnsent;
+      const expiredReason = "Background execution lease expired";
       if (
         reclaimFailure &&
         candidate.failures + 1 >= IMAGE_PROCESSING_MAX_FAILURES
       ) {
         // A crash loop that keeps losing its lease ends instead of reclaiming.
+        await retireLockedImageAttempt(tx, candidate, expiredReason);
         await exhaustImageProcessingJob(tx, candidate);
         return refuse();
       }
-      if (devicePull && previousLease && previousAttemptId) {
-        const previous = latestImageExecutionReceipt(
+      if (previousLease && previousAttemptId)
+        await closeRunningImageReceipt(
+          tx,
           candidate.id,
           previousAttemptId,
+          expiredReason,
         );
-        const [running] = await tx
-          .select({ id: previous.id })
-          .from(previous)
-          .where(eq(previous.state, "running"));
-        if (running)
-          await appendExecutionReceipt(tx, {
-            id: previousAttemptId,
-            jobId: candidate.id,
-            patch: {
-              state: "released",
-              completedAt: now.toISOString(),
-              error: "Background execution lease expired",
-            },
-          });
-      }
       // A device lease can lapse while every device idles; the ring covers it.
       if (candidate.lane === "device" && !input.deviceBatch)
         await ringDeviceWorkAt(tx, leaseExpiresAt);

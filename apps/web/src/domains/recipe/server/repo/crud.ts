@@ -145,6 +145,7 @@ import { loadRecipeMealEvidence } from "~/server/generic/field-explanation/repo/
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { recipeListLabels } from "~/server/generic/list/repo/list-display-labels";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import {
   buildAnyPrefixTsQuery,
   typoMatch,
@@ -693,16 +694,18 @@ export { normalizeRecipeName, normalizeTitle };
 export const normalizedTitleSql = (column: typeof recipe.name) =>
   sql`lower(regexp_replace(btrim(${column}), '[[:space:]]+', ' ', 'g'))`;
 
-export const getCookbookRecipeIdsByTitle = async (
+export const getCookbookRecipeIdentities = (
   db: Database,
   cookbookId: CookbookId,
-): Promise<Map<string, RecipeId>> => {
-  const rows = await getDb(db)
-    .select({ id: recipe.id, name: recipe.name })
+) =>
+  getDb(db)
+    .select({
+      id: recipe.id,
+      name: recipe.name,
+      sourceRecipeId: recipe.cookbookSourceRecipeId,
+    })
     .from(recipe)
     .where(and(eq(recipe.cookbookId, cookbookId), notDeleted(recipe)));
-  return new Map(rows.map((r) => [normalizeTitle(r.name), r.id]));
-};
 
 export interface HouseholdRecipeMatch {
   id: RecipeId;
@@ -1144,6 +1147,7 @@ export type CookbookRef = {
   name: string;
   sourceRecipeId?: string | null;
   extractionRevision?: string | null;
+  legacyRecipeId?: RecipeId;
 };
 
 /** Graph, images, callback, and audit all run in one transaction. */
@@ -1163,6 +1167,7 @@ export const createRecipeReturningId = async (
   const { pendingImageIds } = recipeInput;
 
   return await withTransaction(db, async (tx) => {
+    await enterRemovalGate(tx);
     const forkedFromRecipeId = recipeInput.forkedFromRecipeId
       ? await resolveOrThrow(tx, "recipe", recipeInput.forkedFromRecipeId)
       : null;
@@ -1423,6 +1428,7 @@ const upsertRecipeMatching = async (
     existingId: RecipeId,
   ): Promise<UpsertedRecipe> =>
     withTransaction(targetDb, async (tx) => {
+      await enterRemovalGate(tx);
       // Re-import reflects source-owned fields, while absent imported tags
       // deliberately preserve manual tags.
       const recipeUpdates: Partial<typeof recipe.$inferInsert> = {
@@ -1519,6 +1525,29 @@ const upsertRecipeMatching = async (
     );
   }
 
+  if (provenance.sourceType === "Book") {
+    return withTransactionDatabase(db, async (txDb) => {
+      const lockKey = `cookbook-recipe:${provenance.cookbookId}:${provenance.cookbookSourceRecipeId ?? normalizeTitle(input.name)}`;
+      await getDb(txDb).execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}::text, 0))`,
+      );
+      const matches = await getDb(txDb)
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(matchWhere)
+        .limit(2);
+      if (matches.length > 1)
+        throw createAppError(
+          "DUPLICATE_RECORD",
+          "More than one live recipe matches this cookbook identity.",
+        );
+      const existing = matches[0];
+      return existing
+        ? updateMatched(txDb, existing.id)
+        : createRecipeReturningId(txDb, input, actor, provenance);
+    });
+  }
+
   const [existingRecipe] = await getDb(db)
     .select({ id: recipe.id, shortcode: recipe.shortcode })
     .from(recipe)
@@ -1581,10 +1610,13 @@ export const upsertCookbookRecipe = (
       cookbookRef.sourceRecipeId
         ? or(
             eq(recipe.cookbookSourceRecipeId, cookbookRef.sourceRecipeId),
-            and(
-              isNull(recipe.cookbookSourceRecipeId),
-              eq(normalizedTitleSql(recipe.name), normalizedKey),
-            ),
+            cookbookRef.legacyRecipeId
+              ? and(
+                  eq(recipe.id, cookbookRef.legacyRecipeId),
+                  isNull(recipe.cookbookSourceRecipeId),
+                  eq(normalizedTitleSql(recipe.name), normalizedKey),
+                )
+              : undefined,
           )
         : eq(normalizedTitleSql(recipe.name), normalizedKey),
     ),
@@ -1623,40 +1655,62 @@ export const updateRecipe = defineMutationWriter({
     updates: RecipeUpdateInput["data"],
     actor: ActorContext,
   ) => {
-    let detachedImageKeys: string[] = [];
-    const existingRecipe =
-      updates.sections !== undefined
-        ? await getRelationalDb(db).query.recipe.findFirst({
-            where: {
-              RAW: (table: PgTable) => relationalSql(table, eq(recipe.id, id)),
-            },
-            with: { sections: { with: { ingredients: true } } },
-          })
-        : await getDb(db)
-            .select()
-            .from(recipe)
-            .where(eq(recipe.id, id))
-            .limit(1)
-            .then(([row]) => (row ? { ...row, sections: [] } : undefined));
-
-    if (!existingRecipe) {
-      throw createAppError(
-        "RECIPE_NOT_FOUND",
-        `Recipe with ID ${id} not found`,
-      );
-    }
-
-    // `forkedFromRecipeId` and `defaultSubstituteIngredientId` are diffed as raw
-    // uuids, like every other FK in an audit roster (e.g. Task.parentTaskId).
-    const beforeState = {
-      name: existingRecipe.name,
-      isStaple: existingRecipe.isStaple,
-      forkedFromRecipeId: existingRecipe.forkedFromRecipeId,
-      defaultSubstituteIngredientId:
-        existingRecipe.defaultSubstituteIngredientId,
-    };
-
     const updatedRecipe = await withTransaction(db, async (tx) => {
+      if (
+        updates.sections !== undefined ||
+        updates.defaultSubstituteIngredientId !== undefined
+      ) {
+        // Ingredient removal and recipe reference writes take the same gate
+        // before locking rows, so resolved targets stay live through the write.
+        await enterRemovalGate(tx);
+      }
+      // The section snapshot must be loaded after taking the same recipe lock
+      // as line edits and source upserts.
+      const [locked] = await tx
+        .select({ id: recipe.id })
+        .from(recipe)
+        .where(and(eq(recipe.id, id), notDeleted(recipe)))
+        .for("update");
+      if (!locked) {
+        throw createAppError(
+          "RECIPE_NOT_FOUND",
+          `Recipe with ID ${id} not found`,
+        );
+      }
+      let detachedImageKeys: string[] = [];
+      const existingRecipe =
+        updates.sections !== undefined
+          ? await getRelationalDb(tx).query.recipe.findFirst({
+              where: {
+                RAW: (table: PgTable) =>
+                  relationalSql(table, eq(recipe.id, id)),
+              },
+              with: { sections: { with: { ingredients: true } } },
+            })
+          : await tx
+              .select()
+              .from(recipe)
+              .where(eq(recipe.id, id))
+              .limit(1)
+              .then(([row]) => (row ? { ...row, sections: [] } : undefined));
+
+      if (!existingRecipe) {
+        throw createAppError(
+          "RECIPE_NOT_FOUND",
+          `Recipe with ID ${id} not found`,
+        );
+      }
+
+      // `forkedFromRecipeId` and `defaultSubstituteIngredientId` are diffed as raw
+      // uuids, like every other FK in an audit roster (e.g. Task.parentTaskId).
+      const beforeState = {
+        name: existingRecipe.name,
+        isStaple: existingRecipe.isStaple,
+        forkedFromRecipeId: existingRecipe.forkedFromRecipeId,
+        defaultSubstituteIngredientId:
+          existingRecipe.defaultSubstituteIngredientId,
+      };
+
       const propertyUpdates = await updateRecipeBasicProperties(
         tx,
         id,

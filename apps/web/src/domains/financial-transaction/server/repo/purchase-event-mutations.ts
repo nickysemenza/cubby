@@ -419,6 +419,48 @@ async function updateSinglePurchaseEventRow<K extends PurchaseEventTable>(
   return row as InferSelectModel<Table<K>> | undefined;
 }
 
+async function assertProjectedAllocations(
+  tx: Parameters<typeof assertAllocationConservation>[0],
+  allocChanges: readonly {
+    id: string;
+    values: Partial<typeof financialTransactionAllocation.$inferInsert>;
+  }[],
+  existingAllocs: readonly (typeof financialTransactionAllocation.$inferSelect)[],
+) {
+  const projectedAllocById = new Map(
+    existingAllocs.map((row) => [row.id, row]),
+  );
+  for (const { id, values } of allocChanges) {
+    const prior = projectedAllocById.get(id)!;
+    projectedAllocById.set(id, {
+      ...prior,
+      transactionId: values.transactionId ?? prior.transactionId,
+      purchaseId: values.purchaseId ?? prior.purchaseId,
+      amountMinor: values.amountMinor ?? prior.amountMinor,
+      deletedAt:
+        values.deletedAt === undefined ? prior.deletedAt : values.deletedAt,
+    });
+  }
+  const txIds = [
+    ...existingAllocs.map((row) => row.transactionId),
+    ...[...projectedAllocById.values()].map((row) => row.transactionId),
+  ];
+  await assertAllocationConservation(tx, txIds, (txId, currentLive) => {
+    const nextMap = new Map<
+      string,
+      { purchaseId: string; amountMinor: bigint }
+    >(currentLive.map((row) => [row.id, row]));
+    for (const next of projectedAllocById.values()) {
+      if (next.transactionId !== txId || next.deletedAt !== null) {
+        nextMap.delete(next.id);
+        continue;
+      }
+      nextMap.set(next.id, next);
+    }
+    return [...nextMap.values()];
+  });
+}
+
 /**
  * Directly updates `Purchase`, `Expense`, `FinancialTransactionAllocation`, or
  * `ExpenseAttribution` rows under `withMoneyLock` (or `options.scopes`),
@@ -480,53 +522,7 @@ export async function updatePurchaseEventRecordsReturning<
       // SAFETY: narrowed by `entity === "FinancialTransactionAllocation"`.
       const existingAllocs =
         existingRows as (typeof financialTransactionAllocation.$inferSelect)[];
-      const existingAllocById = new Map(
-        existingAllocs.map((row) => [row.id, row]),
-      );
-      const txIds = [
-        ...existingAllocs.map((a) => a.transactionId),
-        ...allocChanges.flatMap((c) =>
-          c.values.transactionId ? [c.values.transactionId] : [],
-        ),
-      ];
-      await assertAllocationConservation(tx, txIds, (txId, currentLive) => {
-        const nextMap = new Map<
-          string,
-          { purchaseId: string; amountMinor: bigint; deleted: boolean }
-        >(
-          currentLive.map((a) => [
-            a.id,
-            {
-              purchaseId: a.purchaseId,
-              amountMinor: a.amountMinor,
-              deleted: false,
-            },
-          ]),
-        );
-        for (const c of allocChanges) {
-          const prev = existingAllocById.get(c.id);
-          if (!prev) continue;
-          const nextTxId = c.values.transactionId ?? prev.transactionId;
-          if (nextTxId !== txId) {
-            nextMap.delete(c.id);
-            continue;
-          }
-          nextMap.set(c.id, {
-            purchaseId: c.values.purchaseId ?? prev.purchaseId,
-            amountMinor: c.values.amountMinor ?? prev.amountMinor,
-            deleted:
-              c.values.deletedAt !== undefined
-                ? c.values.deletedAt !== null
-                : prev.deletedAt !== null,
-          });
-        }
-        return [...nextMap.values()]
-          .filter((a) => !a.deleted)
-          .map((a) => ({
-            purchaseId: a.purchaseId,
-            amountMinor: a.amountMinor,
-          }));
-      });
+      await assertProjectedAllocations(tx, allocChanges, existingAllocs);
     }
 
     const actorKind =

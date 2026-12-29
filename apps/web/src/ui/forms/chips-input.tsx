@@ -132,7 +132,9 @@ export const ChipsInput: FC<ChipsInputProps> = ({
     if (focusOnMount) inputRef.current?.focus();
   }, [focusOnMount]);
 
+  const hasSuggestions = getSuggestions !== undefined;
   useEffect(() => {
+    if (!hasSuggestions || disabled) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (
         containerRef.current &&
@@ -140,11 +142,12 @@ export const ChipsInput: FC<ChipsInputProps> = ({
           !containerRef.current.contains(event.target))
       ) {
         setShowSuggestions(false);
+        setActiveIndex(-1);
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+  }, [hasSuggestions, disabled]);
 
   const suggestions = (getSuggestions?.(inputValue) ?? []).filter(
     (s) => !tags.includes(s),
@@ -222,6 +225,7 @@ export const ChipsInput: FC<ChipsInputProps> = ({
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing) return;
     if (commitOnBlur && e.key === "Escape" && inputValue.trim() && !listOpen) {
       e.preventDefault();
       e.stopPropagation();
@@ -261,14 +265,11 @@ export const ChipsInput: FC<ChipsInputProps> = ({
       gap="sm"
       className={className}
       onBlur={(event) => {
-        if (
-          !commitOnBlur ||
-          !inputValue.trim() ||
-          containerRef.current?.contains(event.relatedTarget)
-        )
-          return;
-        addTags([inputValue]);
-        setInputValue("");
+        if (containerRef.current?.contains(event.relatedTarget)) return;
+        if (commitOnBlur && inputValue.trim()) {
+          addTags([inputValue]);
+          setInputValue("");
+        }
         closeSuggestions();
       }}
     >

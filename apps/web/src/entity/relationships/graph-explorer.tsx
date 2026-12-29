@@ -60,6 +60,7 @@ import {
 } from "./flow/graph-lenses";
 import type {
   GraphMapCamera,
+  GraphMapControls,
   GraphMapCanvas as GraphMapCanvasComponent,
 } from "./graph-map-canvas";
 import { graphBranchCount, parseGraphRecord } from "./graph-map-state";
@@ -125,18 +126,22 @@ export function GraphExplorer({
   const model = useGraphExplorer(root, operations, initialSelected, depth);
   const rootKey = graphRefKey(root);
 
-  const [camera] = useState<GraphMapCamera>(
+  const [camera, setCamera] = useState<GraphMapCamera>(
     () =>
       queryClient.getQueryData<GraphMapCamera>(["graph-camera", rootKey]) ?? {
         positions: {},
         viewport: { x: 32, y: 32, zoom: 1 },
       },
   );
+  const latestCamera = useRef(camera);
+  const updateCamera = useCallback((change: Partial<GraphMapCamera>) => {
+    latestCamera.current = { ...latestCamera.current, ...change };
+  }, []);
   useEffect(
     () => () => {
-      queryClient.setQueryData(["graph-camera", rootKey], camera);
+      queryClient.setQueryData(["graph-camera", rootKey], latestCamera.current);
     },
-    [queryClient, rootKey, camera],
+    [queryClient, rootKey],
   );
 
   // Studio UI state.
@@ -167,6 +172,11 @@ export function GraphExplorer({
   const [reveal, setReveal] = useState(0);
   const [canvasGeneration, setCanvasGeneration] = useState(0);
 
+  const canvasControls = useRef<GraphMapControls>(null);
+  const selectionKeys = useMemo(
+    () => new Set(multiSelectedKeys),
+    [multiSelectedKeys],
+  );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Press `/` anywhere outside inputs to jump straight into spotlight search.
@@ -447,10 +457,14 @@ export function GraphExplorer({
       setAskResult(null);
       if (graphRefKey(node) === rootKey) {
         model.restart();
-        // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-        camera.positions = {};
-        camera.viewport = { x: 32, y: 32, zoom: 1 };
-        camera.pinned = [];
+        const resetCamera = {
+          ...latestCamera.current,
+          positions: {},
+          viewport: { x: 32, y: 32, zoom: 1 },
+          pinned: [],
+        };
+        latestCamera.current = resetCamera;
+        setCamera(resetCamera);
         setCanvasGeneration((value) => value + 1);
       } else {
         const key = graphRefKey(node);
@@ -465,7 +479,7 @@ export function GraphExplorer({
         onRootChange(node);
       }
     },
-    [clearPath, rootKey, model, camera, queryClient, onRootChange],
+    [clearPath, rootKey, model, queryClient, onRootChange],
   );
 
   const handleAskMap = useCallback(
@@ -476,7 +490,13 @@ export function GraphExplorer({
           : filteredNodes
               .map((node) => viewModelByKey.get(graphRefKey(node)))
               .filter((vm): vm is GraphNodeViewModel => vm !== undefined);
-      const answer = summarizeSubgraphAnswer(question, scope, filteredEdges);
+      const keys = new Set(scope.map((node) => node.key));
+      const edges = filteredEdges.filter(
+        (edge) =>
+          keys.has(graphRefKey(edge.source)) &&
+          keys.has(graphRefKey(edge.target)),
+      );
+      const answer = summarizeSubgraphAnswer(question, scope, edges);
       setAskResult(answer);
       return answer;
     },
@@ -514,19 +534,12 @@ export function GraphExplorer({
     isExpanded:
       model.expanded.has(model.selected) || model.selected === rootKey,
     isBusy: model.busy.has(model.selected),
-    isPinned: Boolean(camera.pinned?.includes(model.selected)),
+    isPinned: viewModelByKey.get(model.selected)?.isPinned ?? false,
     atCapacity: model.atCapacity,
     nodeError: model.errors.get(model.selected),
     onExpand: (node: EntityGraphNode) => void model.expand(node),
     onStartNewMap: handleStartNewMap,
-    onTogglePin: () => {
-      // Pinning is primarily controlled from NodeToolbar & drag; reflect toggle via inspector if selected.
-      const current = new Set(camera.pinned ?? []);
-      if (current.has(model.selected)) current.delete(model.selected);
-      else current.add(model.selected);
-      // oxlint-disable-next-line react/immutability -- `camera` is a mutable session store persisted on unmount; writes never drive render
-      camera.pinned = [...current];
-    },
+    onTogglePin: () => canvasControls.current?.togglePin(model.selected),
     selectedEdge,
     onClearSelectedEdge: () => setSelectedEdgeId(undefined),
     multiSelectedNodes: multiSelectedViewModels,
@@ -625,6 +638,8 @@ export function GraphExplorer({
           depth={depth}
           onDepthChange={(next) => {
             if (next !== depth) {
+              clearPath();
+              setPathPickStartKey(undefined);
               model.restart();
               setDepth(next);
             }
@@ -782,6 +797,7 @@ export function GraphExplorer({
             <GraphMapCanvas
               key={canvasGeneration}
               camera={camera}
+              onCameraChange={updateCamera}
               root={root}
               nodes={filteredNodes}
               edges={filteredEdges}
@@ -800,7 +816,9 @@ export function GraphExplorer({
               onFindPath={handleFindPath}
               pathStartKey={pathPickStartKey}
               onStartPathFrom={(key) => setPathPickStartKey(key)}
+              selectionKeys={selectionKeys}
               onSelectionChangeNodes={setMultiSelectedKeys}
+              controlsRef={canvasControls}
               onNodeViewModelsChange={setNodeViewModels}
               showSiblings={model.showSiblings}
               onToggleSiblings={model.toggleSiblings}
@@ -944,6 +962,7 @@ function useGraphPathSearch(
   const clearPath = useCallback(() => {
     model.clearPath();
     setDestination(undefined);
+    setPathIndex(0);
   }, [model]);
   return {
     clearPath,

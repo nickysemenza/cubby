@@ -331,8 +331,11 @@ export async function readFoodHistoryRows(
             : undefined,
         ),
       )
-      .orderBy(desc(meal.date), desc(mealRecipePortion.createdAt))
-      .limit(MAX_DIARY_ROWS);
+      .orderBy(
+        desc(meal.date),
+        desc(mealRecipePortion.createdAt),
+        desc(mealRecipePortion.id),
+      );
     return {
       name: named?.name ?? "",
       rows: rows.map((row) => ({
@@ -412,8 +415,11 @@ export async function readFoodHistoryRows(
           : undefined,
       ),
     )
-    .orderBy(desc(meal.date), desc(mealFoodEntry.createdAt))
-    .limit(MAX_DIARY_ROWS);
+    .orderBy(
+      desc(meal.date),
+      desc(mealFoodEntry.createdAt),
+      desc(mealFoodEntry.id),
+    );
   return {
     name,
     rows: rows.map((row) => ({
@@ -501,8 +507,17 @@ export async function readUsualServingRows(
             ledgerParty,
             and(eq(ledgerParty.id, mealFoodEntry.ledgerPartyId), people),
           )
-          .leftJoin(product, eq(product.id, mealFoodEntry.productId))
-          .leftJoin(ingredient, eq(ingredient.id, mealFoodEntry.ingredientId))
+          .leftJoin(
+            product,
+            and(eq(product.id, mealFoodEntry.productId), notDeleted(product)),
+          )
+          .leftJoin(
+            ingredient,
+            and(
+              eq(ingredient.id, mealFoodEntry.ingredientId),
+              notDeleted(ingredient),
+            ),
+          )
           .where(
             and(
               notDeleted(mealFoodEntry),
@@ -534,6 +549,7 @@ export async function readUsualServingRows(
             recipe,
             and(
               eq(recipe.id, mealRecipe.recipeId),
+              notDeleted(recipe),
               inArray(recipe.shortcode, recipeIds),
             ),
           )

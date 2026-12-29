@@ -351,7 +351,7 @@ public enum PhotoEvidenceScorer {
             if signals.strongHashOwner { return .alreadyAttached }
             if signals.strongVisualMatch { return .looksLike }
             let families: [(Double, Reason)] = [
-                (identity, signals.possibleHashOwner ? .alreadyAttached : .looksLike),
+                (identity, signals.possibleHashOwner && visual <= 0.6 ? .alreadyAttached : .looksLike),
                 (text, .labelText),
                 (time.score, time.reason ?? .sameDay),
                 (signals.batch, .sameBatch),
@@ -370,7 +370,17 @@ public enum PhotoEvidenceScorer {
     /// The batch score for one row from its per-photo scores: the strongest photo's own score
     /// (identity tier first), never a cross-photo combination, plus how many photos support it.
     public static func aggregate(_ scores: [Score]) -> Score {
-        guard let best = scores.sorted(by: { ranks($0, above: $1) ?? false }).first else { return .zero }
+        guard
+            let best = scores.min(by: { lhs, rhs in
+                if let ranked = PhotoSuggestionRankKey.evidencePrecedes(lhs, rhs) { return ranked }
+                if lhs.reason != rhs.reason {
+                    return (lhs.reason?.rawValue ?? "") < (rhs.reason?.rawValue ?? "")
+                }
+                return [lhs.identity, lhs.text, lhs.date, lhs.batch, lhs.classifier]
+                    .lexicographicallyPrecedes(
+                        [rhs.identity, rhs.text, rhs.date, rhs.batch, rhs.classifier], by: >)
+            })
+        else { return .zero }
         let support = scores.filter { $0.combined >= 0.5 || $0.isIdentityTier }.count
         return Score(
             text: best.text, classifier: best.classifier, date: best.date, identity: best.identity,
@@ -436,12 +446,10 @@ public enum PhotoEvidenceScorer {
     ) -> Double {
         guard !analysis.recognizedText.isEmpty else { return 0 }
         var ocrConfidence: [String: Double] = [:]
-        var compact: [(String, Double)] = []
         for text in analysis.recognizedText {
             for token in PhotoTextTokens.tokens(text.text) {
                 ocrConfidence[token] = max(ocrConfidence[token] ?? 0, text.confidence)
             }
-            compact.append((PhotoTextTokens.compact(text.text), text.confidence))
         }
 
         // Identifier fields (model numbers, order ids, shortcodes) match as whole values.
@@ -449,10 +457,12 @@ public enum PhotoEvidenceScorer {
             identifierFields.compactMap { row.raw.recordValue($0)?.stringValue } + [row.id]
         var identifierScore = 0.0
         for identifier in identifiers {
-            let needle = PhotoTextTokens.compact(identifier)
-            guard needle.count >= 5 else { continue }
-            for (haystack, confidence) in compact where haystack.contains(needle) {
-                identifierScore = max(identifierScore, textWeight * confidence)
+            guard let pattern = PhotoTextTokens.identifierPattern(identifier) else { continue }
+            for text in analysis.recognizedText
+            where PhotoTextTokens.folded(text.text).range(
+                of: pattern, options: .regularExpression
+            ) != nil {
+                identifierScore = max(identifierScore, textWeight * text.confidence)
             }
         }
 
@@ -622,24 +632,30 @@ public struct PhotoSuggestionRankKey: Sendable, Hashable {
     }
 
     public static func precedes(_ lhs: Self, _ rhs: Self) -> Bool {
-        if let ranked = PhotoEvidenceScorer.ranks(lhs.score, above: rhs.score) { return ranked }
-        if lhs.score.familyCount != rhs.score.familyCount {
-            return lhs.score.familyCount > rhs.score.familyCount
+        if let ranked = evidencePrecedes(lhs.score, rhs.score) { return ranked }
+        if let ordered = descending(lhs.recentAttachmentAt, rhs.recentAttachmentAt) { return ordered }
+        if let ordered = descending(lhs.serverTier, rhs.serverTier) { return ordered }
+        if let ordered = descending(lhs.updatedAt, rhs.updatedAt) { return ordered }
+        return lhs.shortcode < rhs.shortcode
+    }
+
+    static func evidencePrecedes(_ lhs: PhotoEvidenceScorer.Score, _ rhs: PhotoEvidenceScorer.Score) -> Bool?
+    {
+        if let ranked = PhotoEvidenceScorer.ranks(lhs, above: rhs) { return ranked }
+        if lhs.familyCount != rhs.familyCount {
+            return lhs.familyCount > rhs.familyCount
         }
         if let ordered = descending(
-            lhs.score.dayDistance.map { -$0 }, rhs.score.dayDistance.map { -$0 })
+            lhs.dayDistance.map { -$0 }, rhs.dayDistance.map { -$0 })
         {
             return ordered
         }
         // A slot narrows the match within the day. Break date ties without increasing
         // confidence or widening the margin used to automatically route a photo.
-        let lhsSlot = lhs.score.reason == .matchingMealSlot
-        let rhsSlot = rhs.score.reason == .matchingMealSlot
+        let lhsSlot = lhs.reason == .matchingMealSlot
+        let rhsSlot = rhs.reason == .matchingMealSlot
         if lhsSlot != rhsSlot { return lhsSlot }
-        if let ordered = descending(lhs.recentAttachmentAt, rhs.recentAttachmentAt) { return ordered }
-        if let ordered = descending(lhs.serverTier, rhs.serverTier) { return ordered }
-        if let ordered = descending(lhs.updatedAt, rhs.updatedAt) { return ordered }
-        return lhs.shortcode < rhs.shortcode
+        return nil
     }
 
     /// Present beats absent; larger beats smaller; `nil` on a tie.
@@ -663,25 +679,40 @@ public enum PhotoTextTokens {
         "the", "to", "with",
     ]
 
-    public static func tokens(_ text: String) -> [String] {
+    fileprivate static func folded(_ text: String) -> String {
         text.folding(
-            options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")
-        )
-        .split { !$0.isLetter && !$0.isNumber }
-        .map(String.init)
-        .filter { token in
-            !stopwords.contains(token) && (token.count >= 2 || token.allSatisfy(\.isNumber))
-        }
+            options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+    }
+
+    public static func tokens(_ text: String) -> [String] {
+        folded(text).split { !$0.isLetter && !$0.isNumber }
+            .map(String.init)
+            .filter { token in
+                !stopwords.contains(token) && (token.count >= 2 || token.allSatisfy(\.isNumber))
+            }
     }
 
     /// Lowercased alphanumerics only, for whole-identifier comparison (`PRD-0001` → `prd0001`).
     public static func compact(_ text: String) -> String {
-        String(
-            text.folding(
-                options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX")
-            )
-            .filter { $0.isLetter || $0.isNumber })
+        String(folded(text).filter { $0.isLetter || $0.isNumber })
     }
+
+    fileprivate static func identifierPattern(_ identifier: String) -> String? {
+        let needle = compact(identifier)
+        guard needle.count >= 5 else { return nil }
+        var parts: [String] = []
+        for token in folded(identifier).split(whereSeparator: { !$0.isLetter && !$0.isNumber }) {
+            var previousWasNumber: Bool?
+            for character in token {
+                if character.isNumber != previousWasNumber { parts.append("") }
+                parts[parts.count - 1].append(character)
+                previousWasNumber = character.isNumber
+            }
+        }
+        let joined = parts.map(NSRegularExpression.escapedPattern(for:)).joined(separator: #"[\s_\-]*"#)
+        return #"(?<![\p{L}\p{N}])"# + joined + #"(?![\p{L}\p{N}])"#
+    }
+
 }
 
 /// Document frequencies over one candidate pool, so a token shared by every candidate ("organic",
@@ -732,6 +763,13 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
             self = parsed
             return
         }
+        guard
+            trimmed.range(
+                of:
+                    #"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:?[0-9]{2})$"#,
+                options: .regularExpression
+            ) != nil, Self.plain(String(trimmed.prefix(10))) != nil
+        else { return nil }
         for options in [
             ISO8601DateFormatter.Options([.withInternetDateTime, .withFractionalSeconds]),
             [.withInternetDateTime],
@@ -743,8 +781,7 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
                 return
             }
         }
-        guard trimmed.count >= 10, let parsed = Self.plain(String(trimmed.prefix(10))) else { return nil }
-        self = parsed
+        return nil
     }
 
     private init(year: Int, month: Int, day: Int) {
@@ -755,9 +792,13 @@ public struct PhotoCalendarDay: Sendable, Hashable, Comparable {
 
     private static func plain(_ text: String) -> Self? {
         let parts = text.split(separator: "-")
-        guard parts.count == 3, let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
-            (1...12).contains(month), (1...31).contains(day)
+        guard parts.map(\.count) == [4, 2, 2], let year = Int(parts[0]),
+            let month = Int(parts[1]), let day = Int(parts[2]), year > 0
         else { return nil }
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = TimeZone(secondsFromGMT: 0)!
+        let components = DateComponents(year: year, month: month, day: day)
+        guard components.isValidDate(in: gregorian) else { return nil }
         return Self(year: year, month: month, day: day)
     }
 

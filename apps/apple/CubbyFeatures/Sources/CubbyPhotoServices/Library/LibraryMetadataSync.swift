@@ -5,7 +5,7 @@ import Observation
 import Photos
 
 /// Backward path (PR 5): backfills `ImageSighting` rows for library assets this device already
-/// knows are strong matches (`PhotoMatchStore.candidates`), without re-running any hashing — the
+/// knows are strong matches against the server image index, without re-running any hashing — the
 /// candidates already exist from the forward matching flow. Shaped like `PhotoClassificationSweep`:
 /// a pure candidate/gating core plus a production convenience init that wires PhotoKit and the
 /// network.
@@ -48,6 +48,7 @@ package final class LibraryMetadataSync {
     @ObservationIgnored private let thermal: any PhotoThermalSource
     @ObservationIgnored private let power: any PhotoPowerSource
     @ObservationIgnored private let candidateProvider: @MainActor () -> [Candidate]
+    @ObservationIgnored private let isCurrentCandidate: @MainActor (Candidate) -> Bool
     @ObservationIgnored private let factsProvider: @MainActor (String) -> (any LibraryAssetFacts)?
     @ObservationIgnored private let cloudIdentifierProvider: @MainActor (String) async -> String?
     /// Resolved fresh at the start of every run: this device's own `Device` shortcode may not
@@ -89,6 +90,7 @@ package final class LibraryMetadataSync {
         candidateProvider: @escaping @MainActor () -> [Candidate],
         factsProvider: @escaping @MainActor (String) -> (any LibraryAssetFacts)?,
         cloudIdentifierProvider: @escaping @MainActor (String) async -> String? = { _ in nil },
+        isCurrentCandidate: @escaping @MainActor (Candidate) -> Bool = { _ in true },
         deviceShortcodeProvider: @escaping @MainActor () async throws -> DeviceShortcode?,
         sendPage: @escaping @MainActor ([ImageSightingRecordItem]) async throws -> Void
     ) {
@@ -100,6 +102,7 @@ package final class LibraryMetadataSync {
         self.thermal = thermal
         self.power = power
         self.candidateProvider = candidateProvider
+        self.isCurrentCandidate = isCurrentCandidate
         self.factsProvider = factsProvider
         self.cloudIdentifierProvider = cloudIdentifierProvider
         self.deviceShortcodeProvider = deviceShortcodeProvider
@@ -237,8 +240,13 @@ package final class LibraryMetadataSync {
         totalCount = 0
         let candidates = candidateProvider()
         guard !candidates.isEmpty, !Task.isCancelled else { return }
-        let alreadySent =
-            (try? await analysisStore.librarySightingsSent(host: host, version: Self.version)) ?? []
+        let alreadySent: Set<SentSightingKey>
+        do {
+            alreadySent = try await analysisStore.librarySightingsSent(host: host, version: Self.version)
+        } catch {
+            if !Task.isCancelled { Diagnostics.report(error, context: "photos.librarySightingSync.read") }
+            return
+        }
         // `factsProvider` runs on this actor (PhotoKit lookups are main-actor-bound), so planning a
         // pass over thousands of candidates would otherwise block the UI for the whole filter step;
         // yielding periodically lets SwiftUI keep drawing while a big library plans.
@@ -271,7 +279,7 @@ package final class LibraryMetadataSync {
             let candidates = pending[offset..<min(offset + pageSize, pending.count)]
             var prepared:
                 [(
-                    candidate: Candidate, facts: any LibraryAssetFacts,
+                    candidate: Candidate, modificationDate: Date?,
                     cloudIdentifier: String?, input: ImageSightingRecordItem
                 )] = []
             for candidate in candidates {
@@ -280,33 +288,67 @@ package final class LibraryMetadataSync {
                     processedCount += 1
                     continue
                 }
+                let modificationDate = facts.modificationDate
                 let cloudIdentifier = await cloudIdentifierProvider(candidate.localIdentifier)
+                guard !Task.isCancelled, runGeneration == token else { return }
                 let metadata = LibrarySightingBuilder.metadata(
                     from: facts, cloudIdentifier: cloudIdentifier)
                 let input = LibrarySightingBuilder.recordItem(
                     imageId: candidate.imageID, deviceId: deviceShortcode, metadata: metadata,
                     installationID: installationID, hashDistance: candidate.hashDistance,
                     aspectGate: candidate.aspectGate)
-                prepared.append((candidate, facts, cloudIdentifier, input))
+                prepared.append((candidate, modificationDate, cloudIdentifier, input))
             }
-            guard !prepared.isEmpty else { continue }
-            do {
-                try await sendPage(prepared.map(\.input))
-                guard !Task.isCancelled, runGeneration == token else { return }
-                for row in prepared {
-                    try? await analysisStore.markLibrarySightingSent(
-                        host: host, localIdentifier: row.candidate.localIdentifier,
-                        imageId: row.candidate.imageID.rawValue,
-                        version: Self.version, modificationDate: row.facts.modificationDate,
-                        cloudIdentifier: row.cloudIdentifier)
+            // PhotoKit edits and index refreshes can invalidate an earlier candidate while
+            // resolving cloud IDs for this page. Validate the whole page before sending.
+            let current = prepared.filter { row in
+                guard isCurrentCandidate(row.candidate),
+                    let facts = factsProvider(row.candidate.localIdentifier)
+                else { return false }
+                return facts.modificationDate == row.modificationDate
+            }
+            if !current.isEmpty {
+                do {
+                    try await sendPage(current.map(\.input))
+                    // A page that reached the server stays acknowledged even if Stop was tapped
+                    // while the request was in flight. Missing acknowledgements remain retryable.
+                    for row in current {
+                        do {
+                            try await acknowledge(
+                                row.candidate, modificationDate: row.modificationDate,
+                                cloudIdentifier: row.cloudIdentifier)
+                        } catch {
+                            // Retry the local checkpoint, without issuing another server write.
+                            do {
+                                try await acknowledge(
+                                    row.candidate, modificationDate: row.modificationDate,
+                                    cloudIdentifier: row.cloudIdentifier)
+                            } catch {
+                                Diagnostics.report(error, context: "photos.librarySightingSync.acknowledge")
+                            }
+                        }
+                    }
+                    guard !Task.isCancelled, runGeneration == token else { return }
+                    sentCount += current.count
+                } catch is CancellationError {
+                    return
+                } catch {
+                    Diagnostics.report(error, context: "photos.librarySightingSync.sendPage")
                 }
-                sentCount += prepared.count
-            } catch {
-                Diagnostics.report(error, context: "photos.librarySightingSync.sendPage")
             }
+            guard !Task.isCancelled, runGeneration == token else { return }
             processedCount += prepared.count
             await Task.yield()
         }
+    }
+
+    private func acknowledge(
+        _ candidate: Candidate, modificationDate: Date?, cloudIdentifier: String?
+    ) async throws {
+        try await analysisStore.markLibrarySightingSent(
+            host: host, localIdentifier: candidate.localIdentifier,
+            imageId: candidate.imageID.rawValue, version: Self.version,
+            modificationDate: modificationDate, cloudIdentifier: cloudIdentifier)
     }
 }
 
@@ -358,7 +400,7 @@ package extension LibraryMetadataSync {
                 guard let matches else { return [] }
                 var seen = Set<String>()
                 var candidates: [Candidate] = []
-                for (localIdentifier, matched) in matches.candidates {
+                for (localIdentifier, matched) in matches.sightingCandidates {
                     for candidate in matched where candidate.confidence == .strong {
                         let key = "\(localIdentifier):\(candidate.id.rawValue)"
                         guard seen.insert(key).inserted else { continue }
@@ -378,6 +420,11 @@ package extension LibraryMetadataSync {
                     forLocalIdentifiers: [localIdentifier])
                 guard case .success(let cloudID) = mappings[localIdentifier] else { return nil }
                 return cloudID.archivalStringValue
+            },
+            isCurrentCandidate: { [weak matches] candidate in
+                matches?.containsSightingMatch(
+                    for: candidate.localIdentifier, imageID: candidate.imageID,
+                    distance: candidate.hashDistance) == true
             },
             deviceShortcodeProvider: deviceShortcodeProvider,
             sendPage: { [weak client] inputs in

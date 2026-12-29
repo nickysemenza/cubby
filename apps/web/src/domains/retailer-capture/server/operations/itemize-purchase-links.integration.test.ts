@@ -228,10 +228,17 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ["a whole weight", null, { quantity: 2, unit: "lb" }],
       [
         "one beside an unprinted one of the same price",
-        null,
+        1,
         { quantity: 1, amount: 10 },
         {},
         { ...TRAY, quantity: null, amount: 10 },
+      ],
+      [
+        "one inferred beside a printed one of the same price",
+        null,
+        { quantity: 1, amount: 10 },
+        { quantity: null },
+        { ...TRAY, quantity: 1, amount: 10 },
       ],
       [
         "two beside one of the same price",
@@ -331,6 +338,22 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
         );
       },
     );
+
+    it("does not borrow a count from a different line with the same amount", async () => {
+      const home = await household();
+      const target = await bankPurchase(home, { orderId: ORDER });
+      const { itemize } = await repairRun(home, target);
+      applied(await itemize());
+      const { id } = await mugOf(target.id);
+      expect(await printedOn(id)).toBe(2);
+      await q()
+        .update(runOperation)
+        .set({
+          result: sql`jsonb_set(${runOperation.result}, '{order,lines,0,title}', '"Unrelated planter"')`,
+        })
+        .where(eq(runOperation.kind, ORDER_READING));
+      expect(await printedOn(id)).toBeNull();
+    });
 
     it("does not count an item whose price was edited since", async () => {
       const home = await household();

@@ -2,6 +2,7 @@ import {
   PLOT_PRESETS,
   PLOT_FORMULA_STARTER_BY_ID,
   plotSeriesRequestSchema,
+  plotQueryInputSchema,
   type PlotCatalogOutput,
   type PlotBucket,
   type PlotCompareMode,
@@ -61,6 +62,7 @@ import { Stack } from "~/ui/surfaces/stack";
 
 import { AnalyticsRangeControls, QueryErrorSheet } from "./analytics-chrome";
 import { ExploreInspector } from "./explore-inspector";
+import { validateReportFilterAddition } from "./explore-link";
 import type { ExploreDeskLayout, ExploreSearch } from "./explore-search";
 import type { ExploreWorkbenchSlots } from "./explore-slots";
 import {
@@ -306,15 +308,14 @@ function ResolvedWorkbench({
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((prev) => {
-      if (prev.length === 0) return prev;
-      const previous = prev[prev.length - 1]!;
-      evidence.close();
-      setSelection(null);
-      onSearchChange(previous, { replace: false });
-      return prev.slice(0, -1);
-    });
-  }, [evidence, onSearchChange]);
+    const previous = undoStack.at(-1);
+    if (!previous) return;
+    setUndoStack((stack) => stack.slice(0, -1));
+    evidence.close();
+    setSelection(null);
+    setPreBrush(null);
+    onSearchChange(previous, { replace: false });
+  }, [evidence, onSearchChange, undoStack]);
 
   const activePreset = useMemo(
     () =>
@@ -329,6 +330,7 @@ function ResolvedWorkbench({
     onChange: (next) => {
       evidence.close();
       setSelection(null);
+      setPreBrush(null);
       commitState({
         ...deskState,
         from: next.from,
@@ -359,34 +361,34 @@ function ResolvedWorkbench({
 
   // queryOptions validates eagerly. A panel awaiting repair has no valid
   // request, but keeps its own position and controls alongside valid panels.
-  const queryIndexes = panelResolutions.flatMap((res, index) =>
-    res.effectiveSeries.length ? [index] : [],
+  const panelInputs = panelResolutions.map((res, index) => {
+    if (!res.effectiveSeries.length) return null;
+    const panel = deskState.panels[index]!;
+    const unbounded = panelIsUnbounded(isAllTime, res);
+    return plotQueryInputSchema.safeParse({
+      dateFrom: res.effectiveDateFrom,
+      dateTo: res.effectiveDateTo,
+      granularity: panel.granularity ?? deskState.granularity,
+      compare: unbounded ? "none" : (panel.compare ?? deskState.compare),
+      trimLeadingEmpty: unbounded || undefined,
+      series: res.effectiveSeries,
+      formulas: panel.formulas,
+    });
+  });
+  const queryIndexes = panelInputs.flatMap((input, index) =>
+    input?.success ? [index] : [],
   );
   const results = useQueries({
-    queries: queryIndexes.map((idx) => {
-      const panel = deskState.panels[idx]!;
-      const res = panelResolutions[idx]!;
-      const panelGranularity = panel.granularity ?? deskState.granularity;
-      const panelCompare = panelIsUnbounded(isAllTime, res)
-        ? "none"
-        : (panel.compare ?? deskState.compare);
-      return plot.query.queryOptions({
-        dateFrom: res.effectiveDateFrom,
-        dateTo: res.effectiveDateTo,
-        granularity: panelGranularity,
-        compare: panelCompare,
-        trimLeadingEmpty: panelIsUnbounded(isAllTime, res) || undefined,
-        series: res.effectiveSeries,
-        formulas: panel.formulas,
-      });
-    }),
+    queries: panelInputs.flatMap((input) =>
+      input?.success ? [plot.query.queryOptions(input.data)] : [],
+    ),
   });
-  const panelQueries = deskState.panels.map(
-    (_, index) =>
+  const panelQueries = panelInputs.map(
+    (input, index) =>
       results[queryIndexes.indexOf(index)] ?? {
         data: undefined,
         isLoading: false,
-        error: null,
+        error: input && !input.success ? input.error : null,
       },
   );
 
@@ -573,12 +575,23 @@ function ResolvedWorkbench({
         return;
       }
       const isSingle = deskState.panels.length === 1;
+      const usesStarterRange =
+        isSingle &&
+        !deskState.from &&
+        initialPanelDays(deskState, activePanel, activePreset) !== undefined;
       updatePanelAt(
         activePanelIndex,
         (panel) => ({
           ...panel,
           presetId: undefined,
           series: assignStableSeriesKeys(nextSeries),
+          seriesDisplay:
+            panel.seriesDisplay &&
+            Object.fromEntries(
+              Object.entries(panel.seriesDisplay).filter(
+                ([key]) => !removed.has(key),
+              ),
+            ),
           ledger: undefined,
           starterId: undefined,
           granularity: nextGranularity
@@ -587,15 +600,21 @@ function ResolvedWorkbench({
               : nextGranularity
             : panel.granularity,
         }),
-        nextGranularity && isSingle
-          ? { granularity: nextGranularity }
-          : undefined,
+        {
+          ...(nextGranularity && isSingle
+            ? { granularity: nextGranularity }
+            : {}),
+          ...(usesStarterRange ? { from: dateFrom, to: dateTo } : {}),
+        },
       );
     },
     [
       activePanel,
       activePanelIndex,
-      deskState.panels.length,
+      activePreset,
+      dateFrom,
+      dateTo,
+      deskState,
       evidence,
       updatePanelAt,
     ],
@@ -704,6 +723,11 @@ function ResolvedWorkbench({
     if (!candidate) return;
     const alreadyApplied = deskState.filters.some((f) => f.id === candidate.id);
     if (alreadyApplied) return;
+    const invalid = validateReportFilterAddition(candidate, deskState.filters);
+    if (invalid) {
+      setEditNotice(invalid);
+      return;
+    }
     setSelection(null);
     commitState({
       ...deskState,
@@ -796,7 +820,12 @@ function ResolvedWorkbench({
     // The Cubby app's embed flag means nothing to whoever opens the link.
     const url = new URL(window.location.href);
     url.searchParams.delete("nativeWorkspace");
-    void copyText(url.href).then(() => {
+    void copyText(url.href).then((copied) => {
+      if (!copied) {
+        setCopiedLink(false);
+        setEditNotice("Couldn’t copy the report link. Try again.");
+        return;
+      }
       setCopiedLink(true);
       if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
       copiedTimerRef.current = setTimeout(() => setCopiedLink(false), 1800);
@@ -1316,7 +1345,11 @@ function ResolvedWorkbench({
                   onValueChange={(val) => {
                     const nextCompare = (val || "none") as PlotCompareMode;
                     if (deskState.panels.length === 1) {
-                      commitState({ ...deskState, compare: nextCompare });
+                      updatePanelAt(
+                        activePanelIndex,
+                        (panel) => ({ ...panel, compare: undefined }),
+                        { compare: nextCompare },
+                      );
                     } else {
                       updatePanelAt(activePanelIndex, (p) => ({
                         ...p,
@@ -1512,11 +1545,17 @@ function ResolvedWorkbench({
                 );
               }}
               onChange={(formulas) =>
-                updatePanelAt(activePanelIndex, (p) => ({
-                  ...p,
-                  starterId: undefined,
-                  formulas,
-                }))
+                updatePanelAt(
+                  activePanelIndex,
+                  (p) => ({ ...p, starterId: undefined, formulas }),
+                  deskState.panels.length === 1 &&
+                    !deskState.from &&
+                    activePanel.starterId &&
+                    initialPanelDays(deskState, activePanel, activePreset) !==
+                      undefined
+                    ? { from: dateFrom, to: dateTo }
+                    : undefined,
+                )
               }
               onInspect={(series, bucketIndex) => {
                 if (!activePanelData) return;

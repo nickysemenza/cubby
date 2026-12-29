@@ -43,6 +43,7 @@ import {
   fullBatchCostByComponent,
   fullBatchNeeds,
   type RecipeTreeNode,
+  weighOutGrams,
 } from "./recipe-tree";
 import { WASM_YIELD_PORTS } from "./yield-ports";
 
@@ -204,6 +205,36 @@ const recipe = (
   });
 
 const firstRows = (node: RecipeTreeNode) => node.sections[0]?.rows ?? [];
+
+it("weighs the full pre-retention input of each planned nested batch", () => {
+  const leaf = recipe("leaf", "Leaf", [ing("oil", "oil", "oil")], {
+    yield: { value: 100, unit: "g" },
+  });
+  const parent = recipe(
+    "parent",
+    "Parent",
+    [sub("leaf-share", "leaf", "Leaf", [{ value: 50, unit: "g" }])],
+    { yield: { value: 100, unit: "g" } },
+  );
+  const root = recipe("root", "Root", [
+    sub("parent-share", "parent", "Parent", [{ value: 50, unit: "g" }]),
+  ]);
+  const oil = {
+    ...mkRow("oil", 25),
+    preparationWeight: { lower: 100, upper: 120 },
+  };
+  const tree = buildRecipeTree(
+    root,
+    new Map([
+      [recipeKey("root"), mkCosting({ "parent-share": 50 }, 50)],
+      [recipeKey("parent"), mkCosting({ "leaf-share": 50 }, 50)],
+      [recipeKey("leaf"), mkPricedCosting([oil])],
+    ]),
+    { [recipeKey("parent")]: parent, [recipeKey("leaf")]: leaf },
+    WASM_YIELD_PORTS,
+  );
+  expect(weighOutGrams(tree)).toEqual({ lower: 100, upper: 120 });
+});
 
 describe("buildRecipeTree", () => {
   it("expands a sub-recipe inline with root factor 1", () => {
@@ -689,6 +720,40 @@ describe("buildIngredientMatrix", () => {
       fullBatchNeeds(tree).find((n) => n.ingredientId === ingredientKey("i-x"))
         ?.grams,
     ).toBe(100);
+  });
+
+  it("includes distinct inputs and costing for repeated components", () => {
+    const sof = recipe("r-sof", "Sof", [ing("si-x", "i-x", "X")], {
+      yield: { value: 100, unit: "g" },
+    });
+    const root = recipe("r-root", "R", [
+      sub("s1", "r-sof", "Sof"),
+      sub("s2", "r-sof", "Sof"),
+    ]);
+    const path = root.sections[0]!.ingredients[1]!.id;
+    const lineId = sof.sections[0]!.ingredients[0]!.id;
+    const substitute = ingredientKey("i-y");
+    const tree = buildRecipeTree(
+      root,
+      new Map([
+        [root.id, mkCosting({ s1: 50, s2: 30 }, 80)],
+        [sof.id, mkCosting({ "si-x": 100 }, 100)],
+      ]),
+      { [sof.id]: sof },
+      WASM_YIELD_PORTS,
+      { [`${path}/${lineId}`]: { substituteIngredientId: substitute } },
+      undefined,
+      new Map([[path, mkCosting({ "si-x": 60 }, 60)]]),
+    );
+    expect(
+      fullBatchNeeds(tree).map(({ ingredientId, grams }) => [
+        ingredientId,
+        grams,
+      ]),
+    ).toEqual([
+      [ingredientKey("i-x"), 100],
+      [substitute, 60],
+    ]);
   });
 });
 

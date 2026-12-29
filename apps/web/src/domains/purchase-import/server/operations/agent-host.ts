@@ -1115,27 +1115,24 @@ class PurchaseImportRunAgentHost
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },
     );
     this.activeWork = page;
-    let outcome: CoordinatorPage;
     try {
-      outcome = await page;
+      return await page;
     } finally {
       if (this.activeWork === page) {
         this.activeWork = undefined;
         this.clearPlacedService();
       }
+      // The queue Worker can die before this page settles. Both releases
+      // are fenced by the same token, even after a successor starts.
+      if (claim.mode === "run_actor" && claim.runId === this.runId()) {
+        await releaseCronGateSlot(
+          getCronGateStubFromNamespace(this.env.CRON_GATE),
+          COORDINATOR_SLOT_POOL,
+          claim.runId,
+          claim.token,
+        );
+      }
     }
-    // The queue Worker can die while the agent finishes a page. Free its
-    // slot here too so a browser result needn't wait out the lease. Both
-    // releases are fenced by the same token, even after a successor starts.
-    if (claim.mode === "run_actor" && claim.runId === this.runId()) {
-      await releaseCronGateSlot(
-        getCronGateStubFromNamespace(this.env.CRON_GATE),
-        COORDINATOR_SLOT_POOL,
-        claim.runId,
-        claim.token,
-      );
-    }
-    return outcome;
   }
 
   private workPage(
@@ -1239,7 +1236,19 @@ class PurchaseImportRunAgentHost
             let deliveredAny = false;
             for (const [key, rawBody] of signals) {
               await this.executionFence();
-              const suffix = key.slice(SIGNAL_PREFIX.length);
+              if ((await this.ctx.storage.get<string>(key)) !== rawBody)
+                continue;
+              const finishSignal = async (receipt: boolean) => {
+                await this.ctx.storage.transaction(async (tx) => {
+                  if ((await tx.get<string>(key)) !== rawBody) return;
+                  if (receipt)
+                    await tx.put(
+                      DELIVERED_SIGNAL_PREFIX + key.slice(SIGNAL_PREFIX.length),
+                      true,
+                    );
+                  await tx.delete(key);
+                });
+              };
               const response = await agent.fetch(
                 new Request("https://cubby.internal/signal", {
                   method: "POST",
@@ -1248,8 +1257,8 @@ class PurchaseImportRunAgentHost
                 }),
               );
               if (response.status >= 400 && response.status < 500) {
-                // Permanent invalid/stale callback: discard so it cannot poison the queue.
-                await this.ctx.storage.delete(key);
+                // Permanent invalid/stale callback: discard only this version.
+                await finishSignal(false);
                 continue;
               }
               if (!response.ok)
@@ -1272,11 +1281,7 @@ class PurchaseImportRunAgentHost
                 );
               }
               // Terminal callbacks must not reappear on the next recovery pass.
-              await this.ctx.storage.put(
-                `${DELIVERED_SIGNAL_PREFIX}${suffix}`,
-                true,
-              );
-              await this.ctx.storage.delete(key);
+              await finishSignal(true);
             }
             // Stale or invalid results resumed nothing, so recover before parking.
             if (recoveryDue && !deliveredAny) return drainPendingSignals();

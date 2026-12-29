@@ -56,6 +56,27 @@ public struct PhotoImportRunCheckpoint: Codable, Sendable {
                 || !finalized.subtracting(analyzed).subtracting(analysisExcluded).isEmpty)
     }
 
+    /// Keeps the terminal journal while a selection can still be recovered under the same batch.
+    public func removeSettledFiles(at url: URL) throws {
+        guard !shouldResume, !needsCancellationSettlement else { return }
+        let selection = url.deletingPathExtension().appendingPathExtension("selection")
+        do {
+            _ = try FileManager.default.attributesOfItem(atPath: selection.path)
+            return
+        } catch let error as CocoaError
+            where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile
+        {
+            // The selection handoff is finished. The run journal is now safe to retire.
+        }
+        for item in [url.deletingPathExtension(), url] {
+            do {
+                try FileManager.default.removeItem(at: item)
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                // A prior cleanup may already have removed this item.
+            }
+        }
+    }
+
     public static func journals(in directory: URL) throws -> [URL] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -90,7 +111,11 @@ public struct PhotoImportRunCheckpoint: Codable, Sendable {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         for (index, photo) in photos.enumerated() {
             let destination = directory.appendingPathComponent("\(index)")
-            if !FileManager.default.fileExists(atPath: destination.path) {
+            if FileManager.default.fileExists(atPath: destination.path) {
+                guard
+                    FileManager.default.contentsEqual(atPath: photo.file.url.path, andPath: destination.path)
+                else { throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: destination]) }
+            } else {
                 try FileManager.default.copyItem(at: photo.file.url, to: destination)
                 #if os(iOS)
                     try FileManager.default.setAttributes(

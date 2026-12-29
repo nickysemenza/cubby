@@ -7,7 +7,13 @@ import {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation } from "@tanstack/react-query";
 import { cn } from "cn";
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 
@@ -85,6 +91,7 @@ function PendingPhotoPreview({
   const index = images.findIndex((image) => image.id === viewing.id);
   return (
     <PhotoViewer
+      coverMode={viewing.group === "existing" ? undefined : "none"}
       imageUrl={(image) => image.url}
       images={images}
       index={index < 0 ? null : index}
@@ -107,6 +114,7 @@ function PendingPhotoPreview({
 interface PendingImageUploadProps {
   entityKind: EntityImage;
   onImagesChange?: (images: PendingImage[]) => void;
+  onPendingChange?: (pending: boolean) => void;
   existingImages?: PendingImage[];
   onExistingImagesRemove?: (removedImageIds: string[]) => void;
   /** Product-only explicit role corrections for already-attached photos. */
@@ -127,6 +135,7 @@ interface PendingImageUploadProps {
 export function PendingImageUpload({
   entityKind,
   onImagesChange,
+  onPendingChange,
   existingImages = EMPTY_IMAGES,
   onExistingImagesRemove,
   onExistingImagesPurposeChange,
@@ -141,17 +150,30 @@ export function PendingImageUpload({
   const pendingImagesRef = useRef<PendingImage[]>([]);
   const onImagesChangeRef = useRef(onImagesChange);
   onImagesChangeRef.current = onImagesChange;
-  // Must seed from the prop: the sync guard below also starts at the prop, so
-  // an empty initial value here would never be replaced until the prop's
-  // IDENTITY changes (a refetch) — existing images would render as none.
-  const [currentExistingImages, setCurrentExistingImages] =
-    useState<PendingImage[]>(existingImages);
   const [removedExistingImageIds, setRemovedExistingImageIds] = useState<
     string[]
   >([]);
-  const existingPurposeChangesRef = useRef<Record<string, ProductImagePurpose>>(
-    {},
+  const [existingPurposeChanges, setExistingPurposeChanges] = useState<
+    Record<string, ProductImagePurpose>
+  >({});
+  const [existingOrder, setExistingOrder] = useState<string[]>([]);
+  const existingById = new Map(
+    existingImages
+      .filter((image) => !removedExistingImageIds.includes(image.id))
+      .map((image) => [
+        image.id,
+        {
+          ...image,
+          purpose: existingPurposeChanges[image.id] ?? image.purpose,
+        },
+      ]),
   );
+  const currentExistingImages = [
+    ...new Set([...existingOrder, ...existingById.keys()]),
+  ].flatMap((id) => {
+    const image = existingById.get(id);
+    return image ? [image] : [];
+  });
 
   const [imageUrl, setImageUrl] = useState("");
   // "screenshot" is derived from photo-library sighting subtypes, never
@@ -160,7 +182,13 @@ export function PendingImageUpload({
     "own" | "catalog" | "unknown" | "screenshot"
   >("own");
   const [purpose, setPurpose] = useState<ProductImagePurpose>("item");
-  const [importing, setImporting] = useState(false);
+  const [importCount, setImportCount] = useState(0);
+  const importing = importCount > 0;
+  const pending = uploadDrafts.length > 0 || importing;
+  useLayoutEffect(() => {
+    onPendingChange?.(pending);
+  }, [onPendingChange, pending]);
+  useEffect(() => () => onPendingChange?.(false), [onPendingChange]);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const uploadDraftsRef = useRef(uploadDrafts);
@@ -169,14 +197,17 @@ export function PendingImageUpload({
   const [viewing, setViewing] = useState<PreviewSelection | null>(null);
   uploadDraftsRef.current = uploadDrafts;
 
-  useEffect(
-    () => () => {
-      for (const draft of uploadDraftsRef.current) {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const uploads = uploadAbortsRef.current;
+    return () => {
+      mounted.current = false;
+      for (const controller of uploads.values()) controller.abort();
+      for (const draft of uploadDraftsRef.current)
         URL.revokeObjectURL(draft.url);
-      }
-    },
-    [],
-  );
+    };
+  }, []);
 
   // Every asynchronous source (scraper, URL, camera, file drop, paste) meets
   // at this one append/remove seam. Reading the ref before publishing the
@@ -191,16 +222,6 @@ export function PendingImageUpload({
     },
     [],
   );
-
-  // Sync state from prop during render (React recommended pattern). A new
-  // prop reference means the parent refetched — drop stale local removals too.
-  const [prevExistingImages, setPrevExistingImages] = useState(existingImages);
-  if (existingImages !== prevExistingImages) {
-    setPrevExistingImages(existingImages);
-    setCurrentExistingImages(existingImages);
-    setRemovedExistingImageIds([]);
-    existingPurposeChangesRef.current = {};
-  }
 
   const uploadImageMutation = useMutation(
     operations.uploadImage.mutationOptions({
@@ -232,13 +253,14 @@ export function PendingImageUpload({
         return;
       }
 
-      setImporting(true);
+      setImportCount((count) => count + 1);
       try {
         const result = await importFromUrlMutation.mutateAsync({
           url: trimmed,
           entityKind,
         });
 
+        if (!mounted.current) return;
         const newImage: PendingImage = {
           id: result.imageId,
           url: result.url,
@@ -251,9 +273,9 @@ export function PendingImageUpload({
         setImageUrl("");
         toast.success("Photo added.");
       } catch (error) {
-        showErrorToast(error, "Import failed");
+        if (mounted.current) showErrorToast(error, "Import failed");
       } finally {
-        setImporting(false);
+        if (mounted.current) setImportCount((count) => count - 1);
       }
     },
     [entityKind, importFromUrlMutation, purpose, replacePendingImages],
@@ -295,6 +317,7 @@ export function PendingImageUpload({
         source,
       });
 
+      signal.throwIfAborted();
       await putPresignedObject(initResult.uploadUrl, file, contentType.data, {
         signal,
       });
@@ -449,33 +472,29 @@ export function PendingImageUpload({
       const updatedRemovedIds = [...removedExistingImageIds, imageId];
       setRemovedExistingImageIds(updatedRemovedIds);
 
-      const updatedExistingImages = currentExistingImages.filter(
-        (img) => img.id !== imageId,
-      );
-      setCurrentExistingImages(updatedExistingImages);
-
-      if (onExistingImagesRemove) {
-        onExistingImagesRemove(updatedRemovedIds);
+      onExistingImagesRemove?.(updatedRemovedIds);
+      if (existingPurposeChanges[imageId]) {
+        const next = { ...existingPurposeChanges };
+        delete next[imageId];
+        setExistingPurposeChanges(next);
+        onExistingImagesPurposeChange?.(next);
       }
     },
-    [removedExistingImageIds, currentExistingImages, onExistingImagesRemove],
+    [
+      removedExistingImageIds,
+      onExistingImagesRemove,
+      existingPurposeChanges,
+      onExistingImagesPurposeChange,
+    ],
   );
 
   const setExistingImagePurpose = useCallback(
     (imageId: string, purpose: ProductImagePurpose) => {
-      setCurrentExistingImages((images) =>
-        images.map((image) =>
-          image.id === imageId ? { ...image, purpose } : image,
-        ),
-      );
-      const next = {
-        ...existingPurposeChangesRef.current,
-        [imageId]: purpose,
-      };
-      existingPurposeChangesRef.current = next;
+      const next = { ...existingPurposeChanges, [imageId]: purpose };
+      setExistingPurposeChanges(next);
       onExistingImagesPurposeChange?.(next);
     },
-    [onExistingImagesPurposeChange],
+    [existingPurposeChanges, onExistingImagesPurposeChange],
   );
 
   const moveExistingImage = useCallback(
@@ -492,8 +511,9 @@ export function PendingImageUpload({
             ? Math.max(0, idx - 1)
             : Math.min(next.length, idx + 1);
       next.splice(to, 0, moved);
-      setCurrentExistingImages(next);
-      onExistingImagesReorder?.(next.map((img) => img.id));
+      const order = next.map((img) => img.id);
+      setExistingOrder(order);
+      onExistingImagesReorder?.(order);
     },
     [currentExistingImages, onExistingImagesReorder],
   );
@@ -672,7 +692,7 @@ export function PendingImageUpload({
                   }}
                 />
                 {onExistingImagesReorder && index === 0 && (
-                  <span className="absolute bottom-1 left-1 z-20 rounded-sm bg-background/80 px-1 text-xs font-medium text-foreground">
+                  <span className="absolute top-1 left-1 z-20 rounded-sm bg-background/80 px-1 text-xs font-medium text-foreground">
                     Cover
                   </span>
                 )}
@@ -693,7 +713,12 @@ export function PendingImageUpload({
                   />
                 )}
                 {onExistingImagesReorder && index > 0 && (
-                  <div className="absolute bottom-1 left-1 z-20 flex gap-1">
+                  <div
+                    className={cn(
+                      "absolute left-1 z-20 flex gap-1",
+                      entityKind === "PRODUCT" ? "bottom-8" : "bottom-1",
+                    )}
+                  >
                     <Button
                       type="button"
                       variant="secondary"

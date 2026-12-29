@@ -545,6 +545,33 @@ describe("table write boundary", () => {
     ).toEqual(["defer"]);
   });
 
+  it.each([
+    { filter: "both(target, subset)", count: 0 },
+    { filter: "both(subset)", count: 1 },
+    { filter: "or(target, subset)", count: 1 },
+    { filter: "untrusted(target, subset)", count: 1 },
+  ])(
+    "checks guarded row updates narrowed with $filter",
+    ({ filter, count }) => {
+      expect(
+        unguardedRowWrites(
+          "src/x.ts",
+          `
+      import { and as both, or } from "drizzle-orm";
+      import { and as untrusted } from "./somewhere-else";
+      function f() {
+        return writeRowsWithIdentityGuard(tx, {
+          loadGuards: loadShipmentIdentityGuard,
+          write: (target) => tx.update(table).set(patch).where(${filter}),
+        });
+      }
+    `,
+          "f",
+        ),
+      ).toHaveLength(count);
+    },
+  );
+
   it("finishes on names that refer to themselves", () => {
     const repeat = (line: string) => Array(24).fill(line).join("\n");
     const start = performance.now();

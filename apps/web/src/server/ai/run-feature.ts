@@ -1448,16 +1448,37 @@ async function placeEmbeddings(
       applicationCacheStatus,
     });
   }
+  return {
+    vectors: orderEmbeddingVectors(result.embeddings, texts.length),
+    inputTokens,
+  };
+}
+
+/** Validate the provider's mapping before publishing any vector. */
+export function orderEmbeddingVectors(
+  embeddings: readonly { index: number; vector: number[] }[],
+  inputCount: number,
+): number[][] {
   // Ordered by the reported input position, not by arrival. A batch caller
   // zips these against its own refs, so a reordered response would write
   // every vector onto the wrong entity — silently, and only detectably as
   // bad search results months later.
-  const vectors = [...result.embeddings]
-    .sort((left, right) => left.index - right.index)
-    .map((item) => item.vector);
-  if (vectors.length !== texts.length)
+  if (embeddings.length !== inputCount)
     throw new Error(
-      `Embedding response returned ${vectors.length} vectors for ${texts.length} inputs`,
+      `Embedding response returned ${embeddings.length} vectors for ${inputCount} inputs`,
     );
-  return { vectors, inputTokens };
+  const vectors: number[][] = [];
+  for (const { index, vector } of embeddings) {
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      index >= inputCount ||
+      vectors[index] !== undefined
+    )
+      throw new Error(
+        `Embedding response contains an invalid or repeated input position: ${index}`,
+      );
+    vectors[index] = vector;
+  }
+  return vectors;
 }

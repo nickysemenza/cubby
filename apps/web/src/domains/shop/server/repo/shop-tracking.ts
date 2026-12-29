@@ -166,7 +166,7 @@ export function shopTrackingEvidenceSql(): SQL<boolean> {
       LEFT JOIN live_captures capture ON capture.tracking_key = current_parcel.tracking_key
         AND (current_parcel.carrier IS NULL OR current_parcel.carrier = capture.carrier)
       WHERE capture.tracking_key IS NULL
-        OR (${directPurchase} IS NOT NULL AND capture.purchase_id <> ${directPurchase})
+        OR (${directPurchase} IS NOT NULL AND capture.purchase_id IS DISTINCT FROM ${directPurchase})
     )
   ) ELSE false END)`;
 }

@@ -6,7 +6,11 @@ import type {
   ReportRecordRow,
 } from "@cubby/schemas/entity-report";
 import { worseOperatorHealth } from "@cubby/schemas/entity-report";
-import { parseConfidenceSchema } from "@cubby/schemas/recipe-shared";
+import { NUTRITION_TOTALS_CALCULATION_VERSION } from "@cubby/schemas/nutrition";
+import {
+  parseConfidenceSchema,
+  storedIngredientQuantitySchema,
+} from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -76,7 +80,7 @@ export async function recipeOperatorReport(
       r."cookbookSourceRecipeId", r."cookbookExtractionRevision"::text AS "cookbookExtractionRevision", f.shortcode AS "forkedFrom",
       r.totals IS NOT NULL AS "hasTotals", ${isoText(sql`r."totalsComputedAt"`)} AS "totalsComputedAt",
       ${isoText(sql`r."totalsPublishedAt"`)} AS "totalsPublishedAt", ${isoText(sql`lines.changed`)} AS "linesChangedAt",
-      coalesce(lines.changed > r."totalsComputedAt", r."totalsComputedAt" IS NULL AND lines.changed IS NOT NULL) AS "totalsStale"
+      (r."totalsComputedAt" IS NULL OR (r.totals->>'calculationVersion') IS DISTINCT FROM ${String(NUTRITION_TOTALS_CALCULATION_VERSION)}) AS "totalsStale"
     FROM "Recipe" r
     LEFT JOIN "Cookbook" c ON c.id = r."cookbookId"
     LEFT JOIN "Recipe" f ON f.id = r."forkedFromRecipeId"
@@ -107,7 +111,7 @@ export async function recipeOperatorReport(
         count(*) FILTER (WHERE (l."parseQuality"->>'fell_back')::boolean)::int AS "fellBack",
         count(*) FILTER (WHERE (l."parseQuality"->>'unparsed_digit')::boolean)::int AS "unparsedDigit",
         count(*) FILTER (WHERE (l."parseQuality"->>'ambiguous_unit')::boolean)::int AS "ambiguousUnit",
-        count(*) FILTER (WHERE l.quantity IS NULL AND l.amounts IS NULL AND NOT l.optional)::int AS "noQuantity",
+        count(*) FILTER (WHERE (l.quantity IS NULL OR l.quantity->>'kind' = ${storedIngredientQuantitySchema.options[0].shape.kind.value}) AND l.amounts = '[]'::jsonb AND NOT l.optional)::int AS "noQuantity",
         array_remove(array_agg(DISTINCT l."parserVersion"), NULL) AS parsers
       ${lineScope}`,
     ),
@@ -141,8 +145,8 @@ export async function recipeOperatorReport(
       "warning",
       `${weak.length === 15 ? "15+ lines" : countLabel(weak.length, "line")} parsed weakly`,
     );
-  if (recipe.totalsStale)
-    raise("warning", "Nutrition totals older than the latest line edit");
+  if (recipe.hasTotals && recipe.totalsStale)
+    raise("warning", "Nutrition totals need recalculation");
   if (lines && !recipe.hasTotals) raise("warning", "No nutrition totals");
   if (!lines) notes.push("No ingredient lines");
 

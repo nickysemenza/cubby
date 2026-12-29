@@ -11,7 +11,10 @@ import {
   agentImportRunPurpose,
   importRunAgentIdentity,
 } from "@cubby/schemas/import-run-agent";
-import { MAIL_DISCOVERY_ADMISSION_WAIT } from "@cubby/schemas/mailbox-research";
+import {
+  mailboxDiscoveryProgress,
+  MAIL_DISCOVERY_ADMISSION_WAIT,
+} from "@cubby/schemas/mailbox-research";
 import {
   purchaseAgentEvent,
   type ExtractedPurchaseLine,
@@ -30,7 +33,7 @@ import {
 import { runStatusEnded } from "@cubby/schemas/run-work-progress";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, lte, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import type {
@@ -111,6 +114,7 @@ import {
 } from "~/server/worker/background-jobs";
 import {
   WorkflowInterruptedError,
+  assertWorkflowCurrent,
   isWorkflowInterrupted,
   withWorkflowExecution,
 } from "~/server/workflows/runs/execution";
@@ -243,7 +247,22 @@ function coordinatorFailuresOf(progress: unknown): number {
 
 const discoveryStepProgressSchema = z.object({
   discoveryStepCursor: z.json().nullable().optional(),
+  fundingReleasedAt: mailboxDiscoveryProgress.shape.fundingReleasedAt,
+  phase: mailboxDiscoveryProgress.shape.phase.optional(),
+  hostedDiscoveryFinalizedAttempt: z.int().positive().optional(),
 });
+
+function isReleasedMailDiscovery(row: RunRow): boolean {
+  return (
+    row.purpose === "mail_discovery" &&
+    row.status === "paused_auth" &&
+    row.failureCode === "execution_limit" &&
+    Boolean(
+      discoveryStepProgressSchema.safeParse(row.progress).data
+        ?.fundingReleasedAt,
+    )
+  );
+}
 
 function getCronGateStub() {
   const env = getCoordinatorHostEnv();
@@ -285,7 +304,12 @@ const routineStepStorage = new AsyncLocalStorage<boolean>();
 async function requeueRunStep(
   runId: string,
   purpose: HostedRunStepPurpose,
-  options?: { delaySeconds?: number; reason?: string; routine?: boolean },
+  options?: {
+    delaySeconds?: number;
+    reason?: string;
+    routine?: boolean;
+    requireDelivery?: boolean;
+  },
 ): Promise<void> {
   const routine = options?.routine ?? routineStepStorage.getStore() ?? false;
   let delaySeconds = options?.delaySeconds;
@@ -296,7 +320,7 @@ async function requeueRunStep(
       delaySeconds = Math.max(delaySeconds ?? 0, secondsUntil(quietEnd, 60));
     }
   }
-  await enqueueBackgroundJob(
+  const sent = await enqueueBackgroundJob(
     {
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "run_step",
@@ -307,6 +331,8 @@ async function requeueRunStep(
     },
     delaySeconds !== undefined ? { delaySeconds } : undefined,
   );
+  if (!sent && (purpose === "mail_discovery" || options?.requireDelivery))
+    throw new Error(`Could not enqueue the ${purpose} Run step.`);
 }
 
 /**
@@ -850,12 +876,75 @@ async function executeStepLedgerStep(
   }
 }
 
+function mailDiscoveryAttemptWhere(
+  runId: RunId,
+  generation: number,
+  status: "running" | "completed",
+) {
+  return and(
+    eq(runTable.id, runId),
+    eq(runTable.purpose, "mail_discovery"),
+    eq(runTable.status, status),
+    sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${generation}`,
+    notDeleted(runTable),
+    isNull(runTable.retiredAt),
+  );
+}
+
+async function finishHostedMailDiscovery(
+  db: Database,
+  runId: RunId,
+  generation: number,
+): Promise<boolean> {
+  return withTransactionDatabase(db, async (tx) => {
+    const [completed] = await getDb(tx)
+      .update(runTable)
+      .set({
+        progress: sql`(coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor') || jsonb_build_object('hostedDiscoveryFinalizedAttempt', ${generation}::int)`,
+      })
+      .where(
+        and(
+          mailDiscoveryAttemptWhere(runId, generation, "completed"),
+          sql`${runTable.progress}->>'phase' = ${mailboxDiscoveryProgress.shape.phase.enum.completed}`,
+        ),
+      )
+      .returning({
+        ledgerPartyId: runTable.ledgerPartyId,
+        mailboxId: sql<string | null>`${runTable.input}->>'mailboxId'`,
+        endedAt: runTable.endedAt,
+      });
+    if (!completed) return false;
+    const { ledgerPartyId, mailboxId, endedAt } = completed;
+    // This completion only proves OAuth worked for pauses predating it.
+    if (ledgerPartyId && mailboxId && endedAt) {
+      await getDb(tx)
+        .update(runTable)
+        .set({ retiredAt: new Date(), updatedAt: new Date() })
+        .where(
+          and(
+            notDeleted(runTable),
+            eq(runTable.purpose, "mail_discovery"),
+            eq(runTable.ledgerPartyId, ledgerPartyId),
+            eq(runTable.status, "paused_auth"),
+            eq(runTable.failureCode, "gmail_reconnect_required"),
+            isNull(runTable.retiredAt),
+            ne(runTable.id, runId),
+            lte(runTable.updatedAt, endedAt),
+            sql`${runTable.input}->>'mailboxId' = ${mailboxId}`,
+          ),
+        );
+    }
+    return true;
+  });
+}
+
 async function executeMailDiscoveryStep(
   db: Database,
   row: RunRow,
   generation: number,
   memberRequested: boolean,
 ): Promise<ExecuteRunStepJobResult> {
+  const fundingReleased = isReleasedMailDiscovery(row);
   const cronGate = getCronGateStub();
   if (row.actorUserId) {
     const gate = await checkCronProviderGate(
@@ -867,7 +956,7 @@ async function executeMailDiscoveryStep(
       const delaySeconds = secondsUntil(gate.retryAtMs, 5);
       await requeueRunStep(row.id, "mail_discovery", {
         delaySeconds,
-        reason: gate.cause,
+        reason: fundingReleased ? "funding_ready" : gate.cause,
       });
       return { status: "waiting", delaySeconds, detail: gate.cause };
     }
@@ -880,20 +969,24 @@ async function executeMailDiscoveryStep(
   };
 
   try {
-    return await withDirectRunExecution(db, row.id, generation, async () => {
+    const runPage = async (): Promise<ExecuteRunStepJobResult> => {
       const parked = await parkHistoricalMailDiscovery(db, row.id, params);
       if (parked === true) {
         return { status: "paused", detail: "historical_mail_import_off" };
       }
 
       if (
-        row.status === "paused" &&
-        row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT
+        fundingReleased ||
+        (row.status === "paused" &&
+          row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT)
       ) {
+        const admissionReason = fundingReleased
+          ? "funding_ready"
+          : "mail_admission";
         const wait = await resumeClaimedWorkflowRun(
           db,
           params,
-          "mail_admission",
+          admissionReason,
         );
         if (wait instanceof Date) {
           const delaySeconds = secondsUntil(wait.getTime(), 15);
@@ -907,6 +1000,8 @@ async function executeMailDiscoveryStep(
             detail: "mail_admission",
           };
         }
+        if (fundingReleased && wait !== "funding_resumed")
+          return { status: "skipped", detail: "funding_release_changed" };
       }
 
       const conflict = await recheckRunningMailDiscoveryAdmission(db, params);
@@ -936,76 +1031,73 @@ async function executeMailDiscoveryStep(
         savedCursor,
       );
       if (page.done) {
-        await getDb(db)
-          .update(runTable)
-          .set({
-            progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) - 'discoveryStepCursor'`,
-          })
-          .where(eq(runTable.id, row.id));
-        // A clean mailbox discovery proves OAuth is healthy; retire older paused_auth runs for the same mailbox.
-        const mailboxId =
-          typeof row.input === "object" &&
-          row.input !== null &&
-          "mailboxId" in row.input &&
-          typeof row.input.mailboxId === "string"
-            ? row.input.mailboxId
-            : null;
-        if (row.ledgerPartyId && mailboxId) {
-          await getDb(db)
-            .update(runTable)
-            .set({ retiredAt: new Date(), updatedAt: new Date() })
-            .where(
-              and(
-                notDeleted(runTable),
-                eq(runTable.purpose, "mail_discovery"),
-                eq(runTable.ledgerPartyId, row.ledgerPartyId),
-                eq(runTable.status, "paused_auth"),
-                isNull(runTable.retiredAt),
-                ne(runTable.id, row.id),
-                sql`${runTable.input}->>'mailboxId' = ${mailboxId}`,
-              ),
-            );
-        }
-        return { status: "terminal", runStatus: "completed" };
+        const completed = await finishHostedMailDiscovery(
+          db,
+          row.id,
+          generation,
+        );
+        return completed
+          ? { status: "terminal", runStatus: "completed" }
+          : { status: "skipped", detail: "interrupted" };
       }
 
-      await getDb(db)
+      const [saved] = await getDb(db)
         .update(runTable)
         .set({
           progress: sql`coalesce(${runTable.progress}, '{}'::jsonb) || jsonb_build_object('discoveryStepCursor', ${JSON.stringify(page.cursor ?? null)}::jsonb)`,
           heartbeatAt: new Date(),
         })
-        .where(eq(runTable.id, row.id));
+        .where(mailDiscoveryAttemptWhere(row.id, generation, "running"))
+        .returning({ id: runTable.id });
+      if (!saved) return { status: "skipped", detail: "interrupted" };
       await requeueRunStep(row.id, "mail_discovery", { reason: "next_page" });
       return { status: "continued", detail: "next_page" };
-    });
+    };
+
+    return await withDirectRunExecution(db, row.id, generation, () =>
+      runPage().catch(async (error: unknown) => {
+        const backpressure = mailDiscoveryBackpressure(error);
+        if (!(backpressure instanceof MailDiscoveryBackpressureError))
+          throw error;
+        const yielded = await releaseRoutineMailDiscovery(
+          db,
+          params,
+          backpressure,
+        );
+        if (yielded === "failed") {
+          return {
+            status: "terminal",
+            runStatus: "failed",
+            detail: backpressure.message,
+          };
+        }
+        if (!yielded) {
+          const owner = await readRun(db, row.id);
+          if (
+            owner?.status === "completed" &&
+            attemptFromProgress(owner.progress) === generation
+          )
+            throw error;
+          await assertWorkflowCurrent();
+        }
+        const delaySeconds = secondsUntil(
+          (yielded ?? backpressure.until).getTime(),
+          15,
+        );
+        await requeueRunStep(row.id, "mail_discovery", {
+          delaySeconds,
+          reason: "backpressure",
+        });
+        return {
+          status: "waiting",
+          delaySeconds,
+          detail: backpressure.message,
+        };
+      }),
+    );
   } catch (error) {
     if (isWorkflowInterrupted(error)) {
       return { status: "skipped", detail: "interrupted" };
-    }
-    const backpressure = mailDiscoveryBackpressure(error);
-    if (backpressure instanceof MailDiscoveryBackpressureError) {
-      const yielded = await releaseRoutineMailDiscovery(
-        db,
-        params,
-        backpressure,
-      ).catch(() => null);
-      if (yielded === "failed") {
-        return {
-          status: "terminal",
-          runStatus: "failed",
-          detail: backpressure.message,
-        };
-      }
-      const delaySeconds = secondsUntil(
-        (yielded ?? backpressure.until).getTime(),
-        15,
-      );
-      await requeueRunStep(row.id, "mail_discovery", {
-        delaySeconds,
-        reason: "backpressure",
-      });
-      return { status: "waiting", delaySeconds, detail: backpressure.message };
     }
     const providerDelay = await handleProviderDelayError(
       error,
@@ -2167,23 +2259,17 @@ async function executeShopSyncStep(
       : handleShopRateLimited(ctx, request, response);
   }
 
-  let fullHistoryNextCursor: string | undefined;
-  let fullHistoryExhausted = false;
-  if (ctx.fullHistory) {
-    const pagination = parseFullHistoryPagination(
-      response.data.pagination,
-      ctx.page.cursor,
-    );
-    if (pagination.kind === "invalid") {
-      return retryOrPauseShopFailure(ctx, {
-        failureCode: "shop_pagination_invalid",
-        detail: pagination.detail,
-        reason: `shop_${pagination.reason}`,
-        cursorExpired: pagination.reason === "repeated_cursor",
-      });
-    }
-    fullHistoryExhausted = pagination.kind === "exhausted";
-    if (pagination.kind === "next") fullHistoryNextCursor = pagination.cursor;
+  const pagination = parseFullHistoryPagination(
+    response.data.pagination,
+    ctx.page.cursor,
+  );
+  if (pagination.kind === "invalid") {
+    return retryOrPauseShopFailure(ctx, {
+      failureCode: "shop_pagination_invalid",
+      detail: pagination.detail,
+      reason: `shop_${pagination.reason}`,
+      cursorExpired: pagination.reason === "repeated_cursor",
+    });
   }
 
   const mapped = await mapShopPageRecords(row.id, response.data);
@@ -2233,8 +2319,9 @@ async function executeShopSyncStep(
     oldestPlacedAt,
     pageNowIso,
     rawPagination: response.data.pagination,
-    fullHistoryExhausted,
-    fullHistoryNextCursor,
+    fullHistoryExhausted: pagination.kind === "exhausted",
+    fullHistoryNextCursor:
+      pagination.kind === "next" ? pagination.cursor : undefined,
   });
 
   let txResult: Awaited<ReturnType<typeof commitShopSyncPage>>;
@@ -2375,7 +2462,64 @@ export async function executeRunStepJob(
   if (row.purpose !== purpose) {
     return { status: "skipped", detail: "purpose_mismatch" };
   }
+  // A funding delivery owns a page only if it restores the paused Run.
+  // If that winner stops after restoring it, the running-Run reconciliation
+  // sends a normal step at the saved checkpoint.
+  if (
+    purpose === "mail_discovery" &&
+    input.reason === "funding_ready" &&
+    row.status === "running"
+  )
+    return { status: "skipped", detail: "funding_release_changed" };
+
+  const replayTerminalEffects =
+    row.status === "completed" ||
+    (purpose === "mail_discovery" &&
+      row.status === "failed" &&
+      row.failureCode === "mail_discovery_connection_failed");
+  const memberRequested = isMemberRequestedRun(row);
+  const routine = !memberRequested;
+  const fundingReleased = isReleasedMailDiscovery(row);
+  if (routine && (!runStatusEnded(row.status) || replayTerminalEffects)) {
+    const quietEnd = quietHoursEndAt(Date.now());
+    if (quietEnd !== null) {
+      const delaySeconds = secondsUntil(quietEnd, 60);
+      await requeueRunStep(runId, purpose, {
+        delaySeconds,
+        reason: fundingReleased ? "funding_ready" : "quiet_hours",
+        routine: true,
+        requireDelivery: replayTerminalEffects,
+      });
+      return { status: "waiting", delaySeconds, detail: "quiet_hours" };
+    }
+  }
+
   if (runStatusEnded(row.status)) {
+    if (row.status === "completed" && purpose === "mail_discovery") {
+      const generation = attemptFromProgress(row.progress);
+      const discovery = discoveryStepProgressSchema.safeParse(
+        row.progress,
+      ).data;
+      // The final Gmail checkpoint can replace the page cursor. Replay until
+      // the completed attempt has recorded its successful handoff and cleanup.
+      if (
+        discovery?.phase === "completed" &&
+        discovery.hostedDiscoveryFinalizedAttempt !== generation
+      ) {
+        const { continueMailDiscovery } =
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- Only mailbox completion replay needs the discovery implementation.
+          await import("~/domains/purchase-import/server/operations/gmail/discovery");
+        await withDirectRunExecution(db, runId, generation, () =>
+          continueMailDiscovery(db, { runId, attempt: generation }),
+        );
+        if (!(await finishHostedMailDiscovery(db, runId, generation)))
+          return { status: "skipped", detail: "interrupted" };
+      }
+    }
+    // Queue delivery is at least once. Analysis reuses a stored Answer for
+    // the same input, including the ended generation.
+    if (replayTerminalEffects)
+      await queueRunSummary(db, runId, { requireDelivery: true });
     return {
       status: "terminal",
       runStatus: row.status,
@@ -2383,23 +2527,12 @@ export async function executeRunStepJob(
     };
   }
 
-  const memberRequested = isMemberRequestedRun(row);
-  const routine = !memberRequested;
-  if (routine) {
-    const quietEnd = quietHoursEndAt(Date.now());
-    if (quietEnd !== null) {
-      const delaySeconds = secondsUntil(quietEnd, 60);
-      await requeueRunStep(runId, purpose, {
-        delaySeconds,
-        reason: "quiet_hours",
-        routine: true,
-      });
-      return { status: "waiting", delaySeconds, detail: "quiet_hours" };
-    }
-  }
-
   return routineStepStorage.run(routine, async () => {
-    if (row.status === "paused_auth" && row.failureCode === "execution_limit") {
+    if (
+      !fundingReleased &&
+      row.status === "paused_auth" &&
+      row.failureCode === "execution_limit"
+    ) {
       const resumeAt = await pendingFundingResumeAt(db, runId);
       if (!resumeAt || resumeAt.getTime() <= Date.now()) {
         await resumeFundingPausedRuns(db);
@@ -2422,7 +2555,7 @@ export async function executeRunStepJob(
       purpose === "mail_discovery" &&
       row.status === "paused" &&
       row.failureCode === MAIL_DISCOVERY_ADMISSION_WAIT;
-    if (row.status !== "running" && !isMailAdmissionWait) {
+    if (row.status !== "running" && !isMailAdmissionWait && !fundingReleased) {
       return { status: "paused", detail: `run_status_${row.status}` };
     }
 
@@ -2451,7 +2584,7 @@ export async function executeRunStepJob(
     const completed =
       outcome.status === "terminal" && outcome.runStatus === "completed";
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
-    if (completed) await queueRunSummary(db, runId);
+    if (completed) await queueRunSummary(db, runId, { requireDelivery: true });
     // A freed Mail import slot takes the next ready Email now.
     if (
       purpose === "mail_import" &&

@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import Observation
 import SwiftUI
 
 /// A photo-inventory Run's processing: upload and description progress, the lifecycle status,
@@ -11,16 +12,23 @@ import SwiftUI
 struct RunPhotoProgressSection: View {
     let runID: String
     let session: RunConsoleSession
+    @State private var recovery = RunPhotoRecovery()
 
     var body: some View {
         if session.review != nil {
             Section {
-                RunPhotoProgressContent(runID: runID, session: session)
+                RunPhotoProgressContent(runID: runID, session: session, recovery: recovery)
             } header: {
                 Text("Photo processing")
             }
         }
     }
+}
+
+/// Owned by the record page so folding Work cannot unlock a pending recovery.
+@MainActor @Observable
+final class RunPhotoRecovery {
+    var isPending = false
 }
 
 /// Plain-container photo processing view used by `RecordPageSectionView` inside the shared page
@@ -29,7 +37,11 @@ struct RunPhotoProgressContent: View {
     let runID: String
     let session: RunConsoleSession
 
+    let recovery: RunPhotoRecovery
+
     @Environment(AppModel.self) private var appModel
+
+    private var actionBusy: Bool { session.busy || recovery.isPending }
 
     var body: some View {
         if let review = session.review {
@@ -42,11 +54,16 @@ struct RunPhotoProgressContent: View {
                     switch readiness {
                     case .readyToStart:
                         Button {
-                            Task { await session.startGrouping(runID: runID, client: appModel.client) }
+                            Task {
+                                guard !actionBusy, session.review?.review.runId == runID,
+                                    session.groupingReadiness == .readyToStart
+                                else { return }
+                                await session.startGrouping(runID: runID, client: appModel.client)
+                            }
                         } label: {
                             Label("Start grouping", icon: .stack)
                         }
-                        .disabled(session.busy)
+                        .disabled(actionBusy)
                     case .descriptionsMissing(let ids):
                         continueWithoutButton(ids)
                     case .waitingForPhotos, .processing, .working, .needsReviewOnWeb:
@@ -95,14 +112,13 @@ struct RunPhotoProgressContent: View {
                             Text(missingDescriptionText(image)).textSelection(.enabled)
                             Button("Retry this photo") {
                                 Task {
-                                    do {
+                                    await recoverPhotos([image.id], context: "photos.retryImageProcessing") {
                                         _ = try await appModel.client.retryImageProcessing(
                                             .init(id: image.id))
-                                        await refresh()
-                                    } catch { appModel.handle(error, context: "photos.retryImageProcessing") }
+                                    }
                                 }
                             }
-                            .disabled(session.busy)
+                            .disabled(actionBusy)
                         }
                     }
                 }
@@ -117,7 +133,26 @@ struct RunPhotoProgressContent: View {
         }
     }
 
-    private func refresh() async {
+    private func recoverPhotos(
+        _ ids: [ImageCode], context: String, perform: () async throws -> Void
+    ) async {
+        guard !actionBusy, !ids.isEmpty, let review = session.review, review.review.runId == runID else {
+            return
+        }
+        let failed: [ImageCode]
+        if case .descriptionsMissing(let missing) = session.groupingReadiness {
+            failed = missing
+        } else {
+            failed = review.lifecycle.failedImageIds
+        }
+        guard ids.allSatisfy(failed.contains) else { return }
+        recovery.isPending = true
+        defer { recovery.isPending = false }
+        do {
+            try await perform()
+        } catch {
+            appModel.handle(error, context: context)
+        }
         await session.refresh(runID: runID, client: appModel.client)
     }
 
@@ -135,14 +170,13 @@ struct RunPhotoProgressContent: View {
         Button(ids.count == 1 ? "Continue without this photo" : "Continue without these \(ids.count) photos")
         {
             Task {
-                do {
+                await recoverPhotos(ids, context: "photos.excludeFailedDescriptions") {
                     _ = try await appModel.client.excludeFailedPhotoDescriptions(
                         .init(runId: runID, imageIds: ids))
-                    await refresh()
-                } catch { appModel.handle(error, context: "photos.excludeFailedDescriptions") }
+                }
             }
         }
-        .disabled(session.busy || ids.isEmpty)
+        .disabled(actionBusy || ids.isEmpty)
     }
 
     private func photoProcessing(_ images: [PhotoRunImage]) -> some View {

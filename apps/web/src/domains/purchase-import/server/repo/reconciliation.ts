@@ -1267,6 +1267,14 @@ export async function commitSourceOrderReconciliation(
       );
   }
   const current = await reviewResolution(tx, state, fix, resolution);
+  if (
+    approval.reviewedFingerprint !== undefined &&
+    approval.reviewedFingerprint !== current.reviewedFingerprint
+  )
+    throw createAppError(
+      "PURCHASE_IMPORT_REVIEW_STALE",
+      "The recorded Expenses or source evidence changed. Review the replacement again.",
+    );
   assertReviewAllocationInvariance(current);
   const approved = {
     ...fix,
@@ -1655,7 +1663,16 @@ async function applySourceOrderReconciliation(
     ]),
   ];
   const after = await tx
-    .select({ cost: expense.cost, lineBasis: expense.lineBasis })
+    .select({
+      cost: expense.cost,
+      lineBasis: expense.lineBasis,
+      unpricedForeign: unpricedForeignExpenseSql({
+        id: outer(expense.id),
+        purchaseId: outer(expense.purchaseId),
+        lineKind: outer(expense.lineKind),
+        cost: outer(expense.cost),
+      }),
+    })
     .from(expense)
     .where(
       and(
@@ -1666,7 +1683,12 @@ async function applySourceOrderReconciliation(
         notDeleted(expense),
       ),
     );
-  const afterTotal = after.some((row) => row.cost === null)
+  const hasPricedAllocation = after.some(
+    (row) => row.lineBasis === "allocation" && row.cost !== null,
+  );
+  const afterTotal = after.some(
+    (row) => row.cost === null && !(row.unpricedForeign && hasPricedAllocation),
+  )
     ? null
     : after.reduce((sum, row) => sum + (row.cost ?? 0n), 0n);
   if (afterTotal !== nullableWholeCentToMinor(current.spend.after))

@@ -124,33 +124,58 @@ public struct PendingPhotoCommitStore: Sendable {
         try JSONEncoder.cubby().encode(record).write(to: url(for: record.id), options: .atomic)
     }
 
-    public func remove(_ id: String) {
-        try? FileManager.default.removeItem(at: url(for: id))
-        try? FileManager.default.removeItem(at: filesDirectory(for: id))
+    @discardableResult
+    public func remove(
+        _ id: String, reportError: (any Error, String) -> Void = { _, _ in }
+    ) -> Bool {
+        do {
+            try removeIfPresent(url(for: id))
+        } catch {
+            reportError(error, "photos.commitQueue.removeJournal")
+            return false
+        }
+        do {
+            try removeIfPresent(filesDirectory(for: id))
+        } catch {
+            reportError(error, "photos.commitQueue.removeFiles")
+        }
+        return true
     }
 
-    /// Keeps a local copy of each photo beside job `id` (a hard link when possible).
+    private func removeIfPresent(_ url: URL) throws {
+        do {
+            try FileManager.default.removeItem(at: url)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // A job can already have been removed.
+        }
+    }
+
+    fileprivate func containsJournal(_ id: String) -> Bool {
+        FileManager.default.fileExists(atPath: url(for: id).path)
+    }
+
+    /// Keeps an independent copy of each photo beside job `id`.
     public func retain(_ files: [String: PhotoFile], for id: String) throws -> [String:
         PhotoImportRestageSource]
     {
         guard !files.isEmpty else { return [:] }
         let folder = filesDirectory(for: id)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: folder.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        var retained = false
+        defer { if !retained { try? removeIfPresent(folder) } }
         var sources: [String: PhotoImportRestageSource] = [:]
         for (index, entry) in files.sorted(by: { $0.key < $1.key }).enumerated() {
             let name = "\(index)"
             let destination = folder.appendingPathComponent(name)
-            try? FileManager.default.removeItem(at: destination)
-            do {
-                try FileManager.default.linkItem(at: entry.value.url, to: destination)
-            } catch {
-                try FileManager.default.copyItem(at: entry.value.url, to: destination)
-            }
+            try FileManager.default.copyItem(at: entry.value.url, to: destination)
             let file = entry.value
             sources[entry.key] = PhotoImportRestageSource(
                 relativePath: "files/\(id)/\(name)", filename: file.filename, contentType: file.contentType,
                 size: file.size, width: file.width, height: file.height, capturedAt: file.capturedAt)
         }
+        retained = true
         return sources
     }
 
@@ -161,52 +186,116 @@ public struct PendingPhotoCommitStore: Sendable {
             capturedAt: source.capturedAt)
     }
 
-    /// Moves every job kept under `other` here, all or none, so a job is never kept in two places
-    /// and committed twice. A job already here wins.
+    /// Adopts job journals with their retained bytes. A conflicting job stays in its original
+    /// store. Keep the originals until all journal moves succeed so a rollback has its sources.
     public func adopt(_ other: PendingPhotoCommitStore) throws {
         let files = FileManager.default
-        guard other.directory != directory, files.fileExists(atPath: other.directory.path) else { return }
+        guard other.directory.standardizedFileURL != directory.standardizedFileURL,
+            files.fileExists(atPath: other.directory.path)
+        else { return }
         guard files.fileExists(atPath: directory.path) else {
             try files.createDirectory(
                 at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
             try files.moveItem(at: other.directory, to: directory)
             return
         }
+
+        let incoming = try other.journalURLs()
+        var moves: [String] = []
+        var redundant: [String] = []
+        for url in incoming {
+            let id = url.deletingPathExtension().lastPathComponent
+            if containsJournal(id) {
+                let source = try read(url)
+                let destination = try read(self.url(for: id))
+                guard source.id == id, destination.id == id,
+                    source.work == destination.work, source.journal == destination.journal,
+                    source.phase == destination.phase, source.expiredImageIDs == destination.expiredImageIDs,
+                    source.sources.isEmpty, destination.sources.isEmpty,
+                    !files.fileExists(atPath: other.filesDirectory(for: id).path)
+                else { throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: self.url(for: id)]) }
+                redundant.append(id)
+            } else {
+                let destination = filesDirectory(for: id)
+                if files.fileExists(atPath: destination.path) {
+                    // A previous attempt may have copied bytes before it could move the journal.
+                    // Reuse only a byte-for-byte match of the entire owned directory.
+                    guard
+                        files.contentsEqual(
+                            atPath: other.filesDirectory(for: id).path, andPath: destination.path)
+                    else { throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: destination]) }
+                }
+                moves.append(id)
+            }
+        }
+
         try files.createDirectory(
             at: directory.appendingPathComponent("files", isDirectory: true),
             withIntermediateDirectories: true)
-        var moved: [(from: URL, to: URL)] = []
-        func move(_ from: URL, _ to: URL) throws {
-            guard files.fileExists(atPath: from.path), !files.fileExists(atPath: to.path) else { return }
-            try files.moveItem(at: from, to: to)
-            moved.append((from, to))
-        }
-        let ids = try files.contentsOfDirectory(at: other.directory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "json" }
-            .map { $0.deletingPathExtension().lastPathComponent }
+        var copied: [URL] = []
+        var moved: [String] = []
         do {
-            for id in ids {
-                try move(other.filesDirectory(for: id), filesDirectory(for: id))
-                try move(other.url(for: id), url(for: id))
+            for id in moves {
+                let source = other.filesDirectory(for: id)
+                let destination = filesDirectory(for: id)
+                if files.fileExists(atPath: source.path), !files.fileExists(atPath: destination.path) {
+                    let staging = destination.deletingLastPathComponent()
+                        .appendingPathComponent(".adopting-\(UUID().uuidString)", isDirectory: true)
+                    defer { try? removeIfPresent(staging) }
+                    try files.copyItem(at: source, to: staging)
+                    try files.moveItem(at: staging, to: destination)
+                    copied.append(destination)
+                }
+                try files.moveItem(at: other.url(for: id), to: url(for: id))
+                moved.append(id)
             }
         } catch {
-            for step in moved.reversed() { try? files.moveItem(at: step.to, to: step.from) }
+            // If moving a journal back fails, leave its destination bytes intact.
+            for id in moved.reversed() {
+                try? files.moveItem(at: url(for: id), to: other.url(for: id))
+            }
+            for folder in copied where !containsJournal(folder.lastPathComponent) {
+                try? removeIfPresent(folder)
+            }
             throw error
         }
-        try? files.removeItem(at: other.directory)
+        for id in redundant { try other.removeIfPresent(other.url(for: id)) }
+        for id in moves { try other.removeIfPresent(other.filesDirectory(for: id)) }
     }
 
-    public func loadAll() -> [PendingPhotoCommitRecord] {
-        guard
-            let urls = try? FileManager.default.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: nil)
-        else { return [] }
-        return urls.filter { $0.pathExtension == "json" }
-            .compactMap {
-                try? JSONDecoder.cubby().decode(PendingPhotoCommitRecord.self, from: Data(contentsOf: $0))
-            }
-            .sorted { $0.createdAt < $1.createdAt }
+    private func journalURLs() throws -> [URL] {
+        do {
+            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "json" }
+        } catch let error as CocoaError
+            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        {
+            return []
+        }
     }
+
+    private func read(_ url: URL) throws -> PendingPhotoCommitRecord {
+        try JSONDecoder.cubby().decode(PendingPhotoCommitRecord.self, from: Data(contentsOf: url))
+    }
+
+    public func loadAll(
+        reportError: (any Error, String) -> Void = { _, _ in }
+    ) -> [PendingPhotoCommitRecord] {
+        let urls: [URL]
+        do {
+            urls = try journalURLs()
+        } catch {
+            reportError(error, "photos.commitQueue.listJournals: \(directory.path)")
+            return []
+        }
+        return urls.compactMap { url in
+            do { return try read(url) } catch {
+                reportError(error, "photos.commitQueue.readJournal: \(url.path)")
+                return nil
+            }
+        }.sorted { $0.createdAt < $1.createdAt }
+    }
+
 }
 
 /// The app-owned queue behind per-group commits. A confirmed group is held for a short Undo
@@ -295,6 +384,7 @@ public final class PendingPhotoCommitQueue {
     /// Jobs cancelled by `suspend`, which may still write their journal once more.
     private var stopping: [Task<Void, Never>] = []
     private var discardedIDs: Set<String> = []
+    private var pendingJournalSaves: Set<String> = []
     /// Records this queue's jobs created, by draft, kept after their jobs finish so a later tap
     /// on the same source and day attaches to the record instead of creating another.
     private var createdDrafts: [DraftKey: String] = [:]
@@ -376,14 +466,25 @@ public final class PendingPhotoCommitQueue {
         _ work: PendingPhotoCommitWork, title: String, id: String? = nil, files: [String: PhotoFile] = [:]
     ) -> String {
         let id = id ?? work.payload.id
-        var sources: [String: PhotoImportRestageSource] = [:]
-        if let store, !files.isEmpty {
-            do {
-                sources = try store.retain(files, for: id)
-            } catch {
-                reportError(error, "photos.commitQueue.retainFiles")
-            }
+        if job(id)?.work == work { return id }
+        do { return try enqueuePersisted(work, title: title, id: id, files: files) } catch {
+            reportError(error, "photos.commitQueue.enqueue")
+            return id
         }
+    }
+
+    /// Accepts new work only after its sources and journal are ready. Callers can release the
+    /// original selection after this succeeds.
+    @discardableResult
+    public func enqueuePersisted(
+        _ work: PendingPhotoCommitWork, title: String, id: String? = nil, files: [String: PhotoFile] = [:]
+    ) throws -> String {
+        let id = id ?? work.payload.id
+        guard !suspended else { throw CancellationError() }
+        guard job(id) == nil, records[id] == nil, store?.containsJournal(id) != true else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let sources = try store?.retain(files, for: id) ?? [:]
         var record = PendingPhotoCommitRecord(
             id: id, title: title, createdAt: now(), work: work, sources: sources)
         // A record another job already created (an earlier tap on the same source and day)
@@ -391,8 +492,13 @@ public final class PendingPhotoCommitQueue {
         record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
             current
         }
+        do {
+            try store?.save(record)
+        } catch {
+            if !sources.isEmpty { store?.remove(id, reportError: reportError) }
+            throw error
+        }
         records[id] = record
-        persist(record)
         let deadline = now().addingTimeInterval(Self.seconds(undoWindow))
         upsert(Job(id: id, title: title, work: work, phase: .undoWindow(deadline: deadline)))
         let sleep = sleep
@@ -414,7 +520,10 @@ public final class PendingPhotoCommitQueue {
     public func undo(jobID: String) -> Bool {
         guard let job = job(jobID), case .undoWindow = job.phase else { return false }
         tasks.removeValue(forKey: jobID)?.cancel()
-        remove(jobID)
+        guard remove(jobID) else {
+            setPhase(.interrupted, for: jobID)
+            return false
+        }
         resumeWaiters()
         return true
     }
@@ -422,6 +531,7 @@ public final class PendingPhotoCommitQueue {
     /// Skips the rest of a job's Undo window.
     public func commitNow(jobID: String) {
         guard let job = job(jobID), case .undoWindow = job.phase else { return }
+        setPhase(.committing, for: jobID)
         tasks.removeValue(forKey: jobID)?.cancel()
         tasks[jobID] = Task { [weak self] in await self?.run(jobID, mode: .commit) }
     }
@@ -450,8 +560,7 @@ public final class PendingPhotoCommitQueue {
         guard let job = job(jobID), tasks[jobID] == nil else { return }
         if case .needsReconciliation = job.phase { return }
         if job.phase.isActive { return }
-        remove(jobID)
-        resumeWaiters()
+        if remove(jobID) { resumeWaiters() }
     }
 
     /// Restores journaled jobs after relaunch. A job whose request was sent with an unknown
@@ -460,18 +569,28 @@ public final class PendingPhotoCommitQueue {
     public func recover() {
         guard let store else { return }
         suspended = false
-        let loaded = store.loadAll().filter { records[$0.id] == nil }
+        var readFailed = false
+        let loaded = store.loadAll { error, context in
+            readFailed = true
+            reportError(error, context)
+        }.filter { records[$0.id] == nil }
         for record in loaded { records[record.id] = record }
         // Propagate created destinations from every loaded journal — including already-completed
         // ones — before deleting completed journals, so a waiting sibling never recreates a record
         // after a crash between journal save and propagation.
-        for record in loaded { propagateCreatedDestinations(from: record) }
+        var propagated: Set<String> = []
+        for record in records.values where propagateCreatedDestinations(from: record) {
+            propagated.insert(record.id)
+        }
         for original in loaded {
             guard let record = records[original.id] else { continue }
             let phase: Phase
             if record.journal.isComplete {
-                store.remove(record.id)
-                records.removeValue(forKey: record.id)
+                if !readFailed, propagated.contains(record.id),
+                    store.remove(record.id, reportError: reportError)
+                {
+                    records.removeValue(forKey: record.id)
+                }
                 continue
             } else if record.journal.ambiguousClientIDs != nil {
                 phase = .needsReconciliation("Cubby could not confirm whether these photos were added.")
@@ -486,6 +605,11 @@ public final class PendingPhotoCommitQueue {
             }
             upsert(Job(id: record.id, title: record.title, work: record.work, phase: phase))
         }
+        jobs.sort { first, second in
+            let a = records[first.id]?.createdAt ?? .distantFuture
+            let b = records[second.id]?.createdAt ?? .distantFuture
+            return a == b ? first.id < second.id : a < b
+        }
     }
 
     /// Stops every job without sending more (sign-out, account or server switch). When
@@ -497,17 +621,18 @@ public final class PendingPhotoCommitQueue {
         stopping += tasks.values
         if discardPersisted, let store {
             discardedIDs.formUnion(records.keys)
-            discardedIDs.formUnion(store.loadAll().map(\.id))
+            discardedIDs.formUnion(store.loadAll(reportError: reportError).map(\.id))
             removeDiscarded()
         }
         tasks = [:]
         jobs = []
         records = [:]
         createdDrafts = [:]
+        pendingJournalSaves = []
     }
 
     private func removeDiscarded() {
-        for id in discardedIDs { store?.remove(id) }
+        for id in discardedIDs { store?.remove(id, reportError: reportError) }
     }
 
     /// After `suspend`, waits until no cancelled job can write its journal again, so another queue
@@ -523,7 +648,17 @@ public final class PendingPhotoCommitQueue {
     public func move(to destination: PendingPhotoCommitStore) async throws -> Bool {
         while !tasks.isEmpty { await waitUntilIdle() }
         guard !suspended, let store else { return false }
-        try destination.adopt(store)
+        do {
+            try destination.adopt(store)
+        } catch {
+            // A failed rollback can leave an already published journal at the destination.
+            // Do not let the old queue recreate that journal or commit the same work.
+            for id in records.keys where !store.containsJournal(id) && destination.containsJournal(id) {
+                records.removeValue(forKey: id)
+                jobs.removeAll { $0.id == id }
+            }
+            throw error
+        }
         self.store = destination
         recover()
         return true
@@ -540,9 +675,12 @@ public final class PendingPhotoCommitQueue {
     // MARK: Running
 
     private func run(_ id: String, mode: Mode) async {
-        guard !suspended, var record = records[id] else {
-            tasks.removeValue(forKey: id)
-            return
+        guard !suspended, !Task.isCancelled, var record = records[id] else { return }
+        if mode == .commit {
+            record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
+                current
+            }
+            records[id] = record
         }
         if mode == .commit, let blocker = blockingJob(for: id) {
             tasks.removeValue(forKey: id)
@@ -555,11 +693,18 @@ public final class PendingPhotoCommitQueue {
         if mode == .commit, let expired = record.expiredImageIDs, !expired.isEmpty {
             do {
                 record.journal = try await restaged(record, expired: Set(expired))
+                guard !suspended, !Task.isCancelled else { return }
                 record.expiredImageIDs = nil
             } catch {
+                guard !suspended, !Task.isCancelled else { return }
                 records[id] = record
                 fail(id, record: &record, message: Self.message(for: error))
                 return
+            }
+        }
+        if mode == .commit {
+            record.journal.createdDestinations.merge(knownCreatedDestinations(for: record)) { current, _ in
+                current
             }
         }
         records[id] = record
@@ -569,7 +714,7 @@ public final class PendingPhotoCommitQueue {
         } catch {
             reportError(error, "photos.commitQueue.persist")
             let message = PhotoImportCommitFailure.journalNotPersisted("").localizedDescription
-            if record.journal.ambiguousClientIDs != nil {
+            if record.journal.ambiguousClientIDs != nil || pendingJournalSaves.contains(id) {
                 // Never demote an already-ambiguous commit to `.failed`, which would allow Discard
                 // to forget a commit the server may have applied.
                 tasks.removeValue(forKey: id)
@@ -601,13 +746,34 @@ public final class PendingPhotoCommitQueue {
             latest.withLock { $0 = journal }
         }
         do {
-            let result = try await perform(record.journal, mode, onJournal)
+            let result: PhotoImportCommitResult
+            if pendingJournalSaves.remove(id) != nil {
+                result = record.journal.result
+            } else {
+                result = try await perform(record.journal, mode, onJournal)
+            }
             guard !suspended else { return }
             if let journal = latest.withLock({ $0 }) { record.journal = journal }
             record.journal.committedClientIDs.formUnion(result.committedClientIDs)
             record.journal.createdDestinations.merge(result.createdDestinations) { current, _ in current }
             record.journal.ambiguousClientIDs = nil
-            propagateCreatedDestinations(from: record)
+            // The transaction's last write is best effort after the server has replied. Keep
+            // the completed proof before applying follow-up or dropping the in-flight journal.
+            if latest.withLock({ $0 }) != record.journal {
+                do {
+                    try store?.save(record)
+                } catch {
+                    reportError(error, "photos.commitQueue.persist")
+                    tasks.removeValue(forKey: id)
+                    pendingJournalSaves.insert(id)
+                    records[id] = record
+                    setPhase(
+                        .needsReconciliation("Cubby could not save the confirmed photo import. Try again."),
+                        for: id)
+                    return
+                }
+            }
+            let propagated = propagateCreatedDestinations(from: record)
             guard record.journal.isComplete else {
                 tasks.removeValue(forKey: id)
                 // Only part of the group is confirmed (a reconciled chunk of a larger group): keep
@@ -632,9 +798,14 @@ public final class PendingPhotoCommitQueue {
                     reportError(error, "photos.commitQueue.attachFollowUp")
                 }
             }
+            guard !suspended, !Task.isCancelled else { return }
             tasks.removeValue(forKey: id)
-            records.removeValue(forKey: id)
-            store?.remove(id)
+            if propagated, store?.remove(id, reportError: reportError) != false {
+                records.removeValue(forKey: id)
+            } else {
+                records[id] = record
+                persist(record)
+            }
             setPhase(.committed(complete), for: id)
             if let job = job(id) { onCommitted?(job, complete) }
             resumeWaiters()
@@ -642,7 +813,7 @@ public final class PendingPhotoCommitQueue {
             guard !suspended else { return }
             tasks.removeValue(forKey: id)
             if let journal = latest.withLock({ $0 }) { record.journal = journal }
-            propagateCreatedDestinations(from: record)
+            _ = propagateCreatedDestinations(from: record)
             if let expired = error as? PhotoImportCommitFailure,
                 case .stagedImagesExpired(let missing) = expired
             {
@@ -651,7 +822,9 @@ public final class PendingPhotoCommitQueue {
             }
             if record.journal.ambiguousClientIDs != nil {
                 // A chunk is durably marked in flight: only reconciliation may settle it.
-                let message = Self.message(for: error)
+                let message =
+                    (error as? LocalizedError)?.errorDescription
+                    ?? "Cubby could not confirm whether these photos were added."
                 record.phase = .sent
                 record.failureMessage = message
                 records[id] = record
@@ -694,9 +867,13 @@ public final class PendingPhotoCommitQueue {
             guard let source = record.sources[item.clientID] else {
                 throw PhotoImportCommitFailure.stagedImagesExpired(Array(expired))
             }
+            if case .reuse = item.restageChoice {
+                // The explicitly selected existing image is gone. Do not substitute another.
+                throw PhotoImportCommitFailure.stagedImagesExpired(Array(expired))
+            }
             return PhotoStagingSession.Item(
                 clientID: item.clientID, file: try store.file(for: source), analysis: item.analysis,
-                duplicateChoice: item.reuseExisting ? .automatic : .keepBoth)
+                duplicateChoice: item.restageChoice)
         }
         let fresh = try await restage(items)
         return record.journal.replacingStaged(fresh)
@@ -731,6 +908,14 @@ public final class PendingPhotoCommitQueue {
         }
         let drafts = unresolvedDrafts(record)
         guard !drafts.isEmpty else { return nil }
+        if let uncertain = jobs.first(where: { job in
+            guard job.id != id, let other = records[job.id], other.journal.ambiguousClientIDs != nil else {
+                return false
+            }
+            return !drafts.isDisjoint(with: unresolvedDrafts(other))
+        }) {
+            return uncertain.id
+        }
         for earlier in jobs[..<index] {
             guard let other = records[earlier.id] else { continue }
             if !drafts.isDisjoint(with: unresolvedDrafts(other)) { return earlier.id }
@@ -757,13 +942,14 @@ public final class PendingPhotoCommitQueue {
 
     /// Hands every record `record` created to other unfinished jobs sharing that draft, durably,
     /// so they attach to it instead of creating it again (also after relaunch).
-    private func propagateCreatedDestinations(from record: PendingPhotoCommitRecord) {
+    private func propagateCreatedDestinations(from record: PendingPhotoCommitRecord) -> Bool {
         let created = record.journal.payload.drafts.compactMap { draft -> (DraftKey, String)? in
             record.journal.createdDestinations[draft.draftID].map {
                 (DraftKey(draftID: draft.draftID, routeID: draft.routeID), $0)
             }
         }
-        guard !created.isEmpty else { return }
+        guard !created.isEmpty else { return true }
+        var savedAll = true
         for (key, createdID) in created where createdDrafts[key] == nil { createdDrafts[key] = createdID }
         for (otherID, var other) in records where otherID != record.id {
             var changed = false
@@ -777,9 +963,19 @@ public final class PendingPhotoCommitQueue {
                 changed = true
             }
             guard changed else { continue }
-            records[otherID] = other
-            persist(other)
+            if job(otherID)?.phase == .committing {
+                savedAll = false
+                continue
+            }
+            do {
+                try store?.save(other)
+                records[otherID] = other
+            } catch {
+                reportError(error, "photos.commitQueue.persist")
+                savedAll = false
+            }
         }
+        return savedAll
     }
 
     /// Starts every waiting job whose blocker has settled.
@@ -797,10 +993,12 @@ public final class PendingPhotoCommitQueue {
         }
     }
 
-    private func remove(_ id: String) {
+    private func remove(_ id: String) -> Bool {
+        if let record = records[id], !propagateCreatedDestinations(from: record) { return false }
+        guard store?.remove(id, reportError: reportError) != false else { return false }
         jobs.removeAll { $0.id == id }
         records.removeValue(forKey: id)
-        store?.remove(id)
+        return true
     }
 
     private func setPhase(_ phase: Phase, for id: String) {

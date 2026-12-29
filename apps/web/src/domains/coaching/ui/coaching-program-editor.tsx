@@ -329,7 +329,7 @@ export function CoachingProgramEditor({
     }),
   );
 
-  const buildDayDistribution = (): DayCalorieDistribution => {
+  const dayDistribution = useMemo<DayCalorieDistribution>(() => {
     if (distributionMode === "weekday_weekend") {
       return {
         mode: "weekday_weekend",
@@ -341,18 +341,18 @@ export function CoachingProgramEditor({
       return {
         mode: "custom",
         dayWeights: {
-          sun: Number.parseFloat(customWeights.sun) || 1,
-          mon: Number.parseFloat(customWeights.mon) || 1,
-          tue: Number.parseFloat(customWeights.tue) || 1,
-          wed: Number.parseFloat(customWeights.wed) || 1,
-          thu: Number.parseFloat(customWeights.thu) || 1,
-          fri: Number.parseFloat(customWeights.fri) || 1,
-          sat: Number.parseFloat(customWeights.sat) || 1,
+          sun: Number.parseFloat(customWeights.sun),
+          mon: Number.parseFloat(customWeights.mon),
+          tue: Number.parseFloat(customWeights.tue),
+          wed: Number.parseFloat(customWeights.wed),
+          thu: Number.parseFloat(customWeights.thu),
+          fri: Number.parseFloat(customWeights.fri),
+          sat: Number.parseFloat(customWeights.sat),
         },
       };
     }
     return { mode: "even" };
-  };
+  }, [customWeights, distributionMode, weekendDays, weekendShiftPct]);
 
   const toggleWeekendDay = (day: DayOfWeek) => {
     setWeekendDays((prev) => {
@@ -382,17 +382,7 @@ export function CoachingProgramEditor({
       goalKind === "lose" ? -rate : goalKind === "gain" ? rate : 0;
 
     let avgKcal: number;
-    if (
-      coachingMode === "manual" &&
-      Number.isFinite(parsedManual) &&
-      parsedManual >= floor
-    ) {
-      avgKcal = parsedManual;
-    } else if (
-      Number.isFinite(parsedManual) &&
-      parsedManual >= floor &&
-      program?.activeTargetKcal === parsedManual
-    ) {
+    if (Number.isFinite(parsedManual) && parsedManual >= floor) {
       avgKcal = parsedManual;
     } else {
       const baseExp =
@@ -416,27 +406,13 @@ export function CoachingProgramEditor({
       return null;
     }
 
-    const dayDist: DayCalorieDistribution =
-      distributionMode === "weekday_weekend"
-        ? {
-            mode: "weekday_weekend",
-            weekendShiftPct: Number.parseFloat(weekendShiftPct) || 0,
-            weekendDays: weekendDays.length > 0 ? weekendDays : ["sat", "sun"],
-          }
-        : distributionMode === "custom"
-          ? {
-              mode: "custom",
-              dayWeights: {
-                sun: Math.max(0.1, Number.parseFloat(customWeights.sun) || 1),
-                mon: Math.max(0.1, Number.parseFloat(customWeights.mon) || 1),
-                tue: Math.max(0.1, Number.parseFloat(customWeights.tue) || 1),
-                wed: Math.max(0.1, Number.parseFloat(customWeights.wed) || 1),
-                thu: Math.max(0.1, Number.parseFloat(customWeights.thu) || 1),
-                fri: Math.max(0.1, Number.parseFloat(customWeights.fri) || 1),
-                sat: Math.max(0.1, Number.parseFloat(customWeights.sat) || 1),
-              },
-            }
-          : { mode: "even" };
+    if (
+      dayDistribution.mode === "custom" &&
+      Object.values(dayDistribution.dayWeights ?? {}).some(
+        (weight) => !Number.isFinite(weight) || weight <= 0 || weight > 3,
+      )
+    )
+      return null;
 
     return buildWeeklyMacroTargets({
       averageKcal: avgKcal,
@@ -445,25 +421,20 @@ export function CoachingProgramEditor({
       proteinTargetMode: proteinMode,
       proteinTargetValue: parsedProtein,
       fatSharePct: parsedFat,
-      dayDistribution: dayDist,
+      dayDistribution,
     }).targets;
   }, [
     calorieFloorKcal,
-    coachingMode,
-    customWeights,
-    distributionMode,
+    dayDistribution,
     fatSharePct,
     goalKind,
     initialExpenditureKcal,
     latestExpenditureKcal,
     manualTargetKcal,
-    program?.activeTargetKcal,
     proteinMode,
     proteinValue,
     referenceWeightKg,
     targetWeightInput,
-    weekendDays,
-    weekendShiftPct,
     weeklyRatePct,
   ]);
 
@@ -533,7 +504,7 @@ export function CoachingProgramEditor({
       proteinTargetMode: proteinMode,
       proteinTargetValue: Number.parseFloat(proteinValue),
       fatSharePct: Number.parseFloat(fatSharePct),
-      dayDistribution: buildDayDistribution(),
+      dayDistribution,
       checkInWeekday,
       coachingMode,
       cutoverDate: cutoverDate.trim() || null,

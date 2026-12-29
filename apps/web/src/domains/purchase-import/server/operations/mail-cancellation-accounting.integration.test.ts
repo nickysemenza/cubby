@@ -15,6 +15,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
+import { orderSourceHeadField } from "~/domains/purchase-money/server/policy/payment-keys";
 import { appendOrderEvidence } from "~/domains/purchase-money/server/repo/order-evidence";
 import { reconcilePurchaseOrder } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
@@ -1091,15 +1092,32 @@ describe("cancellation mail accounting, evidence waits, and unapplied detector",
           ),
         ),
       );
+    if (!secondObs)
+      throw new Error("Missing synthetic cancellation observation");
+    const [replacement] = await getDb(ctx.db)
+      .insert(sourceOrderObservation)
+      .values({
+        ...secondObs,
+        id: undefined,
+        orderKey: "synthetic-revised-order-key",
+        extraction: {
+          status: "unreadable",
+          detail: "Replacement has no cancellation proof.",
+        },
+        contentFingerprint: "c".repeat(64),
+      })
+      .returning({ id: sourceOrderObservation.id });
+    if (!replacement)
+      throw new Error("Missing synthetic replacement observation");
     await appendDecisionFixtures(ctx.db, ctx.actor, [
       {
         channel: "assignment",
         kind: "set",
         subject: `purchaseEvent:order:vendor:${w.vendor.id}:${orderId2.toLowerCase()}`,
-        field: "source-head:synthetic",
+        field: orderSourceHeadField(secondObs),
         value: {
-          observationId: secondObs!.id,
-          supersedes: [secondObs!.id],
+          observationId: replacement.id,
+          supersedes: [secondObs.id],
         },
       },
     ]);

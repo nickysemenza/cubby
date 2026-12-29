@@ -2,6 +2,7 @@ import type { Database } from "~/server/db/database";
 import type { DerivedComputes } from "~/server/generic/derived/repo/compute";
 import {
   contributingCaptureTables,
+  reconciledDeclarations,
   rebuildDeclarations,
 } from "~/server/generic/derived/repo/rebuild";
 import {
@@ -116,8 +117,8 @@ function oldestDirtyAtForTarget(
  * releasing it, so a write committed meanwhile is never stranded. Every
  * publish and the final delete prove the lease is still held, so a drain that
  * outlived its lease stops instead of overwriting a successor. A batch
- * whose refresh fails hands every declaration it reaches to a sweep instead,
- * so one bad write cannot hold the queue; the caller reports the failure.
+ * whose refresh fails hands rebuildable targets to sweeps and keeps the
+ * captured inputs a configured reconciler may still need to replay.
  *
  * With nothing captured it returns before taking the lease, whose every change
  * fences the sweep pages computing meanwhile. With `groupBursts` it also leaves
@@ -172,7 +173,7 @@ export async function drainDerivedWrites(
     let refreshed = 0;
     let broad: string[] = [];
     const fenced: string[] = [];
-    const fencedTables = new Set<string>();
+    const retainedTables = new Set<string>();
     let refreshFailure: unknown;
 
     try {
@@ -180,7 +181,7 @@ export async function drainDerivedWrites(
         fence,
         onFenced: (target, tables) => {
           fenced.push(target);
-          for (const table of tables) fencedTables.add(table);
+          for (const table of tables) retainedTables.add(table);
         },
         reconcilers: options.reconcilers,
         capturedRows: rows,
@@ -193,6 +194,19 @@ export async function drainDerivedWrites(
     } catch (error) {
       // A successor holds the work now; leave its rows to it.
       if (error instanceof DrainLeaseLost) throw error;
+      // Rebuild sweeps cannot replay reconcilers. The failure may also have
+      // interrupted the refresh before it reached the reconciliation phase.
+      for (const declaration of reconciledDeclarations()) {
+        if (
+          !declaration.reconciler ||
+          !options.reconcilers?.[declaration.reconciler]
+        )
+          continue;
+        for (const write of writes) {
+          if (writtenInputs(declaration, write).length)
+            retainedTables.add(write.table);
+        }
+      }
       const targets: string[] = [];
       for (const declaration of rebuildDeclarations()) {
         if (!writes.some((write) => writtenInputs(declaration, write).length))
@@ -219,10 +233,10 @@ export async function drainDerivedWrites(
     }
 
     // Durable follow-up obligations (meal staleness, coaching dirty mark,
-    // catch-up wake) run ONLY for completed (unretained) rows so fenced rows
-    // never repeat obligations prematurely; any obligation failure retains all
+    // catch-up wake) run only for completed rows so retained rows never
+    // repeat obligations prematurely; any obligation failure retains all
     // rows intact for restart / next drain recovery.
-    const completedRows = rows.filter((row) => !fencedTables.has(row.table));
+    const completedRows = rows.filter((row) => !retainedTables.has(row.table));
     let obligationsSucceeded = true;
     let afterRefreshFailure: unknown;
     if (options.afterRefresh && completedRows.length > 0) {

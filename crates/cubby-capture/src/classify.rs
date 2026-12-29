@@ -297,7 +297,7 @@ fn is_order_node(record: &Map<String, Value>) -> bool {
 
 /// Whether a JSON-LD `Order` or `Invoice` node carries meaningful transaction
 /// facts beyond a bare identifier.
-fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
+fn json_ld_has_transaction_facts(node: &Value, id_key: &str, depth: usize) -> bool {
     const FACT_KEYS: [&str; 10] = [
         "totalPaymentDue",
         "price",
@@ -316,9 +316,14 @@ fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
     match node {
         Value::Array(items) => items
             .iter()
-            .any(|item| json_ld_has_transaction_facts(item, depth + 1)),
+            .any(|item| json_ld_has_transaction_facts(item, id_key, depth + 1)),
         Value::Object(record) => {
+            let mut local_ids = Vec::new();
+            // Depth 8 collects this node's identifiers without descending into
+            // unrelated graph siblings or referenced nodes.
+            json_ld_order_numbers(node, &mut local_ids, 8);
             if is_order_node(record)
+                && local_ids.iter().any(|id| normalize_order_key(id) == id_key)
                 && FACT_KEYS
                     .iter()
                     .any(|key| matches!(record.get(*key), Some(v) if !v.is_null()))
@@ -328,7 +333,7 @@ fn json_ld_has_transaction_facts(node: &Value, depth: usize) -> bool {
             NESTED.iter().any(|key| {
                 record
                     .get(*key)
-                    .is_some_and(|child| json_ld_has_transaction_facts(child, depth + 1))
+                    .is_some_and(|child| json_ld_has_transaction_facts(child, id_key, depth + 1))
             })
         }
         _ => false,
@@ -405,7 +410,7 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
         let has_ld_facts = bundle
             .json_ld
             .iter()
-            .any(|item| json_ld_has_transaction_facts(item, 1));
+            .any(|item| json_ld_has_transaction_facts(item, &normalize_order_key(id), 1));
         if unique_ld.len() == 1
             && normalize_order_key(&unique_ld[0]) == normalize_order_key(id)
             && has_ld_facts
@@ -453,7 +458,11 @@ fn compute_passive_decision(input: PassiveDecisionInput<'_>) -> PassiveDecision 
                 || (total.is_some()
                     && (items || context)
                     && (ctx.has_total_line || (context && has_item_row)));
-            if ctx.primary_order_ids.len() == 1 && anchored_identity && corroborated {
+            if ctx.primary_order_ids.len() == 1
+                && normalize_order_key(&ctx.primary_order_ids[0]) == id_key
+                && anchored_identity
+                && corroborated
+            {
                 return PassiveDecision::Capture {
                     order_id: id.to_owned(),
                     basis: "coherent_receipt_region".to_owned(),
@@ -1153,6 +1162,23 @@ mod tests {
     }
 
     #[test]
+    fn passive_decision_suggests_when_primary_order_conflicts_with_title() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/thank-you",
+            "title": "Order #SYN-1111",
+            "kind": "page",
+            "lines": ["Order #SYN-1111", "Order Total: $68.00"],
+            "hasItemRow": true,
+            "passiveContext": {
+                "primaryOrderIds": ["SYN-2222"],
+                "hasTotalLine": true,
+                "hasTransactionContext": true
+            }
+        })));
+        std::assert_matches!(inspection.passive_decision, PassiveDecision::Suggest { .. });
+    }
+
+    #[test]
     fn metadata_price_and_item_need_a_printed_total_or_transaction_cue() {
         let page = bundle(json!({
             "pageUrl": "https://shop.example/status",
@@ -1214,6 +1240,19 @@ mod tests {
                 reason: "checkout_form".to_owned()
             }
         );
+    }
+
+    #[test]
+    fn passive_decision_does_not_combine_unrelated_json_ld_nodes() {
+        let inspection = inspect_page_bundle(&bundle(json!({
+            "pageUrl": "https://shop.example/done",
+            "jsonLd": [{"orderNumber": "SYN-1111"}, {"@type": "Order", "price": 10}],
+            "passiveContext": {}
+        })));
+        assert!(!matches!(
+            inspection.passive_decision,
+            PassiveDecision::Capture { .. }
+        ));
     }
 
     #[test]

@@ -375,7 +375,8 @@ export async function* repairableOrders(
     own,
   );
 
-  for (const row of rows.slice(0, CANDIDATE_LIMIT)) {
+  const canOpen = new Map<string, boolean>();
+  for (const row of rows) {
     // A member has at most one live account at a store.
     const account = accounts.find(({ vendorAccountId, vendorId }) =>
       row.vendorAccountId
@@ -427,7 +428,12 @@ export async function* repairableOrders(
       orderNumber,
       binding: await sha256Hex(JSON.stringify(["order_page", ...facts])),
     };
-    if (!(await mayOpen(db, browser, account))) continue;
+    if (!canOpen.has(account.vendorAccountId))
+      canOpen.set(
+        account.vendorAccountId,
+        (await mayOpen(db, browser, account)) > 0,
+      );
+    if (!canOpen.get(account.vendorAccountId)) continue;
     let start: URL | undefined;
     for (const raw of [
       lead?.url,

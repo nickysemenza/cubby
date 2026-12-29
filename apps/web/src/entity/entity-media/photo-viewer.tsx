@@ -15,6 +15,7 @@ import {
 } from "~/entity/fields/explanation/image-chain";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { entityMedia } from "~/integrations/tanstack-query/generated/domains/entityMedia.gen";
+import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { Image } from "~/ui/domain/image";
 import { ChevronLeftIcon } from "~/ui/icons/chevron-left.gen";
 import { ChevronRightIcon } from "~/ui/icons/chevron-right.gen";
@@ -97,6 +98,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   const [showWhyCover, setShowWhyCover] = useState(false);
   const [showCutout, setShowCutout] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const viewerRef = useRef<HTMLDivElement>(null);
   const touchStart = useRef<{ x: number; y: number } | null>(null);
 
   const setCoverPreference = useActionMutation({
@@ -121,7 +123,9 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   const isCover =
     image != null &&
     coverMode !== "none" &&
-    (coverImageId ? coverImageId === image.id : currentIndex === 0);
+    (coverImageId === undefined
+      ? currentIndex === 0
+      : coverImageId === image.id);
   const canCurate = Boolean(entity && recordId && image);
   const toggleCoverPin = useCallback(() => {
     if (!entity || !recordId || !image) return;
@@ -158,18 +162,26 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
     setShowCutout(isOpen && initialCutout);
   }, [image?.id, isOpen, initialCutout]);
 
-  usePhotoViewerShortcuts({
-    enabled: Boolean(isOpen && image),
-    hasPrevious,
-    hasNext,
-    currentIndex,
-    hasCutout,
-    canPin: Boolean(canCurate && !setCoverPreference.isPending),
-    onIndexChange,
-    onToggleInfo: () => setShowInfo((prev) => !prev),
-    onToggleCutout: () => setShowCutout((prev) => !prev),
-    onTogglePin: toggleCoverPin,
-  });
+  useScopedHotkeys(
+    (event) => {
+      const key = event.key.toLowerCase();
+      if (key === "arrowleft" && hasPrevious) {
+        onIndexChange(currentIndex - 1);
+      } else if (key === "arrowright" && hasNext) {
+        onIndexChange(currentIndex + 1);
+      } else if (key === "i") {
+        setShowInfo((previous) => !previous);
+      } else if (key === "o" && hasCutout) {
+        setShowCutout((previous) => !previous);
+      } else if (key === "c" && canCurate && !setCoverPreference.isPending) {
+        toggleCoverPin();
+      } else {
+        return false;
+      }
+      return true;
+    },
+    { enabled: Boolean(isOpen && image), scopeRef: viewerRef },
+  );
 
   if (!image) return null;
 
@@ -183,6 +195,7 @@ export function PhotoViewer<TImage extends PhotoGridImage>({
   return (
     <Dialog open={isOpen} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={viewerRef}
         size="xl"
         className="flex max-h-[calc(100dvh-2rem)] flex-col overflow-hidden p-0"
       >
@@ -450,77 +463,6 @@ function PhotoViewerHeader({
         </Button>
       </div>
     </DialogHeader>
-  );
-}
-
-function usePhotoViewerShortcuts({
-  enabled,
-  hasPrevious,
-  hasNext,
-  currentIndex,
-  hasCutout,
-  canPin,
-  onIndexChange,
-  onToggleInfo,
-  onToggleCutout,
-  onTogglePin,
-}: {
-  enabled: boolean;
-  hasPrevious: boolean;
-  hasNext: boolean;
-  currentIndex: number;
-  hasCutout: boolean;
-  canPin: boolean;
-  onIndexChange: (index: number) => void;
-  onToggleInfo: () => void;
-  onToggleCutout: () => void;
-  onTogglePin: () => void;
-}) {
-  useEffect(() => {
-    if (!enabled) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (isEditableTarget(event.target)) return;
-      const key = event.key.toLowerCase();
-      if (event.key === "ArrowLeft" && hasPrevious) {
-        event.preventDefault();
-        onIndexChange(currentIndex - 1);
-      } else if (event.key === "ArrowRight" && hasNext) {
-        event.preventDefault();
-        onIndexChange(currentIndex + 1);
-      } else if (key === "i") {
-        event.preventDefault();
-        onToggleInfo();
-      } else if (key === "o" && hasCutout) {
-        event.preventDefault();
-        onToggleCutout();
-      } else if (key === "c" && canPin) {
-        event.preventDefault();
-        onTogglePin();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown, true);
-    return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [
-    enabled,
-    hasPrevious,
-    hasNext,
-    currentIndex,
-    hasCutout,
-    canPin,
-    onIndexChange,
-    onToggleInfo,
-    onToggleCutout,
-    onTogglePin,
-  ]);
-}
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.tagName === "INPUT" ||
-      target.tagName === "TEXTAREA" ||
-      target.isContentEditable)
   );
 }
 

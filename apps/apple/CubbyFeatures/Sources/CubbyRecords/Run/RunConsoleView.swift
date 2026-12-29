@@ -40,6 +40,7 @@ package struct RunConsoleView: View {
 
     package var body: some View {
         // Switching runs draws nothing of the old one while the new one loads.
+        let session = screen.session
         let row = screen.activeRunID == runID ? screen.composedRow() : nil
         let commands = row.map { RunCommand.decodeList(from: $0.raw) } ?? []
         Group {
@@ -59,9 +60,9 @@ package struct RunConsoleView: View {
                     runCommandError: screen.commandError,
                     runLoadError: screen.detailError,
                     runOpening: screen.opening,
-                    onRunCommand: trigger,
+                    onRunCommand: { trigger($0, session: session) },
                     onChanged: {
-                        Task { await refreshRunRowAndSnapshot() }
+                        Task { await refreshRunRowAndSnapshot(session: session) }
                     },
                     onAction: nil,
                     actionsBusy: screen.busyCommandID != nil,
@@ -94,7 +95,7 @@ package struct RunConsoleView: View {
             if let row {
                 ToolbarItem {
                     Menu {
-                        moreMenu(row: row, commands: commands)
+                        moreMenu(row: row, commands: commands, session: session)
                     } label: {
                         Label("More", icon: .more)
                     }
@@ -106,9 +107,7 @@ package struct RunConsoleView: View {
         .environment(\.detailRefreshToken, detailRefreshToken)
         .refreshControl {
             detailRefreshToken += 1
-            await refreshRunRowAndSnapshot()
-            await screen.batch?.refresh()
-            await screen.reportBatches.refreshLoadedSecondary(id: runID)
+            await refreshCurrentRunReports()
         }
         .task(id: runID) { await follow() }
         // A poll tick never refreshes the whole record while the run is live. It refreshes photo
@@ -116,7 +115,12 @@ package struct RunConsoleView: View {
         // The first batch counts: the run may have ended since the row was read.
         .onChange(of: screen.batch?.revision) { _, revision in
             guard let revision, revision > 0 else { return }
-            Task { await handlePollTick() }
+            let session = screen.session
+            let batch = screen.batch
+            Task {
+                guard screen.session === session, screen.batch === batch else { return }
+                await handlePollTick()
+            }
         }
         .onChange(of: commands) { _, updated in screen.closeOutdatedConfirmation(offered: updated) }
         // Ordinary session refreshes leave actionRevision unchanged, so photo refreshes never loop
@@ -126,12 +130,10 @@ package struct RunConsoleView: View {
                 let batch = screen.batch
             else { return }
             await batch.refresh()
-            if batch.live { batch.restartPolling() }
+            if !Task.isCancelled, screen.batch === batch, batch.live { batch.restartPolling() }
         }
         .reloadsForEntityChanges(of: [.run]) {
-            await refreshRunRowAndSnapshot()
-            await screen.batch?.refresh()
-            await screen.reportBatches.refreshLoadedSecondary(id: runID)
+            await refreshCurrentRunReports()
         }
         .confirmationDialog(
             screen.confirmingCommand?.label ?? "",
@@ -142,8 +144,9 @@ package struct RunConsoleView: View {
             presenting: screen.confirmingCommand
         ) { command in
             Button(command.label, role: command.tone == .destructive ? .destructive : nil) {
+                guard screen.session === session, screen.confirmingCommand == command else { return }
                 screen.confirmingCommand = nil
-                Task { await runCommand(command) }
+                Task { await runCommand(command, session: session) }
             }
         } message: { command in
             Text(command.description)
@@ -169,7 +172,7 @@ package struct RunConsoleView: View {
     // MARK: More Menu (no Edit on runs)
 
     @ViewBuilder
-    private func moreMenu(row: EntityRow, commands: [RunCommand]) -> some View {
+    private func moreMenu(row: EntityRow, commands: [RunCommand], session: RunConsoleSession) -> some View {
         let menuCommands = RunCommandPlacement.partition(commands).menu
         let nonDestructive = menuCommands.filter { $0.tone != .destructive }
         let destructive = menuCommands.filter { $0.tone == .destructive }
@@ -178,7 +181,7 @@ package struct RunConsoleView: View {
             Section {
                 ForEach(nonDestructive) { command in
                     Button {
-                        trigger(command)
+                        trigger(command, session: session)
                     } label: {
                         Text(command.label)
                     }
@@ -228,7 +231,7 @@ package struct RunConsoleView: View {
             Section {
                 ForEach(destructive) { command in
                     Button(role: .destructive) {
-                        trigger(command)
+                        trigger(command, session: session)
                     } label: {
                         Text(command.label)
                     }
@@ -239,11 +242,12 @@ package struct RunConsoleView: View {
         }
     }
 
-    private func trigger(_ command: RunCommand) {
+    private func trigger(_ command: RunCommand, session: RunConsoleSession) {
+        guard isCurrent(session), screen.canExecute(command, from: session) else { return }
         if command.confirm {
             screen.confirmingCommand = command
         } else {
-            Task { await runCommand(command) }
+            Task { await runCommand(command, session: session) }
         }
     }
 
@@ -263,8 +267,9 @@ package struct RunConsoleView: View {
     private func follow() async {
         guard !isPreview else { return }
         screen.switchRun(to: runID)
+        let session = screen.session
         await initialLoad()
-        guard !Task.isCancelled else { return }
+        guard isCurrent(session) else { return }
         screen.reportBatches.currentMutationRevision = { [appModel] in
             appModel.entityMutationRevision
         }
@@ -282,13 +287,15 @@ package struct RunConsoleView: View {
     }
 
     private func initialLoad() async {
+        let session = screen.session
+        guard isCurrent(session) else { return }
         // Before the row: the page draws as soon as it has one, and loads the sections it is given.
         if screen.relationSections.isEmpty || screen.relationSections.first?.recordID != runID {
             screen.relationSections = RelationSectionModel.pageSections(
                 of: descriptor, recordID: runID, client: appModel.client)
         }
-        await refreshRunRowAndSnapshot()
-        guard !Task.isCancelled else { return }
+        await refreshRunRowAndSnapshot(session: session)
+        guard isCurrent(session) else { return }
         screen.recordOpeningIfKnown()
         if screen.connectedRecords?.source.id != runID, !descriptor.presentation.connectedViews.isEmpty {
             let preview = ConnectedRecordsPreviewModel(
@@ -299,7 +306,8 @@ package struct RunConsoleView: View {
             screen.connectedRecords = preview
             await preview.loadInitial()
         }
-        if screen.quality?.subject.id != runID, DetailQualityModel.applies(to: descriptor),
+        if isCurrent(session), screen.quality?.subject.id != runID,
+            DetailQualityModel.applies(to: descriptor),
             let detail = screen.detail
         {
             let q = DetailQualityModel(
@@ -310,12 +318,13 @@ package struct RunConsoleView: View {
     }
 
     private func handlePollTick() async {
+        let session = screen.session
+        guard isCurrent(session) else { return }
         await screen.handlePollTick(
             refreshPhoto: {
-                await screen.session.refresh(runID: runID, client: appModel.client)
-                guard !Task.isCancelled else { return }
-                await screen.session.autoStartGroupingWhenAnalyzed(
-                    runID: runID, client: appModel.client)
+                await session.refresh(runID: runID, client: appModel.client)
+                guard isCurrent(session) else { return }
+                await session.autoStartGroupingWhenAnalyzed(runID: runID, client: appModel.client)
             },
             refreshRowOnly: {
                 await refreshRunRowOnly()
@@ -323,7 +332,9 @@ package struct RunConsoleView: View {
             refreshFinished: {
                 detailRefreshToken += 1
                 await screen.connectedRecords?.refresh()
-                if let detail = screen.detail { await screen.quality?.load(row: detail) }
+                if isCurrent(session), let detail = screen.detail {
+                    await screen.quality?.load(row: detail)
+                }
             }
         )
     }
@@ -332,34 +343,52 @@ package struct RunConsoleView: View {
         await screen.refreshDetail { try await appModel.client.row(descriptor, id: runID) }
     }
 
-    private func refreshRunRowAndSnapshot() async {
-        await refreshRunRowOnly()
-        guard !Task.isCancelled else { return }
-        await screen.session.refresh(runID: runID, client: appModel.client)
-        guard !Task.isCancelled else { return }
-        await screen.session.autoStartGroupingWhenAnalyzed(runID: runID, client: appModel.client)
+    private func isCurrent(_ session: RunConsoleSession) -> Bool {
+        !Task.isCancelled && screen.activeRunID == runID && screen.session === session
     }
 
-    private func runCommand(_ command: RunCommand) async {
-        guard screen.busyCommandID == nil else { return }
+    private func refreshCurrentRunReports() async {
+        let session = screen.session
+        await refreshRunRowAndSnapshot(session: session)
+        guard isCurrent(session) else { return }
+        await screen.batch?.refresh()
+        guard isCurrent(session) else { return }
+        await screen.reportBatches.refreshLoadedSecondary(id: runID)
+    }
+
+    private func refreshRunRowAndSnapshot(session: RunConsoleSession) async {
+        guard isCurrent(session) else { return }
+        await refreshRunRowOnly()
+        guard isCurrent(session) else { return }
+        await session.refresh(runID: runID, client: appModel.client)
+        guard isCurrent(session) else { return }
+        await session.autoStartGroupingWhenAnalyzed(runID: runID, client: appModel.client)
+    }
+
+    private func runCommand(_ command: RunCommand, session: RunConsoleSession) async {
+        guard isCurrent(session), screen.canExecute(command, from: session) else { return }
         screen.busyCommandID = command.id
         screen.commandError = nil
-        defer { screen.busyCommandID = nil }
+        defer {
+            if screen.session === session { screen.busyCommandID = nil }
+        }
         do {
             let outcome = try await RunCommandRunner.execute(
                 runID: runID, command: command, service: appModel.client)
+            defer { appModel.recordEntityMutation(keys: [.run]) }
+            guard isCurrent(session) else { return }
             if let successorID = outcome.successorID {
                 appModel.navigator.openRecord(RecordSelection(key: .run, id: successorID))
             } else {
-                await refreshRunRowAndSnapshot()
-                await screen.batch?.refresh()
-                if screen.batch?.live == true { screen.batch?.restartPolling() }
+                await refreshRunRowAndSnapshot(session: session)
+                guard isCurrent(session), let batch = screen.batch else { return }
+                await batch.refresh()
+                if isCurrent(session), batch.live { batch.restartPolling() }
             }
-            appModel.recordEntityMutation(keys: [.run])
         } catch  where Task.isCancelled || error.isCancellation {
         } catch {
             Diagnostics.report(error, context: "run.command")
-            screen.commandError = error.userMessage
+            if isCurrent(session) { screen.commandError = error.userMessage }
         }
     }
 }

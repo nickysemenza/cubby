@@ -9,6 +9,14 @@ package enum CommandTarget: Equatable {
     case record(RecordSelection)
     case list(EntityKey)
 
+    package init?(route: Route) {
+        switch route {
+        case .entityDetail(let key, let id): self = .record(RecordSelection(key: key, id: id))
+        case .entityList(let key, _, _): self = .list(key)
+        default: return nil
+        }
+    }
+
     package var key: EntityKey {
         switch self {
         case .record(let record): record.key
@@ -31,11 +39,7 @@ package extension Navigator {
     /// record column (Today, Capture, Settings) have no target until something is pushed.
     var commandTarget: CommandTarget? {
         if let top = paths[section]?.last {
-            switch top {
-            case .entityDetail(let key, let id): return .record(RecordSelection(key: key, id: id))
-            case .entityList(let key, _, _): return .list(key)
-            default: return nil
-            }
+            return CommandTarget(route: top)
         }
         switch section {
         case .activity:

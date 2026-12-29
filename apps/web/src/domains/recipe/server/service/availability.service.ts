@@ -87,6 +87,7 @@ export type PlannedLine = {
 
 type NeedAlternateOption = {
   optionIndex: number;
+  originalIngredientId?: IngredientShortcode;
   ingredientId: IngredientShortcode;
   name: string;
   amount: Amount | null;
@@ -101,6 +102,8 @@ type NeedContribution = {
   /** `null` for an amount-less line ("salt, to taste"). */
   amount: Amount | null;
   lineIndex: number;
+  linePath?: string;
+  alternateOnly?: boolean;
   via: NeedVia[];
   optional: boolean;
   usage: IngredientUsage | null;
@@ -245,7 +248,7 @@ export const needGroupsFor = (
       : null,
     name: all[0]?.name ?? "",
     categoryName: primaryCategoryNameOf(ingredient),
-    usuallyOnHand: ingredient?.usuallyOnHand ?? false,
+    usuallyOnHand: productId === null && (ingredient?.usuallyOnHand ?? false),
   };
   const stockOf = (scored: WAvailabilityGroupResult | undefined) => {
     const alternateId = ingredientShortcode.safeParse(
@@ -277,12 +280,12 @@ export const needGroupsFor = (
       result: result && { ...result, sources: pick(result.sources, kept) },
       stock: stockOf(result),
     },
-    ...splits.map((split) => {
+    ...splits.map((split, splitIndex) => {
       const contributions = pick(withAmount, split.need_indices);
       const alternateId = split.result.satisfied_by_alternate_id;
       return {
         ...base,
-        key: `${key}|${alternateId}`,
+        key: `${key}|${alternateId}|${splitIndex}`,
         alternateName: alternateNameOf(contributions, alternateId),
         // The alternate's own on-hand assumption is already in its verdict.
         usuallyOnHand: split.result.availability_source === "assumed",
@@ -306,29 +309,55 @@ type EvaluatedNeeds = {
   rootsByShortcode: Map<RecipeShortcode, CostingRecipeGraph>;
 };
 
-const aggregatedNeedSources = (group: NeedGroup): AggregatedNeed["sources"] => {
+export const aggregatedNeedSources = (
+  group: NeedGroup,
+): AggregatedNeed["sources"] => {
   let amountedIndex = 0;
-  return group.contributions.map((contribution) => {
+  return group.contributions.flatMap((contribution) => {
     const source = contribution.amount
       ? group.result?.sources[amountedIndex++]
       : undefined;
-    return {
-      lineIndex: contribution.lineIndex,
-      needValue: source?.need_value ?? null,
-      needUpperValue: source?.need_upper_value ?? null,
-      amount: contribution.amount,
-      via: contribution.via,
-      allocation: source?.allocation ?? null,
-      unallocatedReason: contribution.amount
-        ? (source?.unallocated ?? null)
-        : ("missingAmount" as const),
-    };
+    const alternateAmount = activeAlternateAmount(group, contribution);
+    if (contribution.alternateOnly && !alternateAmount) return [];
+    return [
+      {
+        lineIndex: contribution.lineIndex,
+        needValue: source?.need_value ?? null,
+        needUpperValue: source?.need_upper_value ?? null,
+        amount: alternateAmount ?? contribution.amount,
+        via: contribution.via,
+        allocation: source?.allocation ?? null,
+        unallocatedReason: contribution.amount
+          ? (source?.unallocated ?? null)
+          : ("missingAmount" as const),
+      },
+    ];
   });
 };
 
+const activeAlternateAmount = (
+  group: NeedGroup,
+  contribution: NeedContribution,
+) =>
+  contribution.alternateOptions.find(
+    (option) =>
+      option.ingredientId === group.result?.satisfied_by_alternate_id &&
+      option.optionIndex === group.result?.satisfied_by_option_index &&
+      (option.amount?.value ?? 0) > 0,
+  )?.amount;
+
+const isActiveContribution = (
+  group: NeedGroup,
+  contribution: NeedContribution,
+) =>
+  !contribution.alternateOnly ||
+  Boolean(activeAlternateAmount(group, contribution));
+
 const availabilityFieldsForGroup = (group: NeedGroup) => {
   const quantityIssues: QuantityIssue[] = [
-    ...(group.contributions.some((c) => c.amount == null)
+    ...(group.contributions.some(
+      (c) => c.amount == null && isActiveContribution(group, c),
+    )
       ? (["missingAmount"] as const)
       : []),
     ...(group.result?.need_value == null &&
@@ -351,7 +380,8 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
   // numeric purchase quantity, but hiding it would falsely make the list look
   // complete.
   if (group.contributions.length === 0) return [];
-  const first = group.contributions[0];
+  const first = group.contributions.find((c) => isActiveContribution(group, c));
+  if (!first) return [];
   const basisUnit = group.result?.basis_unit ?? first?.amount?.unit ?? null;
   const availability = availabilityFieldsForGroup(group);
   return [
@@ -406,7 +436,10 @@ const aggregatedNeedForGroup = (group: NeedGroup): AggregatedNeed[] => {
 const recipeIngredientAvailabilityForGroup = (
   group: NeedGroup,
 ): IngredientAvailability => {
-  const first = group.contributions[0];
+  const activeContributions = group.contributions.filter((c) =>
+    isActiveContribution(group, c),
+  );
+  const first = activeContributions[0];
   const availability = availabilityFieldsForGroup(group);
   if (!first) {
     return {
@@ -433,7 +466,7 @@ const recipeIngredientAvailabilityForGroup = (
     alternateName: group.alternateName,
     ingredientId: group.ingredientId,
     name: group.name,
-    need: group.contributions.length === 1 ? first.amount : null,
+    need: activeContributions.length === 1 ? first.amount : null,
     basisUnit: group.result?.basis_unit ?? first.amount?.unit ?? null,
     needValue: availability.quantityIssues.includes("missingAmount")
       ? null
@@ -545,28 +578,33 @@ export const buildAvailabilityGroupInput = (
   productInputs?: ProductInputCache,
 ): WAvailabilityGroup => {
   const productId = withAmount[0]?.productId ?? null;
-  // Distinct candidate alternate ingredients (first-appearance order),
-  // carrying their option_index and per-option scaled needs when present.
-  const alternateOptionMeta = new Map<IngredientShortcode, number>();
+  // Candidates must share both their sourcing target and authored slot. The
+  // engine scores all candidate needs against one stock group and reports
+  // one option index for the result.
+  const alternateKey = (option: NeedAlternateOption) =>
+    JSON.stringify([
+      option.originalIngredientId ?? option.ingredientId,
+      option.ingredientId,
+      option.optionIndex,
+    ]);
+  const alternateOptionMeta = new Map<string, NeedAlternateOption>();
   for (const c of withAmount) {
     for (const opt of c.alternateOptions) {
-      if (
-        opt.ingredientId !== ingredientId &&
-        !alternateOptionMeta.has(opt.ingredientId)
-      ) {
-        alternateOptionMeta.set(opt.ingredientId, opt.optionIndex);
+      const candidateKey = alternateKey(opt);
+      if (!alternateOptionMeta.has(candidateKey)) {
+        alternateOptionMeta.set(candidateKey, opt);
       }
     }
   }
   const alternates: WAvailabilityAlternate[] = Array.from(
     alternateOptionMeta.entries(),
-  ).flatMap(([altId, optionIndex]) => {
+  ).flatMap(([candidateKey, { ingredientId: altId, optionIndex }]) => {
     const altEntry = ingMap.get(altId);
     if (!altEntry) return [];
     // Only the lines that offer this alternate may move to it.
     const eligible = withAmount.flatMap((c, index) => {
       const option = c.alternateOptions.find(
-        (opt) => opt.ingredientId === altId,
+        (opt) => alternateKey(opt) === candidateKey,
       );
       return option
         ? [
@@ -581,10 +619,12 @@ export const buildAvailabilityGroupInput = (
       {
         ingredient_id: altId,
         option_index: optionIndex,
-        usually_on_hand: altEntry.usuallyOnHand,
-        products: altEntry.product.map((p) =>
-          productInput(productInputs, "alternate", p, inventoryByProduct),
-        ),
+        usually_on_hand: productId === null && altEntry.usuallyOnHand,
+        products: altEntry.product
+          .filter((p) => productId === null || p.id === productId)
+          .map((p) =>
+            productInput(productInputs, "alternate", p, inventoryByProduct),
+          ),
         needs: eligible.map((entry) => entry.need),
         need_indices: eligible.map((entry) => entry.index),
       },
@@ -592,7 +632,8 @@ export const buildAvailabilityGroupInput = (
   });
   return {
     key,
-    usually_on_hand: ingMap.get(ingredientId)?.usuallyOnHand ?? false,
+    usually_on_hand:
+      productId === null && (ingMap.get(ingredientId)?.usuallyOnHand ?? false),
     needs: withAmount.map((c) => toWNeed(c.amount, c, c.coProductPart)),
     products: (ingMap.get(ingredientId)?.product ?? [])
       .filter((p) => productId == null || p.id === productId)
@@ -662,75 +703,91 @@ export const rewriteDerivedNeedsOntoSources = (
     };
   };
 
-  const conversions: Array<{
-    item: WDerivedNeedItem;
-    apply: (sourceAmount: Amount) => void;
-  }> = [];
+  type Rewrite = {
+    item?: WDerivedNeedItem;
+    apply: (sourceAmount: Amount | null) => void;
+  };
+  const rewritesByChoice = new Map<string, Rewrite[]>();
+  const conversions: Array<{ rewrite: Rewrite; item: WDerivedNeedItem }> = [];
+  const queue = (key: string, rewrite: Rewrite) => {
+    const siblings = rewritesByChoice.get(key);
+    if (siblings) siblings.push(rewrite);
+    else rewritesByChoice.set(key, [rewrite]);
+    if (rewrite.item) conversions.push({ rewrite, item: rewrite.item });
+  };
   for (const c of contributions) {
+    // Additive measures share an authored path. Identical paths in two
+    // meal occurrences remain independent.
+    const choiceKey = JSON.stringify([c.lineIndex, c.linePath ?? ""]);
     // An exact product is used as it is, never made from its source.
     const sourcing = c.productId ? undefined : sourcingOf(c.ingredientId);
     if (sourcing) {
       const { derived, source, yieldFactor, coProductPart } = sourcing;
-      if (c.amount == null) {
-        c.ingredientId = source.id;
-        c.name = source.name;
-        c.coProductPart = coProductPart;
-      } else {
-        conversions.push({
-          item: {
-            amount: toWAmount(c.amount),
-            products: derived.product.map(toWProductInput),
-            ...(c.densityQualifier
-              ? { density_qualifier: c.densityQualifier }
-              : {}),
-            yield_factor: yieldFactor,
-          },
-          apply: (sourceAmount) => {
-            c.ingredientId = source.id;
-            c.name = source.name;
-            c.amount = sourceAmount;
-            c.densityQualifier = null;
-            c.coProductPart = coProductPart;
-          },
-        });
-      }
+      queue(`${choiceKey}|primary|${derived.id}`, {
+        item:
+          c.amount == null
+            ? undefined
+            : {
+                amount: toWAmount(c.amount),
+                products: derived.product.map(toWProductInput),
+                ...(c.densityQualifier
+                  ? { density_qualifier: c.densityQualifier }
+                  : {}),
+                yield_factor: yieldFactor,
+              },
+        apply: (sourceAmount) => {
+          c.ingredientId = source.id;
+          c.name = source.name;
+          c.amount = sourceAmount;
+          if (sourceAmount) c.densityQualifier = null;
+          c.coProductPart = coProductPart;
+        },
+      });
     }
     for (const opt of c.alternateOptions) {
       const altSourcing = sourcingOf(opt.ingredientId);
       if (!altSourcing) continue;
       const { derived, source, yieldFactor, coProductPart } = altSourcing;
       const effAmount = opt.amount ?? c.amount;
-      if (effAmount == null) {
-        opt.ingredientId = source.id;
-        opt.name = source.name;
-        opt.coProductPart = coProductPart;
-      } else {
-        conversions.push({
-          item: {
-            amount: toWAmount(effAmount),
-            products: derived.product.map(toWProductInput),
-            ...(c.densityQualifier
-              ? { density_qualifier: c.densityQualifier }
-              : {}),
-            yield_factor: yieldFactor,
-          },
-          apply: (sourceAmount) => {
-            opt.ingredientId = source.id;
-            opt.name = source.name;
-            opt.amount = sourceAmount;
-            opt.coProductPart = coProductPart;
-          },
-        });
-      }
+      queue(`${choiceKey}|option|${opt.optionIndex}|${derived.id}`, {
+        item:
+          effAmount == null
+            ? undefined
+            : {
+                amount: toWAmount(effAmount),
+                products: derived.product.map(toWProductInput),
+                ...(c.densityQualifier
+                  ? { density_qualifier: c.densityQualifier }
+                  : {}),
+                yield_factor: yieldFactor,
+              },
+        apply: (sourceAmount) => {
+          opt.originalIngredientId = opt.ingredientId;
+          opt.ingredientId = source.id;
+          opt.name = source.name;
+          opt.amount = sourceAmount;
+          opt.coProductPart = coProductPart;
+        },
+      });
     }
   }
-  if (conversions.length === 0) return;
-  const converted = convertDerivedNeeds({
-    items: conversions.map((entry) => entry.item),
-  });
-  converted.source_amounts.forEach((sourceAmt, idx) => {
-    if (sourceAmt) conversions[idx]?.apply(fromWAmount(sourceAmt));
-  });
+  const converted =
+    conversions.length > 0
+      ? convertDerivedNeeds({ items: conversions.map(({ item }) => item) })
+          .source_amounts
+      : [];
+  const amounts = new Map<Rewrite, Amount>();
+  for (const [index, { rewrite }] of conversions.entries()) {
+    const sourceAmount = converted[index];
+    if (sourceAmount) amounts.set(rewrite, fromWAmount(sourceAmount));
+  }
+  for (const siblings of rewritesByChoice.values()) {
+    // Keep the full choice on the derived ingredient when any part cannot
+    // convert. Splitting it across stock groups would permit partial swaps.
+    if (siblings.some((rewrite) => rewrite.item && !amounts.has(rewrite)))
+      continue;
+    for (const rewrite of siblings) rewrite.apply(amounts.get(rewrite) ?? null);
+  }
 };
 
 const buildRecipeAvailability = (
@@ -964,6 +1021,8 @@ export class AvailabilityService {
       name: n.name,
       amount: n.amount ? fromWAmount(n.amount) : null,
       lineIndex: n.line_index,
+      linePath: n.line_path,
+      alternateOnly: n.alternate_only ?? false,
       via: toVia(n.via),
       optional: n.optional ?? false,
       usage: n.usage ?? null,

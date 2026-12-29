@@ -242,24 +242,34 @@ export function useProductTarget({
       ? (initialFacts?.categoryId ?? null)
       : scope.defaultCategoryId,
   );
-  // What the last photo filled in, so a better one can replace its own
-  // readings without touching anything the member typed.
+  const touched = useRef(new Set<string>());
   const fromPhoto = useRef<FactsDraft>(factsDraft());
+  const editDraft = (next: FactsDraft) => {
+    for (const key of ["name", "brand", "size"] as const)
+      if (next[key] !== draft[key]) touched.current.add(key);
+    for (const key of Object.keys(next.attributes))
+      if (next.attributes[key] !== draft.attributes[key])
+        touched.current.add(`attribute:${key}`);
+    setDraft(next);
+  };
 
   const applyPhoto = (identification: ProductIdentification) => {
     const read = factsFromPhoto(identification);
     const before = fromPhoto.current;
     fromPhoto.current = read;
-    const fill = (current = "", previous = "", next = "") =>
-      current === "" || current === previous ? next : current;
+    const fill = (key: string, current = "", previous = "", next = "") =>
+      !touched.current.has(key) && (current === "" || current === previous)
+        ? next
+        : current;
     setDraft((current) => ({
-      name: fill(current.name, before.name, read.name),
-      brand: fill(current.brand, before.brand, read.brand),
-      size: fill(current.size, before.size, read.size),
+      name: fill("name", current.name, before.name, read.name),
+      brand: fill("brand", current.brand, before.brand, read.brand),
+      size: fill("size", current.size, before.size, read.size),
       attributes: Object.fromEntries(
         scope.profile.fields.map(({ key }) => [
           key,
           fill(
+            `attribute:${key}`,
             current.attributes[key],
             before.attributes[key],
             read.attributes[key],
@@ -289,7 +299,7 @@ export function useProductTarget({
     chosenId,
     choose: setChosenId,
     draft,
-    setDraft,
+    setDraft: editDraft,
     categoryId,
     setCategoryId,
     applyPhoto,

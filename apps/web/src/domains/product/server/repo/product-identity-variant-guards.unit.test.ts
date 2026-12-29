@@ -28,6 +28,7 @@ describe("net quantity guard", () => {
     ["Sparkling Water 12 x 12 fl oz", "Sparkling Water 24 x 12 fl oz"],
     ["Granola Bars 6 bars", "Granola Bars 12 bars"],
     ["Coffee Beans 12 oz", "Coffee Beans 2 lbs"],
+    ["Coffee Beans 1/2 lb", "Coffee Beans 2 lb"],
     ["Spring Water 16.9 fl oz x 24", "Spring Water 16.9 fl oz x 12"],
   ])("blocks %s vs %s", (left, right) => {
     expect(quantityRelation(left, right)).toBe("different");
@@ -40,6 +41,9 @@ describe("net quantity guard", () => {
     ["Sparkling Water Pack of 12", "Sparkling Water 12-pk"],
     ["Orange Juice 52 oz", "Orange Juice 52 fl oz"],
     ["Dog Food 4 1/2 lb", "Dog Food 4.5 lbs"],
+    ["Dog Food 1/2 lb", "Dog Food 0.5 lb"],
+    ["Dog Food 1 ½ lb", "Dog Food 1.5 lb"],
+    ["Dog Food 12 × 1/2 lb", "Dog Food 12 × 0.5 lb"],
   ])("accepts equivalent %s vs %s", (left, right) => {
     expect(quantityRelation(left, right)).toBe("same");
   });

@@ -556,7 +556,7 @@ describe("recordMailAttempt indexed RunOperation lookup", () => {
       readMailAttemptBudget(ctx.db, { ledgerPartyId: party.id, ...mail });
     const release = () =>
       releaseNonPendingMailAttempts(ctx.db, [
-        { ledgerPartyId: party.id, messageId, checksum },
+        { ledgerPartyId: party.id, ...source },
       ]);
     return {
       db,

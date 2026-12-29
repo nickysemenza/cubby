@@ -29,6 +29,9 @@ extension DetailPagePlanner.ReadLoad {
     ) -> Self {
         let list = section.list
         switch list.phase {
+        case .loading where section.lastKnownHasMore:
+            // Scope changes clear the rows. Keep the existing overflow tab mounted while they reload.
+            return .ready(count: section.effectiveDirectCount, kept: true, hasMore: true)
         case .idle, .loading: return .pending
         case .failed, .unavailable: return .error
         case .loaded:

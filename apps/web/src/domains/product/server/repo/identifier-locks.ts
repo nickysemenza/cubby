@@ -10,18 +10,22 @@ import { lockExternalIdentifierParents } from "~/server/generic/entity-links/rep
 export async function lockProductIdentifierParents(
   tx: RepositoryQueryTransaction,
   owners: readonly { entityId: string; entityKind: "product" }[],
-): Promise<void> {
+  options?: { allowMissing?: boolean },
+): Promise<boolean> {
   const productIds = [
     ...new Set(owners.map((owner) => parseEntityId("product", owner.entityId))),
   ];
-  if (!productIds.length) return;
+  if (!productIds.length) return true;
   const locked = await tx
     .select({ id: product.id })
     .from(product)
     .where(and(inArray(product.id, productIds), notDeleted(product)))
     .orderBy(asc(product.id))
     .for("update");
-  if (locked.length !== productIds.length)
+  if (locked.length !== productIds.length) {
+    if (options?.allowMissing) return false;
     throw new Error("Product identifier owner is no longer live.");
+  }
   await lockExternalIdentifierParents(tx, owners);
+  return true;
 }

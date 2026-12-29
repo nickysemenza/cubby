@@ -6,11 +6,28 @@ import type {
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import type { InventoryShelfCare } from "@cubby/schemas/inventory-shelf";
+import { AppErrors } from "@cubby/schemas/values/error-utils";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { inventoryEntry } from "~/server/db/retained-tables";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
+import { isUniqueViolation } from "~/server/errors/db-errors";
+
+export class InventorySlotOccupiedError extends AppError {
+  constructor(message: string, cause?: unknown) {
+    super({
+      reason: "CONSTRAINT_VIOLATION",
+      code: AppErrors.CONSTRAINT_VIOLATION,
+      message,
+      cause,
+    });
+  }
+}
+
+export const isInventorySlotConflict = (error: unknown): boolean =>
+  error instanceof InventorySlotOccupiedError ||
+  isUniqueViolation(error, "InventoryEntry_productId_locationId_key");
 
 export type InventoryRawOwnership = {
   ownershipMode: InventoryOwnershipMode;

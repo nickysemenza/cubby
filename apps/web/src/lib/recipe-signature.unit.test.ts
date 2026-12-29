@@ -3,7 +3,7 @@ import type {
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
 import type { RawRecipeOutput } from "@cubby/schemas/recipe-raw-read";
-import { testShortcode } from "@cubby/schemas/testing";
+import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -122,6 +122,18 @@ async function convertToStoredRecipeOut(
     chapter,
     {} as Database,
     ctx,
+    {
+      deterministicLookups: {
+        findRecipes: async () => [],
+        findIngredients: async () =>
+          Array.from(ingredientIdByName, ([name, shortcode]) => ({
+            id: testEntityId("ingredient", name),
+            shortcode,
+            name,
+            aliases: [],
+          })),
+      },
+    },
   );
   return {
     yield: input.yield ?? null,

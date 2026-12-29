@@ -190,7 +190,8 @@ export function vendorPackageLink(href: string) {
   const link = amazonLink(href);
   const redirect =
     link?.pathname === "/gp/r.html" ? link.searchParams.getAll("U") : [];
-  const url = redirect[0] && !redirect[1] ? amazonLink(redirect[0]) : link;
+  const url =
+    redirect.length === 1 && redirect[0] ? amazonLink(redirect[0]) : link;
   if (!url || !/^\/progress-tracker\/package(?:\/|$)/.test(url.pathname))
     return null;
   const [order, shipmentId, index] = [

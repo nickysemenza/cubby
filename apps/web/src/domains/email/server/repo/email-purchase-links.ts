@@ -128,8 +128,7 @@ const SUGGESTION_WINDOW_DAYS = 45;
  */
 const exactOrderPurchasesSql = (purchaseIds?: SQL): SQL => sql`
     SELECT p."id", p."vendorId", p."vendorAccountId", p."deletedAt", p."purchaserOverrideId" FROM "Purchase" p
-    WHERE p."orderId" = event."orderId"
-      AND ${matchingOrderIdSql(sql`p."orderId"`, sql`event."orderId"`)}
+    WHERE ${matchingOrderIdSql(sql`p."orderId"`, sql`event."orderId"`)}
       ${purchaseIds ? sql`AND p."id" IN (${purchaseIds})` : sql``}
       AND ${mailFitsVendorSql(sql`original."vendorId"`, sql`p."vendorId"`)}`;
 
@@ -317,8 +316,10 @@ export async function readExactOrderLinkCandidates(
         ? sql`"Email"."id" = ANY(${uuidArrayParam(scope.emailIds)})`
         : null
       : scope.purchaseIds.length
-        ? sql`event."orderId" IN (SELECT scoped."orderId" FROM "Purchase" scoped
-            WHERE scoped."id" = ANY(${uuidArrayParam(scope.purchaseIds)}) AND scoped."orderId" IS NOT NULL)`
+        ? sql`EXISTS (SELECT 1 FROM "Purchase" scoped
+            WHERE scoped."id" = ANY(${uuidArrayParam(scope.purchaseIds)})
+              AND ${notDeleted("scoped")}
+              AND ${matchingOrderIdSql(sql`event."orderId"`, sql`scoped."orderId"`)})`
         : null;
   if (!scoped) return [];
   const order = "emailIds" in scope ? scope.order : undefined;
@@ -357,7 +358,6 @@ export async function readExactOrderLinkCandidates(
       FROM candidate_events c
       INNER JOIN "Purchase" p
         ON ${notDeleted(livePurchase)}
-        AND p."orderId" = c."eventOrderId"
         AND ${matchingOrderIdSql(sql`p."orderId"`, sql`c."eventOrderId"`)}
         AND (c."originalVendorId" IS NULL OR p."vendorId" = c."originalVendorId")
     ),
@@ -708,13 +708,9 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
     const deciding =
       state === "linked" ? linking : pair.filter((row) => row.kind === state);
     // A member's choice is kept on an order event; a parcel's link names none.
-    const choice = deciding.find((row) => row.eventId) ?? deciding[0];
-    // A Link here demotes another Purchase's link on the events it touches.
-    const touched = new Set(
-      state === "linked"
-        ? []
-        : pair.flatMap((row) => (row.eventId ? [row.eventId] : [])),
-    );
+    const choice = deciding.find((row) => row.eventId);
+    // A Link here demotes the competing links on the selected event.
+    const touched = state === "linked" ? null : choice?.eventId;
     const replaces = [
       ...new Set(
         rows
@@ -723,7 +719,7 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
               row.kind === "linked" &&
               row.purchaseId !== purchaseId &&
               row.eventId !== null &&
-              touched.has(row.eventId),
+              row.eventId === touched,
           )
           .map((row) => row.purchaseShortcode),
       ),
@@ -741,7 +737,7 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
             purchaseId: choice.purchaseId,
             eventId: choice.eventId,
             decisionId: choice.decisionId,
-            frontier: choice.kind === "suggested" ? rows : undefined,
+            frontier: rows,
           })
         : null,
       label: emailPurchaseLinkLabel(purchaseCode, state),
@@ -750,7 +746,10 @@ function foldPurchaseLinks(rows: readonly EvidenceRow[]): EmailPurchaseLink[] {
       replacesPurchaseIds: replaces.map((code) =>
         parseShortcodeFor("purchase", code),
       ),
-      proposedBy: deciding.find((row) => row.proposedBy)?.proposedBy ?? null,
+      proposedBy:
+        choice?.proposedBy ??
+        deciding.find((row) => row.proposedBy)?.proposedBy ??
+        null,
     });
   }
   return links.sort(

@@ -125,7 +125,7 @@ public struct CubbyAPIError: Error, LocalizedError, Sendable {
                 if let key = try? elements.decode(String.self) {
                     path.append(key)
                 } else {
-                    path.append(String(Int(try elements.decode(Double.self))))
+                    path.append(String(try elements.decode(Int.self)))
                 }
             }
             self.path = path

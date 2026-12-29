@@ -72,23 +72,33 @@ export function runSummaryInput(
   );
 }
 
+export function orderLocationDescriptionPhotos<T extends { id: string }>(
+  images: readonly T[],
+): T[] {
+  return [...images].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 export function locationDescriptionInput(
   name: string,
   images: readonly { id: string; url: string; updatedAt: Date }[],
-): ModelInput {
-  const ordered = [...images].sort((a, b) => a.id.localeCompare(b.id));
-  return structuredModelInput(
-    LOCATION_DESCRIPTION_FEATURE,
-    LOCATION_DESCRIPTION_FEATURE.request(
-      ordered.map((photo) => photo.url),
-      name,
+) {
+  const ordered = orderLocationDescriptionPhotos(images);
+  const revision = {
+    locationName: name,
+    images: ordered.map((photo) => ({
+      id: photo.id,
+      updatedAt: photo.updatedAt.toISOString(),
+    })),
+  };
+  return {
+    ...structuredModelInput(
+      LOCATION_DESCRIPTION_FEATURE,
+      LOCATION_DESCRIPTION_FEATURE.request(
+        ordered.map((photo) => photo.url),
+        name,
+      ),
+      revision,
     ),
-    {
-      locationName: name,
-      images: ordered.map((photo) => ({
-        id: photo.id,
-        updatedAt: photo.updatedAt.toISOString(),
-      })),
-    },
-  );
+    revision,
+  };
 }

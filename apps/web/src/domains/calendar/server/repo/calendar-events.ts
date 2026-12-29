@@ -28,7 +28,7 @@ import {
   googleCalendarSource,
   googleCalendarSync,
 } from "~/server/db/google-calendar-schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityExternalId, ledgerParty, outing } from "~/server/db/schema";
 
@@ -174,14 +174,21 @@ export function consolidateCalendarEvents(
     byTime.set(key, [...(byTime.get(key) ?? []), root]);
   }
   for (const roots of byTime.values()) {
-    for (const other of roots.slice(1)) {
-      const a = sets.find(roots[0]!);
-      const b = sets.find(other);
-      const left = calendarsByRoot.get(a)!;
-      const right = calendarsByRoot.get(b)!;
-      if ([...right].some((key) => left.has(key))) continue;
-      sets.union(a, b);
-      calendarsByRoot.set(sets.find(a), new Set([...left, ...right]));
+    const groups: number[] = [];
+    for (const root of roots) {
+      const calendars = calendarsByRoot.get(root)!;
+      const match = groups.find((group) =>
+        [...calendars].every((key) => !calendarsByRoot.get(group)!.has(key)),
+      );
+      if (match === undefined) {
+        groups.push(root);
+      } else {
+        sets.union(match, root);
+        calendarsByRoot.set(
+          match,
+          new Set([...calendarsByRoot.get(match)!, ...calendars]),
+        );
+      }
     }
   }
   const grouped = new Map<number, EventContribution[]>();
@@ -383,6 +390,20 @@ export async function loadCalendarEventItems(
   signal?: AbortSignal,
 ): Promise<CalendarEventItem[]> {
   if (!calendarSourceMatches("event", input)) return [];
+  // A full sync can publish and delete the previous generation between
+  // reading the horizon and expanding the raw events beyond it.
+  return withTransactionDatabase(
+    db,
+    (snapshot) => loadCalendarEventSnapshot(snapshot, input, signal),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
+async function loadCalendarEventSnapshot(
+  db: Database,
+  input: CalendarRangeInput,
+  signal?: AbortSignal,
+): Promise<CalendarEventItem[]> {
   const q = getDb(db);
   const sourceRows = await q
     .select({

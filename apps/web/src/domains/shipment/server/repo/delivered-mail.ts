@@ -164,7 +164,7 @@ async function siblingDelivered(
             AND s.id <> ${input.shipmentId}::uuid
             AND s.purpose <> ${shipmentPurpose.enum.return}
             AND o.event->>'kind' = ${"delivered"}
-            AND o.event->>'timeBasis' <> ${"estimate"}
+            AND coalesce(o.event->>'timeBasis', '') <> ${"estimate"}
         ) AS found`,
       "objects",
     )),
@@ -193,6 +193,7 @@ export async function resolveDeliveredOrderMailEvidence(
   },
 ): Promise<DeliveredOrderMailResolution | null> {
   const { email: message, purchase: order } = pending;
+  if (!message.receivedAt) return null;
   const [row] = await readRetainedMailRows(
     db,
     {
@@ -254,7 +255,7 @@ export async function resolveDeliveredOrderMailEvidence(
               kind: "delivered",
               time: {
                 kind: "date",
-                value: householdLocalDate(message.receivedAt ?? new Date()),
+                value: householdLocalDate(message.receivedAt),
               },
               timeBasis: "notification_received",
               rawStatus: message.subject?.trim() || "Delivered",

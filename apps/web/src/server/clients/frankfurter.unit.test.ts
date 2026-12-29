@@ -3,6 +3,19 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { fetchFrankfurterRate } from "./frankfurter";
 
 describe("fetchFrankfurterRate", () => {
+  it("refuses a rate quoted against a different base currency", async () => {
+    const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json({
+        base: "GBP",
+        date: "2026-01-02",
+        rates: { USD: 1.25 },
+      }),
+    );
+    await expect(
+      fetchFrankfurterRate({ baseCurrency: "EUR" }, { fetchFn }),
+    ).resolves.toBeNull();
+  });
+
   it("fetches historical rate for a past date", async () => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(
       new Response(

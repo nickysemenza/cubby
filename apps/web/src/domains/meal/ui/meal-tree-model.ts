@@ -99,6 +99,7 @@ export type MealTreeRow =
       name: string;
       basisUnit: string | null;
       contributionNeedValue: number | null;
+      contributionNeedUpperValue: number | null;
       contributionAmount: string;
       haveValue: number | null;
       haveLabel: string;
@@ -236,17 +237,21 @@ function populateRecipeSubRows({
   const rootSubRows: MealTreeRow[] = [];
   const rootBranches = new Map<string, SubRecipeBranch>();
 
-  // Index decision nodes by parent via path + target subRecipeId so we can bind
-  // them onto their exact branch in the tree.
-  const subRecipeDecisionByKey = new Map<string, ShoppingListDecisionNode>();
+  // The aggregate via path identifies a decision only when the target occurs
+  // once at that path. Repeated targets keep their separate decision rows.
+  const subRecipeDecisionByKey = new Map<
+    string,
+    ShoppingListDecisionNode | null
+  >();
   const matchedDecisionLinePaths = new Set<string>();
   for (const node of decisionNodes) {
     if (node.subRecipeId) {
       const parentKey = viaKeyOf(node.via);
       const key = `${parentKey}|${node.subRecipeId}`;
-      if (!subRecipeDecisionByKey.has(key)) {
-        subRecipeDecisionByKey.set(key, node);
-      }
+      subRecipeDecisionByKey.set(
+        key,
+        subRecipeDecisionByKey.has(key) ? null : node,
+      );
     }
   }
 
@@ -261,7 +266,8 @@ function populateRecipeSubRows({
     for (const step of via) {
       const parentKey = prefixIds.join("/");
       const decisionKey = `${parentKey}|${step.recipeId}`;
-      const matchedDecision = subRecipeDecisionByKey.get(decisionKey);
+      const matchedDecision =
+        subRecipeDecisionByKey.get(decisionKey) ?? undefined;
       if (matchedDecision)
         matchedDecisionLinePaths.add(matchedDecision.linePath);
 
@@ -352,6 +358,7 @@ function populateRecipeSubRows({
         name: needRowLabel(item),
         basisUnit: item.basisUnit,
         contributionNeedValue: contribution.needValue,
+        contributionNeedUpperValue: contribution.needUpperValue ?? null,
         contributionAmount: formatContributionAmount(item, contribution),
         haveValue: item.haveValue,
         haveLabel,
@@ -505,8 +512,12 @@ export function buildMealDetailTree({
     const decisionNodes = allDecisions.filter(
       (node) => node.mealRecipeId === mr.id,
     );
-    const unexpanded = allUnexpanded.filter(
-      (gap) => gap.parentRecipeId === mr.recipeId,
+    const unexpanded = allUnexpanded.filter((gap) =>
+      gap.mealRecipeId
+        ? gap.mealRecipeId === mr.id
+        : gap.parentRecipeId === mr.recipeId &&
+          recipes.filter((candidate) => candidate.recipeId === mr.recipeId)
+            .length === 1,
     );
     const subRows = populateRecipeSubRows({
       mealRecipeId: mr.id,
@@ -603,7 +614,7 @@ export function buildShoppingByMealTree({
       node.mealRecipeId,
       node.recipeId,
       node.recipeName,
-      1,
+      node.scale ?? 1,
     );
   }
 
@@ -624,8 +635,13 @@ export function buildShoppingByMealTree({
         decisionNodes: mealDecisions.filter(
           (n) => n.mealRecipeId === entry.mealRecipeId,
         ),
-        unexpanded: mealUnexpanded.filter(
-          (u) => u.parentRecipeId === entry.recipeId,
+        unexpanded: mealUnexpanded.filter((gap) =>
+          gap.mealRecipeId
+            ? gap.mealRecipeId === entry.mealRecipeId
+            : gap.parentRecipeId === entry.recipeId &&
+              planned.filter(
+                (candidate) => candidate.recipeId === entry.recipeId,
+              ).length === 1,
         ),
         checked,
       });

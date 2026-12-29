@@ -32,7 +32,8 @@ package struct HostedRecordView: View {
     private var descriptor: EntityDescriptor { EntityCatalog[shown.entity] }
     private var kind: String { shown.id == nil ? descriptor.plural : descriptor.singular }
     private var webTarget: WebHandoff.Target {
-        shown.id.map { .record(key: shown.entity, id: $0) } ?? .route(path: shown.path)
+        let resolved = slot.host?.canonicalPath ?? shown
+        return resolved.id.map { .record(key: resolved.entity, id: $0) } ?? .route(path: resolved.path)
     }
 
     package var body: some View {

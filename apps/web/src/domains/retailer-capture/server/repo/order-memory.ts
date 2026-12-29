@@ -14,6 +14,7 @@ import {
   observedOrderIdsSql,
   vendorOrderIdsSql,
 } from "~/domains/purchase-money/server/repo/order-identity";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { browserHoldSql } from "~/domains/purchase-money/server/repo/order-observation-keys";
 import type { Database } from "~/server/db";
 import { browserOrderLocator } from "~/server/db/browser-companion-schema";
@@ -49,8 +50,8 @@ export type KnownPurchase = {
 /**
  * The member's own live Purchases at these Vendors (a Vendor and its sibling
  * retailers) for each order number, matched as `normalizeOrderKey` compares
- * them. Keyed by normalized order key; several Purchases for one key are all
- * returned so callers refuse the ambiguity instead of picking one.
+ * them. Return at most two Purchases per normalized key, enough for callers
+ * to distinguish an ambiguous order without hiding any other requested key.
  */
 export async function findMemberPurchasesByOrder(
   db: Database,
@@ -61,7 +62,8 @@ export async function findMemberPurchasesByOrder(
 ): Promise<Map<string, KnownPurchase[]>> {
   const keys = [...new Set(orderIds.map(normalizeOrderKey).filter(Boolean))];
   if (!keys.length || !vendorIds.length) return new Map();
-  const rows = await repositoryQueries(db)
+  const q = repositoryQueries(db);
+  const ranked = q
     .select({
       id: purchase.id,
       shortcode: purchase.shortcode,
@@ -70,6 +72,9 @@ export async function findMemberPurchasesByOrder(
       date: purchase.date,
       total: purchase.statedTotal,
       vendorId: purchase.vendorId,
+      position: sql<number>`row_number() over (
+        partition by ${normalizedOrderIdSql(purchase.orderId)} order by ${purchase.id}
+      )`.as("position"),
     })
     .from(purchase)
     .where(
@@ -80,7 +85,11 @@ export async function findMemberPurchasesByOrder(
         memberOwnsPurchase(member),
       ),
     )
-    .limit(keys.length * 4 + 10);
+    .as("ranked");
+  const rows = await q
+    .select()
+    .from(ranked)
+    .where(sql`${ranked.position} <= 2`);
   const states = await readPurchaseStates(
     db,
     rows.map((row) => row.id),

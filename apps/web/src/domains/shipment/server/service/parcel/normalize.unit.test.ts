@@ -248,6 +248,33 @@ describe("normalizeParcelDelivery", () => {
     expect(normalized.packet).toBeNull();
   });
 
+  it("uses a usable estimate when Parcel's preferred bound cannot be read", () => {
+    const normalized = normalizeParcelDelivery(
+      ups({
+        events: [],
+        timestamp_expected_end: 0,
+        date_expected_end: "not a date",
+        date_expected: "2026-12-17",
+      }),
+      context(),
+    );
+    expect(normalized.expectedDay).toBe("2026-12-17");
+  });
+
+  it("keeps completed deliveries with unreadable scans open", () => {
+    const normalized = normalizeParcelDelivery(
+      ups({
+        status_code: 0,
+        events: [{ event: "Delivered", date: "not a date" }],
+        date_expected: "2026-12-17",
+      }),
+      context(),
+    );
+    expect(normalized.emptyDeliveredWarning).toBe(true);
+    expect(normalized.delivered).toBe(false);
+    expect(normalized.expectedDay).toBe("2026-12-17");
+  });
+
   it("marks the newest unlabelled scan delivered when Parcel completed it with scans", () => {
     const normalized = normalizeParcelDelivery(
       ups({

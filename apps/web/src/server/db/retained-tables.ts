@@ -622,6 +622,7 @@ export const ledgerSourceClaim = pgTable(
             AND ${table.reconciliationNote} IS NULL
             AND (${table.normalizedEvidence}->>'amount')::numeric * 100 = ${table.targetAmountMinor})
           OR (${table.reconciliationDecision} = 'accept_target_amount'
+            AND ${table.reconciliationNote} IS NOT NULL
             AND length(trim(${table.reconciliationNote})) > 0
             AND (${table.normalizedEvidence}->>'amount')::numeric * 100 <> ${table.targetAmountMinor}))`,
     ),

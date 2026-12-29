@@ -71,24 +71,26 @@ public actor CompanionResultOutbox<Result: Codable & Sendable> {
 
     public func record(_ result: Result, for key: String) throws {
         try loadIfNeeded()
-        results[key] = result
-        try persist()
+        var proposed = results
+        proposed[key] = result
+        try persist(proposed)
     }
 
     public func acknowledge(_ key: String) throws {
         try loadIfNeeded()
-        guard results.removeValue(forKey: key) != nil else { return }
-        try persist()
-        if attempts.removeValue(forKey: key) != nil { try persistAttempts() }
+        guard results[key] != nil else { return }
+        var proposed = results
+        proposed.removeValue(forKey: key)
+        try persist(proposed)
+        if attempts.removeValue(forKey: key) != nil { try? persistAttempts() }
     }
 
     public func removeAll() throws {
         try loadIfNeeded()
         guard !results.isEmpty else { return }
-        results.removeAll()
-        try persist()
+        try persist([:])
         attempts.removeAll()
-        try persistAttempts()
+        try? persistAttempts()
     }
 
     private func loadIfNeeded() throws {
@@ -103,9 +105,10 @@ public actor CompanionResultOutbox<Result: Codable & Sendable> {
         loaded = true
     }
 
-    private func persist() throws {
+    private func persist(_ proposed: [String: Result]) throws {
         try AtomicCodableReplayFile.save(
-            results, to: fileURL, encoder: .companionImageProcessing, allowLockedDevice: true)
+            proposed, to: fileURL, encoder: .companionImageProcessing, allowLockedDevice: true)
+        results = proposed
     }
 
     private func persistAttempts() throws {

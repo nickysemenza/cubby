@@ -216,7 +216,6 @@ describe("derived capture", () => {
       }),
     );
 
-    // Trigger arguments must stay unchanged (no DDL required).
     const tables = derivedCaptureTables();
     expect(tables.get("ImportSourceClaim")).toEqual({
       watched: ["canonicalClaimId", "externalKey", "kind", "ledgerPartyId"],
@@ -237,11 +236,17 @@ describe("derived capture", () => {
       watched: null,
       ignored: [],
       previous: [
+        "subject",
         "value.emailId",
         "value.eventId",
         "value.originalId",
         "value.purchaseId",
       ],
+    });
+    expect(tables.get("LedgerSourceClaim")).toEqual({
+      watched: ["deletedAt", "expenseId", "normalizedEvidence"],
+      ignored: [],
+      previous: ["expenseId"],
     });
     expect(tables.get("Project")).toEqual({
       watched: null,

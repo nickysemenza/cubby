@@ -163,6 +163,7 @@ function SheetDetentContent({
   const heights = useSheetDetentHeights();
   const [dragY, setDragY] = React.useState<number | null>(null);
   const drag = React.useRef<{
+    pointerId: number;
     y: number;
     time: number;
     moved: boolean;
@@ -182,22 +183,32 @@ function SheetDetentContent({
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     if (drag.current || event.button !== 0) return;
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { y: event.clientY, time: event.timeStamp, moved: false };
+    drag.current = {
+      pointerId: event.pointerId,
+      y: event.clientY,
+      time: event.timeStamp,
+      moved: false,
+    };
   };
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
-    if (!start) return;
+    if (start?.pointerId !== event.pointerId) return;
     const dy = event.clientY - start.y;
     if (!start.moved && Math.abs(dy) < DRAG_SLOP_PX) return;
     start.moved = true;
     setDragY(dy);
   };
-  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+  const resetDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     const start = drag.current;
+    if (start?.pointerId !== event.pointerId) return;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId))
       event.currentTarget.releasePointerCapture(event.pointerId);
     setDragY(null);
+    return start;
+  };
+  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
+    const start = resetDrag(event);
     if (!start) return;
     if (!start.moved) {
       // A tap cycles up through the detents, then back to short.
@@ -286,7 +297,8 @@ function SheetDetentContent({
                 onPointerDown={onPointerDown}
                 onPointerMove={onPointerMove}
                 onPointerUp={onPointerUp}
-                onPointerCancel={onPointerUp}
+                onPointerCancel={resetDrag}
+                onLostPointerCapture={resetDrag}
                 onKeyDown={onKeyDown}
                 className="flex h-6 shrink-0 cursor-grab touch-none items-center justify-center outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset active:cursor-grabbing"
               >

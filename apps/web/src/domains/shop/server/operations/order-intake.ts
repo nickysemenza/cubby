@@ -10,11 +10,15 @@ import {
   parseShortcodeFor,
   type LedgerPartyId,
   type PurchaseId,
+  type ShortcodeFor,
   type ShopOrderId,
   type VendorId,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
+import {
+  commitPurchaseImportOut,
+  type ExtractedPurchaseLine,
+} from "@cubby/schemas/purchase-import";
 import type { AppErrorReason } from "@cubby/schemas/values/error-utils";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
@@ -22,6 +26,7 @@ import {
   and,
   between,
   count,
+  desc,
   eq,
   exists,
   inArray,
@@ -50,7 +55,10 @@ import {
   retainOrderAliases,
   retainUnclaimedOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
+import { readImportSourceClaimFamily } from "~/domains/purchase-money/server/repo/source-claim-family";
+import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { hasShopParcelBinding } from "~/domains/shipment/server/repo/evidence-intake";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -60,15 +68,20 @@ import { textArrayParam } from "~/server/db/helpers/query";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
   run,
+  runOperation,
+  auditLog,
   shopOrder,
   entityExternalId,
   expense,
   financialTransactionAllocation,
+  importPreparedOrder,
+  importSourceOrder,
   purchase,
+  sourceOrderObservation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { AppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   isLockContention,
   isPgDeadlock,
@@ -92,6 +105,7 @@ import {
 } from "../policy/shipments";
 import { attachShopParcelItems } from "../repo/shop-parcel-items";
 import { loadVariantOwners } from "../repo/variant-owners";
+import { shopIdentityConflict } from "./order-identity";
 import {
   legacyMailPurchase,
   orderVendor,
@@ -101,6 +115,8 @@ import {
 const STATEMENT_LUMP_DAYS_BEFORE = 10;
 const STATEMENT_LUMP_DAYS_AFTER = 3;
 const statementLumpLine = alias(expense, "shop_lump_line");
+const bookingOutcome =
+  commitPurchaseImportOut.shape.items.element.shape.outcome;
 
 /**
  * When a bank/card statement already created a bare 1-line unitemized Purchase
@@ -301,22 +317,33 @@ async function healUnlinkedShopLines(
     const owner = owners.get(line.sku);
     if (owner === null) continue;
     const candidates = candidatesByLine.get(line) ?? [];
+    const proven = candidates.filter((hit) => hit.proofTier === "proven");
     const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
-    const strong = candidates.filter(
-      (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
-    );
     if (
+      proven.length > 1 ||
       exact.length > 1 ||
-      (owner && exact.some((hit) => hit.productId !== owner.shortcode))
+      (owner &&
+        [...exact, ...proven].some((hit) => hit.productId !== owner.shortcode))
     )
       continue;
-    let productCode = owner
-      ? parseShortcodeFor("product", owner.shortcode)
-      : exact.length === 1
-        ? parseShortcodeFor("product", exact[0]!.productId)
-        : null;
+    let productCode = proven[0]
+      ? parseShortcodeFor("product", proven[0].productId)
+      : null;
     if (!productCode) {
-      if (strong.length > 0) continue;
+      // Match bookConnectedOrder's hold policy. An item_number owner from
+      // another source is a reason to hold, even if ranking omitted it.
+      if (
+        owner ||
+        candidates.some(
+          (hit) =>
+            hit.exactIdentifierMatch ||
+            hit.exactNameMatch ||
+            hit.convergenceTier === "review_queue" ||
+            hit.proofTier === "inferred" ||
+            Boolean(hit.matchReason),
+        )
+      )
+        continue;
       const created = await createProductRecord(
         tx,
         {
@@ -519,6 +546,141 @@ async function assertActiveShopRun(
     );
 }
 
+async function hasHeldShopFinancialReview(
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  shopOrderId: string,
+  purchaseId: PurchaseId,
+  checksum: string,
+) {
+  const fix = importReviewGap.proposedFix;
+  const [held] = await getDb(tx)
+    .select({ id: sourceOrderObservation.id })
+    .from(sourceOrderObservation)
+    .innerJoin(
+      importReviewGap,
+      sql`${fix}->>'observationId' = ${sourceOrderObservation.id}::text`,
+    )
+    .where(
+      and(
+        notDeleted(sourceOrderObservation),
+        eq(sourceOrderObservation.ledgerPartyId, ledgerPartyId),
+        eq(sourceOrderObservation.sourceKind, "shop_order"),
+        eq(sourceOrderObservation.sourceExternalKey, shopOrderId),
+        eq(sourceOrderObservation.checksum, checksum),
+        eq(importReviewGap.ledgerPartyId, ledgerPartyId),
+        eq(importReviewGap.entityKind, "purchase"),
+        eq(importReviewGap.entityId, purchaseId),
+        eq(importReviewGap.kind, "source_financial_changed"),
+        eq(importReviewGap.active, true),
+        sql`${fix}->>'kind' = 'reconcile_source_order'`,
+        sql`${fix}->>'purchaseId' = ${purchaseId}`,
+        sql`${fix}#>>'{source,checksum}' = ${checksum}`,
+      ),
+    )
+    .limit(1);
+  return Boolean(held);
+}
+
+async function hasAcceptedShopBooking(
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  externalKey: string,
+  checksum: string,
+  target: {
+    id: PurchaseId;
+    code: ShortcodeFor<"purchase">;
+    shopOrderId: ShopOrderId;
+  },
+) {
+  const q = getDb(tx);
+  const family = await readImportSourceClaimFamily(q, {
+    ledgerPartyId,
+    kind: "shop_order",
+    externalKey,
+  });
+  if (family) {
+    const associations = await q
+      .select({
+        purchaseId: importSourceOrder.purchaseId,
+        checksum: importSourceOrder.checksum,
+      })
+      .from(importSourceOrder)
+      .where(
+        and(
+          inArray(
+            importSourceOrder.sourceClaimId,
+            family.members.map(({ id }) => id),
+          ),
+          isNotNull(importSourceOrder.purchaseId),
+        ),
+      )
+      .limit(2);
+    // A member's accepted reconciliation supersedes the original booking.
+    if (associations.length) {
+      return (
+        associations.length === 1 &&
+        associations[0]?.purchaseId === target.id &&
+        associations[0].checksum === checksum
+      );
+    }
+  }
+  const auditedBooking = sql`${auditLog.changes}->'acceptedBooking'->'to'`;
+  const [lastBooking] = await q
+    .select({
+      purchaseId: sql<string>`${auditedBooking}->>'purchaseId'`,
+      checksum: sql<string>`${auditedBooking}->>'checksum'`,
+    })
+    .from(auditLog)
+    .where(
+      and(
+        eq(auditLog.entityKind, "shopOrder"),
+        eq(auditLog.entityId, target.shopOrderId),
+        isNotNull(auditedBooking),
+      ),
+    )
+    .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+    .limit(1);
+  if (lastBooking)
+    return (
+      lastBooking.purchaseId === target.id && lastBooking.checksum === checksum
+    );
+  // Ordinary Shop booking does not create a reconciliation association.
+  // Older rows can prove acceptance with the exact atomic commit receipt.
+  const [receipt] = await q
+    .select({ id: runOperation.id })
+    .from(importPreparedOrder)
+    .innerJoin(run, eq(run.id, importPreparedOrder.runId))
+    .innerJoin(
+      runOperation,
+      and(
+        eq(runOperation.runId, run.id),
+        sql`${runOperation.operationId} = 'commit:' || ${importPreparedOrder.itemOperationId}`,
+      ),
+    )
+    .where(
+      and(
+        eq(run.ledgerPartyId, ledgerPartyId),
+        eq(run.purpose, "shop_sync"),
+        notDeleted(run),
+        eq(importPreparedOrder.sourceKind, "shop_order"),
+        eq(importPreparedOrder.sourceExternalKey, externalKey),
+        eq(importPreparedOrder.sourceChecksum, checksum),
+        eq(importPreparedOrder.evidenceChecksum, checksum),
+        eq(runOperation.kind, "commit_purchase_import"),
+        eq(runOperation.state, "completed"),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${runOperation.result}->'items') item
+          WHERE item->>'stableOrderId' = ${importPreparedOrder.stableOrderId}
+            AND item->>'purchaseId' = ${target.code}
+            AND item->>'outcome' IN (${bookingOutcome.enum.created}, ${bookingOutcome.enum.updated})
+        )`,
+      ),
+    )
+    .limit(1);
+  return Boolean(receipt);
+}
+
 async function prepareShopReplay(
   tx: Database,
   actor: ActorContext,
@@ -538,7 +700,7 @@ async function prepareShopReplay(
         linkedPurchaseId: shopOrder.linkedPurchaseId,
         financialChecksum: shopOrder.financialChecksum,
       },
-      livePurchaseId: purchase.id,
+      livePurchase: { id: purchase.id, code: purchase.shortcode },
     })
     .from(shopOrder)
     .leftJoin(
@@ -553,9 +715,18 @@ async function prepareShopReplay(
       ),
     );
   const previous = prior?.order;
-  if (previous?.linkedPurchaseId && !prior?.livePurchaseId) {
-    // Keep the broken link visible in Work. A source refresh cannot undo
-    // deletion, reassign aliases or book the order a second time.
+  const held =
+    prior?.livePurchase && row.financialChecksum
+      ? await hasHeldShopFinancialReview(
+          tx,
+          ledgerPartyId,
+          row.shopOrderId,
+          prior.livePurchase.id,
+          row.financialChecksum,
+        )
+      : false;
+  if (previous?.linkedPurchaseId && (!prior?.livePurchase || held)) {
+    // Keep the broken link or pending financial review visible in Work.
     await assertActiveShopRun(tx, actor, ledgerPartyId, runId);
     const lastSyncedAt = new Date();
     const shortcode = parseShortcodeFor("shopOrder", previous.shortcode);
@@ -566,38 +737,168 @@ async function prepareShopReplay(
         // A changed total has not been reconciled. A later restore must
         // take the full booking path even if the next payload is identical.
         financialChecksum:
-          previous.financialChecksum === row.financialChecksum
+          !held && previous.financialChecksum === row.financialChecksum
             ? row.financialChecksum
             : null,
         lastSyncedAt,
       })
       .where(eq(shopOrder.id, previous.id));
-    // Detached parcels still receive scans without assigning items or a purchase.
-    for (const capture of shopShipmentCaptures(
-      row.rawPayload,
-      lastSyncedAt,
-      shortcode,
-    )) {
-      await withTransactionDatabase(tx, (sp) =>
-        recordShipmentEvidence(
-          sp,
-          { ...capture, purchaseId: null },
-          actorInRun(actor, runId),
-        ),
-      ).catch((error) => {
-        if (!isRecoverableShopOrderRefusal(error)) throw error;
-      });
-    }
-    await auditShopOrderIntake(
+    // Shipment evidence can advance independently of the financial hold.
+    await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
-      previous.id,
+      previous,
+      row,
+      lastSyncedAt,
     );
-    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { sourceOnly: true, id: previous.id, shortcode } as const;
   }
+  // Older rows could stamp a payload checksum before booking or convergence.
+  if (
+    previous &&
+    prior?.livePurchase &&
+    row.financialChecksum &&
+    previous.financialChecksum === row.financialChecksum &&
+    !(await hasAcceptedShopBooking(
+      tx,
+      ledgerPartyId,
+      row.shopOrderId,
+      row.financialChecksum,
+      {
+        id: prior.livePurchase.id,
+        code: parseShortcodeFor("purchase", prior.livePurchase.code),
+        shopOrderId: previous.id,
+      },
+    ))
+  ) {
+    return {
+      sourceOnly: false,
+      previous: { ...previous, financialChecksum: null },
+    } as const;
+  }
   return { sourceOnly: false, previous } as const;
+}
+
+async function shopOrderReplayValues(
+  tx: Database,
+  { row, candidate }: MappedShopOrder,
+  previous: Awaited<ReturnType<typeof prepareShopReplay>>["previous"],
+  vendorId: Awaited<ReturnType<typeof orderVendor>>,
+  ledgerPartyId: LedgerPartyId,
+) {
+  const linkedPurchaseId =
+    (row.source === "email"
+      ? await resolveEmailShopPurchase(tx, row, vendorId, ledgerPartyId)
+      : null) ??
+    previous?.linkedPurchaseId ??
+    (previous
+      ? await findPurchaseForShopOrderViaShipment(tx, {
+          id: previous.id,
+          ledgerPartyId,
+          vendorId,
+        })
+      : null);
+  const unchangedPurchaseId =
+    linkedPurchaseId === previous?.linkedPurchaseId &&
+    previous?.financialChecksum === row.financialChecksum
+      ? linkedPurchaseId
+      : null;
+  return {
+    unchangedPurchaseId,
+    values: {
+      ...row,
+      ledgerPartyId,
+      vendorId,
+      linkedPurchaseId,
+      // Booking reads this checksum as part of its purchaser proof. It stays
+      // inside this transaction until booking succeeds or the hold clears it.
+      financialChecksum:
+        (candidate && vendorId) || unchangedPurchaseId
+          ? row.financialChecksum
+          : null,
+      lastSyncedAt: new Date(),
+    },
+  };
+}
+
+async function shopBookingAliasOwner(
+  tx: Database,
+  aliases: NonNullable<MappedShopOrder["candidate"]>["orderAliases"],
+  linkedPurchaseId: PurchaseId | null | undefined,
+) {
+  const owner = await purchaseForOrderAliases(tx, aliases);
+  if (owner && linkedPurchaseId && owner !== linkedPurchaseId)
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Shop order identifiers belong to a different Purchase than its current link.",
+    );
+  return owner;
+}
+
+async function recordAcceptedShopBooking(
+  tx: Database,
+  actor: ActorContext,
+  saved: Pick<
+    typeof shopOrder.$inferSelect,
+    "id" | "shopOrderId" | "ledgerPartyId"
+  >,
+  purchaseId: PurchaseId,
+  checksum: string,
+) {
+  if (
+    await hasHeldShopFinancialReview(
+      tx,
+      saved.ledgerPartyId,
+      saved.shopOrderId,
+      purchaseId,
+      checksum,
+    )
+  )
+    return;
+  await logAuditEntry(tx, actor, {
+    entityKind: "shopOrder",
+    entityId: saved.id,
+    action: "update",
+    changes: { acceptedBooking: { from: null, to: { purchaseId, checksum } } },
+  });
+}
+
+async function assertShopIntakeIdentity(
+  tx: Database,
+  { row, candidate }: MappedShopOrder,
+  linkedPurchaseId: PurchaseId | null,
+) {
+  if (
+    await shopIdentityConflict(
+      tx,
+      row,
+      linkedPurchaseId,
+      Boolean(candidate) || row.source === "email",
+    )
+  )
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Shop order identity conflicts with its existing associations.",
+    );
+}
+
+async function assertResolvedShopIdentity(
+  tx: Database,
+  row: MappedShopOrder["row"],
+  linkedPurchaseId: PurchaseId | null,
+  previousPurchaseId: PurchaseId | null | undefined,
+) {
+  if (
+    row.source !== "email" &&
+    (!linkedPurchaseId || linkedPurchaseId === previousPurchaseId)
+  )
+    return;
+  if (await shopIdentityConflict(tx, row, linkedPurchaseId))
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Resolved Purchase conflicts with Shop order identity.",
+    );
 }
 
 export function intakeShopOrder(
@@ -622,26 +923,25 @@ export function intakeShopOrder(
     );
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
+    await assertShopIntakeIdentity(
+      tx,
+      mapped,
+      previous?.linkedPurchaseId ?? null,
+    );
     const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
-    const linkedPurchaseId =
-      (row.source === "email"
-        ? await resolveEmailShopPurchase(tx, row, vendorId, ledgerPartyId)
-        : null) ??
-      previous?.linkedPurchaseId ??
-      (previous
-        ? await findPurchaseForShopOrderViaShipment(tx, {
-            id: previous.id,
-            ledgerPartyId,
-            vendorId,
-          })
-        : null);
-    const values = {
-      ...row,
-      ledgerPartyId,
+    const { unchangedPurchaseId, values } = await shopOrderReplayValues(
+      tx,
+      mapped,
+      previous,
       vendorId,
-      linkedPurchaseId,
-      lastSyncedAt: new Date(),
-    };
+      ledgerPartyId,
+    );
+    await assertResolvedShopIdentity(
+      tx,
+      row,
+      values.linkedPurchaseId,
+      previous?.linkedPurchaseId,
+    );
     const saved = previous
       ? (
           await q
@@ -654,22 +954,30 @@ export function intakeShopOrder(
     let shipmentPurchaseId = saved.linkedPurchaseId;
     let aliasesRetainedFor: PurchaseId | null = null;
     const checksum = row.financialChecksum;
+    if (candidate && checksum && !vendorId && !unchangedPurchaseId) {
+      await finishUnresolvedShopOrder(
+        tx,
+        actorInRun(actor, runId),
+        previous,
+        saved,
+        row,
+        values.lastSyncedAt,
+      );
+      return { purchaseId: null };
+    }
     if (candidate && checksum && vendorId) {
-      if (
-        previous?.financialChecksum === checksum &&
-        previous.linkedPurchaseId
-      ) {
+      if (unchangedPurchaseId) {
         await retainOrderAliases(
           tx,
-          previous.linkedPurchaseId,
+          unchangedPurchaseId,
           candidate.orderAliases,
         );
-        aliasesRetainedFor = previous.linkedPurchaseId;
+        aliasesRetainedFor = unchangedPurchaseId;
         await healUnlinkedShopLines(
           tx,
           actorInRun(actor, runId),
           vendorId,
-          previous.linkedPurchaseId,
+          unchangedPurchaseId,
           candidate,
         );
       } else {
@@ -678,6 +986,11 @@ export function intakeShopOrder(
           .from(vendor)
           .where(and(notDeleted(vendor), eq(vendor.id, vendorId)));
         if (!seller) throw new Error("Shop seller is no longer available.");
+        const aliasOwner = await shopBookingAliasOwner(
+          tx,
+          candidate.orderAliases,
+          previous?.linkedPurchaseId,
+        );
         // A priced upgrade can arrive after deletion removed the order aliases.
         // Keep the existing target subject to the normal booking conflict checks.
         const existingTarget = await liveShopTarget(
@@ -687,9 +1000,7 @@ export function intakeShopOrder(
           ledgerPartyId,
         );
         const legacyMatch =
-          existingTarget ||
-          candidate.orderId ||
-          (await purchaseForOrderAliases(tx, candidate.orderAliases))
+          existingTarget || candidate.orderId || aliasOwner
             ? null
             : await legacyMailPurchase(tx, row, vendorId, ledgerPartyId);
         const matchedOrderId =
@@ -724,7 +1035,7 @@ export function intakeShopOrder(
             ]),
           )
         ).slice(0, 16);
-        const code = await bookConnectedOrder(tx, actor, runId, {
+        const booking = await bookConnectedOrder(tx, actor, runId, {
           stableOrderId: `${id}:${bookingHintDigest}`,
           itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
           vendorId: parseShortcodeFor("vendor", seller.shortcode),
@@ -741,29 +1052,40 @@ export function intakeShopOrder(
           primaryDocumentImageId: null,
           screenshotImageId: null,
         });
-        const resolvedCode = code ?? targetPurchaseId;
-        if (resolvedCode) {
-          shipmentPurchaseId = await resolveOrThrow(
+        if (booking?.outcome === "conflict" || !booking?.purchaseId) {
+          await q
+            .update(shopOrder)
+            .set({
+              linkedPurchaseId: previous?.linkedPurchaseId ?? null,
+              financialChecksum: null,
+            })
+            .where(eq(shopOrder.id, saved.id));
+          await finishUnresolvedShopOrder(
             tx,
-            "purchase",
-            resolvedCode,
+            actorInRun(actor, runId),
+            previous,
+            saved,
+            row,
+            values.lastSyncedAt,
           );
-          await q
-            .update(shopOrder)
-            .set({
-              linkedPurchaseId: shipmentPurchaseId,
-            })
-            .where(eq(shopOrder.id, saved.id));
-        } else if (legacyMatch) {
-          shipmentPurchaseId = legacyMatch.id;
-          await retainOrderAliases(tx, legacyMatch.id, candidate.orderAliases);
-          await q
-            .update(shopOrder)
-            .set({
-              linkedPurchaseId: legacyMatch.id,
-            })
-            .where(eq(shopOrder.id, saved.id));
+          return { purchaseId: null };
         }
+        shipmentPurchaseId = await resolveOrThrow(
+          tx,
+          "purchase",
+          booking.purchaseId,
+        );
+        await q
+          .update(shopOrder)
+          .set({ linkedPurchaseId: shipmentPurchaseId })
+          .where(eq(shopOrder.id, saved.id));
+        await recordAcceptedShopBooking(
+          tx,
+          actorInRun(actor, runId),
+          saved,
+          shipmentPurchaseId,
+          checksum,
+        );
       }
     }
     const captures = shopShipmentCaptures(
@@ -771,6 +1093,9 @@ export function intakeShopOrder(
       values.lastSyncedAt,
       parseShortcodeFor("shopOrder", saved.shortcode),
     );
+    const detachedItems: Array<
+      Omit<Parameters<typeof attachShopParcelItems>[1], "purchaseId">
+    > = [];
     if (captures.length) {
       const parcelItems = shopShipmentLineItems(row.rawPayload);
       let currentPurchaseId = shipmentPurchaseId;
@@ -790,18 +1115,18 @@ export function intakeShopOrder(
           actorInRun(actor, runId),
         );
         const items = parcelItems.get(capture.source.trackingNumber);
-        if (items?.length)
-          for (const code of recorded.shipmentIds)
-            await attachShopParcelItems(
+        if (items?.length) {
+          for (const code of recorded.shipmentIds) {
+            const parcel = { shipmentCode: code, items };
+            const attached = await attachShopParcelItems(
               tx,
-              {
-                shipmentCode: code,
-                purchaseId: currentPurchaseId,
-                items,
-              },
+              { ...parcel, purchaseId: currentPurchaseId },
               actorInRun(actor, runId),
               saved.shortcode,
             );
+            if (!attached && !currentPurchaseId) detachedItems.push(parcel);
+          }
+        }
         if (!currentPurchaseId) {
           const [refreshed] = await q
             .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })
@@ -832,6 +1157,17 @@ export function intakeShopOrder(
       }
     }
     if (shipmentPurchaseId) {
+      // A previously purchased parcel rejects attachments under a null
+      // purchase. Try again now that the Shop order has converged.
+      for (const items of detachedItems) {
+        await attachShopParcelItems(
+          tx,
+          { ...items, purchaseId: shipmentPurchaseId },
+          actorInRun(actor, runId),
+          saved.shortcode,
+        );
+      }
+
       // Index Shop's identities on whichever Purchase this order converged
       // onto. The replay's strict check already retained matching aliases.
       const aliases = shopifyOrderAliases(row).filter(
@@ -953,14 +1289,12 @@ export function retainUnresolvedShopOrder(
       ledgerPartyId,
       vendorId: previous?.vendorId ?? null,
       linkedPurchaseId: previous?.linkedPurchaseId ?? null,
-      // On a still-linked Purchase, never stamp a changed checksum as
-      // reconciled when booking rolled back, or the next identical payload
-      // would skip booking.
-      financialChecksum: previous?.linkedPurchaseId
-        ? previous.financialChecksum === row.financialChecksum
+      // Retain a checksum only when it already belongs to the linked booking.
+      financialChecksum:
+        previous?.linkedPurchaseId &&
+        previous.financialChecksum === row.financialChecksum
           ? row.financialChecksum
-          : null
-        : row.financialChecksum,
+          : null,
       lastSyncedAt,
     };
     const saved = previous
@@ -972,32 +1306,72 @@ export function retainUnresolvedShopOrder(
             .returning()
         )[0]!
       : await insertWithShortcode(tx, "shopOrder", values);
-    const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
-    const captures = shopShipmentCaptures(
-      row.rawPayload,
-      lastSyncedAt,
-      shortcode,
-    );
-    for (const capture of captures) {
-      await withTransactionDatabase(tx, (sp) =>
-        recordShipmentEvidence(
-          sp,
-          { ...capture, purchaseId: null },
-          actorInRun(actor, runId),
-        ),
-      ).catch((error) => {
-        if (!isRecoverableShopOrderRefusal(error)) throw error;
-      });
-    }
-    await auditShopOrderIntake(
+    const shortcode = await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
-      saved.id,
+      saved,
+      row,
+      lastSyncedAt,
     );
-    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { id: saved.id, shortcode };
   });
+}
+
+async function finishUnresolvedShopOrder(
+  tx: Database,
+  actor: ActorContext,
+  previous: Parameters<typeof auditShopOrderIntake>[2],
+  saved: Pick<typeof shopOrder.$inferSelect, "id" | "shortcode">,
+  row: MappedShopOrder["row"],
+  lastSyncedAt: Date,
+) {
+  const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
+  // Financial refusal alone does not invalidate parcel evidence. Conflicting
+  // order identities do: only a previously established source-package binding
+  // may receive more scans until the identity is reconciled.
+  for (const capture of shopShipmentCaptures(
+    row.rawPayload,
+    lastSyncedAt,
+    shortcode,
+  )) {
+    const [linkedOrder] = await getDb(tx)
+      .select({ purchaseId: shopOrder.linkedPurchaseId })
+      .from(shopOrder)
+      .where(eq(shopOrder.id, saved.id));
+    if (
+      (await shopIdentityConflict(tx, row, linkedOrder?.purchaseId ?? null)) &&
+      !(await hasShopParcelBinding(
+        tx,
+        shortcode,
+        capture.source.trackingNumber,
+        linkedOrder?.purchaseId ?? null,
+      ))
+    )
+      continue;
+    await withTransactionDatabase(tx, async (sp) => {
+      const [linked] = await getDb(sp)
+        .select({ code: purchase.shortcode })
+        .from(shopOrder)
+        .innerJoin(
+          purchase,
+          and(
+            eq(purchase.id, shopOrder.linkedPurchaseId),
+            notDeleted(purchase),
+          ),
+        )
+        .where(and(eq(shopOrder.id, saved.id), notDeleted(shopOrder)));
+      const purchaseId = linked
+        ? parseShortcodeFor("purchase", linked.code)
+        : null;
+      return recordShipmentEvidence(sp, { ...capture, purchaseId }, actor);
+    }).catch((error) => {
+      if (!isRecoverableShopOrderRefusal(error)) throw error;
+    });
+  }
+  await auditShopOrderIntake(tx, actor, previous, saved.id);
+  await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+  return shortcode;
 }
 
 const storedShopOrderPayload = z.record(z.string(), z.json());
@@ -1028,7 +1402,7 @@ export async function reintakeUnlinkedShopifyOrders(
           eq(shopOrder.ledgerPartyId, ledgerPartyId),
           eq(shopOrder.source, "shopify"),
           isNull(shopOrder.linkedPurchaseId),
-          isNotNull(shopOrder.financialChecksum),
+          sql`${shopOrder.rawPayload}->'line_items'->0 IS NOT NULL`,
           excludeShopOrderIds?.size
             ? notInArray(shopOrder.shopOrderId, [...excludeShopOrderIds])
             : undefined,
@@ -1056,13 +1430,20 @@ export async function reintakeUnlinkedShopifyOrders(
         mapped.row.shopOrderId !== order.shopOrderId
       )
         continue;
-      const vendorId = await orderVendor(tx, mapped.row, {
-        matchedVendorId: order.vendorId ?? undefined,
-      });
-      if (!vendorId) continue;
-      const outcome = await withTransactionDatabase(tx, (sp) =>
-        intakeShopOrder(sp, actor, ledgerPartyId, runId, mapped, vendorId),
-      ).catch((error) => {
+      const outcome = await withTransactionDatabase(tx, async (sp) => {
+        const vendorId = await orderVendor(sp, mapped.row, {
+          matchedVendorId: order.vendorId ?? undefined,
+        });
+        if (!vendorId) return null;
+        return intakeShopOrder(
+          sp,
+          actor,
+          ledgerPartyId,
+          runId,
+          mapped,
+          vendorId,
+        );
+      }).catch((error) => {
         if (!isRecoverableShopOrderRefusal(error)) throw error;
         return null;
       });

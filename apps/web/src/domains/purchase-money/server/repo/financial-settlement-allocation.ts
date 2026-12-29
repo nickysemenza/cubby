@@ -157,6 +157,12 @@ export async function applyFinancialSettlementAllocation(
           "Settlement allocations changed after this proposal. Review the current graph before saving; your draft has not been applied.",
         );
       if (actor.agentId?.startsWith("pi:")) {
+        if (input.allocations.length !== 1)
+          throw createAppError(
+            "MACHINERY_DECISION_NOT_OFFERED",
+            "The settlement owner requires exactly one proposed allocation.",
+          );
+        const [proposed] = input.allocations;
         const result = await convergeFinancialEvidence(
           txDb,
           { transactionId: input.transactionId },
@@ -166,8 +172,8 @@ export async function applyFinancialSettlementAllocation(
         if (
           result.status === "review_required" ||
           allocations.length !== 1 ||
-          allocations[0]?.purchaseId !== input.allocations[0]?.purchaseId ||
-          allocations[0]?.amount !== input.allocations[0]?.amount
+          allocations[0]?.purchaseId !== proposed!.purchaseId ||
+          allocations[0]?.amount !== proposed!.amount
         )
           throw createAppError(
             "MACHINERY_DECISION_NOT_OFFERED",

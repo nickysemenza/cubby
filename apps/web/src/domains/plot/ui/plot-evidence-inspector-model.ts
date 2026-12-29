@@ -813,7 +813,7 @@ export function inferExpenseRowsFilters(
   series: PlotSeriesOut,
   siblings: readonly PlotSeriesOut[] | undefined,
   explicitFilters?: ResolvedSeriesRequestFilters,
-): PlotExpenseRowsFilters {
+): PlotExpenseRowsFilters | null {
   if (explicitFilters) {
     const candidate: Record<string, unknown> = {};
     if (explicitFilters.spendingCategoryParent !== undefined) {
@@ -852,7 +852,7 @@ export function inferExpenseRowsFilters(
     }
     if (Object.keys(candidate).length === 0) return undefined;
     const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success ? parsed.data : null;
   }
 
   const sameRequest = siblings?.filter(
@@ -935,7 +935,7 @@ export function inferExpenseRowsFilters(
 
   if (Object.keys(candidate).length === 0) return undefined;
   const parsed = plotExpenseRowsFiltersSchema.safeParse(candidate);
-  return parsed.success ? parsed.data : undefined;
+  return parsed.success ? parsed.data : null;
 }
 
 function resolveShipmentCarrierScope(
@@ -1082,6 +1082,14 @@ export function resolvePlotEvidencePlan(
       siblingSeries,
       requestFilters,
     );
+    if (scopeFilters === null) {
+      return {
+        kind: "unavailable",
+        timeBasis,
+        reason:
+          "The expense filters for this selection could not be verified. Reopen it from an updated report to inspect exact contributions.",
+      };
+    }
 
     const useServerBucket = Boolean(
       !isCumulative && bucket && granularity && windowRange,

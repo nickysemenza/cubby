@@ -21,6 +21,7 @@ import { eq, getTableColumns } from "drizzle-orm";
 import { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
+import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import { verifyMemberSessionRun } from "~/domains/run/server/repo/member-session";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { decodeBase64UrlText, encodeBase64Url } from "~/lib/base64";
@@ -87,6 +88,10 @@ async function researchTarget(db: Database, target: FieldTarget) {
   if (!plan || !field || financeReviewContext(target.entity, target.field))
     throw refused(
       `Cubby does not fill ${target.entity}.${target.field}; write it with entity.update and keep the sources in notes.`,
+    );
+  if (isGarmentDecisionField(plan.entity, field.key))
+    throw refused(
+      `Cubby fills ${plan.entity}.${field.key} from garment photos. Edit the field directly to record a member decision.`,
     );
   const recordId = await resolveLiveShortcode(db, target.id, plan.entity);
   if (!recordId) throw refused(`${target.id} was not found.`);
@@ -309,14 +314,14 @@ export async function recordFieldResearch(
     return { status };
   });
   // The record's `fields` job applies the research under ADR 0028's rules.
-  if (outcome.status === "recorded")
-    await enqueueBackgroundJob({
-      version: BACKGROUND_JOB_MESSAGE_VERSION,
-      kind: "field_fill",
-      entity: plan.entity,
-      recordId,
-      fields: [field.key],
-      ...(sessionId ? { runId: sessionId } : {}),
-    });
+  // An existing answer may have committed before the earlier send failed.
+  await enqueueBackgroundJob({
+    version: BACKGROUND_JOB_MESSAGE_VERSION,
+    kind: "field_fill",
+    entity: plan.entity,
+    recordId,
+    fields: [field.key],
+    ...(sessionId ? { runId: sessionId } : {}),
+  });
   return outcome;
 }

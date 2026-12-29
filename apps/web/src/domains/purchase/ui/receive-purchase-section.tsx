@@ -1,6 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { useQuery } from "@tanstack/react-query";
 import { useState, type FC } from "react";
 
 import { ReceiveExpenseDialog } from "~/domains/expense/ui/receive-expense-dialog";
@@ -11,7 +10,7 @@ import {
   type DetailSlotComponent,
   useReportSectionLoad,
 } from "~/entity/entity-detail/detail-slots";
-import { entityListFor } from "~/entity/entity-list";
+import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
@@ -31,21 +30,19 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
   record: purchase,
   place,
 }) => {
-  const lines = useQuery(
-    entityListFor("expense").queryOptions({
-      filters: { purchaseId: purchase.id },
-      pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
-    }),
-  );
+  const lines = useAllEntityRecords("expense", {
+    filters: { purchaseId: purchase.id, productPresenceFilter: "has" },
+    pagination: { pageIndex: 0, pageSize: PAGE_SIZE },
+  });
   const [receiving, setReceiving] = useState<ExpenseOut | null>(null);
-  const receivable = lines.data?.items.filter((line) =>
+  const receivable = lines.records.filter((line) =>
     fieldValueOf(line.fields.productId),
   );
   useReportSectionLoad(
     place,
-    lines.isPending
+    lines.isLoading
       ? { state: "pending" }
-      : lines.isError
+      : lines.error
         ? {
             state: "error",
             error: lines.error,
@@ -57,8 +54,8 @@ export const PurchaseReceiving: DetailSlotComponent<"purchase"> = ({
             summary: `${countLabel(receivable?.length ?? 0, "line")} with a product`,
           },
   );
-  if (lines.isPending) return <LoadingLine label="Loading lines…" />;
-  if (lines.isError) return <QueryError query={lines} title="purchase lines" />;
+  if (lines.isLoading) return <LoadingLine label="Loading lines…" />;
+  if (lines.error) return <QueryError query={lines} title="purchase lines" />;
   if (!receivable?.length)
     return (
       <EmptyState size="inline">

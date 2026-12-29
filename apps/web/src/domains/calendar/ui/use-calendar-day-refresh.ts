@@ -84,7 +84,8 @@ export function refreshCalendarDay(queryClient: QueryClient, today: string) {
     if (
       !read ||
       hashKey(read.nextKey) === query.queryHash ||
-      queryClient.getQueryData(read.nextKey) !== undefined
+      (queryClient.getQueryState(read.nextKey)?.dataUpdatedAt ?? -1) >=
+        query.state.dataUpdatedAt
     )
       continue;
     queryClient.setQueryData(read.nextKey, query.state.data, {

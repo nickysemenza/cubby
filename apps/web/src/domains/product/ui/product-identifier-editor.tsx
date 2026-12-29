@@ -171,35 +171,84 @@ function StoreIdentifierFields({ form, path }: { form: Form; path: string }) {
 type LookupState = {
   /** The entry field or the row that asked. */
   target: string;
+  barcode: string;
   message: string;
   failed: boolean;
   image: { url: string; barcode: string } | null;
 };
 
-function useIdentifierLookup(form: Form) {
+function useIdentifierLookup(
+  form: Form,
+  readBarcode: (target: string) => string | null,
+) {
   const brands = useProductBrandIngress();
   const [pending, setPending] = useState<string | null>(null);
   const [state, setState] = useState<LookupState | null>(null);
+  const active = useRef<{ target: string; barcode: string } | null>(null);
+
+  // Retire results when an edit, removal or form reset changes the target.
+  useEffect(() => {
+    if (
+      active.current &&
+      readBarcode(active.current.target) !== active.current.barcode
+    )
+      active.current = null;
+    if (state && readBarcode(state.target) !== state.barcode) setState(null);
+  }, [readBarcode, state]);
+  useEffect(
+    () => () => {
+      active.current = null;
+    },
+    [],
+  );
+
   const lookup = async (target: string, barcode: string) => {
+    const request = { target, barcode };
+    active.current = request;
+    const isCurrent = () =>
+      active.current === request && readBarcode(target) === barcode;
     setPending(target);
     setState(null);
     const settle = (
       message: string,
       failed = false,
       image: LookupState["image"] = null,
-    ) => setState({ target, message, failed, image });
+    ) => {
+      if (isCurrent()) setState({ target, barcode, message, failed, image });
+    };
     try {
+      // Hold the autofill together until brand resolution finishes. The
+      // shared lookup still reads the live draft, and a stale target cannot
+      // start a brand resolution that may create a Vendor.
+      const writes: Parameters<Form["setValue"]>[] = [];
       const answer = await applyBarcodeLookup({
-        form,
-        brands,
+        form: {
+          ...form,
+          setValue: (...write) => {
+            writes.push(write);
+          },
+        },
+        brands: {
+          ...brands,
+          resolve: async (name) => (isCurrent() ? brands.resolve(name) : null),
+        },
         barcode,
         keepExisting: true,
       });
+      if (!isCurrent()) return;
       if (!answer) {
         settle("No match found. Keep the barcode or try another number.");
         return;
       }
-      const { result, filled, brandError } = answer;
+      const { result, brandError } = answer;
+      const filled: string[] = [];
+      for (const [key, value, options] of writes) {
+        const values = form.getValues();
+        if (key in values && (values[key] == null || values[key] === "")) {
+          form.setValue(key, value, options);
+          filled.push(key === "brandId" ? "brand" : key);
+        }
+      }
       settle(
         [
           `Found “${result.name}”.`,
@@ -219,10 +268,18 @@ function useIdentifierLookup(form: Form) {
         true,
       );
     } finally {
+      active.current = null;
       setPending(null);
     }
   };
-  return { lookup, pending, state, clear: () => setState(null) };
+  return { lookup, pending, state };
+}
+
+function rowLookupBarcode(row: IdentifierRow) {
+  if (!row.value || row.value.kind !== GTIN_KIND) return null;
+  const code = textOf.parse(row.value.externalId);
+  // The provider indexes the printed width of a stored GTIN-14.
+  return code === row.baseline?.externalId ? displayGtin(code) : code;
 }
 
 /**
@@ -310,7 +367,15 @@ export function ProductIdentifierEditor({
     message: string;
   } | null>(null);
   const [storeOpen, setStoreOpen] = useState(false);
-  const { lookup, pending, state: found, clear } = useIdentifierLookup(form);
+  const {
+    lookup,
+    pending,
+    state: found,
+  } = useIdentifierLookup(form, (target) => {
+    if (target === "entry") return textOf.parse(form.getValues(barcodePath));
+    const row = readRows().find(({ localKey }) => localKey === target);
+    return row ? rowLookupBarcode(row) : null;
+  });
 
   // An action can replace the button that had focus; hand it to the successor.
   const nextFocus = useRef<string | null>(null);
@@ -401,7 +466,6 @@ export function ProductIdentifierEditor({
       setEntryRefusal({ text: barcodeEntry, message: problem.message });
       return;
     }
-    if (found?.target === "entry") clear();
     form.setValue(barcodePath, undefined, { shouldDirty: true });
   };
   const addStoreIdentifier = () => {
@@ -464,10 +528,10 @@ export function ProductIdentifierEditor({
       Lookup
     </Button>
   );
-  const lookupResult = (target: string) => (
+  const lookupResult = (target: string, barcode: string) => (
     <output className="block text-xs break-words">
       {pending === target ? "Looking up…" : null}
-      {found?.target === target ? (
+      {found?.target === target && found.barcode === barcode ? (
         <>
           <span className={found.failed ? "text-destructive" : undefined}>
             {found.message}
@@ -538,6 +602,7 @@ export function ProductIdentifierEditor({
     const noun = `${label} ${code}`;
     const primary = isPrimaryRow(rows, row, creating);
     const codeText = textOf.parse(row.value.externalId);
+    const lookupBarcode = rowLookupBarcode(row);
     const toggleEditing = () => {
       touch(key);
       if (!editing) patchRow(key, { replacing: true });
@@ -558,15 +623,8 @@ export function ProductIdentifierEditor({
               ? " on save"
               : null}
           </span>
-          {barcode
-            ? lookupButton(
-                key,
-                // A stored GTIN-14 goes back to its printed width.
-                saved && codeText === row.baseline?.externalId
-                  ? displayGtin(codeText)
-                  : codeText,
-                `Lookup ${noun}`,
-              )
+          {lookupBarcode !== null
+            ? lookupButton(key, lookupBarcode, `Lookup ${noun}`)
             : null}
         </div>
         {editing ? (
@@ -672,7 +730,7 @@ export function ProductIdentifierEditor({
             Remove
           </Button>
         </div>
-        {barcode ? lookupResult(key) : null}
+        {lookupBarcode !== null ? lookupResult(key, lookupBarcode) : null}
       </li>
     );
   };
@@ -746,7 +804,7 @@ export function ProductIdentifierEditor({
             </Button>
           </div>
         </FormFieldGroup>
-        {lookupResult("entry")}
+        {lookupResult("entry", barcodeEntry)}
         {renderRows(true)}
       </fieldset>
       <fieldset className="min-w-0 space-y-2">

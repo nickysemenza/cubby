@@ -708,6 +708,75 @@ describe("planOrderSettlementSet", () => {
     });
   });
 
+  it("does not use a fallback date to prove two distinct billing events", () => {
+    const order = {
+      ...baseInput().order,
+      orderTotalMinor: 4_000n,
+      remainingCapacityMinor: 4_000n,
+      billedUnitsByAmountMinor: undefined,
+      payments: [
+        leg(0, 2_000n, {
+          chargedAt: day("2026-06-01"),
+          hasExplicitChargedAt: false,
+        }),
+        leg(1, 2_000n, {
+          chargedAt: day("2026-06-10"),
+          hasExplicitChargedAt: true,
+        }),
+      ],
+    };
+    const candidates = [
+      charge("tx-first", 2_000n),
+      charge("tx-second", 2_000n, {
+        occurredAt: day("2026-06-10"),
+        accountId: "another-card",
+      }),
+    ];
+    expect(planOrderSettlementSet({ order, candidates })).toMatchObject({
+      kind: "incomplete",
+      reason: "missing_distinct_unit_evidence",
+    });
+    expect(
+      planOrderSettlementSet({
+        order: {
+          ...order,
+          payments: order.payments.map((payment) => ({
+            ...payment,
+            hasExplicitChargedAt: true,
+          })),
+        },
+        candidates,
+      }).kind,
+    ).toBe("proved");
+  });
+
+  it("holds when two distinct stored-value legs compete for the same eligible posting", () => {
+    const order = {
+      ...baseInput().order,
+      orderTotalMinor: 4_000n,
+      remainingCapacityMinor: 4_000n,
+      payments: [
+        leg(0, 2_000n, { tender: "stored_value", cardLastFour: "1234" }),
+        leg(1, 2_000n, { tender: "stored_value", cardLastFour: "5678" }),
+      ],
+    };
+    const matching = charge("tx-matching", 2_000n, {
+      storedValue: true,
+      cardLastFours: ["1234", "5678"],
+    });
+    const unrelated = charge("tx-unrelated", 2_000n, {
+      storedValue: true,
+      cardLastFours: ["9999"],
+    });
+    expect(
+      planOrderSettlementSet({ order, candidates: [unrelated, matching] }),
+    ).toEqual({
+      kind: "ambiguous",
+      reason: "multiple_matching_assignments",
+      candidateTransactionIds: ["tx-matching"],
+    });
+  });
+
   it("handles mixed stored value + multi-card tenders and previously settled allocations", () => {
     // Unbacked stored value ($20) + 2 card charges ($50 + $30) = $100
     const unbackedStored = planOrderSettlementSet({

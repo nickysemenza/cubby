@@ -616,3 +616,243 @@ fn no_silent_underbuy_invariant_holds_for_package_rounding_and_checkout_cost() {
     );
     assert!((chk - 6.0 * 2.19).abs() < 1e-6);
 }
+
+fn plus_extra_quantity(base: Value, extra: Value) -> Value {
+    json!({
+        "kind": "measured",
+        "value": {
+            "equivalents": [{"terms": [{"measure": base}]}],
+            "plus_extra": {"text": "plus extra", "amount": {"terms": [{"measure": extra}]}}
+        }
+    })
+}
+
+#[test]
+fn additive_subrecipe_amount_scales_needs_cost_and_tree_together() {
+    let quantity = plus_extra_quantity(
+        json!({"value": 200.0, "unit": "g"}),
+        json!({"value": 1.0, "unit": "cup"}),
+    );
+    let recipe_yield = json!({"value":400.0,"unit":"g"});
+    let equivalents = json!([{"value":2.0,"unit":"cup"}]);
+    let recipes = json!([
+        {"id":"parent","rows":[{"id":"sub","kind":"recipe","target_id":"child","name":"sauce","quantity":quantity}]},
+        {"id":"child","recipe_yield":recipe_yield,"recipe_yield_equivalents":equivalents,
+         "rows":[{"id":"leaf","kind":"ingredient","target_id":"ing-leaf","name":"flour","amounts":[{"value":100.0,"unit":"g"}]}]}
+    ]);
+    let need = expand(
+        json!([{"recipe_id":"parent","scale":1.0,"line_index":0}]),
+        &recipes,
+    );
+    assert!(need.blocked.is_empty());
+    assert_eq!(need.needs.len(), 1);
+    assert_eq!(need.needs[0].amount.as_ref().unwrap().value, 100.0);
+
+    let tree = recipebridge::recipe_yield_fraction(serde_json::from_value(json!({
+        "quantity": quantity, "recipe_yield": recipe_yield, "recipe_yield_equivalents": equivalents,
+    })).unwrap());
+    assert_eq!(tree.fraction, Some(1.0));
+
+    let priced_leaf = priced(
+        "leaf",
+        4.0,
+        &[
+            ((1.0, "each"), (100.0, "g")),
+            ((100.0, "g"), (300.0, "kcal")),
+        ],
+    );
+    let result = cost("parent", json!([priced_leaf]), &recipes);
+    assert!((result.price - 4.0).abs() < 1e-6);
+    assert!(
+        (result.weight - 400.0).abs() < 1e-6,
+        "declared cooked weight: {}",
+        result.weight
+    );
+    let WNutrientsResult::Ok(nutrients) = &result.rows[0].nutrients else {
+        panic!("expected calories")
+    };
+    assert_eq!(nutrients.entries[0].value, 300.0);
+}
+
+#[test]
+fn an_expanded_alternate_moves_every_part_of_a_line_in_one_split() {
+    use recipebridge::WAvailabilityAlternate;
+
+    let recipes = json!([{"id":"root","rows":[
+        {"id":"selectable","kind":"ingredient","target_id":"flour","name":"flour",
+         "modifier":"chopped",
+         "quantity":plus_extra_quantity(json!({"value":200.0,"unit":"g"}), json!({"value":2.0,"unit":"tbsp"})),
+         "options":[{"kind":"ingredient","target_id":"starch","name":"starch","amounts":[{"value":100.0,"unit":"g"}]}]},
+        {"id":"fixed","kind":"ingredient","target_id":"flour","name":"flour","amounts":[{"value":20.0,"unit":"g"}]}
+    ]}]);
+    let expanded = expand(
+        json!([{"recipe_id":"root","scale":1.0,"line_index":0}]),
+        &recipes,
+    );
+    assert_eq!(expanded.needs.len(), 3);
+    assert_eq!(
+        serde_json::to_value(expanded.needs[0].density_qualifier).unwrap(),
+        "chopped"
+    );
+    let to_need = |amount, line_index| WAvailabilityNeed {
+        amount,
+        line_index,
+        ..Default::default()
+    };
+    let needs = expanded
+        .needs
+        .iter()
+        .map(|need| to_need(need.amount.clone().unwrap(), need.line_index))
+        .collect();
+    let (indices, alternate_needs): (Vec<_>, Vec<_>) = expanded
+        .needs
+        .iter()
+        .enumerate()
+        .filter_map(|(index, need)| {
+            let option = need.alternate_options.first()?;
+            Some((
+                index as u32,
+                to_need(option.amount.clone().unwrap(), need.line_index),
+            ))
+        })
+        .unzip();
+    let input = WAvailabilityGroup {
+        needs,
+        alternates: vec![WAvailabilityAlternate {
+            ingredient_id: "starch".into(),
+            option_index: 1,
+            usually_on_hand: false,
+            products: vec![WAvailabilityProduct {
+                product: WProductInput {
+                    id: "starch".into(),
+                    ..Default::default()
+                },
+                on_hand: vec![amount(100.0, "g")],
+            }],
+            need_indices: Some(indices),
+            needs: Some(alternate_needs),
+        }],
+        ..Default::default()
+    };
+    let out = evaluate_availability(WAvailabilityInput {
+        groups: vec![input],
+    });
+    let result = &out.groups[0];
+    assert_eq!(result.need_value, Some(20.0));
+    assert_eq!(result.alternate_splits.len(), 1);
+    assert_eq!(result.alternate_splits[0].need_indices, [0, 1]);
+    assert_eq!(result.alternate_splits[0].result.need_value, Some(100.0));
+}
+
+#[test]
+fn additive_weight_conversion_warns_about_routes_on_other_products() {
+    let quantity = plus_extra_quantity(
+        json!({"value":100.0,"unit":"g"}),
+        json!({"value":1.0,"unit":"tbsp"}),
+    );
+    let recipes = json!([{"id":"root","rows":[
+        {"id":"spice","kind":"ingredient","target_id":"spice","name":"ground spice","quantity":quantity}
+    ]}]);
+    let products: Vec<_> = [("normal", 8.0), ("implausible", 150.0)]
+        .into_iter()
+        .map(|(id, grams)| json!({"id":id,"unit_mappings":[mapping((1.0, "tbsp"), (grams, "g"))]}))
+        .collect();
+    let result = cost(
+        "root",
+        json!([{"id":"spice","products":products}]),
+        &recipes,
+    );
+    assert!(
+        result.rows[0]
+            .warnings
+            .iter()
+            .any(|warning| warning.code == WRowWarningCode::SuspiciousUnitConversion)
+    );
+}
+
+#[test]
+fn conserved_nutrition_with_every_resolved_target_opted_out_is_missing() {
+    let input = json!({
+        "root_ids":["root"],"explain":false,
+        "nutrient_targets":[{"code":"204","unit":"g fat"}],
+        "ingredients":[
+            {"id":"source","products":[{"id":"source-item","unit_mappings":[mapping((100.0, "g"), (5.0, "g fat"))]}]},
+            {"id":"derived","products":[],"nutrient_opt_out_codes":["204"],
+             "derived_from":{"source_ingredient_id":"source","yield_factor":1.0,"nutrition_mode":"conserved"}}
+        ],
+        "recipes":[{"id":"root","rows":[
+            {"id":"row","kind":"ingredient","target_id":"derived","name":"test food","amounts":[amount(100.0,"g")]}
+        ]}]
+    });
+    let result = cost_recipes(serde_json::from_value(input).unwrap()).unwrap();
+    let recipe = &result.recipes[0];
+    assert!(matches!(recipe.rows[0].nutrients, WNutrientsResult::Err(_)));
+    let estimate = serde_json::to_value(&recipe.rows[0].nutrition[0].estimate).unwrap();
+    assert_eq!(estimate["reason"], "not_applicable");
+}
+
+#[test]
+fn alternate_only_additive_part_does_not_increase_the_active_ingredient() {
+    let recipes = json!([
+        {"id":"root","rows":[
+            {"id":"nested","kind":"recipe","target_id":"sub","name":"sub",
+             "amounts":[amount(1.0,"cup")]}
+        ]},
+        {"id":"sub","recipe_yield":amount(2.0,"cup"),"rows":[
+            {"id":"selectable","kind":"ingredient","target_id":"flour","name":"flour",
+             "amounts":[amount(100.0,"g")],
+             "options":[{"kind":"ingredient","target_id":"starch","name":"starch",
+                         "quantity":plus_extra_quantity(json!(amount(100.0,"g")), json!(amount(2.0,"tbsp")))}]},
+            {"id":"written-zero","kind":"ingredient","target_id":"oil","name":"oil",
+             "amounts":[amount(0.0,"g")]}
+        ]}
+    ]);
+    let expanded = expand(
+        json!([{"recipe_id":"root","scale":4.0,"line_index":0}]),
+        &recipes,
+    );
+    assert_eq!(expanded.needs.len(), 3);
+    let wire = serde_json::to_value(&expanded.needs).unwrap();
+    assert_eq!(wire[0]["amount"], json!(amount(200.0, "g")));
+    assert!(wire[0].get("alternate_only").is_none());
+    assert_eq!(wire[1]["amount"], json!(amount(0.0, "g")));
+    assert_eq!(wire[1]["alternate_only"], true, "{wire}");
+    assert_eq!(wire[2]["amount"], json!(amount(0.0, "g")));
+    assert!(wire[2].get("alternate_only").is_none());
+
+    let evaluate = |starch_stock| {
+        let group = json!({
+            "key": "flour",
+            "needs": [
+                {"amount": wire[0]["amount"], "line_index": 0},
+                {"amount": wire[1]["amount"], "line_index": 0}
+            ],
+            "products": [{
+                "product": {"id": "flour", "unit_mappings": []},
+                "on_hand": [amount(180.0, "g")]
+            }],
+            "alternates": [{
+                "ingredient_id": "starch",
+                "option_index": 1,
+                "products": [{
+                    "product": {"id": "starch", "unit_mappings": [mapping((1.0, "tbsp"), (10.0, "g"))]},
+                    "on_hand": [amount(starch_stock, "g")]
+                }],
+                "need_indices": [0, 1],
+                "needs": [
+                    {"amount": wire[0]["alternate_options"][0]["amount"], "line_index": 0},
+                    {"amount": wire[1]["alternate_options"][0]["amount"], "line_index": 0}
+                ]
+            }]
+        });
+        let result =
+            evaluate_availability(serde_json::from_value(json!({"groups": [group]})).unwrap());
+        result.groups.into_iter().next().unwrap()
+    };
+    let short = evaluate(200.0);
+    assert_eq!(short.need_value, Some(200.0));
+    assert_eq!(short.satisfied_by_option_index, None);
+    let covered = evaluate(240.0);
+    assert_eq!(covered.need_value, Some(240.0));
+    assert_eq!(covered.satisfied_by_option_index, Some(1));
+}

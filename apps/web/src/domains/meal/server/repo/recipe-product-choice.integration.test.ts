@@ -12,7 +12,7 @@ import {
 } from "~/server/db/schema";
 
 import { addRecipeToMeal, updateMealRecipeWithEntityId } from "./crud";
-import { getMealPreparations } from "./portions";
+import { getMealPreparations, saveMealRecipePreparation } from "./portions";
 
 describe("meal recipe product choices", () => {
   const ctx = withTestDb();
@@ -105,6 +105,14 @@ describe("meal recipe product choices", () => {
         ),
       ).rejects.toThrow(/batch changed/);
     }
+    await expect(
+      updateMealRecipeWithEntityId(
+        ctx.db,
+        mealRecipeId,
+        { scale: 3, expectedBatch: { scale: 1, decisions: {} } },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/batch changed/);
     await insertAndReturn(ctx.db, mealRecipePortion, {
       mealRecipeId,
       mealId: leftovers.id,
@@ -164,5 +172,38 @@ describe("meal recipe product choices", () => {
     expect(costing.computeTotalsWithDecisions).toHaveBeenLastCalledWith([
       { recipeId: recipe.id, decisions },
     ]);
+
+    const revision = leftoverView.preparations[0]?.revision;
+    expect(revision).toMatch(/^[a-f0-9]{64}$/);
+    expect(
+      sourceView.preparations.find(
+        (batch) => batch.mealRecipeId === mealRecipeId,
+      )?.revision,
+    ).toBe(revision);
+    await saveMealRecipePreparation(
+      ctx.db,
+      {
+        mealRecipeId,
+        expectedRevision: revision,
+        cookNote: "New batch note",
+        changes: [],
+      },
+      ctx.actor,
+    );
+    await expect(
+      saveMealRecipePreparation(
+        ctx.db,
+        {
+          mealRecipeId,
+          expectedRevision: revision,
+          cookNote: "Older draft",
+          changes: [],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/preparation changed/);
+    expect((await read(leftovers.shortcode)).preparations[0]?.cookNote).toBe(
+      "New batch note",
+    );
   });
 });

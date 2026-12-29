@@ -395,13 +395,13 @@ export const expenseJointAllocationSql = (
   )
   SELECT a."expenseId", a."purchaseId", a."principalExpenseId", a."projectId",
     ${projects ? sql`p."shortcode"` : sql`NULL::text`} AS "projectShortcode", ${projects ? sql`p."name"` : sql`NULL::text`} AS "projectName",
-    a."productCategoryId", ${productCategories ? sql`pc.shortcode` : sql`NULL::text`} AS "productCategoryShortcode", ${productCategories ? sql`pc.name` : sql`NULL::text`} AS "productCategoryName",
-    a."productCategoryRemainder",
+    ${productCategories ? sql`a."productCategoryId"` : sql`NULL::uuid`} AS "productCategoryId", ${productCategories ? sql`pc.shortcode` : sql`NULL::text`} AS "productCategoryShortcode", ${productCategories ? sql`pc.name` : sql`NULL::text`} AS "productCategoryName",
+    ${productCategories ? sql`a."productCategoryRemainder"` : sql`NULL::text`} AS "productCategoryRemainder",
     a."spendingCategoryId", ${categories ? sql`c."shortcode"` : sql`NULL::text`} AS "spendingCategoryShortcode", ${categories ? sql`c."name"` : sql`NULL::text`} AS "spendingCategoryName",
     a.source_cents::text AS "sourceCents", a.attributed_cents::text AS "attributedCents",
     a.basis, a.incomplete, a.category_incomplete AS "categoryIncomplete",
     ${suggested ? sql`a.category_suggested AND a."spendingCategoryId" IS NOT NULL` : sql`NULL::boolean`} AS suggested,
-    a.trade, a."costType"
+    ${trades ? sql`a.trade` : sql`NULL::text`} AS trade, a."costType"
   FROM allocated a
   ${projects ? sql`LEFT JOIN "Project" p ON p."id" = a."projectId" AND ${notDeleted("p")}` : sql``}
   ${productCategories ? sql`LEFT JOIN "ProductCategory" pc ON pc.id = a."productCategoryId" AND ${notDeleted("pc")}` : sql``}

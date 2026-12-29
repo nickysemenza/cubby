@@ -442,21 +442,35 @@ describe("retailer shortlist and durable retailer capture intake", () => {
     const q = repositoryQueries(ctx.db);
     expect(await q.select().from(sourceOrderObservation)).toHaveLength(0);
 
+    const order = capturePayload.orders[0]!;
+    await expect(
+      ingestRetailerCapture(ctx.db, ctx.actor, member.id, {
+        orders: [
+          { ...order, defaultTrade: "other" },
+          { ...order, defaultTrade: "plumbing" },
+        ],
+      }),
+    ).rejects.toThrow(/conflicting defaultTrade assignments/);
+    expect(await q.select().from(sourceOrderObservation)).toHaveLength(0);
+
     // The intake only records evidence; its caller settles it.
-    const first = await ingestRetailerCapture(
-      ctx.db,
-      ctx.actor,
-      member.id,
-      capturePayload,
-    );
+    const first = await ingestRetailerCapture(ctx.db, ctx.actor, member.id, {
+      orders: [order, order],
+    });
     expect(first.ingestedCount).toBe(1);
-    expect(first.replayedCount).toBe(0);
+    expect(first.replayedCount).toBe(1);
     expect(first.items).toEqual([
       expect.objectContaining({
         externalKey: "synthetic-outdoors:ORD-CAP-7741",
         orderId: "ORD-CAP-7741",
         vendorId: retailer.shortcode,
         status: "ingested",
+        recordedDecisionCount: 1,
+      }),
+      expect.objectContaining({
+        observationId: first.items[0]?.observationId,
+        status: "replayed",
+        recordedDecisionCount: 0,
       }),
     ]);
 

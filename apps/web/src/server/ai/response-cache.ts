@@ -377,8 +377,7 @@ export class AiResponseCacheBatch {
     const completion = Promise.withResolvers<void>();
     this.owned.set(key, { token, done: completion.promise });
     return () => {
-      if (this.owned.get(key)?.token !== token) return;
-      this.owned.delete(key);
+      if (this.owned.get(key)?.token === token) this.owned.delete(key);
       completion.resolve();
     };
   }

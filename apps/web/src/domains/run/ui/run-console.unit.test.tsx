@@ -890,6 +890,38 @@ describe("Repair question authority in the mounted workflow", () => {
   }
   const note = "Signed in on synthetic tab";
 
+  it("retains the live trace after a failed history read and restores controls on resume", async () => {
+    const id = runShortcode.parse(testShortcode("run", "repair-fence"));
+    const agent = renderRepair();
+    await waitFor(() => expect(agent.streams).toHaveLength(1));
+    agent.push(agentSnapshot("Latest live trace"));
+    await screen.findByText("Latest live trace");
+    harness.queryClient.setQueryData(
+      ["agent-history", id],
+      agentSnapshot("Older history", "old-question", "idle"),
+    );
+
+    currentRun = { ...currentRun, status: "paused" };
+    await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    await waitFor(() => expect(agent.reads.length).toBeGreaterThan(0));
+    agent.reads.at(-1)!({}, 500);
+    await screen.findByText("Couldn't load the agent conversation");
+    expect(screen.getByText("Latest live trace")).toBeTruthy();
+    expect(screen.queryByText("Older history")).toBeNull();
+    expect(screen.queryByTestId("repair-intervention")).toBeNull();
+
+    currentRun = { ...currentRun, status: "running" };
+    await invalidateOperationTags(harness.queryClient, ripple.runOnly);
+    await waitFor(() => expect(agent.streams).toHaveLength(2));
+    agent.push(agentSnapshot("Resumed trace", "new-question"));
+    expect(
+      await screen.findByText("Synthetic question new-question"),
+    ).toBeTruthy();
+    expect(
+      screen.queryByText("Couldn't load the agent conversation"),
+    ).toBeNull();
+  });
+
   it("withdraws the question when the held stream ends cleanly and restores the draft with it", async () => {
     const agent = renderRepair();
     await waitFor(() => expect(agent.streams).toHaveLength(1));

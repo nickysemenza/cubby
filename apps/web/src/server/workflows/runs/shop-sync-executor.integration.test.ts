@@ -1,3 +1,5 @@
+import { actorInRun } from "@cubby/schemas/context";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { shopSyncScope } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -7,7 +9,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
+import {
+  purchaseForOrderAliases,
+  retainOrderAliases,
+} from "~/domains/purchase-money/server/repo/order-aliases";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   intakeShopOrder,
   isRecoverableShopOrderRefusal,
@@ -28,16 +34,22 @@ import type {
   ShopPrefetchState,
   ShopRead,
 } from "~/domains/shop/server/policy/read";
+import { shopShipmentCaptures } from "~/domains/shop/server/policy/shipments";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
   purchase,
+  entityExternalId,
+  shipment,
+  shipmentObservation,
+  shipmentSourcePackage,
   run as runTable,
   shopOrder,
   shopSyncWindowReceipt,
   vendor,
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -1392,162 +1404,479 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     });
   });
 
-  it("isolates order-alias CONFLICT errors in savepoints and advances the page", async () => {
-    const { party } = await memberImportWorld(ctx.db, ctx.actor);
-    const db = getDb(ctx.db);
-    const seedVendor = await insertWithShortcode(ctx.db, "vendor", {
-      name: "Synthetic Alias Vendor",
-    });
+  it.each([false, true])(
+    "isolates order-alias CONFLICT errors in savepoints and advances the page (unpriced: %s)",
+    async (unpriced) => {
+      const { party } = await memberImportWorld(ctx.db, ctx.actor);
+      const db = getDb(ctx.db);
+      const seedVendor = await insertWithShortcode(ctx.db, "vendor", {
+        name: "Synthetic Alias Vendor",
+      });
 
-    // Purchase A & B own two different aliases for the same incoming order ->
-    // purchaseForOrderAliases throws EXTERNAL_ID_CONFLICT ("multiple existing Purchases").
-    const pA = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: seedVendor.id,
-      date: "2026-07-01",
-    });
-    const pB = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: seedVendor.id,
-      date: "2026-07-01",
-    });
-    await retainOrderAliases(ctx.db, pA.id, [
-      {
-        source: "shopify",
-        kind: "platform_order_id",
-        value: "ord-alias-multi-1",
-      },
-    ]);
-    await retainOrderAliases(ctx.db, pB.id, [
-      {
-        source: "shopify",
-        kind: "order_status_token",
-        value: "tok-alias-multi-1",
-      },
-    ]);
+      // Purchase A & B own two different aliases for the same incoming order ->
+      // purchaseForOrderAliases throws EXTERNAL_ID_CONFLICT ("multiple existing Purchases").
+      const pA = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seedVendor.id,
+        date: "2026-07-01",
+      });
+      const pB = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seedVendor.id,
+        date: "2026-07-01",
+      });
+      await retainOrderAliases(ctx.db, pA.id, [
+        {
+          source: "shopify",
+          kind: "platform_order_id",
+          value: "ord-alias-multi-1",
+        },
+      ]);
+      await retainOrderAliases(ctx.db, pB.id, [
+        {
+          source: "shopify",
+          kind: "order_status_token",
+          value: "tok-alias-multi-1",
+        },
+      ]);
 
-    // Purchase C owns order_status_token "tok-alias-held-2", while syn-alias-held-2
-    // is already linked to Purchase D with matching financialChecksum -> unchanged
-    // replay calls retainOrderAliases(pD) and throws EXTERNAL_ID_CONFLICT
-    // ("already belongs to another record").
-    const pC = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: seedVendor.id,
-      date: "2026-07-02",
-    });
-    const pD = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: seedVendor.id,
-      date: "2026-07-02",
-    });
-    await retainOrderAliases(ctx.db, pC.id, [
-      {
-        source: "shopify",
-        kind: "order_status_token",
-        value: "tok-alias-held-2",
-      },
-    ]);
+      // Purchase C owns the order token. The Shop order's existing link to
+      // Purchase D and matching legacy checksum do not prove a booking.
+      const pC = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seedVendor.id,
+        purchaserOverrideId: party.id,
+        date: "2026-07-02",
+      });
+      const pD = await insertWithShortcode(ctx.db, "purchase", {
+        vendorId: seedVendor.id,
+        purchaserOverrideId: party.id,
+        date: "2026-07-02",
+      });
+      await retainOrderAliases(ctx.db, pC.id, [
+        {
+          source: "shopify",
+          kind: "order_status_token",
+          value: "tok-alias-held-2",
+        },
+      ]);
 
-    const heldOrder = {
-      ...syntheticOrder({
-        id: "syn-alias-held-2",
-        placedAt: "2026-07-02T12:00:00Z",
+      const heldOrder = {
+        ...syntheticOrder({
+          id: "syn-alias-held-2",
+          placedAt: "2026-07-02T12:00:00Z",
+          sellerName: "Synthetic Alias Vendor",
+          sellerDomain: "alias-vendor.example",
+          shopifyShopId: "shop-alias-2",
+          shopifyOrderId: "ord-alias-held-2",
+        }),
+        ...(unpriced ? { totals: [] } : {}),
+        permalink_url: "https://alias-vendor.example/orders/tok-alias-held-2",
+        fulfillment: {
+          events: [
+            {
+              id: "ev-held-existing",
+              tracking_number: "TRACK-HELD-EXISTING-2",
+              type: "delivered",
+              occurred_at: "2026-07-02T13:00:00Z",
+            },
+            {
+              id: "ev-held-detached",
+              tracking_number: "TRACK-HELD-DETACHED-2",
+              type: "delivered",
+              occurred_at: "2026-07-02T13:30:00Z",
+            },
+            {
+              id: "ev-held-fresh",
+              tracking_number: "TRACK-HELD-FRESH-2",
+              type: "in_transit",
+              occurred_at: "2026-07-02T14:00:00Z",
+            },
+          ],
+        },
+      };
+      const heldMapped = await mapShopOrder(heldOrder);
+      const priorHeldOrder = {
+        ...heldOrder,
+        fulfillment: {
+          events: [
+            {
+              ...heldOrder.fulfillment.events[0]!,
+              id: "ev-held-prior",
+              type: "in_transit",
+            },
+          ],
+        },
+      };
+      const heldShopOrder = await insertWithShortcode(ctx.db, "shopOrder", {
+        ledgerPartyId: party.id,
+        source: "shopify",
+        shopOrderId: "syn-alias-held-2",
+        displayName: "Held Replay Order",
         sellerName: "Synthetic Alias Vendor",
         sellerDomain: "alias-vendor.example",
         shopifyShopId: "shop-alias-2",
         shopifyOrderId: "ord-alias-held-2",
+        vendorId: seedVendor.id,
+        linkedPurchaseId: pD.id,
+        financialChecksum: heldMapped.row.financialChecksum,
+        rawPayload: priorHeldOrder,
+        lastSyncedAt: new Date(),
+      });
+
+      const detachedParcel = await insertWithShortcode(ctx.db, "shipment", {
+        name: "Detached parcel",
+        purpose: "incoming",
+      });
+      await db.insert(shipmentSourcePackage).values({
+        shipmentId: detachedParcel.id,
+        sourceKey: `shop_order:${heldShopOrder.shortcode}`,
+        packageKey: "TRACK-HELD-DETACHED-2",
+      });
+
+      const multiOrder = {
+        ...syntheticOrder({
+          id: "syn-alias-multi-1",
+          placedAt: "2026-07-01T12:00:00Z",
+          sellerName: "Synthetic Alias Vendor",
+          sellerDomain: "alias-vendor.example",
+          shopifyShopId: "shop-alias-1",
+          shopifyOrderId: "ord-alias-multi-1",
+        }),
+        permalink_url: "https://alias-vendor.example/orders/tok-alias-multi-1",
+      };
+      const cleanOrder = syntheticOrder({
+        id: "syn-alias-clean-3",
+        placedAt: "2026-07-03T12:00:00Z",
+        sellerName: "Synthetic Clean Alias Goods",
+        sellerDomain: "clean-alias.example",
+        shopifyShopId: "shop-alias-3",
+        shopifyOrderId: "ord-alias-clean-3",
+      });
+
+      const harness = makeShopTestEnv({
+        searchOrders: async () => ({
+          ok: true,
+          data: {
+            orders: [multiOrder, heldOrder, cleanOrder],
+            shipments: [],
+            pagination: { has_next_page: false },
+          },
+        }),
+      });
+
+      await withCfEnv(harness.env, async () => {
+        const runId = await startShopSync(
+          ctx.db,
+          ctx.actor,
+          party.id,
+          "backfill",
+        );
+        const [existingCapture] = shopShipmentCaptures(
+          priorHeldOrder,
+          heldShopOrder.lastSyncedAt,
+          parseShortcodeFor("shopOrder", heldShopOrder.shortcode),
+        );
+        await recordShipmentEvidence(
+          ctx.db,
+          {
+            ...existingCapture!,
+            purchaseId: parseShortcodeFor("purchase", pD.shortcode),
+          },
+          actorInRun(ctx.actor, runId),
+        );
+        const [existingParcel] = await db
+          .select()
+          .from(shipment)
+          .where(eq(shipment.trackingNumber, "TRACK-HELD-EXISTING-2"));
+        const step = await executeRunStepJob(ctx.db, {
+          runId,
+          purpose: "shop_sync",
+        });
+        expect(step).toEqual({ status: "terminal", runStatus: "completed" });
+
+        const [retainedMulti] = await db
+          .select()
+          .from(shopOrder)
+          .where(eq(shopOrder.shopOrderId, "syn-alias-multi-1"));
+        const [retainedHeld] = await db
+          .select()
+          .from(shopOrder)
+          .where(eq(shopOrder.shopOrderId, "syn-alias-held-2"));
+        const [bookedClean] = await db
+          .select()
+          .from(shopOrder)
+          .where(eq(shopOrder.shopOrderId, "syn-alias-clean-3"));
+
+        expect(retainedMulti?.linkedPurchaseId).toBeNull();
+        expect(retainedHeld?.linkedPurchaseId).toBe(pD.id);
+        expect(retainedHeld?.financialChecksum).toBeNull();
+        expect(retainedHeld?.rawPayload).toMatchObject({
+          id: heldOrder.id,
+          fulfillment: heldOrder.fulfillment,
+        });
+        expect(
+          await db
+            .select()
+            .from(shipment)
+            .where(eq(shipment.trackingNumber, "TRACK-HELD-FRESH-2")),
+        ).toEqual([]);
+        expect(
+          await db
+            .select()
+            .from(shipmentObservation)
+            .where(eq(shipmentObservation.shipmentId, existingParcel!.id)),
+        ).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              event: expect.objectContaining({ kind: "delivered" }),
+            }),
+          ]),
+        );
+        expect(
+          await purchaseForOrderAliases(ctx.db, [
+            {
+              source: "shopify",
+              kind: "order_status_token",
+              value: "tok-alias-held-2",
+            },
+          ]),
+        ).toBe(pC.id);
+        expect(
+          await db
+            .select()
+            .from(shipmentObservation)
+            .where(eq(shipmentObservation.shipmentId, detachedParcel.id)),
+        ).toEqual([]);
+        expect(
+          await purchaseForOrderAliases(ctx.db, [
+            {
+              source: "shopify",
+              kind: "platform_order_id",
+              value: "ord-alias-held-2",
+            },
+          ]),
+        ).toBeNull();
+        expect(bookedClean?.linkedPurchaseId).not.toBeNull();
+
+        const [completed] = await db
+          .select({ progress: runTable.progress })
+          .from(runTable)
+          .where(eq(runTable.id, runId));
+        expect(completed?.progress).toMatchObject({
+          shopSummary: {
+            pagesFetched: 1,
+            nativeOrders: 3,
+            unresolvedOrders: 2,
+          },
+        });
+      });
+    },
+  );
+
+  it("holds an unlinked token before matching a different Purchase's parcel", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Token Seller",
+    });
+    const owner = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-01",
+    });
+    const other = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-01",
+    });
+    await retainOrderAliases(ctx.db, owner.id, [
+      {
+        source: "shopify",
+        kind: "order_status_token",
+        value: "token-unlinked-conflict",
+      },
+    ]);
+    const raw = {
+      ...syntheticOrder({
+        id: "unlinked-conflict",
+        placedAt: "2026-07-01T12:00:00Z",
+        sellerName: seller.name,
+        sellerDomain: "token.example",
+        shopifyShopId: "token-shop",
+        shopifyOrderId: "unlinked-platform",
       }),
-      permalink_url: "https://alias-vendor.example/orders/tok-alias-held-2",
+      totals: [],
+      permalink_url: "https://token.example/orders/token-unlinked-conflict",
+      fulfillment: {
+        events: [
+          {
+            id: "unlinked-old",
+            tracking_number: "TRACK-UNLINKED-OLD",
+            type: "delivered",
+            occurred_at: "2026-07-02T13:00:00Z",
+          },
+          {
+            id: "unlinked-new",
+            tracking_number: "TRACK-UNLINKED-NEW",
+            type: "in_transit",
+            occurred_at: "2026-07-02T14:00:00Z",
+          },
+        ],
+      },
     };
-    const heldMapped = await mapShopOrder(heldOrder);
+    const runId = await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
+    const priorRaw = { ...raw, id: "other-source-order" };
+    const priorOrder = await insertWithShortcode(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      source: "shopify",
+      shopOrderId: priorRaw.id,
+      displayName: "Other",
+      linkedPurchaseId: other.id,
+      rawPayload: priorRaw,
+      lastSyncedAt: new Date(),
+    });
+    const [priorCapture] = shopShipmentCaptures(
+      priorRaw,
+      priorOrder.lastSyncedAt,
+      parseShortcodeFor("shopOrder", priorOrder.shortcode),
+    );
+    await recordShipmentEvidence(
+      ctx.db,
+      {
+        ...priorCapture!,
+        purchaseId: parseShortcodeFor("purchase", other.shortcode),
+      },
+      actorInRun(ctx.actor, runId),
+    );
+    const [parcel] = await db
+      .select()
+      .from(shipment)
+      .where(eq(shipment.trackingNumber, "TRACK-UNLINKED-OLD"));
+    const before = await db
+      .select()
+      .from(shipmentObservation)
+      .where(eq(shipmentObservation.shipmentId, parcel!.id));
+    await retainUnresolvedShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder(raw),
+    );
+    const [saved] = await db
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.shopOrderId, raw.id));
+    expect(saved?.linkedPurchaseId).toBeNull();
+    expect(saved?.rawPayload).toMatchObject({ fulfillment: raw.fulfillment });
+    expect(
+      await db
+        .select()
+        .from(shipmentObservation)
+        .where(eq(shipmentObservation.shipmentId, parcel!.id)),
+    ).toEqual(before);
+    expect(
+      await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.trackingNumber, "TRACK-UNLINKED-NEW")),
+    ).toEqual([]);
+    expect(
+      await purchaseForOrderAliases(ctx.db, [
+        {
+          source: "shopify",
+          kind: "platform_order_id",
+          value: "unlinked-platform",
+        },
+      ]),
+    ).toBeNull();
+  });
+
+  it("holds shipment associations when seller identifiers belong to different vendors", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const sellerA = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Seller A",
+    });
+    const sellerB = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic Seller B",
+    });
+    const prior = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: sellerA.id,
+      date: "2026-07-01",
+    });
+    await ensureExternalSources(ctx.db, ["shopify"]);
+    await db.insert(entityExternalId).values([
+      {
+        entityId: sellerA.id,
+        entityKind: "vendor",
+        source: "shopify",
+        kind: "shopify_shop_id",
+        externalId: "seller-conflict",
+      },
+      {
+        entityId: sellerB.id,
+        entityKind: "vendor",
+        source: "shopify",
+        kind: "shopify_domain",
+        externalId: "seller-conflict.myshopify.com",
+      },
+    ]);
+    const raw = {
+      ...syntheticOrder({
+        id: "seller-conflict-order",
+        placedAt: "2026-07-01T12:00:00Z",
+        sellerName: sellerA.name,
+        sellerDomain: "seller-conflict.example",
+        shopifyShopId: "seller-conflict",
+        shopifyOrderId: "seller-conflict-platform",
+      }),
+      fulfillment: {
+        events: [
+          {
+            id: "seller-conflict-event",
+            tracking_number: "TRACK-SELLER-CONFLICT",
+            type: "in_transit",
+            occurred_at: "2026-07-02T14:00:00Z",
+          },
+        ],
+      },
+    };
     await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: party.id,
       source: "shopify",
-      shopOrderId: "syn-alias-held-2",
-      displayName: "Held Replay Order",
-      sellerName: "Synthetic Alias Vendor",
-      sellerDomain: "alias-vendor.example",
-      shopifyShopId: "shop-alias-2",
-      shopifyOrderId: "ord-alias-held-2",
-      vendorId: seedVendor.id,
-      linkedPurchaseId: pD.id,
-      financialChecksum: heldMapped.row.financialChecksum,
-      rawPayload: {},
-      lastSyncedAt: new Date("2026-07-02T12:00:00Z"),
+      shopOrderId: raw.id,
+      displayName: "Synthetic",
+      vendorId: sellerA.id,
+      linkedPurchaseId: prior.id,
+      rawPayload: raw,
+      lastSyncedAt: new Date(),
     });
-
-    const multiOrder = {
-      ...syntheticOrder({
-        id: "syn-alias-multi-1",
-        placedAt: "2026-07-01T12:00:00Z",
-        sellerName: "Synthetic Alias Vendor",
-        sellerDomain: "alias-vendor.example",
-        shopifyShopId: "shop-alias-1",
-        shopifyOrderId: "ord-alias-multi-1",
-      }),
-      permalink_url: "https://alias-vendor.example/orders/tok-alias-multi-1",
-    };
-    const cleanOrder = syntheticOrder({
-      id: "syn-alias-clean-3",
-      placedAt: "2026-07-03T12:00:00Z",
-      sellerName: "Synthetic Clean Alias Goods",
-      sellerDomain: "clean-alias.example",
-      shopifyShopId: "shop-alias-3",
-      shopifyOrderId: "ord-alias-clean-3",
-    });
-
-    const harness = makeShopTestEnv({
-      searchOrders: async () => ({
-        ok: true,
-        data: {
-          orders: [multiOrder, heldOrder, cleanOrder],
-          shipments: [],
-          pagination: { has_next_page: false },
+    const runId = await startShopSync(ctx.db, ctx.actor, party.id, "backfill");
+    await retainUnresolvedShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      await mapShopOrder(raw),
+    );
+    const [saved] = await db
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.shopOrderId, raw.id));
+    expect(saved?.linkedPurchaseId).toBe(prior.id);
+    expect(saved?.rawPayload).toMatchObject({ fulfillment: raw.fulfillment });
+    expect(
+      await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.trackingNumber, "TRACK-SELLER-CONFLICT")),
+    ).toEqual([]);
+    expect(
+      await purchaseForOrderAliases(ctx.db, [
+        {
+          source: "shopify",
+          kind: "platform_order_id",
+          value: "seller-conflict-platform",
         },
-      }),
-    });
-
-    await withCfEnv(harness.env, async () => {
-      const runId = await startShopSync(
-        ctx.db,
-        ctx.actor,
-        party.id,
-        "backfill",
-      );
-      const step = await executeRunStepJob(ctx.db, {
-        runId,
-        purpose: "shop_sync",
-      });
-      expect(step).toEqual({ status: "terminal", runStatus: "completed" });
-
-      const [retainedMulti] = await db
-        .select()
-        .from(shopOrder)
-        .where(eq(shopOrder.shopOrderId, "syn-alias-multi-1"));
-      const [retainedHeld] = await db
-        .select()
-        .from(shopOrder)
-        .where(eq(shopOrder.shopOrderId, "syn-alias-held-2"));
-      const [bookedClean] = await db
-        .select()
-        .from(shopOrder)
-        .where(eq(shopOrder.shopOrderId, "syn-alias-clean-3"));
-
-      expect(retainedMulti?.linkedPurchaseId).toBeNull();
-      expect(retainedHeld?.linkedPurchaseId).toBe(pD.id);
-      expect(retainedHeld?.financialChecksum).toBe(
-        heldMapped.row.financialChecksum,
-      );
-      expect(bookedClean?.linkedPurchaseId).not.toBeNull();
-
-      const [completed] = await db
-        .select({ progress: runTable.progress })
-        .from(runTable)
-        .where(eq(runTable.id, runId));
-      expect(completed?.progress).toMatchObject({
-        shopSummary: {
-          pagesFetched: 1,
-          nativeOrders: 3,
-          unresolvedOrders: 2,
-        },
-      });
-    });
+      ]),
+    ).toBeNull();
   });
 
   it("keeps the exact cursor on generic upstream rejections without resetting or fabricating dates, and allows later cursor-expiry recoveries after passing prior depth", async () => {

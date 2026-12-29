@@ -83,6 +83,56 @@ describe("Toast receipt parser", () => {
     });
   });
 
+  it("conserves a complete ungrouped amount without reading a suffix", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Cafe
+| Synthetic Item | $123456.00 |
+| Total | $123456.00 |
+`)!;
+    expect(receipt.lines).toEqual([
+      { title: "Synthetic Item", amount: 123456, quantity: null },
+    ]);
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 12345600,
+    });
+  });
+
+  it("keeps invalid numeric entities literal", () => {
+    expect(
+      parseToastReceiptMarkdown(
+        RECEIPT.replace(
+          "Synthetic Noodle Bowl",
+          "Synthetic Noodle &#1114112; Bowl",
+        ),
+      )?.lines[1]?.title,
+    ).toBe("Synthetic Noodle &#1114112; Bowl");
+  });
+
+  it("keeps a dish, discount total and explicit dining option distinct", () => {
+    const receipt = parseToastReceiptMarkdown(`
+# Synthetic Cafe
+Dine In
+| Tax Day Special | $11.00 |
+| Synthetic Item | $5.00 |
+| Subtotal | $16.00 |
+| Total Discounts | $2.00 |
+| Delivery Fee | $1.00 |
+| Sales Tax | $1.00 |
+| Total | $16.00 |
+`)!;
+    expect(receipt).toMatchObject({
+      diningOption: "dine_in",
+      lines: [{ title: "Tax Day Special" }, { title: "Synthetic Item" }],
+      tax: 1,
+      grandTotal: 16,
+    });
+    expect(verifyCentConservation(receipt)).toEqual({
+      ok: true,
+      totalCents: 1600,
+    });
+  });
+
   it("fails a receipt whose lines do not reach the printed total", () => {
     const parsed = parseToastReceiptMarkdown(
       RECEIPT.replace("| Total | $37.26 |", "| Total | $38.26 |"),
@@ -262,9 +312,9 @@ Check #12
 # Synthetic Pasta Bar
 | Synthetic Ravioli | $28.00 |
 | Total | $28.00 |
-| Amount | $30.00 |
+| Amount | $28.00 |
 | + Tip: | -$2.00 |
-| = Total: | $28.00 |
+| = Total: | $26.00 |
 `)!;
     expect(verifyCentConservation(receipt).ok).toBe(false);
   });

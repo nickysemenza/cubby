@@ -138,7 +138,10 @@ function LazyPopover({
   if (!activated) return resting;
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger render={trigger} />
+      <PopoverTrigger
+        render={trigger}
+        onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
+      />
       <PopoverContent
         align={align}
         side={side}

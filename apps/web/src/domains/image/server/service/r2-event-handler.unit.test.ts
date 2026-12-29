@@ -81,6 +81,51 @@ describe("handleR2EventNotifications", () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it("retries metadata delivery without reverifying bytes after a queue failure", async () => {
+    const id = parseEntityId("image", "00000000-0000-4000-8000-000000000001");
+    let verifiedAt: Date | null = null;
+    const verifyImageRows = vi.fn(async () => {
+      verifiedAt = new Date();
+      return [];
+    });
+    const publishImageMetadataExtraction = vi.fn(async () => undefined);
+    publishImageMetadataExtraction.mockRejectedValueOnce(
+      new Error("queue unavailable"),
+    );
+    const ports: R2EventHandlerPorts = {
+      getImageForR2EventByKey: async (_db, key) => ({
+        id,
+        key,
+        status: "UPLOADED",
+        verifiedAt,
+        storageStatus: "available",
+        contentType: "image/jpeg",
+        size: 1,
+        width: null,
+        height: null,
+        detectedContentType: null,
+        sha256: null,
+      }),
+      verifyImageRows,
+      publishImageMetadataExtraction,
+    };
+    const options = {
+      bucketName: "cubby-media",
+      keyPrefix: "cubby",
+      captureException: vi.fn(),
+    };
+    const db = fromPartial<Database>({});
+    const event = makeEvent();
+    const message = { body: event, ack: vi.fn(), retry: vi.fn() };
+    await handleR2EventNotifications(db, [{ event, message }], options, ports);
+    expect(message.retry).toHaveBeenCalledTimes(1);
+    expect(message.ack).not.toHaveBeenCalled();
+    await handleR2EventNotifications(db, [{ event, message }], options, ports);
+    expect(verifyImageRows).toHaveBeenCalledTimes(1);
+    expect(publishImageMetadataExtraction).toHaveBeenCalledTimes(2);
+    expect(message.ack).toHaveBeenCalledTimes(1);
+  });
+
   it("ignores PENDING staging rows past the retry budget and already-verified duplicates", async () => {
     const ackPending = vi.fn();
     const ackVerified = vi.fn();

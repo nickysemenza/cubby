@@ -144,9 +144,11 @@ export function ExpenseAnalyticsView() {
   // single-valued filter. With several trades selected nothing is highlighted
   // — deliberately, rather than arbitrarily lighting up the first one.
   const soleTrade = soleValue(filters.trade);
-  const activeCell: AggregateMatrixCell | null = soleTrade
-    ? { trade: soleTrade, costType: soleValue(filters.costType) ?? null }
-    : null;
+  const activeCell: AggregateMatrixCell | null =
+    soleTrade &&
+    (!Array.isArray(filters.costType) || filters.costType.length <= 1)
+      ? { trade: soleTrade, costType: soleValue(filters.costType) ?? null }
+      : null;
 
   const handleCellClick = useCallback(
     (trade: Trade, costType: CostType | null) => {

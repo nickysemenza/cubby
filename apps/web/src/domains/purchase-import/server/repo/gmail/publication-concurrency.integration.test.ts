@@ -40,7 +40,10 @@ import {
 } from "./attachment-storage";
 import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
-import { disposeUnrelatedOriginals } from "./persistence";
+import {
+  disposeUnrelatedOriginals,
+  disposeUnrelatedOriginalsPage,
+} from "./persistence";
 import * as providers from "./provider";
 import { exactMemberEmail } from "./real-time";
 import { correctEmailRelevance } from "./relevance-correction";
@@ -327,6 +330,55 @@ describe("Gmail final publication concurrency", () => {
       await Promise.allSettled([pending]);
     }
   });
+  it("skips an unrelated maintenance row corrected while waiting on its Email lock", async () => {
+    const f = await fixture();
+    const db = getDb(ctx.db);
+    await db
+      .update(emailTable)
+      .set({ classification: "unrelated", status: "completed" })
+      .where(eq(emailTable.orderMailId, f.source.id));
+    const locked = signal<void>();
+    const correction = withTransaction(ctx.db, async (tx) => {
+      await tx
+        .update(emailTable)
+        .set({ classification: "related" })
+        .where(eq(emailTable.orderMailId, f.source.id));
+      locked.resolve();
+      await pollUntil(
+        async () => {
+          // The disposal may acquire a connection after the first probe.
+          // PostgreSQL caches the activity roster for the current transaction.
+          await tx.execute(sql`SELECT pg_stat_clear_snapshot()`);
+          const { rows } = await tx.execute<{ blocked: boolean }>(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database()
+                AND pg_backend_pid() = ANY(pg_blocking_pids(pid))
+            ) AS blocked
+          `);
+          return rows[0]?.blocked || undefined;
+        },
+        {
+          label: "maintenance waiting for corrected Email",
+          timeoutMs: 5_000,
+          intervalMs: 25,
+        },
+      );
+    });
+    await Promise.race([locked.promise, correction]);
+    const [page] = await Promise.all([
+      disposeUnrelatedOriginalsPage(ctx.db, f.storage),
+      correction,
+    ]);
+    expect(page.cleared).toBe(0);
+    const [original] = await db
+      .select()
+      .from(orderMail)
+      .where(eq(orderMail.id, f.source.id));
+    expect(original?.contentObjectKey).toBe(f.source.contentObjectKey);
+    expect(f.storage.delete).not.toHaveBeenCalled();
+  });
+
   it("takes the member owner lock before Email so admission can lock its source while a correction waits", async () => {
     const f = await fixture();
     const ownerReady = signal<void>();

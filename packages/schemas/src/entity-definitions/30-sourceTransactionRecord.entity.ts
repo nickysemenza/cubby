@@ -1247,7 +1247,7 @@ const { definition, readSchemas } = defineEntityModel({
       { column: "dispositionReason", nullClause: true },
       {
         name: "SourceTransactionRecord_identity_check",
-        sql: "(({id} = {eventId} OR {retiredAt} IS NOT NULL) AND {identityScope} IS NOT NULL AND (({identityKind} = 'provider' AND {providerIdentity} IS NOT NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL) OR ({identityKind} = 'positioned' AND {providerIdentity} IS NULL AND {physicalImportId} IS NOT NULL AND {physicalPosition} > 0) OR ({identityKind} IN ('reviewed', 'legacy') AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL))) OR ({id} <> {eventId} AND {retiredAt} IS NULL AND {identityKind} IS NULL AND {identityScope} IS NULL AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL AND {currentObservationId} IS NULL AND {accountId} IS NULL AND {acceptedTransactionId} IS NULL AND {supersededByEventId} IS NULL AND {replacementObservationId} IS NULL AND {withdrawnAt} IS NULL AND {withdrawalImportId} IS NULL)",
+        sql: "(({id} = {eventId} OR {retiredAt} IS NOT NULL) AND {identityScope} IS NOT NULL AND {identityKind} IS NOT NULL AND (({identityKind} = 'provider' AND {providerIdentity} IS NOT NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL) OR ({identityKind} = 'positioned' AND {providerIdentity} IS NULL AND {physicalImportId} IS NOT NULL AND {physicalPosition} IS NOT NULL AND {physicalPosition} > 0) OR ({identityKind} IN ('reviewed', 'legacy') AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL))) OR ({id} <> {eventId} AND {retiredAt} IS NULL AND {identityKind} IS NULL AND {identityScope} IS NULL AND {providerIdentity} IS NULL AND {physicalImportId} IS NULL AND {physicalPosition} IS NULL AND {currentObservationId} IS NULL AND {accountId} IS NULL AND {acceptedTransactionId} IS NULL AND {supersededByEventId} IS NULL AND {replacementObservationId} IS NULL AND {withdrawnAt} IS NULL AND {withdrawalImportId} IS NULL)",
       },
       {
         name: "SourceTransactionRecord_version_check",
@@ -1256,6 +1256,10 @@ const { definition, readSchemas } = defineEntityModel({
       {
         name: "SourceTransactionRecord_supersession_check",
         sql: "{supersededByEventId} IS NULL OR {supersededByEventId} <> {id}",
+      },
+      {
+        name: "SourceTransactionRecord_replacement_event_check",
+        sql: "{replacementObservationId} IS NULL OR {supersededByEventId} IS NOT NULL",
       },
       {
         name: "SourceTransactionRecord_disposition_state_check",

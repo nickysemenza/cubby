@@ -1,3 +1,4 @@
+import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
@@ -10,6 +11,7 @@ struct RecountSummaryView: View {
     var body: some View {
         RecountSummaryContent(
             summary: session.summary,
+            warning: session.lastError,
             canRevisitSkipped: session.summary.binsSkipped > 0,
             onRevisitSkipped: { Task { await session.revisitSkipped() } },
             onCountAnother: { session.restart() }
@@ -21,12 +23,19 @@ struct RecountSummaryView: View {
 /// instead of a network call.
 private struct RecountSummaryContent: View {
     let summary: RecountSummary
+    let warning: String?
     let canRevisitSkipped: Bool
     let onRevisitSkipped: () -> Void
     let onCountAnother: () -> Void
 
     var body: some View {
         List {
+            if let warning {
+                Section {
+                    Text(warning)
+                        .foregroundStyle(CubbyTokens.warningInk)
+                }
+            }
             Section {
                 LabeledContent("Verified", value: ValueFormat.count(summary.verified))
                 DisclosureGroup {

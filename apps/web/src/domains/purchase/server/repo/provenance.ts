@@ -6,7 +6,7 @@ import {
 } from "@cubby/schemas/field-explanation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";
 import {
@@ -85,7 +85,7 @@ export async function loadPurchaseProvenance(
         })
         .from(expense)
         .where(and(eq(expense.purchaseId, purchaseUuid), notDeleted(expense)))
-        .limit(40),
+        .orderBy(asc(expense.id)),
       loadPurchasersForPurchaseIds(context.db, [purchaseUuid]),
       loadSettlementsForPurchases(context.db, [purchaseUuid]),
       loadAuthorizedObservationsForPurchases(
@@ -114,7 +114,7 @@ export async function loadPurchaseProvenance(
             notDeleted(inventoryEntry),
           ),
         )
-        .limit(20),
+        .orderBy(asc(inventoryEntry.id)),
     ]);
 
   const [attributions, ownershipTraces] = await Promise.all([
@@ -352,7 +352,7 @@ export async function loadPurchaseProvenance(
           id: "source-observations",
           label: "Retained source captures",
           effectiveValue: countLabel(
-            observations.authorized.length,
+            observations.authorizedCount,
             "authorized capture",
           ),
           whyField: null,

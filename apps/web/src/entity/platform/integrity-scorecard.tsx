@@ -423,7 +423,7 @@ function ReferentialLivenessActions({
   onInspectGraph,
   onRepaired,
 }: {
-  count: number;
+  count: number | null;
   repairOp: typeof maintenance.repairReferentialLiveness;
   onInspectGraph?: () => void;
   onRepaired: () => void;
@@ -437,7 +437,6 @@ function ReferentialLivenessActions({
   const previewMutation = useMutation({
     ...repairOp.mutationOptions(),
     onSuccess: (result) => {
-      setApplied(null);
       setPreview(result);
     },
   });
@@ -450,14 +449,8 @@ function ReferentialLivenessActions({
     },
   });
 
-  if (count === 0) {
-    return applied ? (
-      <span className="font-mono text-xs text-positive tabular-nums">
-        Repaired {formatCount(applied.resolvedViolations)}
-      </span>
-    ) : (
-      <span className="text-xs text-muted-foreground">—</span>
-    );
+  if (count === null || (count === 0 && !applied)) {
+    return <span className="text-xs text-muted-foreground">—</span>;
   }
 
   const busy = previewMutation.isPending || applyMutation.isPending;
@@ -465,44 +458,56 @@ function ReferentialLivenessActions({
 
   return (
     <Stack gap="xs" className="items-end">
-      <Row gap="xs" align="center" justify="end" wrap>
-        {onInspectGraph ? (
+      {applied ? (
+        <span className="font-mono text-2xs tabular-nums">
+          <span className="text-positive">
+            Repaired {formatCount(applied.resolvedViolations)}
+          </span>
+          {" · "}
+          {formatCount(applied.remainingRepairable)} repairable ·{" "}
+          {formatCount(applied.manualRequired)} manual
+        </span>
+      ) : null}
+      {count > 0 ? (
+        <Row gap="xs" align="center" justify="end" wrap>
+          {onInspectGraph ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={onInspectGraph}
+            >
+              Inspect graph
+            </Button>
+          ) : null}
           <Button
             type="button"
-            variant="ghost"
-            size="xs"
-            onClick={onInspectGraph}
-          >
-            Inspect graph
-          </Button>
-        ) : null}
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          disabled={busy}
-          onClick={() => previewMutation.mutate({ dryRun: true })}
-        >
-          <MaintenanceIcon className="size-3" />
-          {previewMutation.isPending ? "Checking…" : "Preview repair"}
-        </Button>
-        {preview && preview.repairable > 0 ? (
-          <Button
-            type="button"
-            variant="destructive"
+            variant="outline"
             size="xs"
             disabled={busy}
-            onClick={() => applyMutation.mutate({ dryRun: false })}
+            onClick={() => previewMutation.mutate({ dryRun: true })}
           >
-            {applyMutation.isPending
-              ? "Repairing…"
-              : `Repair ${formatCount(preview.repairable)}`}
+            <MaintenanceIcon className="size-3" />
+            {previewMutation.isPending ? "Checking…" : "Preview repair"}
           </Button>
-        ) : null}
-      </Row>
-      {preview ? (
+          {preview && preview.repairable > 0 ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="xs"
+              disabled={busy}
+              onClick={() => applyMutation.mutate({ dryRun: false })}
+            >
+              {applyMutation.isPending
+                ? "Repairing…"
+                : "Repair current backlog"}
+            </Button>
+          ) : null}
+        </Row>
+      ) : null}
+      {count > 0 && preview ? (
         <span className="font-mono text-2xs text-muted-foreground tabular-nums">
-          {formatCount(preview.repairable)} repairable ·{" "}
+          Preview found {formatCount(preview.repairable)} repairable ·{" "}
           {formatCount(preview.manualRequired)} manual
         </span>
       ) : null}
@@ -532,7 +537,7 @@ function RemediationCell({
   if (remediation.kind === "referential-liveness") {
     return (
       <ReferentialLivenessActions
-        count={row.count}
+        count={row.skipped || row.timedOut ? null : row.count}
         repairOp={repairOp}
         onInspectGraph={onInspectReferentialLiveness}
         onRepaired={onRepaired}

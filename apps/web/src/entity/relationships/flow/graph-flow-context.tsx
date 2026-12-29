@@ -11,6 +11,7 @@ import type { GraphCanvasActions, GraphLensMode } from "./graph-flow-types";
 
 export interface GraphCanvasInteractionState {
   lens: GraphLensMode;
+  focusedNodeId?: string;
   hoveredNodeId?: string;
   hoveredEdgeId?: string;
   isolatedNodeId?: string;

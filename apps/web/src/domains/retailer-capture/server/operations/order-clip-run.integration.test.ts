@@ -9,9 +9,17 @@ import {
 } from "@cubby/schemas/identifiers";
 import { eq, inArray } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { createPendingImageRecord } from "~/domains/image/server/repo/image";
+import { productionImageStoragePorts } from "~/domains/image/server/repo/image-storage";
 import {
   browserAgentCommand,
   browserMediaReservation,
@@ -64,7 +72,14 @@ describe("an order page Capture sends", () => {
     queued,
     inEnv,
   } = savedPageFixture(ctx);
-  beforeEach(() => queued.mockClear());
+  beforeEach(() => {
+    queued.mockClear();
+    vi.spyOn(
+      productionImageStoragePorts.objectStorage,
+      "deleteObject",
+    ).mockResolvedValue(undefined);
+  });
+  afterEach(() => vi.restoreAllMocks());
 
   const clipOf = (over: Partial<BrowserClipInput> = {}): BrowserClipInput => ({
     destination: "order",

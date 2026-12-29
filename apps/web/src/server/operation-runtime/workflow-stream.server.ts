@@ -87,6 +87,10 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
 
   return new ReadableStream({
     start(controller) {
+      const emit = async (result: StreamResult, activeSignal = signal) => {
+        const frame = await withReadMarker(result);
+        if (!activeSignal.aborted) controller.enqueue(frame);
+      };
       const pump = async (
         span: AppSpan,
         budgetSignal: AbortSignal,
@@ -112,11 +116,12 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
             stage = "output";
             const parsed = options.eventSchema.parse(event);
             await runtime.recordDatabaseWrite(options.operation);
-            controller.enqueue(
-              await withReadMarker<StreamResult>({
+            await emit(
+              {
                 ok: true,
                 data: operationWireValueSchema.parse(parsed),
-              }),
+              },
+              budgetSignal,
             );
             stage = "run";
           }
@@ -136,11 +141,9 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
             mutationStarted = false;
           }
           failed = true;
-          controller.enqueue(
-            await withReadMarker<StreamResult>({
-              ok: false,
-              error: normalized.publicError,
-            }),
+          await emit(
+            { ok: false, error: normalized.publicError },
+            budgetSignal,
           );
           return { observedError: normalized.observedError };
         }
@@ -176,35 +179,31 @@ export function workflowStream<InputSchema extends ParseableSchema, Event>(
                 mutationStarted = false;
               }
               failed = true;
-              controller.enqueue(
-                await withReadMarker<StreamResult>({
-                  ok: false,
-                  error: normalizeOperationError(
-                    deadlineExceededError(options.operation, budgetMs),
-                    stage,
-                    requestId,
-                    failureContext,
-                  ).publicError,
-                }),
-              );
+              await emit({
+                ok: false,
+                error: normalizeOperationError(
+                  deadlineExceededError(options.operation, budgetMs),
+                  stage,
+                  requestId,
+                  failureContext,
+                ).publicError,
+              });
               return {};
             },
           );
-        } catch {
-          // SILENT: only cancellation escapes `pump`; the client that
-          // cancelled no longer reads this stream.
+        } catch (error) {
+          if (!signal.aborted) throw error;
         } finally {
           if (mutationStarted)
             await runtime.recordDatabaseWrite(options.operation);
-          // A completed stream ends with a data-less envelope, so the client
-          // tells completion from a cut-off body. It carries the marker for
-          // commits after the last progress event.
-          if (!failed && !signal.aborted)
-            controller.enqueue(
-              await withReadMarker<StreamResult>({ ok: true, data: undefined }),
-            );
-          if (!cancelled.signal.aborted) controller.close();
         }
+        // A completed stream ends with a data-less envelope carrying the
+        // marker for commits after the last progress event.
+        if (!failed && !signal.aborted)
+          await emit({ ok: true, data: undefined });
+        if (!cancelled.signal.aborted) controller.close();
+      }).catch((error) => {
+        if (!cancelled.signal.aborted) controller.error(error);
       });
     },
     async cancel(reason) {

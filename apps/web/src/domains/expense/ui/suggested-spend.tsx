@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
-import { formatCurrency } from "~/lib/number-format";
+import { formatCurrency, formatDecimal } from "~/lib/number-format";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
 import type { CrossTabFooterRow } from "~/ui/data-ink/matrix/relational-matrix";
 
@@ -113,6 +113,12 @@ export function suggestedFooterRows(
         return cents === undefined
           ? null
           : formatCompactMatrixCurrency(cents / 100);
+      },
+      exportCell: (columnKey) => {
+        const cents = totals.get(columnKey)?.suggestedCents;
+        return cents === undefined
+          ? ""
+          : formatDecimal(cents / 100, 2).replace("−", "-");
       },
     },
   ];

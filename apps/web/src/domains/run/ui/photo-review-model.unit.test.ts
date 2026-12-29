@@ -593,6 +593,14 @@ describe("photo review edits", () => {
         toGroupInput(deletedLocation, { inventory: undefined }).inventory,
       ).toBeUndefined();
     });
+
+    it("can split the last photo from a group with a deleted location", () => {
+      const edit = moveImage(stale, img("IMG-EEE2"), null);
+      expect(edit.removeGroupKeys).toEqual(["lost"]);
+      expect(edit.groups).toHaveLength(1);
+      expect(edit.groups[0]?.inventory).toBeUndefined();
+      expect(edit.groups[0]?.product.kind).toBe("create");
+    });
   });
 });
 

@@ -1,10 +1,15 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { describe, expect, it } from "vite-plus/test";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import { createDatabase } from "~/server/db/database-runtime";
 
 import {
   evaluateProvenIdentityMatch,
   extractOrderLineStructuredFields,
+  extractOrderLineStructuredIdentity,
   extractUnambiguousTitleModel,
+  findProvenProducts,
   normalizeExactColor,
   normalizeProvenModel,
   provenStructuredKey,
@@ -60,6 +65,110 @@ describe("normalizeProvenModel", () => {
       expect(normalizeProvenModel(raw)).toBeNull();
     },
   );
+});
+
+describe("order line identity regressions", () => {
+  it.each(["Jacket (M)", "Jacket-M", "Jacket - M"])(
+    "finds explicitly delimited size in %s",
+    (title) => {
+      expect(extractOrderLineStructuredFields({ title }).size).toBe("m");
+    },
+  );
+
+  it.each([
+    ["Water 500 ml", null],
+    ["Water AB-123 500 mL", "AB-123"],
+    ["Water 12 × 8 fl oz AB-123", "AB-123"],
+  ])(
+    "drops the entire quantity from %s before finding its model",
+    (title, model) => {
+      expect(extractOrderLineStructuredFields({ title }).model).toBe(model);
+    },
+  );
+
+  it.each([
+    ["1,000 ml", "1 L", true],
+    ["1/2 lb", "0.5 lb", true],
+    ["1/2 lb", "12 lb", false],
+    ["12 × 8 oz", "128 oz", false],
+  ] as const)("compares structured size %s with %s", (left, right, proven) => {
+    const incoming = jacket({ size: left });
+    const candidate = jacket({ size: right });
+    expect(evaluateProvenIdentityMatch(incoming, candidate).proven).toBe(
+      proven,
+    );
+  });
+
+  it.each([
+    ["1/2 lb", "12 lb"],
+    ["12 × 8 oz", "128 oz"],
+  ])(
+    "keeps different quantities %s and %s in distinct candidate buckets",
+    (left, right) => {
+      expect(provenStructuredKey(jacket({ size: left }))).not.toBe(
+        provenStructuredKey(jacket({ size: right })),
+      );
+    },
+  );
+
+  it("requires a unique live Vendor for an explicit seller alias", async () => {
+    const seller = { id: BRAND_TRAIL, name: "Workshop", aliases: ["Trail"] };
+    const query = vi.fn().mockResolvedValue({
+      rows: [
+        [seller.id, seller.name],
+        [BRAND_OTHER, "Trail"],
+      ],
+    });
+    const client = drizzle({ client: { query } as never });
+    const db = createDatabase(() => ({
+      client,
+      withConnection: (fn) => fn(client),
+    }));
+
+    const explicit = { title: "Trail Jacket", brand: "Trail" };
+    expect(
+      await extractOrderLineStructuredIdentity(db, explicit, seller),
+    ).toMatchObject({
+      brandId: null,
+      brandName: "Trail",
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+
+    query.mockResolvedValueOnce({ rows: [[seller.id, seller.name]] });
+    expect(
+      await extractOrderLineStructuredIdentity(db, explicit, seller),
+    ).toMatchObject({
+      brandId: seller.id,
+      brandName: seller.name,
+    });
+    expect(
+      await extractOrderLineStructuredIdentity(
+        db,
+        { title: explicit.title },
+        seller,
+      ),
+    ).toMatchObject({
+      brandId: seller.id,
+      brandName: seller.name,
+    });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
+  it("looks up structured candidates by brand for an exact numeric color code", async () => {
+    const query = vi.fn().mockResolvedValue({ rows: [] });
+    const client = drizzle({ client: { query } as never });
+    const db = createDatabase(() => ({
+      client,
+      withConnection: (fn) => fn(client),
+    }));
+    const input = jacket({ color: "001" });
+
+    expect(evaluateProvenIdentityMatch(input, input).proven).toBe(true);
+    expect(await findProvenProducts(db, input)).toMatchObject({
+      status: "none",
+    });
+    expect(query).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("extractUnambiguousTitleModel", () => {

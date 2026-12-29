@@ -6,15 +6,14 @@
 //! - Bounded pixel render verification via [`crate::render_probe`].
 //! - Embedded EXIF/GPS/camera/orientation extraction across JPEG, PNG, WebP,
 //!   and HEIC/HEIF (ISOBMFF) containers.
-//! - Conservative blank-page detection for browser PDF and PNG captures.
+//! - Conservative blank-page detection for browser PNG captures.
 //!
 //! Taking the raw byte slice once across the WASM boundary avoids repeated
 //! copies of multi-megabyte uploads.
 
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 
-use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "wasm")]
 use tsify_next::Tsify;
@@ -24,7 +23,6 @@ use wasm_bindgen::prelude::*;
 const PDF_CONTENT_TYPE: &str = "application/pdf";
 const MAX_METADATA_READ_BYTES: usize = 4 * 1024 * 1024;
 const BLANK_CAPTURE_MAX_BYTES: usize = 512 * 1024;
-const MAX_INFLATED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DECODED_PNG_BYTES: u64 = 64 * 1024 * 1024;
 const BLANK_PNG_INK_SHARE: f64 = 0.005;
 const BLANK_PNG_CHANNEL_TOLERANCE: u8 = 16;
@@ -333,47 +331,39 @@ fn read_gif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     Some((width, height))
 }
 
-fn read_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return None;
-    }
-    let mut offset = 2;
-    while offset + 2 <= bytes.len() {
-        if bytes[offset] != 0xFF {
-            offset += 1;
-            continue;
-        }
-        while offset + 1 < bytes.len() && bytes[offset + 1] == 0xFF {
-            offset += 1;
-        }
-        let marker = *bytes.get(offset + 1)?;
-        // Standalone markers with no payload.
-        if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
-            offset += 2;
-            continue;
-        }
-        if marker == 0xD9 || marker == 0xDA {
-            break;
-        }
-        let length = usize::from(read_be_u16(bytes, offset.checked_add(2)?)?);
-        let next_offset = offset.checked_add(2)?.checked_add(length)?;
-        if length < 2 || next_offset > bytes.len() {
-            break;
-        }
-        // SOF0–SOF15, excluding DHT (0xC4), JPG (0xC8), DAC (0xCC).
-        // SOF layout: 2-byte length + 1-byte precision + 2-byte height + 2-byte width (>= 7 bytes).
-        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
-            if length < 7 {
+fn jpeg_header_segments(bytes: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    let mut remaining = bytes.strip_prefix(b"\xff\xd8").unwrap_or_default();
+    std::iter::from_fn(move || {
+        loop {
+            let marker_start = remaining.iter().position(|&byte| byte == 0xFF)?;
+            remaining = &remaining[marker_start..];
+            let marker_offset = remaining.iter().position(|&byte| byte != 0xFF)?;
+            let marker = remaining[marker_offset];
+            remaining = &remaining[marker_offset + 1..];
+            // Standalone markers with no payload.
+            if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
+                continue;
+            }
+            if marker == 0xD9 || marker == 0xDA {
                 return None;
             }
-            let height = u32::from(read_be_u16(bytes, offset.checked_add(5)?)?);
-            let width = u32::from(read_be_u16(bytes, offset.checked_add(7)?)?);
-            if width > 0 && height > 0 {
-                return Some((width, height));
-            }
-            return None;
+            let length = usize::from(read_be_u16(remaining, 0)?);
+            let payload = remaining.get(2..length)?;
+            remaining = &remaining[length..];
+            return Some((marker, payload));
         }
-        offset = next_offset;
+    })
+}
+
+fn read_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    for (marker, payload) in jpeg_header_segments(bytes) {
+        // SOF0–SOF15, excluding DHT (0xC4), JPG (0xC8), DAC (0xCC).
+        // SOF payload starts with precision, height, and width.
+        if (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC) {
+            let height = u32::from(read_be_u16(payload, 1)?);
+            let width = u32::from(read_be_u16(payload, 3)?);
+            return (width > 0 && height > 0).then_some((width, height));
+        }
     }
     None
 }
@@ -825,11 +815,18 @@ fn parse_exif_datetime(
     let hour = parse_two_digits(&dt[11..13])?;
     let minute = parse_two_digits(&dt[14..16])?;
     let second = parse_two_digits(&dt[17..19])?;
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+    let last_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if year == 0 || !(1..=last_day).contains(&day) || hour > 23 || minute > 59 || second > 59 {
         return None;
     }
 
-    let offset_minutes = offset.and_then(|o| {
+    let offset_minutes = if let Some(o) = offset {
         if o.len() != 6 {
             return None;
         }
@@ -839,9 +836,14 @@ fn parse_exif_datetime(
         }
         let oh = parse_two_digits(&o[1..3])? as i32;
         let om = parse_two_digits(&o[4..6])? as i32;
+        if oh > 23 || om > 59 {
+            return None;
+        }
         let sign = if ob[0] == b'-' { -1 } else { 1 };
         Some(sign * (oh * 60 + om))
-    });
+    } else {
+        None
+    };
 
     let days = days_from_civil(year, month, day);
     let secs = days * 86_400 + hour * 3600 + minute * 60 + second
@@ -952,40 +954,13 @@ fn parse_tiff(
     })
 }
 
-fn find_tiff_start_in_jpeg(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
-        return None;
-    }
-    let mut offset = 2;
-    while offset + 4 <= bytes.len() {
-        if bytes[offset] != 0xFF {
-            offset += 1;
-            continue;
-        }
-        let marker = bytes[offset + 1];
-        if marker == 0x01 || (0xD0..=0xD8).contains(&marker) {
-            offset += 2;
-            continue;
-        }
-        if marker == 0xD9 {
-            break;
-        }
-        let length = usize::from(read_be_u16(bytes, offset + 2)?);
-        if marker == 0xE1 {
-            let segment_start = offset + 4;
-            if bytes.get(segment_start..segment_start + 6) == Some(b"Exif\0\0") {
-                return Some(segment_start + 6);
-            }
-        }
-        if marker == 0xDA || length < 2 {
-            break;
-        }
-        offset = offset.checked_add(2 + length)?;
-    }
-    None
+fn jpeg_exif(bytes: &[u8]) -> Option<&[u8]> {
+    jpeg_header_segments(bytes)
+        .filter(|&(marker, _)| marker == 0xE1)
+        .find_map(|(_, payload)| payload.strip_prefix(b"Exif\0\0"))
 }
 
-fn find_tiff_start_in_png(bytes: &[u8]) -> Option<usize> {
+fn png_exif(bytes: &[u8]) -> Option<&[u8]> {
     if bytes.len() < 8 || bytes.get(0..8) != Some(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     {
         return None;
@@ -995,17 +970,13 @@ fn find_tiff_start_in_png(bytes: &[u8]) -> Option<usize> {
         let length = read_be_u32(bytes, offset)? as usize;
         let kind = bytes.get(offset + 4..offset + 8)?;
         let data_start = offset + 8;
-        if kind == b"eXIf" {
-            return Some(data_start);
+        let data_end = data_start.checked_add(length)?;
+        let next = data_end.checked_add(4)?;
+        if kind == b"IEND" || next > bytes.len() {
+            break;
         }
-        let Some(next) = data_start
-            .checked_add(length)
-            .and_then(|e| e.checked_add(4))
-        else {
-            break;
-        };
-        if kind == b"IDAT" || next > bytes.len() {
-            break;
+        if kind == b"eXIf" {
+            return bytes.get(data_start..data_end);
         }
         offset = next;
     }
@@ -1171,223 +1142,42 @@ fn extract_image_metadata_inner(
     } else {
         bytes
     };
-    let tiff_start = match content_type {
-        "image/jpeg" => find_tiff_start_in_jpeg(bounded),
-        "image/png" => find_tiff_start_in_png(bounded),
-        "image/webp" => find_tiff_start_in_webp(bounded),
-        "image/heic" | "image/heif" => find_tiff_start_in_heic(bounded),
-        _ => None,
-    }?;
-    parse_tiff(bounded, tiff_start, max_captured_at_ms)
+    let (tiff_bytes, tiff_start) = match content_type {
+        "image/jpeg" => (jpeg_exif(bounded)?, 0),
+        "image/png" => (png_exif(bounded)?, 0),
+        "image/webp" => (bounded, find_tiff_start_in_webp(bounded)?),
+        "image/heic" | "image/heif" => (bounded, find_tiff_start_in_heic(bounded)?),
+        _ => return None,
+    };
+    parse_tiff(tiff_bytes, tiff_start, max_captured_at_ms)
 }
 
 // ---------------------------------------------------------------------------
-// Blank browser capture detection (PDF & PNG)
+// Blank browser capture detection (PNG)
 // ---------------------------------------------------------------------------
-
-fn inflate_bounded(bytes: &[u8]) -> Option<Vec<u8>> {
-    let mut decoder = ZlibDecoder::new(bytes);
-    let mut out = Vec::new();
-    let mut buf = [0_u8; 8192];
-    loop {
-        match decoder.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                if out.len() + n > MAX_INFLATED_BYTES {
-                    return None;
-                }
-                out.extend_from_slice(&buf[..n]);
-            }
-            Err(_) => {
-                // PDF writers pad streams with end-of-line bytes after the zlib
-                // trailer; keep bytes already decoded before the trailing error.
-                if out.is_empty() {
-                    return None;
-                }
-                break;
-            }
-        }
-    }
-    Some(out)
-}
-
-fn is_pdf_name_char(b: u8) -> bool {
-    !b.is_ascii_whitespace() && !matches!(b, b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')')
-}
-
-/// Checks for PDF content-painting operators matching `blank-capture.ts`:
-/// `(\)|>)\s*(Tj|'|")`, `\]\s*TJ`, `/<name>\s+Do\b`, `(^|\s)BI\s`, `/<name>\s+sh\b`.
-fn pdf_stream_paints_content(data: &[u8]) -> bool {
-    let len = data.len();
-    let mut i = 0;
-    while i < len {
-        match data[i] {
-            b')' | b'>' => {
-                let mut j = i + 1;
-                while j < len && data[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if data.get(j..j + 2) == Some(b"Tj") || matches!(data.get(j), Some(b'\'' | b'"')) {
-                    return true;
-                }
-            }
-            b']' => {
-                let mut j = i + 1;
-                while j < len && data[j].is_ascii_whitespace() {
-                    j += 1;
-                }
-                if data.get(j..j + 2) == Some(b"TJ") {
-                    return true;
-                }
-            }
-            b'/' => {
-                let mut j = i + 1;
-                while j < len && is_pdf_name_char(data[j]) {
-                    j += 1;
-                }
-                if j > i + 1 && j < len && data[j].is_ascii_whitespace() {
-                    while j < len && data[j].is_ascii_whitespace() {
-                        j += 1;
-                    }
-                    if (data.get(j..j + 2) == Some(b"Do") || data.get(j..j + 2) == Some(b"sh"))
-                        && data
-                            .get(j + 2)
-                            .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-                    {
-                        return true;
-                    }
-                }
-            }
-            b'B' if data.get(i + 1) == Some(&b'I')
-                && (i == 0 || data[i - 1].is_ascii_whitespace())
-                && data.get(i + 2).is_some_and(u8::is_ascii_whitespace) =>
-            {
-                return true;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    false
-}
-
-fn pdf_has_image_subtype(bytes: &[u8]) -> bool {
-    let needle = b"/Subtype";
-    let mut start = 0;
-    while let Some(rel) = find_subslice(&bytes[start..], needle) {
-        let mut j = start + rel + needle.len();
-        while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-            j += 1;
-        }
-        if bytes.get(j..j + 6) == Some(b"/Image")
-            && bytes
-                .get(j + 6)
-                .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-        {
-            return true;
-        }
-        start += rel + needle.len();
-    }
-    false
-}
-
-fn find_subslice<const N: usize>(haystack: &[u8], needle: &[u8; N]) -> Option<usize> {
-    haystack.array_windows::<N>().position(|w| w == needle)
-}
-
-fn rfind_subslice<const N: usize>(haystack: &[u8], needle: &[u8; N]) -> Option<usize> {
-    haystack.array_windows::<N>().rposition(|w| w == needle)
-}
-
-fn extract_pdf_decode_filters(dict: &[u8]) -> Vec<&[u8]> {
-    let mut filters = Vec::new();
-    let mut i = 0;
-    while i < dict.len() {
-        if dict[i] == b'/' {
-            let start = i + 1;
-            let mut end = start;
-            while end < dict.len() && (dict[end].is_ascii_alphanumeric() || dict[end] == b'_') {
-                end += 1;
-            }
-            let word = &dict[start..end];
-            if word.len() > b"Decode".len() && word.ends_with(b"Decode") {
-                filters.push(word);
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    filters
-}
-
-fn pdf_capture_content(bytes: &[u8]) -> &'static str {
-    if pdf_has_image_subtype(bytes) {
-        return "content";
-    }
-    let mut cursor = 0;
-    let mut streams = 0_usize;
-    while let Some(rel) = find_subslice(&bytes[cursor..], b"stream") {
-        let keyword = cursor + rel;
-        cursor = keyword + b"stream".len();
-        if keyword >= 3 && &bytes[keyword - 3..keyword] == b"end" {
-            continue;
-        }
-        let mut start = cursor;
-        if bytes.get(start) == Some(&b'\r') {
-            start += 1;
-        }
-        if bytes.get(start) == Some(&b'\n') {
-            start += 1;
-        }
-        let Some(end_rel) = find_subslice(&bytes[start..], b"endstream") else {
-            return "unknown";
-        };
-        let end = start + end_rel;
-        cursor = end + b"endstream".len();
-
-        let dict_start = rfind_subslice(&bytes[..keyword], b"obj").unwrap_or(0);
-        let filters = extract_pdf_decode_filters(&bytes[dict_start..keyword]);
-        streams += 1;
-
-        let raw = &bytes[start..end];
-        if filters.is_empty() {
-            if pdf_stream_paints_content(raw) {
-                return "content";
-            }
-        } else if filters.len() == 1 && filters[0] == b"FlateDecode" {
-            let Some(inflated) = inflate_bounded(raw) else {
-                return "unknown";
-            };
-            if pdf_stream_paints_content(&inflated) {
-                return "content";
-            }
-        } else {
-            return "unknown";
-        }
-    }
-    if streams > 0 { "blank" } else { "unknown" }
-}
 
 fn png_capture_content(bytes: &[u8]) -> &'static str {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
-    decoder.ignore_checksums(true);
+    // IHDR's color type is at byte 25. Enable checksums before the decoder
+    // consumes the header for indexed captures.
+    let indexed = bytes.get(25) == Some(&(png::ColorType::Indexed as u8));
+    decoder.ignore_checksums(!indexed);
     decoder.set_ignore_text_chunk(true);
     decoder.set_ignore_iccp_chunk(true);
-    decoder.set_transformations(png::Transformations::IDENTITY);
+    let Ok(header) = decoder.read_header_info() else {
+        return "unknown";
+    };
+    if header.bit_depth != png::BitDepth::Eight || header.interlaced {
+        return "unknown";
+    }
+    if header.color_type == png::ColorType::Indexed {
+        decoder.set_transformations(png::Transformations::EXPAND);
+    }
     let Ok(mut reader) = decoder.read_info() else {
         return "unknown";
     };
     let info = reader.info();
-    if info.bit_depth != png::BitDepth::Eight || info.interlaced {
-        return "unknown";
-    }
-    let channels = match info.color_type {
-        png::ColorType::Grayscale | png::ColorType::Indexed => 1_usize,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
-    };
+    let channels = reader.output_color_type().0.samples();
     let width = u64::from(info.width);
     let height = u64::from(info.height);
     if width == 0 || height == 0 {
@@ -1430,69 +1220,142 @@ fn png_capture_content(bytes: &[u8]) -> &'static str {
             }
         }
     }
-    "blank"
+    if reader.finish().is_ok() {
+        "blank"
+    } else {
+        "unknown"
+    }
 }
 
 fn capture_content_inner(bytes: &[u8], content_type: &str) -> &'static str {
     if bytes.len() > BLANK_CAPTURE_MAX_BYTES {
         return "content";
     }
-    if content_type == PDF_CONTENT_TYPE && bytes.starts_with(b"%PDF-") {
-        return pdf_capture_content(bytes);
-    }
     if content_type == "image/png" && bytes.get(1..4) == Some(b"PNG") {
         return png_capture_content(bytes);
     }
+    // Without rendering, a PDF can appear blank while carrying visible evidence.
     "unknown"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flate2::{Compression, write::ZlibEncoder};
-    use std::io::Write;
 
-    fn deflate_zlib(data: &[u8]) -> Vec<u8> {
-        let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-        enc.write_all(data).unwrap();
-        enc.finish().unwrap()
+    #[test]
+    fn pdf_capture_content_is_unknown() {
+        let pdf = b"%PDF-1.4\n1 0 obj\n<< /Length 4 >>\nstream\nq Q\nendstream\nendobj\n%%EOF\n";
+        assert_eq!(capture_content_inner(pdf, PDF_CONTENT_TYPE), "unknown");
     }
 
-    fn pdf_with_stream(content: &str) -> Vec<u8> {
-        let stream = deflate_zlib(content.as_bytes());
-        let mut out = format!(
-            "%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Length {} /Filter /FlateDecode >>\nstream\n",
-            stream.len()
-        )
-        .into_bytes();
-        out.extend_from_slice(&stream);
-        out.extend_from_slice(b"\nendstream\nendobj\n%%EOF\n");
-        out
+    fn indexed_png(palette: &[u8], transparency: Option<&[u8]>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        let mut encoder = png::Encoder::new(&mut bytes, 2, 1);
+        encoder.set_color(png::ColorType::Indexed);
+        encoder.set_palette(palette);
+        if let Some(alpha) = transparency {
+            encoder.set_trns(alpha);
+        }
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&[0, 1]).unwrap();
+        writer.finish().unwrap();
+        bytes
     }
 
     #[test]
-    fn pdf_blank_and_content_detection() {
+    fn indexed_png_uses_palette_colors_and_transparency() {
+        let classify = |palette, transparency| {
+            capture_content_inner(&indexed_png(palette, transparency), "image/png")
+        };
+        assert_eq!(classify(&[255, 255, 255, 0, 0, 0], None), "content");
+        assert_eq!(classify(&[0, 0, 0, 0, 0, 0], Some(&[0])), "content");
+        assert_eq!(classify(&[255, 255, 255, 255, 255, 255], None), "blank");
+    }
+
+    #[test]
+    fn indexed_png_requires_valid_idat_crc_and_iend_to_be_blank() {
+        let mut bytes = indexed_png(&[255; 6], None);
+        let iend = bytes
+            .array_windows::<4>()
+            .position(|kind| kind == b"IEND")
+            .unwrap()
+            - 4;
         assert_eq!(
-            capture_content_inner(
-                &pdf_with_stream("1 1 1 rg 0 0 612 792 re f\n"),
-                PDF_CONTENT_TYPE
-            ),
-            "blank"
+            capture_content_inner(&bytes[..iend], "image/png"),
+            "unknown"
         );
+        // Flip only the CRC at the end of IDAT, leaving the encoded pixels intact.
+        bytes[iend - 1] ^= 1;
+        assert_eq!(capture_content_inner(&bytes, "image/png"), "unknown");
+    }
+
+    // Little-endian TIFF with one IFD entry for orientation (6).
+    const ORIENTATION_TIFF: &[u8] =
+        b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+
+    #[test]
+    fn jpeg_exif_after_marker_fill() {
+        let mut jpeg = b"\xff\xd8\xff\xff\xe1".to_vec();
+        jpeg.extend_from_slice(&((2 + 6 + ORIENTATION_TIFF.len()) as u16).to_be_bytes());
+        jpeg.extend_from_slice(b"Exif\0\0");
+        jpeg.extend_from_slice(ORIENTATION_TIFF);
+        jpeg.extend_from_slice(b"\xff\xff\xc0\0\x07\x08\0\x02\0\x03\xff\xd9");
+        assert_eq!(read_jpeg_dimensions(&jpeg), Some((3, 2)));
         assert_eq!(
-            capture_content_inner(
-                &pdf_with_stream("BT /F1 12 Tf 72 700 Td (Order 112-0000000) Tj ET\n"),
-                PDF_CONTENT_TYPE
-            ),
-            "content"
+            extract_image_metadata_inner(&jpeg, "image/jpeg", None)
+                .unwrap()
+                .orientation,
+            Some(6)
         );
+        // The TIFF must fit inside APP1, even if the bytes that follow look valid.
+        jpeg[5..7].copy_from_slice(&8_u16.to_be_bytes());
+        assert!(extract_image_metadata_inner(&jpeg, "image/jpeg", None).is_none());
+    }
+
+    #[test]
+    fn png_exif_after_image_data() {
+        let mut bytes = Vec::new();
+        let mut writer = png::Encoder::new(&mut bytes, 1, 1).write_header().unwrap();
+        writer.write_image_data(&[0]).unwrap();
+        writer.write_chunk(png::chunk::tEXt, b"Test\0data").unwrap();
+        writer
+            .write_chunk(png::chunk::eXIf, ORIENTATION_TIFF)
+            .unwrap();
+        writer.finish().unwrap();
         assert_eq!(
-            capture_content_inner(
-                &pdf_with_stream("q 612 0 0 792 0 0 cm /Im0 Do Q\n"),
-                PDF_CONTENT_TYPE
-            ),
-            "content"
+            extract_image_metadata_inner(&bytes, "image/png", None)
+                .unwrap()
+                .orientation,
+            Some(6)
         );
+        let exif_kind = bytes
+            .array_windows::<4>()
+            .position(|kind| kind == b"eXIf")
+            .unwrap();
+        let without_exif_crc = &bytes[..exif_kind + 4 + ORIENTATION_TIFF.len()];
+        assert!(extract_image_metadata_inner(without_exif_crc, "image/png", None).is_none());
+    }
+
+    #[test]
+    fn exif_datetime_rejects_invalid_civil_values() {
+        let leap_day = "2024:02:29 23:59:59";
+        let (_, offset) = parse_exif_datetime(leap_day, Some("+05:45"), None).unwrap();
+        assert_eq!(offset, Some(345));
+        for dt in [
+            "1900:02:29 12:00:00",
+            "2024:04:31 12:00:00",
+            "2024:02:29 24:00:00",
+            "2024:02:29 23:60:00",
+            "2024:02:29 23:59:60",
+        ] {
+            assert!(parse_exif_datetime(dt, None, None).is_none(), "{dt}");
+        }
+        for offset in ["+24:00", "-01:60", "invalid"] {
+            assert!(
+                parse_exif_datetime(leap_day, Some(offset), None).is_none(),
+                "{offset}"
+            );
+        }
     }
 
     #[test]

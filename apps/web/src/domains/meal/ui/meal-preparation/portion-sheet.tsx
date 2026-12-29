@@ -8,6 +8,7 @@ import type {
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { isEqual } from "es-toolkit";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { useEntityMetadata } from "~/entity/metadata";
@@ -189,6 +190,80 @@ function buildYieldDetailsFromDrafts(
   };
 }
 
+function preparationMetadataChanges(
+  opening: MealPreparation,
+  source: MealPreparation,
+  {
+    cookNote,
+    expectedYield,
+    actualYield,
+    useContainers,
+    containers,
+    approxVolumeMl,
+    containerNetTotal,
+    containerYieldDetails,
+    sharedNumber,
+    closed,
+  }: {
+    cookNote: string;
+    expectedYield: string;
+    actualYield: string;
+    useContainers: boolean;
+    containers: ContainerDraft[];
+    approxVolumeMl: string;
+    containerNetTotal: number | null;
+    containerYieldDetails: MealRecipeYieldDetails | null;
+    sharedNumber: number;
+    closed: boolean;
+  },
+) {
+  const expectedNumber = Number(expectedYield);
+  const yieldNumber = Number(actualYield);
+  const note = cookNote.trim() || null;
+  const estimatedYieldGrams = expectedYield === "" ? null : expectedNumber;
+  const hadContainers = (opening.yieldDetails?.containers.length ?? 0) > 0;
+  const containersChanged =
+    useContainers !== hadContainers ||
+    (useContainers &&
+      (!isEqual(containers, toContainerDrafts(opening.yieldDetails)) ||
+        approxVolumeMl !==
+          String(opening.yieldDetails?.approximateVolumeMl ?? "")));
+  const actualYieldGrams = useContainers
+    ? containerNetTotal
+    : actualYield === ""
+      ? null
+      : yieldNumber;
+  const metadata: Partial<PreparationSaveRequest> = {
+    ...(estimatedYieldGrams !== opening.estimatedYieldGrams
+      ? { estimatedYieldGrams }
+      : {}),
+    ...(containersChanged ||
+    (!useContainers && actualYieldGrams !== opening.actualYieldGrams)
+      ? { actualYieldGrams }
+      : {}),
+    ...(containersChanged
+      ? {
+          yieldDetails: useContainers ? containerYieldDetails : null,
+        }
+      : {}),
+    ...(note !== (opening.cookNote?.trim() || null) ? { cookNote: note } : {}),
+    ...(sharedNumber !== opening.sharedGrams
+      ? { sharedGrams: sharedNumber }
+      : {}),
+    ...(closed !== (opening.closedAt != null) ? { closed } : {}),
+  };
+  const metadataConflict =
+    ("estimatedYieldGrams" in metadata &&
+      opening.estimatedYieldGrams !== source.estimatedYieldGrams) ||
+    ("actualYieldGrams" in metadata &&
+      (opening.actualYieldGrams !== source.actualYieldGrams ||
+        !isEqual(opening.yieldDetails, source.yieldDetails))) ||
+    ("cookNote" in metadata && opening.cookNote !== source.cookNote) ||
+    ("sharedGrams" in metadata && opening.sharedGrams !== source.sharedGrams) ||
+    ("closed" in metadata && opening.closedAt !== source.closedAt);
+  return { metadata, metadataConflict };
+}
+
 export function PortionSheet({
   source,
   currentMealId,
@@ -216,6 +291,7 @@ export function PortionSheet({
   onUpdateDecisions?: (decisions: RecipeDecisions) => void | Promise<void>;
   isUpdatingDecisions?: boolean;
 }) {
+  const [opening] = useState(source);
   const firstTarget =
     targetMeals.find(
       (meal) => meal.id === currentMealId && meal.mealKind !== null,
@@ -334,6 +410,60 @@ export function PortionSheet({
         portion.eater.id === row.eaterId,
     ),
   );
+  const currentKeys = new Set(
+    rows
+      .filter(isCompleteDraft)
+      .map((row) => portionKey(row.targetMealId, row.eaterId)),
+  );
+  const removed = opening.portions
+    .filter(
+      (portion) =>
+        portion.intakeState !== "skipped" &&
+        !currentKeys.has(portionKey(portion.targetMeal.id, portion.eater.id)),
+    )
+    .map(removeCommand);
+  const findPortion = (
+    batch: MealPreparation,
+    mealId: string,
+    eaterId: string,
+  ) =>
+    batch.portions.find(
+      (portion) =>
+        portion.targetMeal.id === mealId && portion.eater.id === eaterId,
+    );
+  const changed = rows.filter(isCompleteDraft).flatMap((row) => {
+    const original = findPortion(opening, row.targetMealId, row.eaterId);
+    return original && amountsEqual(original.amount, row.amount)
+      ? []
+      : [setCommand(!!original, row)];
+  });
+  const changes = [...removed, ...changed];
+  const portionConflict = changes.some(({ mealId, ledgerPartyId }) => {
+    const original = findPortion(opening, mealId, ledgerPartyId);
+    const current = findPortion(source, mealId, ledgerPartyId);
+    return (
+      original?.intakeState !== current?.intakeState ||
+      !amountsEqual(original?.amount ?? null, current?.amount ?? null)
+    );
+  });
+
+  const { metadata, metadataConflict } = preparationMetadataChanges(
+    opening,
+    source,
+    {
+      cookNote,
+      expectedYield,
+      actualYield,
+      useContainers,
+      containers,
+      approxVolumeMl,
+      containerNetTotal,
+      containerYieldDetails: containerYieldResult?.value ?? null,
+      sharedNumber,
+      closed,
+    },
+  );
+  const hasConflict = portionConflict || metadataConflict;
   const canSave =
     yieldIsValid &&
     expectedIsValid &&
@@ -341,6 +471,7 @@ export function PortionSheet({
     !hasInvalidPortion &&
     !hasDuplicatePortion &&
     !overlapsSkipped &&
+    !hasConflict &&
     !isSaving;
 
   const sourceDate = useMemo(() => {
@@ -357,56 +488,13 @@ export function PortionSheet({
 
   const submit = () => {
     if (!canSave) return;
-    const currentKeys = new Set(
-      rows
-        .filter(isCompleteDraft)
-        .map((row) => portionKey(row.targetMealId, row.eaterId)),
-    );
-    const removed = source.portions
-      .filter(
-        (portion) =>
-          portion.intakeState !== "skipped" &&
-          !currentKeys.has(portionKey(portion.targetMeal.id, portion.eater.id)),
-      )
-      .map(removeCommand);
-
-    const changed = rows.filter(isCompleteDraft).flatMap((row) => {
-      const original = source.portions.find(
-        (portion) =>
-          portion.targetMeal.id === row.targetMealId &&
-          portion.eater.id === row.eaterId,
-      );
-      return original && amountsEqual(original.amount, row.amount)
-        ? []
-        : [setCommand(!!original, row)];
-    });
-
-    const trimmedNote = cookNote.trim();
-    const initialNote = source.cookNote?.trim() ?? "";
-    const noteChanged = trimmedNote !== initialNote;
-    const sharedChanged = sharedNumber !== source.sharedGrams;
-    const closedChanged = closed !== (source.closedAt != null);
-    const hadYieldDetails = (source.yieldDetails?.containers.length ?? 0) > 0;
-
     return onSave({
+      ...metadata,
       mealRecipeId: source.mealRecipeId,
-      estimatedYieldGrams: expectedYield === "" ? null : expectedNumber,
-      actualYieldGrams: useContainers
-        ? containerNetTotal
-        : actualYield === ""
-          ? null
-          : yieldNumber,
-      ...(useContainers && containerYieldResult?.value
-        ? { yieldDetails: containerYieldResult.value }
-        : hadYieldDetails
-          ? { yieldDetails: null }
-          : {}),
-      ...(noteChanged
-        ? { cookNote: trimmedNote.length > 0 ? trimmedNote : null }
-        : {}),
-      ...(sharedChanged ? { sharedGrams: sharedNumber } : {}),
-      ...(closedChanged ? { closed } : {}),
-      changes: [...removed, ...changed],
+      ...(source.revision === undefined
+        ? {}
+        : { expectedRevision: source.revision }),
+      changes,
     });
   };
 
@@ -427,8 +515,16 @@ export function PortionSheet({
     >
       <Stack gap="lg">
         <ServingYieldWarnings warnings={source.warnings} />
+        {hasConflict && (
+          <Description role="alert">
+            This batch changed while you were editing. Reopen it to review the
+            latest portions and yield.
+          </Description>
+        )}
         <YieldFields
           source={source}
+          draftYieldBasis={draftYieldBasis}
+          hasPortionChanges={changes.length > 0}
           expectedYield={expectedYield}
           actualYield={actualYield}
           expectedNumber={expectedNumber}
@@ -490,6 +586,8 @@ export function PortionSheet({
 
 function YieldFields({
   source,
+  draftYieldBasis,
+  hasPortionChanges,
   expectedYield,
   actualYield,
   expectedNumber,
@@ -518,6 +616,8 @@ function YieldFields({
   isUpdatingDecisions = false,
 }: {
   source: MealPreparation;
+  draftYieldBasis: MealPreparationYieldBasis;
+  hasPortionChanges: boolean;
   expectedYield: string;
   actualYield: string;
   expectedNumber: number;
@@ -552,25 +652,16 @@ function YieldFields({
     [decisionDraft, source.decisions],
   );
   const primaryContainer =
-    containers[0] && Number(containers[0].tareGrams) > 0
+    useContainers && containers[0]
       ? {
           label: containers[0].label || "Container",
           tareGrams: Number(containers[0].tareGrams),
         }
-      : source.yieldDetails?.containers[0]
-        ? {
-            label: source.yieldDetails.containers[0].label,
-            tareGrams: source.yieldDetails.containers[0].tareGrams,
-          }
-        : null;
+      : null;
   const producedGramsForReweigh =
-    useContainers && containerNetTotal != null
-      ? containerNetTotal
-      : actualYield !== "" && actualIsValid
-        ? actualNumber
-        : source.yieldBasis.upperGrams == null
-          ? source.yieldBasis.lowerGrams
-          : null;
+    actualIsValid && expectedIsValid && draftYieldBasis.upperGrams == null
+      ? draftYieldBasis.lowerGrams
+      : null;
   const reweighNet = useMemo(() => {
     if (reweighGross === "") return null;
     const gross = Number(reweighGross);
@@ -578,7 +669,7 @@ function YieldFields({
     return gross - (primaryContainer?.tareGrams ?? 0);
   }, [primaryContainer?.tareGrams, reweighGross]);
   const proposedSharedAddition = useMemo(() => {
-    if (reweighNet == null || reweighNet < 0) return null;
+    if (hasPortionChanges || reweighNet == null || reweighNet < 0) return null;
     const currentShared = sharedGrams === "" ? 0 : Number(sharedGrams) || 0;
     const consumed = source.sourceSummary?.consumedGrams;
     if (consumed == null || !sharedIsValid) return null;
@@ -589,6 +680,7 @@ function YieldFields({
       reweighedRemainingGrams: reweighNet,
     });
   }, [
+    hasPortionChanges,
     producedGramsForReweigh,
     reweighNet,
     sharedGrams,
@@ -859,6 +951,7 @@ function YieldFields({
             id={`${source.mealRecipeId}-cook-note`}
             rows={2}
             placeholder="Pot used, timing tweak, or held-back garnish..."
+            maxLength={2000}
             value={cookNote}
             onChange={(e) => onCookNoteChange(e.target.value)}
           />
@@ -982,20 +1075,20 @@ function YieldFields({
         </Disclosure>
       ) : null}
       {expectedYield !== "" &&
-      actualYield !== "" &&
+      (useContainers ? containerNetTotal != null : actualYield !== "") &&
       actualIsValid &&
       expectedIsValid ? (
         <Description size="xs">
-          Made {actualYield} g vs {expectedYield} g estimated
+          Made {actualNumber} g vs {expectedYield} g estimated
           {actualNumber === expectedNumber
             ? " · on estimate"
             : ` · ${Math.abs(actualNumber - expectedNumber)} g ${actualNumber > expectedNumber ? "over" : "under"}`}
         </Description>
       ) : null}
       <Description size="xs">
-        {source.actualYieldGrams == null && actualYield === ""
+        {draftYieldBasis.kind === "missing"
           ? "Made yield unlocks per-gram cost and nutrition estimates."
-          : `Basis: ${yieldBasisLabel(source.yieldBasis)}.`}
+          : `Basis: ${yieldBasisLabel(draftYieldBasis)}.`}
       </Description>
       {(source.recipeServings || source.recipeYield) && (
         <Description size="xs">
@@ -1304,11 +1397,15 @@ function PortionDraftRow({
 }
 
 function amountsEqual(
-  first: MealFoodAmount,
+  first: MealFoodAmount | null,
   second: MealFoodAmount | null,
 ): boolean {
   return (
-    second != null && first.value === second.value && first.unit === second.unit
+    first === second ||
+    (first != null &&
+      second != null &&
+      first.value === second.value &&
+      first.unit === second.unit)
   );
 }
 

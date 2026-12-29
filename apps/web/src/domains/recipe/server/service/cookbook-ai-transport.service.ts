@@ -267,7 +267,7 @@ export async function runCookbookDecision(
     let finalResult = primary;
     if (shouldEscalateTextDecision(primary)) {
       try {
-        finalResult = await ports.runDecisionChoice({
+        const escalated = await ports.runDecisionChoice({
           feature: COOKBOOK_SECTION_TRIAGE_FEATURE,
           ...prompt,
           decisionModel: VISION_DECISION_MODEL,
@@ -276,6 +276,7 @@ export async function runCookbookDecision(
             operation: "cookbook.triage_section.escalate",
           },
         });
+        if (escalated.selectedIndex !== null) finalResult = escalated;
       } catch (error) {
         if (primary.selectedIndex === null) throw error;
         log.warn(
@@ -306,7 +307,7 @@ export async function runCookbookDecision(
     let finalResult = primary;
     if (shouldEscalateTextDecision(primary)) {
       try {
-        finalResult = await ports.runDecisionChoice({
+        const escalated = await ports.runDecisionChoice({
           feature: COOKBOOK_CHUNK_QA_FEATURE,
           ...prompt,
           decisionModel: VISION_DECISION_MODEL,
@@ -315,6 +316,7 @@ export async function runCookbookDecision(
             operation: "cookbook.qa_chunk.escalate",
           },
         });
+        if (escalated.selectedIndex !== null) finalResult = escalated;
       } catch (error) {
         if (primary.selectedIndex === null) throw error;
         log.warn("Cookbook chunk QA escalation failed; keeping Jev verdict", {
@@ -349,13 +351,15 @@ export async function runCookbookDecision(
         usage: { ...baseUsage, operation: rung.operation },
       });
       const imageClass =
-        result.selectedIndex !== null
-          ? (COOKBOOK_IMAGE_CLASSES[result.selectedIndex] ?? "finished_dish")
-          : "finished_dish";
+        result.selectedIndex === null
+          ? undefined
+          : COOKBOOK_IMAGE_CLASSES[result.selectedIndex];
+      if (!imageClass)
+        throw new Error("Vision decision did not select an image class");
       return { kind: "image", class: imageClass };
     } catch (error) {
       lastError = error;
-      log.warn("Cookbook image triage model failed; trying next vision rung", {
+      log.warn("Cookbook image triage model failed", {
         model: rung.model,
         path: input.path,
         error: getErrorMessage(error),

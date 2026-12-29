@@ -95,15 +95,20 @@ const uspsNumbers = (text: string, links: readonly string[]) =>
       .map(trackingIdentityNumber),
   );
 
+const UPS_PRINTED_NUMBER =
+  /\b1Z ?[0-9A-Z]{3} ?[0-9A-Z]{3} ?[0-9A-Z]{2} ?[0-9A-Z]{4} ?[0-9A-Z]{3} ?[0-9A-Z]\b/giu;
+
+export function printedTrackingNumbers(text: string): string[] {
+  return [
+    ...text.matchAll(DIGIT_RUN),
+    ...text.matchAll(UPS_PRINTED_NUMBER),
+    ...text.matchAll(/(?<![A-Za-z0-9])[A-Za-z0-9-]{9,48}(?![A-Za-z0-9])/gu),
+  ].map(([number]) => number);
+}
+
 const upsNumbers = (text: string, links: readonly string[]) =>
   unique(
-    [
-      ...text
-        .toUpperCase()
-        .matchAll(
-          /\b1Z ?[0-9A-Z]{3} ?[0-9A-Z]{3} ?[0-9A-Z]{2} ?[0-9A-Z]{4} ?[0-9A-Z]{3} ?[0-9A-Z]\b/gu,
-        ),
-    ]
+    [...text.matchAll(UPS_PRINTED_NUMBER)]
       .map((match) => normalizeTrackingNumber(match[0]))
       .concat(linkedNumbers(links).filter((number) => number.startsWith("1Z"))),
   );
@@ -197,7 +202,7 @@ export function carrierWordingStatus(text: string): ShipmentEventKind | null {
     return "delayed";
   if (
     /\bdelivered\b/u.test(line) &&
-    !/\b(?:will be|to be|be|being|expected|estimated|scheduled|arriving|out for)\s+(?:\w+\s+)?delivered\b/u.test(
+    !/\b(?:will be|to be|be|being|expected|estimated|scheduled|arriving|out for|not|never|hasn't|haven't|wasn't|weren't|isn't|aren't)\s+(?:\w+\s+){0,2}delivered\b/u.test(
       line,
     )
   )
@@ -319,13 +324,17 @@ function relativeExpectedDay(text: string, receivedDay: string | null) {
 
 /** Where a number is printed in the text, ignoring whitespace, else -1. */
 function printedOffset(text: string, number: string) {
-  const at = text.replace(/\s/gu, "").indexOf(number);
+  const at = text
+    .replace(/\s/gu, "")
+    .replace(/[a-z]/gu, (letter) => letter.toUpperCase())
+    .indexOf(number);
   if (at < 0) return -1;
   // Map the whitespace-free offset back onto the printed text.
   let seen = 0;
   let index = 0;
   for (; index < text.length && seen < at; index += 1)
     if (!/\s/u.test(text[index]!)) seen += 1;
+  while (index < text.length && /\s/u.test(text[index]!)) index += 1;
   return index;
 }
 
@@ -383,7 +392,7 @@ function digestSections(text: string) {
         inPackages = true;
         section = null;
       } else if (marker.kind === "mail") {
-        inPackages = !scoped;
+        inPackages = false;
         section = null;
       } else if (inPackages) section = marker.kind;
     }
@@ -466,7 +475,11 @@ export function parseCarrierEmail(input: {
         rawStatus: (many ? window.trim().slice(0, 300) : subject) || subject,
         eventDay:
           status === "delivered"
-            ? labelledDay(window, DELIVERED_LABEL, input.receivedDay)
+            ? labelledDay(
+                many ? window : body,
+                DELIVERED_LABEL,
+                input.receivedDay,
+              )
             : null,
         expectedDay:
           labelledDay(

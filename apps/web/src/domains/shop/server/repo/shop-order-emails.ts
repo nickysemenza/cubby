@@ -10,17 +10,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { shipmentTrackingComparisonKey } from "@cubby/schemas/shipment-fields";
-import {
-  and,
-  desc,
-  eq,
-  gte,
-  inArray,
-  isNotNull,
-  lte,
-  sql,
-  type SQL,
-} from "drizzle-orm";
+import { and, desc, eq, gte, inArray, lte, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
 import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
@@ -706,7 +696,8 @@ export async function loadShopOrdersByEmailIds(
         WHERE ssc1."emailId" = ANY(${columnArrayParam(emailIds)})
         ORDER BY ssc1."emailId", so.id, so."placedAt" DESC NULLS LAST
       `),
-      partyList.length > 0 && Number.isFinite(minReceivedMs)
+      partyList.length > 0 &&
+      (Number.isFinite(minReceivedMs) || trackingList.length > 0)
         ? q
             .select({
               id: shopOrder.id,
@@ -724,19 +715,26 @@ export async function loadShopOrdersByEmailIds(
               and(
                 notDeleted(shopOrder),
                 inArray(shopOrder.ledgerPartyId, partyList),
-                trackingList.length > 0
-                  ? sql`(${shopOrder.placedAt} BETWEEN ${new Date(minReceivedMs - SUBJECT_AFTER_MS)} AND ${new Date(maxReceivedMs + SUBJECT_BEFORE_MS)} OR ${shopOrder.placedAt} IS NULL)`
-                  : and(
-                      isNotNull(shopOrder.placedAt),
-                      gte(
-                        shopOrder.placedAt,
-                        new Date(minReceivedMs - SUBJECT_AFTER_MS),
-                      ),
-                      lte(
-                        shopOrder.placedAt,
-                        new Date(maxReceivedMs + SUBJECT_BEFORE_MS),
-                      ),
-                    ),
+                sql`(
+                  ${
+                    Number.isFinite(minReceivedMs)
+                      ? sql`${shopOrder.placedAt} BETWEEN ${new Date(minReceivedMs - SUBJECT_AFTER_MS)} AND ${new Date(maxReceivedMs + SUBJECT_BEFORE_MS)}`
+                      : sql`false`
+                  }
+                  OR ${
+                    trackingList.length
+                      ? sql`EXISTS (
+                        SELECT 1
+                        FROM jsonb_array_elements(CASE
+                          WHEN jsonb_typeof(${shopOrder.rawPayload}->'fulfillment'->'events') = 'array'
+                          THEN ${shopOrder.rawPayload}->'fulfillment'->'events'
+                          ELSE '[]'::jsonb END) event
+                        WHERE ${shipmentTrackingComparisonKeySql(sql`event->>'tracking_number'`)}
+                          = ANY(${textArrayParam(trackingList)})
+                      )`
+                      : sql`false`
+                  }
+                )`,
               ),
             )
             .orderBy(desc(shopOrder.placedAt))

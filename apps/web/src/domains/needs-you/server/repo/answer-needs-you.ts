@@ -1,7 +1,11 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { financialTransactionSettlementViolation } from "@cubby/schemas/financial-transaction";
 import { financialTransactionKind } from "@cubby/schemas/financial-transaction-fields";
-import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  parseShortcodeFor,
+  type SourceTransactionRecordId,
+} from "@cubby/schemas/identifiers";
 import { isNeedsYouBulkAnswer } from "@cubby/schemas/needs-you";
 import { sourceTransactionRecordDispositionReason } from "@cubby/schemas/source-transaction-record-fields";
 import {
@@ -46,7 +50,10 @@ import {
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { waitsUnderHold } from "~/domains/retailer-capture/server/repo/receipt-hold";
-import { normalizeRuleText } from "~/domains/standing-rules/server/policy/match-standing-rule";
+import {
+  matchesRulePattern,
+  type FinanceRuleCandidate,
+} from "~/domains/standing-rules/server/policy/match-standing-rule";
 import {
   approveStandingRule,
   recordStandingRuleHit,
@@ -398,7 +405,7 @@ export function mergeSameTarget(
       parsed.secondaryShortcode ??
       known?.shortcode ??
       (row.secondaryEntityId === id ? row.secondaryShortcode : null);
-    if (entity && shortcode) return { entity, id, shortcode };
+    return entity && shortcode ? { entity, id, shortcode } : null;
   }
   if (row.secondaryEntity && row.secondaryEntityId && row.secondaryShortcode)
     return {
@@ -861,6 +868,47 @@ function requireStatementRecord(row: NeedsYouQuestionRow): string {
   return row.primaryEntityId;
 }
 
+/** The decision applies to the event, whose current observation may differ. */
+async function readStatementAnswerContext(
+  tx: Database,
+  observationId: SourceTransactionRecordId,
+) {
+  const [record] = await repositoryQueries(tx)
+    .select({
+      eventId: sourceTransactionRecord.eventId,
+      amount: sourceTransactionRecord.amount,
+      merchant: sourceTransactionRecord.merchant,
+      rawDescription: sourceTransactionRecord.rawDescription,
+    })
+    .from(sourceTransactionRecord)
+    .where(
+      and(
+        eq(sourceTransactionRecord.id, observationId),
+        notDeleted(sourceTransactionRecord),
+      ),
+    )
+    .limit(1);
+  if (!record)
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      "The statement record is no longer live.",
+    );
+  const [occurrence] = await repositoryQueries(tx)
+    .select({
+      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
+      currentObservationId: sourceTransactionRecord.currentObservationId,
+    })
+    .from(sourceTransactionRecord)
+    .where(eq(sourceTransactionRecord.id, record.eventId))
+    .limit(1);
+  const effectiveAmount =
+    (await resolveStatementEffectiveAmountMinor(
+      tx,
+      occurrence?.currentObservationId ?? observationId,
+    )) ?? record.amount;
+  return { record, occurrence, effectiveAmount };
+}
+
 /**
  * Applies a finance outcome to one statement record: an ignore disposition
  * through the source-judgment path, or a member `kind` Decision on the
@@ -895,39 +943,8 @@ async function applyFinanceOutcomeToRecord(
       "CONSTRAINT_VIOLATION",
       "A classification sets exactly one of kind or disposition.",
     );
-  const [record] = await repositoryQueries(tx)
-    .select({
-      eventId: sourceTransactionRecord.eventId,
-      amount: sourceTransactionRecord.amount,
-    })
-    .from(sourceTransactionRecord)
-    .where(
-      and(
-        eq(sourceTransactionRecord.id, observationId),
-        notDeleted(sourceTransactionRecord),
-      ),
-    )
-    .limit(1);
-  if (!record)
-    throw createAppError(
-      "REFERENCED_RECORD_MISSING",
-      "The statement record is no longer live.",
-    );
-  const [occurrence] = await repositoryQueries(tx)
-    .select({
-      acceptedTransactionId: sourceTransactionRecord.acceptedTransactionId,
-      currentObservationId: sourceTransactionRecord.currentObservationId,
-    })
-    .from(sourceTransactionRecord)
-    .where(eq(sourceTransactionRecord.id, record.eventId))
-    .limit(1);
-  // The decision applies to the event, so an older card's answer is checked
-  // against the event's current observation.
-  const effectiveAmount =
-    (await resolveStatementEffectiveAmountMinor(
-      tx,
-      occurrence?.currentObservationId ?? observationId,
-    )) ?? record.amount;
+  const { record, occurrence, effectiveAmount } =
+    await readStatementAnswerContext(tx, observationId);
   const signViolation = financialTransactionSettlementViolation({
     linked: false,
     kind: outcome.kind,
@@ -1295,11 +1312,16 @@ export async function answerNeedsYouQuestion(
 
       // Mark answered inside the transaction before follow-up reconcilers can
       // call dismissNeedsYouForRecord so answeredByUserId/answeredAt are preserved.
-      await markNeedsYouAnswered(tx, {
+      const answered = await markNeedsYouAnswered(tx, {
         id: row.id,
         actionId: action.id,
         userId: actor.userId,
       });
+      if (!answered)
+        throw createAppError(
+          "JOB_NOT_FOUND",
+          "This question has already been answered or dismissed.",
+        );
 
       let notice: string | undefined;
       switch (action.kind) {
@@ -1374,13 +1396,10 @@ export function financeRuleDraftForRecord(input: {
   label?: string | null;
   classification: ClassifyKindPayload;
   proposedRule?: StandingRuleDraft | null;
-  record: {
-    accountId: string | null;
-    source: string | null;
-    amountMinor: bigint;
-    merchant: string | null;
-    rawDescription: string;
-  };
+  record: Pick<
+    FinanceRuleCandidate,
+    "accountId" | "direction" | "merchant" | "descriptor"
+  >;
 }): StandingRuleDraft {
   const outcome = financeRuleOutcomeSchema.parse({
     domain: "finance",
@@ -1396,19 +1415,31 @@ export function financeRuleDraftForRecord(input: {
     input.proposedRule?.match.domain === "finance"
       ? input.proposedRule.match
       : null;
-  const merchant = input.record.merchant?.trim() || null;
-  const pattern = (merchant ?? input.record.rawDescription.trim()).slice(
-    0,
-    200,
-  );
-  const match = proposedMatch ?? {
-    domain: "finance",
-    accountId: input.record.accountId,
-    direction: input.record.amountMinor > 0n ? "outflow" : "inflow",
-    field: merchant ? "merchant" : "descriptor",
-    patternKind: normalizeRuleText(pattern) ? "exact" : "contains",
-    pattern: pattern || "unknown",
-  };
+  let match = proposedMatch;
+  if (!match) {
+    const { record } = input;
+    const fallback = (["merchant", "descriptor"] as const)
+      .map((field) => {
+        const text = record[field];
+        return { field, text, pattern: text?.trim().slice(0, 200) ?? "" };
+      })
+      .find(({ text, pattern }) => matchesRulePattern(text, "exact", pattern));
+    if (!fallback)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Saving a standing rule requires a usable merchant or statement description.",
+      );
+    match = {
+      domain: "finance",
+      accountId: record.accountId
+        ? parseShortcodeFor("financialAccount", record.accountId)
+        : null,
+      direction: record.direction,
+      field: fallback.field,
+      patternKind: "exact",
+      pattern: fallback.pattern,
+    };
+  }
   const what =
     outcome.disposition === "ignored"
       ? "ignore"
@@ -1417,7 +1448,7 @@ export function financeRuleDraftForRecord(input: {
     label:
       input.label?.trim() ||
       input.proposedRule?.label ||
-      `${pattern || "Statement rows"} → ${what}`.slice(0, 200),
+      `${match.pattern} → ${what}`.slice(0, 200),
     match,
     outcome,
   });
@@ -1446,37 +1477,17 @@ async function draftClusterRule(
   tx: Database,
   template: NeedsYouQuestionAction,
   sample: NeedsYouQuestionRow,
+  statement: Awaited<ReturnType<typeof readStatementAnswerContext>> | null,
   label: string | undefined,
 ): Promise<StandingRuleDraft> {
-  if (template.kind !== "classify_kind")
+  if (template.kind !== "classify_kind" || !statement)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Only a classification answer can be saved as a standing rule.",
     );
   const classification = classifyKindPayloadSchema.parse(template.payload);
-  const recordId = requireStatementRecord(sample);
+  const { record, effectiveAmount } = statement;
   const q = repositoryQueries(tx);
-  const [record] = await q
-    .select({
-      eventId: sourceTransactionRecord.eventId,
-      source: sourceTransactionRecord.source,
-      amountMinor: sourceTransactionRecord.amount,
-      merchant: sourceTransactionRecord.merchant,
-      rawDescription: sourceTransactionRecord.rawDescription,
-    })
-    .from(sourceTransactionRecord)
-    .where(
-      eq(
-        sourceTransactionRecord.id,
-        parseEntityId("sourceTransactionRecord", recordId),
-      ),
-    )
-    .limit(1);
-  if (!record)
-    throw createAppError(
-      "REFERENCED_RECORD_MISSING",
-      "The statement record is no longer live.",
-    );
   const [event] = await q
     .select({ accountId: sourceTransactionRecord.accountId })
     .from(sourceTransactionRecord)
@@ -1502,10 +1513,9 @@ async function draftClusterRule(
     proposedRule: proposedRuleForAnswer(sample.metadata, template.id),
     record: {
       accountId: accountShortcode,
-      source: record.source,
-      amountMinor: record.amountMinor,
+      direction: effectiveAmount > 0n ? "outflow" : "inflow",
       merchant: record.merchant,
-      rawDescription: record.rawDescription,
+      descriptor: record.rawDescription,
     },
   });
 }
@@ -1553,6 +1563,7 @@ export async function answerNeedsYouCluster(
     let first: {
       row: NeedsYouQuestionRow;
       action: NeedsYouQuestionAction;
+      statement: Awaited<ReturnType<typeof readStatementAnswerContext>> | null;
     } | null = null;
     let refusal: AppError | null = null;
     let applied = 0;
@@ -1566,22 +1577,37 @@ export async function answerNeedsYouCluster(
       const action = row ? resolveClusterAction(input.actionId, row) : null;
       if (!row || !action) continue;
       try {
-        await repositoryTransactionDatabase(tx, (savepoint) =>
-          answerNeedsYouQuestion(
-            savepoint,
-            actor,
-            { questionId: row.id, actionId: action.id },
-            { memberPartyId: scope.memberPartyId },
-          ),
+        const statement = await repositoryTransactionDatabase(
+          tx,
+          async (savepoint) => {
+            // An Ignore answer changes the resolver's admission, so read before applying.
+            const sample =
+              input.saveAsStandingRule &&
+              !first &&
+              action.kind === "classify_kind"
+                ? await readStatementAnswerContext(
+                    savepoint,
+                    parseEntityId(
+                      "sourceTransactionRecord",
+                      requireStatementRecord(row),
+                    ),
+                  )
+                : null;
+            await answerNeedsYouQuestion(
+              savepoint,
+              actor,
+              { questionId: row.id, actionId: action.id },
+              { memberPartyId: scope.memberPartyId },
+            );
+            return sample;
+          },
         );
         applied += 1;
-        first ??= { row, action };
+        first ??= { row, action, statement };
       } catch (error) {
-        if (
-          !(error instanceof AppError) ||
-          error.reason !== "CONSTRAINT_VIOLATION"
-        )
-          throw error;
+        if (!(error instanceof AppError)) throw error;
+        if (error.reason === "JOB_NOT_FOUND") continue;
+        if (error.reason !== "CONSTRAINT_VIOLATION") throw error;
         // One refused card stays open without undoing its siblings.
         refusal ??= error;
       }
@@ -1598,13 +1624,13 @@ export async function answerNeedsYouCluster(
     let ruleShortcode: string | null = null;
     if (input.saveAsStandingRule) {
       // Drafted from a card the answer applied to, never a refused one.
-      const { row, action } = first;
+      const { row, action, statement } = first;
       if (action.kind === "approve_rule") {
         ruleShortcode = approveRulePayloadSchema.parse(action.payload).ruleId;
       } else {
         const rule = await saveMemberStandingRule(
           tx,
-          await draftClusterRule(tx, action, row, input.ruleLabel),
+          await draftClusterRule(tx, action, row, statement, input.ruleLabel),
           actor,
         );
         await recordStandingRuleHit(tx, rule.id, applied);

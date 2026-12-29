@@ -305,12 +305,13 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
   }, [isDirty, context, field]);
 
   // Retract a stale auto-fill: the value this hook wrote was the answer to an
-  // earlier basis, and the settled query for the current basis has no
-  // suggestion for this field (the model declined, or the basis fell below
-  // the threshold). Left in place it would read as a live pick with no hint
-  // explaining it. `resetField` restores the field's own default without
-  // dirtying it, so the field stays eligible for the next suggestion.
+  // earlier basis, and the settled query for the current basis no longer
+  // supports it. Read after the apply effect, which may have already replaced
+  // the stale value with a new high-confidence suggestion. Only retract
+  // the value this hook supplied; dirtiness can lag a user's edit.
+  // resetField restores the default without dirtying it.
   useEffect(() => {
+    const live = form.getValues(name);
     if (
       !context ||
       disabled ||
@@ -319,8 +320,8 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
       suggestion?.financeReview ||
       isDirty ||
       context.isFetching ||
-      suggestion?.value ||
-      !context.isAutoFilled(field)
+      (suggestion?.value && currentEquals(live, suggestion, valueKind)) ||
+      !context.isAutoFilled(field, basisValueOf(live))
     ) {
       return;
     }
@@ -340,6 +341,7 @@ export function useAutoFieldSuggestion<TFieldValues extends FieldValues>({
     autoApplyAllowed,
     isDirty,
     suggestion,
+    valueKind,
     form,
     name,
     field,

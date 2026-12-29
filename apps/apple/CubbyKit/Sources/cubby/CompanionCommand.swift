@@ -156,57 +156,62 @@ struct CompanionCommand: AsyncParsableCommand {
         var outcome: Ending = .stopped
 
         await worker.start()
-        loop: for await event in events {
-            switch event {
-            case .activity(let activity):
-                report(activity, after: lastActivity)
-                lastActivity = activity
-            case .job(let job):
-                log(Self.line(for: job))
-                policy.observeJobFinished(job.status, at: .now)
-            case .failure(let message):
-                if verbose { log("socket error: \(message)", toStandardError: true) }
-            case .tick:
-                break
-            case .signal(let number):
-                guard stopDeadline == nil else {
-                    log("signal \(number) again: stopping now")
-                    break loop
+        do {
+            loop: for await event in events {
+                switch event {
+                case .activity(let activity):
+                    report(activity, after: lastActivity)
+                    lastActivity = activity
+                case .job(let job):
+                    log(Self.line(for: job))
+                    policy.observeJobFinished(job.status, at: .now)
+                case .failure(let message):
+                    if verbose { log("socket error: \(message)", toStandardError: true) }
+                case .tick:
+                    break
+                case .signal(let number):
+                    guard stopDeadline == nil else {
+                        log("signal \(number) again: stopping now")
+                        break loop
+                    }
+                    log("signal \(number): finishing outstanding jobs (up to \(Self.stopGrace))")
+                    stopDeadline = .now + Self.stopGrace
+                    await worker.stopAccepting()
                 }
-                log("signal \(number): finishing outstanding jobs (up to \(Self.stopGrace))")
-                stopDeadline = .now + Self.stopGrace
-                await worker.stopAccepting()
-            }
 
-            // Advisory state for the quiet window and logs; the exit itself is gated below on
-            // `pauseAcceptingIfSettled()`, which closes acceptance before it checks.
-            let state = try await worker.drainState()
-            let now = ContinuousClock.now
-            if verbose, state != lastState {
-                log(
-                    "state: connected=\(state.connected) outstanding=\(state.outstandingCommands) "
-                        + "unacknowledged=\(state.pendingResults)")
-            }
-            lastState = state
-            policy.observe(state, at: now)
+                // Advisory state for the quiet window and logs; the exit itself is gated below on
+                // `pauseAcceptingIfSettled()`, which closes acceptance before it checks.
+                let state = try await worker.drainState()
+                let now = ContinuousClock.now
+                if verbose, state != lastState {
+                    log(
+                        "state: connected=\(state.connected) outstanding=\(state.outstandingCommands) "
+                            + "unacknowledged=\(state.pendingResults)")
+                }
+                lastState = state
+                policy.observe(state, at: now)
 
-            if let stopDeadline {
-                if now >= stopDeadline { break loop }
-                if state.isSettled, try await worker.pauseAcceptingIfSettled() { break loop }
-            } else if once {
-                switch policy.decision(at: now) {
-                case .keepRunning: continue
-                case .drained:
-                    // `false`: something started or is unacknowledged; acceptance reopened and the
-                    // next state read restarts the quiet window.
-                    guard try await worker.pauseAcceptingIfSettled() else { continue }
-                    outcome = .drained
-                    break loop
-                case .unreachable:
-                    outcome = .unreachable
-                    break loop
+                if let stopDeadline {
+                    if now >= stopDeadline { break loop }
+                    if state.isSettled, try await worker.pauseAcceptingIfSettled() { break loop }
+                } else if once {
+                    switch policy.decision(at: now) {
+                    case .keepRunning: continue
+                    case .drained:
+                        // `false`: something started or is unacknowledged; acceptance reopened and the
+                        // next state read restarts the quiet window.
+                        guard try await worker.pauseAcceptingIfSettled() else { continue }
+                        outcome = .drained
+                        break loop
+                    case .unreachable:
+                        outcome = .unreachable
+                        break loop
+                    }
                 }
             }
+        } catch {
+            await worker.stop()
+            throw error
         }
 
         await worker.stop()

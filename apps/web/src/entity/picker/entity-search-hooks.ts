@@ -123,6 +123,8 @@ export interface UseEntitySearchConfig<TId extends string, TRow, TDetail> {
   splitBlankTyped: boolean;
   /** False for list-backed entities that are intentionally absent from global search. */
   supportsGlobalSearch?: boolean;
+  /** Exact codes must also satisfy this list's built-in candidate filters. */
+  exactViaList?: boolean;
   /** Hook-shaped row source for the blank-query (or, when `splitBlankTyped`
    * is false, every) branch. */
   useListSource: EntitySearchRowSource<TRow>;
@@ -321,6 +323,7 @@ const buildSearchItems = <
   searchingByCode: boolean,
   scopeReady: boolean,
   exactItem: EntityDetailByEntity[E] | null | undefined,
+  scopedExactCode: string | null,
   useBlankPath: boolean,
   rows: readonly TRow[] | undefined,
   searchHits: readonly SearchHit[] | undefined,
@@ -328,6 +331,11 @@ const buildSearchItems = <
 ): ComboboxItem<TId>[] => {
   if (!scopeReady) return [];
   if (searchingByCode) {
+    if (scopedExactCode) {
+      return (rows ?? [])
+        .map(config.build)
+        .filter(({ id }) => id === scopedExactCode);
+    }
     if (!exactItem) return [];
     // SAFETY: the detail query and config are selected by the same entity key;
     // TDetail is the smaller picker-facing structural shape that config needs.
@@ -391,10 +399,17 @@ export function useEntitySearchRows<
       [searchQuery, entity, config, scope],
     );
 
+  const scopedExactCode =
+    scopeReady && (scope !== undefined || config.exactViaList)
+      ? exactCode
+      : null;
+
   const rowSource = config.useListSource(
-    searchQuery,
-    enabled && scopeReady && !searchingByCode && useBlankPath,
-    scope,
+    scopedExactCode ? "" : searchQuery,
+    enabled &&
+      scopeReady &&
+      (scopedExactCode !== null || (!searchingByCode && useBlankPath)),
+    scopedExactCode ? { ...scope, ids: [scopedExactCode] } : scope,
   );
   const searchSource = useInfiniteQuery({
     ...pickerLexicalQueryOptions({
@@ -414,14 +429,15 @@ export function useEntitySearchRows<
     () => searchSource.data?.items,
     [searchSource.data],
   );
+  const detailCode = scopedExactCode ? null : exactCode;
   const exactSource = useQuery(
     entityDetailFor(entity).queryOptions(
-      exactCode ?? config.detailPlaceholder,
-      { enabled: exactCode != null && scopeReady },
+      detailCode ?? config.detailPlaceholder,
+      { enabled: detailCode != null && scopeReady },
     ),
   );
 
-  const exactItem = exactSource.data;
+  const exactItem = detailCode ? exactSource.data : undefined;
   const onCreateNew = config.useOnCreateNew(openDialog);
 
   const items = useMemo(
@@ -432,6 +448,7 @@ export function useEntitySearchRows<
             searchingByCode,
             scopeReady,
             exactItem,
+            scopedExactCode,
             useBlankPath,
             rows,
             searchHits,
@@ -443,6 +460,7 @@ export function useEntitySearchRows<
       searchingByCode,
       scopeReady,
       exactItem,
+      scopedExactCode,
       useBlankPath,
       rows,
       searchHits,
@@ -452,7 +470,7 @@ export function useEntitySearchRows<
   const isLoading =
     scopeReady &&
     searchLoading(exactCode, useBlankPath, {
-      exact: exactSource.isLoading,
+      exact: scopedExactCode ? rowSource.isLoading : exactSource.isLoading,
       rows: rowSource.isLoading,
       search: searchSource.isLoading,
     });
@@ -470,10 +488,18 @@ export function useEntitySearchRows<
           hasNextPage: false,
           isFetchingNextPage: false,
           onLoadMore: undefined,
-          error: exactSource.error?.message ?? null,
-          onRetry: () => {
-            void exactSource.refetch();
-          },
+          error: scopedExactCode
+            ? rowSource.error
+            : detailCode
+              ? (exactSource.error?.message ?? null)
+              : null,
+          onRetry: scopedExactCode
+            ? rowSource.onRetry
+            : detailCode
+              ? () => {
+                  void exactSource.refetch();
+                }
+              : undefined,
         }
       : useBlankPath
         ? rowSource

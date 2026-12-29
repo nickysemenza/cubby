@@ -32,6 +32,42 @@ struct CompanionImageBackgroundTests {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory.appendingPathComponent("outbox.json")
     }
+    @Test func unreadableOutboxKeepsTheWindowResumable() async throws {
+        let fileURL = try outboxFile()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        try Data("{".utf8).write(to: fileURL)
+        let outbox = CompanionResultOutbox<ImageProcessingResult>(fileURL: fileURL)
+        let runner = CompanionImageBackgroundRunner(
+            outbox: outbox, execute: { try CompanionImageWorkerTests.failedResult($0) })
+
+        let result = await runner.run(transport: BackgroundTransportFixture(commands: []), hello: hello())
+        guard case .resumable = result else {
+            Issue.record("An unreadable outbox must keep the window resumable")
+            return
+        }
+        #expect(try Data(contentsOf: fileURL) == Data("{".utf8))
+    }
+
+    @Test func failureToWriteAnOutboxDoesNotPublishSpeculativeChanges() async throws {
+        let fileURL = try outboxFile()
+        defer { try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent()) }
+        let outbox = CompanionResultOutbox<String>(fileURL: fileURL)
+        try await outbox.record("durable", for: "existing")
+        let original = try Data(contentsOf: fileURL)
+        try FileManager.default.removeItem(at: fileURL)
+        try FileManager.default.createDirectory(at: fileURL, withIntermediateDirectories: false)
+
+        await #expect(throws: (any Error).self) { try await outbox.record("undurable", for: "new") }
+        await #expect(throws: (any Error).self) { try await outbox.acknowledge("existing") }
+        await #expect(throws: (any Error).self) { try await outbox.removeAll() }
+        #expect(try await outbox.pending().map(\.key) == ["existing"])
+
+        try FileManager.default.removeItem(at: fileURL)
+        try original.write(to: fileURL)
+        try await outbox.removeAll()
+        #expect(try await CompanionResultOutbox<String>(fileURL: fileURL).pending().isEmpty)
+    }
+
     /// Both BGTask expiration handlers cancel this same window. Every accepted claim is released
     /// before the task returns, including commands cancelled while waiting for execution.
     @Test func expirationReleasesEveryClaimInTheBackgroundBatch() async throws {

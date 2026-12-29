@@ -1123,11 +1123,13 @@ function StandardHealthReadingsEvidence({
   const planKey = JSON.stringify({
     input: plan.input,
   });
-  const [cursorStack, setCursorStack] = useState<Array<string | undefined>>([
-    undefined,
-  ]);
+  const [cursorState, setCursorState] = useState<{
+    planKey: string;
+    cursors: Array<string | undefined>;
+  }>(() => ({ planKey, cursors: [undefined] }));
+  const cursorStack =
+    cursorState.planKey === planKey ? cursorState.cursors : [undefined];
   const { pageIndex, view } = useEvidencePaging(planKey);
-  useEffect(() => setCursorStack([undefined]), [planKey]);
 
   const currentCursor = cursorStack[pageIndex];
   const query = useQuery({
@@ -1135,7 +1137,6 @@ function StandardHealthReadingsEvidence({
       ...plan.input,
       ...(currentCursor ? { cursor: currentCursor } : {}),
     }),
-    placeholderData: keepPreviousData,
   });
 
   const rawSamples = query.data?.samples ?? [];
@@ -1157,7 +1158,10 @@ function StandardHealthReadingsEvidence({
         pageSize: plan.input.limit,
         nextCursor,
         onNextCursor: (cursor, fromPage) =>
-          setCursorStack((prev) => [...prev.slice(0, fromPage + 1), cursor]),
+          setCursorState({
+            planKey,
+            cursors: [...cursorStack.slice(0, fromPage + 1), cursor],
+          }),
       })}
       rows={rawSamples}
       rowKey={(sample) => sample.uuid}
@@ -1200,7 +1204,6 @@ function CoachingDaysEvidence({
 
   const query = useQuery({
     ...coaching.getOverview.queryOptions(plan.input),
-    placeholderData: keepPreviousData,
   });
 
   const rows = useMemo(() => {
@@ -1422,7 +1425,6 @@ function ExpenseRowsEvidence({
 
   const query = useQuery({
     ...plot.expenseRows.queryOptions(queryInput),
-    placeholderData: keepPreviousData,
   });
 
   const data = query.data;

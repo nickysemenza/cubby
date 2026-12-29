@@ -1548,26 +1548,62 @@ describe("Money proof matrix — M3, M6, M7, M8 (PostgreSQL integration)", () =>
       const piFixture = await buildRefundFixture("PI");
       const manualFixture = await buildRefundFixture("MANUAL");
 
+      const piInput = {
+        transactionId: parseShortcodeFor(
+          "financialTransaction",
+          piFixture.refundTx.shortcode,
+        ),
+        priorAllocations: [],
+        allocations: [
+          {
+            purchaseId: parseShortcodeFor(
+              "purchase",
+              piFixture.orderPurchase.shortcode,
+            ),
+            amount: -30,
+            confirmsMerchant: true,
+          },
+        ],
+      };
+      await expect(
+        applyFinancialSettlementAllocation(
+          ctx.db,
+          {
+            ...piInput,
+            allocations: [
+              ...piInput.allocations,
+              {
+                purchaseId: parseShortcodeFor(
+                  "purchase",
+                  manualFixture.orderPurchase.shortcode,
+                ),
+                amount: -1,
+                confirmsMerchant: true,
+              },
+            ],
+          },
+          piActor,
+        ),
+      ).rejects.toThrow(/exactly one proposed allocation/);
+      expect(
+        await getDb(ctx.db)
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(
+                financialTransactionAllocation.transactionId,
+                piFixture.refundTx.id,
+              ),
+              notDeleted(financialTransactionAllocation),
+            ),
+          ),
+      ).toEqual([]);
+
       // Path A: Pi resolves via applyFinancialSettlementAllocation -> convergeFinancialEvidence -> reconcilePurchaseOrder.
       const piResult = await applyFinancialSettlementAllocation(
         ctx.db,
-        {
-          transactionId: parseShortcodeFor(
-            "financialTransaction",
-            piFixture.refundTx.shortcode,
-          ),
-          priorAllocations: [],
-          allocations: [
-            {
-              purchaseId: parseShortcodeFor(
-                "purchase",
-                piFixture.orderPurchase.shortcode,
-              ),
-              amount: -30,
-              confirmsMerchant: true,
-            },
-          ],
-        },
+        piInput,
         piActor,
       );
       expect(piResult.allocations).toHaveLength(1);

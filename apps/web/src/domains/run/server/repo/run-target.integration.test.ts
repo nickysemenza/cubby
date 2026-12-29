@@ -4,7 +4,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { runSummary } from "@cubby/schemas/run";
 import { QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
-import { eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -126,6 +126,48 @@ describe("run.reportDeviceWork", () => {
     // Repeating the same state must not double-count an attempt.
     expect(row?.deviceWorkState).toBe("running");
     expect(row?.deviceWorkAttempts).toBe(0);
+  });
+
+  it("records a retried image report on each membership after a merge", async () => {
+    const { runShortcode, imageShortcode } = await seedPhotoRunTarget();
+    const database = getDb(ctx.db);
+    const [target] = await database.select().from(photoRunImage);
+    await database.insert(photoRunImage).values({
+      runId: target!.runId,
+      imageId: target!.imageId,
+      workKey: "second-work-key",
+      targetFingerprint: "second-target-fingerprint",
+      deviceWorkAttempts: 2,
+    });
+
+    const report = {
+      run: runShortcode,
+      image: imageShortcode,
+      state: "failed" as const,
+      error: "decoder failed",
+    };
+    await reportRunTargetDeviceWork(ctx.db, report);
+    await reportRunTargetDeviceWork(ctx.db, report);
+    expect(
+      await database
+        .select({
+          state: photoRunImage.deviceWorkState,
+          attempts: photoRunImage.deviceWorkAttempts,
+          error: photoRunImage.deviceWorkError,
+        })
+        .from(photoRunImage)
+        .orderBy(asc(photoRunImage.deviceWorkAttempts)),
+    ).toEqual([
+      { state: "failed", attempts: 1, error: report.error },
+      { state: "failed", attempts: 3, error: report.error },
+    ]);
+
+    await reportRunTargetDeviceWork(ctx.db, { ...report, state: "completed" });
+    await reportRunTargetDeviceWork(ctx.db, report);
+    const settled = await database
+      .select({ state: photoRunImage.deviceWorkState })
+      .from(photoRunImage);
+    expect(settled).toEqual([{ state: "completed" }, { state: "completed" }]);
   });
 
   it("rejects a caller with no linked member ledger party", async () => {

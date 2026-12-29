@@ -39,7 +39,7 @@ function statementValues(input: unknown, fallback?: unknown): unknown[] {
   return Array.isArray(fallback) ? fallback : [];
 }
 
-function makePaymentNoticeDb(claimedRows: unknown[][]) {
+function makePaymentNoticeDb(claimedRows: unknown[][], namedPending = false) {
   const executed: Array<{ text: string; values: unknown[] }> = [];
   let txSelectCount = 0;
 
@@ -73,22 +73,25 @@ function makePaymentNoticeDb(claimedRows: unknown[][]) {
 
     // 2. FinancialTransaction lookups: card leg, funding leg, otherCard check
     if (text.includes('from "FinancialTransaction"')) {
-      txSelectCount += 1;
-      if (txSelectCount === 1) {
+      const named = namedPending && values.includes("FT-PENDING");
+      if (!named) txSelectCount += 1;
+      if (named || txSelectCount === 1) {
         const columns = Object.keys(getTableColumns(financialTransaction));
         const row = [
           ...columns.map((col) => {
             switch (col) {
               case "id":
-                return CARD_TX_ID;
+                return named
+                  ? "88888888-8888-4888-8888-888888888888"
+                  : CARD_TX_ID;
               case "shortcode":
-                return "FT-CARD01";
+                return named ? "FT-PENDING" : "FT-CARD01";
               case "accountId":
                 return CARD_ACCOUNT_ID;
               case "kind":
                 return "credit_card_payment";
               case "status":
-                return "posted";
+                return named ? "pending" : "posted";
               case "amount":
                 return "-12500";
               case "transactionDate":
@@ -98,7 +101,7 @@ function makePaymentNoticeDb(claimedRows: unknown[][]) {
                 return null;
             }
           }),
-          true,
+          named ? { kind: "credit_card" } : true,
         ];
         return {
           command: "SELECT",
@@ -200,6 +203,20 @@ describe("provePaymentNotice scoped financial-association claim check", () => {
     expect(claimQuery!.values).toContain(`{${CARD_TX_ID},${FUNDING_TX_ID}}`);
     expect(claimQuery!.values).toContain(FUNDING_TX_ID);
     expect(claimQuery!.values).toContain(EMAIL_ID);
+  });
+
+  it("waits for a named pending payment when a different payment has posted", async () => {
+    const { db } = makePaymentNoticeDb([], true);
+    const result = await provePaymentNotice(
+      db,
+      EMAIL_ID,
+      [{ id: VENDOR_ID, shortcode: "VN-EXAMP1" }],
+      event,
+      USER_ID,
+      "FT-PENDING",
+    );
+
+    expect(result.status).toBe("waiting");
   });
 
   it("refuses when another email already evidences the card or funding transaction", async () => {

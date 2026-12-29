@@ -694,6 +694,7 @@ describe("planForeignPurchaseFxSnap", () => {
       purchase: purchase(),
       expenses: apewineboxesLines,
       allocations: [charge(65518n)],
+      ecbReference: ecb(1.1627),
     })!;
     expect(
       plan({

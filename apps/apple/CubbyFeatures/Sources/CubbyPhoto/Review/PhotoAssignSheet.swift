@@ -81,8 +81,11 @@ package struct PhotoAssignSheet: View {
             )
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("photos.assign.cancel")
+                    Button("Cancel") {
+                        tasks.cancel()
+                        dismiss()
+                    }
+                    .accessibilityIdentifier("photos.assign.cancel")
                 }
             }
         }
@@ -102,7 +105,19 @@ package struct PhotoAssignSheet: View {
 /// it owns a manifest, releasing it also stops that manifest's unowned background staging.
 nonisolated final class PhotoAssignTasks: Sendable {
     private let resolution = Mutex<Task<Void, Never>?>(nil)
+    private let sort = Mutex<Task<Void, Never>?>(nil)
     private let manifest: PhotoImportManifest?
+
+    func startSort(_ work: @escaping @MainActor () async -> Void) {
+        sort.withLock { current in
+            guard current == nil else { return }
+            current = Task { @MainActor [weak self] in
+                defer { self?.sort.withLock { $0 = nil } }
+                guard !Task.isCancelled else { return }
+                await work()
+            }
+        }
+    }
 
     init(manifest: PhotoImportManifest? = nil) {
         self.manifest = manifest
@@ -117,6 +132,7 @@ nonisolated final class PhotoAssignTasks: Sendable {
     }
 
     func cancel() {
+        sort.withLock { $0?.cancel() }
         resolution.withLock { current in
             current?.cancel()
             current = nil
@@ -178,6 +194,7 @@ struct PhotoAssignContent: View {
     @State private var notice: String?
     @State private var pendingTitle: String?
     @State private var appliedSeed = false
+    @State private var didHandOffSort = false
 
     private struct RouteChoice: Identifiable {
         let type: PhotoSourceTypeOption
@@ -313,6 +330,7 @@ struct PhotoAssignContent: View {
                         title: "Let Cubby sort", detail: "Start a photo run that groups these into new items",
                         icon: .sweep)
                 }
+                .disabled(didHandOffSort)
                 .accessibilityIdentifier("photos.assign.run")
             }
             if !manifest.isResumingImage {
@@ -505,7 +523,12 @@ struct PhotoAssignContent: View {
         let targeted = scope
         tasks.replace(
             with: Task {
-                let resolution = await manifest.chooseSourceRecord(type, row: row, client: appModel.client)
+                let resolution = await manifest.chooseSourceRecord(
+                    type, row: row, client: appModel.client,
+                    onPartialAssignment: { ids, title in
+                        let assigned = manifest.assignedPendingIDs(in: ids)
+                        if !assigned.isEmpty { onAssigned(assigned, title) }
+                    })
                 guard !Task.isCancelled else { return }
                 handle(resolution, type: type, row: row, targeted: targeted)
             })
@@ -631,15 +654,25 @@ struct PhotoAssignContent: View {
     /// Hands the scope to a photo run with everything already prepared and staged, so the run
     /// never re-reads, re-analyzes or re-uploads a photo (staged images carry no network cost).
     private func sortWithCubby(_ handler: @escaping (PhotoImportRunBatch) -> Void) {
-        manifest.cancelAnalysis()
         let ids = scope
-        let items = manifest.items.filter { ids.contains($0.id) }
-        let prepared = manifest.preparedPhotos.filter { ids.contains($0.key) }
-        let flow = appModel.makePhotoImportFlow()
-        Task {
+        guard !ids.isEmpty, !didHandOffSort else { return }
+        let session = appModel.sessionGeneration
+        tasks.startSort {
             let staged = await manifest.stagedImages().filter { ids.contains($0.key) }
-            flow.seed(prepared: prepared, staged: staged)
-            handler(PhotoImportRunBatch(items: items, flow: flow))
+            guard !Task.isCancelled, appModel.sessionGeneration == session, appModel.phase == .signedIn,
+                scope == ids
+            else { return }
+            do {
+                let flow = try appModel.makePhotoImportFlow()
+                manifest.cancelAnalysis()
+                let items = manifest.items.filter { ids.contains($0.id) }
+                let prepared = manifest.preparedPhotos.filter { ids.contains($0.key) }
+                flow.seed(prepared: prepared, staged: staged)
+                didHandOffSort = true
+                handler(PhotoImportRunBatch(items: items, flow: flow))
+            } catch {
+                notice = error.userMessage
+            }
         }
     }
 

@@ -132,30 +132,31 @@ nonisolated final class HealthCheckpointStore: Sendable {
         return (try? decoder.decode(HealthTypeCheckpoint.self, from: data)) ?? HealthTypeCheckpoint()
     }
 
-    func save(_ checkpoint: HealthTypeCheckpoint, scope: HealthSyncScope, identifier: String) {
+    func save(_ checkpoint: HealthTypeCheckpoint, scope: HealthSyncScope, identifier: String) throws {
+        let scopeDir = scopeDirectoryURL(scope: scope)
+        if !preparedScopes.withLock({ $0.contains(scopeDir.path) }) {
+            try ensureExcludedDirectory(rootURL)
+            try ensureExcludedDirectory(namespaceDirectoryURL(scope: scope))
+            try ensureExcludedDirectory(scopeDir)
+            preparedScopes.withLock { _ = $0.insert(scopeDir.path) }
+        }
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(checkpoint)
+
+        let fileURL = fileURL(scope: scope, identifier: identifier)
         do {
-            let scopeDir = scopeDirectoryURL(scope: scope)
-            if !preparedScopes.withLock({ $0.contains(scopeDir.path) }) {
-                try ensureExcludedDirectory(rootURL)
-                try ensureExcludedDirectory(namespaceDirectoryURL(scope: scope))
-                try ensureExcludedDirectory(scopeDir)
-                preparedScopes.withLock { _ = $0.insert(scopeDir.path) }
-            }
-
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(checkpoint)
-
-            let fileURL = fileURL(scope: scope, identifier: identifier)
             try data.write(
                 to: fileURL,
                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
             )
-            excludeFromBackup(fileURL)
         } catch {
-            // Non-fatal: failing to persist a checkpoint simply causes safe idempotent replay next run.
+            preparedScopes.withLock { _ = $0.remove(scopeDir.path) }
+            throw error
         }
+        excludeFromBackup(fileURL)
     }
 
     func resetCheckpoints(scope: HealthSyncScope, identifiers: [String]?) {

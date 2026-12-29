@@ -136,8 +136,9 @@ async function enqueueMarkDirtyFallback(
 
 /** The feed origin a request addresses: its `Origin`, else its forwarded host. */
 export function calendarFeedOrigin(headers: Headers): string | undefined {
-  const origin = headers.get("origin");
-  if (origin) return new URL(origin).origin;
+  const origin = URL.parse(headers.get("origin") ?? "");
+  if (origin?.protocol === "http:" || origin?.protocol === "https:")
+    return origin.origin;
   const host = headers.get("host");
   if (!host) return undefined;
   const protocol =

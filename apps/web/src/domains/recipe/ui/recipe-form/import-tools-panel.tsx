@@ -415,6 +415,7 @@ export function ImportToolsPanel({
   instructionLines,
   richInstructions,
   ingredientImport,
+  linePreviewIsCurrent,
   isResolving,
   progress,
   scrapePending,
@@ -456,6 +457,7 @@ export function ImportToolsPanel({
   instructionLines: string[];
   richInstructions: RichInstruction[];
   ingredientImport: ReturnType<typeof useIngredientImport>;
+  linePreviewIsCurrent: boolean;
   isResolving: boolean;
   progress: { done: number; total: number };
   scrapePending: boolean;
@@ -628,6 +630,7 @@ export function ImportToolsPanel({
                 size="sm"
                 onClick={onImportAll}
                 disabled={
+                  !linePreviewIsCurrent ||
                   ingredientImport.isLoading ||
                   ingredientImport.isImporting ||
                   (ingredientLines.length === 0 &&

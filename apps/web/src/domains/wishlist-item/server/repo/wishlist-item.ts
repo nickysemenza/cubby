@@ -13,6 +13,7 @@ import {
   wishlistItemSchemaBindings,
 } from "~/entity/generated/entity-schema-bindings.wishlistItem.gen";
 import type { Database } from "~/server/db";
+import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer, related } from "~/server/db/helpers/related";
@@ -107,6 +108,7 @@ export const wishlistItemScaffold = listScaffold("wishlistItem", wishlistItem, {
                     notDeleted(expense),
                     eq(expense.economicRole, "vendor"),
                     gt(expense.cost, 0n),
+                    actualExpense(),
                   ),
                 )
                 .orderBy(desc(expense.date), desc(expense.createdAt))
@@ -210,6 +212,16 @@ export const createWishlistItem = defineMutationWriter({
         tx,
         "ledgerParty",
         data.ledgerPartyId,
+      );
+
+      // The live-row lock below cannot serialize the first save of a pair.
+      const lockKey = JSON.stringify([
+        "wishlist-item",
+        ledgerPartyId,
+        productId,
+      ]);
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
       );
 
       const normalizedNote =

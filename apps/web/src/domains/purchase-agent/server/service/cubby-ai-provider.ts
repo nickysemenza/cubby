@@ -127,6 +127,21 @@ const breakpoints = (value: unknown): number =>
         )
       : 0;
 
+function firstCacheControl(
+  value: unknown,
+): Record<string, z.infer<ReturnType<typeof z.json>>> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  for (const [key, child] of Object.entries(value)) {
+    if (key === "cache_control") {
+      const hint = z.record(z.string(), z.json()).safeParse(child);
+      if (hint.success) return hint.data;
+    }
+    const nested = firstCacheControl(child);
+    if (nested) return nested;
+  }
+  return undefined;
+}
+
 /**
  * Cache hints for a coordinator request. Work-item trimming replaces
  * everything after the latest claim each Email, so the conversation
@@ -162,9 +177,7 @@ function withWorkItemCaching(
   });
   const end = messages[claim - 1];
   if (claim < 1 || !end || breakpoints(end) > 0) return body;
-  const cacheControl =
-    JSON.stringify(body).match(/"cache_control":(\{[^}]*\})/)?.[1] ??
-    '{"type":"ephemeral"}';
+  const cacheControl = firstCacheControl(body) ?? { type: "ephemeral" };
   const blocks =
     typeof end.content === "string"
       ? [{ type: "text", text: end.content }]
@@ -173,10 +186,7 @@ function withWorkItemCaching(
   if (!last) return body;
   const marked = {
     ...end,
-    content: [
-      ...blocks.slice(0, -1),
-      { ...last, cache_control: JSON.parse(cacheControl) },
-    ],
+    content: [...blocks.slice(0, -1), { ...last, cache_control: cacheControl }],
   };
   return {
     ...body,
@@ -325,7 +335,11 @@ export function createCubbyGatewayFetch(
         return isAdmissionDatabaseFault(refusal.error)
           ? transportFailure(refusal.error)
           : admissionRefusal(refusal.error);
-      if (init?.signal?.aborted) throw error;
+      if (
+        (init?.signal ?? (input instanceof Request ? input.signal : null))
+          ?.aborted
+      )
+        throw error;
       return transportFailure(error);
     }
   };

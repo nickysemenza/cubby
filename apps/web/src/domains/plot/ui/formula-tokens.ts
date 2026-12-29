@@ -676,7 +676,10 @@ export function expressionToTokens(
         if (wrap) out.push({ kind: "paren", id: nextId(), side: "open" });
         emit(node.left, 2);
         out.push({ kind: "binary", id: nextId(), op: node.op });
-        emit(node.right, node.op === "div" ? 3 : 2);
+        emit(
+          node.right,
+          node.op === "div" || nodes[node.right]?.op === "ratio" ? 3 : 2,
+        );
         if (wrap) out.push({ kind: "paren", id: nextId(), side: "close" });
         return;
       }

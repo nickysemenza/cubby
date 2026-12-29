@@ -38,6 +38,7 @@ import type {
   SplitExpenseInput,
 } from "@cubby/schemas/purchase";
 import {
+  primaryPurchaseDocumentKinds,
   purchaseExpenseStatus,
   purchaseFinancialReconciliation,
   purchaseReconciliation,
@@ -92,6 +93,7 @@ import { z } from "zod";
 
 import { reconcileEmailOrderInputs } from "~/domains/email/server/repo/email-purchase-decision";
 import { boundEmailLinkSql } from "~/domains/email/server/repo/email-sql";
+import { assertExpensePurchaseMoves } from "~/domains/expense/server/repo/crud";
 import {
   emptySpendingCategorySummary,
   loadPurchaseSpendingCategorySummaries,
@@ -1827,7 +1829,11 @@ const purchaseInsertValues = (
 const followsFx = (row: {
   sourceCurrency: string | null;
   fxStatus: string | null;
-}) => row.sourceCurrency !== null && row.fxStatus !== "manual";
+  lifecycleDisposition: string;
+}) =>
+  row.lifecycleDisposition !== "cancelled" &&
+  row.sourceCurrency !== null &&
+  row.fxStatus !== "manual";
 
 /**
  * Ensures every non-null `vendorAccountId` belongs to the effective `vendorId`
@@ -2250,14 +2256,56 @@ function purchaseUpdateValues(
   statedTotal: bigint | null | undefined,
   sourceOrigin?: "source" | "legacy",
 ) {
-  // A changed USD total or rate on a foreign order is the member's figure.
-  const fxOverridden =
-    data.fxStatus === undefined &&
-    (data.sourceCurrency === undefined
+  const cancelled =
+    (data.lifecycleDisposition ?? before.lifecycleDisposition) === "cancelled";
+  const sourceCurrency =
+    data.sourceCurrency === undefined
       ? before.sourceCurrency
-      : data.sourceCurrency) !== null &&
-    ((statedTotal != null && statedTotal !== before.statedTotal) ||
-      (data.fxRate != null && data.fxRate !== before.fxRate));
+      : data.sourceCurrency;
+  const cancelling = cancelled && before.lifecycleDisposition !== "cancelled";
+  const fxEdits = [
+    "sourceCurrency",
+    "sourceStatedTotalMinor",
+    "fxStatus",
+    "fxRate",
+    "fxRateDate",
+  ] as const;
+
+  if (cancelled && statedTotal !== undefined && statedTotal !== 0n)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A cancelled purchase must keep a zero stated total. Undo the cancellation to restore its prior total.",
+    );
+  if (
+    cancelling &&
+    fxEdits.some(
+      (field) => data[field] !== undefined && data[field] !== before[field],
+    )
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Record currency and exchange rate changes separately from cancellation.",
+    );
+  if (
+    cancelled &&
+    !cancelling &&
+    sourceCurrency !== null &&
+    (data.fxStatus !== undefined || data.sourceCurrency !== undefined) &&
+    (data.fxStatus === undefined ? before.fxStatus : data.fxStatus) !== "manual"
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A cancelled purchase cannot follow exchange rate changes.",
+    );
+
+  // Freeze foreign totals on cancellation, including when the USD total was already zero.
+  const fxOverridden =
+    sourceCurrency !== null &&
+    (cancelling
+      ? before.fxStatus !== "manual"
+      : data.fxStatus === undefined &&
+        ((statedTotal != null && statedTotal !== before.statedTotal) ||
+          (data.fxRate != null && data.fxRate !== before.fxRate)));
 
   return {
     fxOverridden,
@@ -2293,6 +2341,49 @@ const validatesPurchaseInheritance = (data: PurchaseUpdateData) =>
   ["vendorId", "defaultProjectId", "spendingCategoryId", "defaultTrade"].some(
     (key) => key in data,
   );
+
+async function assertPurchaseOrderUpdate(
+  tx: DrizzleTransaction,
+  before: PurchaseRow,
+  data: PurchaseUpdateData,
+  resolvedVendorId: VendorId | undefined,
+  resolvedVendorAccountId: VendorAccountId | null | undefined,
+) {
+  // A Vendor or printed ID edit can move the Purchase to an occupied order key.
+  const nextVendorId = resolvedVendorId ?? before.vendorId;
+  const nextVendorAccountId =
+    resolvedVendorAccountId === undefined
+      ? before.vendorAccountId
+      : resolvedVendorAccountId;
+  if (
+    nextVendorAccountId !== null &&
+    (nextVendorId !== before.vendorId ||
+      nextVendorAccountId !== before.vendorAccountId)
+  ) {
+    await assertVendorAccountsMatchVendors(tx, [
+      { vendorId: nextVendorId, vendorAccountId: nextVendorAccountId },
+    ]);
+  }
+  const nextOrderId =
+    data.orderId === undefined ? before.orderId : data.orderId?.trim() || null;
+  if (
+    nextOrderId !== null &&
+    (nextVendorId !== before.vendorId || nextOrderId !== before.orderId)
+  ) {
+    const clash = vendorOrderOwners(
+      await findVendorOrderOwner(tx, {
+        vendorId: nextVendorId,
+        orderId: nextOrderId,
+      }),
+    ).some((row) => row.id !== before.id);
+    if (clash) {
+      throw createAppError(
+        "PURCHASE_MERGE_ORDER_COLLISION",
+        `Another purchase for this vendor already carries order id ${nextOrderId}. Merge the two purchases instead of moving this one onto it.`,
+      );
+    }
+  }
+}
 
 export const updatePurchase = defineMutationWriter({
   entity: "purchase",
@@ -2407,42 +2498,13 @@ export const updatePurchase = defineMutationWriter({
             ? null
             : await resolveOrThrow(tx, "vendorAccount", data.vendorAccountId);
 
-      // A Vendor or printed ID edit can move the Purchase to an occupied order key.
-      const nextVendorId = resolvedVendorId ?? before.vendorId;
-      const nextVendorAccountId =
-        resolvedVendorAccountId === undefined
-          ? before.vendorAccountId
-          : resolvedVendorAccountId;
-      if (
-        nextVendorAccountId !== null &&
-        (nextVendorId !== before.vendorId ||
-          nextVendorAccountId !== before.vendorAccountId)
-      ) {
-        await assertVendorAccountsMatchVendors(tx, [
-          { vendorId: nextVendorId, vendorAccountId: nextVendorAccountId },
-        ]);
-      }
-      const nextOrderId =
-        data.orderId === undefined
-          ? before.orderId
-          : data.orderId?.trim() || null;
-      if (
-        nextOrderId !== null &&
-        (nextVendorId !== before.vendorId || nextOrderId !== before.orderId)
-      ) {
-        const clash = vendorOrderOwners(
-          await findVendorOrderOwner(tx, {
-            vendorId: nextVendorId,
-            orderId: nextOrderId,
-          }),
-        ).some((row) => row.id !== id);
-        if (clash) {
-          throw createAppError(
-            "PURCHASE_MERGE_ORDER_COLLISION",
-            `Another purchase for this vendor already carries order id ${nextOrderId}. Merge the two purchases instead of moving this one onto it.`,
-          );
-        }
-      }
+      await assertPurchaseOrderUpdate(
+        tx,
+        before,
+        data,
+        resolvedVendorId,
+        resolvedVendorAccountId,
+      );
 
       if (
         data.pendingImageIds !== undefined ||
@@ -2541,15 +2603,17 @@ export const updatePurchase = defineMutationWriter({
         });
       }
 
-      const manualCancellation = data.cancellationOffsets
-        ? await manualCancellationReceipt(
-            tx,
-            before,
-            after,
-            data.cancellationOffsets,
-            fxOverridden,
-          )
-        : undefined;
+      const manualCancellation =
+        before.lifecycleDisposition === "active" &&
+        after.lifecycleDisposition === "cancelled"
+          ? await manualCancellationReceipt(
+              tx,
+              before,
+              after,
+              data.cancellationOffsets ?? [],
+              fxOverridden,
+            )
+          : undefined;
       // The money writer already recorded the field diff. Only this path
       // owns the offset pairs and evidence needed to undo a cancellation.
       if (manualCancellation) {
@@ -2867,18 +2931,35 @@ export const linkExpensesToPurchase = async (
         id: expense.id,
         productId: expense.productId,
         purchaseId: expense.purchaseId,
+        sourceCostMinor: expense.sourceCostMinor,
       })
       .from(expense)
       .where(and(inArray(expense.id, expenseIds), notDeleted(expense)));
-    if (before.length === 0) return;
+    const moving = before.filter((row) => row.purchaseId !== purchaseId);
+    if (moving.length === 0) return;
+    const movingIds = moving.map((row) => row.id);
+    await assertExpensePurchaseMoves(
+      tx,
+      moving.map((row) => ({
+        id: row.id,
+        purchaseId: row.purchaseId,
+        nextPurchaseId: purchaseId,
+      })),
+    );
 
     await updatePurchaseEventWhere(
       tx,
       "expense",
       { purchaseId },
-      and(inArray(expense.id, expenseIds), notDeleted(expense)),
+      and(inArray(expense.id, movingIds), notDeleted(expense)),
       actor,
     );
+    const foreign = moving.filter((row) => row.sourceCostMinor !== null);
+    if (foreign.length)
+      await snapForeignPurchasesFxAfterCommit(tx, [
+        purchaseId,
+        ...foreign.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
+      ]);
 
     await validatePurchaseItemInheritance(tx, [purchaseId]);
     await validateProductPolicy(tx, {
@@ -3553,6 +3634,47 @@ const moveChargeImages = async (
       and(eq(entityAttachment.entityId, deadId), notDeleted(entityAttachment)),
     );
   if (rows.length === 0) return;
+  const primaryKinds = new Set<string>(primaryPurchaseDocumentKinds);
+  const primaryRows = rows.filter(
+    (row) => row.documentKind && primaryKinds.has(row.documentKind),
+  );
+  if (primaryRows.length) {
+    const current = await tx
+      .select({
+        imageId: entityAttachment.imageId,
+        documentKind: entityAttachment.documentKind,
+      })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, survivorId),
+          inArray(
+            entityAttachment.imageId,
+            primaryRows.map((row) => row.imageId),
+          ),
+          notDeleted(entityAttachment),
+        ),
+      );
+    const donorKind = new Map(
+      primaryRows.map((row) => [row.imageId, row.documentKind]),
+    );
+    if (
+      current.some(
+        (row) =>
+          row.documentKind &&
+          primaryKinds.has(row.documentKind) &&
+          donorKind.get(row.imageId) !== row.documentKind,
+      )
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Resolve conflicting primary document classifications on the shared image before merging.",
+      );
+  }
+  const primaryKindsSql = sql.join(
+    primaryPurchaseDocumentKinds.map((kind) => sql`${kind}`),
+    sql`, `,
+  );
   await tx
     .insert(entityAttachment)
     .values(
@@ -3565,7 +3687,14 @@ const moveChargeImages = async (
         documentKind: row.documentKind ?? "other",
       })),
     )
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: [entityAttachment.entityId, entityAttachment.imageId],
+      targetWhere: sql`${entityAttachment.deletedAt} IS NULL`,
+      set: { documentKind: sql`EXCLUDED."documentKind"` },
+      setWhere: sql`EXCLUDED."documentKind" IN (${primaryKindsSql})
+        AND (${entityAttachment.documentKind} IS NULL OR
+          ${entityAttachment.documentKind} NOT IN (${primaryKindsSql}))`,
+    });
   await tx
     .update(entityAttachment)
     .set({ deletedAt: new Date() })
@@ -3640,8 +3769,7 @@ export const mergePurchases = async (
     keepId: input.keepId,
     mergeIds: input.mergeIds,
   });
-  let mergedCount = 0;
-  await withTransaction(db, async (tx) => {
+  const deletedIds = await withTransaction(db, async (tx) => {
     await acquireMoneyLock(tx);
     // Lock every row first so a concurrent merge can't interleave and leave the
     // unique index deciding the outcome.
@@ -3655,6 +3783,7 @@ export const mergePurchases = async (
     const rows = await tx
       .select({
         id: purchase.id,
+        shortcode: purchase.shortcode,
         vendorId: purchase.vendorId,
         orderId: purchase.orderId,
         notes: purchase.notes,
@@ -3761,7 +3890,6 @@ export const mergePurchases = async (
     );
     // Carried metadata (a category) can reclassify the keeper's own lines.
     await validateProductPolicy(tx, { purchaseId: keepId });
-    mergedCount = losers.length;
 
     if (survivingOrderId !== keeper.orderId) {
       await updatePurchaseEventWhere(
@@ -3785,6 +3913,7 @@ export const mergePurchases = async (
       .select({
         sourceCurrency: purchase.sourceCurrency,
         fxStatus: purchase.fxStatus,
+        lifecycleDisposition: purchase.lifecycleDisposition,
       })
       .from(purchase)
       .where(eq(purchase.id, keepId));
@@ -3792,14 +3921,18 @@ export const mergePurchases = async (
       await snapForeignPurchasesFxAfterCommit(tx, [keepId]);
     await settleFoldSources(database, sources, actor, keepId);
     await refreshPurchaseReadSnapshots(tx, [keepId, ...losers]);
+    const codesById = new Map(rows.map((row) => [row.id, row.shortcode]));
+    return losers.map((id) =>
+      parseShortcodeFor("purchase", codesById.get(id)!),
+    );
   });
 
   return {
     purchase: await readPurchaseById(db, keepId),
     mergeSummary: {
       keepId: input.keepId,
-      deletedIds: input.mergeIds.filter((code) => code !== input.keepId),
-      merged: mergedCount,
+      deletedIds,
+      merged: deletedIds.length,
     },
   };
 };

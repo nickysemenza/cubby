@@ -86,7 +86,14 @@ export async function classifyRetainedEmail(
         inputHash,
       );
       if (live?.output == null) return result("frozen");
-      const answer = uncertainMailAsk.output.parse(live.output);
+      const savedAnswer = uncertainMailAsk.output.parse(live.output);
+      // Cached negative answers may predate completeness checks. This path
+      // has only retained normalized bodies, so it cannot verify a negative.
+      const answer =
+        savedAnswer.disposition === "classified" &&
+        savedAnswer.relevance === "unrelated"
+          ? ({ disposition: "exception", reason: "ambiguous" } as const)
+          : savedAnswer;
       const classification =
         answer.disposition === "classified" ? answer.relevance : "uncertain";
       const reason =

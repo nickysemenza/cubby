@@ -17,6 +17,7 @@ type Subscription = {
   socket?: WebSocket;
   connecting: boolean;
   revision?: string;
+  handshaken: boolean;
   retry?: ReturnType<typeof setTimeout>;
   ping?: ReturnType<typeof setTimeout>;
   failures: number;
@@ -47,7 +48,7 @@ export function isCommandDoorbellHealthy(grantId?: string): boolean {
   if (grantId !== undefined && active.grant !== grantId) return false;
   return (
     active.socket?.readyState === WebSocket.OPEN &&
-    active.revision !== undefined &&
+    active.handshaken &&
     active.failures === 0
   );
 }
@@ -85,6 +86,7 @@ function retry(channel: Subscription, immediate = false) {
 
 function subscribe(channel: Subscription, socket: WebSocket) {
   channel.socket = socket;
+  channel.handshaken = false;
   const current = () => active === channel && channel.socket === socket;
   let awaitingPong = false;
   function keepAlive() {
@@ -124,6 +126,7 @@ function subscribe(channel: Subscription, socket: WebSocket) {
     )
       return;
     channel.failures = 0;
+    channel.handshaken = true;
     channel.revision = frame.revision;
     if (frame.type === "ring") void wake(channel);
   });
@@ -229,6 +232,7 @@ export async function syncCommandDoorbell(
       grant,
       lifetime: new AbortController(),
       connecting: false,
+      handshaken: false,
       failures: 0,
       queued: false,
       polling: false,

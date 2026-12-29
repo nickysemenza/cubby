@@ -82,6 +82,8 @@ public actor PhotoImportRunUploader {
         /// same chunk are unaffected and are not retried.
         case stagingFailed([String])
         case invalidStageResponse(String)
+        case duplicatePhotoID
+        case incompatibleRetry
 
         public var errorDescription: String? {
             switch self {
@@ -93,6 +95,10 @@ public actor PhotoImportRunUploader {
                 "Some photos could not be staged. Retry to continue from where this left off."
             case .invalidStageResponse:
                 "Cubby returned an invalid photo staging response."
+            case .duplicatePhotoID:
+                "Each photo in an import must have a distinct selection ID."
+            case .incompatibleRetry:
+                "This upload belongs to a different batch or photo selection."
             }
         }
     }
@@ -104,11 +110,13 @@ public actor PhotoImportRunUploader {
 
     private let waitForConditions: PhotoImportConditions.Wait?
     private let waitingReason: (@Sendable () -> String?)?
-    private var currentWaitingReason: String?
+    private var waits: [UUID: String] = [:]
     private let checkpointURL: URL?
     private let selectionCheckpointURL: URL?
     private var checkpoint: PhotoImportRunCheckpoint?
+    private var checkpointRetired = false
     private var createRunIntent: PhotoImportCreateRunInput?
+    private var uploadInProgress = false
     private var admissionAttempted = false
     private var admitted = false
     private var sealed = false
@@ -117,6 +125,8 @@ public actor PhotoImportRunUploader {
     private var activeBatchID: String
     private let logID = UUID()
     private let client: CubbyClient
+    private var loginBound = false
+    private var originatingLogin: Int?
     private let put: PresignedUpload.FilePut
     private let cancelUploads: @Sendable ([URL]) async -> Void
     private let maximumConcurrentUploads: Int
@@ -136,6 +146,7 @@ public actor PhotoImportRunUploader {
     private var photos: [PhotoImportRunPhoto] = []
     private var positions: [String: Int] = [:]
     private var staged: [String: StagedUpload] = [:]
+    private var invalidatedStaging: Set<ImageCode> = []
     private var pendingUploads: [String: PhotoImportRunCheckpoint.Pending] = [:]
     private var finalizedIDs: Set<String> = []
     private var analyzedIDs: Set<String> = []
@@ -225,7 +236,7 @@ public actor PhotoImportRunUploader {
     public var progress: Progress {
         Progress(
             total: photos.count, uploaded: finalizedIDs.count, transferred: staged.count,
-            waitingReason: currentWaitingReason, analyzed: analyzedIDs.count,
+            waitingReason: waits.values.sorted().first, analyzed: analyzedIDs.count,
             excluded: excludedIDs.count,
             remaining: max(0, photos.count - finalizedIDs.count - excludedIDs.count),
             analysisPending: finalizedIDs.subtracting(analyzedIDs).subtracting(analysisExcludedIDs).count,
@@ -233,7 +244,7 @@ public actor PhotoImportRunUploader {
     }
 
     private func saveCheckpoint() throws {
-        guard let checkpointURL, var checkpoint else { return }
+        guard !checkpointRetired, let checkpointURL, var checkpoint else { return }
         checkpoint.runID = runID
         checkpoint.admissionAttempted = admissionAttempted
         checkpoint.admitted = admitted
@@ -258,34 +269,58 @@ public actor PhotoImportRunUploader {
     }
 
     private func discardSettledCheckpoint() throws {
-        guard let checkpointURL, checkpoint != nil,
+        guard !checkpointRetired, let checkpointURL, checkpoint != nil,
             (checkpoint?.cancelled == true && (!admitted && !admissionAttempted || sealed))
                 || (sealed && finalizedIDs.count + excludedIDs.count == photos.count
                     && finalizedIDs.subtracting(analyzedIDs).subtracting(analysisExcludedIDs).isEmpty)
         else { return }
-        if FileManager.default.fileExists(atPath: checkpointURL.path) {
-            try FileManager.default.removeItem(at: checkpointURL)
-        }
-        let directory = checkpointURL.deletingPathExtension()
-        if FileManager.default.fileExists(atPath: directory.path) {
-            try FileManager.default.removeItem(at: directory)
-        }
-        checkpoint = nil
+        try saveCheckpoint()
+        try checkpoint?.removeSettledFiles(at: checkpointURL)
+        checkpointRetired = true
     }
 
     public func recordCancellationIntent() throws {
+        if checkpoint == nil, let checkpointURL, !checkpointRetired {
+            do {
+                let state = try JSONDecoder().decode(
+                    PhotoImportRunCheckpoint.self, from: Data(contentsOf: checkpointURL))
+                let restored = try state.materializedPhotos(at: checkpointURL)
+                try Self.validateUniqueIDs(restored)
+                checkpoint = state
+                applyCheckpoint(state)
+                photos = restored
+                positions = Dictionary(
+                    uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // A selection cancelled before its first run checkpoint has no server work.
+            }
+        }
         checkpoint?.cancelled = true
         try saveCheckpoint()
     }
 
+    private func checkOriginatingLogin() async throws {
+        try Task.checkCancellation()
+        let current = await client.credentials.currentLogin()?.number
+        try Task.checkCancellation()
+        if loginBound {
+            guard current == originatingLogin else { throw CancellationError() }
+        } else {
+            originatingLogin = current
+            loginBound = true
+        }
+    }
+
     public func cancelRemaining() async throws {
-        checkpoint?.cancelled = true
-        try saveCheckpoint()
+        try await checkOriginatingLogin()
+        try recordCancellationIntent()
         await cancelUploads(photos.filter { pendingUploads[$0.id] != nil }.map { $0.file.url })
+        try await checkOriginatingLogin()
         if admissionAttempted, !admitted {
             let resolved = try await resolveRun(
                 runID: runID, createRun: checkpoint?.createRun ?? createRunIntent)
             if !admitted {
+                try await checkOriginatingLogin()
                 let admission = try await client.admitPhotoImportBatch(
                     .init(
                         runId: resolved, clientBatchId: activeBatchID, imageCount: photos.count))
@@ -313,10 +348,12 @@ public actor PhotoImportRunUploader {
                 }
                 var input = PhotoImportFinalizeInput(runId: runID, images: images)
                 input.clientBatchId = legacy ? nil : activeBatchID
+                try await checkOriginatingLogin()
                 _ = try await client.finalizePhotoRun(input)
                 finalizedIDs.formUnion(chunk.map(\.id))
                 try saveCheckpoint()
             }
+            try await checkOriginatingLogin()
             _ = try await client.sealPhotoImportBatch(
                 PhotoImportSealBatchInput(runId: runID, clientBatchId: activeBatchID))
             sealed = true
@@ -351,6 +388,7 @@ public actor PhotoImportRunUploader {
         checkpoint = state
         applyCheckpoint(state)
         photos = try state.materializedPhotos(at: checkpointURL)
+        try Self.validateUniqueIDs(photos)
         positions = Dictionary(uniqueKeysWithValues: photos.enumerated().map { ($1.id, positionOffset + $0) })
         try await cancelRemaining()
     }
@@ -362,6 +400,15 @@ public actor PhotoImportRunUploader {
         guard !state.cancelled else { throw CancellationError() }
         return try await upload(
             state.materializedPhotos(at: checkpointURL), runID: state.runID, createRun: state.createRun)
+    }
+
+    fileprivate var snapshot:
+        (
+            progress: Progress, runID: RunShortcode?, imported: Set<String>,
+            analysisFailures: [PhotoImportRunPhoto], uploadFailures: [PhotoImportRunPhoto], sealed: Bool
+        )
+    {
+        (progress, runID, importedPhotoIDs, failedAnalysisPhotos, failedUploadPhotos, sealed)
     }
 
     public var importedPhotoIDs: Set<String> { finalizedIDs }
@@ -379,6 +426,7 @@ public actor PhotoImportRunUploader {
         try await uploadRemainingChunks(runID: runID, excludingKnownFailures: true, report: report)
         try await sealIfSettled(runID: runID)
         await analyzeRemaining(report: report)
+        try saveCheckpoint()
         try discardSettledCheckpoint()
     }
 
@@ -390,15 +438,18 @@ public actor PhotoImportRunUploader {
         try await uploadRemainingChunks(runID: runID, report: report)
         try await sealIfSettled(runID: runID)
         await analyzeRemaining(report: report)
+        try saveCheckpoint()
         try discardSettledCheckpoint()
     }
 
     private func sealIfSettled(runID: RunShortcode) async throws {
-        guard progress.remaining == 0, !sealed else { return }
-        _ = try await withStage("seal batch", count: photos.count) {
-            try await client.sealPhotoImportBatch(.init(runId: runID, clientBatchId: activeBatchID))
+        guard progress.remaining == 0 else { return }
+        if !sealed {
+            _ = try await withStage("seal batch", count: photos.count) {
+                try await client.sealPhotoImportBatch(.init(runId: runID, clientBatchId: activeBatchID))
+            }
+            sealed = true
         }
-        sealed = true
         try saveCheckpoint()
     }
 
@@ -429,10 +480,11 @@ public actor PhotoImportRunUploader {
         notificationsRequested: Bool = false,
         progress reportProgress: (@Sendable (Progress) -> Void)? = nil
     ) async throws -> RunShortcode {
-        if let createRun {
-            createRunIntent = createRun
-            activeBatchID = createRun.clientBatchId
-        }
+        guard !uploadInProgress else { throw Failure.incompatibleRetry }
+        uploadInProgress = true
+        defer { uploadInProgress = false }
+        try await checkOriginatingLogin()
+        try Self.validateUniqueIDs(photos)
         do {
             if let checkpointURL, checkpoint == nil {
                 if FileManager.default.fileExists(atPath: checkpointURL.path) {
@@ -440,7 +492,8 @@ public actor PhotoImportRunUploader {
                         PhotoImportRunCheckpoint.self, from: Data(contentsOf: checkpointURL))
                 } else {
                     checkpoint = try PhotoImportRunCheckpoint.prepare(
-                        photos, runID: runID, createRun: createRun, clientBatchID: activeBatchID,
+                        photos, runID: runID, createRun: createRun,
+                        clientBatchID: createRun?.clientBatchId ?? activeBatchID,
                         notificationsRequested: notificationsRequested, at: checkpointURL)
                 }
                 if let checkpoint {
@@ -451,18 +504,56 @@ public actor PhotoImportRunUploader {
             logFailure("open checkpoint", error: error)
             throw error
         }
-        if checkpoint != nil, let selectionCheckpointURL {
-            if FileManager.default.fileExists(atPath: selectionCheckpointURL.path) {
-                try FileManager.default.removeItem(at: selectionCheckpointURL)
+        let storedRunID = self.runID
+        if let runID, let storedRunID, runID != storedRunID { throw Failure.incompatibleRetry }
+        if let createRun {
+            if checkpoint != nil || createRunIntent != nil || admissionAttempted || admitted {
+                guard createRun.clientBatchId == activeBatchID else { throw Failure.incompatibleRetry }
+            } else {
+                activeBatchID = createRun.clientBatchId
             }
-            let selectionFiles = selectionCheckpointURL.deletingPathExtension().appendingPathExtension(
-                "files")
-            if FileManager.default.fileExists(atPath: selectionFiles.path) {
-                try FileManager.default.removeItem(at: selectionFiles)
-            }
+            if createRunIntent == nil { createRunIntent = checkpoint?.createRun ?? createRun }
+        }
+        if checkpointRetired {
+            guard checkpoint?.cancelled != true else { throw CancellationError() }
+            guard let storedRunID, photos.isEmpty || self.photos.map(\.id) == photos.map(\.id)
+            else { throw Failure.incompatibleRetry }
+            return storedRunID
         }
         let restored =
             try checkpointURL.flatMap { url in try checkpoint?.materializedPhotos(at: url) } ?? photos
+        try Self.validateUniqueIDs(restored)
+        if checkpoint == nil, !self.photos.isEmpty {
+            guard self.photos.count == restored.count,
+                zip(self.photos, restored).allSatisfy({ old, new in
+                    old.id == new.id
+                        && (old.file.url == new.file.url
+                            || FileManager.default.contentsEqual(
+                                atPath: old.file.url.path, andPath: new.file.url.path))
+                })
+            else { throw Failure.incompatibleRetry }
+        }
+        if checkpoint != nil, let selectionCheckpointURL {
+            let selectionFiles = selectionCheckpointURL.deletingPathExtension().appendingPathExtension(
+                "files")
+            let selectionExists = FileManager.default.fileExists(atPath: selectionCheckpointURL.path)
+            if selectionExists || FileManager.default.fileExists(atPath: selectionFiles.path) {
+                for photo in restored {
+                    let actualSize = try photo.file.url.resourceValues(forKeys: [.fileSizeKey]).fileSize
+                    let hash = try photo.file.sha256()
+                    let expectedHash = staged[photo.id]?.sha256 ?? pendingUploads[photo.id]?.sha256
+                    guard actualSize == photo.file.size, expectedHash.map({ $0 == hash }) ?? true else {
+                        throw Failure.incompatibleRetry
+                    }
+                }
+            }
+            if FileManager.default.fileExists(atPath: selectionFiles.path) {
+                try FileManager.default.removeItem(at: selectionFiles)
+            }
+            if selectionExists {
+                try FileManager.default.removeItem(at: selectionCheckpointURL)
+            }
+        }
         // The checkpoint restores files but not the review sheet's cached analysis or staged
         // images; carry those over from the caller's photos by id.
         let supplied = Dictionary(photos.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
@@ -470,14 +561,17 @@ public actor PhotoImportRunUploader {
             guard let source = supplied[photo.id], source.analysis != nil || source.staged != nil else {
                 return photo
             }
+            guard let hash = try? photo.file.sha256() else { return photo }
             return PhotoImportRunPhoto(
                 id: photo.id, file: photo.file, provenance: photo.provenance, library: photo.library,
-                analysis: source.analysis, staged: source.staged)
+                analysis: source.analysis?.sha256 == hash ? source.analysis : nil,
+                staged: source.staged?.sha256 == hash ? source.staged : nil)
         }
-        seedPreparedStaging()
+        try seedPreparedStaging()
         positions = Dictionary(
             uniqueKeysWithValues: self.photos.enumerated().map { ($1.id, positionOffset + $0) })
-        let resolvedRunID = try await resolveRun(runID: runID, createRun: createRun ?? checkpoint?.createRun)
+        let resolvedRunID = try await resolveRun(
+            runID: runID, createRun: checkpoint?.createRun ?? createRunIntent)
         try Task.checkCancellation()
         if !admitted {
             admissionAttempted = true
@@ -496,6 +590,7 @@ public actor PhotoImportRunUploader {
         try await uploadRemainingChunks(runID: resolvedRunID, report: reportProgress)
         try Task.checkCancellation()
         try await sealIfSettled(runID: resolvedRunID)
+        reportProgress?(progress)
         if performLocalAnalysis {
             await analyzeRemaining(report: reportProgress)
             try discardSettledCheckpoint()
@@ -505,16 +600,20 @@ public actor PhotoImportRunUploader {
 
     /// Records images the review sheet already staged as this run's uploads, so they are
     /// finalized without another stage or PUT, and checkpoints them before any network call.
-    private func seedPreparedStaging() {
-        var seeded = false
+    private static func validateUniqueIDs(_ photos: [PhotoImportRunPhoto]) throws {
+        guard Set(photos.map(\.id)).count == photos.count else { throw Failure.duplicatePhotoID }
+    }
+
+    private func seedPreparedStaging() throws {
         for photo in photos {
-            guard let prepared = photo.staged, staged[photo.id] == nil, !finalizedIDs.contains(photo.id)
+            guard let prepared = photo.staged, staged[photo.id] == nil, !finalizedIDs.contains(photo.id),
+                !invalidatedStaging.contains(prepared.imageID)
             else { continue }
             staged[photo.id] = StagedUpload(imageID: prepared.imageID, sha256: prepared.sha256)
             pendingUploads.removeValue(forKey: photo.id)
-            seeded = true
         }
-        if seeded { try? saveCheckpoint() }
+        // Also retries an earlier checkpoint write before any network work resumes.
+        try saveCheckpoint()
     }
 
     private func resolveRun(
@@ -555,6 +654,7 @@ public actor PhotoImportRunUploader {
     private func processChunk(
         _ chunk: [PhotoImportRunPhoto], runID: RunShortcode, report: (@Sendable (Progress) -> Void)?
     ) async throws {
+        try saveCheckpoint()
         let toStage = chunk.filter { staged[$0.id] == nil }
         if !toStage.isEmpty {
             try await stageAndUpload(toStage, runID: runID, report: report)
@@ -581,15 +681,42 @@ public actor PhotoImportRunUploader {
             _ = try await withStage("finalize images", count: images.count) {
                 try await client.finalizePhotoRun(input)
             }
-            for photo in toFinalize {
-                finalizedIDs.insert(photo.id)
-                uploadFailures.remove(photo.id)
-            }
-            try saveCheckpoint()
         } catch {
             uploadFailures.formUnion(toFinalize.map(\.id))
+            if let apiError = error as? CubbyAPIError,
+                let reason = apiError.reason,
+                PhotoImportCommitTransaction.staleStagedImageReasons.contains(reason),
+                let evidence = try? await client.reconcilePhotoImport(.init(imageIds: images.map(\.imageId)))
+            {
+                let requested = Set(images.map(\.imageId))
+                var invalid = Set(evidence.missing).union(
+                    evidence.items.filter { $0.status == .failed }.map(\.imageId))
+                // The endpoint can identify a bad object while its row is still pending.
+                // Match only explicit messages for the submitted pending row.
+                if reason == "IMAGE_PRECONDITION_FAILED", let message = apiError.detail?.message {
+                    for item in evidence.items
+                    where item.status == .pending && requested.contains(item.imageId) {
+                        let prefix = "Staged bytes for \(item.imageId.rawValue)"
+                        if ["are unavailable", "changed size", "do not match their local analysis"].contains(
+                            where: { message == "\(prefix) \($0)" })
+                        {
+                            invalid.insert(item.imageId)
+                        }
+                    }
+                }
+                for photo in toFinalize where staged[photo.id].map({ invalid.contains($0.imageID) }) == true {
+                    if let upload = staged[photo.id] { invalidatedStaging.insert(upload.imageID) }
+                    staged.removeValue(forKey: photo.id)
+                }
+                try saveCheckpoint()
+            }
             throw error
         }
+        for photo in toFinalize {
+            finalizedIDs.insert(photo.id)
+            uploadFailures.remove(photo.id)
+        }
+        try saveCheckpoint()
         try Task.checkCancellation()
         let failed = chunk.filter { !finalizedIDs.contains($0.id) }.map(\.id)
         if !failed.isEmpty { throw Failure.stagingFailed(failed.sorted()) }
@@ -604,7 +731,14 @@ public actor PhotoImportRunUploader {
         var fileFailures: [String: Int] = [:]
         for photo in photos {
             try Task.checkCancellation()
-            do { hashes[photo.id] = try pendingUploads[photo.id]?.sha256 ?? photo.file.sha256() } catch {
+            do {
+                let hash = try photo.file.sha256()
+                if let pending = pendingUploads[photo.id], pending.sha256 != hash {
+                    uploadFailures.insert(photo.id)
+                    continue
+                }
+                hashes[photo.id] = hash
+            } catch {
                 uploadFailures.insert(photo.id)
                 fileFailures[Self.failureCode(error), default: 0] += 1
             }
@@ -631,9 +765,12 @@ public actor PhotoImportRunUploader {
                         .init(hash: $0.hash.hex, aspectRatio: $0.aspectRatio)
                     })
             }
-        let filesByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0.file) })
+        let submitted = Set(newItems.map(\.clientId))
+        let filesByID = Dictionary(
+            uniqueKeysWithValues: photos.filter { submitted.contains($0.id) }.map { ($0.id, $0.file) })
         var uploads: [PresignedUpload.FileTransfer] = photos.compactMap { photo in
-            pendingUploads[photo.id].map {
+            guard hashes[photo.id] != nil else { return nil }
+            return pendingUploads[photo.id].map {
                 PresignedUpload.FileTransfer(
                     id: photo.id, imageID: $0.imageID, url: $0.url, file: photo.file)
             }
@@ -678,6 +815,8 @@ public actor PhotoImportRunUploader {
             onResult: { result in
                 await self.recordUploadResult(result, sha256: hashesByID[result.id] ?? "", report: report)
             })
+        // No finalize may proceed until all confirmed PUTs are durable.
+        try saveCheckpoint()
         var transferFailures: [String: Int] = [:]
         var transferred = 0
         for result in uploadResults {
@@ -733,26 +872,28 @@ public actor PhotoImportRunUploader {
             staged[result.id] = StagedUpload(imageID: result.imageID, sha256: sha256)
             uploadFailures.remove(result.id)
             pendingUploads.removeValue(forKey: result.id)
-        } else if case .failure(let error) = result.outcome, !(error is CancellationError) {
-            uploadFailures.insert(result.id)
-            pendingUploads.removeValue(forKey: result.id)
-        }
-        do { try saveCheckpoint() } catch {
+        } else if case .failure(let error) = result.outcome, !error.isCancellation {
             uploadFailures.insert(result.id)
         }
+        // The enclosing transfer operation verifies persistence again before finalizing.
+        try? saveCheckpoint()
         report?(progress)
     }
 
-    private func awaitDeviceConditions(report: (@Sendable (Progress) -> Void)?) async throws {
-        currentWaitingReason = waitingReason?()
-        report?(progress)
-        try await waitForConditions? { reason in await self.reportWaitingReason(reason, report: report) }
-        currentWaitingReason = nil
-        report?(progress)
+    private func awaitDeviceConditions(
+        report: (@Sendable (Progress) -> Void)?, wait: PhotoImportConditions.Wait? = nil
+    ) async throws {
+        guard let wait = wait ?? waitForConditions else { return }
+        let id = UUID()
+        reportWaitingReason(waitingReason?(), id: id, report: report)
+        defer { reportWaitingReason(nil, id: id, report: report) }
+        try await wait { reason in await self.reportWaitingReason(reason, id: id, report: report) }
     }
 
-    private func reportWaitingReason(_ reason: String?, report: (@Sendable (Progress) -> Void)?) {
-        currentWaitingReason = reason
+    private func reportWaitingReason(
+        _ reason: String?, id: UUID, report: (@Sendable (Progress) -> Void)?
+    ) {
+        waits[id] = reason
         report?(progress)
     }
 
@@ -770,6 +911,7 @@ public actor PhotoImportRunUploader {
     public func retryFailedAnalysis(report: (@Sendable (Progress) -> Void)? = nil) async {
         let pending = photos.filter { analysisFailures.contains($0.id) }
         await runAnalysis(pending, report: report)
+        try? saveCheckpoint()
         try? discardSettledCheckpoint()
     }
 
@@ -817,10 +959,11 @@ public actor PhotoImportRunUploader {
         do {
             if !systemConditionsFavorable() {
                 if let runID { reportDeviceWork(runID: runID, image: entry.imageID, state: .paused) }
-                try await
-                    (waitForConditions ?? { changed in
+                try await awaitDeviceConditions(
+                    report: report,
+                    wait: waitForConditions ?? { changed in
                         try await PhotoImportConditions.shared.wait(report: changed)
-                    }) { reason in await self.reportWaitingReason(reason, report: report) }
+                    })
             }
             try Task.checkCancellation()
             let analysis: PhotoLocalAnalysis
@@ -832,9 +975,6 @@ public actor PhotoImportRunUploader {
             }
             _ = try await client.recordImageAnalysis(
                 entry.imageID, ImageAnalysisOutputValue(analysis))
-            analyzedIDs.insert(photo.id)
-            try saveCheckpoint()
-            analysisFailures.remove(photo.id)
             // Completion is optional: the server already marks this target completed when it
             // records the analysis above, so posting it again here would be redundant.
         } catch is CancellationError {
@@ -844,7 +984,12 @@ public actor PhotoImportRunUploader {
             // a Vision or network failure on one photo is recorded and skipped rather than aborting
             // the rest of the batch.
             recordAnalysisFailure(photo, imageID: entry.imageID, error: error)
+            return
         }
+        analyzedIDs.insert(photo.id)
+        analysisFailures.remove(photo.id)
+        // The post succeeded. Retry only the local write, never report the remote work as failed.
+        try? saveCheckpoint()
     }
 
     /// Fires a best-effort device-work status report without waiting for it or letting it affect
@@ -855,9 +1000,11 @@ public actor PhotoImportRunUploader {
         runID: RunShortcode, image: ImageCode, state: RunTargetDeviceWorkState, error: String? = nil
     ) {
         let client = client
+        let login = originatingLogin
         let previous = pendingReport
         pendingReport = Task {
             _ = await previous?.value
+            guard !Task.isCancelled, await client.credentials.currentLogin()?.number == login else { return }
             _ = try? await client.reportRunDeviceWork(run: runID, image: image, state: state, error: error)
         }
     }
@@ -942,7 +1089,7 @@ public final class PhotoImportRunSession {
         createRun: PhotoImportCreateRunInput? = nil,
         notificationsRequested: Bool = false
     ) {
-        guard task == nil else { return }
+        guard !hasActiveWork else { return }
         if let runID { targetRunID = runID }
         if let createRun { createRunInput = createRun }
         progress.total = photos.count
@@ -951,64 +1098,70 @@ public final class PhotoImportRunSession {
         let uploader = uploader
         let targetRunID = targetRunID
         let createRunInput = createRunInput
-        // Strong `self` here (bounded lifetime: this task always clears `self.task` before
-        // finishing, so it cannot outlive its own reference). The progress callback takes its own
-        // `[weak self]` — nesting a weak capture inside an already-weak outer capture is what the
-        // compiler rejects ("captured var in concurrently-executing code"), so the outer capture
-        // must stay strong for the inner one to be legal.
         task = Task { [self] in
             do {
-                let resolved = try await uploader.upload(
-                    photos, runID: targetRunID, createRun: createRunInput,
-                    notificationsRequested: notificationsRequested
-                ) { [weak self] update in
-                    Task { @MainActor in
-                        guard let self else { return }
-                        self.progress = update
-                        await self.syncFromUploader(includeProgress: false, includeRunID: true)
-                        if update.total > 0, update.remaining == 0, self.phase == .running {
-                            self.phase = .complete
-                        }
-                    }
+                _ = try await withProgress { report in
+                    try await uploader.upload(
+                        photos, runID: targetRunID, createRun: createRunInput,
+                        notificationsRequested: notificationsRequested, progress: report)
                 }
-                self.runID = resolved
-                await self.syncFromUploader()
-                self.phase = .complete
-            } catch is CancellationError {
-                await self.syncFromUploader()
+                phase = .complete
+            } catch  where error.isCancellation {
                 if interruptionRequested {
-                    self.phase = .interrupted
-                } else if progress.total > 0, progress.uploaded == progress.total {
-                    self.runID = await uploader.runID
-                    self.phase = .complete
+                    phase = .interrupted
+                } else if await uploader.snapshot.sealed {
+                    phase = .complete
                 } else {
-                    self.phase = .cancelled
+                    phase = .cancelled
                 }
             } catch {
-                await self.syncFromUploader()
-                self.reportDiagnostic(error)
-                self.phase = .failed(error.userMessage)
+                reportDiagnostic(error)
+                phase = .failed(error.userMessage)
             }
-            self.task = nil
+            task = nil
         }
     }
 
-    private func syncFromUploader(includeProgress: Bool = true, includeRunID: Bool = false) async {
-        if includeProgress { progress = await uploader.progress }
-        if includeRunID { runID = await uploader.runID }
-        importedPhotoIDs = await uploader.importedPhotoIDs
-        failedAnalysisPhotos = await uploader.failedAnalysisPhotos
-        failedUploadPhotos = await uploader.failedUploadPhotos
+    /// Coalesces updates from parallel transfers and drains them before publishing the final state.
+    private func withProgress<Result>(
+        _ work: (@escaping @Sendable (PhotoImportRunUploader.Progress) -> Void) async throws -> Result
+    ) async rethrows -> Result {
+        let (updates, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observer = Task { @MainActor in
+            for await _ in updates { await syncFromUploader() }
+        }
+        do {
+            let result = try await work { _ in continuation.yield(()) }
+            continuation.finish()
+            await observer.value
+            await syncFromUploader()
+            return result
+        } catch {
+            continuation.finish()
+            await observer.value
+            await syncFromUploader()
+            throw error
+        }
+    }
+
+    private func syncFromUploader() async {
+        let state = await uploader.snapshot
+        progress = state.progress
+        runID = state.runID
+        importedPhotoIDs = state.imported
+        failedAnalysisPhotos = state.analysisFailures
+        failedUploadPhotos = state.uploadFailures
+        if phase == .running, state.sealed, state.progress.remaining == 0 {
+            phase = .complete
+        }
     }
 
     public func retryPhoto(_ id: String) {
-        guard task == nil else { return }
+        guard !hasActiveWork else { return }
         phase = .running
         task = Task { [self] in
             do {
-                try await uploader.retryPhoto(id) { [weak self] update in
-                    Task { @MainActor in self?.progress = update }
-                }
+                try await withProgress { report in try await uploader.retryPhoto(id, report: report) }
                 phase =
                     await uploader.failedUploadPhotos.isEmpty
                     ? .complete : .failed("Some photos still need a retry.")
@@ -1016,19 +1169,18 @@ public final class PhotoImportRunSession {
                 reportDiagnostic(error)
                 phase = .failed(error.userMessage)
             }
-            await syncFromUploader()
             task = nil
         }
     }
 
     public func continueWithoutFailedUploads() {
-        guard task == nil else { return }
+        guard !hasActiveWork else { return }
+        phase = .running
         task = Task { [self] in
             do {
-                try await uploader.continueWithoutFailedUploads { [weak self] update in
-                    Task { @MainActor in self?.progress = update }
+                try await withProgress { report in
+                    try await uploader.continueWithoutFailedUploads(report: report)
                 }
-                await syncFromUploader()
                 phase = .complete
             } catch {
                 reportDiagnostic(error)
@@ -1039,7 +1191,7 @@ public final class PhotoImportRunSession {
     }
 
     public func skipFailedAnalysis() {
-        guard task == nil else { return }
+        guard !hasActiveWork else { return }
         task = Task { [self] in
             do { try await uploader.skipFailedAnalysis() } catch { reportDiagnostic(error) }
             progress = await uploader.progress
@@ -1052,16 +1204,9 @@ public final class PhotoImportRunSession {
     /// re-touching the upload phase. A no-op while a task (an upload or another retry) is already
     /// running.
     public func retryFailedAnalysis() {
-        guard task == nil else { return }
+        guard !hasActiveWork else { return }
         task = Task { [self] in
-            await uploader.retryFailedAnalysis { [weak self] update in
-                Task { @MainActor in
-                    guard let self else { return }
-                    self.progress = update
-                    await self.syncFromUploader(includeProgress: false)
-                }
-            }
-            await self.syncFromUploader()
+            await withProgress { report in await uploader.retryFailedAnalysis(report: report) }
             self.task = nil
         }
     }
@@ -1084,18 +1229,28 @@ public final class PhotoImportRunSession {
     public func interrupt() {
         interruptionRequested = true
         task?.cancel()
+        cancellationTask?.cancel()
     }
 
     public func cancel() {
         interruptionRequested = false
-        phase = .cancelled
         guard cancellationTask == nil else { return }
         let uploading = task
         cancellationTask = Task {
             defer { cancellationTask = nil }
-            do { try await uploader.recordCancellationIntent() } catch { reportDiagnostic(error) }
+            do {
+                try await uploader.recordCancellationIntent()
+            } catch {
+                uploading?.cancel()
+                await uploading?.value
+                reportDiagnostic(error)
+                phase = .failed(error.userMessage)
+                return
+            }
+            phase = .cancelled
             uploading?.cancel()
             await uploading?.value
+            guard !Task.isCancelled else { return }
             do { try await uploader.cancelRemaining() } catch { reportDiagnostic(error) }
             progress = await uploader.progress
             importedPhotoIDs = await uploader.importedPhotoIDs

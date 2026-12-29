@@ -123,7 +123,7 @@ struct BarcodeFoodLogSheet: View {
                     {
                         Section("Scan package barcode") {
                             NutritionBarcodeCameraView { code in
-                                guard !isLookingUp, code != lookupResult?.code else { return }
+                                guard !isLookingUp, !isSaving, code != lookupResult?.code else { return }
                                 manualCode = code
                                 Task { await lookup(code) }
                             }
@@ -255,7 +255,7 @@ struct BarcodeFoodLogSheet: View {
 
     private func lookup(_ raw: String) async {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !isLookingUp, !isSaving else { return }
+        guard !trimmed.isEmpty, trimmed == currentCode, !isLookingUp, !isSaving else { return }
         selectProduct(id: nil)
         lookupResult = nil
         submittedCode = trimmed
@@ -264,31 +264,37 @@ struct BarcodeFoodLogSheet: View {
         defer { isLookingUp = false }
         do {
             let result = try await model.lookupBarcode(trimmed)
-            guard submittedCode == currentCode else { return }
+            guard !Task.isCancelled, submittedCode == trimmed, trimmed == currentCode else { return }
             lookupResult = result
             if result.existingProducts.count == 1, let product = result.existingProducts.first {
                 selectProduct(id: product.id, name: product.title)
             }
         } catch {
+            guard !Task.isCancelled, submittedCode == trimmed, trimmed == currentCode else { return }
             errorMessage = error.userMessage
         }
     }
 
     private func createProductFromBarcode(_ code: String) async {
+        guard !isSaving, !isLookingUp, submittedCode == code, currentCode == code,
+            lookupResult?.code == code, lookupResult?.existingProducts.isEmpty == true
+        else { return }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
         do {
             let created = try await model.findOrCreateProduct(forBarcode: code)
-            guard submittedCode == currentCode else { return }
+            guard submittedCode == code, currentCode == code else { return }
             selectProduct(id: created.product.id.rawValue, name: created.product.name)
         } catch {
+            guard submittedCode == code, currentCode == code else { return }
             errorMessage = error.userMessage
         }
     }
 
     private func saveSelectedProduct() async {
-        guard let productID = selectedProductID, let assignments, !isSaving else {
+        guard submittedCode == currentCode, let productID = selectedProductID, let assignments, !isSaving
+        else {
             return
         }
         errorMessage = nil

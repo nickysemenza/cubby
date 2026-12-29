@@ -84,6 +84,9 @@ it("reorganizes retained positions only when clicked and anchors later expansion
     reveal: 0,
     highlightedEdges: new Set<string>(),
     camera,
+    onCameraChange: (change: Partial<GraphMapCamera>) => {
+      Object.assign(camera, change);
+    },
   };
   const { rerender } = render(<GraphMapCanvas {...props} />, {
     wrapper: harness.wrapper,

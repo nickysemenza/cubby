@@ -298,7 +298,7 @@ describe("Email Purchase link decisions", () => {
         .values({
           orderMailId: event.orderMailId,
           event: "shipped",
-          orderId: event.orderId,
+          orderId: `#${event.orderId!.toLowerCase()}`,
           sourceKey: "fresh-order-proof",
         })
         .returning();
@@ -613,6 +613,60 @@ describe("Email Purchase link decisions", () => {
       decision: choice,
     };
   };
+
+  it("finds an exact link when the printed order number differs only in formatting", async () => {
+    const f = await fixture();
+    await getDb(ctx.db)
+      .update(orderMailEvent)
+      .set({ orderId: "#synthetic-order" })
+      .where(eq(orderMailEvent.id, f.event.id));
+    expect(
+      await readEmailPurchaseEvidence(
+        ctx.db,
+        [f.mail.id],
+        null,
+        "respect",
+        "live",
+      ),
+    ).toContainEqual(
+      expect.objectContaining({ purchaseId: f.purchase.id, kind: "suggested" }),
+    );
+  });
+
+  it("requires a fresh choice when a dismissed link gains a competing Purchase", async () => {
+    const f = await fixture();
+    await decideEmailPurchase(ctx.db, await command(f, "dismissed"), ctx.actor);
+    const [oldLink] = (await facts(f.mail.id)).purchaseLinks;
+    const next = await insert(ctx.db, "purchase", { vendorId: f.vendor.id });
+    await publishEmailLinkDecision(ctx.db, {
+      eventId: f.event.id,
+      purchaseId: next.id,
+      decision: "linked",
+      evidenceChecksum: f.checksum,
+      decidedByUserId: ctx.actor.userId,
+      proposedBy: "member",
+    });
+    const replacement = {
+      ...(await command(f, "linked")),
+      choiceBasis: oldLink!.choiceBasis!,
+    };
+    await expect(
+      decideEmailPurchase(ctx.db, replacement, ctx.actor),
+    ).rejects.toThrow("no longer current");
+    const fresh = (await facts(f.mail.id)).purchaseLinks.find(
+      (link) => link.purchaseId === replacement.purchaseId,
+    );
+    expect(fresh?.replacesPurchaseIds).toEqual([next.shortcode]);
+    await decideEmailPurchase(
+      ctx.db,
+      { ...replacement, choiceBasis: fresh!.choiceBasis! },
+      ctx.actor,
+    );
+    expect((await facts(f.mail.id)).purchaseLinks[0]).toMatchObject({
+      purchaseId: replacement.purchaseId,
+      state: "linked",
+    });
+  });
 
   it("persists a member link across new evidence without creating spending", async () => {
     const f = await fixture();

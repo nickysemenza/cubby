@@ -91,10 +91,10 @@ public final class RunConsoleSession {
         actionError = nil
         defer { busy = false }
         do {
-            _ = try await client.startPhotoGrouping(.init(runId: runID))
+            let result = try await client.startPhotoGrouping(.init(runId: runID))
             await refresh(runID: runID, client: client)
             actionRevision += 1
-            return true
+            return result.waitingForAnalysis == 0
         } catch {
             guard !Task.isCancelled, !error.isCancellation else { return false }
             reportDiagnostic(error, "Start photo grouping")
@@ -107,10 +107,9 @@ public final class RunConsoleSession {
     /// same gate (`startPhotoGroupingForActor`), since a coordinator started earlier sees bare
     /// photos and stops for review.
     public func autoStartGroupingWhenAnalyzed(runID: String, client: CubbyClient) async {
-        guard !autoStartAttempted, review?.review.proposals.isEmpty == true,
+        guard !autoStartAttempted, !busy, review?.review.proposals.isEmpty == true,
             groupingReadiness == .readyToStart
         else { return }
-        autoStartAttempted = true
-        await startGrouping(runID: runID, client: client)
+        if await startGrouping(runID: runID, client: client) { autoStartAttempted = true }
     }
 }

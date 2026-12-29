@@ -38,7 +38,8 @@ function toStored(value: unknown) {
   const parsed = entityEditValueBagSchema.safeParse({ value });
   if (!parsed.success) return null;
   const kept = parsed.data.value;
-  return kept instanceof Date ? { date: kept } : { json: kept };
+  if (kept instanceof Date) return { date: kept.toISOString() };
+  return kept === undefined ? {} : { json: kept };
 }
 
 type DraftRequest = {
@@ -93,10 +94,7 @@ export function readHostedDraft(
       ),
       outdated: new Map(
         fields.flatMap(([field, { base }]) =>
-          JSON.stringify(base) ===
-          JSON.stringify(toStored(baseline[field]) ?? {})
-            ? []
-            : [[field, base]],
+          isEqual(base, toStored(baseline[field]) ?? {}) ? [] : [[field, base]],
         ),
       ),
     };
@@ -187,7 +185,7 @@ export function useHostedDraft({
     // A save or confirmed discard resets the form, which empties the draft.
     // Mounting a structured control can normalize a value nobody edited, so
     // the form's own dirty state decides what is kept.
-    const subscription = form.watch((values) => {
+    const persist = (values: FieldValues) => {
       for (const field of outdated.keys())
         if (!form.getFieldState(field).isDirty) outdated.delete(field);
       saveHostedDraft(
@@ -200,7 +198,9 @@ export function useHostedDraft({
         form.formState.defaultValues ?? {},
         outdated,
       );
-    });
+    };
+    if (draft) persist(form.getValues());
+    const subscription = form.watch(persist);
     return () => subscription.unsubscribe();
   }, [key, form]);
 }

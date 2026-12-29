@@ -195,5 +195,10 @@ describe("nutrition-facts-clairic", () => {
         "Not a significant source of total fat, dietary fiber, and iron.",
       ),
     ).toEqual(["fat", "fiber", "iron"]);
+    expect(
+      parseInferredZeroNutrientsFromFootnote(
+        "Not a significant source of soluble fiber, total carbohydrate, and iron.",
+      ),
+    ).toEqual(["carbs", "iron"]);
   });
 });

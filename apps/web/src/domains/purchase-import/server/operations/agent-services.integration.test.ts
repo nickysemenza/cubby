@@ -2420,6 +2420,7 @@ describe("non-agent host service authority", () => {
   async function parcelFixture(
     orderUrl: string,
     mode: "repair" | "investigate" = "investigate",
+    siblingDay = "2026-07-03",
   ) {
     const { purchaseRepairContextMcpResult } =
       await import("@cubby/schemas/purchase-agent-services");
@@ -2471,7 +2472,7 @@ describe("non-agent host service authority", () => {
     const blue = await line("Pine cup blue", 2);
     const box = (number: string, day?: string) =>
       trackedBox(order.shortcode, number, day);
-    const sibling = await box("TESTTRACKB", "2026-07-03");
+    const sibling = await box("TESTTRACKB", siblingDay);
     const target = await box("TESTTRACKA");
     const invoke = memberClient();
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
@@ -2580,8 +2581,15 @@ describe("non-agent host service authority", () => {
   it("links a shipment email once per purchase across multiple parcels", async () => {
     const { db, member, order, vendor } = await parcelFixture(
       "https://store.example/orders/TEST-495",
+      "investigate",
+      "2026-01-04",
     );
-    const original = await repairMail(member.id, vendor.id, "TEST-495");
+    const original = await repairMail(
+      member.id,
+      vendor.id,
+      "TEST-495",
+      new Date("2026-01-05T12:00:00Z"),
+    );
     const [mail] = await db
       .update(emailTable)
       .set({
@@ -2713,6 +2721,7 @@ describe("non-agent host service authority", () => {
     partyId: LedgerPartyId,
     vendorId: VendorId | null,
     number: string,
+    receivedAt = new Date(),
   ) {
     return syntheticRetainedMail(ctx.db, {
       ledgerPartyId: partyId,
@@ -2721,7 +2730,7 @@ describe("non-agent host service authority", () => {
       vendorId: vendorId,
       sender: "receipt@example.test",
       subject: "Synthetic order",
-      receivedAt: new Date(),
+      receivedAt,
       rawChecksum: "a".repeat(64),
       content: {
         bodyText: "Order " + number,
@@ -4572,6 +4581,85 @@ describe("non-agent host service authority", () => {
         },
       });
     }
+  });
+
+  it("claims a browser command past ten blocked commands with the same timestamp", async () => {
+    const { party, owned, vendor, account } = await paperAccount();
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    const url = "https://paper.example/orders";
+    await db
+      .update(run)
+      .set({
+        purpose: "purchase_repair",
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        dispatchEventId: generation,
+        input: {
+          kind: "purchase_repair",
+          targetKind: "vendor_account",
+          mode: "investigate",
+          vendorAccountId: account.id,
+          vendorAccountShortcode: account.shortcode,
+          vendorId: vendor.id,
+          vendorName: vendor.name,
+          initialUrl: url,
+          allowedOrigins: ["paper.example"],
+        },
+      })
+      .where(eq(run.id, owned.id));
+    const instance = await resolveBrowserInstance(
+      ctx.db,
+      ctx.actor.userId,
+      crypto.randomUUID(),
+      { autoRegister: true },
+    );
+    if (instance.kind !== "active") throw Error("Expected active browser");
+    const grant = {
+      grantId: instance.grant.id,
+      deviceLabel: instance.grant.deviceLabel,
+      member: instance.member,
+      memberName: instance.memberName,
+    };
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 60_000);
+    const base = {
+      runId: owned.id,
+      ledgerPartyId: party.id,
+      userId: ctx.actor.userId,
+      generation,
+      piTaskId: "read",
+      kind: "read" as const,
+      url,
+      expectedHost: "paper.example",
+      expiresAt,
+    };
+    const predecessorId = crypto.randomUUID();
+    await db.insert(browserAgentCommand).values({
+      ...base,
+      id: predecessorId,
+      status: "claimed",
+      claimedByGrantId: grant.grantId,
+      claimToken: crypto.randomUUID(),
+      claimExpiresAt: expiresAt,
+    });
+
+    // Keep PostgreSQL microseconds and make the eligible command sort last by ID.
+    const createdAt = sql`timestamp '2026-10-01 12:00:00.123456'`;
+    const eligibleId = "00000000-0000-4000-8000-000000000010";
+    await db.insert(browserAgentCommand).values([
+      ...Array.from({ length: 10 }, (_, index) => ({
+        ...base,
+        id: `00000000-0000-4000-8000-00000000000${index}`,
+        afterCommandId: predecessorId,
+        createdAt,
+      })),
+      { ...base, id: eligibleId, createdAt },
+    ]);
+
+    expect(await claimNextBrowserCommand(ctx.db, grant, now)).toMatchObject({
+      command: { id: eligibleId },
+      pendingCount: 10,
+    });
   });
 
   it("keeps observed product links reachable after an account batch while enforcing the Run limit", async () => {

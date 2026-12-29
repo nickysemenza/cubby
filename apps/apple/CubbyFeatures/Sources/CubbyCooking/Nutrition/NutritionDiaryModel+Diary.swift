@@ -236,6 +236,24 @@ extension NutritionDiaryModel {
 
     // MARK: - Move, copy, delete
 
+    struct InterruptedMove: LocalizedError {
+        let movedCount: Int
+        let destinationID: String?
+        let underlying: any Error
+
+        var errorDescription: String? { underlying.userMessage }
+
+        var outcomeNeedsVerification: Bool {
+            if underlying is UnmovableEntry { return false }
+            guard let response = underlying as? CubbyAPIError, response.detail != nil else { return true }
+            return response.status >= 500 && !response.isServerAdvisedRetry
+        }
+    }
+
+    private struct UnmovableEntry: LocalizedError {
+        var errorDescription: String? { "This entry has no movable source." }
+    }
+
     /// Moves diary lines to `slot` on `targetDay`, keeping amounts and intake intent (`diary.move`).
     func moveEntries(
         _ entries: [DiaryEntrySelection], to targetDay: String, slot: DiaryMealSlot, targetMealID: String?
@@ -245,9 +263,13 @@ extension NutritionDiaryModel {
         beginMutation()
         defer { endMutation() }
         var moved = 0
+        var destinationID = targetMealID
         do {
             for selection in entries {
-                guard let mealID = selection.food.meal?.id else { continue }
+                try Task.checkCancellation()
+                guard let mealID = selection.food.meal?.id else {
+                    throw UnmovableEntry()
+                }
                 let entry: DiaryEntryRef
                 switch selection.food {
                 case .recipe(let r):
@@ -255,24 +277,29 @@ extension NutritionDiaryModel {
                         .init(mealRecipeId: r.mealRecipeId, mealId: mealID, ledgerPartyId: selection.personID)
                     )
                 default:
-                    guard let id = selection.food.foodEntryID else { continue }
+                    guard let id = selection.food.foodEntryID else {
+                        throw UnmovableEntry()
+                    }
                     entry = .food(.init(mealId: mealID, id: id))
                 }
-                _ = try await client.moveDiaryEntry(
+                let result = try await client.moveDiaryEntry(
                     DiaryMoveInput(
                         entry: entry, date: PlainDate(rawValue: targetDay), mealType: mealType,
-                        targetMealId: targetMealID))
+                        targetMealId: destinationID))
+                destinationID = result.toMealId
                 moved += 1
             }
         } catch {
+            let interruption = InterruptedMove(
+                movedCount: moved, destinationID: destinationID, underlying: error)
             if moved > 0 {
                 onDiaryMutation(
                     banner:
                         "Moved \(moved) of \(entries.count) entries. Check the remaining entries before retrying."
                 )
-                await load(forceHistory: true)
             }
-            throw error
+            if moved > 0 || interruption.outcomeNeedsVerification { await load(forceHistory: true) }
+            throw interruption
         }
         onDiaryMutation(
             banner: moved == 1

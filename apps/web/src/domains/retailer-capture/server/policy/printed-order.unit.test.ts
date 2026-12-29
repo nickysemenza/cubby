@@ -692,6 +692,8 @@ describe("the day an order was placed", () => {
     "Shipped\nMarch 6, 2026",
     "Order shipped on 2026-03-06",
     "Order placed March 2, 2026\nDelivered March 6, 2026",
+    "Order placed March 2, 2026\nMarch 6, 2026",
+    "Order placed March 6, 25",
     "Order placed March 2\nShipped March 6, 2026",
   ])("is not another event's: %j", (text) => {
     expect(() => isInferred(text)).toThrow(
@@ -699,8 +701,24 @@ describe("the day an order was placed", () => {
     );
   });
 
+  it("infers the last real leap day before the read", () => {
+    expect(
+      claimedDayIsInferred(
+        fromPartial<BrowserCommandObservation>({
+          title: "Order details",
+          headings: [],
+          text: "Order placed February 29",
+          tables: [],
+          observedAt: "2026-03-20T12:00:00.000Z",
+        }),
+        { orderedAt: "2024-02-29" },
+      ),
+    ).toBe(true);
+  });
+
   it.each([
     ["Order placed March 6, 2026\nShipped March 9, 2026", false],
+    ["Order placed March 6, 26", false],
     ["Shipped March 6, 2026\nOrder placed March 6, 2026", false],
     ["Purchase date\nMarch 6, 2026", false],
     ["Shipping $5.00 | Order placed March 6, 2026", false],
@@ -755,6 +773,24 @@ describe("a title that one reading gives longer", () => {
     const [whole, part] = [reading(BOWL), reading(bowl, side)];
     expect(() => agree(whole, part)).not.toThrow();
     expect(() => agree(part, whole)).not.toThrow();
+  });
+
+  it("corroborates a unit only with the line that has the same identity", () => {
+    const own = reading(BOWL);
+    const lines = own.lines.map((line, index) => ({
+      ...line,
+      amount: 10,
+      quantity: 1,
+      unit: index === 0 ? "room" : null,
+    }));
+    const other = lines.map((line, index) => ({
+      ...line,
+      unit: index === 0 ? null : "room",
+    }));
+    expect(agree({ ...own, lines }, { ...own, lines: other }).units).toEqual([
+      null,
+      null,
+    ]);
   });
 
   it("takes a longer claim that ends as the reader's title", () => {

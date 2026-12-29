@@ -329,6 +329,25 @@ describe("a repair Run that Cubby starts by itself", () => {
           const receipt = await ready.itemize();
           if (receipt.status !== "applied")
             throw new Error(JSON.stringify(receipt));
+          const locators = () =>
+            q()
+              .select({
+                orderKey: browserOrderLocator.orderKey,
+                orderId: browserOrderLocator.orderId,
+                purchaseId: browserOrderLocator.purchaseId,
+                detailUrl: browserOrderLocator.detailUrl,
+                verifiedAt: browserOrderLocator.verifiedAt,
+                receiptFingerprint: browserOrderLocator.receiptFingerprint,
+              })
+              .from(browserOrderLocator)
+              .where(
+                and(
+                  eq(browserOrderLocator.ledgerPartyId, home.party.id),
+                  eq(browserOrderLocator.vendorId, home.vendor.id),
+                ),
+              )
+              .orderBy(browserOrderLocator.orderKey);
+          const before = await locators();
           const page = await saveOrderPage(
             ctx.db,
             { ...ctx.actor, writeSource: "pi_repair" },
@@ -344,14 +363,23 @@ describe("a repair Run that Cubby starts by itself", () => {
             },
           );
           if (page.status !== "applied") throw new Error(JSON.stringify(page));
+          expect(await locators()).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({
+                orderKey: "order:SYN-1001",
+                purchaseId: target.id,
+                detailUrl: expect.stringContaining("SYN-1001"),
+              }),
+            ]),
+          );
           expect(await linesOf(target.id)).toEqual(ITEMS);
 
           await charged(home, 20);
           expect(await paidFor(target.id)).toEqual([2000n]);
           expect(await linesOf(target.id)).toEqual(ITEMS);
 
-          for (const { receiptRef } of [page, receipt])
-            await undoRepairWrite(
+          const undo = (receiptRef: typeof page.receiptRef) =>
+            undoRepairWrite(
               ctx.db,
               { ...ctx.actor, writeSource: "repair_undo" },
               home.party.id,
@@ -363,6 +391,9 @@ describe("a repair Run that Cubby starts by itself", () => {
                 receiptRef,
               },
             );
+          await undo(page.receiptRef);
+          expect(await locators()).toEqual(before);
+          await undo(receipt.receiptRef);
           expect(
             await q()
               .selectDistinct({

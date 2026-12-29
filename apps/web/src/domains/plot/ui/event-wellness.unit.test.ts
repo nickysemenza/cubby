@@ -7,6 +7,7 @@ import {
   analyzeSleepAfterConcerts,
   plainDateWeekday,
   wellnessQueryWindow,
+  wellnessReportEvents,
 } from "./event-wellness";
 
 const outId = (code: string) =>
@@ -30,6 +31,26 @@ describe("wellnessQueryWindow", () => {
 });
 
 describe("analyzeSleepAfterConcerts", () => {
+  it("flags adjacency to an attended date just before the reporting window", () => {
+    const result = analyzeSleepAfterConcerts({
+      events: [
+        {
+          outingId: outId("001"),
+          name: "Synthetic two-night concert",
+          kind: "concert",
+          start: "2030-06-09",
+          end: "2030-06-10",
+          attendedSetDates: ["2030-06-09", "2030-06-10"],
+        },
+      ],
+      sleepByWakeDate: new Map(),
+      dateFrom: "2030-06-10",
+      dateTo: "2030-06-20",
+    });
+    expect(result.candidateNights).toBe(1);
+    expect(result.adjacentEventNights).toBe(1);
+  });
+
   it("aligns show dates to following wake dates and weights matched non-event weekdays", () => {
     // 2030-06-07 is Fri (wake Sat 2030-06-08)
     // 2030-06-14 is Fri (wake Sat 2030-06-15)
@@ -285,4 +306,40 @@ describe("analyzeFestivalActivity", () => {
       "Post +3",
     ]);
   });
+});
+
+it("includes the preceding outing day when requested", () => {
+  const from = "2020-01-01";
+  const to = "2025-12-31";
+  expect(
+    wellnessQueryWindow("sleep-after-concerts", from, to, true).dateFrom,
+  ).toBe("2019-12-31");
+});
+
+it("keeps padding-only festivals out of report eligibility and phase totals", () => {
+  const events: PlotEventsOutput["events"] = [
+    {
+      outingId: outId("101"),
+      name: "Padding festival",
+      kind: "festival",
+      start: "2030-06-16",
+      end: "2030-06-16",
+      attendedSetDates: ["2030-06-16"],
+    },
+  ];
+  const dateFrom = "2030-06-01";
+  const dateTo = "2030-06-15";
+  expect(
+    wellnessReportEvents(events, "festival-activity", dateFrom, dateTo),
+  ).toEqual([]);
+  expect(
+    analyzeFestivalActivity({
+      events,
+      dateFrom,
+      dateTo,
+      stepsByDay: new Map([["2030-06-16", 500]]),
+      activeEnergyByDay: new Map(),
+      sleepByWakeDate: new Map(),
+    }),
+  ).toMatchObject({ totalFestivals: 0, includedFestivals: 0, festivals: [] });
 });

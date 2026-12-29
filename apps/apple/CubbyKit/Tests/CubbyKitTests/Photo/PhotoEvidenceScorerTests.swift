@@ -99,6 +99,9 @@ struct PhotoEvidenceScorerTests {
         let row = Self.row("PRD-0042", title: "Drill", ["model": .string("DCD771C2")])
         #expect(Self.score(Self.analysis(text: ["Model: DCD771C2"]), row).text > 0.8)
         #expect(Self.score(Self.analysis(text: ["PRD-0042"]), row).text > 0.8)
+        let compactModel = Self.row("PRD-0043", title: "Drill", ["model": .string("ABC12")])
+        #expect(Self.score(Self.analysis(text: ["Model ABC-12"]), compactModel).text > 0.8)
+        #expect(Self.score(Self.analysis(text: ["XABC123", "ABC 123"]), compactModel).text == 0)
     }
 
     @Test func theServerLexicalScoreSharesTheTextFamily() {
@@ -265,6 +268,13 @@ struct PhotoEvidenceScorerTests {
         #expect(
             PhotoCalendarDay("2026-05-21T03:30:00.000Z", calendar: Self.pacific)?.rawValue == "2026-05-20")
         #expect(PhotoCalendarDay("2026-05-21", calendar: Self.pacific)?.rawValue == "2026-05-21")
+    }
+
+    @Test func impossibleDatesAndBrokenTimestampsDoNotBecomeEvidence() {
+        #expect(PhotoCalendarDay("2026-02-31", calendar: Self.pacific) == nil)
+        #expect(PhotoCalendarDay("2026-02-31T12:00:00Z", calendar: Self.pacific) == nil)
+        #expect(PhotoCalendarDay("2026-03-01Tinvalid", calendar: Self.pacific) == nil)
+        #expect(PhotoCalendarDay("2028-02-29", calendar: Self.pacific)?.rawValue == "2028-02-29")
     }
 
     @Test func aRecordEditedTodayEarnsLessForAPhotoTakenToday() {

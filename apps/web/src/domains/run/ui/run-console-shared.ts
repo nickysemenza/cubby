@@ -183,7 +183,10 @@ function resolveAgentSnapshot({
     return {
       phase: "error",
       error: historyError,
-      conversation: historyData,
+      conversation:
+        historyPassed || runInputsErased(run?.retirementReason ?? null)
+          ? undefined
+          : historyData,
     };
   }
   if (historyData && !historyPassed) {
@@ -234,7 +237,7 @@ function resolveAgentTraceState({
   // Separate authoritative live observation (approvals/questions) from the
   // last-good trace (messages/outcomes that may remain visible on refresh error).
   const observationFresh =
-    agentSnapshot.phase === "live" && !agentSnapshot.error && !history.isError;
+    agentSnapshot.phase === "live" && !agentSnapshot.error;
   const authoritativeConversation = observationFresh
     ? agentSnapshot.conversation
     : undefined;
@@ -243,7 +246,7 @@ function resolveAgentTraceState({
     : (history.data?.asOf ?? 0);
   const retained =
     !observing &&
-    (history.isLoading || historyPassed) &&
+    (history.isLoading || history.isError || historyPassed) &&
     !runInputsErased(run?.retirementReason ?? null)
       ? live?.trace
       : undefined;
@@ -466,7 +469,7 @@ export function useRunConsoleData(
     messages,
     settlements,
     tracing: trace?.tracing,
-    history,
+    history: observing ? { ...history, error: null, isError: false } : history,
     aiUsage,
     usageSettled,
     stepRun,

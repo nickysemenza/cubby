@@ -23,7 +23,7 @@ import {
 } from "~/domains/product/server/repo/proven-identity";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
-import { createAppError } from "~/server/errors/app-error";
+import { AppError, createAppError } from "~/server/errors/app-error";
 import {
   currentPairDecision,
   researchDuplicateKey,
@@ -139,6 +139,8 @@ export const productPairDedupeKey = (a: string, b: string) =>
   researchDuplicateKey(`product:${a}`, `product:${b}`);
 
 export type ConvergePhotoPurchaseDuplicatesOptions = {
+  /** Exclusive pair cursor from the preceding page of this sweep. */
+  after?: string | null;
   /** Count what would happen without merging or opening questions. */
   dryRun?: boolean;
   /** Actual merges this page performs (blocked pairs never count). */
@@ -158,8 +160,9 @@ export type ConvergePhotoPurchaseDuplicatesResult = {
   skippedDistinct: number;
   /** Distinct blocker reasons, without entity identifiers. */
   skipReasons: string[];
-  /** Pairs this page did not reach; rerun while positive. */
+  /** Pairs this page did not reach. */
   remaining: number;
+  nextAfter: string | null;
 };
 
 async function unaskedDedupeKeys(
@@ -178,8 +181,21 @@ async function unaskedDedupeKeys(
   return new Set(unique.filter((key) => !asked.has(key)));
 }
 
-const errorMessage = (error: unknown) =>
-  error instanceof Error ? error.message : String(error);
+const mergeRefusalReasons = new Set([
+  "CONSTRAINT_VIOLATION",
+  "PRODUCT_CATEGORY_INELIGIBLE",
+  "PRODUCT_MERGE_COMPONENT_CYCLE",
+  "PRODUCT_MERGE_COMPONENT_QUANTITY_MISMATCH",
+  "PRODUCT_MERGE_DISTINCT_ISBNS",
+  "PRODUCT_MERGE_INVENTORY_UNIT_MISMATCH",
+  "PRODUCT_NOT_FOUND",
+]);
+
+function mergeRefusalMessage(error: unknown): string {
+  if (error instanceof AppError && mergeRefusalReasons.has(error.reason))
+    return error.message;
+  throw error;
+}
 
 function describePair(pair: DuplicatePair): string {
   const label = (item: DuplicatePairProduct) =>
@@ -221,6 +237,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     skippedDistinct: 0,
     skipReasons: [],
     remaining: 0,
+    nextAfter: null,
   };
   const reasons = new Set<string>();
   const noteReason = (reason: string) => {
@@ -234,16 +251,29 @@ export async function convergePhotoPurchaseDuplicatesPage(
   // within Worker subrequest/wall-clock limits even across blocked pairs.
   const maxPreviews = Math.max(maxMerges + maxQuestions, 40);
   let previews = 0;
+  const keyOf = (pair: DuplicatePair) =>
+    productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
+  const scanPairs = (
+    phase: "auto" | "review",
+    pairs: readonly DuplicatePair[],
+  ) =>
+    pairs
+      .map((pair) => ({ pair, key: `${phase}:${keyOf(pair)}` }))
+      .filter(({ key }) => options.after == null || key > options.after)
+      .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const mergeCandidates = scanPairs("auto", autoMerge);
+  let lastScanned = options.after ?? null;
 
   let index = 0;
   for (
     ;
-    index < autoMerge.length &&
+    index < mergeCandidates.length &&
     result.merged < maxMerges &&
     previews < maxPreviews;
     index += 1
   ) {
-    const pair = autoMerge[index]!;
+    const { pair, key } = mergeCandidates[index]!;
+    lastScanned = key;
     if (
       touched.has(pair.photoProduct.id) ||
       touched.has(pair.purchaseProduct.id)
@@ -279,7 +309,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
       });
       blockers = preview.blockers.map((item) => item.label);
     } catch (error) {
-      blockers = [errorMessage(error)];
+      blockers = [mergeRefusalMessage(error)];
     }
     if (blockers.length > 0) {
       result.skippedBlocked += 1;
@@ -354,7 +384,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
       } catch (error) {
         // A concurrent edit can still refuse a merge the preview admitted.
         result.skippedBlocked += 1;
-        noteReason(errorMessage(error));
+        noteReason(mergeRefusalMessage(error));
         continue;
       }
     }
@@ -362,13 +392,24 @@ export async function convergePhotoPurchaseDuplicatesPage(
     touched.add(lose.id);
     result.merged += 1;
   }
-  result.remaining += autoMerge.length - index;
-
-  const keyOf = (pair: DuplicatePair) =>
-    productPairDedupeKey(pair.photoProduct.id, pair.purchaseProduct.id);
-  const reviewEligible = reviewQueue.filter(isReviewQuestionPair);
-  const unasked = await unaskedDedupeKeys(db, reviewEligible.map(keyOf));
-  const candidates = reviewEligible.filter((pair) => unasked.has(keyOf(pair)));
+  result.remaining += mergeCandidates.length - index;
+  const reviewEligible = scanPairs(
+    "review",
+    reviewQueue.filter(isReviewQuestionPair),
+  );
+  const unasked = await unaskedDedupeKeys(
+    db,
+    reviewEligible.map(({ pair }) => keyOf(pair)),
+  );
+  const candidates = reviewEligible.filter(({ pair }) =>
+    unasked.has(keyOf(pair)),
+  );
+  if (result.remaining > 0) {
+    result.nextAfter = lastScanned;
+    result.remaining += candidates.length;
+    result.skipReasons = [...reasons];
+    return result;
+  }
   const opened = new Set<string>();
   let reviewIndex = 0;
   for (
@@ -378,7 +419,8 @@ export async function convergePhotoPurchaseDuplicatesPage(
     previews < maxPreviews;
     reviewIndex += 1
   ) {
-    const pair = candidates[reviewIndex]!;
+    const { pair, key } = candidates[reviewIndex]!;
+    lastScanned = key;
     const dedupeKey = keyOf(pair);
     if (
       opened.has(dedupeKey) ||
@@ -413,7 +455,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
       });
       blockers = preview.blockers.map((item) => item.label);
     } catch (error) {
-      blockers = [errorMessage(error)];
+      blockers = [mergeRefusalMessage(error)];
     }
     if (blockers.length > 0) {
       result.skippedBlocked += 1;
@@ -461,6 +503,7 @@ export async function convergePhotoPurchaseDuplicatesPage(
     result.questionsOpened += 1;
   }
   result.remaining += candidates.length - reviewIndex;
+  if (result.remaining > 0 && maxQuestions > 0) result.nextAfter = lastScanned;
   result.skipReasons = [...reasons];
   return result;
 }

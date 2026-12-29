@@ -56,19 +56,15 @@ export function SpendingCategoryBreakdown({
         : [],
     [ready],
   );
-  const identityByKey = useMemo(
-    () =>
-      new Map(
-        ready?.rows.map((row) => [
-          row.key,
-          { name: row.label, emoji: row.emoji },
-        ]) ?? [],
-      ),
-    [ready],
-  );
   const filterByKey = useMemo(
     () => new Map(ready?.rows.map((row) => [row.key, row.filter]) ?? []),
     [ready],
+  );
+  // Ledger has one category predicate. An existing descendant selection
+  // cannot be combined with a different root bucket without widening it.
+  const categoryScoped = Boolean(
+    filters.spendingCategoryId?.length ||
+    filters.spendingCategoryPresenceFilter,
   );
   const visualization = visualizationState({
     data,
@@ -119,15 +115,17 @@ export function SpendingCategoryBreakdown({
         renderLabel={(row) => (
           <RecordChartLabel
             entity="spendingCategory"
-            identity={
-              identityByKey.get(row.key) ?? { name: row.label, emoji: null }
-            }
+            identity={{ name: row.label, emoji: row.emoji }}
           />
         )}
-        onClick={(row) => {
-          const filter = filterByKey.get(row.key);
-          if (filter) onOpenLedger(filter);
-        }}
+        onClick={
+          categoryScoped
+            ? undefined
+            : (row) => {
+                const filter = filterByKey.get(row.key);
+                if (filter) onOpenLedger(filter);
+              }
+        }
         summary={summary}
         emptyIcon={SpendingCategoryIcon}
         emptyTitle="No spending to break down."

@@ -344,9 +344,19 @@ final class ImageDiagnosticsCompareModel {
             }
             async let storedTask = Self.fetchStored(id: id, client: client)
             async let deviceTask = Self.analyzeDevice(detail: detail)
-            let stored = await storedTask
+            let storedResult = await storedTask
             let deviceResult = await deviceTask
             guard !Task.isCancelled else { return }
+            let stored: ImageAnalysisOutputValue?
+            switch storedResult {
+            case .success(let value):
+                stored = value
+            case .failure(let error):
+                self.error = error.userMessage
+                self.device = deviceResult?.1
+                Diagnostics.report(error, context: "photos.diagnostics.storedAnalysis")
+                return
+            }
             if let stored,
                 let file = Self.syntheticFile(
                     contentType: stored.contentType, size: detail.size, width: stored.width,
@@ -374,8 +384,14 @@ final class ImageDiagnosticsCompareModel {
         loading = false
     }
 
-    private static func fetchStored(id: ImageCode, client: CubbyClient) async -> ImageAnalysisOutputValue? {
-        try? await client.imageAnalysis(id)
+    private static func fetchStored(
+        id: ImageCode, client: CubbyClient
+    ) async -> Result<ImageAnalysisOutputValue?, any Error> {
+        do {
+            return .success(try await client.imageAnalysis(id))
+        } catch {
+            return .failure(error)
+        }
     }
 
     private static func analyzeDevice(detail: ImageDetailOut) async -> (

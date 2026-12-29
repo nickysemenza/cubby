@@ -656,7 +656,7 @@ function PinnedFooterCell<TItem extends RowData>({
   const population = table.options.meta?.serverTotals?.totalCount;
   const count = population ?? loaded.length;
   const footer =
-    money && total !== undefined ? (
+    total !== undefined ? (
       <CurrencyValue value={total} interactive={false} />
     ) : identity ? (
       <span className="font-normal text-muted-foreground">
@@ -1252,13 +1252,27 @@ function RTableInner<TItem extends RowData>(props: RTableProps<TItem>) {
   const stepRow = useCallback(
     (direction: -1 | 1) => {
       const index = rows.findIndex((row) => row.id === currentRowId);
-      const next = index < 0 ? undefined : rows[index + direction];
-      if (!next || !onRowClick) return false;
-      bodyRef.current?.scrollToFlatRow(index + direction);
-      onRowClick(next);
-      return true;
+      if (index < 0 || !onRowClick) return false;
+      for (
+        let i = index + direction;
+        i >= 0 && i < rows.length;
+        i += direction
+      ) {
+        const next = rows[i];
+        if (
+          !next ||
+          serverTreeStatusOf(next.original) ||
+          (entity && serverTreeBatchOf(next.original)) ||
+          foldedGroupRowOf(next.original)
+        )
+          continue;
+        bodyRef.current?.scrollToFlatRow(i);
+        onRowClick(next);
+        return true;
+      }
+      return false;
     },
-    [rows, currentRowId, onRowClick],
+    [rows, currentRowId, entity, onRowClick],
   );
   const columnHeadHeight = useColumnHeadHeight(
     tableContainerRef,

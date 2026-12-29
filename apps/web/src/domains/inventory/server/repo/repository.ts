@@ -54,6 +54,7 @@ const resolveCreate = async (ctx: EntityKernelContext, data: CreateInput) => {
     ctx.db,
     productId,
     locationId,
+    data.placement,
   );
   if (duplicate)
     throw createAppError(

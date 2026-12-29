@@ -2180,6 +2180,7 @@ export function updateProduct<TOutput>(
     deferConvergence?: boolean;
     /** The caller owns an undo receipt for the resulting Product revision. */
     enqueueFieldFill?: boolean;
+    ingredientLinkOnly?: boolean;
   },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
 export async function updateProduct<TOutput>(
@@ -2191,7 +2192,11 @@ export async function updateProduct<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
-  options?: { deferConvergence?: boolean; enqueueFieldFill?: boolean },
+  options?: {
+    deferConvergence?: boolean;
+    enqueueFieldFill?: boolean;
+    ingredientLinkOnly?: boolean;
+  },
 ): Promise<{
   product: RawProductOutput | TOutput;
   detachedImageKeys: string[];
@@ -2236,10 +2241,8 @@ export async function updateProduct<TOutput>(
     upc?: string | null;
   } | null = null;
 
-  const prepareUpdate = async (
-    tx: DrizzleTransaction,
+  const prepareUpdate = (
     beforeProduct: typeof product.$inferSelect,
-    beforeExternalIds: Array<typeof entityExternalId.$inferSelect>,
     resolvedBrandId: VendorId | null | undefined,
   ) => {
     if (unitMappings !== undefined) assertNoCanonicalPriceMapping(unitMappings);
@@ -2279,64 +2282,14 @@ export async function updateProduct<TOutput>(
           : columnData.secondaryColorFamily,
       );
     if (ingredientId !== undefined) updateData.ingredientId = ingredientId;
-    const resultingExternalIds = desiredExternalIds ?? [
-      ...(incomingGtin === undefined
-        ? beforeExternalIds
-        : incomingGtin === null
-          ? beforeExternalIds.filter((entry) => !entry.isPrimary)
-          : [
-              ...beforeExternalIds.filter(
-                (entry) => entry.externalId !== incomingGtin,
-              ),
-              { source: GTIN_SOURCE, externalId: incomingGtin },
-            ]),
-      ...(externalIdPatchItems ?? []).flatMap((item) =>
-        item.op === "add" ? [item.key] : [],
-      ),
-    ];
-    const impliedFeature = classificationRequested
-      ? impliedProductFeature({
-          fdc_id:
-            updateData.fdc_id === undefined
-              ? beforeProduct.fdc_id
-              : updateData.fdc_id,
-          ingredientId:
-            updateData.ingredientId === undefined
-              ? beforeProduct.ingredientId
-              : updateData.ingredientId,
-          hasIsbn: externalIdsContainIsbn(resultingExternalIds),
-        })
-      : null;
-    if (impliedFeature !== null && data.categoryId === undefined) {
-      updateData.categoryId = await resolveProductCategory(
-        tx,
-        beforeProduct.categoryId,
-        impliedFeature,
-      );
-    }
     return { desiredExternalIds, incomingGtin, updateData };
   };
 
-  const syncProductUpdateDependents = async (
+  const syncUpdatedIdentifiers = async (
     tx: DrizzleTransaction,
     incomingGtin: string | null | undefined,
-    desiredExternalIds: Awaited<
-      ReturnType<typeof prepareUpdate>
-    >["desiredExternalIds"],
+    desiredExternalIds: ReturnType<typeof prepareUpdate>["desiredExternalIds"],
   ) => {
-    if (unitMappings !== undefined) {
-      await syncProductUnitMappings(tx, id, unitMappings);
-    }
-    if (
-      unitMappings !== undefined ||
-      data.price !== undefined ||
-      ingredientId !== undefined ||
-      data.fdc_id !== undefined ||
-      incomingGtin !== undefined ||
-      data.labelNutrition !== undefined
-    ) {
-      await markProductConversionCoverageInputStale(tx, [id]);
-    }
     if (externalIds !== undefined) {
       const desired = desiredExternalIds ?? [];
       await assertExternalIdsAvailable(tx, desired, id);
@@ -2378,9 +2331,13 @@ export async function updateProduct<TOutput>(
           "DATABASE_WRITE_BUSY",
           "Brand changed concurrently during product update; retry the write.",
         );
-      await lockProductIdentifierParents(tx, [
-        { entityId: id, entityKind: "product" },
-      ]);
+      const live = await lockProductIdentifierParents(
+        tx,
+        [{ entityId: id, entityKind: "product" }],
+        { allowMissing: true },
+      );
+      if (!live)
+        throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
       const [beforeProduct] = await tx
         .select()
         .from(product)
@@ -2390,6 +2347,15 @@ export async function updateProduct<TOutput>(
       if (!beforeProduct) {
         throw createAppError("PRODUCT_NOT_FOUND", `Product ${id} not found`);
       }
+      if (
+        options?.ingredientLinkOnly &&
+        beforeProduct.ingredientId !== null &&
+        beforeProduct.ingredientId !== ingredientId
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This Product is already linked to a different ingredient.",
+        );
 
       const identifiersRequested =
         externalIdsInput !== undefined || data.barcode !== undefined;
@@ -2398,13 +2364,34 @@ export async function updateProduct<TOutput>(
           ? []
           : await liveProductExternalIds(tx, [id]);
 
-      const { desiredExternalIds, incomingGtin, updateData } =
-        await prepareUpdate(
-          tx,
-          beforeProduct,
-          beforeExternalIds,
-          resolvedBrandId,
-        );
+      const { desiredExternalIds, incomingGtin, updateData } = prepareUpdate(
+        beforeProduct,
+        resolvedBrandId,
+      );
+      if (identifiersRequested)
+        await syncUpdatedIdentifiers(tx, incomingGtin, desiredExternalIds);
+      const resultingExternalIds = identifiersRequested
+        ? await liveProductExternalIds(tx, [id])
+        : beforeExternalIds;
+      if (classificationRequested && data.categoryId === undefined) {
+        const feature = impliedProductFeature({
+          fdc_id:
+            updateData.fdc_id === undefined
+              ? beforeProduct.fdc_id
+              : updateData.fdc_id,
+          ingredientId:
+            updateData.ingredientId === undefined
+              ? beforeProduct.ingredientId
+              : updateData.ingredientId,
+          hasIsbn: externalIdsContainIsbn(resultingExternalIds),
+        });
+        if (feature !== null)
+          updateData.categoryId = await resolveProductCategory(
+            tx,
+            beforeProduct.categoryId,
+            feature,
+          );
+      }
 
       // A caller that only touches a child table — unitMappings, externalIds,
       // pendingImageIds/removeImageIds/imageOrder — leaves no `product` column
@@ -2432,7 +2419,17 @@ export async function updateProduct<TOutput>(
 
       // Conversion coverage and inventory valuation are invalidated only after
       // mappings land; both are projections of the resulting conversion graph.
-      await syncProductUpdateDependents(tx, incomingGtin, desiredExternalIds);
+      if (unitMappings !== undefined)
+        await syncProductUnitMappings(tx, id, unitMappings);
+      if (
+        unitMappings !== undefined ||
+        data.price !== undefined ||
+        ingredientId !== undefined ||
+        data.fdc_id !== undefined ||
+        incomingGtin !== undefined ||
+        data.labelNutrition !== undefined
+      )
+        await markProductConversionCoverageInputStale(tx, [id]);
       const admittedCategoryId = classificationRequested
         ? await assertProductCategoryChange(tx, id, updated.categoryId)
         : updated.categoryId;
@@ -2465,10 +2462,7 @@ export async function updateProduct<TOutput>(
           ? await liveProductAttachments(tx, [updated.id])
           : [];
 
-      const currentExternalIdRows =
-        !readOutput || identifiersRequested
-          ? await liveProductExternalIds(tx, [updated.id])
-          : beforeExternalIds;
+      const currentExternalIdRows = resultingExternalIds;
 
       const scalarChanges = computeChanges(
         { ...beforeProduct, externalIds: beforeExternalIds },
@@ -2634,7 +2628,7 @@ const replaceExternalIdAttributes = async (
   await tx
     .update(entityExternalId)
     .set({
-      isPrimary: item.value.isPrimary ?? row.isPrimary,
+      isPrimary: item.value.isPrimary,
       url:
         item.value.url === undefined
           ? row.url

@@ -4,6 +4,7 @@ import {
   type BrowserContextInput,
   type BrowserContextOut,
 } from "@cubby/schemas/browser-companion";
+import { normalizeGtin } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -15,7 +16,18 @@ import { isBrowserReviewHeld } from "@cubby/schemas/purchase-import";
 import { recipeSourceValues } from "@cubby/schemas/recipe-shared";
 import { DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
-import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
@@ -77,10 +89,7 @@ const bookRecipeSource = sqlEnumConstant(
 );
 
 /** A barcode spelled as the GTIN-14 Cubby stores. */
-const gtin14 = (value: string) => {
-  const digits = value.replace(/[\s-]/gu, "");
-  return /^\d{8,14}$/u.test(digits) ? digits.padStart(14, "0") : null;
-};
+const gtin14 = (value: string) => normalizeGtin(value.replace(/[\s-]/gu, ""));
 
 const BARCODE_KINDS = new Set(["gtin", "upc", "ean", "isbn"]);
 /** Identifiers a store issues: compared only within the page's Vendor. */
@@ -148,52 +157,60 @@ async function vendorIssuedProducts(
   vendorIds: readonly VendorId[],
   values: readonly string[],
 ): Promise<string[]> {
-  const rows = await repositoryQueries(db)
-    .select({
-      id: product.id,
-      url: entityExternalId.url,
-      sourceVendorId: externalSource.vendorId,
-    })
-    .from(entityExternalId)
-    .innerJoin(product, eq(product.id, entityExternalId.entityId))
-    .innerJoin(externalSource, eq(externalSource.slug, entityExternalId.source))
-    .where(
-      and(
-        isNull(entityExternalId.deletedAt),
-        isNull(product.deletedAt),
-        inArray(entityExternalId.kind, [
-          "retailer_sku",
-          "item_number",
-          "internet_number",
-          "manufacturer_part",
-        ]),
-        inArray(entityExternalId.externalId, [...values]),
-      ),
-    )
-    .limit(20);
-  if (!rows.length) return [];
   const vendorSet = new Set<string>(vendorIds);
   const domains = [
     ...(await loadVendorDomains(db, vendorIds)).values(),
   ].flatMap(vendorDomainsOf);
-  const onVendorSite = (url: string | null) => {
-    const host = url ? normalizeBrowserDomain(url) : null;
-    return (
-      !!host && domains.some((domain) => browserHostMatchesDomain(host, domain))
-    );
-  };
-  return [
-    ...new Set(
-      rows
-        .filter(
-          (row) =>
-            (row.sourceVendorId !== null &&
-              vendorSet.has(row.sourceVendorId)) ||
-            onVendorSite(row.url),
-        )
-        .map((row) => row.id as string),
-    ),
-  ];
+  const matched = new Set<string>();
+  const batchSize = 100;
+  let after: string | undefined;
+  const q = repositoryQueries(db);
+  // URL domains use the same parser as Capture, including legacy listing URLs.
+  // Walk indexed identifier candidates until the scoped result is determined.
+  do {
+    const rows = await q
+      .select({
+        cursor: entityExternalId.id,
+        id: product.id,
+        url: entityExternalId.url,
+        sourceVendorId: externalSource.vendorId,
+      })
+      .from(entityExternalId)
+      .innerJoin(product, eq(product.id, entityExternalId.entityId))
+      .innerJoin(
+        externalSource,
+        eq(externalSource.slug, entityExternalId.source),
+      )
+      .where(
+        and(
+          isNull(entityExternalId.deletedAt),
+          isNull(product.deletedAt),
+          inArray(entityExternalId.kind, [
+            "retailer_sku",
+            "item_number",
+            "internet_number",
+            "manufacturer_part",
+          ]),
+          inArray(entityExternalId.externalId, [...values]),
+          after ? gt(entityExternalId.id, after) : undefined,
+        ),
+      )
+      .orderBy(asc(entityExternalId.id))
+      .limit(batchSize);
+    for (const { id, url, sourceVendorId } of rows) {
+      const host = url ? normalizeBrowserDomain(url) : null;
+      if (
+        (sourceVendorId && vendorSet.has(sourceVendorId)) ||
+        (host &&
+          domains.some((domain) => browserHostMatchesDomain(host, domain)))
+      ) {
+        matched.add(id);
+        if (matched.size === 2) return [...matched];
+      }
+    }
+    after = rows.length === batchSize ? rows.at(-1)!.cursor : undefined;
+  } while (after);
+  return [...matched];
 }
 
 /**
@@ -344,7 +361,12 @@ export async function findProductMatch(
       hasCover: productHasDisplayableImageSql(sql.raw('"Product"."id"')),
     })
     .from(product)
-    .where(eq(product.id, productId as never));
+    .where(
+      and(
+        eq(product.id, parseEntityId("product", productId)),
+        isNull(product.deletedAt),
+      ),
+    );
   if (!row) return { kind: "none" };
   return {
     kind: "matched",
@@ -679,13 +701,19 @@ async function matchOrder(
     ) as string[],
   );
   const locatorOrderIds = [
-    ...new Set(locators.flatMap((row) => (row.orderId ? [row.orderId] : []))),
+    ...new Set(
+      locators
+        .flatMap((row) => (row.orderId ? [normalizeOrderKey(row.orderId)] : []))
+        .filter(Boolean),
+    ),
   ];
   const locatorPurchaseIds = [
     ...new Set(
       locators.flatMap((row) => (row.purchaseId ? [row.purchaseId] : [])),
     ),
   ];
+  if (!input.orderId && locatorOrderIds.length > 1)
+    return { purchase: null, status: null };
   const strong = input.orderId
     ? [input.orderId]
     : locatorOrderIds.length === 1
@@ -946,7 +974,11 @@ export async function lookupContext(
       ? await chargesNotice(db, member, vendorIds)
       : undefined;
   const wantsSimilar =
-    title.length >= 4 && isUnknown && !order.status && !charges;
+    title.length >= 4 &&
+    isUnknown &&
+    !input.orderId &&
+    !order.status &&
+    !charges;
   const similar =
     wantsSimilar && input.match !== "exact"
       ? await matchSimilar(db, input, title, timing)

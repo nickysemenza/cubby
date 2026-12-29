@@ -65,6 +65,7 @@ import {
 } from "./repair-target";
 
 const log = createLogger("fill-from-billing");
+const MAX_BILLING_QUESTIONS = 60;
 
 /** The second reader: which cells say the charge. It never sees the Run's. */
 const BILLING_ROW_FEATURE = defineFeature({
@@ -75,7 +76,9 @@ const BILLING_ROW_FEATURE = defineFeature({
   cache: true,
   collectPayload: false,
   promptVersion: "2026-12-26.1",
-  schema: z.object({ rows: z.array(billingCells.nullable()).max(60) }),
+  schema: z.object({
+    rows: z.array(billingCells.nullable()).max(MAX_BILLING_QUESTIONS),
+  }),
   request: (rows: readonly BillingQuestion[]) => ({
     systemPrompts: [
       [
@@ -258,6 +261,11 @@ async function checkFill(
   );
   const row = citedCharge(page, line, request.row, alike);
   if (row.reason) return refuse(row.reason, row.doubt);
+  if (row.questions.length > MAX_BILLING_QUESTIONS)
+    return refuse(
+      "unclear_evidence",
+      "Too many rows could show this charge. Open a shorter billing history and try again.",
+    );
   await checkRecordedPayment(
     tx,
     target,

@@ -39,6 +39,7 @@ import {
 import { and, asc, eq, gte, inArray, lte } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { markMemberReplayDirty } from "~/domains/coaching/server/repo/coaching";
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import { mealTitleSql } from "~/domains/meal/server/repo/meal-title";
 import type { UsdaFoodBatchPort } from "~/domains/usda-food/server/repo/usda-helpers";
@@ -556,6 +557,15 @@ async function writeFood(
         : {}),
     })
     .where(eq(mealFoodEntry.id, existing.id));
+  if (existing.ledgerPartyId !== eater!.id) {
+    // Capture only exposes the new member for an updated entry, and an
+    // owner-only update may not emit a capture row at all.
+    const memberIds = [existing.ledgerPartyId, eater!.id].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    for (const memberId of memberIds)
+      await markMemberReplayDirty(tx, memberId, target.date);
+  }
   await logAuditEntry(tx, actor, {
     entityKind: "meal",
     entityId: mealId,

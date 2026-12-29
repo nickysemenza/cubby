@@ -136,10 +136,7 @@ function useBatchedEntityMap<E extends CompareEntity>(
     [enabled, entity, uniqueIds],
   );
   const query = useQuery({
-    queryKey:
-      plans.length === 1
-        ? plans[0]!.queryKey
-        : (["duplicate-compare-batch", entity, uniqueIds] as const),
+    queryKey: ["duplicate-compare-batch", entity, uniqueIds],
     queryFn:
       plans.length > 0
         ? async ({ signal }) => {
@@ -201,10 +198,7 @@ export function usePurchaseLinkedEvidence(
     [active, uniqueIds],
   );
   const expensesQuery = useQuery({
-    queryKey:
-      expensePlans.length === 1
-        ? expensePlans[0]!.queryKey
-        : (["duplicate-compare-expenses-batch", uniqueIds] as const),
+    queryKey: ["duplicate-compare-expenses-batch", uniqueIds],
     queryFn:
       expensePlans.length > 0
         ? async ({ signal }) => {
@@ -249,10 +243,7 @@ export function usePurchaseLinkedEvidence(
     [active, uniqueIds],
   );
   const transactionsQuery = useQuery({
-    queryKey:
-      txPlans.length === 1
-        ? txPlans[0]!.queryKey
-        : (["duplicate-compare-txs-batch", uniqueIds] as const),
+    queryKey: ["duplicate-compare-txs-batch", uniqueIds],
     queryFn:
       txPlans.length > 0
         ? async ({ signal }) => {

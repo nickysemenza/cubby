@@ -19,6 +19,7 @@ actor CompanionResultDelivery {
     /// What Activity shows about set-aside results, and when the next one is due.
     struct Snapshot: Sendable, Equatable {
         var undelivered = 0
+        var readFailed = false
         var completedCount = 0
         var latestError: String?
         var nextAttemptAt: ContinuousClock.Instant?
@@ -28,6 +29,7 @@ actor CompanionResultDelivery {
         var failures: Int
         var nextAttemptAt: ContinuousClock.Instant
         var error: String
+        var failureSequence: Int
     }
 
     private let outbox: CompanionResultOutbox<ImageProcessingResult>
@@ -35,7 +37,7 @@ actor CompanionResultDelivery {
     /// The backoff clock; tests advance it by hand.
     private let now: @Sendable () -> ContinuousClock.Instant
     private var setAside: [String: SetAside] = [:]
-    private var latestErrorKey: String?
+    private var failureSequence = 0
     private var inFlight: Set<String> = []
     private var cachedSnapshot = Snapshot()
 
@@ -63,15 +65,18 @@ actor CompanionResultDelivery {
     /// Includes recorded results that have not yet had a delivery attempt.
     @discardableResult
     func refreshSnapshot() async -> Snapshot {
-        guard let pending = try? await outbox.pending() else { return cachedSnapshot }
+        guard let pending = try? await outbox.pending() else {
+            cachedSnapshot.readFailed = true
+            return cachedSnapshot
+        }
         let keys = Set(pending.map(\.key))
         setAside = setAside.filter { keys.contains($0.key) }
-        if let key = latestErrorKey, setAside[key] == nil { latestErrorKey = setAside.keys.first }
+        let latestError = setAside.values.max(by: { $0.failureSequence < $1.failureSequence })?.error
         let now = self.now()
         cachedSnapshot = .init(
             undelivered: pending.count,
             completedCount: cachedSnapshot.completedCount,
-            latestError: latestErrorKey.flatMap { setAside[$0]?.error },
+            latestError: latestError,
             nextAttemptAt: pending.compactMap { entry in
                 guard !inFlight.contains(entry.key) else { return nil }
                 return max(setAside[entry.key]?.nextAttemptAt ?? now, now)
@@ -149,10 +154,11 @@ actor CompanionResultDelivery {
             } else {
                 let failures = (setAside[key]?.failures ?? 0) + 1
                 let attemptedAt = now()
+                failureSequence += 1
                 setAside[key] = SetAside(
                     failures: failures, nextAttemptAt: attemptedAt + Self.retryDelay(failures: failures),
-                    error: (error as? LocalizedError)?.errorDescription ?? String(describing: error))
-                latestErrorKey = key
+                    error: (error as? LocalizedError)?.errorDescription ?? String(describing: error),
+                    failureSequence: failureSequence)
                 // A server-advised 503 is retried here on the backoff above; the Worker reports
                 // its cause, so the device does not report every busy-lock retry as well.
                 if !AuthenticatedSocketSupport.isExpectedReconnectFailure(error),

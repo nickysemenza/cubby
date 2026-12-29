@@ -23,6 +23,7 @@ describe("Shop order matching through an Email", () => {
     emailNumber: string;
     emailOrderKey: string;
     purchaseOrderId: string;
+    receivedAt?: Date | null;
   }) {
     const party = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic Shop member",
@@ -44,7 +45,10 @@ describe("Shop order matching through an Email", () => {
       status: "unsettled",
       sender: "orders@seller.example",
       subject: "Synthetic parcel",
-      receivedAt: new Date("2026-06-10T18:00:00Z"),
+      receivedAt:
+        input.receivedAt === undefined
+          ? new Date("2026-06-10T18:00:00Z")
+          : input.receivedAt,
       orderKeys: [input.emailOrderKey],
       mailKeysChecksum: "a".repeat(64),
       trackingKeys: [{ number: input.emailNumber, carrier: null }],
@@ -155,6 +159,29 @@ describe("Shop order matching through an Email", () => {
     expect(emails.get(order.id)).toHaveLength(pair.matches ? 1 : 0);
     expect(orders.get(f.email.id)).toHaveLength(pair.matches ? 1 : 0);
   });
+
+  it.each([null, new Date("2026-07-01T12:00:00Z")])(
+    "matches a tracking Email with receivedAt %s independently of content dates",
+    async (receivedAt) => {
+      const f = await world({
+        emailNumber: ROUTED,
+        emailOrderKey: "SYN-1001",
+        purchaseOrderId: "SYN-1001",
+        receivedAt,
+      });
+      const order = await insert(ctx.db, "shopOrder", {
+        ledgerPartyId: f.party.id,
+        shopOrderId: "synthetic-tracked-order",
+        source: "shopify",
+        displayName: "Synthetic tracked order",
+        placedAt: new Date("2026-06-01T12:00:00Z"),
+        rawPayload: { fulfillment: { events: [{ tracking_number: USPS }] } },
+      });
+      expect(
+        (await loadShopOrdersByEmailIds(ctx.db, [f.email.id])).get(f.email.id),
+      ).toEqual([{ id: order.shortcode, name: "Synthetic tracked order" }]);
+    },
+  );
 
   it.each([
     { stored: "#syn-1001", printed: "SYN-1001", matches: true },

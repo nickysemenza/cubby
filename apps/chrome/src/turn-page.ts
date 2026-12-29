@@ -7,7 +7,15 @@ import type { BillingStop } from "@cubby/schemas/browser-companion";
  */
 export async function turnPage(
   press: boolean,
+  expectedUrl: string,
+  expectedTimeOrigin: number | null,
 ): Promise<"found" | "turned" | BillingStop> {
+  if (location.href !== expectedUrl) return "address";
+  if (
+    expectedTimeOrigin !== null &&
+    performance.timeOrigin !== expectedTimeOrigin
+  )
+    return "lost";
   const CELLS = "td,th,[role$=cell],[role$=header]";
   const shown = (element: Element) =>
     !element.closest("[inert],[aria-hidden=true]") &&

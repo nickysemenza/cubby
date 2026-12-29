@@ -345,6 +345,99 @@ describe("import storage parity", { timeout: 30_000 }, () => {
     expect(await w.gaps()).toEqual(["first_payload"]);
   });
 
+  it("cannot use another order's reviewed fingerprint", async () => {
+    const w = await world();
+    await w.submit("first");
+    await w.submit("other", { orderId: "SYNTHETIC-2" });
+    const { association } = await w.retain();
+    const other = await w.retain("SYNTHETIC-2");
+    expect(await w.gaps()).toEqual([]);
+
+    await w.db
+      .update(importSourceOrder)
+      .set({ outputFingerprint: other.association.outputFingerprint })
+      .where(eq(importSourceOrder.id, association.id));
+    expect(await readImportParity(w.db)).toMatchObject([
+      { sourceOrderId: association.id, gap: "output_fingerprint" },
+    ]);
+  });
+
+  it.each(["open", "dismissed"] as const)(
+    "cannot use a reviewed fingerprint from a review with status %s",
+    async (status) => {
+      const w = await world();
+      await w.submit("first");
+      const { association, observation, target } = await w.retain();
+      const reviewedFingerprint = "2".repeat(64);
+      await seedRunFinding(ctx.db, {
+        runId: observation.runId!,
+        ledgerPartyId: observation.ledgerPartyId!,
+        entityKind: "purchase",
+        entityId: target.id,
+        kind: "source_financial_changed",
+        summary: "Synthetic unaccepted review of an accepted observation",
+        evidenceFingerprint: await reconciliationFingerprint(status),
+        status,
+        proposedFix: { observationId: observation.id, reviewedFingerprint },
+      });
+      expect(await w.gaps()).toEqual([]);
+
+      await w.db
+        .update(importSourceOrder)
+        .set({
+          outputFingerprint: await reconciliationFingerprint({
+            observation: observation.id,
+            reviewedFingerprint,
+          }),
+        })
+        .where(eq(importSourceOrder.id, association.id));
+      expect(await w.gaps()).toEqual(["output_fingerprint"]);
+    },
+  );
+
+  it.each(["open", "dismissed"] as const)(
+    "cannot use a purchase binding from a review with status %s",
+    async (status) => {
+      const w = await world();
+      await w.submit("first");
+      await w.submit("other", { orderId: "SYNTHETIC-2" });
+      const { association, claim, observation, target } = await w.retain();
+      const other = await w.retain("SYNTHETIC-2");
+      const pending = await laterCapture(
+        w,
+        claim.id,
+        observation,
+        other.target.id,
+      );
+      await seedRunFinding(ctx.db, {
+        runId: observation.runId!,
+        ledgerPartyId: observation.ledgerPartyId!,
+        entityKind: "purchase",
+        entityId: other.target.id,
+        kind: "source_financial_changed",
+        summary: "Synthetic unaccepted purchase binding",
+        evidenceFingerprint: await reconciliationFingerprint(pending.id),
+        status,
+        proposedFix: { observationId: pending.id },
+      });
+      expect(await w.gaps()).toEqual([]);
+
+      await w.db
+        .update(importSourceOrder)
+        .set({ purchaseId: other.target.id })
+        .where(eq(importSourceOrder.id, association.id));
+      expect(await readImportParity(w.db)).toEqual([
+        {
+          sourceOrderId: association.id,
+          gap: "purchase_binding",
+          lineIndex: null,
+          stored: other.target.id,
+          rebuilt: target.id,
+        },
+      ]);
+    },
+  );
+
   it.each([
     ["accepted", 40, "updated", "b"],
     ["held for review", 50, "conflict", "a"],

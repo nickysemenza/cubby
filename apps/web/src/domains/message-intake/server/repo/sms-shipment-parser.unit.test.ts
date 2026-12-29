@@ -36,6 +36,31 @@ describe("SMS shipment parser", () => {
     ]);
   });
 
+  it("does not turn a negative delivery statement into a delivery event", () => {
+    expect(
+      parseSmsShipment({
+        content: `UPS package ${TRACKING} has not been delivered.`,
+        receivedAt,
+      }),
+    ).toBeNull();
+  });
+
+  it("reads the stated clock from prose outside the link", () => {
+    const parsed = parseSmsShipment({
+      content: `UPS package ${TRACKING} was delivered today https://example.com/9:30am at 2pm`,
+      receivedAt,
+    });
+    expect(parsed?.observations[0]?.time).toMatchObject({
+      kind: "local",
+      value: "2026-07-15T14:00",
+    });
+  });
+
+  it("can infer neighboring leap years only within the date window", () => {
+    expect(statedDay("delivering 2/29", "2023-12-15")).toBe("2024-02-29");
+    expect(statedDay("delivered 2/29", "2025-01-01")).toBeNull();
+  });
+
   it("records a delivery window as an estimate at its start and strips opt-out boilerplate", () => {
     for (const content of [
       `UPS: Your package ${TRACKING} is scheduled for delivery tomorrow 10:45 AM - 2:45 PM.`,

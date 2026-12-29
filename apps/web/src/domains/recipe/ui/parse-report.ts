@@ -9,6 +9,8 @@ import { getIngredientName } from "~/entity/presentation/recipe-utils";
 import { formatYield } from "~/entity/presentation/recipe-yield";
 import { wasm } from "~/lib/wasm";
 
+import type { ParsedLineRow } from "./parsed-ingredient-table";
+
 /**
  * One ingredient's raw import line alongside how cubby parsed it, as a plain
  * paste-ready block to drop into a Claude session on the `ingredient-parser`
@@ -22,7 +24,11 @@ const buildParseBlock = (args: {
   modifier?: string | null;
 }): string => {
   const amounts = JSON.stringify(
-    args.amounts.map((a) => ({ unit: a.unit, value: a.value })),
+    args.amounts.map(({ unit, value, upperValue }) => ({
+      unit,
+      value,
+      upperValue,
+    })),
   );
   return [
     `raw:      ${args.rawLine}`,
@@ -110,7 +116,10 @@ export const buildRecipeParseReport = (recipe: RecipeOut): string => {
  * with the WASM parser (cached). Used by the cookbook-import review UI to copy a
  * recipe's raw lines + how cubby parsed them into an `ingredient-parser` session.
  */
-export const buildImportRecipeParseReport = (recipe: ImportRecipe): string => {
+export const buildImportRecipeParseReport = (
+  recipe: ImportRecipe,
+  storedRows?: readonly (readonly ParsedLineRow[])[],
+): string => {
   const { recipe_yield } = recipe.meta;
   const recipeYieldText = z.string().safeParse(recipe_yield);
   const structuredYield = recipeYieldSchema.safeParse(recipe_yield);
@@ -131,18 +140,37 @@ export const buildImportRecipeParseReport = (recipe: ImportRecipe): string => {
     `servings: ${recipe.servings ?? "(none)"}`,
   ].join("\n");
 
-  const sections = recipe.sections
-    .filter((section) => section.ingredients.length > 0)
-    .map((section) => {
-      // One batch call per section instead of one per line — output order
-      // matches input (parse_ingredient_lines contract), so indexing by
-      // position below is safe. Prefer pre-parsed hybrid lines when present.
-      const parsedLines =
-        section.parsedIngredients &&
-        section.parsedIngredients.length === section.ingredients.length
-          ? section.parsedIngredients
-          : wasm.parse_ingredient_lines(section.ingredients);
-      return {
+  const sections = recipe.sections.flatMap((section, index) => {
+    if (section.ingredients.length === 0) return [];
+    const rows = storedRows?.[index];
+    if (rows)
+      return [
+        {
+          name: section.name ?? undefined,
+          blocks: rows.map(({ raw, parsed }) =>
+            buildParseBlock({
+              rawLine: raw,
+              name: parsed.name,
+              amounts: parsed.amounts.map(({ unit, value, upper_value }) => ({
+                unit,
+                value,
+                upperValue: upper_value ?? undefined,
+              })),
+              modifier: parsed.modifier,
+            }),
+          ),
+        },
+      ];
+    // One batch call per section instead of one per line — output order
+    // matches input (parse_ingredient_lines contract), so indexing by
+    // position below is safe. Prefer pre-parsed hybrid lines when present.
+    const parsedLines =
+      section.parsedIngredients &&
+      section.parsedIngredients.length === section.ingredients.length
+        ? section.parsedIngredients
+        : wasm.parse_ingredient_lines(section.ingredients);
+    return [
+      {
         name: section.name ?? undefined,
         blocks: section.ingredients.map((line, i) => {
           const parsed = parsedLines[i]!;
@@ -159,8 +187,9 @@ export const buildImportRecipeParseReport = (recipe: ImportRecipe): string => {
             modifier: parsed.modifier,
           });
         }),
-      };
-    });
+      },
+    ];
+  });
 
   return assembleSectionedReport(header, sections);
 };

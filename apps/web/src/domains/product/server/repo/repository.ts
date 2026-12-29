@@ -104,7 +104,9 @@ export const productRepository = defineRepository("product", {
     const output = await updateProductWithReadSideEffects(
       {
         db: ctx.db,
-        product: createProductReceiptActions(ctx.db, ctx.usdaClient),
+        product: createProductReceiptActions(ctx.db, ctx.usdaClient, {
+          ingredientLinkOnly: ctx.productIngredientLinkOnly,
+        }),
         recipeCosting: ctx.services.recipeCosting,
       },
       entityId,

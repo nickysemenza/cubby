@@ -219,6 +219,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select({ id: purchase.id, updatedAt: purchase.updatedAt })
       .from(purchase)
       .where(inArray(purchase.id, [order.id, lump.id]));
+    expect(purchasesAfterFold).toHaveLength(2);
     for (const row of purchasesAfterFold) {
       expect(row.updatedAt.getTime()).toBeGreaterThan(beforeFold.getTime());
     }
@@ -273,6 +274,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select({ id: purchase.id, updatedAt: purchase.updatedAt })
       .from(purchase)
       .where(inArray(purchase.id, [order.id, lump.id]));
+    expect(purchasesAfterUndo).toHaveLength(2);
     for (const row of purchasesAfterUndo) {
       expect(row.updatedAt.getTime()).toBeGreaterThan(
         updatedAtBeforeUndo.get(row.id)!,
@@ -473,26 +475,35 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     const createdAllocId = tx2AllocAfterFold[0]!.id;
 
     // Normalized financialTransaction AuditLog emitted for tx2 via commitSettlementAllocations.
-    const tx2AuditsAfterFold = await db
-      .select()
-      .from(auditLog)
-      .where(
-        and(
-          eq(auditLog.entityKind, "financialTransaction"),
-          eq(auditLog.entityId, tx2.id),
-        ),
-      );
-    expect(
-      tx2AuditsAfterFold.map((entry) => entry.changes?.allocations),
-    ).toContainEqual({
+    const allocationAudits = async (transactionId: typeof tx2.id) =>
+      (
+        await db
+          .select({ changes: auditLog.changes })
+          .from(auditLog)
+          .where(
+            and(
+              eq(auditLog.entityKind, "financialTransaction"),
+              eq(auditLog.entityId, transactionId),
+            ),
+          )
+      ).map((entry) => entry.changes?.allocations);
+    const survivorLeg1 = `${folded.purchaseShortcode}:40.00`;
+    const survivorLeg2 = `${folded.purchaseShortcode}:25.00`;
+    const lumpSlice = `${lump1Result.purchaseShortcode}:40.00`;
+    expect(await allocationAudits(tx1.id)).toContainEqual({
+      from: [lumpSlice],
+      to: [survivorLeg1],
+    });
+    expect(await allocationAudits(tx2.id)).toContainEqual({
       from: [],
-      to: [`${folded.purchaseShortcode}:25.00`],
+      to: [survivorLeg2],
     });
 
     const purchasesBeforeUndo = await db
       .select({ id: purchase.id, updatedAt: purchase.updatedAt })
       .from(purchase)
       .where(inArray(purchase.id, [survivorId, lump1.id]));
+    expect(purchasesBeforeUndo).toHaveLength(2);
     const updatedAtBeforeUndo = new Map(
       purchasesBeforeUndo.map((row) => [row.id, row.updatedAt.getTime()]),
     );
@@ -518,11 +529,20 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .from(financialTransactionAllocation)
       .where(eq(financialTransactionAllocation.id, createdAllocId));
     expect(tx2RemainingRows).toEqual([]);
+    expect(await allocationAudits(tx1.id)).toContainEqual({
+      from: [survivorLeg1],
+      to: [lumpSlice],
+    });
+    expect(await allocationAudits(tx2.id)).toContainEqual({
+      from: [survivorLeg2],
+      to: [],
+    });
 
     const touchedAfterUndo = await db
       .select({ id: purchase.id, updatedAt: purchase.updatedAt })
       .from(purchase)
       .where(inArray(purchase.id, [survivorId, lump1.id]));
+    expect(touchedAfterUndo).toHaveLength(2);
     for (const row of touchedAfterUndo) {
       expect(row.updatedAt.getTime()).toBeGreaterThan(
         updatedAtBeforeUndo.get(row.id)!,
@@ -741,7 +761,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select()
       .from(financialTransactionAllocation)
       .where(eq(financialTransactionAllocation.id, loserAllocBId));
-    expect(loserAllocBAfter?.deletedAt).not.toBeNull();
+    expect(loserAllocBAfter?.deletedAt).toBeInstanceOf(Date);
 
     const [purchaseBAfter] = await db
       .select({ updatedAt: purchase.updatedAt })
@@ -868,12 +888,13 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select()
       .from(financialTransactionAllocation)
       .where(eq(financialTransactionAllocation.id, splitDeadAllocId));
-    expect(splitDeadAfter?.deletedAt).not.toBeNull();
+    expect(splitDeadAfter?.deletedAt).toBeInstanceOf(Date);
 
     const purchasesAfterMerge = await db
       .select({ id: purchase.id, updatedAt: purchase.updatedAt })
       .from(purchase)
       .where(inArray(purchase.id, [survivor.id, dead.id]));
+    expect(purchasesAfterMerge).toHaveLength(2);
     for (const row of purchasesAfterMerge) {
       expect(row.updatedAt.getTime()).toBeGreaterThan(beforeMerge.getTime());
     }
@@ -937,7 +958,9 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
         { removeAllocationIds: [oneSliceId] },
         ctx.actor,
       ),
-    ).rejects.toThrow(/allocation|sum|amount/i);
+    ).rejects.toThrow(
+      "Allocations must sum to the transaction amount: got 30.00, expected 45.00.",
+    );
 
     // Owner helper refuses repoint onto a transaction with a mismatched amount.
     const wrongAmountTx = await insertFieldsFixture(
@@ -959,7 +982,42 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
         { fromTransactionId: txSplitDel.id, toTransactionId: wrongAmountTx.id },
         ctx.actor,
       ),
-    ).rejects.toThrow(/allocation|sum|amount/i);
+    ).rejects.toThrow(
+      "Allocations must sum to the transaction amount: got 45.00, expected 99.00.",
+    );
+    const rowsAfterRefusals = await db
+      .select({
+        id: financialTransactionAllocation.id,
+        transactionId: financialTransactionAllocation.transactionId,
+        purchaseId: financialTransactionAllocation.purchaseId,
+        amountMinor: financialTransactionAllocation.amountMinor,
+      })
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          inArray(financialTransactionAllocation.transactionId, [
+            txSplitDel.id,
+            wrongAmountTx.id,
+          ]),
+          notDeleted(financialTransactionAllocation),
+        ),
+      );
+    expect(rowsAfterRefusals).toMatchObject(
+      expect.arrayContaining([
+        {
+          id: oneSliceId,
+          transactionId: txSplitDel.id,
+          purchaseId: toDelete.id,
+          amountMinor: 1500n,
+        },
+        expect.objectContaining({
+          transactionId: txSplitDel.id,
+          purchaseId: sibling.id,
+          amountMinor: 3000n,
+        }),
+      ]),
+    );
+    expect(rowsAfterRefusals).toHaveLength(2);
 
     const beforeDelete = await stampPurchasesBack([sibling.id]);
     await deletePurchases(ctx.db, [toDelete.shortcode], ctx.actor);
@@ -1331,19 +1389,19 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select({ deletedAt: expense.deletedAt })
       .from(expense)
       .where(eq(expense.id, survivorUsdLump.id));
-    expect(retiredExpAfterFold?.deletedAt).not.toBeNull();
+    expect(retiredExpAfterFold?.deletedAt).toBeInstanceOf(Date);
 
     const [retiredEntityAfterFold] = await db
       .select({ deletedAt: entityIdentity.deletedAt })
       .from(entityIdentity)
       .where(eq(entityIdentity.id, survivorUsdLump.id));
-    expect(retiredEntityAfterFold?.deletedAt).not.toBeNull();
+    expect(retiredEntityAfterFold?.deletedAt).toBeInstanceOf(Date);
 
     const [retiredAttrAfterFold] = await db
       .select({ deletedAt: expenseAttribution.deletedAt })
       .from(expenseAttribution)
       .where(eq(expenseAttribution.id, survivorLumpAttr.id));
-    expect(retiredAttrAfterFold?.deletedAt).not.toBeNull();
+    expect(retiredAttrAfterFold?.deletedAt).toBeInstanceOf(Date);
 
     const [pricedItemAfterFold] = await db
       .select({ cost: expense.cost })
@@ -1842,7 +1900,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       .select({ deletedAt: expenseAttribution.deletedAt })
       .from(expenseAttribution)
       .where(eq(expenseAttribution.id, oldAttr!.id));
-    expect(oldAttrAfterUndo?.deletedAt).not.toBeNull();
+    expect(oldAttrAfterUndo?.deletedAt).toBeInstanceOf(Date);
 
     const [newAttrAfterUndo] = await db
       .select({ deletedAt: expenseAttribution.deletedAt })
@@ -1932,6 +1990,41 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       rawDescription: "SYNTHETIC LEGACY FOUNDRY #2",
     });
 
+    // Legacy receipts can undo a fold onto an existing order because the
+    // inverse does not delete any item lines created by the fold.
+    const existingOrder = await createPurchaseEventRecord(
+      ctx.db,
+      "purchase",
+      {
+        vendorId: store.id,
+        date: "2026-09-01",
+        orderId: "SYN-LEGACY-900",
+        statedTotal: 5000n,
+        purchaserOverrideId: member.id,
+      },
+      ctx.actor,
+    );
+    for (const [name, cost] of [
+      ["Synthetic anvil", 3000n],
+      ["Synthetic tongs", 2000n],
+    ] as const) {
+      await createPurchaseEventRecord(
+        ctx.db,
+        "expense",
+        {
+          purchaseId: existingOrder.id,
+          name,
+          cost,
+          date: "2026-09-01",
+          costType: "materials",
+          trade: "other",
+          lineKind: "principal",
+          lineBasis: "item_line",
+        },
+        ctx.actor,
+      );
+    }
+
     const obsId = randomUUID();
     const obsRow = {
       id: obsId,
@@ -1995,10 +2088,10 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
       throw new Error(`Expected settlement fold result, got ${folded.kind}`);
     }
     const survivorId = parseEntityId("purchase", folded.purchaseId);
+    expect(survivorId).toBe(existingOrder.id);
 
     // Load the persisted M1b receipt and rewrite it into the exact pre-M1b
-    // shape (no `digestIncludesFx`, no `survivorExpensesBefore`, and `afterDigest`
-    // hashed without `fxStatus`, `fxRate`, `fxRateDate`).
+    // shape, before FX and full Expense snapshots were part of the digest.
     const [receiptRow] = await db
       .select()
       .from(decision)
@@ -2012,6 +2105,8 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     expect(receiptRow).toBeDefined();
     const rawValue = receiptRow!.value as Record<string, unknown>;
     expect(rawValue.digestIncludesFx).toBe(true);
+    expect(rawValue.createdNewSurvivor).toBe(false);
+    expect(rawValue.createdExpenseIds).toEqual([]);
 
     const retiredLumps = rawValue.retiredLumps as Array<{
       purchaseId: string;
@@ -2225,6 +2320,7 @@ describe("Wave M1b: retired direct FinancialTransactionAllocation writers & owne
     };
     delete legacyReceipt.digestIncludesFx;
     delete legacyReceipt.survivorExpensesBefore;
+    delete legacyReceipt.expenseDigestVersion;
     await db.insert(decision).values({
       channel: receiptRow!.channel,
       subject: receiptRow!.subject,

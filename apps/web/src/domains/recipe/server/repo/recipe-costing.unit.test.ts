@@ -1,5 +1,6 @@
-import { testShortcode } from "@cubby/schemas/testing";
-import { describe, expect, it } from "vite-plus/test";
+import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
+import { testEntityId, testShortcode } from "@cubby/schemas/testing";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   computeRecipeCosting,
@@ -8,11 +9,58 @@ import {
   recipeWasmInput,
 } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
+import type { Database } from "~/server/db";
 import { evaluateAvailability } from "~/server/lib/recipe-availability";
 
-import { collectCostingIngredientIds } from "./recipe-costing";
+import * as recipeRepo from "./crud";
+import {
+  collectCostingIngredientIds,
+  RecipeCostingService,
+} from "./recipe-costing";
 
 const now = new Date("2026-01-01T00:00:00.000Z");
+
+it("rejects incomplete recipe totals and returns the completed computation after a retry", async () => {
+  const id = testShortcode("recipe", "retry");
+  const internalId = testEntityId("recipe", "retry");
+  const read = vi.spyOn(recipeRepo, "getRecipesForCosting").mockResolvedValue([
+    {
+      id,
+      internalId,
+      name: "Synthetic recipe",
+      yield: null,
+      storedTotals: null,
+      totalsComputedAt: null,
+      defaultSubstituteIngredientId: null,
+      defaultSubstituteIngredientName: null,
+      sections: [],
+    },
+  ]);
+  try {
+    const service = new RecipeCostingService({} as Database, {
+      findFoodsBatch: async () => [],
+    });
+    const estimate = {
+      status: "pending" as const,
+      reason: "totals_missing" as const,
+    };
+    const totals = withMacros({
+      cost: estimate,
+      nutrition: buildNutrition(() => estimate),
+    });
+    vi.spyOn(service, "computeTotals")
+      .mockResolvedValueOnce(new Map([[id, { complete: false, totals }]]))
+      .mockResolvedValueOnce(new Map([[id, { complete: true, totals }]]));
+    await expect(service.computeStoredTotals([internalId])).rejects.toThrow(
+      /incomplete/,
+    );
+    await expect(service.computeStoredTotals([internalId])).resolves.toEqual(
+      new Map([[internalId, totals]]),
+    );
+  } finally {
+    read.mockRestore();
+  }
+});
 
 describe("recipe-costing v2 wiring", () => {
   it("serializes v2 quantity, optional, usage, density_qualifier, alternate_ingredient_ids, and recipe_yield_equivalents into WASM costing", () => {

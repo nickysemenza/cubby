@@ -24,16 +24,6 @@ struct PhotoVisualEvidenceResult: Sendable {
     var similarities: [String: [String: Double]] = [:]
 }
 
-/// Evidence feature prints per source row, kept for the process lifetime so re-ranking a chooser
-/// or re-running analysis never downloads and re-prints the same gallery images.
-actor PhotoVisualEvidenceCache {
-    static let shared = PhotoVisualEvidenceCache()
-    private var prints: [String: [FeaturePrintObservation]] = [:]
-
-    func prints(for key: String) -> [FeaturePrintObservation]? { prints[key] }
-    func store(_ value: [FeaturePrintObservation], for key: String) { prints[key] = value }
-}
-
 /// Compares a selected photo with imagery reached only through manifest-declared evidence paths.
 /// Display fallbacks are never read here, so a Product image borrowed for Planting presentation
 /// cannot become Planting identity evidence.
@@ -46,11 +36,9 @@ struct PhotoVisualEvidenceMatcher: Sendable {
     static let maximumEvidenceImagesPerCandidate = 2
 
     private let loader: CoverImageLoader
-    private let cache: PhotoVisualEvidenceCache
 
-    init(loader: CoverImageLoader = CoverImageLoader(), cache: PhotoVisualEvidenceCache = .shared) {
+    init(loader: CoverImageLoader = CoverImageLoader()) {
         self.loader = loader
-        self.cache = cache
     }
 
     /// Compatibility: the clear winners only.
@@ -79,27 +67,28 @@ struct PhotoVisualEvidenceMatcher: Sendable {
         guard !queryPrints.isEmpty, !candidates.isEmpty else { return PhotoVisualEvidenceResult() }
 
         let distances = await candidates.concurrentMap(limit: Self.maximumConcurrentCandidates) {
-            [loader, cache] candidate in
+            [loader] candidate in
             let prints = await Self.evidencePrints(
-                for: candidate, client: client, loader: loader, cache: cache)
+                for: candidate, client: client, loader: loader)
             var values: [String: Double] = [:]
-            for evidence in prints {
+            for evidence in prints ?? [] {
                 for (photoID, query) in queryPrints {
                     guard let distance = try? query.distance(to: evidence) else { continue }
                     values[photoID] = min(values[photoID] ?? .infinity, Double(distance))
                 }
             }
-            return (candidate.id, values)
+            return (candidate.id, values, prints != nil)
         }
 
+        let comparisonComplete = !Task.isCancelled && distances.allSatisfy { $0.2 }
         var result = PhotoVisualEvidenceResult()
         for photoID in analyses.keys {
-            let ranked = distances.compactMap { candidateID, values in
+            let ranked = distances.compactMap { candidateID, values, _ in
                 values[photoID].map { (candidateID, $0) }
             }
             result.similarities[photoID] = Dictionary(
                 ranked.map { ($0.0, Self.similarity(distance: $0.1)) }, uniquingKeysWith: max)
-            if let winner = Self.clearWinner(ranked) {
+            if comparisonComplete, let winner = Self.clearWinner(ranked) {
                 result.winners[photoID] = PhotoVisualEvidenceMatch(candidateID: winner.0, distance: winner.1)
             }
         }
@@ -124,75 +113,63 @@ struct PhotoVisualEvidenceMatcher: Sendable {
     }
 
     private static func evidencePrints(
-        for candidate: PhotoVisualEvidenceCandidate, client: CubbyClient, loader: CoverImageLoader,
-        cache: PhotoVisualEvidenceCache
-    ) async -> [FeaturePrintObservation] {
-        let key = "\(candidate.source.rawValue):\(candidate.sourceID)"
-        if let cached = await cache.prints(for: key) { return cached }
-        let urls = await evidenceURLs(for: candidate, client: client)
-        guard !Task.isCancelled else { return [] }
-        var prints: [FeaturePrintObservation] = []
-        for url in urls.prefix(maximumEvidenceImagesPerCandidate) {
-            guard !Task.isCancelled, let image = try? await loader.load(url),
-                let print = try? await FeaturePrintIndex.featurePrint(of: image)
-            else { continue }
-            prints.append(print)
+        for candidate: PhotoVisualEvidenceCandidate, client: CubbyClient, loader: CoverImageLoader
+    ) async -> [FeaturePrintObservation]? {
+        // Resolve current attachments for each analysis. A process-wide record cache can
+        // reuse a removed image or permanently hide a candidate after a failed fetch.
+        do {
+            let urls = try await evidenceURLs(for: candidate, client: client)
+            var prints: [FeaturePrintObservation] = []
+            for url in urls.prefix(maximumEvidenceImagesPerCandidate) {
+                try Task.checkCancellation()
+                let image = try await loader.load(url)
+                prints.append(try await FeaturePrintIndex.featurePrint(of: image))
+            }
+            return prints
+        } catch is CancellationError {
+            return nil
+        } catch {
+            Diagnostics.report(error, context: "photos.manifest.visual-evidence")
+            return nil
         }
-        if !Task.isCancelled { await cache.store(prints, for: key) }
-        return prints
     }
 
     /// Evidence image URLs for one candidate, by binding priority, each binding's images in its
     /// declared `ordering` (newest first by default), deduplicated.
     private static func evidenceURLs(
         for candidate: PhotoVisualEvidenceCandidate, client: CubbyClient
-    ) async -> [URL] {
+    ) async throws -> [URL] {
         let evidence = PhotoImportCatalog.visualEvidence
             .filter { $0.source == candidate.source }
             .sorted { $0.priority < $1.priority }
         var urls: [URL] = []
         for binding in evidence {
-            if binding.relationPath.isEmpty {
-                do {
-                    let row: EntityRow?
-                    if let hydrated = candidate.row, hydrated.raw["attachments"] != nil {
-                        row = hydrated
-                    } else {
-                        row = try await client.row(EntityCatalog[candidate.source], id: candidate.sourceID)
-                    }
-                    if let row { urls += ordered(ownImageAttachments(in: row), by: binding.ordering) }
-                } catch is CancellationError {
-                    return []
-                } catch {
-                    Diagnostics.report(error, context: "photos.manifest.visual-evidence")
+            try Task.checkCancellation()
+            guard let relationshipKey = binding.relationPath.first else {
+                let row: EntityRow?
+                if let hydrated = candidate.row, hydrated.raw["attachments"] != nil {
+                    row = hydrated
+                } else {
+                    row = try await client.row(EntityCatalog[candidate.source], id: candidate.sourceID)
                 }
+                if let row { urls += ordered(ownImageAttachments(in: row), by: binding.ordering) }
                 continue
             }
-            guard let relationshipKey = binding.relationPath.first else { continue }
-            do {
-                let root = EntityRef(entity: candidate.source, id: candidate.sourceID)
-                let page = try await client.relationshipPage(
-                    root: root, relationshipKey: relationshipKey, offset: 0, limit: 3)
-                let branch = page.branches.first {
-                    $0.root == root && $0.relationshipKey == relationshipKey
-                }
-                var attachments: [JSONValue] = []
-                for reference in branch?.items ?? [] {
-                    guard reference.entity == binding.target,
-                        let detail = try await client.row(EntityCatalog[binding.target], id: reference.id)
-                    else { continue }
-                    // Graph nodes expose display imagery, which can be borrowed from another
-                    // entity (for example a Meal falling back to its Recipe). Only a directly
-                    // attached, uploaded gallery image is identity evidence here. `role` is the
-                    // server's attachment contract; cover and logo media are never comparable.
-                    attachments += directGalleryAttachments(in: detail)
-                }
-                urls += ordered(attachments, by: binding.ordering)
-            } catch is CancellationError {
-                return []
-            } catch {
-                Diagnostics.report(error, context: "photos.manifest.visual-evidence")
+            let root = EntityRef(entity: candidate.source, id: candidate.sourceID)
+            let page = try await client.relationshipPage(
+                root: root, relationshipKey: relationshipKey, offset: 0, limit: 3)
+            let branch = page.branches.first {
+                $0.root == root && $0.relationshipKey == relationshipKey
             }
+            var attachments: [JSONValue] = []
+            for reference in branch?.items ?? [] {
+                guard reference.entity == binding.target,
+                    let detail = try await client.row(EntityCatalog[binding.target], id: reference.id)
+                else { continue }
+                // Only a directly attached gallery image counts as identity evidence.
+                attachments += directGalleryAttachments(in: detail)
+            }
+            urls += ordered(attachments, by: binding.ordering)
         }
         var seen = Set<URL>()
         return urls.filter { seen.insert($0).inserted }

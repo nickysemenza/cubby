@@ -43,8 +43,10 @@ type ExpenseLineRow = { id: SQL; purchaseId: SQL; lineKind: SQL };
 const acceptedExpenseLineSql = (
   row: ExpenseLineRow,
   source: SQL<boolean>,
+  acceptedLines?: SQL,
 ): SQL<boolean> => sql<boolean>`EXISTS (
-  SELECT 1 FROM ${acceptedOrderLinesBoundToSql((id) => sql`${id}=${row.purchaseId}`)} accepted WHERE accepted."expenseId"=${row.id}
+  SELECT 1 FROM ${acceptedLines ?? acceptedOrderLinesBoundToSql((id) => sql`${id}=${row.purchaseId}`)} accepted WHERE accepted."expenseId"=${row.id}
+  ${acceptedLines ? sql`AND accepted."purchaseId"=${row.purchaseId}` : sql.empty()}
   AND (accepted.extraction#>'{candidate,lines}')->accepted."lineIndex"->>${"lineKind"}=${row.lineKind}
   AND ${source})`;
 
@@ -73,5 +75,6 @@ const awaitingFxExpenseSql = (id: SQL): SQL<boolean> =>
  */
 export const unpricedForeignExpenseSql = (
   row: ExpenseLineRow & { cost: SQL },
+  acceptedLines?: SQL,
 ): SQL<boolean> =>
-  sql<boolean>`(${row.cost} IS NULL AND (${awaitingFxExpenseSql(row.id)} OR ${acceptedExpenseLineSql(row, sql<boolean>`(${foreignReceiptLineSql} OR ${unpricedItemizationLineSql(row.purchaseId)})`)}))`;
+  sql<boolean>`(${row.cost} IS NULL AND (${awaitingFxExpenseSql(row.id)} OR ${acceptedExpenseLineSql(row, sql<boolean>`(${foreignReceiptLineSql} OR ${unpricedItemizationLineSql(row.purchaseId)})`, acceptedLines)}))`;

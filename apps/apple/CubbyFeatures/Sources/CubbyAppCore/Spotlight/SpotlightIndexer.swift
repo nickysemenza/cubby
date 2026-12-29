@@ -15,7 +15,9 @@ package actor SpotlightIndexer {
     /// Per-kind cap; a kitchen has a few hundred products, not tens of thousands.
     package static let maxPerKind = 2_000
 
-    private var running = false
+    private var refresh: Task<Void, Never>?
+    private var wiping: Task<Void, Never>?
+    private var minimumSession = 0
 
     private static func stampKey(_ host: String) -> String { "cubby.spotlight.refreshed.\(host)" }
 
@@ -28,45 +30,82 @@ package actor SpotlightIndexer {
         return .entity(key, id: parts[1])
     }
 
-    package func refreshIfNeeded(client: CubbyClient, host: String, force: Bool = false) async {
-        guard CSSearchableIndex.isIndexingAvailable(), !running else { return }
+    package func refreshIfNeeded(client: CubbyClient, host: String, session: Int, force: Bool = false) async {
+        guard CSSearchableIndex.isIndexingAvailable() else { return }
+        while let wiping { await wiping.value }
+        guard session >= minimumSession, !Task.isCancelled else { return }
+        if let refresh {
+            await refresh.value
+            return
+        }
         let stamp = UserDefaults.standard.double(forKey: Self.stampKey(host))
         if !force, Date().timeIntervalSince1970 - stamp < Self.refreshInterval { return }
-        running = true
-        defer { running = false }
+        let task = Task {
+            await indexRecords(client: client, host: host)
+            refresh = nil
+        }
+        refresh = task
+        await task.value
+    }
+
+    private func indexRecords(client: CubbyClient, host: String) async {
         let index = CSSearchableIndex.default()
         do {
             // Native actions include generic resources and explicitly enabled typed RPC reads.
             for descriptor in EntityCatalog.intentExposed where descriptor.key.nativeActions.contains(.list) {
+                try Task.checkCancellation()
                 let items = try await Self.items(for: descriptor, client: client)
+                try Task.checkCancellation()
                 try await index.deleteSearchableItems(withDomainIdentifiers: [
                     "cubby.\(descriptor.key.rawValue)"
                 ])
+                try Task.checkCancellation()
                 if !items.isEmpty { try await index.indexSearchableItems(items) }
             }
+            try Task.checkCancellation()
             UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.stampKey(host))
         } catch {
             // Spotlight is a convenience; a failed refresh retries on the next launch.
-            Diagnostics.report(error, context: "spotlight.refresh")
+            if !error.isCancellation { Diagnostics.report(error, context: "spotlight.refresh") }
         }
     }
 
     /// Drops every entry: on sign-out and when the base URL changes (another server's ids must
     /// never open against this one).
-    package func wipe() async {
-        guard CSSearchableIndex.isIndexingAvailable() else { return }
-        try? await CSSearchableIndex.default().deleteAllSearchableItems()
-        for key in UserDefaults.standard.dictionaryRepresentation().keys
-        where key.hasPrefix("cubby.spotlight.refreshed.") {
-            UserDefaults.standard.removeObject(forKey: key)
+    package func wipe(before session: Int) async {
+        guard session >= minimumSession else { return }
+        minimumSession = session
+        if let wiping {
+            await wiping.value
+            return
         }
+        let active = refresh
+        active?.cancel()
+        let task = Task {
+            await active?.value
+            if CSSearchableIndex.isIndexingAvailable() {
+                do {
+                    try await CSSearchableIndex.default().deleteAllSearchableItems()
+                } catch {
+                    Diagnostics.report(error, context: "spotlight.wipe")
+                }
+            }
+            for key in UserDefaults.standard.dictionaryRepresentation().keys
+            where key.hasPrefix("cubby.spotlight.refreshed.") {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            wiping = nil
+        }
+        wiping = task
+        await task.value
     }
 
     private static func items(for descriptor: EntityDescriptor, client: CubbyClient) async throws
         -> [CSSearchableItem]
     {
         let rows = try await ListPage.collectAll(limit: maxPerKind, pageSize: pageSize) { page, size in
-            try await client.spotlightPage(descriptor, page: page, pageSize: size)
+            try Task.checkCancellation()
+            return try await client.spotlightPage(descriptor, page: page, pageSize: size)
         }
         return rows.map { row in
             let attributes = CSSearchableItemAttributeSet(contentType: .text)

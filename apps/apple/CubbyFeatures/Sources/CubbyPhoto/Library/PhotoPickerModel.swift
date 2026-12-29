@@ -27,6 +27,7 @@ final class PhotoPickerModel {
     @ObservationIgnored private var categoryRevision = 0
     @ObservationIgnored private var suggestionTask: Task<Void, Never>?
     @ObservationIgnored private var preparation: Task<Void, Never>?
+    @ObservationIgnored private var preparationGeneration = UUID()
     @ObservationIgnored private weak var library: PhotoLibraryStore?
 
     init(mode: PhotoPickerMode) {
@@ -150,37 +151,44 @@ final class PhotoPickerModel {
         _ ids: [String], library: PhotoLibraryStore,
         deliver: @escaping @MainActor ([PhotoSelectionItem]) async -> Void
     ) {
-        guard !ids.isEmpty, !isPreparing else { return }
-        isPreparing = true
-        message = nil
-        preparation = Task { [weak self] in
-            defer { self?.isPreparing = false }
-            do {
-                let items = try await library.selection(ids)
-                try Task.checkCancellation()
-                await deliver(items)
-            } catch is CancellationError {
-            } catch {
-                self?.message = error.userMessage
-                Diagnostics.report(error, context: "photos.picker.selection")
-            }
+        guard !ids.isEmpty else { return }
+        run(context: "photos.picker.selection") {
+            let items = try await library.selection(ids)
+            try Task.checkCancellation()
+            await deliver(items)
         }
     }
 
     func cancelPreparation() {
+        preparationGeneration = UUID()
         preparation?.cancel()
         preparation = nil
         isPreparing = false
     }
 
-    /// Runs `work` with the dock's busy state, for camera and file sources.
-    func run(_ work: @escaping @MainActor () async -> Void) {
+    /// Runs a selection source using the same cancellation and busy state as grid preparation.
+    func run(context: String, _ work: @escaping @MainActor () async throws -> Void) {
         guard !isPreparing else { return }
+        let generation = UUID()
+        preparationGeneration = generation
         isPreparing = true
         message = nil
         preparation = Task { [weak self] in
-            defer { self?.isPreparing = false }
-            await work()
+            defer {
+                if let self, self.preparationGeneration == generation {
+                    self.preparation = nil
+                    self.isPreparing = false
+                }
+            }
+            do {
+                try Task.checkCancellation()
+                try await work()
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled else { return }
+                self?.message = error.userMessage
+                Diagnostics.report(error, context: context)
+            }
         }
     }
 }

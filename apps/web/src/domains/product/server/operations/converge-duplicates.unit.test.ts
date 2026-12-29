@@ -1,11 +1,18 @@
 /** Synthetic photo <-> purchase duplicate pairs: keeper choice and card identity. */
-import { describe, expect, it } from "vite-plus/test";
+import { parseEntityId } from "@cubby/schemas/identifiers";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   chooseDuplicateKeeper,
+  convergePhotoPurchaseDuplicatesPage,
   isReviewQuestionPair,
   productPairDedupeKey,
 } from "~/domains/product/server/operations/converge-duplicates";
+import * as merges from "~/domains/product/server/repo/merge";
+import * as groups from "~/domains/product/server/repo/product-groups";
+import * as convergence from "~/domains/product/server/repo/product-identity-convergence";
+import type { Database } from "~/server/db";
+import * as decisions from "~/server/generic/data-quality/repo/exceptions";
 
 const BRAND = "00000000-0000-4000-8000-0000000000b1";
 const CATEGORY = "00000000-0000-4000-8000-0000000000c1";
@@ -77,4 +84,91 @@ describe("isReviewQuestionPair", () => {
       false,
     );
   });
+});
+
+it("resumes after a whole page of blocked merge previews and surfaces unexpected errors", async () => {
+  const mocks = [
+    vi.spyOn(convergence, "findPhotoPurchaseDuplicatePairs"),
+    vi.spyOn(decisions, "currentPairDecision"),
+    vi.spyOn(groups, "sharesProductGroup"),
+    vi.spyOn(merges, "previewMergeProducts"),
+  ] as const;
+  const [findPairs, decision, sharesGroup, preview] = mocks;
+  const products = Array.from({ length: 41 }, (_, index) => {
+    const gtin = "036000291452";
+    const createSide = (slot: number, photo: boolean) => ({
+      id: parseEntityId(
+        "product",
+        `00000000-0000-4000-8000-${String(slot).padStart(12, "0")}`,
+      ),
+      shortcode: `PRD-${String(slot).padStart(4, "0")}`,
+      ...side(`Synthetic pairing ${index}`),
+      brandName: null,
+      size: null,
+      sizeSystem: null,
+      color: null,
+      fit: null,
+      hasOwnPhoto: photo,
+      hasPhotoImport: photo,
+      hasPurchase: !photo,
+      hasInventory: false,
+      verifiedIdentifiers: { gtins: [gtin] },
+    });
+    const photoProduct = createSide(index * 2 + 1, true);
+    const purchaseProduct = createSide(index * 2 + 2, false);
+    const evaluation = convergence.evaluateProductIdentityConvergence(
+      photoProduct,
+      purchaseProduct,
+    );
+    return {
+      photoProduct,
+      purchaseProduct,
+      evaluation,
+      score: evaluation.score,
+      reasons: [],
+      tier: "auto_merge" as const,
+    };
+  });
+  const db = {} as Database;
+  const options = {
+    dryRun: true,
+    vectorStore: { configured: () => false, getByIds: vi.fn() },
+  };
+  try {
+    findPairs.mockResolvedValue({
+      autoMerge: products,
+      reviewQueue: [],
+      scannedProductCount: products.length * 2,
+    });
+    decision.mockResolvedValue(undefined);
+    sharesGroup.mockResolvedValue(false);
+    preview.mockImplementation(
+      async (_, { keepId }) =>
+        ({
+          blockers:
+            keepId === products.at(-1)!.purchaseProduct.id
+              ? []
+              : [{ label: "Synthetic merge blocker" }],
+        }) as Awaited<ReturnType<typeof merges.previewMergeProducts>>,
+    );
+    const first = await convergePhotoPurchaseDuplicatesPage(db, options);
+    expect(first).toMatchObject({
+      merged: 0,
+      skippedBlocked: 40,
+      remaining: 1,
+    });
+    expect(first.nextAfter).not.toBeNull();
+    const final = await convergePhotoPurchaseDuplicatesPage(db, {
+      ...options,
+      after: first.nextAfter,
+    });
+    expect(final).toMatchObject({ merged: 1, remaining: 0, nextAfter: null });
+
+    preview.mockRejectedValue(new Error("Synthetic database failure"));
+    await expect(
+      convergePhotoPurchaseDuplicatesPage(db, options),
+    ).rejects.toThrow("Synthetic database failure");
+  } finally {
+    for (const mock of mocks) mock.mockRestore();
+  }
 });

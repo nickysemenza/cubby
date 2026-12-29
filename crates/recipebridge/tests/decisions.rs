@@ -637,3 +637,25 @@ fn needs_decision_nodes_surface_authored_and_synthetic_recipe_defaults() {
     assert!(blend_override_node.options[1].is_recipe_default);
     assert_eq!(blend_override_node.options[1].option_index, None);
 }
+
+#[test]
+fn decision_walker_uses_the_same_path_as_needs_for_an_empty_child_id() {
+    let input = serde_json::from_value(serde_json::json!({
+        "root_id": "root",
+        "recipes": [
+            {"id": "root", "lines": [
+                {"id": "parent-line", "kind": "recipe", "target_id": "child", "name": "child"}
+            ]},
+            {"id": "child", "lines": [
+                {"id": "", "kind": "ingredient", "target_id": "ingredient", "name": "ingredient"}
+            ]}
+        ]
+    }))
+    .unwrap();
+    let result = recipebridge::resolve_recipe_decisions(input);
+    assert_eq!(result.entries.len(), 2);
+    assert_eq!(
+        result.entries[1].line_path,
+        recipebridge::join_path("parent-line", "")
+    );
+}

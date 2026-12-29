@@ -543,12 +543,15 @@ function beforeAfterChapter(
     ? (["before", "during", "after"] as const).flatMap((moment) =>
         photosOf(photoById, [outline.photos[moment]]).map((photo) => ({
           photo,
+          key: moment,
           caption: { before: "Before", during: "During", after: "After" }[
             moment
           ],
         })),
       )
-    : photos.slice(0, 4).map((photo) => ({ photo, caption: "" }));
+    : photos
+        .slice(0, 4)
+        .map((photo) => ({ photo, key: photo.id, caption: "" }));
   if (chosen.length === 0) return [];
   return [
     {
@@ -562,8 +565,8 @@ function beforeAfterChapter(
             gridTemplateColumns: `repeat(${chosen.length}, minmax(0, 1fr))`,
           }}
         >
-          {chosen.map(({ photo, caption }) => (
-            <figure key={photo.id} className="m-0 min-w-0">
+          {chosen.map(({ photo, caption, key }) => (
+            <figure key={key} className="m-0 min-w-0">
               <Image
                 src={publicImageUrl(photo)}
                 alt={caption ? `${caption}: ${photo.filename}` : photo.filename}

@@ -25,6 +25,8 @@ import { inventoryCatalogGrouping } from "~/domains/inventory/server/repo/catalo
 import { inventorySearch } from "~/domains/inventory/server/repo/search-read-inventory";
 import {
   assertValidRawInventoryOwnership,
+  InventorySlotOccupiedError,
+  isInventorySlotConflict,
   inventoryOwnershipSlotCondition,
   type InventoryRawOwnership,
 } from "~/domains/inventory/server/repo/slot";
@@ -43,6 +45,7 @@ import {
 } from "~/domains/product/server/repo/pricing";
 import { inventoryRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.inventory.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import {
   liveProductAndLocation,
   placementCondition,
@@ -50,10 +53,12 @@ import {
 } from "~/server/db/computed/inventory-placement";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
 import {
+  boundTransaction,
   databaseForTransaction,
   getDb,
   unwrapDb,
   withTransaction,
+  withTransactionOn,
 } from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -125,7 +130,9 @@ export const checkUniqueProductDuplicate = async (
   db: Database,
   productId: ProductId,
   locationId: LocationId,
+  placement: InventoryPlacement = "stock",
 ): Promise<{ productName: string; locationName: string } | null> => {
+  if (placement !== "stock") return null;
   const [productData] = await getDb(db)
     .select({ expectedQuantity: product.expectedQuantity, name: product.name })
     .from(product)
@@ -569,8 +576,7 @@ const assertInventorySlotAvailable = async (
     )
     .limit(1);
   if (occupant) {
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
+    throw new InventorySlotOccupiedError(
       `Another ${slot.placement} entry for this product already sits at this location (${occupant.shortcode}). ${hint}`,
     );
   }
@@ -650,10 +656,8 @@ export const updateInventoryEntry = defineMutationWriter({
         return { entityId: survivor };
       }
 
-      // Pre-check the slot rather than letting the partial unique index raise a
-      // raw 23505 — nothing maps that to an AppError, so it would surface as an
-      // untranslated Postgres error. Same reasoning as the charge pre-check in
-      // `purchase.ts`.
+      // Name the occupant when the conflict is already present. The write
+      // also translates races that the preflight cannot observe.
       //
       // The slot is `(productId, locationId, placement)`, so ANY of the three can
       // collide: re-pointing an entry at a product/location that already has one,
@@ -732,7 +736,13 @@ export const updateInventoryEntry = defineMutationWriter({
         inventoryEntry,
         updateValues,
         id,
-      );
+      ).catch((error: unknown) => {
+        if (!isInventorySlotConflict(error)) throw error;
+        throw new InventorySlotOccupiedError(
+          "Another entry now occupies this inventory slot. Merge them by moving one onto the other instead.",
+          error,
+        );
+      });
 
       if (nextCare !== care) {
         await saveInventoryShelfCare(
@@ -766,54 +776,67 @@ export const insertInventoryEntry = async (
   db: Database,
   data: CreateInventoryEntryData,
   actor: ActorContext,
-) => {
-  // Guard against creating an entry pointed at a soft-deleted product/location.
-  await assertLiveTargets(db, {
-    productId: data.productId,
-    locationId: data.locationId,
-  });
-
-  const rawOwnership: InventoryRawOwnership = {
-    ownershipMode:
-      data.ownershipMode ?? (data.ownerLedgerPartyId ? "explicit" : "inherit"),
-    ownerLedgerPartyId: data.ownerLedgerPartyId ?? null,
-  };
-  await validateRawOwnership(db, rawOwnership);
-
-  const placement = data.placement ?? "stock";
-  await assertInventorySlotAvailable(
-    db,
-    {
+) =>
+  withTransactionOn(boundTransaction(db) ?? db, async (tx) => {
+    const transactionDb = databaseForTransaction(tx);
+    if (data.placement !== "installed")
+      await advisoryXactLock(tx, "inventory-receive", data.productId);
+    // Guard against creating an entry pointed at a soft-deleted product/location.
+    await assertLiveTargets(tx, {
       productId: data.productId,
       locationId: data.locationId,
-      placement,
-      ownership: rawOwnership,
-    },
-    "Add to or move into that entry instead.",
-  );
+    });
 
-  const values: Omit<typeof inventoryEntry.$inferInsert, "shortcode"> = {
-    productId: data.productId,
-    locationId: data.locationId,
-    ...amountToColumns(data.amount),
-    ...rawOwnership,
-  };
-  if (data.placement) values.placement = data.placement;
-  if (data.verifiedAt) values.verifiedAt = data.verifiedAt;
-  if (data.sourceExpenseId !== undefined)
-    values.sourceExpenseId = data.sourceExpenseId;
-  if (data.sourcePurchaseId !== undefined)
-    values.sourcePurchaseId = data.sourcePurchaseId;
-  const created = await insertWithShortcode(db, "inventory", values);
+    const rawOwnership: InventoryRawOwnership = {
+      ownershipMode:
+        data.ownershipMode ??
+        (data.ownerLedgerPartyId ? "explicit" : "inherit"),
+      ownerLedgerPartyId: data.ownerLedgerPartyId ?? null,
+    };
+    await validateRawOwnership(transactionDb, rawOwnership);
 
-  await logAuditEntry(db, actor, {
-    entityKind: "inventory",
-    entityId: created.id,
-    action: "create",
+    const placement = data.placement ?? "stock";
+    await assertInventorySlotAvailable(
+      transactionDb,
+      {
+        productId: data.productId,
+        locationId: data.locationId,
+        placement,
+        ownership: rawOwnership,
+      },
+      "Add to or move into that entry instead.",
+    );
+
+    const values: Omit<typeof inventoryEntry.$inferInsert, "shortcode"> = {
+      productId: data.productId,
+      locationId: data.locationId,
+      ...amountToColumns(data.amount),
+      ...rawOwnership,
+    };
+    if (data.placement) values.placement = data.placement;
+    if (data.verifiedAt) values.verifiedAt = data.verifiedAt;
+    if (data.sourceExpenseId !== undefined)
+      values.sourceExpenseId = data.sourceExpenseId;
+    if (data.sourcePurchaseId !== undefined)
+      values.sourcePurchaseId = data.sourcePurchaseId;
+    const created = await insertWithShortcode(tx, "inventory", values).catch(
+      (error: unknown) => {
+        if (!isInventorySlotConflict(error)) throw error;
+        throw new InventorySlotOccupiedError(
+          "Another entry now occupies this inventory slot. Add to or move into that entry instead.",
+          error,
+        );
+      },
+    );
+
+    await logAuditEntry(tx, actor, {
+      entityKind: "inventory",
+      entityId: created.id,
+      action: "create",
+    });
+
+    return { id: created.id, shortcode: created.shortcode };
   });
-
-  return { id: created.id, shortcode: created.shortcode };
-};
 
 /** Create and return the API entry; identity-only callers use `insertInventoryEntry`. */
 export const createInventoryEntry = defineMutationWriter({
@@ -895,6 +918,7 @@ export const getInventoryForIngredients = async (
     .where(
       and(
         inArray(product.ingredientId, [...ingredientIds]),
+        stockOnly(),
         notDeleted(product),
         notDeleted(inventoryEntry),
       ),

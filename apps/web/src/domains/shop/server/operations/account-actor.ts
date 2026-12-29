@@ -244,38 +244,49 @@ export class ShopAccountActor implements ShopAccountRpc {
       .filter((entry) => entry.readyAt <= now)
       .sort(comparePendingFetches)[0];
     if (!due) return;
+    const isCurrent = () =>
+      this.shop.pendingFetch(due.runId, due.generation, due.request);
+    let response: ShopRead<ShopOrders>;
     try {
-      const response = await this.searchOrders(due.request);
-      if (!response.ok && response.code === "shop_rate_limited") {
-        const nextReady = Date.now() + response.retryAfterMs;
-        const nextMorning = quietHoursEndAt(nextReady);
-        this.shop.schedulePendingFetch({
-          ...due,
-          readyAt: nextMorning ? Math.max(nextReady, nextMorning) : nextReady,
-        });
-        return;
-      }
-      const fetchedAt = Date.now();
-      this.shop.recordPacedFetch(fetchedAt, ALARM_FETCH_PACE_MS);
-      const cached: PrefetchedShopFetch = {
-        runId: due.runId,
-        generation: due.generation,
-        requestKey: shopSearchCacheKey(due.request),
-        fetchedAt,
-        lastWakeAt: fetchedAt,
-        response,
-      };
-      if (this.shop.savePrefetched(cached)) {
-        const woke = await this.enqueueRunWake(due.runId);
-        if (!woke) this.shop.updatePrefetched({ ...cached, lastWakeAt: 0 });
-      }
+      response = await this.searchOrders(due.request);
     } catch (error) {
+      const current = isCurrent();
+      if (!current) return;
       log.warn("shop_pending_fetch_failed", {
         runId: due.runId,
         generation: due.generation,
         error: error instanceof Error ? error.message : String(error),
       });
-      this.shop.deletePendingFetch(due.runId, due.generation);
+      // Keep a fallback alarm when the queue cannot wake the Run.
+      this.shop.schedulePendingFetch({
+        ...current,
+        readyAt: Math.max(current.readyAt, Date.now() + ALARM_FETCH_PACE_MS),
+      });
+      if ((await this.enqueueRunWake(due.runId)) && isCurrent())
+        this.shop.deletePendingFetch(due.runId, due.generation);
+      return;
+    }
+    if (!isCurrent()) return;
+    if (!response.ok && response.code === "shop_rate_limited") {
+      const nextReady = Date.now() + response.retryAfterMs;
+      const nextMorning = quietHoursEndAt(nextReady);
+      this.shop.schedulePendingFetch({
+        ...due,
+        readyAt: nextMorning ? Math.max(nextReady, nextMorning) : nextReady,
+      });
+      return;
+    }
+    const fetchedAt = Date.now();
+    this.shop.recordPacedFetch(fetchedAt, ALARM_FETCH_PACE_MS);
+    const cached: PrefetchedShopFetch = {
+      runId: due.runId,
+      generation: due.generation,
+      requestKey: shopSearchCacheKey(due.request),
+      fetchedAt,
+      lastWakeAt: fetchedAt,
+      response,
+    };
+    if (this.shop.savePrefetched(cached)) {
       await this.enqueueRunWake(due.runId);
     }
   }
@@ -308,8 +319,8 @@ export class ShopAccountActor implements ShopAccountRpc {
         continue;
       }
       if (now - entry.lastWakeAt >= PREFETCH_WAKE_RETRY_MS) {
-        const woke = await this.enqueueRunWake(entry.runId);
-        if (woke) this.shop.updatePrefetched({ ...entry, lastWakeAt: now });
+        this.shop.updatePrefetched({ ...entry, lastWakeAt: now });
+        await this.enqueueRunWake(entry.runId);
       }
     }
   }

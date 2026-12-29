@@ -439,4 +439,23 @@ describe("plot-ledger-model", () => {
       ),
     ).toBe("Carrier A · Delivered");
   });
+  it("qualifies CSV columns with the missing middle hierarchy level", () => {
+    const labels = ["East", "West"].map((region) =>
+      ledgerSeriesCsvLabel(
+        pathSeries({
+          id: region,
+          label: "Carrier A · Delivered",
+          path: [
+            { dimension: "carrier", key: "a", label: "Carrier A" },
+            { dimension: "vendor", key: region, label: region },
+            { dimension: "status", key: "del", label: "Delivered" },
+          ],
+        }),
+      ),
+    );
+    expect(labels).toEqual([
+      "Carrier A › East › Delivered",
+      "Carrier A › West › Delivered",
+    ]);
+  });
 });

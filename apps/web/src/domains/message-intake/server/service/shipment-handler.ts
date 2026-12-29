@@ -13,8 +13,6 @@ import {
 } from "~/domains/message-intake/server/repo/trackingless-match";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import type { Database } from "~/server/db";
-import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 export type MessageSource = {
   userId: string;
@@ -28,6 +26,7 @@ export type HandlerOutcome =
   | {
       status: "recorded";
       entityRefs: MessageIntakeEntityRef[];
+      registerWithParcel?: boolean;
       summary: string;
     }
   | {
@@ -37,10 +36,6 @@ export type HandlerOutcome =
     }
   | { status: "ignored"; summary: string }
   | { status: "failed"; error: string; summary: string };
-
-export type ShipmentHandlerDeps = {
-  enqueue?: typeof enqueueBackgroundJob;
-};
 
 /**
  * Evidence packet for one parsed text. A missing tracking number is stood in
@@ -104,7 +99,6 @@ export async function recordSmsShipment(
   db: Database,
   source: MessageSource,
   parse: SmsShipmentParse,
-  deps: ShipmentHandlerDeps = {},
   now = new Date(),
 ): Promise<HandlerOutcome> {
   // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
@@ -211,18 +205,9 @@ export async function recordSmsShipment(
         result.unresolvedPackages?.[0]?.reason ??
         `No Shipment took ${describe(parse)}.`,
     };
-  if (parse.trackingNumber) {
-    const ids = await resolveAllOrThrow(db, "shipment", result.shipmentIds);
-    const enqueue = deps.enqueue ?? enqueueBackgroundJob;
-    for (const id of ids)
-      await enqueue({
-        version: 4,
-        kind: "parcel_register_shipment",
-        shipmentId: id,
-      });
-  }
   return {
     status: "recorded",
+    registerWithParcel: Boolean(parse.trackingNumber),
     entityRefs: result.shipmentIds.map((id) => ({ entity: "shipment", id })),
     summary: `${describeObservation(parse.observations[0])} for ${describe(parse)}${
       result.insertedObservations ? "" : " (already known)"

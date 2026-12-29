@@ -110,14 +110,18 @@ const ingItem = z.discriminatedUnion("type", [
   z.object({
     ...ingItemFields,
     type: z.literal("ingredient"),
-    ingredient: ComboboxItem,
+    ingredient: ComboboxItem.extend({
+      id: z.string().min(1, "Select an ingredient"),
+    }),
     recipe: z.null(),
   }),
   z.object({
     ...ingItemFields,
     type: z.literal("recipe"),
     ingredient: z.null(),
-    recipe: ComboboxItem,
+    recipe: ComboboxItem.extend({
+      id: z.string().min(1, "Select a sub-recipe"),
+    }),
   }),
 ]);
 
@@ -159,7 +163,14 @@ const recipeYieldDraft = z
   .refine((y) => y == null || y.value == null || !!y.unit, {
     error: "Enter a unit for the yield",
     path: ["unit"],
-  });
+  })
+  .refine(
+    (y) => y?.upperValue == null || (y.value != null && y.upperValue > y.value),
+    {
+      error: "Upper bound must be greater than the yield quantity",
+      path: ["upperValue"],
+    },
+  );
 
 export const formSchema = z.object({
   name: z.string().min(1, "Name is required"),

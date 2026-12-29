@@ -236,16 +236,13 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       defaultSortState(initialSort, initialSortDesc)
     );
   });
-  // Lazy initializer: URL filters win over the caller's seed, so a shared link
-  // restores the same rows before first paint.
-  const [localFilters, setColumnFiltersRaw] = useState<ColumnFiltersState>(() =>
-    resolveOpeningFilters(
-      codec.decode(urlStateSource),
-      urlStateSource,
-      initialFilter,
-    ),
-  );
-  const [localPagination, setPaginationRaw] = useState<PaginationState>(() => {
+  const [
+    { columnFilters: localFilters, pagination: localPagination },
+    setListState,
+  ] = useState<{
+    columnFilters: ColumnFiltersState;
+    pagination: PaginationState;
+  }>(() => {
     const page = syncPaginationToUrl
       ? Number(urlStateSource[PAGE_KEY])
       : Number.NaN;
@@ -253,12 +250,19 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       ? Number(urlStateSource[SIZE_KEY])
       : Number.NaN;
     return {
-      pageIndex:
-        Number.isFinite(page) && page > 0
-          ? page - 1
-          : initialPagination.pageIndex,
-      pageSize:
-        Number.isFinite(size) && size > 0 ? size : initialPagination.pageSize,
+      columnFilters: resolveOpeningFilters(
+        codec.decode(urlStateSource),
+        urlStateSource,
+        initialFilter,
+      ),
+      pagination: {
+        pageIndex:
+          Number.isFinite(page) && page > 0
+            ? page - 1
+            : initialPagination.pageIndex,
+        pageSize:
+          Number.isFinite(size) && size > 0 ? size : initialPagination.pageSize,
+      },
     };
   });
 
@@ -407,14 +411,6 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
       }),
     [],
   );
-  // Mirrors columnFilters into a ref so setColumnFilters (memoized with `[]`
-  // deps — see the "CRITICAL" callbacks below) can read the pre-update value
-  // without going stale. Plain assignment during render, not an effect: it
-  // only needs to be fresh by the time a callback fires, never drives
-  // rendering itself.
-  const columnFiltersRef = useRef(columnFilters);
-  columnFiltersRef.current = columnFilters;
-
   const setColumnFilters = useCallback(
     (
       value:
@@ -422,42 +418,32 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
         | ((old: ColumnFiltersState) => ColumnFiltersState),
     ) =>
       startTransition(() => {
-        const old = columnFiltersRef.current;
-        const next = functionalUpdate(value, old);
-        setColumnFiltersRaw(next);
-        // Reset to page 1 whenever the filters actually change. These tables
-        // run manualPagination:true (see useTableConfig's default, ~L112),
-        // which makes TanStack's autoResetPageIndex — it falls back to
-        // `!manualPagination` — inert here; nothing else in the app resets
-        // the page on a filter change (`setPageIndex` is otherwise only
-        // called by data-table-pagination.tsx's first/last buttons). Left
-        // alone, filtering from page 3 strands the user on page 3 of a
-        // smaller (often empty) result set, with a stale `?page=3` in the
-        // URL. useTableConfig wires `onColumnFiltersChange: setColumnFilters`,
-        // so this setter is the single funnel for every filter change across
-        // all tables (header controls, the mobile filter sheet, chip clears,
-        // Reset, and a saved-view apply) — fixing it here covers all of them.
-        // Guarded on an actual change so re-applying the same filters (e.g. a
-        // saved view matching the current state) doesn't knock the user off
-        // their page.
-        if (JSON.stringify(next) !== JSON.stringify(old)) {
+        setListState((old) => {
+          const next = functionalUpdate(value, old.columnFilters);
+          if (JSON.stringify(next) === JSON.stringify(old.columnFilters))
+            return old;
           pendingLocalWrite.current = true;
-          setPaginationRaw((p) =>
-            p.pageIndex === 0 ? p : { ...p, pageIndex: 0 },
-          );
-        }
+          // Manual pagination needs to reset with the filter change.
+          return {
+            columnFilters: next,
+            pagination:
+              old.pagination.pageIndex === 0
+                ? old.pagination
+                : { ...old.pagination, pageIndex: 0 },
+          };
+        });
       }),
     [],
   );
   const setPagination = useCallback(
     (value: PaginationState | ((old: PaginationState) => PaginationState)) =>
       startTransition(() => {
-        setPaginationRaw((old) => {
-          const next = functionalUpdate(value, old);
-          if (JSON.stringify(next) !== JSON.stringify(old)) {
+        setListState((old) => {
+          const next = functionalUpdate(value, old.pagination);
+          if (JSON.stringify(next) !== JSON.stringify(old.pagination)) {
             pendingLocalWrite.current = true;
           }
-          return next;
+          return { ...old, pagination: next };
         });
       }),
     [],
@@ -528,8 +514,10 @@ export function useTableState(options: TableStateOptions): TableStateReturn {
 
     applyingExternalState.current = serializedSearchState;
     setSortingRaw(urlState.sorting);
-    setColumnFiltersRaw(urlState.columnFilters);
-    setPaginationRaw(urlState.pagination);
+    setListState({
+      columnFilters: urlState.columnFilters,
+      pagination: urlState.pagination,
+    });
   }, [
     urlSync,
     serializedRawSearchState,

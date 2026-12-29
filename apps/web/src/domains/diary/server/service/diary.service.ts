@@ -441,7 +441,7 @@ export function rankFoodSuggestions(params: {
           name: latest.name,
           source: sourceOf(latest),
           reason: repeatReason(rows),
-          usualAmount: learned && amount,
+          usualAmount: learned,
           timesLogged: rows.length,
           timesInMealType: inSlot.length,
           lastLoggedOn: latest.date,
@@ -617,7 +617,7 @@ export function findCombinations(params: {
     for (const row of rows) unique.set(foodSourceKey(row), row);
     if (unique.size < 2 || unique.size > MAX_COMBINATION_FOODS) continue;
     const keys = [...unique.keys()].sort();
-    const signature = keys.join("+");
+    const signature = JSON.stringify(keys);
     const seen = bySignature.get(signature);
     const ordered = keys.map((key) => unique.get(key)!);
     if (seen) seen.meals.push(ordered);

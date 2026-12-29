@@ -1,3 +1,4 @@
+import { dataSourceKey } from "@cubby/schemas/data-sources";
 import { entitySchema } from "@cubby/schemas/entity";
 import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
 import type {
@@ -23,7 +24,10 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { AUTHORIZATION_DESCRIPTOR } from "~/domains/financial-transaction/server/policy/bank-status";
+import {
+  AUTHORIZATION_DESCRIPTOR,
+  DESCRIPTION_TRIM_CHARACTERS,
+} from "~/domains/financial-transaction/server/policy/bank-status";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import {
   sourceOccurrenceHasUnresolvedHistory,
@@ -288,8 +292,40 @@ export const sourceObservationField = (
 /** Fact columns under the stored-table alias, without the global history fold. */
 export const sourceObservationFactsFrom = sql`${sourceObservationFacts} "SourceTransactionRecord"`;
 
-/** Same rule as `isAuthorizationHold`, over the current observation alias r. */
-export const statementRowIsHold = sql`COALESCE(r."rawDescription",'') ~* ${AUTHORIZATION_DESCRIPTOR}`;
+const observationPayload = sql`r."providerData"::jsonb`;
+const observationProviderId = sql`to_jsonb(r."providerTransactionId")`;
+const nonblankPayloadText = (value: SQL) =>
+  sql`CASE WHEN jsonb_typeof(${value}) = 'string'
+    THEN NULLIF(btrim(${value} #>> '{}', ${DESCRIPTION_TRIM_CHARACTERS}), '') END`;
+
+// Apply the same transaction and account checks as the intake policy before
+// reading an original from an immutable row's retained Monarch payload.
+const observationOriginalDescription = sql`CASE
+  WHEN r.source = ${sqlEnumConstant(dataSourceKey, dataSourceKey.enum.monarch)}
+    AND NULLIF(r."providerTransactionId", '') IS NOT NULL
+    AND (${observationPayload} #> '{transaction,id}') = ${observationProviderId}
+    AND COALESCE(${observationPayload} -> 'id', ${observationProviderId}) = ${observationProviderId}
+    AND (${observationPayload} -> 'account' IS NULL
+      OR jsonb_typeof(${observationPayload} -> 'account') = 'string'
+      OR jsonb_typeof(${observationPayload} #> '{account,id}') = 'string')
+  THEN CASE WHEN (
+    SELECT count(DISTINCT claim) <= 1
+      AND count(*) FILTER (WHERE jsonb_typeof(claim) <> 'string') = 0
+    FROM (VALUES
+      (to_jsonb(NULLIF(r."providerAccountId", ''))),
+      (${observationPayload} -> 'account_id'),
+      (${observationPayload} #> '{account,id}'),
+      (${observationPayload} #> '{transaction,account_id}')
+    ) AS accounts(claim)
+  ) THEN COALESCE(
+    ${nonblankPayloadText(sql`${observationPayload} -> 'original_description'`)},
+    ${nonblankPayloadText(sql`${observationPayload} #> '{transaction,original_description}'`)},
+    ${nonblankPayloadText(sql`${observationPayload} -> 'originalStatement'`)},
+    ${nonblankPayloadText(sql`${observationPayload} #> '{transaction,originalStatement}'`)}
+  ) END
+END`;
+
+export const statementRowIsHold = sql`COALESCE(${observationOriginalDescription}, r."rawDescription", '') ~* ${AUTHORIZATION_DESCRIPTOR}`;
 /** The occurrence alias o, with its current observation r, is shared by history selection and posted Work.
  * A retained observation may belong to an already retired or replaced event. */
 export const unbookedStatementOwner = sql`o."acceptedTransactionId" IS NULL AND o.disposition = ${sourceTransactionRecordDisposition.enum.open}

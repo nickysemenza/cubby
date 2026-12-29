@@ -98,6 +98,7 @@ actor CompanionImageBackgroundRunner {
     private let heartbeatPause: @Sendable () async throws -> Void
     private var isRunning = false
     private var updateRefusal: (any Error)?
+    private var refusedRecordedKeys: Set<String> = []
 
     init(
         outbox: CompanionResultOutbox<ImageProcessingResult>,
@@ -130,12 +131,12 @@ actor CompanionImageBackgroundRunner {
         guard !isRunning, hello.participation.automaticWork else { return .settled }
         isRunning = true
         updateRefusal = nil
+        refusedRecordedKeys.removeAll()
         defer { isRunning = false }
         return await withTaskGroup(of: WindowEvent.self) { group in
             var active = 0
             var activeLifts = 0
             var accepted = 0
-            var resultsRemain = false
             var exhausted = false
             var stopped = false
             var updateError: (any Error)?
@@ -163,6 +164,8 @@ actor CompanionImageBackgroundRunner {
                             maxCommands: min(slots - active, maximumJobs - accepted),
                             maxSubjectLifts: max(0, maximumConcurrentLifts - activeLifts))
                         exhausted = pulled.commands.isEmpty
+                        let currentSlots = CompanionImageConcurrency.slots(
+                            for: await maximumConcurrentCommands())
                         for command in pulled.commands {
                             if Task.isCancelled || pulled.remotePaused || updateRefusal != nil {
                                 let outcome = await released(
@@ -171,9 +174,17 @@ actor CompanionImageBackgroundRunner {
                                 stopped = true
                                 continue
                             }
+                            let isLift = command.isSubjectLift
+                            if active >= currentSlots || accepted >= maximumJobs
+                                || (isLift && activeLifts >= maximumConcurrentLifts)
+                            {
+                                let outcome = await released(
+                                    command, transport: transport, hello: hello, or: .resumable)
+                                if case .updateRequired(let error) = outcome { updateError = error }
+                                continue
+                            }
                             accepted += 1
                             active += 1
-                            let isLift = command.isSubjectLift
                             if isLift { activeLifts += 1 }
                             group.addTask {
                                 let (outcome, stop, recorded) = await self.process(
@@ -196,7 +207,7 @@ actor CompanionImageBackgroundRunner {
                             if isLift { activeLifts -= 1 }
                             if recorded { senderRequested = true }
                             if !stopped { exhausted = false }
-                            if case .resumable = outcome { resultsRemain = true }
+                            if case .resumable = outcome { stopped = true }
                             if case .updateRequired(let error) = outcome {
                                 updateError = error
                                 updateRefusal = error
@@ -206,8 +217,7 @@ actor CompanionImageBackgroundRunner {
                         case .delivery(let outcome):
                             senderActive = false
                             switch outcome {
-                            case .delivered: break
-                            case .setAside: resultsRemain = true
+                            case .delivered, .setAside: break
                             case .updateRequired(let error):
                                 updateError = error
                                 updateRefusal = error
@@ -259,7 +269,8 @@ actor CompanionImageBackgroundRunner {
                 default: break
                 }
             }
-            resultsRemain = (await delivery.refreshSnapshot()).undelivered > 0
+            let deliveryState = await delivery.refreshSnapshot()
+            let resultsRemain = deliveryState.readFailed || deliveryState.undelivered > 0
             if let updateError { return .updateRequired(updateError) }
             return stopped || resultsRemain || !exhausted ? .resumable : .settled
         }
@@ -319,12 +330,15 @@ actor CompanionImageBackgroundRunner {
             for entry in try await outbox.pending() {
                 try Task.checkCancellation()
                 if let updateRefusal { return updateRefusal }
-                guard try await outbox.result(for: entry.key) != nil else { continue }
+                guard !refusedRecordedKeys.contains(entry.key),
+                    try await outbox.result(for: entry.key) != nil
+                else { continue }
                 let claim = CompanionImageCommandClaim(
                     jobID: entry.result.jobId, attemptID: entry.result.attemptId)
                 do {
                     if case .refused(let reason) = try await transport.renew(deviceID: deviceID, claim: claim)
                     {
+                        refusedRecordedKeys.insert(entry.key)
                         if try await outbox.result(for: entry.key) != nil {
                             failureObserver?(CompanionLeaseRefused(jobID: claim.jobID, reason: reason))
                         }

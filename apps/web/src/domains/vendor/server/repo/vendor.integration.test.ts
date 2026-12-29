@@ -97,6 +97,66 @@ const page = { pageIndex: 0, pageSize: 50 };
 describe("Vendor classification worklist", () => {
   const ctx = withTestDb();
 
+  it("requires review when another writer books the first Expense while the Vendor edit waits", async () => {
+    const savedVendor = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic classification race",
+    });
+    const savedPurchase = await createRepoEntity(ctx, "purchase", {
+      vendorId: savedVendor.output.id,
+    });
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const booking = withTransactionDatabase(ctx.db, async (txDb) => {
+      const tx = getDb(txDb);
+      await acquireMoneyLock(tx);
+      const result = await tx.execute<{ pid: number }>(
+        sql`SELECT pg_backend_pid() AS pid`,
+      );
+      locked.resolve(result.rows[0]!.pid);
+      await release.promise;
+      await insertWithShortcode(txDb, "expense", {
+        purchaseId: savedPurchase.entityId,
+        name: "Synthetic newly booked line",
+        cost: 1200n,
+        date: "2026-09-01",
+        costType: "materials",
+        trade: "other",
+        lineKind: "principal",
+      });
+    });
+    void booking.catch(locked.reject);
+    const pid = await locked.promise;
+    const updating = updateVendor(
+      ctx.db,
+      savedVendor.output.id,
+      { spendingProfile: "restaurant" },
+      ctx.actor,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    try {
+      await expect
+        .poll(
+          async () =>
+            (
+              await getDb(ctx.db).execute<{ waiting: boolean }>(
+                sql`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE ${pid}::int = ANY(pg_blocking_pids(pid))) AS waiting`,
+              )
+            ).rows[0]?.waiting,
+        )
+        .toBe(true);
+    } finally {
+      release.resolve();
+      await booking;
+    }
+    expect(await updating).toMatchObject({
+      message: expect.stringContaining("moves existing Expense history"),
+    });
+    const persisted = await readVendorById(ctx.db, savedVendor.entityId);
+    expect(persisted.spendingProfile).toBe("unspecified");
+  });
+
   it("finds dormant defaults and missing defaults for profiles that use them", async () => {
     const category = await insertWithShortcode(ctx.db, "spendingCategory", {
       name: "Synthetic vendor spending",
@@ -484,6 +544,32 @@ describe("vendor repository — spend rollup", () => {
 
 describe("vendor repository — mergeVendors", () => {
   const ctx = withTestDb();
+
+  it("retains the donor alias when case deduplication keeps the same alias count", async () => {
+    const keep = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic maker",
+      aliases: ["Example", "EXAMPLE"],
+    });
+    const lose = await createRepoEntity(ctx, "vendor", {
+      name: "Synthetic donor",
+    });
+    const [before] = await getDb(ctx.db)
+      .select({ aliases: vendor.aliases })
+      .from(vendor)
+      .where(eq(vendor.id, keep.entityId));
+    expect(before?.aliases).toEqual(["Example", "EXAMPLE"]);
+
+    await mergeVendors(
+      ctx.db,
+      { keepId: keep.output.id, mergeIds: [lose.output.id] },
+      ctx.actor,
+    );
+    const [after] = await getDb(ctx.db)
+      .select({ aliases: vendor.aliases })
+      .from(vendor)
+      .where(eq(vendor.id, keep.entityId));
+    expect(after?.aliases).toEqual(["Example", "Synthetic donor"]);
+  });
 
   it("preserves concurrent research and newly added sender identities while a Vendor merge waits", async () => {
     const keep = await createRepoEntity(ctx, "vendor", {

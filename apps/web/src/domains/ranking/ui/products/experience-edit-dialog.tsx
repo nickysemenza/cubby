@@ -131,13 +131,14 @@ export function ExperienceEditDialog({
 }) {
   const formId = useId();
   const { labels } = scope.profile;
-  const photo = useExperiencePhoto(experience.photo);
-  const before = experience.participants.map(
+  const [opened] = useState(experience);
+  const photo = useExperiencePhoto(opened.photo);
+  const before = opened.participants.map(
     (participant) => participant.ledgerPartyId,
   );
   const [occasion, setOccasion] = useState<Occasion>({
-    date: experience.date,
-    place: experience.place,
+    date: opened.date,
+    place: opened.place,
     members: before,
   });
   const save = useMutation({
@@ -175,12 +176,10 @@ export function ExperienceEditDialog({
           const placeId = occasion.place?.id ?? null;
           const imageId = photo.value?.id ?? null;
           save.mutate({
-            experienceId: experience.id,
-            ...(occasion.date === experience.date
-              ? {}
-              : { date: occasion.date }),
-            ...(placeId === (experience.place?.id ?? null) ? {} : { placeId }),
-            ...(imageId === (experience.photo?.id ?? null) ? {} : { imageId }),
+            experienceId: opened.id,
+            ...(occasion.date === opened.date ? {} : { date: occasion.date }),
+            ...(placeId === (opened.place?.id ?? null) ? {} : { placeId }),
+            ...(imageId === (opened.photo?.id ?? null) ? {} : { imageId }),
             participants: occasion.members
               .filter((id) => !before.includes(id))
               .map((ledgerPartyId) => ({ ledgerPartyId })),

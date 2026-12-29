@@ -388,7 +388,7 @@ export function ProductArtistsDialog({
     () => initialArtists ?? detailQuery.data?.linkedArtists ?? [],
     [initialArtists, detailQuery.data?.linkedArtists],
   );
-  const ready = initialArtists !== undefined || !detailQuery.isPending;
+  const ready = initialArtists !== undefined || detailQuery.data !== undefined;
 
   const [draft, setDraft] = useState<ProductArtistRef[]>(() => [
     ...resolvedInitial,
@@ -416,7 +416,10 @@ export function ProductArtistsDialog({
     onSaved: () => onOpenChange(false),
   });
 
-  const dirty = ready && !sameArtistSet(draft, resolvedInitial);
+  const dirty =
+    seedKey !== null &&
+    seededFor === seedKey &&
+    !sameArtistSet(draft, resolvedInitial);
 
   return (
     <Overlay
@@ -434,14 +437,30 @@ export function ProductArtistsDialog({
         pendingLabel: "Saving...",
         pending: saveMutation.isPending,
         disabled: !dirty,
-        onClick: () =>
+        onClick: () => {
+          if (!dirty) return;
           saveMutation.mutate({
             productId,
             artistIds: draft.map((item) => item.id),
-          }),
+          });
+        },
       }}
     >
-      {!ready ? (
+      {!ready && detailQuery.isError ? (
+        <Stack gap="sm">
+          <Alert variant="destructive">
+            {getErrorMessage(detailQuery.error)}
+          </Alert>
+          <Button
+            type="button"
+            size="sm"
+            disabled={detailQuery.isFetching}
+            onClick={() => void detailQuery.refetch()}
+          >
+            Retry loading artists
+          </Button>
+        </Stack>
+      ) : !ready ? (
         <LoadingLine label="Loading linked artists…" />
       ) : (
         <ArtistDraftEditorBody

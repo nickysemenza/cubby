@@ -179,16 +179,20 @@ const { definition, readSchemas } = defineEntityModel(
         },
         order: 5,
         onDelete: {
-          code: "hard-delete-option",
-          effect: "hard-delete",
+          code: "block-live-recipe-option-usage",
+          effect: "block",
           description:
-            "Deleting an ingredient removes option rows that point to it so parent lines stay clean.",
+            "An option on a live recipe blocks ingredient deletion. Archived option rows keep their positions for saved meal selections.",
+          handler: {
+            module: "~/domains/ingredient/server/repo/deletion",
+            export: "refuseLiveRecipeOptionUsage",
+          },
         },
         onMerge: {
           code: "repoint-to-survivor",
           effect: "repoint",
           description:
-            "Option rows pointing to a merged ingredient move to the surviving ingredient, deduplicating collisions.",
+            "Option rows move to the surviving ingredient in place. A collision on the same recipe line blocks the merge to preserve saved meal selections.",
         },
       }),
       fkEdge({
@@ -771,7 +775,7 @@ const { definition, readSchemas } = defineEntityModel(
       checks: [
         {
           name: "Ingredient_derived_transform_check",
-          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL AND {derivedPart} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IN ('conserved', 'override') AND ({derivedPart} IS NULL OR {derivedPart} IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))",
+          sql: "({derivedFromIngredientId} IS NULL AND {yieldFactor} IS NULL AND {nutritionMode} IS NULL AND {derivedPart} IS NULL) OR ({derivedFromIngredientId} IS NOT NULL AND {derivedFromIngredientId} <> {id} AND {yieldFactor} IS NOT NULL AND {yieldFactor} > 0 AND {yieldFactor} < 'Infinity'::double precision AND {nutritionMode} IS NOT NULL AND {nutritionMode} IN ('conserved', 'override') AND ({derivedPart} IS NULL OR {derivedPart} IN ('whole', 'zest', 'juice', 'flesh', 'peel', 'yolk', 'white', 'seed', 'leaf', 'stem', 'skin', 'bone')))",
         },
       ],
       relations: {

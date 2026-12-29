@@ -27,21 +27,21 @@ import { useRecipeTree } from "./use-recipe-tree";
 
 type RecipeOut = DetailRecordOf<"recipe">;
 
-/** Drop `optionIndex` from every decision whose path matches, pruning empties. */
-const dropOptionIndex = (
+const updateLineChoices = (
   decisions: RecipeDecisions,
-  matches: (path: string) => boolean,
+  update: (
+    path: string,
+    entry: RecipeDecisions[string],
+  ) => RecipeDecisions[string],
 ): RecipeDecisions => {
-  const next: RecipeDecisions = {};
-  for (const [path, entry] of Object.entries(decisions)) {
-    if (!matches(path)) {
-      next[path] = entry;
-      continue;
-    }
-    const { optionIndex: _dropped, ...rest } = entry;
-    if (Object.keys(rest).length > 0) next[path] = rest;
-  }
-  return pruneDefaultDecisions(next);
+  return pruneDefaultDecisions(
+    Object.fromEntries(
+      Object.entries(decisions).map(([path, entry]) => [
+        path,
+        update(path, entry),
+      ]),
+    ),
+  );
 };
 
 /**
@@ -57,7 +57,9 @@ export function useRecipeWorkflowModel({
   recipe: RecipeOut;
   factor: number;
   decisions: RecipeDecisions;
-  onDecisionsChange: (next: RecipeDecisions) => void;
+  onDecisionsChange: (
+    update: (current: RecipeDecisions) => RecipeDecisions,
+  ) => void;
 }) {
   const queryClient = useQueryClient();
   const scaledRecipe = useMemo(
@@ -117,11 +119,15 @@ export function useRecipeWorkflowModel({
       },
       {
         onSuccess: () => {
-          onDecisionsChange(
-            dropOptionIndex(
-              decisions,
-              (path) => path === lineId || path.endsWith(`/${lineId}`),
-            ),
+          onDecisionsChange((current) =>
+            updateLineChoices(current, (path, entry) => {
+              if (path !== lineId && !path.endsWith(`/${lineId}`)) return entry;
+              // Promotion swaps the selected slot with the old primary.
+              if (entry.optionIndex === optionIndex)
+                return { ...entry, optionIndex: 0 };
+              if (entry.optionIndex === 0) return { ...entry, optionIndex };
+              return entry;
+            }),
           );
           void invalidateOperationTags(queryClient, ripple.recipe);
           toast.success("Updated recipe default option");
@@ -134,6 +140,9 @@ export function useRecipeWorkflowModel({
     subRecipeId: RecipeShortcode,
     ingredientId: IngredientShortcode | null,
   ) => {
+    const paths = new Set(
+      collectSubRecipeLinePaths(recipe, recipeMap, subRecipeId, decisions),
+    );
     updateSubRecipeDefaultMutation.mutate(
       {
         action: "update",
@@ -143,16 +152,24 @@ export function useRecipeWorkflowModel({
       },
       {
         onSuccess: () => {
-          const paths = new Set(
-            collectSubRecipeLinePaths(
-              recipe,
-              recipeMap,
-              subRecipeId,
-              decisions,
-            ),
-          );
-          onDecisionsChange(
-            dropOptionIndex(decisions, (path) => paths.has(path)),
+          onDecisionsChange((current) =>
+            updateLineChoices(current, (path, entry) => {
+              const previous = decisions[path];
+              if (
+                !paths.has(path) ||
+                entry.optionIndex !== previous?.optionIndex ||
+                entry.substituteIngredientId !==
+                  previous?.substituteIngredientId ||
+                entry.productId !== previous?.productId
+              )
+                return entry;
+              const {
+                optionIndex: _option,
+                productId: _product,
+                ...rest
+              } = entry;
+              return rest;
+            }),
           );
           void invalidateOperationTags(queryClient, ripple.recipe);
           toast.success(

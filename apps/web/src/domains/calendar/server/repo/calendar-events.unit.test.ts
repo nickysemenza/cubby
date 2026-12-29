@@ -115,6 +115,24 @@ describe("consolidateCalendarEvents", () => {
     ).toEqual([1, 2]);
   });
 
+  it("pairs each duplicate slot across calendars without combining slots on one calendar", () => {
+    const a = source("a");
+    const b = source("b");
+    const items = consolidateCalendarEvents([
+      contribution(a, occurrence("1")),
+      contribution(a, occurrence("2")),
+      contribution(b, occurrence("3")),
+      contribution(b, occurrence("4")),
+    ]);
+
+    expect(
+      items.map((item) => [item.id, item.calendars.map((cal) => cal.id)]),
+    ).toEqual([
+      ["a:1", ["a", "b"]],
+      ["a:2", ["a", "b"]],
+    ]);
+  });
+
   it("gives an occurrence the same id in a one-day and a month read", () => {
     const day = occurrence("standup_20260501T170000Z", {
       startDate: "2026-05-01",

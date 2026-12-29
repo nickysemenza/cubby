@@ -1442,6 +1442,17 @@ function SearchPicker<TId extends string>({
     }
   };
 
+  const enterGuess =
+    enterPicks !== undefined &&
+    !multiple &&
+    query.trim() === "" &&
+    highlighted === undefined
+      ? orderedItems.find(
+          (item) =>
+            item.id === enterPicks && item.presentation?.disabledReason == null,
+        )
+      : undefined;
+
   const input = (
     <ComboboxPrimitive.Input
       id={inputId}
@@ -1459,16 +1470,12 @@ function SearchPicker<TId extends string>({
         }
         if (
           event.key !== "Enter" ||
-          enterPicks === undefined ||
-          multiple ||
-          query.trim() !== "" ||
-          highlighted !== undefined
+          event.nativeEvent.isComposing ||
+          !enterGuess
         )
           return;
-        const guess = orderedItems.find((item) => item.id === enterPicks);
-        if (!guess) return;
         event.preventDefault();
-        setValues([guess]);
+        setValues([enterGuess]);
         setQuery("");
         changeOpen(false);
       }}
@@ -1538,14 +1545,7 @@ function SearchPicker<TId extends string>({
 
   const popup = (
     <SearchPickerPopup
-      restingId={
-        enterPicks !== undefined &&
-        !multiple &&
-        query.trim() === "" &&
-        highlighted === undefined
-          ? enterPicks
-          : undefined
-      }
+      restingId={enterGuess?.id}
       anchorRef={anchorRef}
       orderedItems={orderedItems}
       records={records != null}

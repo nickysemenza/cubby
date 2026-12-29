@@ -327,10 +327,7 @@ function pageMatchesOrderId(
       // SILENT: ignore malformed page URLs in captured browser evidence.
     }
   }
-  if (urlOrderIds.size > 0) {
-    return urlOrderIds.size === 1 && urlOrderIds.has(wanted);
-  }
-  const headerIds = new Set<string>();
+  const headerIds = new Set(urlOrderIds);
   for (const rawLine of (page.text ?? "").split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!line) continue;

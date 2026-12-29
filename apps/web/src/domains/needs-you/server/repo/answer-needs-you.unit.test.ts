@@ -74,6 +74,15 @@ describe("duplicate card targets", () => {
     });
     expect(mergeSameTarget(multiCandidateRow, {})).toBeNull();
   });
+
+  it("refuses an unresolved explicit target instead of merging the row's secondary", () => {
+    expect(mergeSameTarget(pairRow, { secondaryId: FT2 })).toBeNull();
+    expect(mergeSameTarget(pairRow, { transactionId: FT2 })).toBeNull();
+    expect(mergeSameTarget(pairRow, { secondaryId: FT1 })).toMatchObject({
+      id: FT1,
+      shortcode: "FTX-TST01",
+    });
+  });
 });
 
 describe("mergesProductsDirectly", () => {
@@ -201,10 +210,9 @@ describe("proposedRuleForAnswer", () => {
 describe("financeRuleDraftForRecord", () => {
   const record = {
     accountId: "FAC-AA22",
-    source: "synthetic-bank",
-    amountMinor: 1250n,
+    direction: "outflow" as const,
     merchant: "Example Coffee",
-    rawDescription: "EXAMPLE COFFEE #0042",
+    descriptor: "EXAMPLE COFFEE #0042",
   };
 
   it("scopes an exact merchant match to the record's account and direction", () => {
@@ -238,7 +246,7 @@ describe("financeRuleDraftForRecord", () => {
         },
         outcome: { domain: "finance", kind: "purchase" },
       },
-      record: { ...record, amountMinor: -1250n },
+      record: { ...record, direction: "inflow" },
     });
     expect(draft.label).toBe("Coffee is noise");
     expect(draft.match).toMatchObject({ patternKind: "contains" });
@@ -246,6 +254,31 @@ describe("financeRuleDraftForRecord", () => {
       domain: "finance",
       disposition: "ignored",
       dispositionReason: "not_a_purchase",
+    });
+  });
+
+  it.each(["", "123", " • "])(
+    "refuses an unusable fallback pattern %j",
+    (text) => {
+      expect(() =>
+        financeRuleDraftForRecord({
+          classification: { disposition: "ignored" },
+          record: { ...record, merchant: text, descriptor: text },
+        }),
+      ).toThrow(/usable merchant or statement description/i);
+    },
+  );
+
+  it("uses the statement description when the merchant cannot form a pattern", () => {
+    expect(
+      financeRuleDraftForRecord({
+        classification: { kind: "purchase" },
+        record: { ...record, merchant: "123" },
+      }).match,
+    ).toMatchObject({
+      field: "descriptor",
+      patternKind: "exact",
+      pattern: record.descriptor,
     });
   });
 });

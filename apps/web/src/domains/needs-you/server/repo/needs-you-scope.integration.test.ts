@@ -144,6 +144,37 @@ describe("Needs you scope", () => {
     expect(drill.groups).toMatchObject([{ clusterKey: "mixed", count: 2 }]);
   });
 
+  it("shows the oldest valid fallback when every alert in a cluster is unreadable", async () => {
+    const [, fallback, , , validAlert] = await seed([
+      { clusterKey: "fallback", urgency: "alert", actions: [] },
+      { clusterKey: "fallback" },
+      { clusterKey: "fallback" },
+      { clusterKey: "prefer-alert" },
+      { clusterKey: "prefer-alert", urgency: "alert" },
+      { clusterKey: "prefer-alert", urgency: "alert" },
+    ]);
+    const result = await readNeedsYouQuestions(ctx.db);
+    expect(result.groups).toMatchObject([
+      {
+        clusterKey: "fallback",
+        urgency: "alert",
+        count: 3,
+        sample: { id: fallback, urgency: "missing_fact" },
+      },
+      {
+        clusterKey: "prefer-alert",
+        urgency: "alert",
+        count: 3,
+        sample: { id: validAlert, urgency: "alert" },
+      },
+    ]);
+    expect(
+      (await readNeedsYouQuestions(ctx.db, { urgency: "alert" })).groups,
+    ).toMatchObject([
+      { clusterKey: "prefer-alert", sample: { id: validAlert } },
+    ]);
+  });
+
   it("answers only selected questions that still qualify, and leaves every other row unchanged", async () => {
     const { mine, other } = await members();
     const rows = await seed([

@@ -270,7 +270,7 @@ function RecordPickerField<TFieldValues extends FieldValues>({
   onSelect?: (item: ComboboxItem | null) => void;
 }) {
   const adapter = recordAdapters[store];
-  const controlId = String(name);
+  const controlId = useId();
   const descriptionId = `${controlId}-description`;
   // The last picked (or created) row, so its picture survives searches that
   // no longer list it.

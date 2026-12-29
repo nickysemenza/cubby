@@ -223,6 +223,7 @@ export async function requeueRecentUnsettled(
     .returning({
       id: email.id,
       ledgerPartyId: email.ledgerPartyId,
+      mailboxId: email.mailboxId,
       messageId: email.messageId,
       checksum: email.checksum,
     });

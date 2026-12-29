@@ -334,7 +334,13 @@ describe("MCP tool JSON Schema — toWire parity", () => {
       expect(JSON.stringify(description)).toContain(entity);
       expect(
         attachFiles.safeParse({
-          items: [{ entityId: targetId, url: "https://example.test/file.jpg" }],
+          items: [
+            {
+              entityId: targetId,
+              url: "https://example.test/file.jpg",
+              ...(entity === "purchase" && { documentKind: "receipt" }),
+            },
+          ],
         }).success,
       ).toBe(true);
       expect(

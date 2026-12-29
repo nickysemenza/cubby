@@ -1,10 +1,15 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type ActorContext, systemActor } from "@cubby/schemas/context";
-import type { ExpenseId, PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityId,
+  type ExpenseId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { fxStatusSchema } from "@cubby/schemas/money";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import * as Sentry from "@sentry/tanstackstart-react";
-import { and, eq, exists, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, eq, exists, gt, inArray, isNotNull, ne, sql } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import {
@@ -46,11 +51,17 @@ import {
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+const notCancelled = ne(
+  purchase.lifecycleDisposition,
+  purchaseLifecycleDisposition.enum.cancelled,
+);
+
 /** Foreign, non-manual live Purchases: the only ones a snap can move. */
 const foreignPurchases = (ids: readonly PurchaseId[]) =>
   and(
     inArray(purchase.id, [...ids]),
     isNotNull(purchase.sourceCurrency),
+    notCancelled,
     sql`${purchase.fxStatus} IS DISTINCT FROM ${sqlEnumConstant(fxStatusSchema, fxStatusSchema.enum.manual)}`,
     notDeleted(purchase),
   );
@@ -321,6 +332,7 @@ async function snapForeignPurchasesFx(
   purchaseIds: readonly PurchaseId[],
   actor: ActorContext,
   options: Pick<FetchFrankfurterOptions, "fetchFn" | "today"> = {},
+  retryOnFailure = false,
 ): Promise<number> {
   const ids = uniq(purchaseIds);
   if (!ids.length) return 0;
@@ -345,6 +357,7 @@ async function snapForeignPurchasesFx(
           { baseCurrency: sourceCurrency!, date },
           options,
         ).catch((error: unknown) => {
+          if (retryOnFailure) throw error;
           Sentry.captureException(error);
           return null;
         }),
@@ -357,6 +370,7 @@ async function snapForeignPurchasesFx(
       ),
     );
   } catch (error) {
+    if (retryOnFailure) throw error;
     Sentry.captureException(error);
     return 0;
   }
@@ -393,31 +407,59 @@ export const snapForeignPurchasesFxAfterCommit = (
   });
 };
 
-/**
- * Find any live unsettled/estimated foreign Purchases and re-snap them
- * (e.g. after background bank reconciliation transitions a charge pending -> posted).
- */
-export async function snapUnsettledForeignPurchasesFx(
+const FX_SWEEP_PAGE_SIZE = 200;
+
+/** Revisit the next page of estimated foreign Purchases in stable ID order. */
+export function snapUnsettledForeignPurchasesFxPage(
   db: Database,
+  after: string | null,
   actor: ActorContext = systemActor(),
   options: Pick<FetchFrankfurterOptions, "fetchFn" | "today"> = {},
-): Promise<number> {
+): Promise<{ changed: number; next: string | null }> {
+  return runFxSweepPage(db, after, actor, options, true);
+}
+
+async function runFxSweepPage(
+  db: Database,
+  after: string | null,
+  actor: ActorContext,
+  options: Pick<FetchFrankfurterOptions, "fetchFn" | "today">,
+  retryOnFailure: boolean,
+): Promise<{ changed: number; next: string | null }> {
   const rows = await getDb(db)
     .select({ id: purchase.id })
     .from(purchase)
     .where(
       and(
         isNotNull(purchase.sourceCurrency),
+        notCancelled,
         sql`(${purchase.fxStatus} IS NULL OR ${purchase.fxStatus} = ${sqlEnumConstant(fxStatusSchema, fxStatusSchema.enum.estimated)})`,
         notDeleted(purchase),
+        after ? gt(purchase.id, parseEntityId("purchase", after)) : undefined,
       ),
     )
-    .limit(200);
-  if (!rows.length) return 0;
-  return snapForeignPurchasesFx(
+    .orderBy(purchase.id)
+    .limit(FX_SWEEP_PAGE_SIZE + 1);
+  const batch = rows.slice(0, FX_SWEEP_PAGE_SIZE);
+  const changed = await snapForeignPurchasesFx(
     db,
-    rows.map((row) => row.id),
+    batch.map((row) => row.id),
     actor,
     options,
+    retryOnFailure,
   );
+  return {
+    changed,
+    next: rows.length > batch.length ? batch.at(-1)!.id : null,
+  };
+}
+
+/** Revisit estimated foreign Purchases after a change such as a charge posting. */
+export async function snapUnsettledForeignPurchasesFx(
+  db: Database,
+  actor: ActorContext = systemActor(),
+  options: Pick<FetchFrankfurterOptions, "fetchFn" | "today"> = {},
+): Promise<number> {
+  const { changed } = await runFxSweepPage(db, null, actor, options, false);
+  return changed;
 }

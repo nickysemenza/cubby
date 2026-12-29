@@ -114,6 +114,7 @@ function ParcelKeyForm({
               type="button"
               size="sm"
               variant="outline"
+              disabled={connect.isPending}
               onClick={onCancel}
             >
               Cancel
@@ -166,17 +167,28 @@ export function ParcelConnection() {
     parcel.clearRateLimit.mutationOptions({ onSuccess }),
   );
   const disconnect = useMutation(
-    parcel.disconnect.mutationOptions({ onSuccess }),
+    parcel.disconnect.mutationOptions({
+      onSuccess: (data) => {
+        sync.reset();
+        clearLimit.reset();
+        setDefault.reset();
+        setUpdatingKey(false);
+        onSuccess(data);
+      },
+    }),
   );
   const delay = status.data?.retryAfterMs ?? 0;
   const retryAtMs = delay > 0 ? status.dataUpdatedAt + delay : 0;
   const now = useSecondClock(delay > 0);
   const { refetch } = status;
   useEffect(() => {
-    if (!delay) return;
-    const timer = setTimeout(() => void refetch(), delay);
+    if (!retryAtMs) return;
+    const timer = setTimeout(
+      () => void refetch(),
+      Math.max(0, retryAtMs - Date.now()),
+    );
     return () => clearTimeout(timer);
-  }, [delay, refetch]);
+  }, [retryAtMs, refetch]);
 
   if (status.isPending)
     return <StatusText>Checking Parcel connection…</StatusText>;

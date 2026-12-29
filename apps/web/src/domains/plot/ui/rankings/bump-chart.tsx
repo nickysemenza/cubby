@@ -50,6 +50,10 @@ function disambiguateTrackLabel(
   return suffix ? `${track.target.label} (${suffix})` : track.target.label;
 }
 
+// The response's s1/s2 IDs are positional and can be reused across requests.
+const sessionKey = (session: { startedAt: string; endedAt: string }) =>
+  JSON.stringify([session.startedAt, session.endedAt]);
+
 /**
  * Retrospective rank bump chart: rank 1 sits at the top (inverted Y-axis),
  * gaps remain open where an item was not yet in the eligible pool, and clicking
@@ -66,7 +70,7 @@ export function RankingBumpChart({
 }) {
   const tokens = useChartTokens();
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [pinnedSessionIdx, setPinnedSessionIdx] = useState<number | null>(null);
+  const [pinnedSessionKey, setPinnedSessionKey] = useState<string | null>(null);
   const [showFullSpan, setShowFullSpan] = useState(false);
   const activeId = highlightedId ?? hoveredId;
 
@@ -84,8 +88,10 @@ export function RankingBumpChart({
     (track: PlotRankingTrack) => disambiguateTrackLabel(track, duplicateLabels),
     [duplicateLabels],
   );
-  const pinnedSession =
-    pinnedSessionIdx !== null ? (sessions[pinnedSessionIdx] ?? null) : null;
+  const pinnedSessionIndex = sessions.findIndex(
+    (session) => sessionKey(session) === pinnedSessionKey,
+  );
+  const pinnedSession = sessions[pinnedSessionIndex] ?? null;
 
   const handleChartClick = useCallback(
     (event: EChartClickEvent) => {
@@ -96,7 +102,7 @@ export function RankingBumpChart({
         onHighlight(highlightedId === track.target.id ? null : track.target.id);
       }
       if (typeof event.dataIndex === "number" && sessions[event.dataIndex]) {
-        setPinnedSessionIdx(event.dataIndex);
+        setPinnedSessionKey(sessionKey(sessions[event.dataIndex]!));
       }
     },
     [highlightedId, onHighlight, sessions, tracks],
@@ -174,7 +180,7 @@ export function RankingBumpChart({
               idx,
               point: track.points[sessionIdx],
             }))
-            .filter((entry) => entry.point?.rank !== null)
+            .filter((entry) => entry.point?.rank != null)
             .toSorted((a, b) => (a.point?.rank ?? 999) - (b.point?.rank ?? 999))
             .slice(0, 10)
             .map(({ track, idx, point }) => {
@@ -251,15 +257,17 @@ export function RankingBumpChart({
   );
 
   const pinnedStandings = useMemo(() => {
-    if (pinnedSessionIdx === null) return [];
+    if (!pinnedSession) return [];
     return tracks
       .map((track) => ({
         track,
-        point: track.points[pinnedSessionIdx],
+        point: track.points.find(
+          (point) => point.sessionId === pinnedSession.id,
+        ),
       }))
-      .filter((entry) => entry.point?.rank !== null)
+      .filter((entry) => entry.point?.rank != null)
       .toSorted((a, b) => (a.point?.rank ?? 999) - (b.point?.rank ?? 999));
-  }, [pinnedSessionIdx, tracks]);
+  }, [pinnedSession, tracks]);
 
   const highlightedTrack = useMemo(
     () => tracks.find((track) => track.target.id === highlightedId) ?? null,
@@ -373,7 +381,7 @@ export function RankingBumpChart({
                     type="button"
                     size="xs"
                     variant="ghost"
-                    onClick={() => setPinnedSessionIdx(null)}
+                    onClick={() => setPinnedSessionKey(null)}
                   >
                     Dismiss
                   </Button>
@@ -404,7 +412,7 @@ export function RankingBumpChart({
           option={option}
           interactive
           onClick={handleChartClick}
-          activeBucketIndex={pinnedSessionIdx}
+          activeBucketIndex={pinnedSessionIndex < 0 ? null : pinnedSessionIndex}
           keyboardNavigation={{
             bucketCount: sessions.length,
             label: "Comparison sessions",
@@ -413,9 +421,12 @@ export function RankingBumpChart({
               if (!session) return "";
               return `Session ${session.sessionIndex}, ${formatCalendarDay(session.date, "dateShort")}: ${formatCount(session.activeComparisons)} active comparisons, eligible pool ${formatCount(session.eligiblePoolSize)}`;
             },
-            onSelectBucket: (index) => setPinnedSessionIdx(index),
+            onSelectBucket: (index) =>
+              setPinnedSessionKey(
+                index === null ? null : (sessions[index]?.id ?? null),
+              ),
             onClear: () => {
-              setPinnedSessionIdx(null);
+              setPinnedSessionKey(null);
               onHighlight(null);
             },
           }}

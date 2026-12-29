@@ -1,3 +1,4 @@
+import CubbyTestSupport
 import Foundation
 import Testing
 
@@ -147,6 +148,44 @@ struct PendingMessageIntakeStoreTests {
         #expect(PendingMessageIntakeStore.disposition(for: status(503)) == .retryLater)
         #expect(PendingMessageIntakeStore.disposition(for: status(429)) == .retryLater)
         #expect(PendingMessageIntakeStore.disposition(for: status(401)) == .drop)
+    }
+
+    @Test func overlappingFlushDoesNotSendTwice() async throws {
+        let store = store()
+        try await store.enqueue(item("one", at: .now))
+        let gate = Gate()
+        let sent = Sent()
+        let first = Task {
+            try await store.flush { pending in
+                await sent.append(pending.content)
+                try await gate.pass()
+            }
+        }
+        await gate.arrivals(1)
+        do {
+            _ = try await store.flush { pending in await sent.append(pending.content) }
+            Issue.record("Expected concurrent flush to be rejected")
+        } catch PendingMessageIntakeStore.StoreError.flushInProgress {} catch {
+            Issue.record("Unexpected error: \(error)")
+        }
+        gate.open()
+        let result = try await first.value
+        #expect(result.delivered == 1)
+        #expect(await sent.values == ["one"])
+    }
+
+    @Test func corruptJournalIsNeverOverwrittenByEnqueue() async throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pending-message-intake-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let original = Data("{broken".utf8)
+        try original.write(to: url)
+        let store = PendingMessageIntakeStore(fileURL: url)
+        do {
+            try await store.enqueue(item("new", at: .now))
+            Issue.record("Expected corrupt journal to reject enqueue")
+        } catch {}
+        #expect(try Data(contentsOf: url) == original)
     }
 
     @Test func enqueueKeepsTheNewestFiftyAcrossReloads() async throws {

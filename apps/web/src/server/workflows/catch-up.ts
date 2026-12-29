@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { and, asc, eq, isNull, lt } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
@@ -87,6 +87,7 @@ export async function reconcileOrphanedHostedRuns(
     .where(
       and(
         eq(runTable.status, runStatus.enum.running),
+        inArray(runTable.purpose, hostedRunStepPurposeSchema.options),
         lt(runTable.updatedAt, cutoff),
         notDeleted(runTable),
         isNull(runTable.retiredAt),
@@ -173,6 +174,7 @@ const discoveryPhase = z.enum([
 const discoveryCursor = z.object({
   phase: discoveryPhase.catch("pending_emails"),
   after: z.uuid().nullable().default(null),
+  photoAfter: z.string().max(256).nullable().default(null),
   financeAfter: z.string().max(256).nullable().default(null),
   /** Whether this walk of unlinked Shipments linked one, and the walks before it. */
   shipmentLinked: z.boolean().default(false),
@@ -202,6 +204,7 @@ const startPhase = (
 ): DiscoveryCursor => ({
   phase,
   after: null,
+  photoAfter: null,
   financeAfter: null,
   shipmentLinked: false,
   shipmentWalks: 0,
@@ -338,10 +341,9 @@ async function runConvergencePhase(
         return continueAfter(after);
       }
       case "photo_duplicates": {
-        const converged = await convergePhotoPurchaseDuplicatesPage(db);
-        const more =
-          (converged.merged > 0 || converged.questionsOpened > 0) &&
-          converged.remaining > 0;
+        const converged = await convergePhotoPurchaseDuplicatesPage(db, {
+          after: cursor.photoAfter,
+        });
         report({
           counts: {
             candidates: converged.scanned,
@@ -349,17 +351,13 @@ async function runConvergencePhase(
             skipped: converged.skippedBlocked + converged.skippedDistinct,
           },
         });
-        if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
-          report({ outcome: "deferred" });
-        return more
+        if (converged.skippedBlocked > 0) report({ outcome: "deferred" });
+        return converged.nextAfter
           ? {
               kind: "return",
-              next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
+              next: { ...cursor, photoAfter: converged.nextAfter },
             }
-          : {
-              kind: "continue",
-              next: startPhase(nextPhase, cursor.deferredMail, sweep),
-            };
+          : continueAfter(null);
       }
       case "finance_duplicates":
       case "p2p_reimbursements":

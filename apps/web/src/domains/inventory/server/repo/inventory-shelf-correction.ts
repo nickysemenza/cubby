@@ -193,7 +193,7 @@ async function splitInventoryShelfVariant(
       "This stock has an acquisition link. Review the acquisition before separating it.",
     );
   const colorFamily =
-    patch.colorFamily === undefined && patch.secondaryColorFamily !== undefined
+    patch.colorFamily === undefined && patch.secondaryColorFamily != null
       ? await splitPrimaryColor(db, variant)
       : patch.colorFamily;
   if (patch.secondaryColorFamily && !colorFamily)

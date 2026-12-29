@@ -39,9 +39,10 @@ const MAX_CHARGE_CANDIDATES = 20;
 function mailAgrees(
   candidate: { orderedAt?: unknown; printedGrandTotal?: unknown } | null,
   input: { orderedAt: string | null; total: number },
-): boolean {
+): boolean | null {
   const total =
-    typeof candidate?.printedGrandTotal === "number"
+    typeof candidate?.printedGrandTotal === "number" &&
+    Number.isFinite(candidate.printedGrandTotal)
       ? candidate.printedGrandTotal
       : null;
   if (
@@ -61,15 +62,14 @@ function mailAgrees(
     if (!Number.isFinite(apart) || apart > MAIL_DATE_WINDOW_DAYS * 86_400_000)
       return false;
   }
-  return true;
+  return total !== null || (day && input.orderedAt) ? true : null;
 }
 
 /**
  * What the member's order Emails for one order number say about a clip, read
  * at most `MAX_MAIL_CANDIDATES + 1` of them: null when there are none; false
- * when there are more than can all be checked (never proof that none
- * contradicts it) or any prints another total or a date days away; true when
- * every one agrees.
+ * when there are more than can all be checked or any prints a conflicting total or date; true when at least one
+ * corroborates the clip and none contradict it; null without usable evidence.
  */
 export function mailVerdict(
   rows: readonly { extraction: unknown }[],
@@ -77,13 +77,15 @@ export function mailVerdict(
 ): boolean | null {
   if (!rows.length) return null;
   if (rows.length > MAX_MAIL_CANDIDATES) return false;
-  return rows.every((row) =>
+  const verdicts = rows.map((row) =>
     mailAgrees(
       (row.extraction as { candidate?: Record<string, unknown> } | null)
         ?.candidate ?? null,
       input,
     ),
   );
+  if (verdicts.includes(false)) return false;
+  return verdicts.includes(true) ? true : null;
 }
 
 /**

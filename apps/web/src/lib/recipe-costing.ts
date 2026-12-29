@@ -128,12 +128,16 @@ export const flattenSections = (
  * Generic function to safely convert amounts using wasm
  */
 export const safeConvertAmount = (
-  amount: Amount,
+  amount: Amount | WAmount,
   mappings: UnitMapping[],
   kind: AmountKind,
 ): Result<WAmount> => {
   try {
-    const result = wasm.conv_amount_to_kind(mappings, kind, amount);
+    const result = wasm.conv_amount_to_kind(
+      mappings,
+      kind,
+      "upper_value" in amount ? amount : toWAmount(amount),
+    );
     return ok(result);
   } catch (e) {
     return err(`Error converting to ${kind}: ${String(e)}`);
@@ -159,8 +163,8 @@ export const convertAmountToPrice = (
  * is only for whole-call failure, which the Rust `Result<_, String>` surfaces
  * as a *throw* on the JS side (same convention `safeConvertAmount` wraps).
  *
- * Amounts go through {@link toWAmount} rather than straight across: the direct
- * path silently drops `upperValue`.
+ * Like the single-amount path, this normalizes persisted ranges with
+ * {@link toWAmount} before sending them to WASM.
  */
 export const convertAmountsToPrice = (
   amounts: readonly Amount[],
@@ -184,6 +188,8 @@ type IngredientPriceInfo = {
 
 export type IngredientDataItem = CostingRow & {
   priceInfo: IngredientPriceInfo | undefined;
+  /** Measured input before the cooking plan applies any retention fraction. */
+  preparationWeight?: { lower: number; upper?: number };
   /** Strict row-level totals coverage; can be missing even with numeric partials. */
   totalsMissing: {
     price: boolean;
@@ -516,13 +522,31 @@ const projectRecipeCosting = (
     totals,
     rows: rows.map((row, i) => {
       const r = w.rows[i];
+      const gram = r && measureToResult(r.gram);
+      const weightPlan = r?.plan.weight;
+      const retainedUpper = gram?.isOk() ? gram.value.upper_value : undefined;
+      const preparationWeight =
+        r?.own_gram == null
+          ? undefined
+          : {
+              lower: r.own_gram,
+              ...(retainedUpper == null || !weightPlan
+                ? {}
+                : weightPlan.kind === "own-fraction"
+                  ? { upper: retainedUpper / weightPlan.fraction }
+                  : weightPlan.kind === "own-full"
+                    ? { upper: retainedUpper }
+                    : {}),
+            };
       return {
         ...row,
-        priceInfo: r && {
-          price: measureToResult(r.price),
-          gram: measureToResult(r.gram),
-          nutrient: nutrientsToResult(r.nutrients),
-        },
+        preparationWeight,
+        priceInfo: r &&
+          gram && {
+            price: measureToResult(r.price),
+            gram,
+            nutrient: nutrientsToResult(r.nutrients),
+          },
         totalsMissing: r?.missing ?? {
           price: true,
           weight: true,

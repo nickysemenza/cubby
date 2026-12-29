@@ -46,6 +46,9 @@ export const gmailOriginalComplete = (
     normalized.attachments.length,
   ) && !(raw.payload && incompletePart(raw.payload));
 
+export const gmailHasDroppedBodyParts = (raw: GmailMessage): boolean =>
+  Boolean(raw.payload && droppedBodyParts(raw.payload));
+
 const utf8Bytes = (value: string) => new TextEncoder().encode(value).byteLength;
 
 // Avoid splitting a surrogate pair at either excerpt boundary.
@@ -184,7 +187,7 @@ const urlCuesShown = (urlCues: readonly string[], shown: string) =>
   urlCues.every((cue) => shown.toLowerCase().includes(cue.toLowerCase()));
 
 function triageView(
-  raw: GmailMessage,
+  hasDroppedMimeParts: boolean,
   normalized: GmailNormalizedMessage,
   prompt = MAILBOX_TRIAGE_FEATURE.prompt,
   senderHistory: SenderHistory | null = null,
@@ -245,7 +248,7 @@ function triageView(
   if (headers.from !== from || headers.subject !== subject)
     reasons.add("headers_clipped");
   if (normalized.attachments.length) reasons.add("attachments");
-  if ((raw.payload && droppedBodyParts(raw.payload)) || droppedAlternative)
+  if (hasDroppedMimeParts || droppedAlternative)
     reasons.add("mime_parts_dropped");
   let htmlEvidenceComplete = true;
   if (html) {
@@ -350,20 +353,23 @@ function triageView(
     };
   };
   // The real gate: the decision model's serialized request, rules and escaping included.
-  const fits = (source: string, length: number) =>
-    decisionChoiceFitsContext(prompt(encode(source, length).content));
-  // A clipped body drops footer lines first, so its kept tail is content.
-  const source = fits(body, body.length)
-    ? body
-    : htmlWasm.strip_footer_lines(body);
-  let low = 0;
-  let high = source.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if (fits(source, middle)) low = middle;
-    else high = middle - 1;
+  const fitting = (view: ReturnType<typeof encode>) =>
+    decisionChoiceFitsContext(prompt(view.content));
+  const whole = encode(body, body.length);
+  let rendered = whole;
+  if (!fitting(whole)) {
+    // A clipped body drops footer lines first, so its kept tail is content.
+    const source = htmlWasm.strip_footer_lines(body);
+    let low = 0;
+    let high = source.length;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (fitting(encode(source, middle))) low = middle;
+      else high = middle - 1;
+    }
+    rendered = encode(source, low);
   }
-  const { content, missing, full } = encode(source, low);
+  const { content, missing, full } = rendered;
   if (missing) reasons.add("purchase_cue_clipped");
   else if (!full) reasons.add("body_clipped");
   return {
@@ -415,9 +421,7 @@ export async function routeGmailMessage(
   view: MailTriageView | null;
 }> {
   const complete = gmailOriginalComplete(raw, normalized);
-  const hasDroppedMimeParts = Boolean(
-    raw.payload && droppedBodyParts(raw.payload),
-  );
+  const hasDroppedMimeParts = gmailHasDroppedBodyParts(raw);
   const rule = mailRelevanceRule(
     normalized.mail,
     complete && normalized.attachments.length === 0 && !hasDroppedMimeParts,
@@ -427,8 +431,10 @@ export async function routeGmailMessage(
       decision: { ...rule, stage: "rule" },
       view: null,
     };
-  const body = normalized.mail.bodyText || normalized.mail.bodyHtml;
-  if (!body?.trim() || !complete)
+  if (
+    !(normalized.mail.bodyText?.trim() || normalized.mail.bodyHtml?.trim()) ||
+    !complete
+  )
     return {
       decision: {
         classification: "uncertain",
@@ -439,7 +445,7 @@ export async function routeGmailMessage(
     };
   const address = senderAddress(normalized.mail.headers.from ?? "");
   const { content, bytes, incompleteReasons, senderDomain, cues } = triageView(
-    raw,
+    hasDroppedMimeParts,
     normalized,
     prompt,
     address && readSenderHistory

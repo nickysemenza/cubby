@@ -314,6 +314,8 @@ export const pruneUnusedIngredientAliasesBatch = async (
         ? [
             {
               ingredientId: parseEntityId("ingredient", entityId),
+              name: item.name,
+              aliases: item.aliases,
               remove: item.unusedAliases,
             },
           ]

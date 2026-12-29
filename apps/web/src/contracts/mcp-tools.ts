@@ -88,6 +88,12 @@ const usdaFood = <TInput>(output: { food: TInput | null }) => ({
   food: output.food ? slimUsdaFood(output.food) : null,
 });
 
+// The meal tree needs the occurrence ID. MCP only discloses the blocked line.
+const mcpUnexpandedSubRecipes =
+  mealContract.ops.getShoppingList.output.shape.unexpanded.element
+    .omit({ mealRecipeId: true })
+    .array();
+
 const shortcodeEntitySchema = z.enum(shortcodeEntities);
 const anyEntityShortcodeSchema = anyShortcodeSchema(shortcodeEntities);
 
@@ -425,6 +431,15 @@ export const MCP_ACTION_OVERRIDES = {
   // Already compacted by nutrient detail. Generic row selection drops nutrition.
   "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
     page: { items: "items", fullRows: true },
+  }),
+  "meal.getShoppingList": mcpActionOverride(mealContract.ops.getShoppingList, {
+    output: mealContract.ops.getShoppingList.output.extend({
+      unexpanded: mcpUnexpandedSubRecipes,
+    }),
+    project: (output) => ({
+      ...output,
+      unexpanded: mcpUnexpandedSubRecipes.parse(output.unexpanded),
+    }),
   }),
   "ranking.experiences": mcpActionOverride(rankingContract.ops.experiences, {
     page: { items: "items", fullRows: true },

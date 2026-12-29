@@ -185,8 +185,7 @@ function pruneMachineCache(
       .filter(
         (entry) =>
           entry.isDirectory() &&
-          !entry.name.startsWith(".") &&
-          !entry.name.endsWith(".lock"),
+          /^(?:wasm|capture-web)-[a-f0-9]{32}$/.test(entry.name),
       )
       .map((entry) => {
         const fullPath = join(cacheRoot, entry.name);

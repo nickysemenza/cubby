@@ -512,24 +512,20 @@ export async function reviewEmailEvidence(
       ? prepareAndApplyRelevance(db, context, handle, input, execute)
       : execute(null);
   }
-  const { event } = await withEmailReviewBoundary(
-    db,
-    handle,
-    (scopedDb) => withTransactionDatabase(scopedDb, writeReview),
-    emailScope,
-  );
-  const status = await withEmailReviewBoundary(
+  const { event, status } = await withEmailReviewBoundary(
     db,
     handle,
     (scopedDb) =>
       withTransactionDatabase(scopedDb, async (transactionDb) => {
+        const { event, inserted } = await writeReview(transactionDb);
         const next =
           input.verdict === "uncertain"
             ? null
             : input.verdict === "wrong"
               ? "rejected"
               : "resolved";
-        if (handle.family !== "email_link") return next ?? "pending";
+        if (handle.family !== "email_link")
+          return { event, status: next ?? "pending" };
         const links = emailLinkDecisionsReadForDecision(sql`${handle.id}`);
         const [current] = await getDb(transactionDb)
           .select({ active: links.active, status: links.status })
@@ -537,11 +533,12 @@ export async function reviewEmailEvidence(
           .where(eq(links.id, handle.id))
           .limit(1);
         if (
+          !inserted ||
           !next ||
           !current?.active ||
           ["applied", "superseded"].includes(current.status)
         )
-          return current?.status ?? "historical";
+          return { event, status: current?.status ?? "historical" };
         await repositoryQueries(transactionDb)
           .insert(decisionTable)
           .values({
@@ -561,7 +558,7 @@ export async function reviewEmailEvidence(
             actorId:
               context.actorContext.agentId ?? context.actorContext.userId,
           });
-        return next;
+        return { event, status: next };
       }),
     emailScope,
   );

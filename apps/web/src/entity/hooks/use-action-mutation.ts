@@ -61,10 +61,14 @@ function showSuccess<TData>(
   data: TData,
 ) {
   if (success !== undefined) {
-    toast.success(
-      isActionSuccessFactory(success) ? success(data) : success,
-      successToastId === undefined ? undefined : { id: successToastId },
-    );
+    try {
+      toast.success(
+        isActionSuccessFactory(success) ? success(data) : success,
+        successToastId === undefined ? undefined : { id: successToastId },
+      );
+    } catch (error) {
+      showErrorToast(error, "Saved, but follow-up work failed");
+    }
   }
   // Follow-up UI work cannot hold or fail an accepted write.
   try {

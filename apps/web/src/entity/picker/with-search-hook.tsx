@@ -219,6 +219,7 @@ function manifestConfig<E extends ManifestPickerEntity>(
     detailPlaceholder: detailPlaceholder(entity),
     splitBlankTyped: true,
     supportsGlobalSearch: entityRoster[entity].searchable,
+    exactViaList: entity === "ledgerParty",
     useListSource: manifestListSource(entity),
     build,
     ...(hierarchy && {

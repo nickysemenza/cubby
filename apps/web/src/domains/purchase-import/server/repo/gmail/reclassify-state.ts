@@ -208,7 +208,7 @@ export async function startReclassifyRun(
   if (created?.ledgerPartyId !== first.ledgerPartyId) {
     const message =
       "Reclassify Run owner differs from the Email owner; reclassify each member's Emails separately.";
-    await finishReclassifyRun(db, runId, [message]);
+    await finishReclassifyRun(db, runId, [message], true);
     throw new Error(message);
   }
   return { id: runId, shortcode: created.shortcode };

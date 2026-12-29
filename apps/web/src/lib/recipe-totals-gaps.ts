@@ -103,13 +103,15 @@ const classifyLine = (unit: string | null): LineKind => {
   return "count";
 };
 
+type GapLine = Pick<RecipeTotalsGap, "lineUnit" | "lineKind">;
+
 interface GapAccumulator {
   name: string;
   ingredientShortcode: string;
   productId: string | null;
   productShortcode: string | null;
-  lineUnit: string | null;
-  lineKind: LineKind;
+  priceLine?: GapLine;
+  weightLine?: GapLine;
   products: RecipeCostingIngredient["product"];
   // `volume` is always false on the recipe path — volume isn't a totals blocker
   // for a specific line; it's a global-workbench-only signal.
@@ -162,8 +164,20 @@ const accumulateIngredientGap = (
   if (!missing.price && !missing.weight) return;
 
   const id = row.ingredient.id;
+  const lineUnit = row.amounts[0]?.unit ?? null;
+  const line = { lineUnit, lineKind: classifyLine(lineUnit) };
   const existing = byIngredientId.get(id);
   if (existing) {
+    // A weight or volume price miss requires a purchase mapping even when a
+    // count price miss could be fixed with a per-item price.
+    if (
+      missing.price &&
+      (!existing.priceLine ||
+        (existing.priceLine.lineKind === "count" && line.lineKind !== "count"))
+    ) {
+      existing.priceLine = line;
+    }
+    if (missing.weight) existing.weightLine ??= line;
     existing.missing.price ||= missing.price;
     existing.missing.weight ||= missing.weight;
     existing.missing.nutrients ||= missing.nutrients;
@@ -171,14 +185,13 @@ const accumulateIngredientGap = (
   }
 
   const products = ingMap[id]?.product ?? [];
-  const lineUnit = row.amounts[0]?.unit ?? null;
   byIngredientId.set(id, {
     name: row.ingredient.name,
     ingredientShortcode: row.ingredient.id,
     productId: products.length === 1 ? products[0]!.id : null,
     productShortcode: products.length === 1 ? products[0]!.id : null,
-    lineUnit,
-    lineKind: classifyLine(lineUnit),
+    priceLine: missing.price ? line : undefined,
+    weightLine: missing.weight ? line : undefined,
     products,
     missing,
   });
@@ -188,8 +201,16 @@ const ingredientGapFor = (
   ingredientId: string,
   acc: GapAccumulator,
 ): RecipeTotalsGap | null => {
-  const kind = classifyKind(acc);
+  const kind = classifyKind({
+    products: acc.products,
+    missing: acc.missing,
+    lineKind: acc.priceLine?.lineKind ?? "count",
+  });
   if (kind === "done" || kind === "add-volume-mapping") return null;
+  const line =
+    kind === "link-usda" || kind === "add-weight-mapping"
+      ? acc.weightLine
+      : (acc.priceLine ?? acc.weightLine);
   return {
     source: "ingredient",
     ingredientId,
@@ -197,8 +218,8 @@ const ingredientGapFor = (
     name: acc.name,
     productId: acc.productId,
     productShortcode: acc.productShortcode,
-    lineUnit: acc.lineUnit,
-    lineKind: acc.lineKind,
+    lineUnit: line?.lineUnit ?? null,
+    lineKind: line?.lineKind ?? "count",
     missing: acc.missing,
     kind,
   };
@@ -207,8 +228,7 @@ const ingredientGapFor = (
 /**
  * The shared classifier inputs — just the signals the fix decision needs, so the
  * per-recipe path (deriveRecipeTotalsGaps) and the global workbench path
- * (classifyIngredientFix) share one body. `GapAccumulator` is a structural
- * supertype, so it passes straight through.
+ * (classifyIngredientFix) share one body.
  */
 interface FixInputs {
   products: RecipeCostingIngredient["product"];

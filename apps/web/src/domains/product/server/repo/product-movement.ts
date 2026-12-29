@@ -152,29 +152,47 @@ interface DatedOwnershipFold {
   lastDate: string | null;
 }
 
+/** Preserve the decimal form of any finite quantity, down to 5e-324. */
+function exactQuantity(value: number): bigint {
+  const [coefficient, exponent = "0"] = String(value).split("e");
+  const [whole, fraction = ""] = coefficient!.split(".");
+  const scale = 324 + Number(exponent) - fraction.length;
+  return BigInt(`${whole}${fraction}`) * 10n ** BigInt(scale);
+}
+
 function foldDatedOwnership(
   markers: readonly { date: string; signedQuantity: number | null }[],
   today: string,
 ): DatedOwnershipFold {
-  const totalsByDate = new Map<string, number | null>();
+  const totalsByDate = new Map<string, bigint | null>();
   for (const marker of markers) {
     const current = totalsByDate.get(marker.date);
-    if (marker.signedQuantity === null || current === null) {
+    if (
+      marker.signedQuantity === null ||
+      !Number.isFinite(marker.signedQuantity) ||
+      current === null
+    ) {
       totalsByDate.set(marker.date, null);
     } else {
-      totalsByDate.set(marker.date, (current ?? 0) + marker.signedQuantity);
+      totalsByDate.set(
+        marker.date,
+        (current ?? 0n) + exactQuantity(marker.signedQuantity),
+      );
     }
   }
   const ordered = [...totalsByDate]
     .map(([date, signedQuantity]) => ({ date, signedQuantity }))
     .sort((left, right) => left.date.localeCompare(right.date));
   const intervals: ProductOwnershipInterval[] = [];
-  let balance = 0;
+  let balance = 0n;
   let openStart: string | null = null;
 
   const lastDate = ordered.at(-1)?.date ?? null;
   for (const marker of ordered) {
-    if (marker.signedQuantity === null || balance + marker.signedQuantity < 0) {
+    if (
+      marker.signedQuantity === null ||
+      balance + marker.signedQuantity < 0n
+    ) {
       if (openStart !== null) {
         intervals.push({ start: openStart, end: marker.date });
       }
@@ -183,8 +201,8 @@ function foldDatedOwnership(
 
     const previous = balance;
     balance += marker.signedQuantity;
-    if (previous === 0 && balance > 0) openStart = marker.date;
-    if (previous > 0 && balance === 0 && openStart !== null) {
+    if (previous === 0n && balance > 0n) openStart = marker.date;
+    if (previous > 0n && balance === 0n && openStart !== null) {
       intervals.push({ start: openStart, end: marker.date });
       openStart = null;
     }

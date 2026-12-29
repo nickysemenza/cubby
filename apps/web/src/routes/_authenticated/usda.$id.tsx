@@ -11,15 +11,18 @@ import { pageTitle } from "~/lib/page-title";
 
 export const Route = createFileRoute("/_authenticated/usda/$id")({
   loader: async ({ params, context }) => {
+    const id = Number(params.id);
+    if (/\D/.test(params.id) || !Number.isSafeInteger(id) || id <= 0) {
+      // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router notFound control flow
+      throw notFound();
+    }
     const [data] = await Promise.all([
-      context.queryClient.ensureQueryData(
-        usdaFood.detail.queryOptions({ id: parseInt(params.id, 10) }),
-      ),
+      context.queryClient.ensureQueryData(usdaFood.detail.queryOptions({ id })),
       ensureEntityMetadata(context.queryClient, "usda-food"),
     ]);
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
-    return { description: data.foodInfo.description };
+    return { id, description: data.foodInfo.description };
   },
   pendingComponent: DetailPagePending,
   pendingMs: 0,

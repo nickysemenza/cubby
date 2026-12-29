@@ -513,14 +513,16 @@ function CashFlowProjection({
     data,
     isLoading: false,
     error,
-    empty: data.months.every(
-      (month) =>
-        month.baseline.every((row) => row.amount === 0) &&
-        month.envelopes.length === 0 &&
-        month.committed === 0 &&
-        month.scenarioOutflow === 0 &&
-        month.scenarioInflow === 0,
-    ),
+    empty:
+      !data.history.months.some((month) => month.hasRecordedAmounts) &&
+      data.months.every(
+        (month) =>
+          month.baseline.every((row) => row.amount === 0) &&
+          month.envelopes.length === 0 &&
+          month.committed === 0 &&
+          month.scenarioOutflow === 0 &&
+          month.scenarioInflow === 0,
+      ),
     onRetry: () => void refetch(),
   });
 
@@ -704,7 +706,7 @@ function CashFlowProjection({
           ...(scenarioCount > 0
             ? [
                 {
-                  label: "Scenario outflow",
+                  label: "Modeled outflow",
                   context:
                     money(
                       data.totals.horizonOutflow -
@@ -938,10 +940,24 @@ function CommitmentTable({
         commitments have no modeled amount.
       </Description>
       {data.unavailableCommitmentMoves.length > 0 && (
-        <Description className="my-0">
-          {countLabel(data.unavailableCommitmentMoves.length, "move")} could not
-          be applied because the commitment is unavailable or has no amount.
-        </Description>
+        <Stack gap="xs">
+          <Description className="my-0">
+            These moves could not be applied because the commitment is
+            unavailable or has no amount.
+          </Description>
+          {data.unavailableCommitmentMoves.map((id) => (
+            <Row key={id} gap="sm" align="center">
+              <EntityRefLink entity="expense" id={id} />
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => onMove(id, null)}
+              >
+                Remove move
+              </Button>
+            </Row>
+          ))}
+        </Stack>
       )}
       {moveCount > 0 && (
         <Button size="sm" variant="outline" onClick={clearMoves}>

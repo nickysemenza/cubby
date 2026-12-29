@@ -48,11 +48,15 @@ import {
 
 export type Repair = z.output<typeof nutritionRepair>;
 type Choice = z.output<typeof repairSelection>;
+const factKeys = ["fdcId", "packageAmount", "servingGrams", "label"] as const;
+const fieldSourcesSchema = z.partialRecord(z.enum(factKeys), z.string());
+type FieldSources = z.output<typeof fieldSourcesSchema>;
 const stored = z.object({
   proposal: groupedNutritionRepair,
   stamp: z.string(),
   foodStamp: z.string().optional(),
   listingGtins: z.record(z.string(), z.string().regex(/^\d{14}$/u)).optional(),
+  fieldSources: z.record(z.string(), fieldSourcesSchema).optional(),
 });
 const stale = () =>
   createAppError(
@@ -93,6 +97,7 @@ async function inputs(
   proposal: Repair,
   usda?: FoodLookup,
   listingGtins: Record<string, string> = {},
+  fieldSources: Record<string, FieldSources> = {},
 ) {
   const q = repositoryQueries(db);
   const [ing] = await q
@@ -127,7 +132,9 @@ async function inputs(
       unitMappings: food.unitMappings.sort((a, b) => a.id.localeCompare(b.id)),
     };
   });
-  const links = proposal.products.filter((c) => c.fdcId != null);
+  const links = proposal.products
+    .filter((c) => c.fdcId != null)
+    .sort((a, b) => a.id.localeCompare(b.id));
   const matches = new Map<
     string,
     NonNullable<(typeof foods)[number]["food"]>
@@ -141,9 +148,11 @@ async function inputs(
     deliberate,
   );
   const brandedEvidence = [];
-  const verifiedBranded = links.filter((change) =>
-    change.source.startsWith(BRANDED_REVIEW_PREFIX),
-  );
+  const isVerifiedBranded = (change: ProposedProduct) =>
+    (fieldSources[change.id]?.fdcId ?? change.source).startsWith(
+      BRANDED_REVIEW_PREFIX,
+    );
+  const verifiedBranded = links.filter(isVerifiedBranded);
   const packageLabels = await (verifiedBranded.length
     ? labelEvidence(
         db,
@@ -170,7 +179,7 @@ async function inputs(
         linked != null &&
         genericReferenceId(target?.food ?? null) === linked &&
         !!summary?.brandedFoodInfo &&
-        !c.source.startsWith(BRANDED_REVIEW_PREFIX);
+        !isVerifiedBranded(c);
       if (
         !target ||
         ((target.food || linked) && !replacesReference) ||
@@ -181,7 +190,7 @@ async function inputs(
       )
         throw stale();
       const barcodes = gtins.get(target.rowId) ?? [];
-      if (c.source.startsWith(BRANDED_REVIEW_PREFIX)) {
+      if (isVerifiedBranded(c)) {
         const label = packageLabels?.get(target.rowId);
         const identity = await getProductUsdaSuggestionSource(db, target.rowId);
         if (
@@ -267,13 +276,15 @@ function hasUnitMapping(food: Food, units: readonly string[]) {
     [m.a, m.b].some((side) => units.includes(side.unit.toLowerCase())),
   );
 }
-function hasPackageWeight(food: Food) {
+export function hasPackageWeight(food: Pick<Food, "unitMappings">) {
   return food.unitMappings.some((m) => {
     const a = m.a.unit.toLowerCase();
     const b = m.b.unit.toLowerCase();
     return (
-      (COUNT_UNITS.includes(a) && MASS_UNITS.has(b)) ||
-      (COUNT_UNITS.includes(b) && MASS_UNITS.has(a))
+      m.a.value > 0 &&
+      m.b.value > 0 &&
+      ((COUNT_UNITS.includes(a) && MASS_UNITS.has(b)) ||
+        (COUNT_UNITS.includes(b) && MASS_UNITS.has(a)))
     );
   });
 }
@@ -321,7 +332,7 @@ export const COUNT_UNITS = [
   "packet",
   "container",
 ];
-function patch(food: Food, change: Repair["products"][number]) {
+function patch(food: Food, change: ProposedProduct, sources?: FieldSources) {
   if (
     (change.label &&
       (food.labelNutrition ||
@@ -339,7 +350,7 @@ function patch(food: Food, change: Repair["products"][number]) {
           {
             a: { value: 1, unit: "each" },
             b: change.packageAmount,
-            source: change.source,
+            source: sources?.packageAmount ?? change.source,
           },
         ]
       : []),
@@ -348,7 +359,7 @@ function patch(food: Food, change: Repair["products"][number]) {
           {
             a: { value: 1, unit: "serving" },
             b: { value: change.servingGrams, unit: "g" },
-            source: change.source,
+            source: sources?.servingGrams ?? change.source,
           },
         ]
       : []),
@@ -361,7 +372,7 @@ function patch(food: Food, change: Repair["products"][number]) {
             ...change.label,
             source: change.label.source?.startsWith("Package label ")
               ? change.label.source
-              : change.source,
+              : (sources?.label ?? change.source),
           },
         }
       : {}),
@@ -394,13 +405,57 @@ function proposedFacts(change: ProposedProduct) {
         }
       : undefined,
   };
-  const keys = ["fdcId", "packageAmount", "servingGrams", "label"] as const;
-  return keys.flatMap((key) => {
+  return factKeys.flatMap((key) => {
     const value = facts[key];
     return value === undefined
       ? []
       : [{ key, fingerprint: JSON.stringify([id, key, value]) }];
   });
+}
+
+function mergePendingProduct(
+  prior: ProposedProduct,
+  next: ProposedProduct,
+  priorSources: FieldSources = {},
+  hasListing: boolean,
+) {
+  const held = { change: prior, sources: priorSources };
+  const merged = { ...prior, ...next };
+  const sources: FieldSources = {};
+  const nextFacts = new Map(
+    proposedFacts(next).map(({ key, fingerprint }) => [key, fingerprint]),
+  );
+  for (const { key, fingerprint } of proposedFacts(prior)) {
+    const priorSource = priorSources[key] ?? prior.source;
+    const nextFingerprint = nextFacts.get(key);
+    if (nextFingerprint && nextFingerprint !== fingerprint) {
+      // Keep the pending review when incoming evidence competes with its facts.
+      if (hasListing || priorSource !== next.source) return held;
+      continue;
+    }
+    if (
+      key === "label" &&
+      nextFingerprint === fingerprint &&
+      next.label?.source?.startsWith("Package label ") &&
+      !hasListing
+    ) {
+      // The incoming panel was verified against the current photo above.
+      continue;
+    }
+    // Keep the original evidence when a rescan repeats or omits this fact.
+    Object.assign(merged, { [key]: prior[key] });
+    sources[key] = priorSource;
+  }
+  for (const key of nextFacts.keys()) sources[key] ??= next.source;
+  merged.source = [...new Set(Object.values(sources))].join(" · ");
+  const checked =
+    groupedNutritionRepair.shape.products.element.safeParse(merged);
+  // A label cannot be combined with a USDA link or a standalone serving.
+  if (!checked.success) return held;
+  for (const key of factKeys) {
+    if (sources[key] === checked.data.source) delete sources[key];
+  }
+  return { change: checked.data, sources };
 }
 
 export async function stageNutritionRepair(
@@ -458,22 +513,31 @@ export async function stageNutritionRepair(
     )
       return { staged: false };
     const requestedFacts = JSON.stringify(products);
+    const incomingListingGtins = listingGtins;
+    const fieldSources: Record<string, FieldSources> = {};
     if (
       openMetadata &&
       (openMetadata.foodStamp ?? openMetadata.stamp) === current.foodStamp
     ) {
       for (const prior of openMetadata.proposal.products) {
-        const next = products.find((item) => item.id === prior.id);
-        if (!next) {
+        const index = products.findIndex((item) => item.id === prior.id);
+        const next = products[index];
+        const code = openMetadata.listingGtins?.[prior.id];
+        if (code) listingGtins = { ...listingGtins, [prior.id]: code };
+        const priorSources = openMetadata.fieldSources?.[prior.id];
+        if (next) {
+          const merged = mergePendingProduct(
+            prior,
+            next,
+            priorSources,
+            Boolean(code),
+          );
+          products[index] = merged.change;
+          if (Object.keys(merged.sources).length)
+            fieldSources[prior.id] = merged.sources;
+        } else {
           products.push(prior);
-          const code = openMetadata.listingGtins?.[prior.id];
-          if (code) listingGtins = { ...listingGtins, [prior.id]: code };
-        } else if (next.source === prior.source) {
-          const merged = nutritionRepair.safeParse({
-            ...requested,
-            products: [{ ...prior, ...next }],
-          });
-          if (merged.success) Object.assign(next, merged.data.products[0]);
+          if (priorSources) fieldSources[prior.id] = priorSources;
         }
       }
     }
@@ -490,17 +554,27 @@ export async function stageNutritionRepair(
       openMetadata &&
       factKey(openMetadata.proposal) === factKey(proposal);
     const { ing, foods, stamp, foodStamp } =
-      requestedFacts !== JSON.stringify(products)
-        ? await inputs(tx, proposal, usda, listingGtins)
+      requestedFacts !== JSON.stringify(products) ||
+      Object.keys(fieldSources).length ||
+      listingGtins !== incomingListingGtins
+        ? await inputs(tx, proposal, usda, listingGtins, fieldSources)
         : current;
     if (
       proposal.products.some((change) => {
         const food = foods.find((p) => p.id === change.id);
-        return !food || !patch(food, change);
+        return !food || !patch(food, change, fieldSources[change.id]);
       })
     )
       return { staged: false };
-    if (sameOpen && openMetadata?.stamp === stamp) return { staged: false };
+    if (
+      sameOpen &&
+      openMetadata.stamp === stamp &&
+      openMetadata.proposal.products.every((prior) => {
+        const current = products.find(({ id }) => id === prior.id);
+        return prior.label?.source === current?.label?.source;
+      })
+    )
+      return { staged: false };
     const dedupeKey = sameOpen
       ? open.dedupeKey
       : clusterKey +
@@ -527,6 +601,7 @@ export async function stageNutritionRepair(
         stamp,
         foodStamp,
         ...(Object.keys(listingGtins).length ? { listingGtins } : {}),
+        ...(Object.keys(fieldSources).length ? { fieldSources } : {}),
       },
       actions: [
         {
@@ -552,8 +627,10 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
       ),
     );
   if (!row || row.clusterKey !== cluster(row.primaryShortcode)) throw stale();
-  const { proposal, stamp, listingGtins } = stored.parse(row.metadata);
-  const current = await inputs(db, proposal, usda, listingGtins);
+  const { proposal, stamp, listingGtins, fieldSources } = stored.parse(
+    row.metadata,
+  );
+  const current = await inputs(db, proposal, usda, listingGtins, fieldSources);
   if (current.stamp !== stamp || row.primaryEntityId !== current.ing.id)
     throw stale();
   const products = proposal.products.map((change) => {
@@ -578,7 +655,7 @@ async function review(db: Database, choice: Choice, usda?: FoodLookup) {
   const writes = current.foods.flatMap((food) => {
     const change = products.find((p) => p.id === food.id)?.change;
     if (!change || !chosen.has(food.id)) return [];
-    const data = patch(food, change);
+    const data = patch(food, change, fieldSources?.[change.id]);
     if (!data) throw stale();
     return [{ food, data }];
   });

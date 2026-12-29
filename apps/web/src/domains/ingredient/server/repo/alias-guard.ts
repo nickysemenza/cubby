@@ -19,7 +19,9 @@ export function detectSaltCrystalClass(text: string): SaltCrystalClass | null {
   const lower = text.trim().toLowerCase();
   if (!hasWord(lower, "salt")) return null;
   if (lower.includes("diamond crystal")) return "diamond_crystal";
-  if (lower.includes("morton")) return "morton_kosher";
+  if (hasWord(lower, "morton") && hasWord(lower, "kosher")) {
+    return "morton_kosher";
+  }
   if (
     hasWord(lower, "flaky") ||
     hasWord(lower, "flaked") ||

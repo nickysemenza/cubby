@@ -153,13 +153,14 @@ export const ProductBulkAddToInventoryDialog: FC<
 
   // Only a single product needs its valuation/default-amount preview. Bulk selections read
   // exact stock slots through the shared list, completing pages before disclosing merges.
-  const { data: preview } = useQuery({
+  const singlePreview = useQuery({
     ...productOperations.addToInventoryPreview.queryOptions({
       productId: sole?.id ?? shortcode("PRD-2222"),
       locationId,
     }),
     enabled: open && sole !== undefined,
   });
+  const preview = singlePreview.data;
   const stockEnabled =
     open && sole === undefined && locationId !== null && fields.length > 0;
   const stockPage = (pageIndex: number) =>
@@ -206,6 +207,12 @@ export const ProductBulkAddToInventoryDialog: FC<
     error: stockPages.find((page) => page.error)?.error,
     refetch: () => Promise.all(stockPages.map((page) => page.refetch())),
   };
+  const stockPreview = sole ? singlePreview : stock;
+  const checkingStock = stockPreview.isPending || stockPreview.isFetching;
+  const stockPreviewBlocked =
+    checkingStock ||
+    stockPreview.isError ||
+    (sole !== undefined && singlePreview.isPlaceholderData);
   const onHandByProductId = new Map<string, string>(
     (stock.data ?? []).map((entry) => {
       const effectiveEntryAmount = fieldValueOf(entry.fields.amount);
@@ -253,6 +260,7 @@ export const ProductBulkAddToInventoryDialog: FC<
   };
 
   const onSubmit = form.handleSubmit(async (values) => {
+    if (values.location !== locationId || stockPreviewBlocked) return;
     await addMutation.mutateAsync({
       locationId: values.location,
       items: values.items.map((item) => ({
@@ -274,20 +282,17 @@ export const ProductBulkAddToInventoryDialog: FC<
         pendingLabel: `Adding ${countLabel(fields.length, "product")}…`,
         pending: addMutation.isPending,
         disabled:
-          fields.length === 0 ||
-          (!sole &&
-            locationId !== null &&
-            (stock.isPending || stock.isFetching || stock.isError)),
+          fields.length === 0 || (locationId !== null && stockPreviewBlocked),
         onClick: onSubmit,
       }}
     >
       {/* Long product names must not push editable amounts past the viewport. */}
       <Stack gap="md" className="min-w-0">
-        {!sole && locationId && stock.isFetching && (
+        {locationId && checkingStock && !stockPreview.isError && (
           <LoadingLine align="center" label="Checking existing stock…" />
         )}
-        {!sole && stock.error && (
-          <QueryError query={stock} title="Stock preview" />
+        {locationId && stockPreview.isError && (
+          <QueryError query={stockPreview} title="Stock preview" />
         )}
 
         {overAccounted && (

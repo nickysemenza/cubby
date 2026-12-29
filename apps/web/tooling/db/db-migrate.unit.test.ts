@@ -21,7 +21,72 @@ import {
   migrateDatabase,
   pendingLockTargets,
   refreshSearchedSpend,
+  transactionalIndexStatement,
 } from "./db-migrate";
+
+it("removes only the index concurrency modifier, preserving SQL data", () => {
+  expect(transactionalIndexStatement("SELECT 'CONCURRENTLY';")).toBe(
+    "SELECT 'CONCURRENTLY';",
+  );
+  expect(
+    transactionalIndexStatement(
+      '-- cubby:outside-transaction\nCREATE UNIQUE INDEX CONCURRENTLY "CONCURRENTLY" ON t (v);',
+    ),
+  ).toBe(
+    '-- cubby:outside-transaction\nCREATE UNIQUE INDEX  "CONCURRENTLY" ON t (v);',
+  );
+  expect(
+    transactionalIndexStatement('DROP INDEX CONCURRENTLY "CONCURRENTLY";'),
+  ).toBe('DROP INDEX  "CONCURRENTLY";');
+});
+
+it("preserves quoted SQL and comments while rewriting later index statements", () => {
+  const preserved = [
+    `SELECT 'a''; DROP INDEX CONCURRENTLY literal;', "a""; DROP INDEX CONCURRENTLY identifier;";`,
+    String.raw`SELECT E'a\'; DROP INDEX CONCURRENTLY escaped;';`,
+    String.raw`SELECT E'a'
+-- continuation
+'\'; DROP INDEX CONCURRENTLY continued;';`,
+    `DO $body$ BEGIN RAISE NOTICE $$; DROP INDEX CONCURRENTLY dollar;$$; END $body$;`,
+    `/* outer /* nested */ ; DROP INDEX CONCURRENTLY comment; */`,
+    `-- ; DROP INDEX CONCURRENTLY line_comment;\r`,
+    `SELECT E'normal'\n-- apostrophe '\n;`,
+    `SELECT begin atomic FROM t;`,
+  ].join("\n");
+  const create = `CrEaTe/*a*/UNIQUE -- b\n INDEX/*c*/CONCURRENTLY/*d*/"concurrently" ON t (v);`;
+  const drop = `DROP INDEX CONCURRENTLY\tIF EXISTS "concurrently";`;
+  expect(
+    transactionalIndexStatement([preserved, create, drop].join("\n")),
+  ).toBe(
+    [
+      preserved,
+      create.replace("CONCURRENTLY", ""),
+      drop.replace("CONCURRENTLY", ""),
+    ].join("\n"),
+  );
+});
+
+it.each([
+  "CREATE INDEX concurrently$archive ON t (v);",
+  "DROP INDEX concurrentlyé;",
+  'CREATE INDEX "CONCURRENTLY" ON t (v);',
+  "CREATE INDEX existing ON t ((coalesce(v, 'CONCURRENTLY')));",
+  "REINDEX INDEX CONCURRENTLY existing;",
+])("preserves %s", (source) => {
+  expect(transactionalIndexStatement(source)).toBe(source);
+});
+
+it("recognizes the statement after a SQL-standard routine body", () => {
+  const body = `CREATE FUNCTION f(i int) RETURNS int LANGUAGE SQL BEGIN ATOMIC
+    SELECT CASE WHEN i = 1 THEN 2 ELSE 3 END;
+    SELECT begin atomic FROM t;
+    CREATE INDEX CONCURRENTLY nested_idx ON t (v);
+    SELECT 4;
+  END;`;
+  expect(
+    transactionalIndexStatement(`${body}\nDROP INDEX CONCURRENTLY old_idx;`),
+  ).toBe(`${body}\nDROP INDEX  old_idx;`);
+});
 
 // Runner failures: applying the contract past an expand boundary, skipping a
 // pending predecessor, accepting changed hashes/unknown receipts, or mutating a
@@ -144,6 +209,23 @@ it("applies every pending predecessor through the exact boundary without executi
     "SELECT 'synthetic_base';",
     "SELECT 'synthetic_expand';",
   ]);
+});
+
+it("rewrites only the modifier in the SQL sent by the migration runner", async () => {
+  const state = fixture();
+  const folder = "19700101000002_expand";
+  const path = join(state.migrationsFolder, folder, "migration.sql");
+  const insert = `INSERT INTO t (v) VALUES ('CONCURRENTLY');`;
+  const source = `${insert}\nCREATE INDEX CONCURRENTLY idx ON t (v);`;
+  writeFileSync(path, source);
+
+  await migrateDatabase(state.db, {
+    migrationsFolder: state.migrationsFolder,
+    through: folder,
+  });
+
+  expect(state.writes).toContain(`${insert}\nCREATE INDEX  idx ON t (v);`);
+  expect(readFileSync(path, "utf8")).toBe(source);
 });
 
 it.each(["55P03", "40P01"])(

@@ -45,7 +45,7 @@ import { mock } from "~/lib/test/mock-schema";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 import { Unfolded } from "~/ui/surfaces/disclosure";
 
-import { PhotoImportRunView } from "./photo-run-detail";
+import { PhotoImportRunView, PhotoRunGroupingAction } from "./photo-run-detail";
 
 installFeatures();
 await ensureEntityWebPlugin("run");
@@ -447,6 +447,34 @@ describe("PhotoImportRunView", () => {
         operations.filter((name) => name === "photoImport.startGrouping"),
       ).toHaveLength(1),
     );
+  });
+
+  it("keeps grouping disabled after a failed readiness read", async () => {
+    window.history.replaceState(null, "", "/runs/RUN-4K7M?startGrouping=1");
+    const queryKey = photoImport.review.queryKey({ runId: RUN_ID });
+    harness.queryClient.removeQueries({ queryKey });
+    const starts = vi.fn();
+    restoreDispatch = overrideOperationDispatch(async (operation) => {
+      if (operation === "photoImport.review")
+        throw new Error("Review unavailable");
+      if (operation === "photoImport.startGrouping") {
+        starts();
+        return { ok: true, data: { runId: RUN_ID, started: true } };
+      }
+      throw new Error(`Unexpected operation ${operation}`);
+    });
+
+    render(<PhotoRunGroupingAction run={{ ...run, status: "running" }} />, {
+      wrapper: harness.wrapper,
+    });
+
+    await waitFor(() =>
+      expect(harness.queryClient.getQueryState(queryKey)?.status).toBe("error"),
+    );
+    expect(
+      screen.getByRole("button", { name: "Start grouping" }),
+    ).toBeDisabled();
+    expect(starts).not.toHaveBeenCalled();
   });
 
   // Regression: a coordinator started while descriptions were still queued

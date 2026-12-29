@@ -243,10 +243,8 @@ export function listProductRuns(
 }
 
 /**
- * Idempotent device-side status for one photo-run image target
- * (`run.reportDeviceWork`). Repeating the same {run, image, state} is a
- * no-op: the report only updates the row when the state actually changes,
- * so a retried or duplicated device message never double-counts an attempt.
+ * Device work is reported per image. A merged image may have multiple
+ * memberships in one Run, each retaining its own attempt history.
  */
 export async function reportRunTargetDeviceWork(
   db: Database,
@@ -260,20 +258,28 @@ export async function reportRunTargetDeviceWork(
   const runId = await resolveOrThrow(db, "run", input.run);
   const imageId = await resolveOrThrow(db, "image", input.image);
   return withTransaction(db, async (tx) => {
-    const [target] = await tx
+    const targets = await tx
       .select({
         id: photoRunImage.id,
         deviceWorkState: photoRunImage.deviceWorkState,
-        deviceWorkAttempts: photoRunImage.deviceWorkAttempts,
       })
       .from(photoRunImage)
       .where(
         and(eq(photoRunImage.runId, runId), eq(photoRunImage.imageId, imageId)),
       )
+      .orderBy(asc(photoRunImage.id))
       .for("update");
-    if (!target)
+    if (!targets.length)
       throw new Error("This run has no photo target for that image.");
-    if (target.deviceWorkState === input.state) return { recorded: true };
+    const changedIds = targets
+      .filter(
+        (target) =>
+          target.deviceWorkState !== "completed" &&
+          target.deviceWorkState !== input.state,
+      )
+      .map((target) => target.id);
+    if (!changedIds.length) return { recorded: true };
+    const now = new Date();
     await tx
       .update(photoRunImage)
       .set({
@@ -282,12 +288,12 @@ export async function reportRunTargetDeviceWork(
           input.state === "failed" ? (input.error ?? null) : null,
         deviceWorkAttempts:
           input.state === "failed"
-            ? target.deviceWorkAttempts + 1
-            : target.deviceWorkAttempts,
-        deviceWorkUpdatedAt: new Date(),
-        updatedAt: new Date(),
+            ? sql`${photoRunImage.deviceWorkAttempts} + 1`
+            : undefined,
+        deviceWorkUpdatedAt: now,
+        updatedAt: now,
       })
-      .where(eq(photoRunImage.id, target.id));
+      .where(inArray(photoRunImage.id, changedIds));
     return { recorded: true };
   });
 }

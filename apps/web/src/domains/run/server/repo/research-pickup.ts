@@ -165,7 +165,17 @@ async function finishPickup(
           finished.map(({ runId }) => runId),
         ),
         eq(run.status, "running"),
+        isNull(run.retiredAt),
+        isNull(run.dispatchEventId),
         notDeleted(run),
+        exists(
+          database
+            .select({ runId: pickup.runId })
+            .from(pickup)
+            .where(
+              and(eq(pickup.runId, run.id), eq(pickup.userId, run.actorUserId)),
+            ),
+        ),
       ),
     );
   await recordChange(db, { kind: "source", categories: ["run"] });
@@ -355,6 +365,38 @@ export function queuePublicManualPickup(
     if (setting?.runner !== runner.fingerprint) return null;
     const target = await manualGap(tx, { shortcode });
     if (!target || !samePublicManualIdentity(target, confirmed)) return null;
+    const [pending] = await database
+      .select({
+        pickup: getTableColumns(pickup),
+        shortcode: run.shortcode,
+        owner: run.actorUserId,
+        status: run.status,
+        deletedAt: run.deletedAt,
+        retiredAt: run.retiredAt,
+        dispatchEventId: run.dispatchEventId,
+      })
+      .from(pickup)
+      .innerJoin(run, eq(run.id, pickup.runId))
+      .where(and(eq(pickup.productId, target.id), eq(pickup.status, "pending")))
+      .for("update", { of: run });
+    if (pending) {
+      const row = pending.pickup;
+      if (
+        pending.owner === row.userId &&
+        pending.status === "running" &&
+        !pending.deletedAt &&
+        !pending.retiredAt &&
+        !pending.dispatchEventId &&
+        row.productUpdatedAt === target.revision &&
+        row.brand === target.brand &&
+        row.model === target.model
+      ) {
+        return row.userId === actor.userId
+          ? runShortcode.parse(pending.shortcode)
+          : null;
+      }
+      await finishPickup(tx, eq(pickup.runId, row.runId), new Date());
+    }
     const [existing] = await database
       .select({
         userId: pickup.userId,
@@ -366,15 +408,10 @@ export function queuePublicManualPickup(
       .where(
         and(
           eq(pickup.productId, target.id),
-          or(
-            eq(pickup.status, "pending"),
-            and(
-              eq(pickup.status, "candidate"),
-              eq(pickup.productUpdatedAt, target.revision),
-              eq(pickup.brand, target.brand),
-              eq(pickup.model, target.model),
-            ),
-          ),
+          eq(pickup.status, "candidate"),
+          eq(pickup.productUpdatedAt, target.revision),
+          eq(pickup.brand, target.brand),
+          eq(pickup.model, target.model),
         ),
       )
       .orderBy(desc(pickup.createdAt))

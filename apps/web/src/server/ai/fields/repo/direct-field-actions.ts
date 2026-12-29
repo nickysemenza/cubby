@@ -19,6 +19,7 @@ import {
 } from "~/domains/purchase/server/repo/purchase-order-identity";
 import { fieldJson, valueKey } from "~/server/ai/policy/field-rules";
 import type { Database } from "~/server/db/database";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withEntityWrite, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
@@ -33,14 +34,20 @@ import { fieldWriteRevision } from "~/server/generic/audit-log/repo/field-write"
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
-  enqueueBackgroundJob,
+  enqueueBackgroundJobs,
+  type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 
 import { appendDecisions } from "./append-decisions";
 import { assignmentsInForce } from "./field-decisions";
-import { fieldPlan } from "./plan";
+import { canFillInBackground, fieldPlan } from "./plan";
 import { refreshCategoryPrecedents } from "./prediction-refresh";
-import { FIELDS_SCOPE, recordScopeKey } from "./provenance-keys";
+import {
+  decisionChannel,
+  decisionKind,
+  FIELDS_SCOPE,
+  recordScopeKey,
+} from "./provenance-keys";
 
 type Input = z.output<typeof fieldAuthorityActionInput>;
 type ProductRestore = (
@@ -61,6 +68,9 @@ const revisionInput = z.object({
   kind: z.literal("field_write_revision"),
   revision: z.string(),
 });
+// The Decision insert captures its own id for the derived drain in the same
+// transaction as the field write. Other writers' release decisions owe no job.
+const fieldFillRelease = { enqueueFieldFill: true } as const;
 const answerInput = z.object({
   kind: z.literal("answer"),
   inputHash: z.string(),
@@ -157,7 +167,13 @@ export async function applyDirectFieldAuthorityAction(
       if (plan.field.fillOnly)
         throw new Error("Cubby only fills this field; it never revises it");
       await appendDecisions(tx, actor, [
-        { channel: "assignment", kind: "release", subject, field: input.field },
+        {
+          channel: "assignment",
+          kind: "release",
+          subject,
+          field: input.field,
+          value: fieldFillRelease,
+        },
       ]);
       return empty ? "open" : "cubby";
     }
@@ -286,6 +302,9 @@ export async function applyDirectFieldAuthorityAction(
               kind: "release",
               subject,
               field: input.field,
+              ...(canFillInBackground(plan.field) && {
+                value: fieldFillRelease,
+              }),
             }
           : {
               channel: "assignment",
@@ -302,16 +321,44 @@ export async function applyDirectFieldAuthorityAction(
   const holder = await (input.entity === "product"
     ? withMoneyLock(db, write)
     : withEntityWrite(db, input.entity, write));
-  if (
-    input.action === "release" ||
-    (input.action === "clear" && holder === "open")
-  )
-    await enqueueBackgroundJob({
+  return { holder };
+}
+
+/** Publish only still-current releases that explicitly owe a field fill. */
+export async function enqueueDirectFieldFillReleases(
+  db: Database,
+  decisionIds: readonly string[],
+): Promise<void> {
+  if (!decisionIds.length) return;
+  const { rows } = await repositoryQueries(db).execute<{
+    entity: string;
+    recordId: string;
+    field: string;
+  }>(sql`
+    SELECT state."subjectType" AS entity, state."subjectKey" AS "recordId", d.field
+    FROM "Decision" d
+    JOIN "DecisionCurrentState" state
+      ON state.subject = d.subject AND state.channel = d.channel AND state.slot = d.slot
+      AND state."decisionId" = d.id
+    WHERE d.id = ANY(${uuidArrayParam(decisionIds)})
+      AND d.channel = ${decisionChannel.enum.assignment} AND d.kind = ${decisionKind.enum.release} AND d.slot = d.field
+      AND d.value = ${JSON.stringify(fieldFillRelease)}::jsonb
+  `);
+  const jobs: BackgroundJobMessage[] = [];
+  for (const { entity, recordId, field } of rows) {
+    const plan = fieldPlan(entity, field);
+    if (!plan || plan.field.scoped || !canFillInBackground(plan.field))
+      continue;
+    jobs.push({
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "field_fill",
-      entity: input.entity,
+      entity,
       recordId,
-      fields: [input.field],
+      fields: [field],
     });
-  return { holder };
+  }
+  if (jobs.length && !(await enqueueBackgroundJobs(jobs)))
+    throw new Error(
+      "Released field fills were not enqueued (background queue unavailable)",
+    );
 }

@@ -1,7 +1,12 @@
 import type { ShipmentCarrierClaim } from "@cubby/schemas/shipment-evidence";
 import { describe, expect, it } from "vite-plus/test";
 
-import { carrierClaimsConflict, readsAsCarrierName } from "./carrier-evidence";
+import {
+  carrierClaimsConflict,
+  deliveryFieldCodes,
+  readsAsCarrierName,
+  retainedCarrierClaim,
+} from "./carrier-evidence";
 
 type Explicit = Parameters<typeof carrierClaimsConflict>[0][number];
 const claim = (
@@ -114,5 +119,30 @@ describe("readsAsCarrierName", () => {
     "Monday, June 1",
   ])("drops the heading %s", (name) => {
     expect(readsAsCarrierName(name)).toBe(false);
+  });
+});
+
+describe("retained carrier attribution", () => {
+  it("uses a later bounded statement after incidental copies of the quote", () => {
+    const quote = "UPS tracking 1Z0000000000000001";
+    const statement = {
+      ...claim("1Z0000000000000001", "UPS").claim,
+      evidence: { kind: "statement", quote },
+    } as const;
+    expect(retainedCarrierClaim(statement, `Not ${quote}\n${quote}`)).toBe(
+      true,
+    );
+    expect(retainedCarrierClaim(statement, `Not ${quote}`)).toBe(false);
+  });
+
+  it("preserves competing prose that starts like a Delivery field", () => {
+    expect(
+      deliveryFieldCodes({
+        texts: ["Delivery: A1B\nDelivery: A1B Ground"],
+      }).has("A1B"),
+    ).toBe(false);
+    expect(deliveryFieldCodes({ texts: ["Delivery: A1B"] }).has("A1B")).toBe(
+      true,
+    );
   });
 });

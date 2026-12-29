@@ -66,7 +66,7 @@ import {
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
-import { generateImageKey } from "~/server/clients/s3";
+import { deleteStoredObjects, generateImageKey } from "~/server/clients/s3";
 import type { Database, DrizzleClient, DrizzleTransaction } from "~/server/db";
 import {
   databaseForTransaction,
@@ -586,9 +586,11 @@ async function verifyPhotoRunUploads(
     });
     return { staged, metadata };
   } catch (error) {
-    return withBoundStagedImages(verified, ports, async () => {
-      throw error;
-    });
+    await deleteStoredObjects(
+      verified.flatMap(({ boundKey }) => (boundKey ? [boundKey] : [])),
+      ports.deleteObject,
+    );
+    throw error;
   }
 }
 
@@ -694,6 +696,8 @@ export async function finalizePhotoRun(
         metadata: null,
       };
 
+  // Native finalize is exact-hash reuse, unlike manifest commits that can
+  // reuse an explicitly chosen near-duplicate.
   const finalizeInTransaction = () =>
     withPhotoImportTransaction(db, async (transactionDb) => {
       const imageCodes = staged.map((entry) => entry.row.shortcode);
@@ -714,7 +718,12 @@ export async function finalizePhotoRun(
               "being finalized",
           );
         }
-        return { ...entry, row: locked };
+        const detail = detailByShortcode.get(entry.row.shortcode);
+        if (!detail || detail.sha256 !== entry.integrity.sha256)
+          throw new Error(
+            `Staged photo ${entry.row.shortcode} has a different SHA-256`,
+          );
+        return { ...entry, row: locked, detail };
       });
 
       // Review and the grouping agent read a whole Run at once and stop at
@@ -776,7 +785,7 @@ export async function finalizePhotoRun(
         );
         for (const entry of lockedStaged) {
           const id = imageId.parse(entry.row.id);
-          const position = detailByShortcode.get(entry.row.shortcode)!.position;
+          const position = entry.detail.position;
           const occupiedBy = byPosition.get(position);
           if (
             (occupiedBy && occupiedBy !== id) ||
@@ -799,13 +808,12 @@ export async function finalizePhotoRun(
         .insert(photoRunImage)
         .values(
           lockedStaged.map((entry) => {
-            const detail = detailByShortcode.get(entry.row.shortcode);
             return {
               runId: run.id,
               imageId: imageId.parse(entry.row.id),
-              position: detail?.position ?? 0,
+              position: entry.detail.position,
               state: "pending" as const,
-              targetFingerprint: detail?.sha256 ?? entry.integrity.sha256,
+              targetFingerprint: entry.integrity.sha256,
             };
           }),
         )
@@ -877,6 +885,7 @@ export async function finalizePhotoRun(
   // Verified bytes were copied to server-owned keys; the commit retires the
   // staged objects, a rollback retires the copies.
   const { finalizedIds, alreadyFinalizedIds } = await withBoundStagedImages(
+    db,
     staged,
     ports,
     finalizeInTransaction,

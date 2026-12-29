@@ -132,19 +132,20 @@ public actor AuthFlow {
         }
         request.httpBody = try JSONEncoder().encode(JSONValue.object([:]))
 
+        let outcome: Result<Void, any Error>
         do {
             let (data, response) = try await send(request)
             let http = response as? HTTPURLResponse
             let status = http?.statusCode ?? 0
             guard (200..<300).contains(status) else {
-                await credentials.invalidate(for: authentication)
                 throw Self.error(for: status, body: data)
             }
-            await credentials.invalidate(for: authentication)
+            outcome = .success(())
         } catch {
-            await credentials.invalidate(for: authentication)
-            throw error
+            outcome = .failure(error)
         }
+        try await credentials.invalidate(for: authentication)
+        try outcome.get()
     }
 
     /// Reads which account this credential belongs to and keeps the id with the credential. Better
@@ -166,7 +167,7 @@ public actor AuthFlow {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { throw Self.error(for: status, body: data) }
         guard let session = try JSONDecoder().decode(SessionRead?.self, from: data) else { return }
-        await credentials.recordAccount(session.user.id, for: authentication)
+        try await credentials.recordAccount(session.user.id, for: authentication)
     }
 
     private func send(_ request: URLRequest, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (

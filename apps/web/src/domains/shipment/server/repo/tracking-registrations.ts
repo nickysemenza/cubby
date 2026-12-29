@@ -68,8 +68,8 @@ const RETRYABLE_STATUSES = [
 ] as const satisfies readonly ShipmentTrackingRegistrationStatus[];
 
 /**
- * Registrations still bound to one account connection: anything not refused
- * outright. Disconnecting the account or replacing its key releases them.
+ * Registrations whose outcome belongs to a specific account connection.
+ * Disconnecting the account or replacing its key releases them.
  */
 const CONNECTION_BOUND_STATUSES = [
   "pending",
@@ -77,6 +77,7 @@ const CONNECTION_BOUND_STATUSES = [
   "registered",
   "synced_from_provider",
   "paused_cap",
+  "rejected",
 ] as const satisfies readonly ShipmentTrackingRegistrationStatus[];
 
 /** A claim older than this belongs to a sync that died mid-call; another may take it. */
@@ -473,7 +474,7 @@ export async function recordTrackingRegistrationPause(
  * registration still bound to it (pending, uncertain, paused, registered or
  * synced) becomes `disconnected` and loses any in-flight claim, so public
  * tracking pages poll those Shipments again and a connected account (or the
- * new key's store) reconciles them afresh. With `exceptGeneration`, only rows
+ * new key's store) reconciles them afresh. Only rows
  * bound to an earlier connection are released. Returns
  * how many were released.
  */
@@ -483,7 +484,7 @@ export async function releaseTrackingRegistrationsForAccount(
     provider: TrackingApiProvider;
     ledgerPartyId: string;
     at: Date;
-    exceptGeneration?: number;
+    beforeGeneration: number;
     reason?: string;
   },
 ): Promise<number> {
@@ -506,17 +507,13 @@ export async function releaseTrackingRegistrationsForAccount(
             shipmentTrackingRegistration.status,
             CONNECTION_BOUND_STATUSES,
           ),
-          ...(input.exceptGeneration === undefined
-            ? []
-            : [
-                or(
-                  isNull(shipmentTrackingRegistration.connectionGeneration),
-                  lt(
-                    shipmentTrackingRegistration.connectionGeneration,
-                    input.exceptGeneration,
-                  ),
-                ),
-              ]),
+          or(
+            isNull(shipmentTrackingRegistration.connectionGeneration),
+            lt(
+              shipmentTrackingRegistration.connectionGeneration,
+              input.beforeGeneration,
+            ),
+          ),
         ),
       ),
     )
@@ -538,6 +535,7 @@ export async function reconcileUncertainRegistrations(
     connectionGeneration: number;
     /** Every tracking number the pull listed, as the provider spells it. */
     listed: readonly string[];
+    complete: boolean;
     at: Date;
   },
 ): Promise<{ promoted: number; released: number }> {
@@ -564,6 +562,7 @@ export async function reconcileUncertainRegistrations(
     })
     .where(lockedRegistrationIds(db, and(scope, isListed)))
     .returning({ id: shipmentTrackingRegistration.id });
+  if (!input.complete) return { promoted: promoted.length, released: 0 };
   const released = await getDb(db)
     .update(shipmentTrackingRegistration)
     .set({
@@ -873,6 +872,7 @@ async function knownAmazonShipmentIds(
       z.object({
         shipmentId: z.string(),
         packageKey: z.string(),
+        sourceKey: z.string(),
         source: z.json(),
         originalContent: z.json().nullable(),
         extractedEvidence: z.json().nullable(),
@@ -880,14 +880,13 @@ async function knownAmazonShipmentIds(
     )
     .parse(
       await getDb(db).execute(
-        sql`SELECT sp."shipmentId"::text AS "shipmentId", sp."packageKey", c.source, c."originalContent", c."extractedEvidence"
+        sql`SELECT sp."shipmentId"::text AS "shipmentId", sp."packageKey", sp."sourceKey", c.source, c."originalContent", c."extractedEvidence"
         FROM "ShipmentSourcePackage" sp
         LEFT JOIN LATERAL (
           SELECT c.source, c."originalContent", c."extractedEvidence" FROM "ShipmentSourceCapture" c
           WHERE c."sourceKey" = sp."sourceKey" ORDER BY c."createdAt" DESC LIMIT 1
         ) c ON true
-        WHERE sp."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})
-        LIMIT 500`,
+        WHERE sp."shipmentId" = ANY(${uuidArrayParam(shipmentIds)})`,
         "objects",
       ),
     );
@@ -900,7 +899,12 @@ async function knownAmazonShipmentIds(
     const ids = known.get(row.shipmentId);
     if (!ids) continue;
     const own = parcelKey.exec(row.packageKey)?.[1];
-    if (own && own !== "order") ids.add(own);
+    if (
+      own &&
+      own !== "order" &&
+      row.sourceKey.startsWith("carrier_api:parcel:")
+    )
+      ids.add(own);
     const keyed = /shipmentId[=:]([A-Za-z0-9]+)/u.exec(row.packageKey)?.[1];
     if (keyed && row.packageKey.includes(orderId)) ids.add(keyed);
     for (const linked of retainedLinks(row))
@@ -961,6 +965,19 @@ export async function amazonDeliveryShipments(
 ): Promise<AmazonShipmentRef[]> {
   const { orderId, shipmentId } = input;
   if (shipmentId) {
+    const own = z
+      .array(z.object({ id: z.string(), shortcode: z.string() }))
+      .parse(
+        await getDb(db).execute(
+          sql`SELECT DISTINCT s.id::text AS id, s.shortcode
+        FROM "ShipmentSourcePackage" sp
+        JOIN "Shipment" s ON s.id = sp."shipmentId" AND ${notDeleted("s")}
+        WHERE sp."packageKey" = ${parcelAmazonPackageKey(orderId, shipmentId)}
+          AND sp."sourceKey" LIKE 'carrier_api:parcel:%'`,
+          "objects",
+        ),
+      );
+    if (own.length) return own;
     const rows = z.array(AMAZON_PACKAGE_ROW).parse(
       await getDb(db).execute(
         sql`SELECT DISTINCT s.id::text AS id, s.shortcode, sp."packageKey", sp."sourceKey",
@@ -968,20 +985,16 @@ export async function amazonDeliveryShipments(
         FROM "ShipmentSourcePackage" sp
         JOIN "Shipment" s ON s.id = sp."shipmentId" AND ${notDeleted("s")}
         LEFT JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
-        WHERE regexp_split_to_array(lower(sp."packageKey"), '[^[:alnum:]]+') @> ARRAY[lower(${shipmentId})]::text[]
-        LIMIT 50`,
+        WHERE regexp_split_to_array(lower(sp."packageKey"), '[^[:alnum:]]+') @> ARRAY[lower(${shipmentId})]::text[]`,
         "objects",
       ),
     );
-    const own = rows.filter(
-      (row) =>
-        row.packageKey === parcelAmazonPackageKey(orderId, shipmentId) &&
-        row.sourceKey.startsWith("carrier_api:parcel:"),
-    );
-    if (own.length) return unique(own);
     const orderTokens = keyTokens(orderId);
     const linkedIds = new Set<string>();
     const keyedRows = rows.filter((row) => {
+      // The exact three-part spelling is reserved for Parcel. Other sources
+      // can only match that spelling through a retained package link.
+      if (/^amazon:[^:]+:[^:]+$/iu.test(row.packageKey)) return false;
       if (row.onOrder) return true;
       return containsTokens(keyTokens(row.packageKey), orderTokens);
     });
@@ -1002,8 +1015,7 @@ export async function amazonDeliveryShipments(
         LEFT JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
         WHERE ${notDeleted("s")}
           AND s.purpose = ${sqlEnumConstant(shipmentPurpose, "incoming")}
-          AND (s."orderId" = ${orderId} OR p."orderId" = ${orderId})
-        LIMIT 5`,
+          AND (s."orderId" = ${orderId} OR p."orderId" = ${orderId})`,
         "objects",
       ),
     );
@@ -1049,8 +1061,7 @@ async function linkedShipments(
       await getDb(db).execute(
         sql`SELECT c."sourceKey", c.source, c."originalContent", c."extractedEvidence"
         FROM "ShipmentSourceCapture" c
-        WHERE c."sourceKey" = ANY(${textArrayParam(sourceKeys)})
-        LIMIT 200`,
+        WHERE c."sourceKey" = ANY(${textArrayParam(sourceKeys)})`,
         "objects",
       ),
     );

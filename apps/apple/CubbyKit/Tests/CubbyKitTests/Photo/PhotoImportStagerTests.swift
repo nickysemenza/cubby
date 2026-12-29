@@ -41,7 +41,10 @@ private final class RequestScript: @unchecked Sendable {
             let fields = StubNetworking.operationFields(of: request)
             seen.withLock { $0.append((request.url?.path ?? "", fields)) }
             return queue.withLock { pending in
-                guard !pending.isEmpty else { return .success((500, Data("{}".utf8))) }
+                guard !pending.isEmpty else {
+                    Issue.record("Unexpected request: \(request.url?.path ?? "")")
+                    return .success((500, Data("{}".utf8)))
+                }
                 return pending.removeFirst()
             }
         }
@@ -69,7 +72,7 @@ struct PhotoImportStagerTests {
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "\(clientID).jpg")
         let analysis = PhotoLocalAnalysis(
-            id: clientID, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(clientID)",
+            id: clientID, analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
             capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
             classifications: [], recognizedText: [],
             featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
@@ -78,6 +81,46 @@ struct PhotoImportStagerTests {
             clientID: clientID, file: file, analysis: analysis, routeID: "product-self",
             sourceEntity: .product, sourceID: "PRD-0001", candidateID: "PRD-0001",
             duplicateChoice: duplicateChoice)
+    }
+
+    @Test func incompletePendingReconciliationCannotAuthorizeReplay() async throws {
+        let script = RequestScript()
+        script.push(status: 200, json: reconcileResponse(imageID: "IMG-ONE", status: "PENDING"))
+        PhotoImportStagerStub.handler.withLock { $0 = script.handler }
+        defer { PhotoImportStagerStub.handler.withLock { $0 = nil } }
+        let items = try [item(clientID: "one"), item(clientID: "two")]
+        let staged = [
+            "one": PhotoStagedImage(imageID: ImageCode("IMG-ONE"), reusedExisting: false),
+            "two": PhotoStagedImage(imageID: ImageCode("IMG-TWO"), reusedExisting: false),
+        ]
+        let payload = try PhotoImportCommitPayload.freeze(items, staged: staged, deviceID: nil)
+        var journal = PhotoImportCommitTransaction.Journal(payload: payload)
+        journal.ambiguousClientIDs = ["one", "two"]
+        let transaction = PhotoImportCommitTransaction(journal: journal, client: try makeClient())
+
+        await #expect(
+            throws: PhotoImportCommitFailure.commitOutcomeUncertain([
+                ImageCode("IMG-ONE"), ImageCode("IMG-TWO"),
+            ])
+        ) {
+            try await transaction.reconcile()
+        }
+        #expect(await transaction.journal.ambiguousClientIDs == ["one", "two"])
+        #expect(script.seen.withLock { $0.count } == 1)
+    }
+
+    @Test func aMissingDraftInALaterChunkFailsPreflight() throws {
+        let valid = try item(clientID: "first")
+        let staged = PhotoStagedImage(imageID: ImageCode("IMG-FIRST"), reusedExisting: false)
+        let payload = try PhotoImportCommitPayload.freeze([valid], staged: ["first": staged], deviceID: nil)
+        let missing = PhotoImportCommitItem(
+            clientID: "second", staged: .init(imageID: ImageCode("IMG-SECOND"), reusedExisting: false),
+            routeID: "task-new", sourceEntity: nil, sourceID: nil, destination: .create(draftID: "missing"),
+            reuseExisting: false, replaceConfirmed: false, analysis: valid.analysis)
+        let invalid = PhotoImportCommitPayload(deviceID: nil, items: payload.items + [missing], drafts: [])
+        #expect(throws: PhotoImportCommitFailure.invalidCommitPlan("missing draft:missing")) {
+            try PhotoImportCommitTransaction.validate(invalid, chunkSize: 1)
+        }
     }
 
     private func stageUploadResponse(clientID: String, imageID: String) -> String {
@@ -257,7 +300,7 @@ struct PhotoImportStagerTests {
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "c1.jpg")
         let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-c1",
+            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
             capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
             classifications: [], recognizedText: [],
             featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),
@@ -334,7 +377,7 @@ struct PhotoImportStagerTests {
             localIdentifier: "asset-1", cloudIdentifier: "cloud-1", sourceType: .userLibrary,
             pixelWidth: 3024, pixelHeight: 4032)
         let analysis = PhotoLocalAnalysis(
-            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-c1",
+            id: "c1", analyzedAt: Date(timeIntervalSince1970: 0), sha256: try file.sha256(),
             capturedAt: nil, contentType: "image/jpeg", width: 32, height: 24,
             classifications: [], recognizedText: [],
             featurePrint: PhotoFeaturePrint(revision: "1", data: Data()),

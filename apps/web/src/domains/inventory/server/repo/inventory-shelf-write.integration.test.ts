@@ -286,6 +286,30 @@ describe("Inventory shelf writes", () => {
     return { item, linked };
   }
 
+  it("preserves the original undo after setting a reminder to its saved date again", async () => {
+    const item = await stock(1);
+    await edit(item, tags({ quantity: 1, tags: [tailoring] }));
+    const change = reminder(tailoring, "2030-01-02");
+    const original = await edit(item, change);
+    const repeatedRequest = await request(item, change);
+    const repeated = await editInventoryShelf(
+      ctx.db,
+      ctx.actor,
+      repeatedRequest,
+    );
+
+    expect(repeated.version).toBe(original.version);
+    expect(
+      await editInventoryShelf(ctx.db, ctx.actor, repeatedRequest),
+    ).toEqual(repeated);
+    expect(await undo(repeated.undoToken)).toMatchObject({
+      version: original.version,
+    });
+    expect((await readCare(item))?.reminders).toHaveLength(1);
+    await undo(original.undoToken);
+    expect((await readCare(item))?.reminders).toEqual([]);
+  });
+
   it("keeps one task per tag and only detaches it when the last tagged piece is cleared", async () => {
     const item = await stock(3);
     const groups = [

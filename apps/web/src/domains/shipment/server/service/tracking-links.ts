@@ -63,12 +63,15 @@ import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 
 /**
  * Public tracking pages linked from retained Emails: unwrap and register them,
  * then poll each on its decaying schedule and record what the page states
  * through shipment evidence intake as a `tracking_page` capture.
  */
+
+const log = createLogger("shipment.tracking_links");
 
 const MAX_EMAIL_LINKS = 3;
 const MAX_CAPTURE_CHARS = 200_000;
@@ -100,7 +103,15 @@ async function registerEmailTrackingLinks(
   });
   if (!mail) return { unwrapped: [], links: [] };
   const unwrapped: Unwrapped[] = [];
-  const register: Parameters<typeof registerTrackingLinks>[1][number][] = [];
+  type Registration = Parameters<typeof registerTrackingLinks>[1][number];
+  type TrackingAnchor = Awaited<ReturnType<typeof shipmentForTrackingNumbers>>;
+  const register = new Map<
+    string,
+    {
+      portalKind: Registration["portalKind"];
+      matched: NonNullable<TrackingAnchor>[];
+    }
+  >();
   const anchor = await emailShipmentAnchor(db, emailId);
   const proofs = new Map(
     (message.signals?.resolvedTracking ?? []).map((proof) => [
@@ -160,16 +171,35 @@ async function registerEmailTrackingLinks(
         db,
         resolved.trackingNumbers,
       );
-      register.push({
-        url: resolved.finalUrl,
+      const page = register.get(resolved.finalUrl) ?? {
         portalKind: resolved.portalKind,
-        emailId,
-        shipmentId: tracked?.shipmentId ?? anchor.shipmentId,
-        purchaseId: tracked?.purchaseId ?? anchor.purchaseId,
-      });
+        matched: [],
+      };
+      if (tracked) page.matched.push(tracked);
+      register.set(resolved.finalUrl, page);
     }
   }
-  const links = await registerTrackingLinks(db, register);
+  const links = await registerTrackingLinks(
+    db,
+    [...register].map(([url, { portalKind, matched }]) => {
+      const [first] = matched;
+      return {
+        url,
+        portalKind,
+        emailId,
+        shipmentId: first
+          ? matched.every((match) => match.shipmentId === first.shipmentId)
+            ? first.shipmentId
+            : null
+          : anchor.shipmentId,
+        purchaseId: first
+          ? matched.every((match) => match.purchaseId === first.purchaseId)
+            ? first.purchaseId
+            : null
+          : anchor.purchaseId,
+      };
+    }),
+  );
   if (message.signals && proofs.size <= 50) {
     await storeResolvedTracking(
       db,
@@ -462,7 +492,7 @@ function capturingActor(actor: ActorContext): ActorContext {
 
 /**
  * Polls due links for the hourly worker, bounded by count and wall time.
- * Never throws: one failing page only reschedules that link.
+ * A failed link check leaves its schedule intact and the batch continues.
  */
 export async function pollDueTrackingLinks(
   db: Database,
@@ -475,7 +505,24 @@ export async function pollDueTrackingLinks(
   const polled: Polled[] = [];
   for (const link of due) {
     if (Date.now() > deadline) break;
-    polled.push(await pollTrackingLink(db, link, ports, now));
+    const started = Date.now();
+    try {
+      polled.push(await pollTrackingLink(db, link, ports, now));
+    } catch (error) {
+      const url = redactTrackingUrl(link.url);
+      log.warn("tracking_link_poll_failed", {
+        linkId: link.id,
+        errorName: error instanceof Error ? error.name : "Unknown",
+      });
+      polled.push({
+        url,
+        outcome: "error",
+        shipmentIds: [],
+        insertedObservations: 0,
+        durationMs: Date.now() - started,
+        detail: getErrorMessage(error).replaceAll(link.url, url).slice(0, 500),
+      });
+    }
   }
   return polled;
 }

@@ -65,16 +65,21 @@ export async function toastVendorsHoldingCharge(
   const stem = sellerStem(input.restaurantName);
   if (!stem || input.paidCents <= 0) return [];
   const day = input.orderedAt.slice(0, 10);
-  const rows = await getDb(db).execute<{
-    id: string;
-    shortcode: string;
+  const pageSize = 200;
+  const matches: ToastVendorCandidate[] = [];
+  let cursor: string | null = null;
+  type CandidateRow = ToastVendorCandidate & {
     name: string;
     aliases: string[];
-  }>(sql`
+  };
+  for (;;) {
+    const { rows }: { rows: CandidateRow[] } = await getDb(db)
+      .execute<CandidateRow>(sql`
     SELECT DISTINCT v.id, v.shortcode, v.name, v.aliases
     FROM "Purchase" p
     JOIN "Vendor" v ON v.id = p."vendorId" AND ${notDeleted("v")} AND v."systemKey" IS NULL
     WHERE ${notDeleted("p")}
+      AND ${cursor ? sql`v.id > ${cursor}::uuid` : sql`true`}
       AND p."orderId" IS NULL
       AND p.date BETWEEN ${shiftPlainDate(day, -POSTING_WINDOW_DAYS)}::date
         AND ${shiftPlainDate(day, POSTING_WINDOW_DAYS + 1)}::date
@@ -85,11 +90,19 @@ export async function toastVendorsHoldingCharge(
         SELECT sum(e."costMinor") FROM "Expense" e
         WHERE e."purchaseId" = p.id AND ${notDeleted("e")}
       ) = ${input.paidCents}
-    LIMIT 200
-  `);
-  return rows.rows
-    .filter((row) =>
-      [row.name, ...row.aliases].some((label) => sellerStem(label) === stem),
-    )
-    .map(({ id, shortcode }) => ({ id, shortcode }));
+    ORDER BY v.id
+    LIMIT ${pageSize}
+    `);
+    for (const row of rows) {
+      if (
+        [row.name, ...row.aliases].some((label) => sellerStem(label) === stem)
+      )
+        matches.push({ id: row.id, shortcode: row.shortcode });
+    }
+    // Preserve the review limit after filtering, so an unrelated charge
+    // cannot hide one of the matches.
+    if (matches.length >= pageSize || rows.length < pageSize)
+      return matches.slice(0, pageSize);
+    cursor = rows.at(-1)!.id;
+  }
 }

@@ -18,8 +18,8 @@
  *   - `open` and `navigate` wait explicitly for document readiness and surface
  *     navigation error details.
  *   - Tabs created via `open` are tracked as owned targets; `close` guards non-owned
- *     tabs unless `force: true`, and `cleanup_owned` / `shutdown` / SIGINT / SIGTERM
- *     always close every remaining owned tab before exiting.
+ *     tabs unless `force: true`. `cleanup_owned` keeps failed tabs available for
+ *     retry, and shutdown (including SIGINT / SIGTERM) attempts remaining tabs.
  *   - `extract` runs curated read-only extractors (`page_meta`, `text_snapshot`,
  *     `next_data`, `json_ld`, `order_links`) only on approved http(s) origins.
  *   - `wait-for` (and `--wait-selector` / `--wait-text` on `open` / `navigate`)
@@ -377,6 +377,13 @@ export async function createBridgeServer({
   const pageLoadWaiters = new Map(); // sessionId -> Set<() => void>
   const enabledPageSessions = new Set();
 
+  function forgetTarget(targetId) {
+    ownedTargets.delete(targetId);
+    const sessionId = sessions.get(targetId);
+    if (sessionId) enabledPageSessions.delete(sessionId);
+    sessions.delete(targetId);
+  }
+
   function notifyLoadEvent(sessionId) {
     const waiters = pageLoadWaiters.get(sessionId);
     if (!waiters) return;
@@ -464,12 +471,7 @@ export async function createBridgeServer({
           }
         } else if (msg.method === "Target.targetDestroyed") {
           const tid = msg.params?.targetId;
-          if (tid) {
-            const sid = sessions.get(tid);
-            if (sid) enabledPageSessions.delete(sid);
-            sessions.delete(tid);
-            ownedTargets.delete(tid);
-          }
+          if (tid) forgetTarget(tid);
         } else if (msg.method === "Page.loadEventFired" && msg.sessionId) {
           notifyLoadEvent(msg.sessionId);
         }
@@ -645,6 +647,26 @@ export async function createBridgeServer({
     );
   }
 
+  async function closeTarget(targetId, timeoutMs) {
+    const wasOwned = ownedTargets.has(targetId);
+    try {
+      const result = await send(
+        "Target.closeTarget",
+        { targetId },
+        undefined,
+        timeoutMs,
+      );
+      if (result?.success !== true) {
+        throw new Error(`Chrome did not close tab ${targetId}`);
+      }
+    } catch (err) {
+      // Destruction or another successful close can arrive before this reply.
+      if (wasOwned && !ownedTargets.has(targetId)) return;
+      throw err;
+    }
+    forgetTarget(targetId);
+  }
+
   async function closeOwnedTargets(timeoutMs = CLEANUP_TAB_TIMEOUT_MS) {
     const toClose = [...ownedTargets];
     if (toClose.length === 0) return { closed: [], failed: [] };
@@ -653,15 +675,9 @@ export async function createBridgeServer({
     await Promise.allSettled(
       toClose.map(async (targetId) => {
         try {
-          await send("Target.closeTarget", { targetId }, undefined, timeoutMs);
-          ownedTargets.delete(targetId);
-          const sid = sessions.get(targetId);
-          if (sid) enabledPageSessions.delete(sid);
-          sessions.delete(targetId);
+          await closeTarget(targetId, timeoutMs);
           closedIds.push(targetId);
         } catch (err) {
-          ownedTargets.delete(targetId);
-          sessions.delete(targetId);
           failed.push({
             targetId,
             error: err?.message || String(err),
@@ -830,11 +846,7 @@ export async function createBridgeServer({
           `Refusing to close non-owned tab ${targetId}; pass force: true to close a pre-existing tab.`,
         );
       }
-      await send("Target.closeTarget", { targetId }, undefined, timeoutMs);
-      ownedTargets.delete(targetId);
-      const sid = sessions.get(targetId);
-      if (sid) enabledPageSessions.delete(sid);
-      sessions.delete(targetId);
+      await closeTarget(targetId, timeoutMs);
       return { ok: true, targetId };
     },
     cleanup_owned: (_req, { timeoutMs }) => closeOwnedTargets(timeoutMs),

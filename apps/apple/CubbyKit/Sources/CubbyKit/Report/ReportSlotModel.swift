@@ -245,7 +245,7 @@ public final class ReportSlotModel: PolledReadOwner {
                 let first = ReportPresentation(
                     try await service.report(slot: slot, id: id, cursor: nil, setting: setting))
                 try Task.checkCancellation()
-                ownPresentation = laterPages.reduce(first) { $0.appending($1) }
+                ownPresentation = laterPages.reduce(first) { $0.appending($1, usingPageStatus: false) }
                 noteStatus(first.status)
                 loadFailure = nil
                 if live {

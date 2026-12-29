@@ -266,7 +266,7 @@ export function summarizeAttendance(
           ranked(
             ratings.map((set) => ({
               ...measure(set.label, set.rating, [setEvidence(set)], "decimal"),
-              key: `${set.day}/${set.label}`,
+              key: set.id,
             })),
           ),
           "Personal ratings are out of 10.",

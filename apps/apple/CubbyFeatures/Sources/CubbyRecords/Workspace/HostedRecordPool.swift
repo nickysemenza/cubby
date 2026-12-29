@@ -7,8 +7,13 @@ package protocol HostedRecordRetaining: AnyObject {
     var isDirty: Bool { get }
     var isUsable: Bool { get }
     var isWarm: Bool { get }
+    var canonicalPath: HostedRecordPath? { get }
     func setVisible(_ visible: Bool)
     func stop()
+}
+
+package extension HostedRecordRetaining {
+    var canonicalPath: HostedRecordPath? { nil }
 }
 
 /// Which hosted record web views stay alive while no screen shows them: pages covered by a pushed
@@ -18,9 +23,12 @@ package protocol HostedRecordRetaining: AnyObject {
 package final class HostedRecordPool<Host: HostedRecordRetaining> {
     package enum Source { case retained, spare, new }
 
+    @MainActor
     private struct Entry {
         let host: Host
+        /// The route the owner uses, which can still name a merged record.
         let path: HostedRecordPath
+        var canonicalPath: HostedRecordPath { host.canonicalPath ?? path }
         /// The screen it belongs to; nil for a draft whose screen is gone.
         var owner: UUID?
         var isVisible: Bool
@@ -36,15 +44,17 @@ package final class HostedRecordPool<Host: HostedRecordRetaining> {
 
     package var hiddenCount: Int { entries.count { !$0.isVisible } + (spare == nil ? 0 : 1) }
 
-    /// The web view for `owner`'s screen: the one it already has, else a hidden draft of the same
+    /// The web view for `owner`'s screen: the one it already has, else a detached draft of the same
     /// record, else the spare when it is ready, else a new one.
     package func show(_ path: HostedRecordPath, owner: UUID, make: () -> Host) -> (host: Host, source: Source)
     {
         discardUnusable()
-        for entry in entries where entry.owner == owner && entry.path != path { retire(entry.host) }
+        for entry in entries where entry.owner == owner && entry.path != path && entry.canonicalPath != path {
+            retire(entry.host)
+        }
         let kept =
             entries.firstIndex { $0.owner == owner }
-            ?? entries.firstIndex { $0.path == path && $0.host.isDirty && !$0.isVisible }
+            ?? entries.firstIndex { $0.owner == nil && $0.host.isDirty && $0.canonicalPath == path }
         let host: Host
         let source: Source
         if let kept {

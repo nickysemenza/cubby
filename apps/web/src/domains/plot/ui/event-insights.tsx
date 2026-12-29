@@ -45,6 +45,7 @@ import {
   type FestivalPhaseMetrics,
   type SleepAfterConcertsAnalysis,
   wellnessQueryWindow,
+  wellnessReportEvents,
 } from "./event-wellness";
 import {
   formatHoursMinutes,
@@ -968,16 +969,8 @@ export function EventWellness({
   dateFrom: string;
   dateTo: string;
 }) {
-  const relevantEvents = useMemo(
-    () =>
-      data.events.filter((event) =>
-        report === "sleep-after-concerts"
-          ? event.kind === "concert"
-          : event.kind === "festival",
-      ),
-    [data.events, report],
-  );
-
+  const hasReportEvents =
+    wellnessReportEvents(data.events, report, dateFrom, dateTo).length > 0;
   const window = useMemo(
     () => wellnessQueryWindow(report, dateFrom, dateTo),
     [report, dateFrom, dateTo],
@@ -1003,7 +996,7 @@ export function EventWellness({
       compare: "none",
       series,
     }),
-    enabled: relevantEvents.length > 0,
+    enabled: hasReportEvents,
   });
 
   const sleepAnalysis = useMemo(() => {
@@ -1037,7 +1030,7 @@ export function EventWellness({
     });
   }, [report, query.data, data.events, dateFrom, dateTo]);
 
-  if (relevantEvents.length === 0) {
+  if (!hasReportEvents) {
     const kindLabel =
       report === "sleep-after-concerts" ? "concerts" : "festivals";
     return (

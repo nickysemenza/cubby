@@ -289,6 +289,93 @@ describe("resolveIngredientLinesBatch", () => {
     });
   });
 
+  it("checks the exact ingredient for a different explicit form after caching", async () => {
+    const salted = {
+      id: ingId("30"),
+      shortcode: ingCode("salted"),
+      name: "salted butter",
+      aliases: [],
+    };
+    const unsalted = {
+      id: ingId("31"),
+      shortcode: ingCode("unsalted"),
+      name: "unsalted butter",
+      aliases: [],
+    };
+    const findExactIngredients = vi.fn(async () => [salted, unsalted]);
+    const makeLine = (form: "salted" | "unsalted") => {
+      const parsed = wasm.parse_ingredient("1 tbsp butter");
+      return {
+        raw: `1 tbsp ${form} butter`,
+        parsed: {
+          ...parsed,
+          items: [
+            {
+              ...parsed.items[0]!,
+              name: "butter",
+              canonical_name: "butter",
+              form,
+            },
+          ],
+        },
+      };
+    };
+    const options = {
+      db: fakeDb,
+      enableAi: false,
+      ports: basePorts({ findExactIngredients }),
+      sharedIngredientCache: new Map<string, IngredientShortcode>(),
+    };
+    const [first] = await resolveIngredientLinesBatch(
+      [makeLine("salted")],
+      options,
+    );
+    const [second] = await resolveIngredientLinesBatch(
+      [makeLine("unsalted")],
+      options,
+    );
+    expect(first).toMatchObject({ ingredientId: salted.shortcode });
+    expect(second).toMatchObject({ ingredientId: unsalted.shortcode });
+    expect(findExactIngredients).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses an ingredient found lexically for another query as a semantic candidate", async () => {
+    const candidate = {
+      id: ingId("32"),
+      shortcode: ingCode("coriander"),
+      name: "cilantro",
+      aliases: [],
+      productCount: 1,
+    };
+    const loadIngredientsByIds = vi.fn(
+      async () => new Map<IngredientId, IngredientMergeCandidate>(),
+    );
+    const lines = ["1 cup cilantro greens", "1 cup coriander leaves"].map(
+      (raw) => ({ raw, parsed: wasm.parse_ingredient(raw) }),
+    );
+    const resolved = await resolveIngredientLinesBatch(lines, {
+      db: fakeDb,
+      enableAi: true,
+      ports: basePorts({
+        findLexicalIngredients: vi.fn(
+          async (queries) => new Map([[queries[0]!, [candidate]]]),
+        ),
+        findSemanticIngredientIds: vi.fn(async (query) =>
+          /coriander/.test(query) ? [candidate.id] : [],
+        ),
+        loadIngredientsByIds,
+        runDecisionChoices: vi.fn(async (args) =>
+          args.map(() => makeDecision(0, 0.98)),
+        ),
+      }),
+    });
+    expect(resolved[1]).toMatchObject({
+      ingredientId: candidate.shortcode,
+      matchStage: "ai_merge",
+    });
+    expect(loadIngredientsByIds).not.toHaveBeenCalled();
+  });
+
   it("Stage 2: merges hybrid lexical+semantic candidates, auto-links >=0.90 with alias append, escalates 0.40..0.90 once to clef, and creates clean canonical names on <0.40 or none", async () => {
     const cilantroId = ingId("20");
     const cilantroCode = ingCode("cilantro");

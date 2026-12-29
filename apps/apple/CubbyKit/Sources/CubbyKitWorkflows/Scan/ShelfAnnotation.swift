@@ -27,9 +27,7 @@ public struct ShelfAnnotation: Sendable, Hashable {
     }
 
     static func amountText(_ amount: Amount) -> String {
-        let value =
-            amount.value.truncatingRemainder(dividingBy: 1) == 0
-            ? String(Int(amount.value)) : String(amount.value)
+        let value = Int(exactly: amount.value).map { String($0) } ?? String(amount.value)
         return "\(value) \(amount.unit)"
     }
 }

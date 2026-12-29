@@ -16,18 +16,41 @@ import type {
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { and, eq, inArray, ne, type SQL } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { and, eq, exists, inArray, ne, notExists, type SQL } from "drizzle-orm";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db";
+import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  boundTransaction,
+  databaseForTransaction,
+  withTransaction,
+  getDb,
+  withTransactionOn,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { amountFromColumns } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
-import { inventoryEntry } from "~/server/db/schema";
+import { inventoryEntry, location } from "~/server/db/schema";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
+
+import {
+  inventoryOwnershipSlotCondition,
+  type InventoryRawOwnership,
+} from "./slot";
+
+/** Hold the receive lock across the scan read and its conditional write. */
+export const withInventoryReceiveLock = <T>(
+  db: Database,
+  productId: ProductId,
+  scan: (transactionDb: Database) => Promise<T>,
+) =>
+  withTransaction(db, async (tx) => {
+    await advisoryXactLock(tx, "inventory-receive", productId);
+    return scan(databaseForTransaction(tx));
+  });
 
 /**
  * Both id forms travel together on purpose: the planner and the wire speak
@@ -43,6 +66,7 @@ export interface ProductStockRow {
   entityId: InventoryId;
   id: InventoryShortcode;
   amount: Amount;
+  ownership: InventoryRawOwnership;
   location: { entityId: LocationId; id: LocationShortcode; name: string };
 }
 
@@ -80,6 +104,10 @@ const liveStockRows = async (
       id: parseShortcodeFor("inventory", row.shortcode),
       productId: parseShortcodeFor("product", row.product.shortcode),
       amount: amountFromColumns(row),
+      ownership: {
+        ownershipMode: row.ownershipMode,
+        ownerLedgerPartyId: row.ownerLedgerPartyId,
+      },
       location: {
         entityId: row.location.id,
         id: parseShortcodeFor("location", row.location.shortcode),
@@ -126,20 +154,55 @@ export const getStockElsewhere = (db: Database, locationId: LocationId) => {
  */
 export const markInventoryEntryVerified = async (
   db: Database,
-  id: InventoryId,
+  observed: Pick<ProductStockRow, "entityId" | "location" | "ownership">,
+  productId: ProductId,
   actor: ActorContext,
-): Promise<void> =>
-  withTransaction(db, async (tx) => {
-    await tx
+): Promise<boolean> =>
+  withTransactionOn(boundTransaction(db) ?? db, async (tx) => {
+    const locationId = observed.location.entityId;
+    const other = alias(inventoryEntry, "other_scan_stock");
+    const [verified] = await tx
       .update(inventoryEntry)
       .set({ verifiedAt: new Date() })
-      .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)));
+      .where(
+        and(
+          eq(inventoryEntry.id, observed.entityId),
+          eq(inventoryEntry.productId, productId),
+          eq(inventoryEntry.locationId, locationId),
+          inventoryOwnershipSlotCondition(observed.ownership),
+          stockOnly(),
+          notDeleted(inventoryEntry),
+          exists(
+            tx
+              .select({ id: location.id })
+              .from(location)
+              .where(and(eq(location.id, locationId), notDeleted(location))),
+          ),
+          notExists(
+            tx
+              .select({ id: other.id })
+              .from(other)
+              .where(
+                and(
+                  eq(other.productId, productId),
+                  eq(other.locationId, locationId),
+                  eq(other.placement, "stock"),
+                  ne(other.id, observed.entityId),
+                  notDeleted(other),
+                ),
+              ),
+          ),
+        ),
+      )
+      .returning({ id: inventoryEntry.id });
+    if (!verified) return false;
 
     await logAuditEntry(tx, actor, {
       entityKind: "inventory",
-      entityId: id,
+      entityId: verified.id,
       action: "update",
     });
+    return true;
   });
 
 /**

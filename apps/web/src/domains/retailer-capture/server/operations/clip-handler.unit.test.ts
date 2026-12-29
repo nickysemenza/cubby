@@ -148,6 +148,25 @@ describe("order clips", () => {
     fingerprint: await receiptFingerprint(clip, "SYN-1001", ""),
   });
 
+  it.each(["itemize", "enrich"] as const)(
+    "honors auto order intent %s when the classifier sees a Product",
+    async (intent) => {
+      const p = ports({
+        ...(intent === "enrich" ? known() : {}),
+        classifyPage: vi.fn(async () => ({
+          pageKind: "product" as const,
+          confidence: 0.99,
+        })),
+      });
+      const out = await run(
+        input({ destination: "auto", intent, orderId: "SYN-1001" }),
+        p,
+      );
+      expect(out.destination).toBe("order");
+      expect(p.createProduct).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["passive", "passive"],
     ["manual", "member"],
@@ -1895,6 +1914,49 @@ describe("round 2 containment", () => {
       ).rejects.toMatchObject({ code: "invalid_payload" });
       expect(p.createProduct).not.toHaveBeenCalled();
       expect(p.attachStaged).not.toHaveBeenCalled();
+    });
+
+    it("requires an explicit create when several Products match", async () => {
+      const p = ports({
+        findProduct: vi.fn(async () => ({ kind: "ambiguous" as const })),
+      });
+      const clip = input({ destination: "product", title: "Synthetic mug" });
+      await expect(run(clip, p)).rejects.toMatchObject({ code: "conflict" });
+      expect(p.createProduct).not.toHaveBeenCalled();
+      await expect(
+        run({ ...clip, forceCreate: true }, p),
+      ).resolves.toMatchObject({
+        stage: "created",
+      });
+      expect(p.createProduct).toHaveBeenCalledTimes(1);
+    });
+
+    it("returns the saved Product if the selected photo fails after creation", async () => {
+      const winner = parseShortcodeFor("image", "IMG-BBBB");
+      const attachStaged = vi
+        .fn<ClipPorts["attachStaged"]>()
+        .mockRejectedValue(new Error("Synthetic object read failure"));
+      const p = ports({
+        pickHeroMedia: vi.fn(async () => winner),
+        attachStaged,
+      });
+      const out = await run(
+        input({
+          destination: "product",
+          title: "Synthetic mug",
+          forceCreate: true,
+          stagedMediaKeys: [winner],
+        }),
+        p,
+      );
+      expect(out).toMatchObject({
+        stage: "created",
+        entity: { shortcode: "PRD-AAAA" },
+        attachedMedia: [],
+        reviewReasons: ["product_cover_failed"],
+      });
+      expect(p.createProduct).toHaveBeenCalledTimes(1);
+      expect(attachStaged).toHaveBeenCalledTimes(1);
     });
 
     it("attaches only the Clef-flash chosen hero image when multiple staged candidates are sent", async () => {

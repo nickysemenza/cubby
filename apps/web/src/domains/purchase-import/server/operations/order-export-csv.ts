@@ -95,6 +95,7 @@ export type ParsedOrderExportRow = {
   amazonShipments?: AmazonShipment[];
   /** Canonical seller-side event identity, separate from a payout grouping ID. */
   settlementKey?: string;
+  unparsedAmounts?: [column: string, literal: string][];
   settlementDetails?: {
     type: string;
     orderId: string | null;
@@ -414,7 +415,9 @@ function ebayRows(rows: CsvRow[]) {
             : null;
     const exchangeRate = entry.get("exchange rate");
     const amounts: OrderExportAmount[] = [];
-    let invalidAmount = false;
+    const unparsedAmounts: NonNullable<
+      ParsedOrderExportRow["unparsedAmounts"]
+    > = [];
     for (const [header, label, basis] of ebayAmounts) {
       const literal = entry.get(header);
       if (!literal) continue;
@@ -424,8 +427,9 @@ function ebayRows(rows: CsvRow[]) {
         label,
       );
       if (amount) amounts.push(amount);
-      else invalidAmount = true;
+      else unparsedAmounts.push([header, literal]);
     }
+    const invalidAmount = unparsedAmounts.length > 0;
     const adjustment = /refund|fee|label|dispute|claim|charge|credit/iu.test(
       type,
     );
@@ -476,6 +480,7 @@ function ebayRows(rows: CsvRow[]) {
         items: [],
       },
       settlementKey: settlementKey ?? undefined,
+      unparsedAmounts,
       settlementDetails: {
         type,
         orderId,
@@ -549,8 +554,14 @@ export function parseOrderExport(csv: string) {
     for (const group of keys.values()) {
       if (group.length < 2) continue;
       const facts = new Set(
-        group.map(({ row, settlementDetails }) =>
-          JSON.stringify([row.date, row.amounts, settlementDetails]),
+        group.map(({ row, settlementDetails, unparsedAmounts }) =>
+          JSON.stringify([
+            row.date,
+            row.status,
+            row.amounts,
+            unparsedAmounts,
+            settlementDetails,
+          ]),
         ),
       );
       for (const [index, entry] of group.entries()) {

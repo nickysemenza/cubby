@@ -62,6 +62,7 @@ async function setup(options?: {
     } as unknown as DetailRecordOf<"recipe">,
   );
   for (const summary of options?.cooks ?? [batch]) {
+    const range = summary.mealRecipeId === olderBatch.mealRecipeId;
     client.setQueryData(
       meal.getPreparations.queryOptions({ mealId: summary.mealId }).queryKey,
       {
@@ -77,16 +78,27 @@ async function setup(options?: {
             recipe: { id: recipeId, name: "Lentil stew" },
             scale: 1,
             closedAt: options?.closedAt ?? null,
-            recipeServings: 4,
+            recipeServings: range ? 3 : 4,
+            recipeServingsUpper: range ? 5 : undefined,
+            sharedGrams: 0,
             recipeYield: { value: 800, unit: "g" },
-            yieldBasis: { kind: "recipe", lowerGrams: 800, upperGrams: 800 },
+            yieldBasis: {
+              kind: "recipe",
+              lowerGrams: range ? 750 : 800,
+              upperGrams: range ? 850 : 800,
+            },
             totals: manualFoodTotals({}),
             sourceSummary: {
-              unassignedGrams: summary.remainingGrams,
+              unassignedGrams: range ? null : 400,
               assignedShare: { status: "complete", lower: 0.5, upper: 0.5 },
             },
             warnings: [],
-            portions: [],
+            portions: [
+              {
+                amount: { value: range ? 500 : 400, unit: "g" },
+                intakeState: "planned",
+              },
+            ],
           },
         ],
       },
@@ -236,7 +248,7 @@ describe("Recipe logging", () => {
       screen.getByRole("button", { name: /Cooked Dec 13.*400 g/ }),
     ).toHaveAttribute("aria-pressed", "true");
     const older = screen.getByRole("button", {
-      name: /Cooked Dec 11.*250.*350 g.*1.*2 servings left/,
+      name: /Cooked Dec 11.*250.*350 g.*1.*2\.05 servings left/,
     });
     fireEvent.click(older);
     expect(older).toHaveAttribute("aria-pressed", "true");

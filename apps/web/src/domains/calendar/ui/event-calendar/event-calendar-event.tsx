@@ -13,9 +13,8 @@ import {
 } from "~/domains/calendar/ui/event-calendar/event-calendar-context";
 import {
   beginBlockedEventCalendarGesture,
-  markChipPress,
+  guardCalendarChipClick,
   useEventCalendarDrag,
-  wasRecentDrag,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
 import { toZoned } from "~/domains/calendar/ui/event-calendar/event-calendar-lib";
 import type {
@@ -159,12 +158,8 @@ function EventCalendarEvent<TData = unknown>({
     style: {
       "--ec-event-color": event.color ?? "var(--color-primary)",
     } as CSSProperties,
-    onPointerDownCapture: () => {
-      // suppress the trailing slot-create click if this press does not turn
-      // into a drag (e.g. a locked chip) - see markChipPress
-      markChipPress();
-    },
-    onPointerDown: (e: React.PointerEvent) => {
+    onPointerDown: (e: React.PointerEvent<HTMLElement>) => {
+      guardCalendarChipClick(e.nativeEvent, e.currentTarget);
       if (moveDisabled && interactive) {
         beginBlockedEventCalendarGesture(instance, e.nativeEvent, segment);
       } else {
@@ -173,12 +168,6 @@ function EventCalendarEvent<TData = unknown>({
     },
     onClick: (e: React.MouseEvent) => {
       e.stopPropagation();
-      if (wasRecentDrag()) {
-        // Detached triggers receive this same click. Preventing default keeps
-        // the release that ends a drag from immediately opening an inspector.
-        e.preventDefault();
-        return;
-      }
       settings.onEventClick?.(occurrence, segment, e);
     },
     className: cn(

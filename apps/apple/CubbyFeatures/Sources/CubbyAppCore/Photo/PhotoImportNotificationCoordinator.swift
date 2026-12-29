@@ -26,7 +26,10 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
     private var backgroundRegistrationKey: String?
     private var pendingResult: (entity: String?, id: String?)?
     private var registeredRuns: [String: String] = [:]
-    private var registeringRuns: Set<String> = []
+    private var attemptedRuns: Set<String> = []
+    @ObservationIgnored private var reconciliation: Task<Void, Never>?
+    @ObservationIgnored private var reconciliationPending = false
+    private var permissionDenied = false
 
     package func start(model: AppModel) {
         self.model = model
@@ -67,6 +70,7 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
     private func observeWork() {
         withObservationTracking {
             _ = model?.phase
+            _ = model?.sessionGeneration
             _ = NotificationPreferences.shared.backgroundResultsEnabled
             for flow in model?.photoImportFlows ?? [] {
                 _ = flow.session.runID
@@ -82,11 +86,57 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
     }
 
     private func reconcile() async {
-        guard !stopping, let model, model.phase == .signedIn, let deviceToken else { return }
+        guard !stopping, model?.phase == .signedIn else { return }
+        reconciliationPending = true
+        if let reconciliation {
+            await reconciliation.value
+            return
+        }
+        let task = Task { [weak self] in
+            guard let self else { return }
+            defer { reconciliation = nil }
+            while reconciliationPending && !stopping {
+                reconciliationPending = false
+                await reconcileCurrentRegistration()
+            }
+        }
+        reconciliation = task
+        await task.value
+    }
+
+    private func reconcileCurrentRegistration() async {
+        guard let model, model.phase == .signedIn else { return }
         let generation = sessionGeneration
+        let modelSession = model.sessionGeneration
+        let client = model.client
+        func isCurrent() -> Bool {
+            !stopping && generation == sessionGeneration && modelSession == model.sessionGeneration
+                && model.phase == .signedIn
+        }
+
+        let permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard isCurrent() else { return }
+        guard permission == .authorized || permission == .provisional else {
+            if permissionDenied { return }
+            permissionDenied = true
+            backgroundRegistrationKey = nil
+            registeredRuns.removeAll()
+            do {
+                _ = try await client.endDevicePush()
+            } catch {
+                if isCurrent() {
+                    permissionDenied = false
+                    Diagnostics.report(error, context: "notifications.permission")
+                }
+            }
+            return
+        }
+
+        permissionDenied = false
+        guard let deviceToken else { return }
+        let enabled = NotificationPreferences.shared.backgroundResultsEnabled
+        let key = "\(deviceToken):\(enabled)"
         do {
-            let enabled = NotificationPreferences.shared.backgroundResultsEnabled
-            let key = "\(deviceToken):\(enabled)"
             if backgroundRegistrationKey != key {
                 var input = DevicePushRegisterInput(
                     token: deviceToken, environment: .production,
@@ -95,20 +145,30 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
                 #if DEBUG
                     input.environment = .development
                 #endif
-                _ = try await model.client.registerDevicePush(input)
-                guard generation == sessionGeneration else { return }
+                _ = try await client.registerDevicePush(input)
+                guard isCurrent(), self.deviceToken == deviceToken else { return }
                 backgroundRegistrationKey = key
-                registrationError = nil
+                if NotificationPreferences.shared.backgroundResultsEnabled == enabled {
+                    registrationError = nil
+                }
             }
         } catch {
-            registrationError = error.userMessage
-            Diagnostics.report(error, context: "notifications.register")
+            guard isCurrent(), self.deviceToken == deviceToken else { return }
+            // A failed response can leave the prior write's outcome unknown. Reassert the latest
+            // preference even when it matches the last confirmed registration.
+            backgroundRegistrationKey = nil
+            if NotificationPreferences.shared.backgroundResultsEnabled == enabled {
+                registrationError = error.userMessage
+                Diagnostics.report(error, context: "notifications.register")
+            }
         }
         for flow in model.latestPhotoImportFlows {
+            guard isCurrent(), self.deviceToken == deviceToken, !reconciliationPending else { return }
             guard flow.notifyWhenReady, let runID = flow.session.runID,
-                registeredRuns[runID] != flow.liveActivityBatchID, !registeringRuns.contains(runID)
+                registeredRuns[runID] != flow.liveActivityBatchID
             else { continue }
-            registeringRuns.insert(runID)
+            let batchID = flow.liveActivityBatchID
+            attemptedRuns.insert(runID)
             do {
                 var input = PhotoRunNotificationRegisterInput(
                     runId: runID, deviceToken: deviceToken, apnsEnvironment: .production,
@@ -116,10 +176,12 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
                 #if DEBUG
                     input.apnsEnvironment = .development
                 #endif
-                _ = try await model.client.registerPhotoRunNotification(input)
-                if generation == sessionGeneration { registeredRuns[runID] = flow.liveActivityBatchID }
-            } catch { Diagnostics.report(error, context: "photos.import.notification.register") }
-            registeringRuns.remove(runID)
+                _ = try await client.registerPhotoRunNotification(input)
+                if isCurrent(), self.deviceToken == deviceToken { registeredRuns[runID] = batchID }
+            } catch {
+                guard isCurrent(), self.deviceToken == deviceToken else { return }
+                Diagnostics.report(error, context: "photos.import.notification.register")
+            }
         }
     }
 
@@ -131,45 +193,51 @@ package final class PhotoImportNotificationCoordinator: NSObject, UNUserNotifica
 
     package func refreshRegistration() async {
         guard !stopping, let model, model.phase == .signedIn else { return }
-        backgroundRegistrationKey = nil
+        let generation = sessionGeneration
+        let modelSession = model.sessionGeneration
+        await reconcile()
         let permission = await UNUserNotificationCenter.current().notificationSettings().authorizationStatus
+        guard generation == sessionGeneration, modelSession == model.sessionGeneration, !stopping else {
+            return
+        }
         if permission == .authorized || permission == .provisional {
-            await reconcile()
             NotificationSystemPermission.registerForRemoteNotifications()
-        } else {
-            do { _ = try await model.client.endDevicePush() } catch {
-                Diagnostics.report(error, context: "notifications.permission")
-            }
         }
     }
 
-    /// Forgets what this session registered, without a server call: its credential is gone. The
-    /// device token stays for the next sign-in, which registers again; the preference does too,
-    /// unless someone else signs in.
-    package func endSession() {
+    /// Stops queued writes immediately so a host switch can replace its clients before async cleanup.
+    func suspendRegistration() {
         stopping = true
         sessionGeneration += 1
+        reconciliationPending = false
+    }
+
+    /// Forgets what this session registered after its credential has gone away.
+    package func endSession() {
+        suspendRegistration()
         registrationError = nil
         pendingResult = nil
         backgroundRegistrationKey = nil
         registeredRuns.removeAll()
+        attemptedRuns.removeAll()
+        permissionDenied = false
     }
 
-    /// Sign-out and server change. Everything local is cleared before the first request, so a slow
-    /// answer never undoes the next session's registration.
+    /// Sign-out and server change. Drain an already-issued request before ending its registration.
     package func stop(client: CubbyClient) async {
-        let runs = Array(registeredRuns.keys)
+        let runs = attemptedRuns
         endSession()
+        let generation = sessionGeneration
         deviceToken = nil
         NotificationPreferences.shared.backgroundResultsEnabled = false
         NotificationSystemPermission.unregisterForRemoteNotifications()
+        await reconciliation?.value
+        guard generation == sessionGeneration, stopping else { return }
         do { _ = try await client.endDevicePush() } catch {
             Diagnostics.report(error, context: "notifications.end")
         }
-        let generation = sessionGeneration
         for runID in runs {
-            // The session ended meanwhile, and this client would now speak for the next one.
-            guard generation == sessionGeneration else { return }
+            guard generation == sessionGeneration, stopping else { return }
             do { _ = try await client.endPhotoRunNotification(.init(runId: runID)) } catch {
                 Diagnostics.report(error, context: "photos.import.notification.end")
             }

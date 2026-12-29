@@ -43,6 +43,9 @@ public actor PendingMessageIntakeStore {
     }
 
     private let fileURL: URL
+    public enum StoreError: Error { case flushInProgress }
+
+    private var flushing = false
     private var loaded = false
     private var items: [PendingMessageIntake] = []
 
@@ -80,6 +83,9 @@ public actor PendingMessageIntakeStore {
         now: Date = .now,
         send: @Sendable (PendingMessageIntake) async throws -> Void
     ) async throws -> FlushResult {
+        guard !flushing else { throw StoreError.flushInProgress }
+        flushing = true
+        defer { flushing = false }
         try loadIfNeeded()
         var result = FlushResult()
         let before = items.count
@@ -114,10 +120,13 @@ public actor PendingMessageIntakeStore {
         guard !loaded else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        // An unreadable file only loses queued texts; the automation keeps working.
-        items =
-            (try? AtomicCodableReplayFile.load(
-                [PendingMessageIntake].self, from: fileURL, decoder: decoder)) ?? []
+        do {
+            items = try decoder.decode([PendingMessageIntake].self, from: Data(contentsOf: fileURL))
+        } catch let error as NSError
+            where error.domain == NSCocoaErrorDomain && error.code == NSFileReadNoSuchFileError
+        {
+            items = []
+        }
         loaded = true
     }
 

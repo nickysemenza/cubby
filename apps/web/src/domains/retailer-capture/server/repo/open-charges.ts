@@ -15,6 +15,7 @@ import {
 } from "drizzle-orm";
 
 import { productLinkHeld } from "~/domains/expense/server/repo/product-link-hold";
+import { liveSettlementAllocationWhere } from "~/domains/purchase/server/repo/settlement-predicates";
 import { formatPlainDate } from "~/lib/date-format";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database } from "~/server/db";
@@ -24,6 +25,8 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   decisionCurrentState,
   expense,
+  financialTransaction,
+  financialTransactionAllocation,
   purchase,
   run,
 } from "~/server/db/schema";
@@ -99,9 +102,12 @@ export async function openCharges(db: Database, where: SQL | undefined) {
         notDeleted(expense),
         sql`(SELECT count(*) FROM "Expense" line
           WHERE line."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("line")}) = 1`,
-        sql`(SELECT array_agg(paid."amountMinor") FROM "FinancialTransactionAllocation" paid
-          WHERE paid."purchaseId" = ${outer(purchase.id)} AND ${notDeleted("paid")})
-          = ARRAY[${outer(expense.cost)}]`,
+        sql`(SELECT array_agg(${financialTransactionAllocation.amountMinor})
+          FROM ${financialTransactionAllocation}
+          JOIN ${financialTransaction}
+            ON ${financialTransaction.id} = ${financialTransactionAllocation.transactionId}
+          WHERE ${financialTransactionAllocation.purchaseId} = ${outer(purchase.id)}
+            AND ${liveSettlementAllocationWhere}) = ARRAY[${outer(expense.cost)}]`,
       ),
     )
     .orderBy(desc(purchase.date), purchase.id);

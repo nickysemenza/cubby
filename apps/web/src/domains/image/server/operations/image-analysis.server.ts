@@ -5,9 +5,10 @@ import type { LocalPhotoAnalysis } from "~/domains/photo-import/photo-import.con
 import {
   getImportImageRows,
   getLocalImageAnalysis,
+  lockImportImageRows,
   persistLocalImageAnalysis,
 } from "~/domains/photo-import/server/repo/photo-import";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { photoRunImage } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { createAppError } from "~/server/errors/app-error";
@@ -33,35 +34,37 @@ export async function recordImageAnalysis(
   id: string,
   analysis: LocalPhotoAnalysis,
 ): Promise<{ saved: boolean }> {
-  const [row] = await getImportImageRows(context.db, [id]);
-  if (!row || row.status !== "UPLOADED" || row.sha256 !== analysis.sha256) {
-    throw createAppError(
-      "IMAGE_PRECONDITION_FAILED",
-      `Image ${id} is not eligible for a local-analysis backfill`,
+  return withTransactionDatabase(context.db, async (tx) => {
+    const [row] = await lockImportImageRows(tx, [id]);
+    if (!row || row.status !== "UPLOADED" || row.sha256 !== analysis.sha256) {
+      throw createAppError(
+        "IMAGE_PRECONDITION_FAILED",
+        `Image ${id} is not eligible for a local-analysis backfill`,
+      );
+    }
+    await persistLocalImageAnalysis(
+      tx,
+      row.id,
+      analysis,
+      analysis.analysisVersion,
+      analysis.sha256,
     );
-  }
-  await persistLocalImageAnalysis(
-    context.db,
-    row.id,
-    analysis,
-    analysis.analysisVersion,
-    analysis.sha256,
-  );
-  // The device just finished processing this photo: reflect that on any
-  // photo membership still tracking it, regardless of which run reported queued
-  // or running earlier — `localAnalysisReady` reads this state instead of
-  // inferring completion from AiAnalysis existing.
-  await getDb(context.db)
-    .update(photoRunImage)
-    .set({ deviceWorkState: "completed", deviceWorkUpdatedAt: new Date() })
-    .where(
-      and(
-        eq(photoRunImage.imageId, imageId.parse(row.id)),
-        or(
-          isNull(photoRunImage.deviceWorkState),
-          ne(photoRunImage.deviceWorkState, "completed"),
+    // The device just finished processing this photo: reflect that on any
+    // photo membership still tracking it, regardless of which run reported queued
+    // or running earlier — `localAnalysisReady` reads this state instead of
+    // inferring completion from AiAnalysis existing.
+    await getDb(tx)
+      .update(photoRunImage)
+      .set({ deviceWorkState: "completed", deviceWorkUpdatedAt: new Date() })
+      .where(
+        and(
+          eq(photoRunImage.imageId, imageId.parse(row.id)),
+          or(
+            isNull(photoRunImage.deviceWorkState),
+            ne(photoRunImage.deviceWorkState, "completed"),
+          ),
         ),
-      ),
-    );
-  return { saved: true };
+      );
+    return { saved: true };
+  });
 }

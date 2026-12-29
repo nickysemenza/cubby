@@ -68,13 +68,20 @@ import {
   financialAccount,
   financialTransaction,
   financialTransactionAllocation,
+  outingSet,
+  outingSetArtist,
   purchase,
   qualitySnapshot,
   shipment,
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
-import { image } from "~/server/generated/entity-table-definitions.gen";
+import {
+  artist,
+  image,
+  outing,
+  place,
+} from "~/server/generated/entity-table-definitions.gen";
 import { ingredient } from "~/server/generated/identity-storage-tables.gen";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { buildEntityReport } from "~/server/generic/entity-report/repo";
@@ -114,6 +121,7 @@ import { ledgerCorroborates } from "./clip-vendor";
 import { matchProduct } from "./context-lookup";
 import { printedReceipt } from "./printed-receipt.fixtures";
 import { addRecipeCover } from "./recipe-cover";
+import { attachStagedMediaBatch } from "./staged-media";
 
 const ORIGIN = "https://cubby.example.test";
 const SHOP_HOST = "shop.example.test";
@@ -180,7 +188,7 @@ describe("Browser Companion guards", () => {
     });
     const endpoint = bookingCaptureHandlers(
       db,
-      { read: printedReceiptReader },
+      { read: printedReceiptReader, classifyPage: async () => null },
       {
         authenticateSession: async (req) => {
           const m = /^session=(.+)$/u.exec(req.headers.get("cookie") ?? "");
@@ -1908,6 +1916,110 @@ describe("Browser Companion guards", () => {
       entity: { kind: "purchase", shortcode: initialPurchase.shortcode },
     });
     expect(await readSettledState()).toEqual(afterFirstClip);
+  });
+
+  it("creates a captured outing with its new venue and performer", async () => {
+    const { db, first, endpoint } = await setup();
+    const title = "Synthetic Quartet Night";
+    const response = await first.post(endpoint.clip, "/api/capture/clip", {
+      destination: "outing",
+      pageUrl: "https://events.example.test/quartet-night",
+      title,
+      jsonLd: [
+        {
+          "@type": "MusicEvent",
+          name: title,
+          startDate: "2026-08-14",
+          location: { name: "Synthetic Stage" },
+          performer: [{ name: "Synthetic Quartet" }],
+        },
+      ],
+    });
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      stage: "created",
+      entity: { kind: "outing", title },
+    });
+    const saved = await repositoryQueries(db)
+      .select({ venue: place.name, performer: artist.name })
+      .from(outing)
+      .innerJoin(place, eq(place.id, outing.placeId))
+      .innerJoin(outingSet, eq(outingSet.outingId, outing.id))
+      .innerJoin(outingSetArtist, eq(outingSetArtist.outingSetId, outingSet.id))
+      .innerJoin(artist, eq(artist.id, outingSetArtist.artistId))
+      .where(eq(outing.name, title));
+    expect(saved).toEqual([
+      { venue: "Synthetic Stage", performer: "Synthetic Quartet" },
+    ]);
+  });
+
+  it("rolls back the target write and first attachment when a later reservation fails", async () => {
+    const { db, actor, first, endpoint } = await setup();
+    const objects = memoryBucket();
+    const target = await first.ownPurchase("SYN-ATTACHMENT");
+    const out = await first.post(
+      endpoint.mediaUpload,
+      "/api/capture/media-upload",
+      {
+        files: [
+          {
+            filename: "synthetic.png",
+            contentType: "image/png",
+            byteLength: ONE_PIXEL_PNG.byteLength,
+          },
+        ],
+      },
+    );
+    expect(out.status).toBe(200);
+    const { stagedMediaKey: uploadId } = (out.body as BrowserMediaUploadOut)
+      .uploads[0]!;
+    const q = repositoryQueries(db);
+    const [staged] = await q
+      .select({ key: image.key })
+      .from(image)
+      .where(eq(image.shortcode, uploadId));
+    objects.set(staged!.key, new Uint8Array(ONE_PIXEL_PNG));
+    const attachment = {
+      entityKind: "purchase" as const,
+      entityId: target.shortcode,
+      uploadId,
+      sourcePageUrl: "https://shop.example.test/synthetic",
+    };
+    const before = await q
+      .select({ date: purchase.date })
+      .from(purchase)
+      .where(eq(purchase.id, target.id));
+    await expect(
+      attachStagedMediaBatch(
+        db,
+        first.grant,
+        actor,
+        [attachment, attachment],
+        async (tx) => {
+          await repositoryQueries(tx)
+            .update(purchase)
+            .set({ date: "2026-08-17" })
+            .where(eq(purchase.id, target.id));
+        },
+      ),
+    ).rejects.toMatchObject({ code: "conflict" });
+    expect(
+      await q
+        .select({ date: purchase.date })
+        .from(purchase)
+        .where(eq(purchase.id, target.id)),
+    ).toEqual(before);
+    expect(
+      await q
+        .select({ id: entityAttachment.id })
+        .from(entityAttachment)
+        .where(eq(entityAttachment.entityId, target.id)),
+    ).toEqual([]);
+    const reservations = await q
+      .select({ consumedAt: browserMediaReservation.consumedAt })
+      .from(browserMediaReservation);
+    expect(reservations).toEqual([{ consumedAt: null }]);
+    expect([...objects.keys()]).toEqual([staged!.key]);
   });
 
   it("keeps browser uploads out of generic attaches and stages each at its own key", async () => {

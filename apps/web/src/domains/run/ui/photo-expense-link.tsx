@@ -36,20 +36,17 @@ export function ExpenseLinkReview({
       search,
     }),
   );
-  const [review, setReview] = useState<Awaited<
-    ReturnType<typeof purchaseImport.prepareReconciliation.call>
-  > | null>(null);
   const preview = useMutation({
     mutationFn: (
       input: Parameters<typeof purchaseImport.prepareReconciliation.call>[0],
     ) => purchaseImport.prepareReconciliation.call(input),
-    onSuccess: setReview,
     onError: (error) => showErrorToast(error),
   });
+  const review = preview.data;
   const link = useMutation({
     ...purchaseImport.commitAcceptedReconciliation.mutationOptions(),
     onSuccess: () => {
-      setReview(null);
+      preview.reset();
       toast.success("Existing Expense linked to Product");
       void invalidateOperationTags(queryClient, ripple.runOnly);
     },
@@ -206,7 +203,7 @@ export function ExpenseLinkReview({
             >
               Confirm reviewed link
             </Button>
-            <Button variant="outline" onClick={() => setReview(null)}>
+            <Button variant="outline" onClick={() => preview.reset()}>
               Cancel
             </Button>
           </Row>

@@ -242,7 +242,7 @@ extension EntityDescriptor {
     /// filter's excluded values (`excludeParam`), leaving include values alone; the no-value
     /// section adds `noValueKey`, which excludes the No value predicate's rows. Include and
     /// exclude share one "Include sub-…" mode, set to the section's own scope; a section whose
-    /// scope differs from existing include values cannot hide without changing them. Nil for a
+    /// scope differs from existing include or exclude values cannot hide without changing them. Nil for a
     /// nested section, a bucketed dimension, a filter without `excludeParam` (or, for the
     /// no-value section, without No value), and a level section its filter cannot scope.
     public func hiding(
@@ -264,9 +264,9 @@ extension EntityDescriptor {
             return next
         }
         if let subtreeParam = filter.subtreeParam {
-            let included = (state[name] ?? []).filter { !Self.filterSentinels.contains($0) }
+            let scopedValues = ((state[name] ?? []) + excluded).filter { !Self.filterSentinels.contains($0) }
             let includesSubtree = state[subtreeParam] != ["false"]
-            if !included.isEmpty && includesSubtree != section.subtree { return nil }
+            if !scopedValues.isEmpty && includesSubtree != section.subtree { return nil }
             if section.subtree {
                 next.remove(subtreeParam)
             } else {

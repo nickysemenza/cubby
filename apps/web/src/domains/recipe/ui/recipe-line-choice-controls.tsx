@@ -154,14 +154,17 @@ function buildOptionChips(
       isActive,
       isDefaultBadge: isActive && resolved.decisionSource === "recipe_default",
       onSelect: () => {
-        applyLinePatch({
-          optionIndex:
-            subDefault.subRecipeId && subDefault.defaultOptionIdx === index
-              ? undefined
-              : optionIndex,
-          substituteIngredientId: undefined,
-          subRecipeMode: undefined,
-        });
+        applyLinePatch(
+          {
+            optionIndex:
+              subDefault.subRecipeId && subDefault.defaultOptionIdx === index
+                ? undefined
+                : optionIndex,
+            substituteIngredientId: undefined,
+            subRecipeMode: undefined,
+          },
+          true,
+        );
       },
     });
   });

@@ -13,7 +13,7 @@ const ALERT_MINOR = 50_000n;
 /** Twin charges sit at most this many days apart. */
 const TWIN_WINDOW_DAYS = 1;
 /** A duplicate Purchase sits at most this many days from its settled twin. */
-const PURCHASE_WINDOW_DAYS = 2;
+export const PURCHASE_WINDOW_DAYS = 2;
 /** Purchases under `$50` are never surfaced as NeedsYou review questions. */
 export const DUPLICATE_PURCHASE_FLOOR_MINOR = 5_000n;
 
@@ -227,6 +227,12 @@ export function findTwinTransactionConvergenceActions(input: {
     const ranked = [...cluster].sort(compareKeeper);
     const keeperCount = Math.max(1, maxSingleSnapshotCount);
     const keepers = ranked.slice(0, keeperCount);
+    const mergeGroups = new Map(
+      keepers.map((keeper) => [
+        keeper.id,
+        { snapshots: snapshotsOf(keeper), members: [keeper] },
+      ]),
+    );
     for (const loser of ranked.slice(keeperCount)) {
       const loserSnapshots = snapshotsOf(loser);
       const byDistance = [...keepers].sort(
@@ -235,25 +241,36 @@ export function findTwinTransactionConvergenceActions(input: {
             Math.abs(plainDateDaysBetween(right.date, loser.date)) ||
           compareKeeper(left, right),
       );
+      const compatible = byDistance.filter((candidate) => {
+        const group = mergeGroups.get(candidate.id)!;
+        return (
+          (group.members.length === 1 ||
+            disjoint(group.snapshots, loserSnapshots)) &&
+          group.members.every(
+            (member) =>
+              !input.distinctPairs.has(
+                identityPairKey("financialTransaction", member.id, loser.id),
+              ) && !shareCoveredPurchase(member, loser),
+          )
+        );
+      });
       const keeper =
-        byDistance.find((candidate) =>
-          disjoint(snapshotsOf(candidate), loserSnapshots),
-        ) ?? keepers[0]!;
-      if (
-        input.distinctPairs.has(
-          identityPairKey("financialTransaction", keeper.id, loser.id),
-        ) ||
-        shareCoveredPurchase(keeper, loser)
-      ) {
-        continue;
-      }
-      const keeperSnapshots = snapshotsOf(keeper);
+        compatible.find((candidate) =>
+          disjoint(mergeGroups.get(candidate.id)!.snapshots, loserSnapshots),
+        ) ?? compatible[0];
+      if (!keeper) continue;
+      const group = mergeGroups.get(keeper.id)!;
+      const keeperSnapshots = group.snapshots;
       const autoMerge =
         loser.allocations.length === 0 &&
         loser.proofTier !== "member_pinned" &&
         keeperSnapshots.size > 0 &&
         loserSnapshots.size > 0 &&
         disjoint(keeperSnapshots, loserSnapshots);
+      if (autoMerge) {
+        group.members.push(loser);
+        for (const snapshot of loserSnapshots) group.snapshots.add(snapshot);
+      }
       actions.push(
         autoMerge
           ? { kind: "auto_merge", keeperId: keeper.id, loserId: loser.id }

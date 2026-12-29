@@ -326,6 +326,61 @@ describe("nutrition repair review", () => {
     expect(preview.products).toHaveLength(21);
     expect(preview.coverage.after.total).toBe(21);
   });
+  it("discovers the next package after the first twenty were dismissed", async () => {
+    const ing = await insertFieldsFixture(ctx.db, "ingredient", {
+      name: "Dry pasta",
+    });
+    const products = [];
+    for (let index = 0; index < 21; index++) {
+      const item = await insertFieldsFixture(ctx.db, "product", {
+        name: "Pasta bag 500 g",
+        ingredientId: ing.id,
+      });
+      products.push({
+        id: parseShortcodeFor("product", item.shortcode),
+        source: "Printed package size",
+        packageAmount: { value: 500, unit: "g" as const },
+      });
+    }
+    products.sort((left, right) => left.id.localeCompare(right.id));
+    const ingredientId = parseShortcodeFor("ingredient", ing.shortcode);
+    const clusterKey = "nutrition-repair:" + ingredientId;
+    await stageNutritionRepair(ctx.db, {
+      ingredientId,
+      products: products.slice(0, 20),
+    });
+    const prior = await readNeedsYouQuestions(ctx.db, { clusterKey });
+    await markNeedsYouAnswered(ctx.db, {
+      id: prior.items[0]!.id,
+      actionId: "dismiss",
+      userId: ctx.actor.userId,
+    });
+    const meal = await insertFieldsFixture(ctx.db, "meal", {
+      date: shiftPlainDate(createIntakeClock().today, -2),
+    });
+    const eater = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Example",
+      kind: "member",
+    });
+    await insertAndReturn(ctx.db, mealFoodEntry, {
+      mealId: meal.id,
+      ledgerPartyId: eater.id,
+      ingredientId: ing.id,
+      sourceKind: "ingredient",
+      amountValue: 50,
+      amountUnit: "g",
+    });
+    expect(await discoverNutritionRepairs(ctx.db, usda)).toEqual({
+      considered: 21,
+      staged: 1,
+    });
+    const open = await readNeedsYouQuestions(ctx.db, { clusterKey });
+    const preview = await previewNutritionRepair(ctx.db, {
+      questionId: open.items[0]!.id,
+    });
+    expect(preview.products.map(({ id }) => id)).toEqual([products[20]!.id]);
+    expect((await discoverNutritionRepairs(ctx.db, usda)).staged).toBe(0);
+  });
   it("keeps a bag separate from a sibling with known nutrition", async () => {
     const ing = await createIngredientFixture(
       ctx.db,
@@ -337,10 +392,10 @@ describe("nutrition repair review", () => {
       makeProductInput({ name: "Grains bag", ingredientId: ing.id }),
       ctx.actor,
     );
-    await createProductFixture(
+    const volume = await createProductFixture(
       ctx.db,
       makeProductInput({
-        name: "Loose grains",
+        name: "Loose grains jar",
         ingredientId: ing.id,
         unitMappings: [
           {
@@ -357,6 +412,21 @@ describe("nutrition repair review", () => {
       }),
       ctx.actor,
     );
+    await renameFixtureRaw(
+      ctx.db,
+      "product",
+      volume.entityId,
+      "Loose grains jar 350 g",
+    );
+    const catalog = await previewNutritionCatalogPage(ctx.db, {
+      ...usda,
+      suggestForProduct: async () => ({ candidates: [] }),
+    });
+    const entry = catalog.ingredients[0]?.products.find(
+      ({ id }) => id === volume.id,
+    );
+    expect(entry?.gaps).toContain("Missing package weight conversion");
+    expect(entry?.change).toBeUndefined();
     await stageNutritionRepair(ctx.db, {
       ingredientId: ing.id,
       products: [
@@ -580,6 +650,18 @@ describe("nutrition repair review", () => {
     ).toBe(false);
     expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(true);
     expect(await stageCapturedLabel(ctx.db, item.id, [listing])).toBe(false);
+    expect(
+      await stageNutritionRepair(ctx.db, {
+        ingredientId: ing.id,
+        products: [
+          {
+            id: item.id,
+            source: "Printed net weight",
+            packageAmount: { value: 350, unit: "g" },
+          },
+        ],
+      }),
+    ).toEqual({ staged: true });
     const list = await readNeedsYouQuestions(ctx.db, {
       clusterKey: "nutrition-repair:" + ing.id,
     });
@@ -591,6 +673,7 @@ describe("nutrition repair review", () => {
       change: {
         source: expect.stringContaining("Oats, salt"),
         label: { servingGrams: 35, nutrients: { kcal: 120 } },
+        packageAmount: { value: 350, unit: "g" },
       },
     });
     await expect(
@@ -810,6 +893,68 @@ describe("nutrition repair review", () => {
       questionId: result.items[0]!.id,
     });
     expect(preview.products).toHaveLength(2);
+  });
+  it("keeps independently sourced pending fields and holds conflicting evidence", async () => {
+    const ing = await createIngredientFixture(
+      ctx.db,
+      { name: "Grains" },
+      ctx.actor,
+    );
+    const { id } = await createProductFixture(
+      ctx.db,
+      makeProductInput({ name: "Grains bag", ingredientId: ing.id }),
+      ctx.actor,
+    );
+    const stage = (
+      change: Omit<
+        Parameters<typeof stageNutritionRepair>[1]["products"][number],
+        "id"
+      >,
+    ) =>
+      stageNutritionRepair(ctx.db, {
+        ingredientId: ing.id,
+        products: [{ id, ...change }],
+      });
+    const packageAmount = { value: 500, unit: "g" as const };
+    const weightSource = "Printed net weight";
+    const labelSource = "Measured nutrition panel";
+    const label = { source: null, servingGrams: 30, nutrients: { kcal: 120 } };
+    const current = async () => {
+      const result = await readNeedsYouQuestions(ctx.db, {
+        clusterKey: "nutrition-repair:" + ing.id,
+      });
+      expect(result.items).toHaveLength(1);
+      return result.items[0]!.id;
+    };
+    expect((await stage({ source: weightSource, packageAmount })).staged).toBe(
+      true,
+    );
+    const original = await current();
+    expect((await stage({ source: labelSource, label })).staged).toBe(true);
+    const questionId = await current();
+    expect(questionId).not.toBe(original);
+    const preview = await previewNutritionRepair(ctx.db, { questionId });
+    expect(preview.products[0]?.change).toMatchObject({ packageAmount, label });
+    expect(preview.products[0]?.change.source).toContain(weightSource);
+    expect(preview.products[0]?.change.source).toContain(labelSource);
+    expect(
+      (
+        await stage({
+          source: "Different package claim",
+          packageAmount: { ...packageAmount, value: 750 },
+        })
+      ).staged,
+    ).toBe(false);
+    expect(await current()).toBe(questionId);
+    await approveNutritionRepair(ctx.db, ctx.actor, {
+      questionId,
+      revision: preview.revision,
+    });
+    const [saved] = await loadStoredNutritionProducts(ctx.db, {
+      ingredientIds: [ing.entityId],
+    });
+    expect(saved?.unitMappings[0]).toMatchObject({ source: weightSource });
+    expect(saved?.labelNutrition).toMatchObject({ source: labelSource });
   });
   it("keeps a dismissal for the same facts and asks again only for a changed package", async () => {
     const { ing, questionId, products, request } = await setup();

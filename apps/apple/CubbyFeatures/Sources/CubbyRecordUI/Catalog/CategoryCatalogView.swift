@@ -75,6 +75,7 @@ package struct CategoryCatalogView: View {
     package var body: some View {
         content
             .task(id: loadKey) {
+                guard !Task.isCancelled else { return }
                 if loadedKey == loadKey, catalogLoad.value != nil, catalogLoad.failure == nil { return }
                 let sameCategory =
                     loadedKey?.host == loadKey.host && loadedKey?.categoryId == loadKey.categoryId
@@ -237,11 +238,15 @@ package struct CategoryCatalogView: View {
     }
 
     private func refresh() async {
+        guard !Task.isCancelled, loadedKey == loadKey else { return }
+        let key = loadKey
+        let generation = catalogLoad.generation + 1
         let client = appModel.client
         let targetID = categoryId
         await catalogLoad.refresh {
             try await client.productCatalog(.init(categoryId: targetID))
         }
+        guard !Task.isCancelled, loadedKey == key, catalogLoad.generation == generation else { return }
         if catalogLoad.value != nil || catalogLoad.failure != nil {
             onLoadState?(
                 .resolved(

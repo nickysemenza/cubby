@@ -452,7 +452,7 @@ describe("CookbookExtractionWorker", () => {
 
     expect(fake.isTerminated()).toBe(true);
     await expect(pending).rejects.toThrow("user cancelled");
-    await expect(client.cancel()).rejects.toThrow("Cookbook worker is closed");
+    await expect(client.cancel()).rejects.toThrow("user cancelled");
 
     const fake2 = createFakeWorkerPort();
     const client2 = new CookbookExtractionWorker(fake2.port);

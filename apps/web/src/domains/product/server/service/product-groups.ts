@@ -31,6 +31,7 @@ import {
   heldWith,
   joinColorTwins,
   keysForSplit,
+  MAX_CANDIDATES,
   nameWords,
   placeOne,
   settleAround,
@@ -146,7 +147,9 @@ async function answerSet(
   runId: RunId | null,
   ports: ProductGroupPorts,
 ): Promise<Answered> {
-  if (set.length < 2) return unanswered;
+  // The planner keeps a large member-held component together. Its
+  // corrections still settle locally, without asking the model to split it.
+  if (set.length < 2 || set.length > MAX_CANDIDATES) return unanswered;
   const { split, answerHash } = await ports.split(db, set, runId);
   const ids = set.map((row) => row.id);
   const answered: Answered = {
@@ -558,7 +561,11 @@ export async function regroupProducts(
     MODEL_CONCURRENCY,
     async (set) => {
       try {
-        if (set.length > 1 && Date.now() > deadline)
+        if (
+          set.length > 1 &&
+          set.length <= MAX_CANDIDATES &&
+          Date.now() > deadline
+        )
           throw new Error("This call ran out of time to ask. Run it again.");
         answers.set(set, await answerSet(db, set, runId, ports));
       } catch (error) {

@@ -1,6 +1,7 @@
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { and, asc, eq } from "drizzle-orm";
 
+import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
@@ -19,7 +20,12 @@ export async function listProductStock(db: Database, productId: ProductId) {
     .from(inventoryEntry)
     .innerJoin(location, eq(location.id, inventoryEntry.locationId))
     .where(
-      and(eq(inventoryEntry.productId, productId), notDeleted(inventoryEntry)),
+      and(
+        eq(inventoryEntry.productId, productId),
+        stockOnly(),
+        notDeleted(inventoryEntry),
+        notDeleted(location),
+      ),
     )
     .orderBy(asc(inventoryEntry.createdAt));
 }

@@ -13,6 +13,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { withMoneyScope } from "~/server/db/money-lock";
+import { constraintViolation } from "~/server/errors/app-error";
 
 import {
   verifySessionStatement,
@@ -48,7 +49,11 @@ export async function recordSourceTransactionRecords(
       // reads can filter by `accountId` in SQL instead of re-matching rows.
       const accounts = await loadLiveEnrichedAccounts(transaction);
       const plan = planSourceIntake(input, prepared, { ...loaded, accounts });
-      if (dryRun) return plan.receipt;
+      if (dryRun) {
+        const refusal = plan.writes.find((write) => write.kind === "refuse");
+        if (refusal) return constraintViolation(refusal.message);
+        return plan.receipt;
+      }
       const receipt = await applySourceIntake(tx, actor, plan);
       if (
         plan.writes.some((write) => write.kind === "complete_batch") &&

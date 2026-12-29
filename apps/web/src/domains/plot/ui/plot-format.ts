@@ -268,19 +268,17 @@ export function downloadPlotCsv(
     ...data.series.map((s) => `${s.label} (${plotCsvUnitLabel(s.unit)})`),
   ];
   const rows = data.buckets.map((bucket, idx) => [
-    bucket.key,
-    bucket.start,
-    bucket.end,
+    ...[bucket.key, bucket.start, bucket.end].map(escapeCsvCell),
     ...data.series.map((s) => {
       const val = s.values[idx];
-      if (val === null || val === undefined) return "";
+      if (val == null || !Number.isFinite(val)) return "";
       // oxlint-disable-next-line cubby/no-raw-to-fixed -- machine-readable CSV export decimal
       if (s.unit === "currency_cents") return (val / 100).toFixed(2);
       return String(val);
     }),
   ]);
-  const csv = [header, ...rows]
-    .map((line) => line.map(escapeCsvCell).join(","))
+  const csv = [header.map(escapeCsvCell), ...rows]
+    .map((line) => line.join(","))
     .join("\n");
   const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
   const url = URL.createObjectURL(blob);

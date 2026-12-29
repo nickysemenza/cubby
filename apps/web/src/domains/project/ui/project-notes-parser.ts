@@ -23,7 +23,7 @@ export interface ParsedProjectNotes {
 }
 
 const QUOTE_LINE = /^ {0,3}>/;
-const FENCE = /^ {0,3}(```|~~~)/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const DECISION_HEAD =
   /^(?:\*\*|__)?decision(?:\s*[([]([^)\]]*)[)\]])?\s*(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\s*/i;
 const COST_DELTA = /(?:^|[\s(])([+\-−–])\s?\$\s?(\d[\d,]*(?:\.\d{1,2})?)/;
@@ -55,30 +55,66 @@ function parseDecision(lines: readonly string[], index: number) {
 
 /** Split decision blockquotes out of a Project's markdown notes. */
 export function parseProjectNotes(markdown: string): ParsedProjectNotes {
-  const lines = markdown.split(/\r?\n/);
+  const lines = markdown.split(/(?<=\n)/);
   const kept: string[] = [];
   const decisions: ProjectDecision[] = [];
-  let fenced = false;
+  let fence: string | undefined;
+  let removed = false;
+  const lineText = (line: string) => line.replace(/\r?\n$/, "");
+  const blank = (line: string | undefined) =>
+    line !== undefined && /^\s*$/.test(line);
+
   for (let at = 0; at < lines.length;) {
-    const line = lines[at] ?? "";
-    if (FENCE.test(line)) fenced = !fenced;
-    if (fenced || !QUOTE_LINE.test(line)) {
+    const line = lines[at]!;
+    const marker = FENCE.exec(lineText(line));
+    if (fence || marker) {
+      if (fence) {
+        if (
+          marker?.[1] &&
+          marker[1][0] === fence[0] &&
+          marker[1].length >= fence.length &&
+          !marker[2]?.trim()
+        )
+          fence = undefined;
+      } else if (marker?.[1]?.[0] === "~" || !marker?.[2]?.includes("`")) {
+        fence = marker?.[1];
+      }
       kept.push(line);
+      at += 1;
+      removed = false;
+      continue;
+    }
+
+    if (!QUOTE_LINE.test(line)) {
+      if (!(
+        removed &&
+        blank(line) &&
+        (kept.length === 0 || blank(kept.at(-1)))
+      )) {
+        kept.push(line);
+      }
+      if (!blank(line)) removed = false;
       at += 1;
       continue;
     }
+
     const quote: string[] = [];
-    while (at < lines.length && QUOTE_LINE.test(lines[at] ?? "")) {
-      quote.push(lines[at] ?? "");
+    while (at < lines.length && QUOTE_LINE.test(lines[at]!)) {
+      quote.push(lines[at]!);
       at += 1;
     }
-    const decision = parseDecision(quote, decisions.length);
-    if (decision) decisions.push(decision);
-    else kept.push(...quote);
+    const decision = parseDecision(quote.map(lineText), decisions.length);
+    if (decision) {
+      decisions.push(decision);
+      removed = true;
+    } else {
+      kept.push(...quote);
+      removed = false;
+    }
   }
-  const body = kept
-    .join("\n")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-  return { body, decisions };
+  // Blank separators saved just before a removed final quote are outside the body.
+  if (removed) {
+    while (blank(kept.at(-1))) kept.pop();
+  }
+  return { body: kept.join(""), decisions };
 }

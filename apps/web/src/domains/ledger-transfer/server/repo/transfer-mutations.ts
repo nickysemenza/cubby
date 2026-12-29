@@ -2,12 +2,11 @@ import type { ActorContext } from "@cubby/schemas/context";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 
-import { updateBankTransactions } from "~/domains/financial-transaction/server/repo/bank-mutations";
 import {
   moneyPatchSql,
   type MoneyPatch,
 } from "~/domains/financial-transaction/server/repo/money-patches";
-import { isTransferPairKind } from "~/domains/ledger-transfer/server/policy/transfer-kind";
+import { classifyTransferLegs } from "~/domains/ledger-transfer/server/repo/match-transfer-pair";
 import {
   dismissNeedsYouByDedupeKey,
   dismissNeedsYouByDedupeKeys,
@@ -148,23 +147,6 @@ export function assertTransferLegs(
     );
 }
 
-async function classifyLegs(
-  db: Database,
-  legs: readonly BankRow[],
-  actor: ActorContext,
-) {
-  await updateBankTransactions(
-    db,
-    legs
-      .filter((row) => !isTransferPairKind(row.kind))
-      .map((row) => ({
-        id: row.id,
-        values: { kind: "account_transfer" },
-      })),
-    actor,
-  );
-}
-
 export async function createTransferEvent(
   db: Database,
   values: Pick<
@@ -181,7 +163,7 @@ export async function createTransferEvent(
     );
     const legs = await loadTransferLegs(tx, ids, []);
     assertTransferLegs(legs, new Set(ids).size, values);
-    await classifyLegs(tx, legs, actor);
+    await classifyTransferLegs(tx, legs, actor);
 
     const created = await repositoryTransaction(tx, async (innerTx) =>
       insertPayloadWithIdentity(innerTx, ledgerTransfer, "ledgerTransfer", {
@@ -258,7 +240,7 @@ export async function writeTransferEvents(
   edits: readonly TransferEventEdit[],
   actor: ActorContext,
 ) {
-  await classifyLegs(
+  await classifyTransferLegs(
     db,
     edits.flatMap(({ legs }) => legs?.admitted ?? []),
     actor,
@@ -268,7 +250,8 @@ export async function writeTransferEvents(
   const detach: MoneyPatch[] = [];
   const attach: MoneyPatch[] = [];
   const audits: AuditEntryInput[] = [];
-  const detachedPairs: Array<{ subject: string; other: string }> = [];
+  const detachedPairs = new Map<string, { subject: string; other: string }>();
+  const dismissedKeys = new Set<string>();
   for (const { current, values, legs } of edits) {
     const entries = Object.entries(values).filter(
       ([, value]) => value !== undefined,
@@ -297,10 +280,8 @@ export async function writeTransferEvents(
 
     const next = new Set(legs.admitted.map((leg) => leg.id));
     const existing = new Set(legs.existing.map((leg) => leg.id));
-    const detachedLegs: BankRow[] = [];
     for (const leg of legs.existing) {
       if (next.has(leg.id)) continue;
-      detachedLegs.push(leg);
       detach.push({
         id: leg.id,
         values: { ledgerTransferId: null, updatedAt: now },
@@ -309,16 +290,22 @@ export async function writeTransferEvents(
     }
     // Remember when a leg is explicitly removed from a transfer so automatic
     // one-sided transfer completion does not silently re-attach it later.
-    for (const removed of detachedLegs) {
-      for (const kept of legs.admitted) {
-        if (removed.id === kept.id) continue;
-        if (removed.amount > 0n === kept.amount > 0n) continue;
-        const [subject, other] = [
-          `financialTransaction:${removed.id}`,
-          `financialTransaction:${kept.id}`,
-        ].sort();
-        detachedPairs.push({ subject: subject!, other: other! });
-      }
+    const outflow = legs.existing.find((leg) => leg.amount > 0n);
+    const inflow = legs.existing.find((leg) => leg.amount < 0n);
+    if (outflow && inflow && (!next.has(outflow.id) || !next.has(inflow.id))) {
+      const [subject, other] = [outflow.id, inflow.id]
+        .sort()
+        .map((id) => `financialTransaction:${id}`);
+      detachedPairs.set(`${subject}|${other}`, {
+        subject: subject!,
+        other: other!,
+      });
+    }
+    if (
+      legs.admitted.length === 2 &&
+      legs.admitted.some((leg) => !existing.has(leg.id))
+    ) {
+      dismissedKeys.add(`duplicate:transfer:${[...next].sort().join("|")}`);
     }
     for (const leg of legs.admitted) {
       if (existing.has(leg.id)) continue;
@@ -327,6 +314,7 @@ export async function writeTransferEvents(
         values: { ledgerTransferId: current.id, updatedAt: now },
       });
       audits.push(attachmentAudit(leg, current.id));
+      dismissedKeys.add(`duplicate:transfer:${leg.id}`);
     }
   }
 
@@ -338,7 +326,7 @@ export async function writeTransferEvents(
     await q.execute(moneyPatchSql(financialTransaction, detach));
   if (attach.length)
     await q.execute(moneyPatchSql(financialTransaction, attach));
-  if (detachedPairs.length) {
+  if (detachedPairs.size) {
     const actorKind: "system" | "agent" | "member" =
       actor.channel === "system"
         ? "system"
@@ -346,7 +334,7 @@ export async function writeTransferEvents(
           ? "agent"
           : "member";
     await q.insert(decision).values(
-      detachedPairs.map(({ subject, other }) => ({
+      [...detachedPairs.values()].map(({ subject, other }) => ({
         channel: "identity" as const,
         subject,
         slot: other,
@@ -360,11 +348,8 @@ export async function writeTransferEvents(
     );
   }
   await logAuditEntries(db, actor, audits);
-  if (attach.length)
-    await dismissNeedsYouByDedupeKeys(
-      db,
-      attach.map(({ id }) => `duplicate:transfer:${id}`),
-    );
+  if (dismissedKeys.size)
+    await dismissNeedsYouByDedupeKeys(db, [...dismissedKeys]);
 }
 
 function attachmentAudit(

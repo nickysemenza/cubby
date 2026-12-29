@@ -191,7 +191,7 @@ impl ProductGraphs {
         target: MeasureKind,
     ) -> Option<ResolvedConversion> {
         resolve_with_fallback(amounts, |amount| {
-            self.resolve_amount(amount, qualifier, target.clone())
+            self.resolve_amount(amount, qualifier, target.clone(), true)
                 .ok()
                 .flatten()
         })
@@ -311,6 +311,7 @@ impl ProductGraphs {
         amount: &Measure,
         qualifier: Option<DensityQualifier>,
         target: MeasureKind,
+        bridge_container: bool,
     ) -> Result<Option<ResolvedConversion>, AmbiguousPackage> {
         let direct = self.resolve_direct(amount, qualifier, target.clone())?;
         if direct.is_some() {
@@ -319,7 +320,10 @@ impl ProductGraphs {
         let unit = amount.unit().to_str();
         // Keep implicit container->each bridging under `priced_each`'s ambiguity
         // guard instead of matching the shared identity `each -> each` route.
-        if target == MeasureKind::Other("each".to_string()) || !self.can_bridge_container(&unit) {
+        if !bridge_container
+            || target == MeasureKind::Other("each".to_string())
+            || !self.can_bridge_container(&unit)
+        {
             return Ok(None);
         }
         let each = as_each_measure(amount);
@@ -335,7 +339,7 @@ impl ProductGraphs {
         amount: &Measure,
         qualifier: Option<DensityQualifier>,
     ) -> Result<Option<Measure>, AmbiguousPackage> {
-        self.resolve_amount(amount, qualifier, MeasureKind::Weight)
+        self.resolve_amount(amount, qualifier, MeasureKind::Weight, true)
             .map(|value| value.map(|resolved| resolved.measure))
     }
 
@@ -444,7 +448,11 @@ impl ProductGraphs {
                 })
             })
             .min_by(|left, right| left.measure.value().total_cmp(&right.measure.value()));
-        let edge = self.resolve(amounts, qualifier, MeasureKind::Money);
+        let edge = resolve_with_fallback(amounts, |amount| {
+            self.resolve_amount(amount, qualifier, MeasureKind::Money, bridge_container)
+                .ok()
+                .flatten()
+        });
         match (scalar, edge) {
             (Some(s), Some(e)) => Some(if e.measure.value() < s.measure.value() {
                 e
@@ -485,6 +493,45 @@ mod tests {
             unit_mappings: mappings,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn stored_price_requires_permission_for_an_implicit_container_bridge() {
+        let each_priced = product(
+            "small",
+            vec![unit_mapping(1.0, "each", 2.0, "dollar")],
+            None,
+        );
+        let graphs = ProductGraphs::new([&each_priced]);
+        let can = [Measure::new("can", 1.0)];
+        assert!(
+            graphs
+                .cheapest_money_bridging(&[None], &can, None, false)
+                .is_none()
+        );
+        assert_eq!(
+            graphs
+                .cheapest_money_bridging(&[None], &can, None, true)
+                .unwrap()
+                .measure
+                .value(),
+            2.0
+        );
+
+        let can_priced = product(
+            "explicit",
+            vec![unit_mapping(1.0, "can", 3.0, "dollar")],
+            None,
+        );
+        let graphs = ProductGraphs::new([&can_priced]);
+        assert_eq!(
+            graphs
+                .cheapest_money_bridging(&[None], &can, None, false)
+                .unwrap()
+                .measure
+                .value(),
+            3.0
+        );
     }
 
     #[test]

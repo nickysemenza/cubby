@@ -4,6 +4,7 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   boundTransaction,
   parentTransactionDatabase,
+  withTransaction,
 } from "~/server/db/helpers/core";
 
 /**
@@ -69,17 +70,13 @@ export function deferEmailStateReconcile(
 
 /**
  * Run a gated writer's `work` joined to its enclosing Gmail publication, or
- * in its own `open` boundary elsewhere.
+ * in its own transaction elsewhere.
  */
 export async function joinGmailPublication<T>(
   db: Database,
   work: (tx: DrizzleTransaction) => Promise<T>,
-  open: (
-    db: Database,
-    work: (tx: DrizzleTransaction) => Promise<T>,
-  ) => Promise<T>,
 ): Promise<T> {
   const tx = gmailPublicationTransaction(db);
-  if (!tx) return open(db, work);
+  if (!tx) return withTransaction(db, work);
   return work(tx);
 }

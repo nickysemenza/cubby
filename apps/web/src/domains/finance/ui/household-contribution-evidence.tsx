@@ -6,6 +6,7 @@ import type {
   HouseholdContributionTermEvidenceOut,
   HouseholdContributionTransferEvidenceRowOut,
 } from "@cubby/schemas/household-contribution";
+import { formatRangeBounds } from "@cubby/schemas/values/filter";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
@@ -608,6 +609,7 @@ export function PartyEquationBreakdown({
             search={{
               fromPartyId: row.party.id,
               toPartyId: row.party.id,
+              date: formatRangeBounds(since ?? undefined, asOf),
               view: "table",
             }}
             className="font-medium text-link hover:underline"

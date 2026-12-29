@@ -454,7 +454,9 @@ export async function updateSourceTransactionRecords(
       .from(
         "externalIds" in selector
           ? observationIdentities
-          : sourceObservationFactsFrom,
+          : selector.filter.matchState !== undefined
+            ? sourceObservationFrom
+            : sourceObservationFactsFrom,
       )
       .where(selectorConditions(selector));
     let accountId;

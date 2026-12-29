@@ -318,7 +318,7 @@ export async function undoInventoryShelf(
         reminderRevision = restored.reminderRevision;
       if (restored?.archivedLink) archivedLinks.push(restored.archivedLink);
     }
-    if (!plan.correction) {
+    if (!plan.correction && !plan.noOp) {
       await saveInventoryShelfCare(
         transactionDb,
         id,
@@ -363,17 +363,18 @@ export async function undoInventoryShelf(
       fingerprint,
       result: reminderRevision ? { ...result, reminderRevision } : result,
     });
-    await recordChange(tx, {
-      kind: "source",
-      categories: [
-        "inventory",
-        ...(plan.correction || plan.exit ? ["product" as const] : []),
-        ...(plan.exit ? ["expense" as const] : []),
-        ...(plan.reminders.some(({ kind }) => kind !== "detached")
-          ? ["task" as const]
-          : []),
-      ],
-    });
+    if (!plan.noOp)
+      await recordChange(tx, {
+        kind: "source",
+        categories: [
+          "inventory",
+          ...(plan.correction || plan.exit ? ["product" as const] : []),
+          ...(plan.exit ? ["expense" as const] : []),
+          ...(plan.reminders.some(({ kind }) => kind !== "detached")
+            ? ["task" as const]
+            : []),
+        ],
+      });
     return result;
   });
 }

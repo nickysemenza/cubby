@@ -186,30 +186,33 @@ export function useEntityPhotoCapture<E extends GalleryEntity>(
         data: { pendingImageIds: [init.imageId] },
       } as GalleryUpdateVariables<E>);
 
+      if (!asCover) {
+        invalidate();
+        return init.imageId;
+      }
+
       // The write returns a bounded receipt. Gallery expansion is a separate read.
       const images = await readImages(entity, String(id));
       const newCode = images.at(-1)?.id;
       if (!newCode)
         throw new Error("The saved gallery contains no attached image");
 
-      if (asCover) {
-        // Order off the server's own post-attach list rather than a
-        // caller-held snapshot. A stale or filtered list would omit ids, and
-        // an omitted id keeps its old sortOrder — on legacy rows that all sit
-        // at `0` it would then TIE the new cover at 0, and the relation's
-        // `createdAt` tiebreak hands the cover back to the older photo.
-        const otherIds = images
-          .map((img) => img.id)
-          .filter((id) => id !== newCode);
-        if (otherIds.length > 0) {
-          // SAFETY: see the `pendingImageIds` assertion above — same generic
-          // update payload, this time the `imageOrder` write field every
-          // gallery entity accepts.
-          await updateEntity.mutateAsync({
-            id,
-            data: { imageOrder: [newCode, ...otherIds] },
-          } as GalleryUpdateVariables<E>);
-        }
+      // Order off the server's own post-attach list rather than a
+      // caller-held snapshot. A stale or filtered list would omit ids, and
+      // an omitted id keeps its old sortOrder — on legacy rows that all sit
+      // at `0` it would then TIE the new cover at 0, and the relation's
+      // `createdAt` tiebreak hands the cover back to the older photo.
+      const otherIds = images
+        .map((img) => img.id)
+        .filter((id) => id !== newCode);
+      if (otherIds.length > 0) {
+        // SAFETY: see the `pendingImageIds` assertion above — same generic
+        // update payload, this time the `imageOrder` write field every
+        // gallery entity accepts.
+        await updateEntity.mutateAsync({
+          id,
+          data: { imageOrder: [newCode, ...otherIds] },
+        } as GalleryUpdateVariables<E>);
       }
 
       invalidate();

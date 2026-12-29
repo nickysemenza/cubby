@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 import HTTPTypes
 import Synchronization
@@ -73,7 +74,9 @@ package struct OperationHTTPClient: Sendable {
                 let envelope = try JSONSerialization.jsonObject(
                     with: data, options: [.fragmentsAllowed])
                     as? [String: Any],
-                envelope["ok"] as? Bool == true,
+                let ok = envelope["ok"] as? NSNumber,
+                CFGetTypeID(ok) == CFBooleanGetTypeID(),
+                ok.boolValue,
                 let value = envelope["data"]
             else {
                 throw DecodingError.dataCorrupted(

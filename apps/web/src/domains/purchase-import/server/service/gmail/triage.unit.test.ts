@@ -19,7 +19,11 @@ import {
 } from "./email-html.fixtures";
 import { routeGmailMessage } from "./triage";
 import { productionMailTriage } from "./triage-model";
-import { collectUncertainMail } from "./uncertain-mail";
+import {
+  classifyIsolatedGmail,
+  collectUncertainMail,
+  uncertainMailEvidence,
+} from "./uncertain-mail";
 import { decideUncertainMail } from "./uncertain-mail-decision";
 
 const part = (body: string, mimeType = "text/plain"): GmailMessagePart => ({
@@ -381,8 +385,10 @@ describe("transient Gmail triage", () => {
       const { content } = await route(message(body), "uncertain");
       expect(withinGate(content)).toBe(true);
       expect(Buffer.byteLength(content)).toBeGreaterThan(20_000);
-      expect(content).not.toContain("�");
-      expect(JSON.parse(content).bodyComplete).toBe(false);
+      const view = JSON.parse(content);
+      expect(view.body.isWellFormed()).toBe(true);
+      expect(view.bodyEnd.isWellFormed()).toBe(true);
+      expect(view.bodyComplete).toBe(false);
     },
   );
 
@@ -455,8 +461,11 @@ describe("transient Gmail triage", () => {
       ),
     );
     expect(withinGate(content)).toBe(true);
-    expect(content).not.toContain("�");
-    expect(JSON.parse(content).htmlEvidenceComplete).toBe(false);
+    const view = JSON.parse(content);
+    expect(view.htmlEvidenceComplete).toBe(false);
+    expect(JSON.stringify(view.htmlEvidence)).not.toMatch(
+      /\\u[dD][89a-fA-F][a-fA-F0-9]{2}/u,
+    );
     expect(decision).toMatchObject({
       classification: "unrelated",
       stage: "decision",
@@ -562,4 +571,80 @@ it("admits one ordered roster of undecided originals after exact exits", async (
     { messageId: "first", checksum },
     { messageId: "last", checksum },
   ]);
+});
+
+it("keeps distinct subject and plain evidence beside an HTML alternative", () => {
+  const raw: GmailMessage = {
+    id: "synthetic-alternatives",
+    payload: {
+      mimeType: "multipart/alternative",
+      headers: [{ name: "Subject", value: "Your order is confirmed" }],
+      parts: [
+        part("Payment reference is SYNTHETIC-42"),
+        part("<p>Thank you for visiting.</p>", "text/html"),
+      ],
+    },
+  };
+  const evidence = uncertainMailEvidence(
+    raw,
+    normalizeMessage("synthetic-mailbox", raw),
+  );
+  expect(evidence?.text).toContain("Your order is confirmed");
+  expect(evidence?.text).toContain("Payment reference is SYNTHETIC-42");
+  expect(evidence?.text).toContain("Thank you for visiting.");
+});
+
+it("bounds isolated evidence and never lets a clipped view decide unrelated", async () => {
+  const raw = message(`${"Reading material ".repeat(2_000)}Order confirmed`);
+  const normalized = normalizeMessage("synthetic-mailbox", raw);
+  const evidence = uncertainMailEvidence(raw, normalized);
+  expect(evidence?.unavailableEvidence).toBe(true);
+  expect(Buffer.byteLength(evidence?.text ?? "")).toBeLessThanOrEqual(24_000);
+  expect(evidence?.text).not.toContain("Order confirmed");
+  const decide = vi.fn(async () => ({
+    disposition: "classified" as const,
+    relevance: "unrelated" as const,
+    kind: "other" as const,
+    evidence: [],
+  }));
+  const result = await classifyIsolatedGmail(
+    raw,
+    normalized,
+    {
+      messageId: raw.id,
+      checksum: "a".repeat(64),
+    },
+    decide,
+  );
+  expect(decide).toHaveBeenCalled();
+  expect(result.classification).toBe("uncertain");
+});
+
+it("flags a dropped MIME alternative and bounds attachment labels", () => {
+  const raw: GmailMessage = {
+    id: "synthetic-omissions",
+    payload: {
+      mimeType: "multipart/mixed",
+      parts: [
+        part("A readable notice"),
+        part("Order confirmed"),
+        { ...part("bytes", "application/pdf"), filename: "i".repeat(25_000) },
+      ],
+    },
+  };
+  const normalized = normalizeMessage("synthetic-mailbox", raw);
+  const evidence = uncertainMailEvidence(raw, normalized);
+  expect(evidence?.text).toContain("A readable notice");
+  expect(Buffer.byteLength(evidence?.text ?? "")).toBeLessThanOrEqual(24_000);
+  expect(evidence?.unavailableEvidence).toBe(true);
+  const withoutAttachment: GmailMessage = {
+    ...raw,
+    payload: { ...raw.payload, parts: raw.payload?.parts?.slice(0, -1) },
+  };
+  expect(
+    uncertainMailEvidence(
+      withoutAttachment,
+      normalizeMessage("synthetic-mailbox", withoutAttachment),
+    ),
+  ).toMatchObject({ unavailableEvidence: true });
 });

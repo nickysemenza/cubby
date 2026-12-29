@@ -38,24 +38,24 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
     /// asks for it. A nil option clears the answer.
     public mutating func choose(_ choice: ReportPresentation.Choice, optionID: String?) {
         guard let optionID, let option = choice.options.first(where: { $0.id == optionID }) else {
-            answers[choice.id] = nil
-            operationID = UUID().uuidString
+            update(nil, for: choice.id)
             return
         }
         let previous = answers[choice.id]
-        answers[choice.id] = Answer(
+        let answer = Answer(
             optionID: option.id, pickID: option.pick == nil ? nil : previous?.pickID,
             text: option.text == nil ? nil : previous?.text,
             distinctFrom: Self.sources(for: option, keeping: previous?.distinctFrom ?? []))
-        operationID = UUID().uuidString
+        update(answer, for: choice.id)
     }
 
     public mutating func pick(_ choice: ReportPresentation.Choice, optionID: String, id: String) {
+        if let previous = answers[choice.id], previous.optionID == optionID, previous.pickID == id { return }
         let option = choice.options.first { $0.id == optionID }
-        answers[choice.id] = Answer(
+        let answer = Answer(
             optionID: optionID, pickID: id, text: nil,
             distinctFrom: option.map { Self.sources(for: $0, keeping: []) } ?? [])
-        operationID = UUID().uuidString
+        update(answer, for: choice.id)
     }
 
     /// Types the Source for one of the chosen option's Distinct-from records.
@@ -67,8 +67,7 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
         else { return }
         answer.distinctFrom[index].url = url
         answer.distinctFrom[index].quote = quote
-        answers[choice.id] = answer
-        operationID = UUID().uuidString
+        update(answer, for: choice.id)
     }
 
     private static func sources(
@@ -82,8 +81,27 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
     public mutating func write(_ choice: ReportPresentation.Choice, text: String) {
         guard var answer = answers[choice.id] else { return }
         answer.text = text
-        answers[choice.id] = answer
-        operationID = UUID().uuidString
+        update(answer, for: choice.id)
+    }
+
+    private mutating func update(_ answer: Answer?, for choiceID: String) {
+        let previous = answers[choiceID]
+        guard previous != answer else { return }
+        answers[choiceID] = answer
+        if previous.map(Self.normalized) != answer.map(Self.normalized) {
+            operationID = UUID().uuidString
+        }
+    }
+
+    private static func normalized(_ answer: Answer) -> Answer {
+        var result = answer
+        result.text = answer.text?.trimmingCharacters(in: .whitespacesAndNewlines)
+        result.distinctFrom = answer.distinctFrom.map {
+            Source(
+                recordID: $0.recordID, url: $0.url.trimmingCharacters(in: .whitespacesAndNewlines),
+                quote: $0.quote.trimmingCharacters(in: .whitespacesAndNewlines))
+        }
+        return result
     }
 
     /// Whether the answer names one of the choice's options and gives everything it asks for.
@@ -179,17 +197,13 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
     }
 
     private func decision(of choiceID: String) -> Decision? {
-        guard let answer = answers[choiceID] else { return nil }
+        guard let answer = answers[choiceID].map(Self.normalized) else { return nil }
         switch answer.optionID {
         case "existing":
             guard let id = answer.pickID, !Self.blank(id) else { return nil }
             return .existing(id)
         case "new":
-            let sources = answer.distinctFrom.map {
-                Source(
-                    recordID: $0.recordID, url: $0.url.trimmingCharacters(in: .whitespacesAndNewlines),
-                    quote: $0.quote.trimmingCharacters(in: .whitespacesAndNewlines))
-            }
+            let sources = answer.distinctFrom
             guard
                 sources.allSatisfy({
                     Self.validURL($0.url) && !$0.quote.isEmpty
@@ -198,7 +212,7 @@ public struct ReportChoiceAnswers: Equatable, Sendable {
             else { return nil }
             return .new(sources)
         case "unresolved":
-            guard let reason = answer.text?.trimmingCharacters(in: .whitespacesAndNewlines),
+            guard let reason = answer.text,
                 !reason.isEmpty, reason.utf16.count <= SharedConstants.productDecisionReasonMax
             else { return nil }
             return .unresolved(reason)

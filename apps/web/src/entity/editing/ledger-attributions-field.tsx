@@ -120,27 +120,35 @@ function useVendorAttributionPrefill(
 ) {
   const vendor: unknown = useWatch({ control: form.control, name: "vendor" });
   // The vendor field is typed into, so wait for it to settle before querying.
-  const [vendorName] = useDebouncedValue(
-    z.string().catch("").parse(vendor).trim(),
-    { wait: 400 },
-  );
+  const currentVendor = z.string().catch("").parse(vendor).trim();
+  const [vendorName] = useDebouncedValue(currentVendor, { wait: 400 });
   const { data } = useQuery({
     ...expense.vendorAttributionDefaults.queryOptions({ vendor: vendorName }),
     enabled: enabled && vendorName.length > 0,
   });
-  const lastWritten = useRef<unknown>(null);
+  const edited = useRef(false);
+  const lastWritten = useRef<
+    { vendor: string; rows: LedgerAttributionRow[] } | undefined
+  >(undefined);
   useEffect(() => {
-    const suggested = name === "funders" ? data?.funders : data?.beneficiaries;
-    if (!suggested?.length) return;
+    if (!enabled || edited.current) return;
     const current: unknown = form.getValues(name);
-    const untouched =
-      !Array.isArray(current) ||
-      current.length === 0 ||
-      isEqual(current, lastWritten.current);
-    if (!untouched) return;
-    lastWritten.current = suggested;
+    const prior = lastWritten.current;
+    const matchesPrior = prior && isEqual(current, prior.rows);
+    if (Array.isArray(current) && current.length > 0 && !matchesPrior) return;
+
+    // A submit during the debounce must not carry the previous vendor's shares.
+    if (matchesPrior && prior.vendor !== currentVendor) {
+      lastWritten.current = undefined;
+      form.setValue(name, [], { shouldDirty: true });
+    }
+    if (currentVendor !== vendorName || !vendorName) return;
+    const suggested = name === "funders" ? data?.funders : data?.beneficiaries;
+    if (!suggested?.length || isEqual(current, suggested)) return;
+    lastWritten.current = { vendor: vendorName, rows: suggested };
     form.setValue(name, suggested, { shouldDirty: true });
-  }, [data, form, name]);
+  }, [currentVendor, data, enabled, form, name, vendorName]);
+  return edited;
 }
 
 /** Weights are relative shares; an explicit null party preserves an unattributed share. */
@@ -156,7 +164,7 @@ export function LedgerAttributionsField({
   /** Expense create only: default from the last set used with the form's `vendor`. */
   prefillFromVendor?: boolean;
 }) {
-  useVendorAttributionPrefill(form, name, prefillFromVendor);
+  const edited = useVendorAttributionPrefill(form, name, prefillFromVendor);
   return (
     <Controller
       control={form.control}
@@ -168,7 +176,10 @@ export function LedgerAttributionsField({
             <LedgerAttributionsEditor
               rows={rows}
               label={label}
-              onChangeRows={field.onChange}
+              onChangeRows={(next) => {
+                edited.current = true;
+                field.onChange(next);
+              }}
               disabled={field.disabled}
             />
             {fieldState.error?.message ? (

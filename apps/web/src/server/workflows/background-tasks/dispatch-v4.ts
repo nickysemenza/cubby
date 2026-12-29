@@ -106,9 +106,9 @@ const admitReceipts = lazyJob(
     import("~/domains/retailer-capture/server/operations/admit-purchase-gap"),
   "admitReceipts",
 );
-const snapUnsettledForeignPurchasesFx = lazyJob(
+const snapUnsettledForeignPurchasesFxPage = lazyJob(
   () => import("~/domains/fx/server/repo/fx-snap"),
-  "snapUnsettledForeignPurchasesFx",
+  "snapUnsettledForeignPurchasesFxPage",
 );
 const pruneImageProcessingEvents = lazyJob(
   () =>
@@ -477,6 +477,19 @@ export async function runDerivedDrainObligations(
     errors.push(error);
   }
 
+  const decisionIds = writes.flatMap((write) =>
+    write.table === "Decision" ? write.ids : [],
+  );
+  if (decisionIds.length) {
+    try {
+      const { enqueueDirectFieldFillReleases } =
+        await import("~/server/ai/fields/repo/direct-field-actions");
+      await enqueueDirectFieldFillReleases(db, decisionIds);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+
   let hasStaleMealDecisionTotals = false;
   if (
     staleMealRecipes === 0 &&
@@ -752,6 +765,10 @@ async function runSingletonSweepPage(
         options.next(nextCursor),
         delaySeconds > 0 ? { delaySeconds } : undefined,
       );
+      if (!handoffToContinuation)
+        throw new Error(
+          `Could not enqueue the ${options.passName} continuation.`,
+        );
     }
     return last;
   } finally {
@@ -921,15 +938,37 @@ async function runPurchaseDiscovery(
         };
     }
     const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
-      if (cursor === null) {
-        await observeDatabasePhase(
+      const fxCursor =
+        cursor &&
+        typeof cursor === "object" &&
+        !Array.isArray(cursor) &&
+        cursor.phase === "fx_snap"
+          ? cursor
+          : null;
+      if (cursor === null || fxCursor) {
+        const after =
+          typeof fxCursor?.after === "string" ? fxCursor.after : null;
+        const { next } = await observeDatabasePhase(
           "purchase_discovery",
           "fx_snap",
           async (report) => {
-            const changed = await snapUnsettledForeignPurchasesFx(db);
-            report({ counts: { changed } });
+            await claim.fence(db);
+            const page = await snapUnsettledForeignPurchasesFxPage(db, after);
+            report({ counts: { changed: page.changed } });
+            return page;
           },
         );
+        const mailWanted = fxCursor?.mailWanted === true;
+        if (next !== null)
+          return {
+            cursor: {
+              phase: "fx_snap",
+              after: next,
+              ...(mailWanted && { mailWanted }),
+            },
+            done: false,
+          };
+        await claim.fence(db);
         await observeDatabasePhase(
           "purchase_discovery",
           "retained_classification",
@@ -946,6 +985,7 @@ async function runPurchaseDiscovery(
           )
         )
           await enqueueBackgroundJob({ version: 4, kind: "push_deliver" });
+        cursor = mailWanted ? { phase: "pending_emails", mailWanted } : null;
       }
       const page = await discoverPurchases(db, cursor, claim);
       mailWaits = page.mailWaits === true;

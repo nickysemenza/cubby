@@ -357,13 +357,17 @@ export async function cubby<T>(
     response.status === 204 || response.status === 304
       ? ""
       : await response.text().catch(() => "");
-  let body = {} as ApiResult<T>["body"];
-  if (text)
-    try {
-      body = JSON.parse(text) as ApiResult<T>["body"];
-    } catch {
-      body = {} as ApiResult<T>["body"];
-    }
+  let parsed: unknown;
+  try {
+    if (text) parsed = JSON.parse(text);
+  } catch {
+    // A proxy can return non-JSON while Cubby is unavailable.
+  }
+  const objectBody =
+    parsed !== null && typeof parsed === "object" && !Array.isArray(parsed);
+  if (response.ok && response.status !== 204 && !objectBody)
+    throw new CubbyUnavailable("Cubby returned an invalid response.");
+  const body = (objectBody ? parsed : {}) as ApiResult<T>["body"];
   const revoked =
     TERMINAL_REFUSALS.has(body.error ?? "") ||
     (body as { status?: string }).status === "revoked";

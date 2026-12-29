@@ -87,6 +87,7 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/webp",
   "image/gif",
 ]);
+const markDirty = { shouldDirty: true };
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -174,6 +175,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   // Set once a save is submitted so its navigation isn't blocked; a failed
   // save (an error) re-arms the unsaved-edits guard.
   const [saving, setSaving] = useState(false);
+  const [imagesPending, setImagesPending] = useState(false);
 
   // Which import tool panel is open. They're plumbing, not recipe data, so
   // they collapse behind a toolbar; scraping starts open when creating fresh.
@@ -192,8 +194,18 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   // Pasted page HTML, for the parse-only fallback when a URL scrape is blocked.
   const [htmlInput, setHtmlInput] = useState("");
   const [stagedImages, setStagedImages] = useState<StagedImportImage[]>([]);
+  const stagedImagesRef = useRef<StagedImportImage[]>([]);
+  const updateStagedImages = (
+    update: (current: StagedImportImage[]) => StagedImportImage[],
+  ) => {
+    stagedImagesRef.current = update(stagedImagesRef.current);
+    setStagedImages(stagedImagesRef.current);
+  };
   const [imageContextText, setImageContextText] = useState("");
   const [stagedPdf, setStagedPdf] = useState<StagedImportPdf | null>(null);
+  const pdfReadVersion = useRef(0);
+  const importActive = useRef(false);
+  const [importing, setImporting] = useState(false);
 
   const [debouncedIngredients] = useDebouncedValue(textImportIngredients, {
     wait: 200,
@@ -247,6 +259,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   );
 
   const recipe = mode === "edit" ? props.entity : undefined;
+  const [editBaseline] = useState(recipe);
   const initialName = mode === "create" ? props.initialName : undefined;
   const initialUrl = mode === "create" ? props.initialUrl : undefined;
   const autoScrape = mode === "create" ? props.autoScrape : false;
@@ -319,7 +332,10 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   // Populate the structured section editor from an imported recipe, preserving
   // section names and boundaries (auto-creates missing ingredients). Shared by
   // both the URL scrape and the pasted-HTML fallback.
-  const applyImportResult = async (result: ImportRecipe) => {
+  const applyImportResult = async (
+    result: ImportRecipe,
+    ensureDraftUnchanged: () => void,
+  ) => {
     // Resolve each section's ingredient lines into structured form ingredients
     // BEFORE writing anything to the form: this is the only step that can fail,
     // and a half-applied import (recipe name set, no sections) reads as a
@@ -330,6 +346,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         parsedIngredients: section.parsedIngredients,
       })),
     );
+    ensureDraftUnchanged();
 
     const patch = importRecipeToFormPatch(result, {
       name: form.getValues("name"),
@@ -338,7 +355,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     });
 
     if (!form.getValues("name")) {
-      form.setValue("name", patch.name);
+      form.setValue("name", patch.name, markDirty);
     }
 
     replaceSections(
@@ -350,15 +367,15 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     );
 
     if (patch.meta !== null) {
-      form.setValue("meta", patch.meta);
+      form.setValue("meta", patch.meta, markDirty);
     }
 
-    if (patch.servings != null) {
-      form.setValue("servings", patch.servings);
+    if (patch.yield != null || patch.servings != null) {
+      form.setValue("servings", patch.servings, markDirty);
     }
 
     if (patch.yield != null) {
-      form.setValue("yield", patch.yield);
+      form.setValue("yield", patch.yield, markDirty);
     }
 
     // Hand any scraped image to PendingImageUpload for auto-import.
@@ -368,7 +385,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
 
     // Surface the scraped headnote and notes unless the user already has some.
     if (patch.notes && !form.getValues("notes")?.trim()) {
-      form.setValue("notes", patch.notes);
+      form.setValue("notes", patch.notes, markDirty);
     }
 
     const ingredientCount = ingredientGroups.reduce(
@@ -394,84 +411,109 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     });
   };
 
-  const doScrape = async () => {
-    if (!urlValue) return;
-    try {
-      const result = await scrapeMutation.mutateAsync(urlValue);
-      if (!result?.sections.length) {
-        offerHtmlFallback("No recipe found at that URL.");
-        return;
+  const runImport = async (
+    run: (ensureDraftUnchanged: () => void) => Promise<void>,
+  ) => {
+    if (importActive.current || submitting) return;
+    const before = JSON.stringify(form.getValues());
+    const ensureDraftUnchanged = () => {
+      if (before !== JSON.stringify(form.getValues())) {
+        throw new Error(
+          "Recipe changed during import. Retry to apply it to this draft.",
+        );
       }
-      await applyImportResult(result);
+    };
+    importActive.current = true;
+    setImporting(true);
+    try {
+      await run(ensureDraftUnchanged);
     } catch (error) {
-      // Mutation fetch failures also land here (the global MutationCache toasts a
-      // generic error too, but this one carries the actionable fallback).
-      console.error("Scrape failed:", error);
-      offerHtmlFallback(`Couldn't scrape that URL: ${getErrorMessage(error)}`);
+      showErrorToast(error, "Could not import recipe");
+    } finally {
+      importActive.current = false;
+      setImporting(false);
     }
+  };
+
+  const doScrape = async (ensureDraftUnchanged: () => void) => {
+    if (!urlValue) return;
+    let result;
+    try {
+      result = await scrapeMutation.mutateAsync(urlValue);
+    } catch (error) {
+      offerHtmlFallback(`Couldn't scrape that URL: ${getErrorMessage(error)}`);
+      return;
+    }
+    if (!result?.sections.length) {
+      offerHtmlFallback("No recipe found at that URL.");
+      return;
+    }
+    await applyImportResult(result, ensureDraftUnchanged);
   };
 
   // Parse pasted page HTML and populate the form — fallback for blocked scrapes.
   // Accepts explicit overrides so onPaste can invoke parse immediately without
   // waiting for React state to flush.
-  const doParseHtml = async (override?: { html?: string; url?: string }) => {
+  const doParseHtml = async (
+    ensureDraftUnchanged: () => void,
+    override?: { html?: string; url?: string },
+  ) => {
     const html = override?.html ?? htmlInput;
     const url = (override?.url ?? urlValue)?.trim();
     if (!html.trim() || !url) return;
-    try {
-      const result = await parseHtmlMutation.mutateAsync({ html, url });
-      if (!result?.sections.length) {
-        toast.error("No recipe found in that HTML.");
-        return;
-      }
-      await applyImportResult(result);
-      setHtmlInput("");
-      setOpenTool(null);
-    } catch (error) {
-      // SILENT: parse failures are toasted by the global MutationCache
-      // onError handler (parseHtmlMutation has no local onError).
-      console.error("HTML parse failed:", error);
+    const result = await parseHtmlMutation.mutateAsync({ html, url });
+    if (!result?.sections.length) {
+      toast.error("No recipe found in that HTML.");
+      return;
     }
+    await applyImportResult(
+      { ...result, url: result.url ?? url },
+      ensureDraftUnchanged,
+    );
+    setHtmlInput("");
+    setOpenTool(null);
   };
 
   const handleAddImageFiles = async (files: FileList | File[]) => {
-    const incoming = Array.from(files);
-    const remaining = MAX_STAGED_IMAGES - stagedImages.length;
-    if (remaining <= 0) {
-      toast.error(`You can attach at most ${MAX_STAGED_IMAGES} photos.`);
-      return;
-    }
-    const next: StagedImportImage[] = [];
-    for (const file of incoming.slice(0, remaining)) {
+    let skipped = 0;
+    for (const file of Array.from(files)) {
       if (!ALLOWED_IMAGE_MIME_TYPES.has(file.type)) {
         toast.error(
           `Unsupported image format for "${file.name}". Use JPEG, PNG, WebP, or GIF.`,
         );
         continue;
       }
+      if (stagedImagesRef.current.length >= MAX_STAGED_IMAGES) {
+        skipped++;
+        continue;
+      }
       try {
         const dataUrl = await readFileAsDataUrl(file);
-        next.push({
-          id: `${file.name}-${file.size}-${Date.now()}-${Math.random()}`,
-          name: file.name,
-          dataUrl,
-        });
+        if (stagedImagesRef.current.length >= MAX_STAGED_IMAGES) {
+          skipped++;
+          continue;
+        }
+        updateStagedImages((current) => [
+          ...current,
+          { id: crypto.randomUUID(), name: file.name, dataUrl },
+        ]);
       } catch (readError) {
         showErrorToast(readError, `Could not read ${file.name}`);
       }
     }
-    if (next.length > 0) {
-      setStagedImages((current) =>
-        [...current, ...next].slice(0, MAX_STAGED_IMAGES),
+    if (skipped > 0) {
+      toast.error(
+        `Skipped ${countLabel(skipped, "photo")}. You can attach at most ${MAX_STAGED_IMAGES}.`,
       );
     }
   };
 
   const handleRemoveImage = (id: string) => {
-    setStagedImages((current) => current.filter((image) => image.id !== id));
+    updateStagedImages((current) => current.filter((image) => image.id !== id));
   };
 
   const handleSelectPdfFile = async (file: File) => {
+    const version = ++pdfReadVersion.current;
     if (
       file.type !== "application/pdf" &&
       !file.name.toLowerCase().endsWith(".pdf")
@@ -483,19 +525,23 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       toast.error("PDF exceeds the 20 MB limit.");
       return;
     }
+    setStagedPdf(null);
     try {
       const dataUrl = await readFileAsDataUrl(file);
+      if (version !== pdfReadVersion.current) return;
       setStagedPdf({
         name: file.name,
         sizeBytes: file.size,
         dataBase64: dataUrl,
       });
     } catch (readError) {
-      showErrorToast(readError, `Could not read ${file.name}`);
+      if (version === pdfReadVersion.current) {
+        showErrorToast(readError, `Could not read ${file.name}`);
+      }
     }
   };
 
-  const doExtractText = async () => {
+  const doExtractText = async (ensureDraftUnchanged: () => void) => {
     if (!proseInput.trim()) return;
     try {
       const result = await extractTextMutation.mutateAsync({
@@ -506,16 +552,15 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         toast.error("No recipe found in that text.");
         return;
       }
-      await applyImportResult(result);
+      await applyImportResult(result, ensureDraftUnchanged);
       setProseInput("");
       setOpenTool(null);
     } catch (extractError) {
-      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
-      console.error("Text recipe extraction failed:", extractError);
+      showErrorToast(extractError, "Could not import recipe from text");
     }
   };
 
-  const doExtractImages = async () => {
+  const doExtractImages = async (ensureDraftUnchanged: () => void) => {
     if (stagedImages.length === 0) return;
     try {
       const result = await extractImageMutation.mutateAsync({
@@ -526,17 +571,19 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         toast.error("No recipe found in those photos.");
         return;
       }
-      await applyImportResult(result);
-      setStagedImages([]);
+      await applyImportResult(result, ensureDraftUnchanged);
+      const importedImageIds = new Set(stagedImages.map(({ id }) => id));
+      updateStagedImages((current) =>
+        current.filter(({ id }) => !importedImageIds.has(id)),
+      );
       setImageContextText("");
       setOpenTool(null);
     } catch (extractError) {
-      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
-      console.error("Photo recipe extraction failed:", extractError);
+      showErrorToast(extractError, "Could not import recipe from photos");
     }
   };
 
-  const doExtractPdf = async () => {
+  const doExtractPdf = async (ensureDraftUnchanged: () => void) => {
     if (!stagedPdf) return;
     try {
       const result = await extractPdfMutation.mutateAsync({
@@ -547,17 +594,18 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
         toast.error("No recipe found in that PDF.");
         return;
       }
-      await applyImportResult(result);
+      await applyImportResult(result, ensureDraftUnchanged);
+      pdfReadVersion.current++;
       setStagedPdf(null);
       setOpenTool(null);
     } catch (extractError) {
-      // SILENT: extraction failures are toasted by the global MutationCache onError handler.
-      console.error("PDF recipe extraction failed:", extractError);
+      showErrorToast(extractError, "Could not import recipe from PDF");
     }
   };
 
   // Guard an import behind a confirmation when it would overwrite existing work.
   const confirmOrRun = (run: () => void) => {
+    if (importActive.current || submitting) return;
     if (formHasContent()) {
       setPendingImport(() => run);
       return;
@@ -566,11 +614,11 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   };
   const handleScrape = () => {
     if (!urlValue) return;
-    confirmOrRun(() => void doScrape());
+    confirmOrRun(() => void runImport(doScrape));
   };
   const handleParseHtml = () => {
     if (!htmlInput.trim() || !urlValue) return;
-    confirmOrRun(() => void doParseHtml());
+    confirmOrRun(() => void runImport(doParseHtml));
   };
   const handlePasteHtml = (pasted: string) => {
     setHtmlInput(pasted);
@@ -578,25 +626,30 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
     const extractedUrl = existingUrl
       ? null
       : extractCanonicalUrlFromHtml(pasted);
-    if (extractedUrl) {
-      form.setValue("meta.url", extractedUrl);
-    }
     const resolvedUrl = existingUrl ?? extractedUrl;
     if (resolvedUrl) {
-      confirmOrRun(() => void doParseHtml({ html: pasted, url: resolvedUrl }));
+      confirmOrRun(
+        () =>
+          void runImport((ensureDraftUnchanged) =>
+            doParseHtml(ensureDraftUnchanged, {
+              html: pasted,
+              url: resolvedUrl,
+            }),
+          ),
+      );
     }
   };
   const handleExtractText = () => {
     if (!proseInput.trim()) return;
-    confirmOrRun(() => void doExtractText());
+    confirmOrRun(() => void runImport(doExtractText));
   };
   const handleExtractImages = () => {
     if (stagedImages.length === 0) return;
-    confirmOrRun(() => void doExtractImages());
+    confirmOrRun(() => void runImport(doExtractImages));
   };
   const handleExtractPdf = () => {
     if (!stagedPdf) return;
-    confirmOrRun(() => void doExtractPdf());
+    confirmOrRun(() => void runImport(doExtractPdf));
   };
 
   // A shared/deep-linked URL (PWA share target or the "Import from URL" entry
@@ -607,56 +660,91 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
   useEffect(() => {
     if (autoScrapeFired.current || !autoScrape) return;
     autoScrapeFired.current = true;
-    if (initialUrl) void doScrape();
+    if (initialUrl) void runImport(doScrape);
     // oxlint-disable-next-line react/exhaustive-deps -- mount-only — initialUrl/autoScrape are fixed per form instance and doScrape reads the current URL off the form
   }, []);
 
   // Handle import - auto-creates missing ingredients and populates form
-  const handleImportAll = async () => {
-    try {
-      const structuredIngredients = await ingredientImport.importAll();
+  const linePreviewIsCurrent =
+    debouncedIngredients === textImportIngredients &&
+    debouncedInstructions === textImportInstructions;
+  const handleImportAll = () => {
+    if (!linePreviewIsCurrent || ingredientImport.isLoading) return;
+    if (!ingredientLines.length && !instructionLines.length) return;
+    confirmOrRun(
+      () =>
+        void runImport(async (ensureDraftUnchanged) => {
+          const structuredIngredients = ingredientLines.length
+            ? await ingredientImport.importAll()
+            : undefined;
+          if (structuredIngredients?.length === 0) {
+            throw new Error("No ingredients could be parsed from those lines.");
+          }
+          ensureDraftUnchanged();
 
-      const structuredInstructions = instructionLines.map((inst) => ({
-        instruction: inst,
-      }));
+          const structuredInstructions = instructionLines.map((inst) => ({
+            instruction: inst,
+          }));
 
-      const currentSections = form.getValues("sections");
-      if (currentSections.length > 0) {
-        form.setValue("sections.0.ingredients", structuredIngredients);
-        form.setValue("sections.0.instructions", structuredInstructions);
-      } else {
-        form.setValue("sections", [
-          {
-            name: null,
-            ingredients: structuredIngredients,
-            instructions: structuredInstructions,
-          },
-        ]);
-      }
+          const currentSections = form.getValues("sections");
+          if (currentSections.length > 0) {
+            if (structuredIngredients) {
+              form.setValue(
+                "sections.0.ingredients",
+                structuredIngredients,
+                markDirty,
+              );
+            }
+            if (structuredInstructions.length > 0) {
+              form.setValue(
+                "sections.0.instructions",
+                structuredInstructions,
+                markDirty,
+              );
+            }
+          } else {
+            replaceSections([
+              {
+                name: null,
+                ingredients: structuredIngredients ?? [],
+                instructions: structuredInstructions,
+              },
+            ]);
+          }
 
-      setTextImportIngredients("");
-      setTextImportInstructions("");
-      setOpenTool(null);
-    } catch (error) {
-      showErrorToast(error);
-    }
+          setTextImportIngredients("");
+          setTextImportInstructions("");
+          setOpenTool(null);
+        }),
+    );
   };
 
   const handleSubmit = (values: RecipeFormValues) => {
-    if (submitting) return;
+    if (submitting || imagesPending || importActive.current) return;
     saveVariant.reset();
-    setSaving(true);
     if (mode === "create") {
+      setSaving(true);
       props.onCreate(recipeFormValuesToCreateInput(values, getImageData(true)));
-    } else if (mode === "edit" && recipe) {
+    } else if (mode === "edit" && recipe && editBaseline) {
       const updateData = recipeFormValuesToUpdateInput(
         values,
-        recipe,
+        editBaseline,
         getImageData(),
         hasImageChanges(),
       );
 
       if (updateData) {
+        if (
+          updateData.data.sections &&
+          JSON.stringify(recipeToFormValues(recipe).sections) !==
+            JSON.stringify(recipeToFormValues(editBaseline).sections)
+        ) {
+          toast.error(
+            "Recipe sections changed elsewhere. Copy your edits before reopening the recipe.",
+          );
+          return;
+        }
+        setSaving(true);
         props.onEdit(updateData);
       } else if (onCancel) {
         // If no changes, just run the cancel function
@@ -672,7 +760,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
       form={form}
       onSubmit={handleSubmit}
       error={saveError}
-      isPending={submitting}
+      isPending={submitting || importing || imagesPending}
       onCancel={onCancel}
       submitButtonText={buttonText}
       stickyFooter
@@ -682,10 +770,19 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             <Button
               type="button"
               variant="outline"
-              disabled={submitting || cookbookChanged}
-              onClick={() =>
+              disabled={
+                submitting || importing || imagesPending || cookbookChanged
+              }
+              onClick={(event) => {
+                if (!event.currentTarget.form?.reportValidity()) return;
                 void form.handleSubmit((values) => {
-                  if (submitting || cookbookChanged) return;
+                  if (
+                    submitting ||
+                    imagesPending ||
+                    importActive.current ||
+                    cookbookChanged
+                  )
+                    return;
                   const draft = recipeFormValuesToCreateInput(
                     values,
                     getImageData(true),
@@ -715,8 +812,8 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
                       })),
                     },
                   });
-                })()
-              }
+                })();
+              }}
             >
               {saveVariant.isPending ? "Saving variant…" : "Save as variant"}
             </Button>
@@ -744,7 +841,11 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
           proposedServings={proposedServings}
         />
       )}
-      <div className="@container">
+      <fieldset
+        className="@container min-w-0"
+        disabled={submitting}
+        inert={submitting}
+      >
         <div className="grid min-w-0 items-start gap-6 @5xl:grid-cols-[minmax(0,1fr)_20rem]">
           <div className="@container min-w-0 space-y-4">
             <EntityPrimitiveFields
@@ -753,48 +854,54 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
               section="identity"
               options={{ name: { placeholder: "Enter recipe name" } }}
             />
-            <ImportToolsPanel
-              mode={mode}
-              openTool={openTool}
-              onToggleTool={toggleTool}
-              urlValue={urlValue}
-              textImportMode={textImportMode}
-              onTextImportModeChange={setTextImportMode}
-              proseInput={proseInput}
-              onProseInputChange={setProseInput}
-              textImportIngredients={textImportIngredients}
-              onTextImportIngredientsChange={setTextImportIngredients}
-              textImportInstructions={textImportInstructions}
-              onTextImportInstructionsChange={setTextImportInstructions}
-              htmlInput={htmlInput}
-              onHtmlInputChange={setHtmlInput}
-              onPasteHtml={handlePasteHtml}
-              stagedImages={stagedImages}
-              imageContextText={imageContextText}
-              onImageContextTextChange={setImageContextText}
-              onAddImageFiles={(files) => void handleAddImageFiles(files)}
-              onRemoveImage={handleRemoveImage}
-              stagedPdf={stagedPdf}
-              onSelectPdfFile={(file) => void handleSelectPdfFile(file)}
-              onClearPdf={() => setStagedPdf(null)}
-              ingredientLines={ingredientLines}
-              instructionLines={instructionLines}
-              richInstructions={richInstructions}
-              ingredientImport={ingredientImport}
-              isResolving={isResolving}
-              progress={progress}
-              scrapePending={scrapeMutation.isPending}
-              parseHtmlPending={parseHtmlMutation.isPending}
-              extractTextPending={extractTextMutation.isPending}
-              extractImagePending={extractImageMutation.isPending}
-              extractPdfPending={extractPdfMutation.isPending}
-              onScrape={handleScrape}
-              onParseHtml={handleParseHtml}
-              onExtractText={handleExtractText}
-              onExtractImages={handleExtractImages}
-              onExtractPdf={handleExtractPdf}
-              onImportAll={handleImportAll}
-            />
+            <fieldset disabled={importing || submitting}>
+              <ImportToolsPanel
+                mode={mode}
+                openTool={openTool}
+                onToggleTool={toggleTool}
+                urlValue={urlValue}
+                textImportMode={textImportMode}
+                onTextImportModeChange={setTextImportMode}
+                proseInput={proseInput}
+                onProseInputChange={setProseInput}
+                textImportIngredients={textImportIngredients}
+                onTextImportIngredientsChange={setTextImportIngredients}
+                textImportInstructions={textImportInstructions}
+                onTextImportInstructionsChange={setTextImportInstructions}
+                htmlInput={htmlInput}
+                onHtmlInputChange={setHtmlInput}
+                onPasteHtml={handlePasteHtml}
+                stagedImages={stagedImages}
+                imageContextText={imageContextText}
+                onImageContextTextChange={setImageContextText}
+                onAddImageFiles={(files) => void handleAddImageFiles(files)}
+                onRemoveImage={handleRemoveImage}
+                stagedPdf={stagedPdf}
+                onSelectPdfFile={(file) => void handleSelectPdfFile(file)}
+                onClearPdf={() => {
+                  pdfReadVersion.current++;
+                  setStagedPdf(null);
+                }}
+                ingredientLines={ingredientLines}
+                instructionLines={instructionLines}
+                richInstructions={richInstructions}
+                ingredientImport={ingredientImport}
+                linePreviewIsCurrent={linePreviewIsCurrent}
+                isResolving={isResolving}
+                progress={progress}
+                scrapePending={scrapeMutation.isPending}
+                parseHtmlPending={parseHtmlMutation.isPending}
+                extractTextPending={extractTextMutation.isPending}
+                extractImagePending={extractImageMutation.isPending}
+                extractPdfPending={extractPdfMutation.isPending}
+                onScrape={handleScrape}
+                onParseHtml={handleParseHtml}
+                onExtractText={handleExtractText}
+                onExtractImages={handleExtractImages}
+                onExtractPdf={handleExtractPdf}
+                onImportAll={handleImportAll}
+              />
+            </fieldset>
 
             <Stack gap="sm">
               <Row align="center" justify="between">
@@ -918,6 +1025,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
               images still auto-import via autoImportUrl. */}
             <Section headingAs="h2" title="Photos">
               <PendingImageUpload
+                onPendingChange={setImagesPending}
                 entityKind="RECIPE"
                 onImagesChange={handlePendingImagesChange}
                 existingImages={
@@ -946,7 +1054,7 @@ export const RecipeForm: FC<RecipeFormProps> = (props) => {
             </Disclosure>
           </aside>
         </div>
-      </div>
+      </fieldset>
 
       <ConfirmDialog
         irreversible

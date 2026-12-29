@@ -260,7 +260,10 @@ function SharedPortionBalancerContent({
     {},
   );
   const [draftValues, setDraftValues] = useState<Record<string, string>>({});
-  const [sharedGramsText, setSharedGramsText] = useState("");
+  const [sharedGramsEdit, setSharedGramsEdit] = useState<string>();
+  const sharedGramsText =
+    sharedGramsEdit ??
+    (preparation?.sharedGrams ? String(preparation.sharedGrams) : "");
   const [initialized, setInitialized] = useState(false);
   // Until someone edits, the fields follow the suggested fit.
   const [suggesting, setSuggesting] = useState(false);
@@ -291,9 +294,6 @@ function SharedPortionBalancerContent({
       budgets.length > 1 &&
         preparation.closedAt == null &&
         Object.values(nextDrafts).every((value) => value === ""),
-    );
-    setSharedGramsText(
-      preparation.sharedGrams > 0 ? String(preparation.sharedGrams) : "",
     );
     setInitialized(true);
   }, [preparation, initialized, budgets, targetMealId, usesGrams]);
@@ -410,17 +410,18 @@ function SharedPortionBalancerContent({
       editPortions(portionDrafts(plan, baseBudgets));
   };
   const invalidDraft = invalidPortions(previews, sharedGramsText);
-  const canSave = initialized && !needsReview && !invalidDraft;
+  const canSave =
+    initialized &&
+    preparation != null &&
+    prepQuery.isSuccess &&
+    !needsReview &&
+    !invalidDraft;
   const handleSubmit = () => {
     if (!preparation || !canSave) return;
-    const parsedShared =
-      sharedGramsText.trim() === ""
-        ? 0
-        : Math.max(0, Math.round(Number(sharedGramsText)));
     const input = {
       mealRecipeId: preparation.mealRecipeId,
-      ...(preparation.preparedHere && Number.isFinite(parsedShared)
-        ? { sharedGrams: parsedShared }
+      ...(preparation.preparedHere && sharedGramsEdit !== undefined
+        ? { sharedGrams: Number(sharedGramsEdit) }
         : {}),
     };
     if (targetSlot) {
@@ -721,7 +722,7 @@ function SharedPortionBalancerContent({
                 endAdornment="g"
                 placeholder="0"
                 value={draftNumber(sharedGramsText)}
-                onValueChange={(next) => setSharedGramsText(numberDraft(next))}
+                onValueChange={(next) => setSharedGramsEdit(numberDraft(next))}
               />
             </Row>
           ) : null}

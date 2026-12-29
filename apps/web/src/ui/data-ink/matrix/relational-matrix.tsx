@@ -74,6 +74,10 @@ export interface CrossTabFooterRow {
   labelTitle?: string;
   cell: (columnKey: string, index: number) => ReactNode;
   pinnedCell?: (pinnedKey: string) => ReactNode;
+  /** Exact TSV value for a body total rendered in compact form. */
+  exportCell?: (columnKey: string, index: number) => string | undefined;
+  /** Exact TSV value for a leading or trailing pinned total. */
+  exportPinnedCell?: (pinnedKey: string) => string | undefined;
   /** Applied to this row's body *and* pinned cells (a totals row is one tone). */
   cellClassName?: string;
   /** The first footer row carries the closing rule; extras render plain. */
@@ -1011,12 +1015,19 @@ export function RelationalMatrix<R, C>({
       })),
       footerRows: footer?.map((f) => ({
         label: textOf(f.label) || f.key,
-        leadingValues: leadingColumns.map((col) =>
-          textOf(f.pinnedCell?.(col.key)),
+        leadingValues: leadingColumns.map(
+          (col) =>
+            f.exportPinnedCell?.(col.key) ?? textOf(f.pinnedCell?.(col.key)),
         ),
         cellValues: [
-          ...visibleColumns.map((col, idx) => textOf(f.cell(col.key, idx))),
-          ...trailingColumns.map((col) => textOf(f.pinnedCell?.(col.key))),
+          ...visibleColumns.map(
+            (col, idx) =>
+              f.exportCell?.(col.key, idx) ?? textOf(f.cell(col.key, idx)),
+          ),
+          ...trailingColumns.map(
+            (col) =>
+              f.exportPinnedCell?.(col.key) ?? textOf(f.pinnedCell?.(col.key)),
+          ),
         ],
       })),
     });

@@ -319,6 +319,40 @@ describe("quoteAiDecisionRequest", () => {
   });
 });
 
+describe("quoteAiChatRequest", () => {
+  it("quotes explicit context thresholds ahead of the legacy compatibility rate", () => {
+    const providers = catalog();
+    const model = providers.openai!.models[QUALITY_MODEL]!;
+    model.limit = { context: 220_000, output: 32_000 };
+    model.cost = {
+      input: 2,
+      output: 10,
+      cache_write: 2.5,
+      context_over_200k: { input: 4, output: 15, cache_write: 5 },
+      tiers: [
+        {
+          input: 4,
+          output: 15,
+          cache_write: 5,
+          tier: { type: "context", size: 272_000 },
+        },
+      ],
+    };
+    const quoteChat = () =>
+      quoteAiChatRequest(projectAiModelPricing(providers), {
+        provider: "openai",
+        model: QUALITY_MODEL,
+      });
+
+    expect(quoteChat()?.maxCostUsd).toBe(0.87);
+    model.limit.context = 300_000;
+    expect(quoteChat()?.maxCostUsd).toBe(1.98);
+    model.limit.context = 220_000;
+    model.cost.tiers = [];
+    expect(quoteChat()?.maxCostUsd).toBe(1.58);
+  });
+});
+
 describe("estimateAiUsageCost", () => {
   const pricing = projectAiModelPricing(catalog());
 
@@ -353,6 +387,67 @@ describe("estimateAiUsageCost", () => {
         outputTokens: 1000,
       }),
     ).toBeCloseTo(0.2 * 4 + 0.1 * 0.4 + 0.001 * 15, 8);
+  });
+
+  it("prices and captures the legacy rate above 200k total prompt tokens", () => {
+    const providers = catalog();
+    providers.openai!.models[QUALITY_MODEL]!.cost = {
+      input: 1,
+      output: 2,
+      cache_read: 0.1,
+      cache_write: 0.2,
+      context_over_200k: {
+        input: 3,
+        output: 4,
+        cache_read: 0.3,
+        cache_write: 0.6,
+      },
+    };
+    const pricing = projectAiModelPricing(providers);
+    const usage = {
+      inputTokens: 190_000,
+      outputTokens: 1_000,
+      cacheReadTokens: 5_000,
+      cacheWriteTokens: 5_000,
+    };
+    expect(
+      estimateAiUsageCost(pricing, "openai", QUALITY_MODEL, usage),
+    ).toBeCloseTo(0.1935, 10);
+
+    usage.cacheWriteTokens = 5_001;
+    const priced = priceAiUsage(pricing, "openai", QUALITY_MODEL, usage);
+    expect(priced.amount).toBeCloseTo(0.5785006, 10);
+    expect(estimateAiUsageCost(pricing, "openai", QUALITY_MODEL, usage)).toBe(
+      priced.amount,
+    );
+    expect(priced.evidence?.pricingSnapshot.rates).toEqual({
+      input: 3,
+      output: 4,
+      cache_read: 0.3,
+      cache_write: 0.6,
+    });
+  });
+
+  it("uses explicit thresholds when the catalog duplicates a rate in the legacy field", () => {
+    const providers = catalog();
+    providers.openai!.models[QUALITY_MODEL]!.cost = {
+      input: 1,
+      output: 0,
+      context_over_200k: { input: 2, output: 0 },
+      tiers: [
+        { input: 3, output: 0, tier: { type: "context", size: 400_000 } },
+        { input: 2, output: 0, tier: { type: "context", size: 272_000 } },
+      ],
+    };
+    const pricing = projectAiModelPricing(providers);
+    const pricedAt = (inputTokens: number) =>
+      priceAiUsage(pricing, "openai", QUALITY_MODEL, { inputTokens });
+    const underTier = pricedAt(220_000);
+    expect(underTier.amount).toBe(0.22);
+    expect(underTier.evidence?.pricingSnapshot.rates.input).toBe(1);
+    expect(pricedAt(272_000).amount).toBe(0.272);
+    expect(pricedAt(300_000).amount).toBe(0.6);
+    expect(pricedAt(450_000).amount).toBe(1.35);
   });
 
   it("refuses cache tokens the catalog has no rate for", () => {
@@ -393,6 +488,14 @@ describe("estimateAiUsageCost", () => {
 // filter; a slow catalog stalling the usage writer; concurrent writers each
 // downloading it; a failing catalog retried on every row.
 describe("createAiModelPricing", () => {
+  function deferred<T>() {
+    let settle!: (value: T) => void;
+    const promise = new Promise<T>((resolve) => {
+      settle = resolve;
+    });
+    return { promise, resolve: settle };
+  }
+
   function catalogFetch(response: () => Promise<Response>) {
     const urls: string[] = [];
     const fetch = vi.fn(async (url: RequestInfo | URL) => {
@@ -424,6 +527,92 @@ describe("createAiModelPricing", () => {
     now = 1001;
     await pricing.current();
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares a cold catalog load with a concurrent refresh and persists it once", async () => {
+    const release = deferred<void>();
+    const { fetch } = catalogFetch(async () => {
+      await release.promise;
+      return Response.json(catalog());
+    });
+    const write = vi.fn(async () => {});
+    const pricing = createAiModelPricing({
+      fetch,
+      snapshotStore: { read: async () => null, write },
+      onError: () => {},
+    });
+
+    const current = pricing.current();
+    const refresh = pricing.refresh();
+    release.resolve();
+    const [loaded, refreshed] = await Promise.all([current, refresh]);
+    expect(loaded?.[DECISION_MODEL]?.cost?.input).toBe(0.042);
+    expect(refreshed).toBe(loaded);
+    expect(await pricing.current()).toBe(loaded);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a forced refresh when the concurrent cold load finds a snapshot", async () => {
+    const stored = deferred<AiModelPricingSnapshot>();
+    const fetched = deferred<Response>();
+    const providers = catalog();
+    const snapshot = createAiModelPricingSnapshot(
+      projectAiModelPricing(providers),
+    );
+    providers["cloudflare-ai-gateway"]!.models[DECISION_MODEL]!.cost = {
+      input: 0.084,
+      output: 0,
+    };
+    const fetch = vi.fn(() => fetched.promise);
+    const write = vi.fn(async () => {});
+    const pricing = createAiModelPricing({
+      fetch,
+      snapshotStore: { read: () => stored.promise, write },
+      onError: () => {},
+    });
+    const current = pricing.current();
+    const refresh = pricing.refresh();
+    // Give the refresh a turn while the old snapshot read is pending.
+    await Promise.resolve();
+    expect(fetch).not.toHaveBeenCalled();
+    stored.resolve(snapshot);
+
+    expect((await current)?.[DECISION_MODEL]?.cost?.input).toBe(0.042);
+    expect((await pricing.current())?.[DECISION_MODEL]?.cost?.input).toBe(
+      0.042,
+    );
+    fetched.resolve(Response.json(providers));
+    expect((await refresh)?.[DECISION_MODEL]?.cost?.input).toBe(0.084);
+    expect((await pricing.current())?.[DECISION_MODEL]?.cost?.input).toBe(
+      0.084,
+    );
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(write).toHaveBeenCalledOnce();
+  });
+
+  it("retries a failed cold load for refresh and keeps the successful retry cached", async () => {
+    const failed = deferred<Response>();
+    const retry = deferred<Response>();
+    const fetch = vi.fn(() => retry.promise);
+    fetch.mockImplementationOnce(() => failed.promise);
+    const onError = vi.fn();
+    const pricing = createAiModelPricing({ fetch, onError });
+
+    const current = pricing.current();
+    // Let the cold load enter fetch before starting the refresh.
+    await Promise.resolve();
+    const refresh = pricing.refresh({ timeoutMs: 10_000 });
+    failed.resolve(new Response("outage", { status: 503 }));
+    expect(await current).toBeNull();
+    const duringRetry = pricing.current();
+    retry.resolve(Response.json(catalog()));
+    const refreshed = await refresh;
+    expect(refreshed?.[DECISION_MODEL]?.cost?.input).toBe(0.042);
+    expect(await duringRetry).toBe(refreshed);
+    expect(await pricing.current()).toBe(refreshed);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it("reports a failure as unknown once, and backs off instead of retrying per row", async () => {

@@ -65,6 +65,32 @@ const member: ActorContext = {
 } as ActorContext;
 
 describe("selectPageBackfills", () => {
+  it("treats absent sizes and reordered attributes as the same claimed variant", () => {
+    const first = product(1, {
+      name: "Sample jacket",
+      attributes: { color: "Blue", edition: "First" },
+    });
+    const second = product(2, {
+      name: first.name,
+      size: "",
+      attributes: { edition: "First", color: "Blue" },
+    });
+    const rows = [first, second];
+    const identities = new Map(
+      rows.map((row) => [row.id, agreed({ brandId: BRAND_A })]),
+    );
+    const selection = selectPageBackfills(
+      rows,
+      identities,
+      guardsFor(rows),
+      10,
+    );
+    expect(selection.skippedCollisions).toBe(1);
+    expect(selection.planned.map(({ before }) => before.id)).toEqual([
+      first.id,
+    ]);
+  });
+
   it("never fills a member-held field and counts it", () => {
     const row = product(1);
     const identities = new Map([

@@ -31,6 +31,7 @@ import {
 } from "~/server/ai/repo/model-answer";
 import {
   type EmbeddingObservers,
+  orderEmbeddingVectors,
   runEmbeddingFeature,
 } from "~/server/ai/run-feature";
 import { recordFeatureUsage } from "~/server/ai/usage";
@@ -485,14 +486,10 @@ export async function embedImages(
       }
       const json: unknown = await response.json();
       const parsed = parseEmbeddingsResponse(json);
-      if (parsed.embeddings.length !== images.length) {
-        throw new Error(
-          `Expected ${images.length} photo embeddings, received ${parsed.embeddings.length}`,
-        );
-      }
-      const ordered = [...parsed.embeddings]
-        .sort((left, right) => left.index - right.index)
-        .map((entry) => vectorSchema.parse(entry.vector));
+      const ordered = orderEmbeddingVectors(
+        parsed.embeddings,
+        images.length,
+      ).map((vector) => vectorSchema.parse(vector));
       if (opts?.db) {
         await recordFeatureUsage(
           PHOTO_EMBEDDING_FEATURE,

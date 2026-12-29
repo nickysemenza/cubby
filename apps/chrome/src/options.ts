@@ -1432,17 +1432,28 @@ function savePage(
     const stopped = endSteps();
     if (!res || (stopped && !res.ok && res.reason === "unavailable"))
       return {
-        text: `“${stopped ?? "Saving to Cubby"}” didn’t finish. Try again in a moment.`,
+        text: `“${stopped ?? "Saving to Cubby"}” didn’t finish. ${res && !res.ok ? res.message : "Try again in a moment."}`,
         problem: true,
       };
     if (!res.ok) return { text: res.message, problem: true };
-    const { response, cover } = res;
+    const { response, cover, bookkeepingWarning } = res;
     if (isPendingOrderClip(response)) {
       void pollRuns();
+      if (bookkeepingWarning && info.connKey)
+        return {
+          text: bookkeepingWarning,
+          link: {
+            href: new URL(
+              `/runs/${response.runShortcode}`,
+              info.connKey.split("|")[0],
+            ).href,
+            text: "Open the Run",
+          },
+        };
       return { text: "" };
     }
     const saved = {
-      text: `${clipSummary(response)}${checked === false ? " Similar items weren’t checked." : ""}`,
+      text: `${clipSummary(response)}${checked === false ? " Similar items weren’t checked." : ""}${bookkeepingWarning ? ` ${bookkeepingWarning}` : ""}`,
       problem:
         response.stage === "needs_review" || response.reviewReasons.length > 0,
       shortcode: response.entity?.shortcode ?? null,
@@ -1565,6 +1576,8 @@ function saveToProject(target: {
 }
 
 let moreKey = "";
+let morePresentationKey = "";
+let chosenWishlistParty = "";
 /** Notes, wishlists, projects and tasks: every other place a page can go. */
 function renderMore(state: ExtensionState) {
   const info = page;
@@ -1595,33 +1608,46 @@ function renderMore(state: ExtensionState) {
   byId("wishlist-row").hidden =
     !parties.length || !(product || (isNew && parties.length > 1));
   byId("wishlist-save").hidden = !product;
-  const key = JSON.stringify([
-    connKey,
-    info.tab.id,
-    info.url,
-    parties.map((party) => party.shortcode),
-    projects.map((project) => project.shortcode),
+  const key = JSON.stringify([connKey, info.tab.id, info.url]);
+  const presentationKey = JSON.stringify([
+    currentPartyId,
+    parties.map(({ shortcode, name }) => [shortcode, name]),
+    projects.map(({ shortcode, name }) => [shortcode, name]),
   ]);
-  if (key === moreKey) return;
+  if (key === moreKey && presentationKey === morePresentationKey) return;
+  if (key !== moreKey) {
+    // A plain page has no other way in, so these are its answer.
+    box.open = kind === "page" && !hasRecordToSave(info);
+    byId("more-label").textContent = box.open
+      ? "Save this page"
+      : "More ways to save";
+    for (const input of [noteInput, tagsInput, projectSearch]) input.value = "";
+    projectResults.replaceChildren();
+    chosenWishlistParty = "";
+  }
   moreKey = key;
-  // A plain page has no other way in, so these are its answer.
-  box.open = kind === "page" && !hasRecordToSave(info);
-  byId("more-label").textContent = box.open
-    ? "Save this page"
-    : "More ways to save";
-  for (const input of [noteInput, tagsInput, projectSearch]) input.value = "";
-  projectResults.replaceChildren();
+  morePresentationKey = presentationKey;
   partySelect.replaceChildren(
     ...parties.map((party) => new Option(party.name, party.shortcode)),
   );
-  if (parties.some((party) => party.shortcode === currentPartyId))
-    partySelect.value = currentPartyId!;
+  if (!parties.some((party) => party.shortcode === chosenWishlistParty))
+    chosenWishlistParty = "";
+  const preferredParty = chosenWishlistParty || currentPartyId;
+  if (
+    preferredParty &&
+    parties.some((party) => party.shortcode === preferredParty)
+  )
+    partySelect.value = preferredParty;
   byId("recent-projects").replaceChildren(
     ...projects.map(({ name, shortcode }) =>
       button(name, () => saveToProject({ kind: "project", shortcode })),
     ),
   );
 }
+
+partySelect.addEventListener("change", () => {
+  chosenWishlistParty = partySelect.value;
+});
 
 byId("wishlist-save").addEventListener("click", () => {
   if (page) saveToWishlist(page);

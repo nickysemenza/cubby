@@ -8,6 +8,7 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { asc, eq, sql } from "drizzle-orm";
+import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, expect, it } from "vite-plus/test";
@@ -18,12 +19,16 @@ import {
   findPurchaseForShopOrderViaShipment,
   readShopOrderBridgeCandidates,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { findPurchaseForShopOrderViaEmails } from "~/domains/shop/server/repo/shop-order-emails";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   email,
   emailTrackingRef,
+  entityExternalId,
   orderMailEvent,
   purchase,
   shipment,
@@ -33,8 +38,12 @@ import {
   shipmentSourcePackage,
   shopOrder,
 } from "~/server/db/schema";
+import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 
-import { relinkUnlinkedShopOrdersPage } from "./order-relink";
+import {
+  relinkUnlinkedShopOrder,
+  relinkUnlinkedShopOrdersPage,
+} from "./order-relink";
 
 const ctx = withTestDb();
 const at = new Date("2026-09-01T12:00:00Z");
@@ -225,6 +234,49 @@ async function confirmByEmail(purchaseId: PurchaseId, trackingNumber: string) {
     "automatic",
   );
 }
+
+it("holds an email match when its token belongs to another member's Purchase", async () => {
+  const tokenOwner = await addPurchase(other);
+  const emailMatch = await addPurchase(owner);
+  await retainOrderAliases(ctx.db, tokenOwner, [
+    {
+      source: "shopify",
+      kind: "order_status_token",
+      value: "other-member-token",
+    },
+  ]);
+  await confirmByEmail(emailMatch, TRACKING);
+  const rawPayload = {
+    fulfillment: { events: [{ tracking_number: TRACKING }] },
+  };
+  const order = await addOrder();
+  await getDb(ctx.db)
+    .update(shopOrder)
+    .set({
+      source: "email",
+      orderStatusToken: "other-member-token",
+      rawPayload,
+    })
+    .where(eq(shopOrder.id, order.id));
+  expect(
+    await findPurchaseForShopOrderViaEmails(ctx.db, {
+      ledgerPartyId: owner,
+      vendorId: seller,
+      source: "email",
+      displayName: order.displayName,
+      sellerName: null,
+      sellerDomain: null,
+      placedAt: null,
+      rawPayload,
+    }),
+  ).toBe(emailMatch);
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBeNull();
+  const [saved] = await getDb(ctx.db)
+    .select()
+    .from(shopOrder)
+    .where(eq(shopOrder.id, order.id));
+  expect(saved?.linkedPurchaseId).toBeNull();
+});
 
 const links = async () =>
   new Map(
@@ -496,3 +548,120 @@ it.each([
     ).toBe(orders.at(-1)!.id);
   },
 );
+
+it("holds split order aliases and continues relinking subsequent orders", async () => {
+  const first = await addPurchase();
+  const second = await addPurchase();
+  const disputed = await addOrder();
+  const good = await addOrder();
+  const goodPurchase = await addPurchase();
+  const q = getDb(ctx.db);
+  await q
+    .update(shopOrder)
+    .set({
+      source: "shopify",
+      shopifyOrderId: "split-platform",
+      orderStatusToken: "split-token",
+    })
+    .where(eq(shopOrder.id, disputed.id));
+  await ensureExternalSources(ctx.db, ["shopify"]);
+  await retainOrderAliases(ctx.db, first, [
+    { source: "shopify", kind: "platform_order_id", value: "split-platform" },
+  ]);
+  await retainOrderAliases(ctx.db, second, [
+    { source: "shopify", kind: "order_status_token", value: "split-token" },
+  ]);
+  await attach(good, await addParcel(goodPurchase));
+
+  expect(await relinkUnlinkedShopOrdersPage(ctx.db, null)).toBeNull();
+  const rows = await q
+    .select({ id: shopOrder.id, linkedPurchaseId: shopOrder.linkedPurchaseId })
+    .from(shopOrder);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: disputed.id, linkedPurchaseId: null },
+      { id: good.id, linkedPurchaseId: goodPurchase },
+    ]),
+  );
+});
+
+it.each(["owner", "vendor", "matching"] as const)(
+  "checks live native alias targets with %s evidence",
+  async (scenario) => {
+    const target = await addPurchase(scenario === "owner" ? other : owner);
+    const order = await addOrder();
+    const q = getDb(ctx.db);
+    await q
+      .update(shopOrder)
+      .set({
+        source: "shopify",
+        shopifyOrderId: "synthetic-platform-id",
+      })
+      .where(eq(shopOrder.id, order.id));
+    if (scenario === "vendor")
+      await q
+        .update(purchase)
+        .set({ vendorId: storefront })
+        .where(eq(purchase.id, target));
+    await ensureExternalSources(ctx.db, ["shopify"]);
+    await q.insert(entityExternalId).values({
+      entityKind: "purchase",
+      entityId: target,
+      source: "shopify",
+      kind: "platform_order_id",
+      externalId: "synthetic-platform-id",
+    });
+    const expected = scenario === "matching" ? target : null;
+    expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBe(expected);
+    const [stored] = await q
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.id, order.id));
+    expect(stored?.linkedPurchaseId).toBe(expected);
+  },
+);
+
+it("does not substitute a different printed order on date and total alone", async () => {
+  const target = await addPurchase();
+  const order = await addOrder();
+  const q = getDb(ctx.db);
+  await q
+    .update(purchase)
+    .set({ date: "2026-09-01", statedTotal: 1200n })
+    .where(eq(purchase.id, target));
+  await q
+    .update(shopOrder)
+    .set({
+      source: "shopify",
+      rawPayload: { order_number: "SYN-1234" },
+      total: 1200n,
+      placedAt: at,
+      currency: "USD",
+    })
+    .where(eq(shopOrder.id, order.id));
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBeNull();
+  const exact = await addPurchase();
+  const duplicate = await addPurchase();
+  await withTransactionDatabase(ctx.db, async (tx) => {
+    await appendDecisionFixtures(tx, ctx.actor, [
+      {
+        channel: "identity",
+        kind: "distinct",
+        subject: recordScopeKey("purchase", exact),
+        field: recordScopeKey("purchase", duplicate),
+      },
+    ]);
+    for (const id of [exact, duplicate]) {
+      await getDb(tx)
+        .update(purchase)
+        .set({ orderId: "SYN-1234", date: "2026-08-15" })
+        .where(eq(purchase.id, id));
+    }
+  });
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBeNull();
+  await q
+    .update(purchase)
+    .set({ deletedAt: at })
+    .where(eq(purchase.id, duplicate));
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBe(exact);
+});

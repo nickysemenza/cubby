@@ -247,6 +247,20 @@ describe("cookbook-ai-transport.service", () => {
       );
       expect(calls[1]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
     });
+    it("keeps a usable section choice when escalation abstains", async () => {
+      const runDecisionChoice = vi
+        .fn()
+        .mockResolvedValueOnce(makeChoiceResult(1, 0.62))
+        .mockResolvedValueOnce(makeChoiceResult(null, 0));
+      await expect(
+        runCookbookDecision(
+          { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
+          baseSection,
+          createPorts({ runDecisionChoice }),
+        ),
+      ).resolves.toEqual({ kind: "section", class: "multi_recipe" });
+      expect(runDecisionChoice).toHaveBeenCalledTimes(2);
+    });
   });
 
   describe("triage_image", () => {
@@ -314,6 +328,22 @@ describe("cookbook-ai-transport.service", () => {
         FAST_VISION_DECISION_MODEL,
       ]);
       expect(calls.every((c) => c.decisionModel !== DECISION_MODEL)).toBe(true);
+    });
+
+    it("takes the third vision result when the earlier rungs abstain", async () => {
+      const runDecisionChoice = vi
+        .fn()
+        .mockResolvedValueOnce(makeChoiceResult(null, 0))
+        .mockResolvedValueOnce(makeChoiceResult(null, 0))
+        .mockResolvedValueOnce(makeChoiceResult(2, 0.97));
+      await expect(
+        runCookbookDecision(
+          { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
+          baseImage,
+          createPorts({ runDecisionChoice }),
+        ),
+      ).resolves.toEqual({ kind: "image", class: "decorative_or_logo" });
+      expect(runDecisionChoice).toHaveBeenCalledTimes(3);
     });
 
     it("still uses CHAT_CLASSIFIER_MODEL (never DECISION_MODEL) when imageBase64 is omitted", async () => {

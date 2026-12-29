@@ -5,6 +5,7 @@ import { formatCount } from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { tableMoneyTotals } from "~/ui/data-ink/table/bulk/table-money";
 import type { CubbyTable as ITable } from "~/ui/data-ink/table/table-features";
+import { mobileColumnLabel } from "~/ui/data-ink/table/table-meta";
 
 /** "48 products", or "20+ products" while the server has not counted them. */
 function recordCount({
@@ -67,11 +68,22 @@ function TableFooterBarImpl<TItem extends RowData>({
     : table.getFilteredRowModel().rows;
   const money = useMemo(() => {
     if (!visibleColumns || !filteredRows) return [];
-    return tableMoneyTotals(visibleColumns, filteredRows).map((total) => {
-      const server = sums?.[total.columnId];
-      return server !== undefined
-        ? { ...total, value: server, partial: false }
-        : { ...total, partial: hasMore };
+    return visibleColumns.flatMap((column) => {
+      if (column.columnDef.meta?.valueKind !== "money") return [];
+      const server = sums?.[column.id];
+      if (server !== undefined)
+        return [
+          {
+            columnId: column.id,
+            label: mobileColumnLabel(column),
+            value: server,
+            partial: false,
+          },
+        ];
+      return tableMoneyTotals([column], filteredRows).map((total) => ({
+        ...total,
+        partial: hasMore,
+      }));
     });
   }, [visibleColumns, filteredRows, sums, hasMore]);
   const count = recordCount({

@@ -439,7 +439,11 @@ function financeSuggestionContext(
 ) {
   const shortcode = parseShortcodeFor(entity, String(row.shortcode));
   const root = Object.fromEntries(
-    rootFields[entity].map((key) => [key, row[key] ?? null]),
+    rootFields[entity].map((key) => [
+      key,
+      (entity === "expense" && key === "cost" ? lines[0]?.cost : row[key]) ??
+        null,
+    ]),
   );
   const allocations: z.infer<typeof rowsSchema> = payments.map(
     ({ notes, statementFacts, ...payment }) => {

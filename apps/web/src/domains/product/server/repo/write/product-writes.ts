@@ -359,6 +359,7 @@ export const createProductWriteActions = (
 export const createProductReceiptActions = (
   db: Database,
   usdaClient: UsdaFoodLookupPort,
+  options?: { ingredientLinkOnly?: boolean },
 ): ProductWriteActions<ProductReceiptSnapshot> => {
   const references = async (
     data: Pick<
@@ -407,6 +408,7 @@ export const createProductReceiptActions = (
                 name: row.name,
                 ingredient: null,
               },
+        options,
       );
       await runAfterCommit(db, () => deleteStoredObjects(detachedImageKeys));
       return { output: product, entityId: id };

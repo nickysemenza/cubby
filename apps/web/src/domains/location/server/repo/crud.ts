@@ -71,6 +71,7 @@ import {
   buildPartialUpdateValues,
   mapImages,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   answer,
@@ -235,6 +236,7 @@ const createLocationTx = defineMutationWriter({
     actor: ActorContext,
   ) => {
     return await withTransaction(db, async (tx) => {
+      await acquireMoneyLock(tx);
       let parentId: LocationId;
       if (data.parentId) {
         const resolvedParent = await resolveLiveShortcode(
@@ -324,8 +326,12 @@ const createLocationTx = defineMutationWriter({
  * yet. Unknown lives directly beneath Home, but name uniqueness means callers
  * do not need to know its current parent to find it.
  */
+const UNKNOWN_LOCATION_NAME = "Unknown";
 const isGlobalUnknownLocation = () =>
-  and(eq(location.name, "Unknown"), notDeleted(location));
+  and(
+    sql`lower(${location.name}) = ${UNKNOWN_LOCATION_NAME.toLowerCase()}`,
+    notDeleted(location),
+  );
 
 export const ensureGlobalUnknownLocation = async (
   db: Database,
@@ -351,7 +357,7 @@ export const ensureGlobalUnknownLocation = async (
     return await createLocation(
       db,
       {
-        name: "Unknown",
+        name: UNKNOWN_LOCATION_NAME,
         aliases: [],
         type: "area",
         parentId: parseShortcodeFor("location", home.shortcode),
@@ -361,6 +367,7 @@ export const ensureGlobalUnknownLocation = async (
   } catch (error) {
     // Location_name_key prevents duplicate active names; if another request won
     // the create race, reuse that row instead of surfacing a transient conflict.
+    if (!isUniqueViolation(error, "Location_name_key")) throw error;
     const raced = await findUnknown();
     if (raced) return readLocationById(db, raced.id);
     throw error;
@@ -458,6 +465,10 @@ export const updateLocation = defineMutationWriter({
     };
 
     const runUpdate = async (tx: DrizzleTransaction) => {
+      // Deletion takes the same gate before locking locations and promoting
+      // children. Check ancestry only after concurrent hierarchy writes settle.
+      if (data.parentId !== undefined || data.removeImageIds?.length)
+        await acquireMoneyLock(tx);
       const [before] = await tx
         .select()
         .from(location)
@@ -498,6 +509,9 @@ export const updateLocation = defineMutationWriter({
       );
       await fields.settle(tx, actor, updated, before ?? {});
 
+      const hadImages =
+        !!data.removeImageIds?.length && (await hasLocationImages(tx, id));
+
       // Reorder existing images (first = cover) before appending new ones so
       // additions always land after the reordered set. `data.imageOrder` /
       // `data.removeImageIds` are public `IMG-` shortcodes (what
@@ -521,10 +535,7 @@ export const updateLocation = defineMutationWriter({
         }
       }
 
-      const imagesChanged =
-        (data.pendingImageIds?.length ?? 0) > 0 ||
-        (data.removeImageIds?.length ?? 0) > 0;
-      if (imagesChanged && !(await hasLocationImages(tx, id)))
+      if (hadImages && !(await hasLocationImages(tx, id)))
         await updateLocationAiDescription(tx, id, null, actor);
       return readOutput(
         { entityId: id, shortcode: updated.shortcode, detachedImageKeys },
@@ -589,9 +600,17 @@ export const promoteSurvivingChildren = async (
     if (!child.parentId || !deleting.has(child.parentId)) continue;
     if (deleting.has(child.id)) continue;
     let destinationId: LocationId | null = child.parentId;
-    while (destinationId && deleting.has(destinationId))
+    const seen = new Set<LocationId>([child.id]);
+    while (
+      destinationId &&
+      deleting.has(destinationId) &&
+      !seen.has(destinationId)
+    ) {
+      seen.add(destinationId);
       destinationId = parentById.get(destinationId) ?? null;
-    const survivingParentId = destinationId ?? home.id;
+    }
+    const survivingParentId =
+      destinationId && !seen.has(destinationId) ? destinationId : home.id;
     promotions.set(survivingParentId, [
       ...(promotions.get(survivingParentId) ?? []),
       child.id,

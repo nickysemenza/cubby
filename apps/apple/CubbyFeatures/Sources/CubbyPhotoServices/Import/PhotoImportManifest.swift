@@ -57,7 +57,8 @@ package final class PhotoImportManifest {
     private var photoEvidence: [String: PhotoSuggestionEngine.PhotoEvidence] = [:]
     private var staging: PhotoStagingSession?
     private var eagerStagingTask: Task<Void, Never>?
-    private var preparation: Task<Void, any Error>?
+    private var eagerStagingGeneration = UUID()
+    private var preparation: (ids: Set<String>, task: Task<Void, any Error>)?
     /// The photo ids of the commit `checkCommitStatus` reconciles.
     private var lastCommitScope: Set<String> = []
     private var duplicateDecisions: [String: PhotoDuplicateDecision] = [:]
@@ -366,7 +367,8 @@ package final class PhotoImportManifest {
     /// an existing Garden Entry) attaches without an extra tap. Ambiguous or unpaired routes fall
     /// back to the interactive picker/chooser/editor a person would reach manually.
     package func chooseSourceRecord(
-        _ type: PhotoSourceTypeOption, row: EntityRow, client: CubbyClient
+        _ type: PhotoSourceTypeOption, row: EntityRow, client: CubbyClient,
+        onPartialAssignment: ((Set<String>, String) -> Void)? = nil
     ) async -> PhotoSourceRecordResolution {
         guard !isResolvingSourceRecord, !isCommitting, !hasCommitted, !commitRequiresReview else {
             return .busy
@@ -417,9 +419,10 @@ package final class PhotoImportManifest {
                     if date == nil, let page, !page.items.isEmpty {
                         // No capture day: a lone related record is not same-day evidence.
                         pending.append((ids, .relatedChooser(option: pair.existing, page: page)))
-                    } else if let page, page.items.count == 1 {
+                    } else if let page, !page.meta.hasNextPage, page.items.count == 1 {
                         resolved.append((ids, date, page.items[0]))
-                    } else if page == nil || page?.items.isEmpty == true {
+                    } else if page == nil || (page?.items.isEmpty == true && page?.meta.hasNextPage == false)
+                    {
                         if PhotoCreateForm.hasOnlyOptionalFields(
                             option: pair.create, source: row, captureDate: date)
                         {
@@ -464,6 +467,9 @@ package final class PhotoImportManifest {
             }
             if let first = pending.first {
                 selectPhotos(Array(first.ids))
+                for result in resolved {
+                    onPartialAssignment?(result.ids, result.destination?.title ?? row.title)
+                }
                 return first.resolution
             }
             advanceFocusAfterAssignment()
@@ -704,6 +710,7 @@ package final class PhotoImportManifest {
                 deterministic.decisions, candidates: byID, stage: "Deterministic routing")
             await apply(
                 decisions: deterministic.decisions, candidates: byID, generation: generation, client: client)
+            guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             analysisState = .running("Refining suggestions on this device…")
             appendAnalysisLog(
                 "Foundation Models refinement started",
@@ -720,6 +727,7 @@ package final class PhotoImportManifest {
             appendDecisionLog(
                 result.decisions, candidates: byID, stage: "Final routing")
             await apply(decisions: result.decisions, candidates: byID, generation: generation, client: client)
+            guard analysisGeneration == generation, !Task.isCancelled else { throw CancellationError() }
             analysisState = .complete
             appendAnalysisLog(
                 "Analysis complete",
@@ -746,8 +754,8 @@ package final class PhotoImportManifest {
         decisions: [PhotoRoutingDecision], candidates: [String: Candidate], generation: UUID,
         client: CubbyClient
     ) async {
-        guard analysisGeneration == generation else { return }
         for decision in decisions {
+            guard analysisGeneration == generation, !Task.isCancelled else { return }
             guard assignments[decision.photoID] == nil,
                 let candidateID = decision.candidateID,
                 let candidate = candidates[candidateID],
@@ -760,6 +768,7 @@ package final class PhotoImportManifest {
                 candidate, photoID: decision.photoID, explanation: decision.explanation,
                 generation: generation, client: client)
         }
+        guard analysisGeneration == generation, !Task.isCancelled else { return }
         analysisRevision += 1
     }
 
@@ -793,6 +802,7 @@ package final class PhotoImportManifest {
                     let page = try await Self.findRelated(
                         option: pair.existing, source: row, captureDate: date, client: client)
                 else { return }
+                guard !page.meta.hasNextPage else { return }
                 if page.items.count == 1 {
                     option = pair.existing
                     destination = page.items[0]
@@ -930,15 +940,18 @@ package final class PhotoImportManifest {
     ) {
         // A disabled route (project, cookbook, …) is shown so its reason is visible, but is never
         // an actual staging target — belt-and-suspenders alongside the UI disabling its row.
-        guard option.route.enabled, !isCommitting, !hasCommitted, !commitRequiresReview else { return }
+        guard option.route.enabled, !isCommitting, !hasCommitted, !commitRequiresReview,
+            option.route.kind == .createSelf || (option.route.kind == .createRelated && source != nil)
+        else { return }
         if !automatic { rememberMove(photoIDs: photoIDs) }
         let itemsToStage = items.filter {
             !isLocked($0.id) && (photoIDs?.contains($0.id) ?? selectedIDs.contains($0.id))
         }
-        guard let source else {
+        if option.route.kind == .createSelf {
             stageCreateSelf(option: option, body: body, items: itemsToStage, decision: decision)
             return
         }
+        guard let source else { return }
         let grouped = Dictionary(grouping: itemsToStage) { item in
             item.capturedAt.map { PlainDate($0).rawValue } ?? "undated"
         }
@@ -961,8 +974,14 @@ package final class PhotoImportManifest {
             let draftDay = day == "undated" ? dateField.flatMap { dayBody[$0]?.stringValue } ?? day : day
             // Keyed by route + source record + capture day: picking the same source record twice
             // on the same day merges into one draft; two different source records always give two.
+            let sourceListKey = option.route.bindings
+                .filter { $0.source == .sourceIdList }
+                .compactMap { dayBody[$0.field]?.arrayValue?.compactMap(\.stringValue) }
+                .filter { $0.count > 1 }
+                .map { ":" + $0.joined(separator: ",") }
+                .joined()
             let draft = PhotoCreateDraft(
-                id: "\(option.id):\(source.id):\(draftDay)", route: option.route,
+                id: "\(option.id):\(source.id):\(draftDay)\(sourceListKey)", route: option.route,
                 source: EntityRef(entity: option.route.source, id: source.id), body: dayBody,
                 title: source.title,
                 captureDate: group.compactMap(\.capturedAt).first)
@@ -1159,9 +1178,13 @@ package final class PhotoImportManifest {
     package func beginEagerStaging(client: CubbyClient) {
         guard eagerStagingTask == nil, !hasCommitted, !commitRequiresReview else { return }
         let session = stagingSession(client: client)
+        let stagingGeneration = UUID()
+        eagerStagingGeneration = stagingGeneration
         eagerStagingTask = Task { [weak self] in
-            defer { self?.eagerStagingTask = nil }
             guard let self else { return }
+            defer {
+                if self.eagerStagingGeneration == stagingGeneration { self.eagerStagingTask = nil }
+            }
             let generation = self.analysisGeneration
             do {
                 try await self.prepareIfNeeded()
@@ -1207,6 +1230,7 @@ package final class PhotoImportManifest {
     /// task, so unassigned photos never keep uploading in the background.
     package func cancelEagerStaging() {
         guard !isCommitting else { return }
+        eagerStagingGeneration = UUID()
         eagerStagingTask?.cancel()
         eagerStagingTask = nil
     }
@@ -1356,16 +1380,17 @@ package final class PhotoImportManifest {
         photoIDs: Set<String>? = nil, client: CubbyClient,
         progress: (@Sendable (PhotoImportTransactionProgress) -> Void)? = nil
     ) async throws -> PhotoPendingCommit {
-        let scope = Set(pendingPhotoIDs.filter { photoIDs?.contains($0) ?? true })
-        guard !scope.isEmpty, scope.allSatisfy({ assignments[$0] != nil }), !isCommitting,
-            !commitRequiresReview
+        let pending = Set(pendingPhotoIDs)
+        let scope = photoIDs ?? pending
+        guard !scope.isEmpty, scope.isSubset(of: pending),
+            scope.allSatisfy({ assignments[$0] != nil }), !isCommitting, !commitRequiresReview
         else { throw PhotoImportManifestError.incompleteAssignment }
         let snapshots = captureSuggestionSnapshots(for: scope)
         handedOffPhotoIDs.formUnion(scope)
         selectedIDs.subtract(scope)
         refreshRankedSuggestions()
         do {
-            try await prepareIfNeeded()
+            try await prepareIfNeeded(photoIDs: scope)
             let batch = try makeBatch(for: scope, snapshots: snapshots)
             let staged = try await stagingSession(client: client).stageIfNeeded(
                 stagingItems(batch), progress: progress)
@@ -1401,29 +1426,35 @@ package final class PhotoImportManifest {
         analysisRevision += 1
     }
 
-    /// Materializes and analyzes every photo not yet prepared. Concurrent callers (analysis,
-    /// eager staging, commit) join one shared pass instead of each re-reading the files.
-    private func prepareIfNeeded() async throws {
-        while items.contains(where: { prepared[$0.id] == nil }) {
-            let task: Task<Void, any Error>
+    /// Joins in-flight local preparation. If a wider batch fails, a handed-off group can
+    /// still prepare its own photos without depending on an unrelated unavailable source.
+    private func prepareIfNeeded(photoIDs: Set<String>? = nil) async throws {
+        let requested = photoIDs ?? Set(items.map(\.id))
+        try Task.checkCancellation()
+        while requested.contains(where: { prepared[$0] == nil }) {
+            let work: (ids: Set<String>, task: Task<Void, any Error>)
             if let preparation {
-                task = preparation
+                work = preparation
             } else {
-                task = Task { [weak self] in try await self?.prepareMissing() }
-                preparation = task
+                work = (
+                    requested, Task { [weak self] in try await self?.prepareMissing(photoIDs: requested) }
+                )
+                preparation = work
             }
-            defer { if preparation == task { preparation = nil } }
-            try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: {
-                task.cancel()
+            defer { if preparation?.task == work.task { preparation = nil } }
+            // The manifest owns local preparation so closing a waiter cannot invalidate a handoff.
+            do {
+                try await work.task.value
+            } catch {
+                try Task.checkCancellation()
+                if work.ids == requested { throw error }
             }
             try Task.checkCancellation()
         }
     }
 
-    private func prepareMissing() async throws {
-        let missing = items.filter { prepared[$0.id] == nil }
+    private func prepareMissing(photoIDs: Set<String>) async throws {
+        let missing = items.filter { photoIDs.contains($0.id) && prepared[$0.id] == nil }
         guard !missing.isEmpty else { return }
         var files: [PhotoFile] = []
         for (index, item) in missing.enumerated() {
@@ -1432,6 +1463,7 @@ package final class PhotoImportManifest {
         }
         progress = "Analyzing on device…"
         let libraryMetadata = await libraryMetadata(for: missing, files: files)
+        let generation = analysisGeneration
         let analyses = try await LocalPhotoAnalyzer().analyze(
             zip(missing, files).map { item, file in
                 PhotoAnalysisInput(
@@ -1444,7 +1476,10 @@ package final class PhotoImportManifest {
             }
         ) { [weak self] completed, total in
             Task { @MainActor in
-                self?.analysisState = .running("Analyzing photo \(completed) of \(total) on device…")
+                guard let self, self.analysisGeneration == generation,
+                    case .running = self.analysisState
+                else { return }
+                self.analysisState = .running("Analyzing photo \(completed) of \(total) on device…")
             }
         }
         for (index, item) in missing.enumerated() {

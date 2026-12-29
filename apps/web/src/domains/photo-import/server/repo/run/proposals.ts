@@ -60,7 +60,7 @@ import { runStatus } from "@cubby/schemas/purchase-import";
  */
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { brandNameKey } from "@cubby/schemas/vendor";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { imageExecutionReceiptsForJobs } from "~/domains/image-processing/server/repo/execution-receipts";
@@ -193,7 +193,7 @@ export async function assertPhotoRunReviewer(
   await loadRun(db, runShortcode);
 }
 
-const loadProposalRows = (db: Database, runId: RunId) =>
+export const loadProposalRows = (db: Database, runId: RunId) =>
   getDb(db)
     .select()
     .from(photoGroupProposal)
@@ -305,21 +305,28 @@ async function linkedCodes(db: Database, rows: readonly ProposalRow[]) {
   ];
   const brands = brandIds.length
     ? await getDb(db)
-        .select({ id: vendor.id, shortcode: vendor.shortcode })
+        .select({
+          id: vendor.id,
+          shortcode: vendor.shortcode,
+          name: vendor.name,
+        })
         .from(vendor)
         .where(and(inArray(vendor.id, brandIds), notDeleted(vendor)))
     : [];
   const brandById = new Map(
-    brands.map((row) => [row.id, parseShortcodeFor("vendor", row.shortcode)]),
+    brands.map((row) => [
+      row.id,
+      { code: parseShortcodeFor("vendor", row.shortcode), name: row.name },
+    ]),
   );
   const brandCodeOf = (row: ProposalRow) => {
     if (!row.productCreateBrandId) return null;
-    const code = brandById.get(row.productCreateBrandId);
-    if (!code)
+    const brand = brandById.get(row.productCreateBrandId);
+    if (!brand)
       throw new Error(
         `Photo proposal ${row.groupKey} refers to a Brand that is no longer available.`,
       );
-    return code;
+    return brand.code;
   };
   const [categories, owners] = await Promise.all([
     categoryIds.length
@@ -362,6 +369,10 @@ async function linkedCodes(db: Database, rows: readonly ProposalRow[]) {
       ? (categoryById.get(row.productCreateCategoryId) ?? null)
       : null;
   return {
+    brandName: (row: ProposalRow) =>
+      row.productCreateBrandId
+        ? (brandById.get(row.productCreateBrandId)?.name ?? null)
+        : null,
     /**
      * Every fact a row states, for comparison with a later save; null is an
      * explicit clear. A deleted Brand reads as absent here instead of refusing
@@ -370,7 +381,7 @@ async function linkedCodes(db: Database, rows: readonly ProposalRow[]) {
     facts: (row: ProposalRow, observed: boolean): PhotoProductChanges => {
       const stated = row.productCreate ?? row.review?.productChanges ?? {};
       const brandId = row.productCreateBrandId
-        ? brandById.get(row.productCreateBrandId)
+        ? brandById.get(row.productCreateBrandId)?.code
         : null;
       const categoryId = categoryCodeOf(row);
       return {
@@ -415,6 +426,7 @@ function comparisonIdentityFields(
   row: ProposalRow,
   selected: Awaited<ReturnType<typeof productSummaries>>[number] | undefined,
   identifiers: string[],
+  stagedBrandName: string | null,
 ) {
   const draft = row.productKind === "create" ? row.productCreate : null;
   const changes = row.review?.productChanges;
@@ -426,7 +438,10 @@ function comparisonIdentityFields(
   };
   return {
     name: draft?.name ?? changes?.name ?? selected?.name ?? "",
-    brandName: draft ? null : selected?.brandName,
+    brandName:
+      draft || changes?.brandCreate || changes?.brandId !== undefined
+        ? ((draft ?? changes)?.brandCreate?.name ?? stagedBrandName)
+        : selected?.brandName,
     model: saved("model"),
     size: saved("size"),
     sizeSystem: saved("sizeSystem"),
@@ -560,7 +575,7 @@ async function toViews(
     };
     const roster = liveRoster(row, imagesById);
     // Preview older skip-only proposals exactly as approval will apply them.
-    if (row.state === "proposed" && !row.images.length) {
+    if (row.state === "proposed" && !roster.images.length) {
       row.inventory = null;
       if (row.review) row.review.stockIntent = "evidence";
     }
@@ -577,6 +592,7 @@ async function toViews(
       row,
       row.productId ? summaryById.get(row.productId) : undefined,
       row.productId ? (identifiersByProduct.get(row.productId) ?? []) : [],
+      linked.brandName(row),
     );
     const conflict =
       row.state === "proposed"
@@ -600,7 +616,17 @@ async function toViews(
         const imageIds = entry.imageIds.filter((id) =>
           roster.imageCodes.includes(id),
         );
-        return imageIds.length ? [{ ...entry, imageIds }] : [];
+        return imageIds.length
+          ? [
+              {
+                ...entry,
+                imageIds,
+                prefillImageIds: entry.prefillImageIds?.filter((id) =>
+                  roster.imageCodes.includes(id),
+                ),
+              },
+            ]
+          : [];
       }),
       crossCheck: photoFieldCrossCheck(
         identity,
@@ -932,11 +958,13 @@ export async function readRemainingPhotoRunContextPage(
     const run = await loadRun(txDb, publicId, "run_context");
     const owner = assertPhotoContextRun(run);
     const [locked] = await getDb(txDb)
-      .select({ input: runTable.input })
+      .select({ input: runTable.input, status: runTable.status })
       .from(runTable)
-      .where(eq(runTable.id, run.id))
+      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
       .for("update");
-    run.input = storedPhotoRunInput.parse(locked?.input ?? null);
+    if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
+    run.input = storedPhotoRunInput.parse(locked.input);
+    run.status = runStatus.parse(locked.status);
     const [roster, rows] = await Promise.all([
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
@@ -1048,11 +1076,13 @@ export async function readRemainingPhotoRunContext(
   return withTransactionDatabase(db, async (txDb) => {
     const run = await loadRun(txDb, publicId);
     const [locked] = await getDb(txDb)
-      .select({ input: runTable.input })
+      .select({ input: runTable.input, status: runTable.status })
       .from(runTable)
-      .where(eq(runTable.id, run.id))
+      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
       .for("update");
-    run.input = storedPhotoRunInput.parse(locked?.input ?? null);
+    if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
+    run.input = storedPhotoRunInput.parse(locked.input);
+    run.status = runStatus.parse(locked.status);
     const [images, rows] = await Promise.all([
       loadRunImages(txDb, run.id),
       loadProposalRows(txDb, run.id),
@@ -2430,11 +2460,14 @@ export async function resolvePhotoGroupConcern(
 ): Promise<PhotoGroupProposalList> {
   const run = await loadRun(db, input.runId);
   return withTransactionDatabase(db, async (txDb) => {
-    await getDb(txDb)
-      .select({ id: runTable.id })
+    const [locked] = await getDb(txDb)
+      .select({ input: runTable.input, status: runTable.status })
       .from(runTable)
-      .where(eq(runTable.id, run.id))
+      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
       .for("update");
+    if (!locked) throw new PhotoRunNotFoundError(run.shortcode);
+    run.input = storedPhotoRunInput.parse(locked.input);
+    run.status = runStatus.parse(locked.status);
     const row = (await loadProposalRows(txDb, run.id)).find(
       (entry) => entry.groupKey === input.groupKey,
     );
@@ -2670,20 +2703,29 @@ async function commitInputFor(
   const linked = await linkedCodes(db, [row]);
   let productChoice: CommitPhotoGroupInput["product"];
   if (row.productKind === "existing") {
-    if (!row.productId)
+    const [chosen] = row.productId
+      ? await getDb(db)
+          .select({ shortcode: product.shortcode })
+          .from(product)
+          .where(
+            and(
+              eq(product.id, row.productId),
+              roster.images.length ? notDeleted(product) : undefined,
+            ),
+          )
+      : [];
+    if (!chosen && roster.images.length)
       throw new Error(
         `Group ${row.groupKey}'s chosen Product was deleted; pick another Product before approving`,
       );
-    const [chosen] = await getDb(db)
-      .select({ shortcode: product.shortcode })
-      .from(product)
-      .where(and(eq(product.id, row.productId), notDeleted(product)));
-    if (!chosen)
-      throw new Error(`Group ${row.groupKey}'s chosen Product was deleted`);
-    productChoice = {
-      kind: "existing",
-      existingId: parseShortcodeFor("product", chosen.shortcode),
-    };
+    // Retain the original shortcode when available for old skip receipts.
+    // A detached Product is irrelevant to a fresh skip-only settlement.
+    productChoice = chosen
+      ? {
+          kind: "existing",
+          existingId: parseShortcodeFor("product", chosen.shortcode),
+        }
+      : { kind: "create", create: { name: row.groupKey } };
   } else {
     productChoice = {
       kind: "create",
@@ -2724,7 +2766,10 @@ async function commitInputFor(
       purpose: entry.purpose,
     })),
     product: productChoice,
-    review: linked.review(row),
+    review:
+      row.productKind === "existing" && productChoice.kind === "create"
+        ? undefined
+        : linked.review(row),
     inventory,
     skip: roster.skip.map((entry, index) => ({
       id: roster.skipCodes[index]!,
@@ -3264,9 +3309,9 @@ async function loadPhotoRunImages(
         and(
           inArray(imageProcessingJob.imageId, imageIds),
           isNull(imageProcessingJob.supersededAt),
+          notDeleted(imageProcessingJob),
         ),
-      )
-      .orderBy(desc(imageProcessingJob.processorRevision)),
+      ),
     getDb(db)
       .select({ imageId: aiAnalysis.entityId })
       .from(aiAnalysis)

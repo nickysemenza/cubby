@@ -66,6 +66,7 @@ export async function captureGmailOriginal(input: {
     )
       return { reason: "missing_payload", part: path };
     let bytes: Uint8Array<ArrayBuffer>;
+    let fetchedBytes: Uint8Array<ArrayBuffer> | undefined;
     try {
       for (const value of [encoded, fetched]) {
         if (
@@ -77,18 +78,17 @@ export async function captureGmailOriginal(input: {
           return { reason: "invalid_encoding", part: path };
       }
       bytes = decodeBase64Url(encoded ?? fetched ?? "");
-      if (
-        encoded !== undefined &&
-        fetched !== undefined &&
-        (await sha256Hex(bytes)) !== (await sha256Hex(decodeBase64Url(fetched)))
-      )
-        return { reason: "conflicting_payload", part: path };
+      if (encoded !== undefined && fetched !== undefined)
+        fetchedBytes = decodeBase64Url(fetched);
     } catch {
       return { reason: "invalid_encoding", part: path };
     }
     if (size !== undefined && bytes.length !== size)
       return { reason: "size_mismatch", part: path };
     // Keep headers ordered (including duplicates), content IDs, provider part IDs and structure.
+    const bodyDigest = await sha256Hex(bytes);
+    if (fetchedBytes && bodyDigest !== (await sha256Hex(fetchedBytes)))
+      return { reason: "conflicting_payload", part: path };
     const metadata = canonicalJson({
       partId: part.partId ?? null,
       mimeType: part.mimeType,
@@ -109,7 +109,7 @@ export async function captureGmailOriginal(input: {
     parts.push({
       path,
       metadataDigest: await sha256Hex(metadata),
-      bodyDigest: await sha256Hex(bytes),
+      bodyDigest,
       bodyBytes: bytes.length,
     });
     for (const [index, child] of (part.parts ?? []).entries()) {

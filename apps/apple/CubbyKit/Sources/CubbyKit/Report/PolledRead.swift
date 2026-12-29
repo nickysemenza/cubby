@@ -31,7 +31,7 @@ final class PolledRead {
     @ObservationIgnored private let waitForNextPoll: @Sendable () async throws -> Void
     @ObservationIgnored private var watchers = 0
     @ObservationIgnored private(set) var pollTask: Task<Void, Never>?
-    @ObservationIgnored private var staleStatusReported: String?
+    @ObservationIgnored private var staleStatusReported: (status: String, shown: String)?
 
     init(waitForNextPoll: @escaping @Sendable () async throws -> Void) {
         self.waitForNextPoll = waitForNextPoll
@@ -43,6 +43,10 @@ final class PolledRead {
         guard !Task.isCancelled else { return }
         isLoading = true
         await runAndDrain(body)
+    }
+
+    func waitForRead() async {
+        while isLoading { await withCheckedContinuation { loadWaiters.append($0) } }
     }
 
     /// Runs a refresh `body`, coalescing all additional refreshes requested while a read is in
@@ -120,8 +124,12 @@ final class PolledRead {
     /// Whether `status` should make the screen reload its record: it differs from `shown` and
     /// has not been reported already.
     func isStale(_ status: String?, shown: String?) -> Bool {
-        guard let status, let shown, shown != status, staleStatusReported != status else { return false }
-        staleStatusReported = status
+        guard let status, let shown, shown != status else {
+            staleStatusReported = nil
+            return false
+        }
+        if let report = staleStatusReported, report.status == status, report.shown == shown { return false }
+        staleStatusReported = (status, shown)
         return true
     }
 
@@ -159,7 +167,11 @@ final class PolledRead {
                 await self.owner?.refresh()
             }
             while !Task.isCancelled, self.owner?.live == true {
-                try? await self.waitForNextPoll()
+                do {
+                    try await self.waitForNextPoll()
+                } catch {
+                    break
+                }
                 if Task.isCancelled { return }
                 await self.owner?.refresh()
             }

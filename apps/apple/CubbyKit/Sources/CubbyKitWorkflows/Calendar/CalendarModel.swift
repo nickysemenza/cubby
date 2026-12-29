@@ -179,7 +179,9 @@ public final class CalendarModel {
     }
 
     public func goToToday() {
-        today = householdDay()
+        let day = householdDay()
+        if day != today { cancelReads() }
+        today = day
         anchor = today
     }
 

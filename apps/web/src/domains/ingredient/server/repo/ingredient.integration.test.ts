@@ -4,8 +4,19 @@ import { count, eq } from "drizzle-orm";
 import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { ingredient, plant, product, searchDocument } from "~/server/db/schema";
+import { insertAndReturn } from "~/server/db/helpers/crud";
+import {
+  ingredient,
+  plant,
+  product,
+  recipe as recipeTable,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
+  searchDocument,
+} from "~/server/db/schema";
 import { getAuditLog } from "~/server/generic/audit-log/repo/audit-log-read";
 import { refreshSearchDocument } from "~/server/generic/search/repo/search-document";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -21,6 +32,7 @@ import {
   readIngredientById,
   updateIngredient,
 } from "./crud";
+import { deleteIngredients } from "./deletion";
 import { mergeIngredients } from "./merge";
 
 describe("ingredient", () => {
@@ -152,6 +164,101 @@ describe("ingredient", () => {
     ).toEqual({ ingredientId: keeperId });
   });
 
+  it("refuses option-shifting removal and keeps safe repoints in place", async () => {
+    const primary = await findOrCreateIngredient(ctx.db, "fixture primary");
+    const alternative = await findOrCreateIngredient(
+      ctx.db,
+      "fixture alternative",
+    );
+    const survivor = await findOrCreateIngredient(ctx.db, "fixture survivor");
+    const recipe = await insertFieldsFixture(ctx.db, "recipe", {
+      name: "Fixture options",
+    });
+    const section = await insertAndReturn(ctx.db, recipeSection, {
+      recipeId: recipe.id,
+    });
+    const line = await insertAndReturn(ctx.db, recipeSectionIngredient, {
+      recipeSectionId: section.id,
+      ingredientId: primary.id,
+      amounts: [{ value: 100, unit: "g" }],
+    });
+    const option = await insertAndReturn(
+      ctx.db,
+      recipeSectionIngredientOption,
+      {
+        recipeSectionIngredientId: line.id,
+        ingredientId: alternative.id,
+        sortOrder: 1,
+        amounts: [{ value: 50, unit: "g" }],
+      },
+    );
+    await expect(
+      deleteIngredients(ctx.db, [alternative.id], ctx.actor),
+    ).rejects.toThrow(/used in recipes/);
+    await expect(
+      mergeIngredients(
+        ctx.db,
+        {
+          keepId: alternative.shortcode,
+          mergeIds: [primary.shortcode],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/option positions/);
+    await mergeIngredients(
+      ctx.db,
+      {
+        keepId: survivor.shortcode,
+        mergeIds: [alternative.shortcode],
+      },
+      ctx.actor,
+    );
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(recipeSectionIngredientOption)
+      .where(eq(recipeSectionIngredientOption.id, option.id));
+    expect(saved).toMatchObject({
+      ingredientId: survivor.id,
+      sortOrder: option.sortOrder,
+    });
+
+    await getDb(ctx.db)
+      .update(recipeTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(recipeTable.id, recipe.id));
+    await deleteIngredients(ctx.db, [survivor.id], ctx.actor);
+    const [archivedOption] = await getDb(ctx.db)
+      .select()
+      .from(recipeSectionIngredientOption)
+      .where(eq(recipeSectionIngredientOption.id, option.id));
+    expect(archivedOption).toEqual(saved);
+  });
+
+  it("keeps the canonical name and concurrent distinct aliases", async () => {
+    const original = await findOrCreateIngredient(ctx.db, "fixture scallion", [
+      "fixture green onion",
+      "Fixture Green Onion",
+      "2 fixture scallions",
+    ]);
+    expect(original.aliases).toEqual(["fixture green onion"]);
+    await Promise.all([
+      findOrCreateIngredient(ctx.db, "fixture green onion", [
+        "fixture spring onion",
+      ]),
+      findOrCreateIngredient(ctx.db, "fixture green onion", [
+        "fixture bunching onion",
+      ]),
+    ]);
+    const saved = await findOrCreateIngredient(ctx.db, "fixture scallion");
+    expect(saved.id).toBe(original.id);
+    expect(saved.name).toBe("fixture scallion");
+    expect(saved.aliases.sort()).toEqual([
+      "fixture bunching onion",
+      "fixture green onion",
+      "fixture spring onion",
+    ]);
+  });
+
   it("concurrent findOrCreate of the same new ingredient yields one row, no 500", async () => {
     // Cross-request race, deterministically forced. Two separate transactions
     // both create the SAME new ingredient:
@@ -197,6 +304,15 @@ describe("ingredient", () => {
     const alias = await findOrCreateIngredient(ctx.db, "embed cascade alias");
 
     await refreshSearchDocument(ctx.db, "ingredient", alias.id);
+    const readDocument = async () => {
+      const [row] = await getDb(ctx.db)
+        .select()
+        .from(searchDocument)
+        .where(eq(searchDocument.entityId, alias.id))
+        .limit(1);
+      return row;
+    };
+    expect((await readDocument())?.deletedAt).toBeNull();
 
     await mergeIngredients(
       ctx.db,
@@ -207,12 +323,7 @@ describe("ingredient", () => {
     // The alias row is HARD-deleted, so its search document can't be re-read
     // by id — verify its SearchDocument row was soft-deleted in the same
     // transaction.
-    const [docRow] = await getDb(ctx.db)
-      .select()
-      .from(searchDocument)
-      .where(eq(searchDocument.entityId, alias.id))
-      .limit(1);
-    expect(docRow?.deletedAt).not.toBeNull();
+    expect((await readDocument())?.deletedAt).toBeInstanceOf(Date);
   });
 
   it("merge fails loud on an unknown alias id (no silent no-op)", async () => {

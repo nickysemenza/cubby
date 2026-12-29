@@ -146,12 +146,21 @@ pub struct WProductInput {
     pub formulation_id: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(crate) enum FormulationKey<'a> {
+    Verified(&'a str),
+    StandaloneProduct(&'a str),
+}
+
 impl WProductInput {
-    pub(crate) fn formulation_key(&self) -> &str {
+    pub(crate) fn formulation_key(&self) -> FormulationKey<'_> {
         self.formulation_id
             .as_deref()
             .filter(|id| !id.is_empty())
-            .unwrap_or(&self.id)
+            .map_or(
+                FormulationKey::StandaloneProduct(&self.id),
+                FormulationKey::Verified,
+            )
     }
 }
 
@@ -369,15 +378,29 @@ fn default_whole_from_medium_portion(food: &WFoodInput) -> Option<WUnitMapping> 
     if has_whole {
         return None;
     }
-    let medium = food.portions.iter().find(|p| {
-        p.amount > 0.0
-            && p.gram_weight > 0.0
-            && usda_portion_unit(p.modifier.as_deref().unwrap_or("portion"))
-                .eq_ignore_ascii_case("medium")
-    })?;
+    let mut grams = None;
+    for portion in &food.portions {
+        if !usda_portion_unit(portion.modifier.as_deref().unwrap_or("portion"))
+            .eq_ignore_ascii_case("medium")
+        {
+            continue;
+        }
+        let value = portion.gram_weight / portion.amount;
+        if !portion.amount.is_finite()
+            || portion.amount <= 0.0
+            || !value.is_finite()
+            || value <= 0.0
+        {
+            continue;
+        }
+        if grams.is_some_and(|previous| previous != value) {
+            return None;
+        }
+        grams = Some(value);
+    }
     Some(WUnitMapping {
-        a: amount(medium.amount, "whole"),
-        b: amount(medium.gram_weight, "g"),
+        a: amount(1.0, "whole"),
+        b: amount(grams?, "g"),
         source: Some("USDA portion (medium)".to_string()),
         source_metadata: Some(WSourceMetadata::Food {
             fdc_id: food.fdc_id,
@@ -964,6 +987,33 @@ pub fn product_display_batch(products: WProductDisplayInputs) -> WProductDisplay
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn default_whole_requires_agreement_between_medium_portions() {
+        let mut food = WFoodInput {
+            portions: vec![
+                WFoodPortion {
+                    amount: 1.0,
+                    gram_weight: 100.0,
+                    modifier: Some("medium".into()),
+                },
+                WFoodPortion {
+                    amount: 2.0,
+                    gram_weight: 200.0,
+                    modifier: Some("medium".into()),
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            default_whole_from_medium_portion(&food).unwrap().b.value,
+            100.0
+        );
+        food.portions[1].gram_weight = 240.0;
+        assert!(default_whole_from_medium_portion(&food).is_none());
+        food.portions.reverse();
+        assert!(default_whole_from_medium_portion(&food).is_none());
+    }
+
     use std::assert_matches;
 
     use super::*;

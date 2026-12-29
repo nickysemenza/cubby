@@ -1,5 +1,5 @@
 import { useBlocker } from "@tanstack/react-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { isHostedRecords } from "~/lib/native-workspace/records";
 
@@ -22,24 +22,36 @@ const sameSpot = (a: Spot, b: Spot) =>
 export function useNavigationGuard(active: boolean) {
   const activeRef = useRef(active);
   activeRef.current = active;
-  // Resolves the held navigation: true blocks it, false lets it through.
-  const [resolve, setResolve] = useState<((block: boolean) => void) | null>(
-    null,
-  );
+  const [held, setHeld] = useState(false);
+  const pending = useRef<{
+    resolve: (block: boolean) => void;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+
+  const settle = useCallback((block: boolean) => {
+    const request = pending.current;
+    if (!request) return;
+    pending.current = null;
+    clearTimeout(request.timer);
+    request.resolve(block);
+  }, []);
+
+  useEffect(() => () => settle(true), [settle]);
+
   const shouldBlockFn = useCallback(
     ({ current, next }: { current: Spot; next: Spot }) => {
       if (!activeRef.current || sameSpot(current, next)) return false;
+      settle(true);
       return new Promise<boolean>((resolve) => {
-        setTimeout(() =>
-          setResolve(() => (block: boolean) => {
-            setResolve(null);
-            resolve(block);
-          }),
-        );
+        pending.current = { resolve, timer: setTimeout(() => setHeld(true)) };
       });
     },
-    [],
+    [settle],
   );
+  const respond = (block: boolean) => {
+    settle(block);
+    setHeld(false);
+  };
   const enableBeforeUnload = useCallback(
     // WKWebView refuses the prompt, and a hosted record keeps its draft.
     () => activeRef.current && !isHostedRecords(),
@@ -47,8 +59,8 @@ export function useNavigationGuard(active: boolean) {
   );
   useBlocker({ shouldBlockFn, enableBeforeUnload });
   return {
-    held: resolve !== null,
-    stay: () => resolve?.(true),
-    leave: () => resolve?.(false),
+    held,
+    stay: () => respond(true),
+    leave: () => respond(false),
   };
 }

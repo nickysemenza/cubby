@@ -214,6 +214,35 @@ describe("expense pivot memory bounds (C) and dense 3-way topN (F)", () => {
     ).toThrow(/group input limit/i);
   });
 
+  it("folds prior-only groups before applying the exact output cell limit", () => {
+    const spine = buildTimeSpine("2025-01-01", "2025-01-31", "month");
+    const compareSpine = buildTimeSpine("2024-12-01", "2024-12-31", "month");
+    const currentRows = makeDenseThreeWayRows(1, 1, 1, "2025-01").filter(
+      (row) => row.depth < 2,
+    );
+    const previousRows = makeDenseThreeWayRows(3, 1, 1, "2024-12")
+      .filter((row) => row.depth < 2)
+      .map((row) => ({ ...row, keys: row.keys.map((key) => `prior-${key}`) }));
+    const input = {
+      dimensions: ["spendingCategory"] as const,
+      metric: "expense.spending_net" as const,
+      topN: 10_000,
+      spine,
+      compareSpine,
+      currentRows,
+      previousRows,
+    };
+    expect(
+      planExpensePivotTree({ ...input, bounds: { maxCells: 6 } }).entries,
+    ).toHaveLength(3);
+    expect(() =>
+      planExpensePivotTree({ ...input, bounds: { maxCells: 5 } }),
+    ).toThrow(/cell limit/i);
+    expect(() =>
+      planExpensePivotTree({ ...input, bounds: { maxInputGroups: 3 } }),
+    ).toThrow(/group input limit/i);
+  });
+
   it("succeeds on dense 3-way pivots at default topN=7 for net spend and spending_count with comparison", () => {
     const spine = buildTimeSpine("2025-01-01", "2025-03-31", "month");
     const compareSpine = buildTimeSpine("2024-10-01", "2024-12-31", "month");

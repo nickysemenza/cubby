@@ -6,8 +6,8 @@ import {
 } from "@cubby/schemas/plot";
 import { testShortcode } from "@cubby/schemas/testing";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { useState } from "react";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { StrictMode, useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -115,7 +115,9 @@ function buildSyntheticQueryOutput(input: PlotQueryInput): PlotQueryOutput {
 function Harness({
   initialSearch = {},
   slots,
+  onNavigate,
 }: {
+  onNavigate?: (search: ExploreSearch) => void;
   initialSearch?: ExploreSearch;
   slots?: ExploreWorkbenchSlots;
 }) {
@@ -126,7 +128,10 @@ function Harness({
         search={search}
         slots={slots}
         renderCanvas={renderSyntheticCanvas}
-        onSearchChange={(next) => setSearch(next)}
+        onSearchChange={(next) => {
+          onNavigate?.(next);
+          setSearch(next);
+        }}
       />
       <output data-testid="serialized-search">{JSON.stringify(search)}</output>
     </div>
@@ -416,37 +421,41 @@ describe("ExploreWorkbench Market desk", () => {
   it("supports swapping panels in pair layout and undoing the swap", async () => {
     const { wrapper: Wrapper } = setupHarness();
 
+    const onNavigate = vi.fn();
     render(
-      <Wrapper>
-        <Harness
-          initialSearch={{
-            v: 2,
-            desk: "pair",
-            panels: JSON.stringify([
-              {
-                id: "p1",
-                presetId: "shipments-carrier-volume",
-                series: [
-                  { metric: "shipment.count", groupBy: "carrier", topN: 7 },
-                ],
-                layout: "breakdown",
-              },
-              {
-                id: "p2",
-                presetId: "finance-spending-by-category",
-                series: [
-                  {
-                    metric: "expense.spending_net",
-                    groupBy: "spendingCategory",
-                    topN: 7,
-                  },
-                ],
-                layout: "breakdown",
-              },
-            ]),
-          }}
-        />
-      </Wrapper>,
+      <StrictMode>
+        <Wrapper>
+          <Harness
+            onNavigate={onNavigate}
+            initialSearch={{
+              v: 2,
+              desk: "pair",
+              panels: JSON.stringify([
+                {
+                  id: "p1",
+                  presetId: "shipments-carrier-volume",
+                  series: [
+                    { metric: "shipment.count", groupBy: "carrier", topN: 7 },
+                  ],
+                  layout: "breakdown",
+                },
+                {
+                  id: "p2",
+                  presetId: "finance-spending-by-category",
+                  series: [
+                    {
+                      metric: "expense.spending_net",
+                      groupBy: "spendingCategory",
+                      topN: 7,
+                    },
+                  ],
+                  layout: "breakdown",
+                },
+              ]),
+            }}
+          />
+        </Wrapper>
+      </StrictMode>,
     );
 
     const swapBtn = await screen.findByRole("button", { name: "Swap panels" });
@@ -462,7 +471,9 @@ describe("ExploreWorkbench Market desk", () => {
     });
 
     const undoBtn = screen.getByRole("button", { name: "Undo" });
+    onNavigate.mockClear();
     fireEvent.click(undoBtn);
+    expect(onNavigate).toHaveBeenCalledTimes(1);
 
     await waitFor(() => {
       const serialized =

@@ -276,6 +276,15 @@ type PurchaseExpenseRow = Awaited<
   ReturnType<typeof loadPurchaseExpenseRows>
 >[number];
 
+export function applicablePurchaseProductLines<
+  T extends { productId: ProductId | null },
+>(lines: readonly T[], productId: ProductId): T[] {
+  const productLines = lines.filter((line) => line.productId === productId);
+  return productLines.length > 0
+    ? productLines
+    : lines.filter((line) => line.productId === null);
+}
+
 type SingleAcquisition = { productId: ProductId; acquisition: Acquisition };
 
 const groupPurchaseExpenses = (rows: PurchaseExpenseRow[]) => {
@@ -342,13 +351,10 @@ const collectAcquisitions = (args: {
 
   for (const row of args.sparseRows) {
     const lines = args.expensesByPurchase.get(row.purchaseId) ?? [];
-    const targetProductLines = lines.filter(
-      (line) => line.productId === row.productId,
+    const applicableLines = applicablePurchaseProductLines(
+      lines,
+      row.productId,
     );
-    const applicableLines =
-      targetProductLines.length > 0
-        ? targetProductLines
-        : lines.filter((line) => line.productId === null);
     // Unrelated product lines never become evidence for this product. A sparse
     // link with no applicable lines remains valid lump-sum provenance.
     if (

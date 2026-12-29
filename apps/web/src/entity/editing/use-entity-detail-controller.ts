@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import {
   formatUncertainSaveMessage,
   getAppErrorDetails,
   isUncertainOperationError,
 } from "~/lib/error-utils";
+import { showErrorToast } from "~/ui/primitives/error-details";
 
 import type { EntityEditResultFor } from "./intent-types";
 import type {
@@ -41,7 +42,7 @@ export function useEntityDetailController<
 }: {
   entity: E;
   entityId: string;
-  onSuccess?: (result: EntityEditResultFor<E>) => void;
+  onSuccess?: (result: EntityEditResultFor<E>) => void | Promise<void>;
   mutationPort?: EntityMutationPort;
 }): EntityDetailController<TData> {
   const commands = useEntityCommands(
@@ -51,14 +52,28 @@ export function useEntityDetailController<
   const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState<string>();
 
-  useEffect(() => {
-    setIsEditing(false);
+  const [isPending, setIsPending] = useState(false);
+  const generation = useRef(0);
+  const invalidateAttempt = useCallback(() => {
+    generation.current++;
+  }, []);
+  const reset = useCallback(() => {
+    invalidateAttempt();
+    setIsPending(false);
     setError(undefined);
-  }, [entityId]);
+  }, [invalidateAttempt]);
+
+  useLayoutEffect(() => {
+    reset();
+    setIsEditing(false);
+    return invalidateAttempt;
+  }, [entity, entityId, reset, invalidateAttempt]);
 
   const submit = useCallback(
     (data: TData) => {
+      const attempt = ++generation.current;
       setError(undefined);
+      setIsPending(true);
       void commands
         .submit({
           operation: "update",
@@ -66,22 +81,31 @@ export function useEntityDetailController<
           id: data.id ?? entityId,
           data: data.data,
         })
-        .then((execution) => {
+        .then(async (execution) => {
+          if (attempt !== generation.current) return;
           if (execution.operation !== "update") {
             throw new Error(
               `${entity} update returned ${execution.operation}.`,
             );
           }
           setIsEditing(false);
-          onSuccess?.(execution.result);
+          try {
+            await onSuccess?.(execution.result);
+          } catch (cause) {
+            showErrorToast(cause, "Saved, but follow-up work failed");
+          }
         })
-        .catch((cause: unknown) =>
+        .catch((cause: unknown) => {
+          if (attempt !== generation.current) return;
           setError(
             isUncertainOperationError(cause)
               ? formatUncertainSaveMessage()
               : getAppErrorDetails(cause).message,
-          ),
-        );
+          );
+        })
+        .finally(() => {
+          if (attempt === generation.current) setIsPending(false);
+        });
     },
     [commands, entity, entityId, onSuccess],
   );
@@ -89,14 +113,14 @@ export function useEntityDetailController<
   return {
     isEditing,
     error,
-    isPending: commands.isPending,
+    isPending,
     startEditing: () => {
-      setError(undefined);
+      reset();
       setIsEditing(true);
     },
     submit,
     cancel: () => {
-      setError(undefined);
+      reset();
       setIsEditing(false);
     },
   };

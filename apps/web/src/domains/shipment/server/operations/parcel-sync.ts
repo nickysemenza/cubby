@@ -68,6 +68,7 @@ import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountState } from "~/server/generic/external-account/rpc";
 import { createLogger } from "~/server/observability/log";
 
+import { withParcelConnectionLock } from "./parcel-account";
 import {
   cronGateParcelHouseholdDefault,
   type ParcelHouseholdDefault,
@@ -116,6 +117,25 @@ type ConnectedAccount = {
   provider: TrackingProvider;
   recordRepeats: typeof recordRepeatedParcelDeliveries;
 };
+
+function forParcelGeneration<T>(
+  db: Database,
+  ledgerPartyId: string,
+  account: ParcelSyncAccount,
+  generation: number,
+  write: (tx: Database) => Promise<T>,
+): Promise<{ value: T } | null> {
+  return withParcelConnectionLock(db, ledgerPartyId, async (tx) => {
+    const state = await account.getAccountState();
+    if (
+      state.provider !== "parcel" ||
+      !state.connected ||
+      (readParcelMeta(state).connectionGeneration ?? 0) !== generation
+    )
+      return null;
+    return { value: await write(tx) };
+  });
+}
 
 function defaultAccount(ledgerPartyId: string): ParcelSyncAccount | null {
   // SAFETY: the stub's RPC methods return the ExternalAccountCoreRpc shapes;
@@ -167,7 +187,10 @@ async function discoverAccounts(
   for (const member of members) {
     if (!member.userId) continue;
     const account = (ports.account ?? defaultAccount)(member.id);
-    if (!account) continue;
+    if (!account) {
+      discovery.unreadable.add(member.id);
+      continue;
+    }
     let state: ExternalAccountState;
     try {
       state = await account.getAccountState();
@@ -181,24 +204,37 @@ async function discoverAccounts(
       continue;
     }
     if (state.provider !== "parcel") continue;
+    const meta = readParcelMeta(state);
+    const generation = meta.connectionGeneration ?? 0;
     if (!state.connected) {
       await releaseTrackingRegistrationsForAccount(db, {
         provider: "parcel",
         ledgerPartyId: member.id,
+        beforeGeneration: generation,
         at: now,
       });
       continue;
     }
-    const meta = readParcelMeta(state);
-    const generation = meta.connectionGeneration ?? 0;
     await releaseTrackingRegistrationsForAccount(db, {
       provider: "parcel",
       ledgerPartyId: member.id,
       at: now,
-      exceptGeneration: generation,
+      beforeGeneration: generation,
       reason: "The Parcel key changed; the new key's account reconciles it.",
     });
-    const client = new ParcelClient(account, ports.fetch, ports.telemetry);
+    const client = new ParcelClient(
+      account,
+      ports.fetch,
+      ports.telemetry,
+      async (write) =>
+        (await forParcelGeneration(
+          db,
+          member.id,
+          account,
+          generation,
+          write,
+        )) !== null,
+    );
     discovery.connected.push({
       ledgerPartyId: member.id,
       userId: member.userId,
@@ -376,11 +412,24 @@ async function pullAccount(
   const count = pulled.deliveries.length + pulled.malformed;
   // `recent` lists only a window of the store, so a low count never proves
   // room: a confirmed cap stays until the member clears the gate or an add succeeds.
-  connected.state = await patchParcelMeta(connected.account, {
-    recentDeliveryCount: count,
-    lastSyncedAtMs: now.getTime(),
-  });
-  connected.meta = readParcelMeta(connected.state);
+  const current = await forParcelGeneration(
+    db,
+    connected.ledgerPartyId,
+    connected.account,
+    connected.generation,
+    async () => {
+      connected.state = await patchParcelMeta(connected.account, {
+        recentDeliveryCount: count,
+        lastSyncedAtMs: now.getTime(),
+      });
+      connected.meta = readParcelMeta(connected.state);
+    },
+  );
+  if (!current) {
+    summary.localDeferralCount++;
+    summary.error = "Parcel connection changed during the read.";
+    return false;
+  }
   summary.capWarning =
     count >= PARCEL_CAP_WARNING_AT || connected.meta.capReachedAtMs != null;
   const today = householdLocalDate(now);
@@ -445,28 +494,49 @@ async function pullAccount(
       summary,
       `${errors.size} deliveries failed: ${errors.get(Math.min(...errors.keys()))}`,
     );
-  const reconciled = await reconcileUncertainRegistrations(db, {
-    provider: "parcel",
-    ledgerPartyId: connected.ledgerPartyId,
-    connectionGeneration: connected.generation,
-    listed: pulled.deliveries.map((delivery) => delivery.tracking_number),
-    at: now,
-  });
-  summary.registeredCount += reconciled.promoted;
-  try {
-    if (summary.burst)
-      await connected.account.scheduleBurstAlarm({
+  const stillCurrent = await forParcelGeneration(
+    db,
+    connected.ledgerPartyId,
+    connected.account,
+    connected.generation,
+    async (tx) => {
+      const reconciled = await reconcileUncertainRegistrations(tx, {
+        provider: "parcel",
         ledgerPartyId: connected.ledgerPartyId,
+        connectionGeneration: connected.generation,
+        listed: pulled.deliveries.map((delivery) => delivery.tracking_number),
+        complete: pulled.malformed === 0,
+        at: now,
       });
-    else await connected.account.clearBurstAlarm();
-  } catch (error) {
-    // SILENT: the hourly sync still covers the account without its burst alarm.
-    log.warn("parcel_burst_alarm_failed", {
+      summary.registeredCount += reconciled.promoted;
+      try {
+        if (summary.burst)
+          await connected.account.scheduleBurstAlarm({
+            ledgerPartyId: connected.ledgerPartyId,
+          });
+        else await connected.account.clearBurstAlarm();
+      } catch (error) {
+        // SILENT: the hourly sync still covers the account without its burst alarm.
+        log.warn("parcel_burst_alarm_failed", {
+          ledgerPartyId: connected.ledgerPartyId,
+          error: getErrorMessage(error),
+        });
+      }
+    },
+  );
+  if (!stillCurrent) {
+    // The older pull may have retained valid evidence after Settings released
+    // its registrations. Release any rows it recreated, leaving newer rows alone.
+    await releaseTrackingRegistrationsForAccount(db, {
+      provider: "parcel",
       ledgerPartyId: connected.ledgerPartyId,
-      error: getErrorMessage(error),
+      beforeGeneration: connected.generation + 1,
+      at: now,
     });
+    summary.localDeferralCount++;
+    addError(summary, "Parcel connection changed during the read.");
   }
-  return true;
+  return stillCurrent !== null && pulled.malformed === 0;
 }
 
 /** Why auto-registration may not add to this account now, or null when it may. */
@@ -653,7 +723,7 @@ async function autoRegister(
   discovery: AccountDiscovery,
   summaries: Map<string, ParcelSyncSummary>,
   now: Date,
-  options: { shipmentId?: string; addable: Set<string> | null },
+  options: { shipmentId?: string; addable: Map<string, number> | null },
 ): Promise<AttemptOutcome | null> {
   const anyProvider = discovery.connected[0]?.provider;
   if (!anyProvider) return null;
@@ -685,7 +755,10 @@ async function autoRegister(
       continue;
     }
     // A member-scoped or failed pull leaves this account's earlier adds unsettled.
-    if (options.addable && !options.addable.has(connected.ledgerPartyId))
+    if (
+      options.addable &&
+      options.addable.get(connected.ledgerPartyId) !== connected.generation
+    )
       continue;
     if (blocked.has(connected.ledgerPartyId)) continue;
     const summary = summaries.get(connected.ledgerPartyId);
@@ -699,15 +772,33 @@ async function autoRegister(
       at: now,
     };
     const paused = manual ? null : addPause(connected);
+    const current = await forParcelGeneration(
+      db,
+      connected.ledgerPartyId,
+      connected.account,
+      connected.generation,
+      async (tx) => {
+        if (paused) {
+          await recordTrackingRegistrationPause(tx, {
+            ...target,
+            lastError: paused,
+          });
+          return null;
+        }
+        return claimTrackingRegistration(tx, target);
+      },
+    );
+    if (!current) {
+      last = { status: "deferred", detail: "The Parcel connection changed." };
+      if (summary) summary.localDeferralCount++;
+      blocked.add(connected.ledgerPartyId);
+      continue;
+    }
     if (paused) {
-      await recordTrackingRegistrationPause(db, {
-        ...target,
-        lastError: paused,
-      });
       if (summary) summary.capWarning = true;
       continue;
     }
-    const token = await claimTrackingRegistration(db, target);
+    const token = current.value;
     // Another sync holds this Shipment, or a pull just found Parcel tracking it.
     if (!token) {
       last = {
@@ -736,7 +827,7 @@ async function autoRegister(
       };
     }
     const settled = addOutcome(result);
-    await settleTrackingRegistration(db, {
+    const applied = await settleTrackingRegistration(db, {
       shipmentId: candidate.id,
       provider: "parcel",
       token,
@@ -746,6 +837,14 @@ async function autoRegister(
       attempted: settled.attempted,
       at: now,
     });
+    if (!applied) {
+      last = {
+        status: "deferred",
+        detail: "The registration changed during the Parcel request.",
+      };
+      if (summary) summary.localDeferralCount++;
+      continue;
+    }
     last = settled.outcome;
     if (!settled.attempted) added--;
     if (settled.block) blocked.add(connected.ledgerPartyId);
@@ -793,13 +892,13 @@ export async function runParcelSync(
     options.ledgerPartyId,
   );
   const summaries = new Map<string, ParcelSyncSummary>();
-  const addable = new Set<string>();
+  const addable = new Map<string, number>();
   for (const connected of discovery.connected) {
     const summary = emptySummary(connected.ledgerPartyId, mode);
     summaries.set(connected.ledgerPartyId, summary);
     try {
       if (await pullAccount(db, connected, summary, now))
-        addable.add(connected.ledgerPartyId);
+        addable.set(connected.ledgerPartyId, connected.generation);
     } catch (error) {
       // SILENT: one account's failed pull is on its receipt; the others still sync.
       addError(summary, getErrorMessage(error).slice(0, 300));
@@ -808,15 +907,15 @@ export async function runParcelSync(
   if (mode !== "burst" && addable.size) {
     // Routing sees every connected account, so a purchaser's own account still
     // wins; only the accounts pulled above take adds.
-    const routable = options.ledgerPartyId
-      ? await discoverAccounts(db, ports, now)
-      : discovery;
     try {
+      const routable = options.ledgerPartyId
+        ? await discoverAccounts(db, ports, now)
+        : discovery;
       await autoRegister(db, routable, summaries, now, { addable });
     } catch (error) {
       // SILENT: registration resumes on the next sync; the failure is on each pulled receipt.
       const detail = `Auto-registration failed: ${getErrorMessage(error).slice(0, 300)}`;
-      for (const id of addable) addError(summaries.get(id)!, detail);
+      for (const id of addable.keys()) addError(summaries.get(id)!, detail);
       log.error("parcel_auto_register_failed", { error: detail });
     }
   }
@@ -859,7 +958,19 @@ export async function registerShipmentWithParcel(
   ports: ParcelSyncPorts = {},
 ): Promise<AttemptOutcome> {
   const now = ports.now?.() ?? new Date();
+  const discovery = await discoverAccounts(db, ports, now);
   const existing = await trackingRegistration(db, shipmentId, "parcel");
+  if (
+    existing?.ledgerPartyId &&
+    discovery.unreadable.has(existing.ledgerPartyId) &&
+    (ACTIVE.has(existing.status) ||
+      existing.status === "rejected" ||
+      existing.status === "uncertain")
+  )
+    return {
+      status: "deferred",
+      detail: "The account that took the registration could not be read.",
+    };
   if (existing && ACTIVE.has(existing.status))
     return {
       status: "already_registered",
@@ -876,7 +987,6 @@ export async function registerShipmentWithParcel(
       status: "rejected",
       detail: existing.lastError ?? "Parcel refused this tracking number.",
     };
-  const discovery = await discoverAccounts(db, ports, now);
   if (!discovery.connected.length)
     return {
       status: "no_account",

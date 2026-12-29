@@ -242,6 +242,52 @@ describe("exact owned transient Gmail original", () => {
       { emailId: email.id, runId: null, httpStatus: 404, error: raw },
     ]);
   });
+  it("records an attachment 404 without reporting that Gmail deleted the Email", async () => {
+    const { email, getAttachment } = await fixture();
+    getAttachment.mockRejectedValue(
+      new GmailApiError({
+        status: 404,
+        message: "Synthetic attachment is missing",
+      }),
+    );
+    await expect(
+      readEmailOriginalTransient(
+        ctx.db,
+        { ...input, attachmentId: "synthetic-attachment" },
+        ctx.actor,
+      ),
+    ).rejects.toMatchObject({ reason: "MAIL_REQUEST_REFUSED" });
+    expect(
+      await getDb(ctx.db).select().from(emailRetrievalFailure),
+    ).toMatchObject([
+      {
+        emailId: email.id,
+        httpStatus: 404,
+        error: "Synthetic attachment is missing",
+      },
+    ]);
+  });
+
+  it("rejects a mailbox reconnection between fetching and returning the original", async () => {
+    const { getMessage } = await fixture();
+    const response = await getMessage(messageId);
+    getMessage.mockImplementationOnce(async () => {
+      const db = getDb(ctx.db);
+      await db.delete(account).where(eq(account.accountId, mailboxId));
+      await db.insert(account).values({
+        id: crypto.randomUUID(),
+        accountId: mailboxId,
+        providerId: "google",
+        userId: ctx.actor.userId,
+        updatedAt: new Date(),
+      });
+      return response;
+    });
+    await expect(
+      readEmailOriginalTransient(ctx.db, input, ctx.actor),
+    ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
+  });
+
   it("refuses a changed message response identity", async () => {
     const { getMessage } = await fixture();
     getMessage.mockResolvedValue({ id: "foreign-message" });

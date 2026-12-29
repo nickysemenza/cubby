@@ -37,7 +37,9 @@ export function MoneyMatrix({
   buckets: readonly ReportBucket[];
   photos: PhotoById;
 }) {
-  const [view, setView] = useState<MatrixView>("time");
+  const [selectedView, setView] = useState<MatrixView>("time");
+  const view =
+    selectedView === "handsOff" && !report.comparison ? "time" : selectedView;
   const [picked, setPicked] = useState<string | null>(null);
   const selected =
     report.trades.find((row) => keyOf(row) === picked) ?? report.trades[0];
@@ -305,6 +307,7 @@ function TradeInspector({
         search={{
           view: "table",
           project: report.projectId,
+          includeSubProjects: "true",
           trade: row.trade ?? FILTER_NONE,
           future: "false",
         }}

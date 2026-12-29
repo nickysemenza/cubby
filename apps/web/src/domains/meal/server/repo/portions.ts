@@ -27,7 +27,7 @@ import {
   type RecipeYield,
   type StoredRecipeTotals,
 } from "@cubby/schemas/recipe-shared";
-import { and, eq, inArray, or } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
@@ -80,6 +80,25 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import { effectiveMealRecipeTotals, needsLiveDecisionTotals } from "./helpers";
+
+const revisionPortionName = "PreparationRevisionPortion";
+const revisionPortion = alias(mealRecipePortion, revisionPortionName);
+const preparationRevision = sql<string>`
+  encode(sha256(convert_to(jsonb_build_array(
+    ${mealRecipe.id}, ${mealRecipe.mealId}, ${mealRecipe.recipeId}, ${mealRecipe.scale},
+    ${mealRecipe.estimatedYieldGrams}, ${mealRecipe.actualYieldGrams},
+    ${mealRecipe.yieldDetails}, ${mealRecipe.cookNote}, ${mealRecipe.sharedGrams},
+    ${mealRecipe.closedAt}, ${mealRecipe.decisions},
+    (select jsonb_agg(jsonb_build_array(
+      ${revisionPortion.id}, ${revisionPortion.mealId}, ${revisionPortion.ledgerPartyId},
+      ${revisionPortion.amountValue}, ${revisionPortion.amountUnit},
+      ${revisionPortion.confirmedAt}, ${revisionPortion.intakeIntent}, ${revisionPortion.intakeUpdatedAt}
+    ) order by ${revisionPortion.id})
+      from ${mealRecipePortion} as ${sql.identifier(revisionPortionName)}
+      where ${revisionPortion.mealRecipeId} = ${mealRecipe.id}
+        and ${notDeleted(revisionPortion)})
+  )::text, 'UTF8')), 'hex')
+`;
 
 type PortionRow = {
   id: string;
@@ -493,6 +512,18 @@ export const saveMealRecipePreparationTx = async (
     )
     .orderBy(mealRecipePortion.id)
     .for("update");
+  if (input.expectedRevision !== undefined) {
+    const [current] = await tx
+      .select({ revision: preparationRevision })
+      .from(mealRecipe)
+      .where(eq(mealRecipe.id, occurrence.id));
+    if (current?.revision !== input.expectedRevision) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This preparation changed while you were editing it. Reload the preparation before saving.",
+      );
+    }
+  }
   const existingByTargetEater = new Map(
     existing.map((portion) => [
       `${portion.mealId}:${portion.ledgerPartyId}`,
@@ -929,6 +960,7 @@ const getMealPreparationsRaw = async (
   const rows = await getDb(db)
     .select({
       mealRecipeId: mealRecipe.id,
+      revision: preparationRevision,
       sourceMealId: meal.id,
       sourceMealShortcode: meal.shortcode,
       sourceMealDate: meal.date,
@@ -1007,6 +1039,7 @@ const getMealPreparationsRaw = async (
     string,
     {
       mealRecipeId: string;
+      revision: string;
       sourceMealId: string;
       recipeInternalId: RecipeId;
       sourceMeal: { id: string; date: string; displayName: string };
@@ -1039,6 +1072,7 @@ const getMealPreparationsRaw = async (
       );
       preparation = {
         mealRecipeId: row.mealRecipeId,
+        revision: row.revision,
         sourceMealId: row.sourceMealId,
         recipeInternalId: row.recipeInternalId,
         sourceMeal: {
@@ -1225,6 +1259,7 @@ const getMealPreparationsRaw = async (
     });
     return {
       mealRecipeId: preparation.mealRecipeId,
+      revision: preparation.revision,
       preparedHere,
       sourceMeal: preparation.sourceMeal,
       recipe: preparation.recipe,

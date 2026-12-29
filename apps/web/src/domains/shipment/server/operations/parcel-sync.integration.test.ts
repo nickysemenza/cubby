@@ -641,6 +641,49 @@ describe("Parcel Amazon box matching", () => {
     ]);
   });
 
+  it("does not trust a Parcel-style package key from an unrelated page", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const orderId = "111-0000000-0000110";
+    const boxId = "SynthUnprovenBox";
+    const normalized = normalizeParcelDelivery(amazonDelivery(orderId, boxId), {
+      externalAccountKey: "parcel:synthetic-member",
+      capturedAt: new Date(),
+    });
+    const packet = normalized.packet!;
+    const unrelated = await recordShipmentEvidence(
+      ctx.db,
+      {
+        source: {
+          kind: "tracking_page",
+          externalKey: "unrelated-package-page",
+          url: "https://tracking.example.test/package",
+          capturedAt: new Date().toISOString(),
+          content: "Synthetic package shipped",
+        },
+        purchaseId: null,
+        shipments: [packet],
+      },
+      ctx.actor,
+    );
+    expect(unrelated.shipmentIds).toHaveLength(1);
+
+    const fromMail = await amazonNotice(
+      ctx.db,
+      ctx.actor,
+      world.party.id,
+      orderId,
+      boxId,
+    );
+    expect(fromMail).toBeDefined();
+    expect(unrelated.shipmentIds).not.toContain(fromMail);
+
+    const { ports } = parcelPorts(() => [amazonDelivery(orderId, boxId)]);
+    await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(await parcelRegistrations(ctx.db)).toEqual([
+      { shortcode: fromMail, status: "synced_from_provider" },
+    ]);
+  });
+
   it("(b) keeps a Parcel-first box on Parcel's own Shipment after Gmail arrives", async () => {
     const world = await memberImportWorld(ctx.db, ctx.actor);
     const { ports } = parcelPorts(() => [
@@ -985,7 +1028,7 @@ describe("Parcel registration safety", () => {
         .where(eq(shipment.id, seeded.id));
       if (status === "disconnected") {
         const disconnected = parcelPorts(() => [], {
-          initial: { connected: false },
+          initial: { connected: false, meta: { connectionGeneration: 2 } },
         });
         await runParcelSync(ctx.db, "hourly", {}, disconnected.ports);
       }
@@ -1688,6 +1731,126 @@ describe("Parcel add outcomes and connections", () => {
     });
   });
 
+  it("keeps an unlisted uncertain add pending reconciliation after a partial pull", async () => {
+    await memberImportWorld(ctx.db, ctx.actor);
+    const number = upsNumber(607);
+    const seeded = await seedUpsShipment(ctx.db, ctx.actor, number, [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    let deliveries: unknown[] = [];
+    const { ports, added } = parcelPorts(() => deliveries, {
+      addReply: () => new Response("upstream timeout", { status: 504 }),
+    });
+    await registerShipmentWithParcel(ctx.db, seeded.id, ports);
+    expect(added).toHaveLength(1);
+
+    deliveries = [
+      upsDelivery({ tracking_number: upsNumber(608) }),
+      { tracking_number: number },
+    ];
+    const [partial] = await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(partial?.error).toContain("1 unreadable deliveries");
+    expect(await registrationFor(ctx.db, seeded.shortcode)).toMatchObject({
+      status: "uncertain",
+    });
+    expect(added).toHaveLength(1);
+
+    deliveries = [upsDelivery({ tracking_number: number }), { rejected: true }];
+    await runParcelSync(ctx.db, "hourly", {}, ports);
+    expect(await registrationFor(ctx.db, seeded.shortcode)).toMatchObject({
+      status: "synced_from_provider",
+    });
+    expect(added).toHaveLength(1);
+  });
+
+  it("reports a deferral when another pull has already settled the add claim", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const number = upsNumber(611);
+    const seeded = await seedUpsShipment(ctx.db, ctx.actor, number, [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    const { ports, added } = parcelPorts(() => [], {
+      addReply: async () => {
+        await recordTrackingProviderSync(ctx.db, {
+          shipmentId: seeded.id,
+          provider: "parcel",
+          ledgerPartyId: world.party.id,
+          connectionGeneration: 0,
+          at: new Date(),
+          carrierCode: "ups",
+          trackingNumber: number,
+          statusCode: 2,
+          emptyDeliveredWarning: false,
+        });
+        return Response.json({ success: true });
+      },
+    });
+    await expect(
+      registerShipmentWithParcel(ctx.db, seeded.id, ports),
+    ).resolves.toMatchObject({
+      status: "deferred",
+    });
+    expect(added).toHaveLength(1);
+    expect(await registrationFor(ctx.db, seeded.shortcode)).toMatchObject({
+      status: "synced_from_provider",
+      claimToken: null,
+    });
+  });
+
+  it("discards a pull response from a replaced connection", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const { ports, fake } = parcelPorts(() => [], {
+      initial: { meta: { connectionGeneration: 1 } },
+    });
+    ports.fetch = async () => {
+      await fake.account.patchAccountMeta({
+        provider: "parcel",
+        patch: {
+          connectionGeneration: 2,
+          recentDeliveryCount: 9,
+          lastSyncedAtMs: 1,
+        },
+      });
+      return Response.json({ success: true, deliveries: [upsDelivery()] });
+    };
+    const [summary] = await runParcelSync(
+      ctx.db,
+      "manual",
+      { ledgerPartyId: world.party.id },
+      ports,
+    );
+    expect(summary).toMatchObject({ localDeferralCount: 1, deliveriesSeen: 0 });
+    expect(fake.meta()).toMatchObject({
+      connectionGeneration: 2,
+      recentDeliveryCount: 9,
+      lastSyncedAtMs: 1,
+    });
+    expect(fake.calls).toEqual({ burst: 0, clear: 0 });
+    expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(0);
+  });
+
+  it("does not add when scoped rediscovery finds a new connection", async () => {
+    const world = await memberImportWorld(ctx.db, ctx.actor);
+    const old = fakeParcelAccount({ meta: { connectionGeneration: 1 } });
+    const next = fakeParcelAccount({ meta: { connectionGeneration: 2 } });
+    let discoveries = 0;
+    const { ports, added } = parcelPorts(() => [], {
+      account: () => (++discoveries === 1 ? old.account : next.account),
+    });
+    const seeded = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(609), [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    await runParcelSync(
+      ctx.db,
+      "manual",
+      { ledgerPartyId: world.party.id },
+      ports,
+    );
+    expect(discoveries).toBe(2);
+    expect(added).toHaveLength(0);
+    expect(await registrationFor(ctx.db, seeded.shortcode)).toBeNull();
+  });
+
   it("releases an uncertain add Parcel never listed back to pending and retries it", async () => {
     await memberImportWorld(ctx.db, ctx.actor);
     const missing = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(401), [
@@ -1788,10 +1951,22 @@ describe("Parcel add outcomes and connections", () => {
       connectionGeneration: 1,
       at: now,
     };
+    const newer = await seedUpsShipment(ctx.db, ctx.actor, upsNumber(610), [
+      { event: "Arrived at Facility", date: isoLike(1) },
+    ]);
+    await recordTrackingProviderSync(ctx.db, {
+      ...target,
+      shipmentId: newer.id,
+      trackingNumber: upsNumber(610),
+      connectionGeneration: 3,
+      statusCode: 2,
+      emptyDeliveredWarning: false,
+    });
     // An add in flight when the member disconnects can never land afterwards.
     const token = await claimTrackingRegistration(ctx.db, target);
     expect(
       await releaseTrackingRegistrationsForAccount(ctx.db, {
+        beforeGeneration: 2,
         provider: "parcel",
         ledgerPartyId: world.party.id,
         at: now,
@@ -1812,6 +1987,11 @@ describe("Parcel add outcomes and connections", () => {
     expect(await registrationFor(ctx.db, seeded.shortcode)).toMatchObject({
       status: "disconnected",
       claimToken: null,
+    });
+
+    expect(await registrationFor(ctx.db, newer.shortcode)).toMatchObject({
+      status: "synced_from_provider",
+      connectionGeneration: 3,
     });
 
     // A synced row from the old key is released and re-added under the new one.

@@ -31,6 +31,7 @@ import { z } from "zod";
 
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
+  acceptedOrderLinesFrom,
   acceptedOrdersBoundToSql,
   acceptedOrderLinesOfRowSql,
 } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -229,35 +230,46 @@ const purchaseHasAllocationSql = (alias: string): SQL => sql`EXISTS (
     AND ep_allocation_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)}
 )`;
 
-/** The order's own item lines, before Product identity: at least one live,
- * incurred vendor principal `item_line` and no `allocation` slice of an
- * un-itemized total. Transaction surfaces read this shape alone because their
- * `financial_transaction_products` axis already reports unlinked goods; adding
- * the per-line Product policy here planned its category resolution twice more
- * per transaction score and broke the planner-memory budget. */
-const purchaseHasItemLinesSql = (alias: string): SQL => sql`(
-  EXISTS (SELECT 1 FROM "Expense" ep_line
-    WHERE ${incurredVendorLine("ep_line", column(alias, "id"))} AND ${notDeleted("ep_line")}
-      AND ep_line."lineKind" = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)} AND ep_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)})
-  AND NOT ${purchaseHasAllocationSql(alias)}
-)`;
-
-/** Goods booked as `allocation` slices (a deposit and balance): those lines
- * never carry a Product, so the goods are recorded as `purchaseProduct`
- * links instead. */
-const purchaseHasLinkedGoodsSql = (alias: string): SQL => sql`(
-  ${purchaseHasAllocationSql(alias)}
-  AND EXISTS (SELECT 1 FROM "EntityLink" ep_linked_goods
+/** Allocation slices carry their goods through Purchase–Product links.
+ * Otherwise the Purchase's own incurred principal item lines list its goods. */
+const purchaseHasBookedItemsSql = (alias: string): SQL => sql`(CASE
+  WHEN ${purchaseHasAllocationSql(alias)}
+  THEN EXISTS (SELECT 1 FROM "EntityLink" ep_linked_goods
     JOIN "Product" ep_linked_product ON ep_linked_product.id = ep_linked_goods."toEntityId" AND ${notDeleted("ep_linked_product")}
     WHERE ep_linked_goods."fromEntityId" = ${column(alias, "id")} AND ${notDeleted("ep_linked_goods")}
       AND ep_linked_goods.kind = 'purchaseProduct')
-)`;
+  ELSE EXISTS (SELECT 1 FROM "Expense" ep_line
+    WHERE ${incurredVendorLine("ep_line", column(alias, "id"))} AND ${notDeleted("ep_line")}
+      AND ep_line."lineKind" = ${sqlEnumConstant(expenseLineKindSchema, expenseLineKindSchema.enum.principal)}
+      AND ep_line."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.item_line)})
+  END)`;
 
 // A complete accepted receipt can prove itemization before Product matching.
 // Expand the bindings from the scoped observation rows once per purchase.
+type PurchaseAcceptedReceiptRelations = { orders: SQL; lines: SQL };
+
+/** Observations and current line bindings shared by multiple evidence facts. */
+export const purchaseAcceptedReceiptCtes = (
+  bound: (purchaseId: SQL) => SQL,
+) => {
+  const orders = sql`ep_orders`;
+  const lines = sql`ep_lines`;
+  return {
+    orders,
+    lines,
+    ctes: sql`${orders} AS MATERIALIZED (
+      SELECT id, "boundPurchaseId", "productBindings", extraction, "runId", checksum
+      FROM ${acceptedOrdersBoundToSql(bound)} source
+    ), ${lines} AS MATERIALIZED (
+      SELECT * FROM ${acceptedOrderLinesFrom(sql`(SELECT * FROM ${orders})`)} bound
+    )`,
+  };
+};
+
 const purchaseHasReceiptItemsSql = (
   alias: string,
   includeDomestic = false,
+  accepted?: PurchaseAcceptedReceiptRelations,
 ): SQL<boolean> => {
   const purchaseId = column(alias, "id");
   const extraction = sql`accepted.extraction`;
@@ -291,12 +303,17 @@ const purchaseHasReceiptItemsSql = (
   WITH ep_receipt_order AS MATERIALIZED (
     SELECT accepted.id, accepted."productBindings", accepted.extraction, jsonb_array_length(jsonb_path_query_array(accepted.extraction,'$.candidate.lines[*] ? (@.lineKind == "principal")')) AS "principalLines"
       ${includeDomestic ? sql`, (${foreign}) AS "foreignReceipt"` : sql``}
-    FROM ${acceptedOrdersBoundToSql((id) => sql`${id}=${purchaseId}`)} accepted
+    FROM ${accepted?.orders ?? acceptedOrdersBoundToSql((id) => sql`${id}=${purchaseId}`)} accepted
     WHERE ${includeDomestic ? sql`(${foreign} OR ${domestic})` : foreign}
+      ${accepted ? sql`AND accepted."boundPurchaseId" = ${purchaseId}` : sql.empty()}
   ), ep_receipt_line AS MATERIALIZED (
     SELECT ep_receipt_order.id AS "sourceOrderId", line."expenseId"
       ${includeDomestic ? sql`, ep_receipt_order."foreignReceipt", ${sourceLine} AS original` : sql``}
-    FROM ep_receipt_order CROSS JOIN LATERAL ${acceptedOrderLinesOfRowSql("ep_receipt_order")} line
+    FROM ep_receipt_order ${
+      accepted
+        ? sql`JOIN ${accepted.lines} line ON line."sourceOrderId" = ep_receipt_order.id AND line."purchaseId" = ${purchaseId}`
+        : sql`CROSS JOIN LATERAL ${acceptedOrderLinesOfRowSql("ep_receipt_order")} line`
+    }
     WHERE ${sourceLine}->>'lineKind'=${principal}
       ${includeDomestic ? sql`OR NOT ep_receipt_order."foreignReceipt"` : sql``}
   )
@@ -326,10 +343,13 @@ const purchaseHasReceiptItemsSql = (
 };
 
 /** The order lists its goods, before per-line Product policy: its own item
- * lines, or allocation slices with linked Products. Transaction surfaces read
- * this alone for the planner-memory reason on `purchaseHasItemLinesSql`. */
-export const purchaseListsItemsSql = (alias: string): SQL => sql`(
-  ${purchaseHasItemLinesSql(alias)} OR ${purchaseHasLinkedGoodsSql(alias)} OR ${purchaseHasReceiptItemsSql(alias)}
+ * lines, allocation slices with linked Products, or complete receipt bindings.
+ * The separate products axis already resolves the per-line catalog policy. */
+export const purchaseListsItemsSql = (
+  alias: string,
+  accepted?: PurchaseAcceptedReceiptRelations,
+): SQL => sql`(
+  ${purchaseHasBookedItemsSql(alias)} OR ${purchaseHasReceiptItemsSql(alias, false, accepted)}
 )`;
 
 /** Each itemization fact reads the same Purchase-scoped Expense rows. */
@@ -361,7 +381,7 @@ export const purchaseHasItemizationSql = (alias: string): SQL => {
     )
     SELECT (
       NOT ${fact("hasUnclassified")} AND (${purchaseHasReceiptItemsSql(alias, true)}
-        OR ((${purchaseHasItemLinesSql(alias)} OR ${purchaseHasLinkedGoodsSql(alias)})
+        OR (${purchaseHasBookedItemsSql(alias)}
           AND NOT ${fact("hasUnlinkedRequired")}))
     )
   )`;
@@ -403,9 +423,12 @@ const unlinkedRequiredLineSql = (alias: string): SQL =>
   sql`(${sql.raw(actualExpenseSql(alias))} AND ${column(alias, "productId")} IS NULL
     AND ${expenseProductExpectedSql(alias)})`;
 
-const purchaseBookingSql = (alias: string): SQL => sql`(SELECT CASE
+const purchaseBookingSql = (
+  alias: string,
+  acceptedLines?: SQL,
+): SQL => sql`(SELECT CASE
   WHEN count(*) = 0 THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.missing)}
-  WHEN count(*) FILTER (WHERE ep_book."costMinor" IS NULL AND NOT ${unpricedForeignExpenseSql({ id: column("ep_book", "id"), purchaseId: column("ep_book", "purchaseId"), lineKind: column("ep_book", "lineKind"), cost: column("ep_book", "costMinor") })}) > 0 THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.partial)}
+  WHEN count(*) FILTER (WHERE ep_book."costMinor" IS NULL AND NOT ${unpricedForeignExpenseSql({ id: column("ep_book", "id"), purchaseId: column("ep_book", "purchaseId"), lineKind: column("ep_book", "lineKind"), cost: column("ep_book", "costMinor") }, acceptedLines)}) > 0 THEN ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.partial)}
   WHEN count(*) FILTER (WHERE ep_book."costMinor" IS NULL) > 0
     AND count(*) FILTER (WHERE ep_book."lineBasis" = ${sqlEnumConstant(expenseLineBasisSchema, expenseLineBasisSchema.enum.allocation)} AND ep_book."costMinor" IS NOT NULL) = 0 THEN ${sqlEnumConstant(purchaseEvidenceCoverage.shape.booking, purchaseEvidenceCoverage.shape.booking.enum.partial)}
   ELSE ${sqlEnumConstant(financialTransactionCoverage.shape.booking, financialTransactionCoverage.shape.booking.enum.recorded)} END
@@ -712,7 +735,10 @@ export const financialTransactionEvidenceFieldResolutionsSql = (
 
 // Each allocated Purchase's booking is evaluated once in an `OFFSET 0` fence
 // that both aggregates read, rather than inlined per aggregate.
-export const financialTransactionBookingSql = (alias: string): SQL => sql`(CASE
+export const financialTransactionBookingSql = (
+  alias: string,
+  acceptedLines?: SQL,
+): SQL => sql`(CASE
   WHEN ${column(alias, "kind")} = ${sqlEnumConstant(financialTransactionKind, financialTransactionKind.enum.other)} AND ${column(alias, "status")} <> ${sqlEnumConstant(financialTransactionStatus, financialTransactionStatus.enum.void)} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.booking, financialTransactionCoverage.shape.booking.enum.unclassified)}
   WHEN NOT ${financialTransactionRequiresBookingSql(alias)} THEN ${sqlEnumConstant(financialTransactionCoverage.shape.booking, financialTransactionCoverage.shape.booking.enum.not_applicable)}
   ELSE (SELECT CASE
@@ -722,7 +748,7 @@ export const financialTransactionBookingSql = (alias: string): SQL => sql`(CASE
     ELSE ${sqlEnumConstant(financialTransactionCoverage.shape.products, financialTransactionCoverage.shape.products.enum.partial)} END
     FROM "FinancialTransactionAllocation" ep_alloc
     JOIN "Purchase" ep_booked ON ep_booked.id = ep_alloc."purchaseId" AND ${notDeleted("ep_booked")}
-    CROSS JOIN LATERAL (SELECT ${purchaseBookingSql("ep_booked")} AS booking OFFSET 0) ep_booked_state
+    CROSS JOIN LATERAL (SELECT ${purchaseBookingSql("ep_booked", acceptedLines)} AS booking OFFSET 0) ep_booked_state
     WHERE ep_alloc."transactionId" = ${column(alias, "id")} AND ${notDeleted("ep_alloc")})
   END)`;
 
@@ -745,6 +771,7 @@ export const financialTransactionCoverageAxisSql = (
   facts: FinancialTransactionCoverageFacts = financialTransactionCoverageFacts(
     alias,
   ),
+  accepted?: PurchaseAcceptedReceiptRelations,
 ): SQL => {
   const purchaseAxis =
     axis === "products"
@@ -752,7 +779,7 @@ export const financialTransactionCoverageAxisSql = (
       : axis === "document"
         ? documentPresence(purchaseHasPrimaryDocumentSql("ep_axis_purchase"))
         : evidencePresence(
-            purchaseListsItemsSql("ep_axis_purchase"),
+            purchaseListsItemsSql("ep_axis_purchase", accepted),
             effectivePurchaseItemizationExpectationSql(
               "ep_axis_purchase",
               column(alias, "itemizationExpectation"),
@@ -795,11 +822,19 @@ export const financialTransactionCoverageSql = (
     reimbursed: sql`ep_ft_coverage.reimbursed`,
     expectation: sql`ep_ft_coverage.expectation`,
   };
-  return sql<FinancialTransactionCoverage>`(SELECT jsonb_build_object(
+  const accepted = purchaseAcceptedReceiptCtes(
+    (id) => sql`${id} IN (SELECT "purchaseId" FROM ep_allocated)`,
+  );
+  return sql<FinancialTransactionCoverage>`(
+  WITH ep_allocated AS MATERIALIZED (
+    SELECT "purchaseId" FROM "FinancialTransactionAllocation" ep_a
+    WHERE ep_a."transactionId" = ${column(alias, "id")} AND ${notDeleted("ep_a")}
+  ), ${accepted.ctes}
+  SELECT jsonb_build_object(
   'expectation', ep_ft_coverage.expectation,
-  'booking', ${financialTransactionBookingSql(alias)},
+  'booking', ${financialTransactionBookingSql(alias, accepted.lines)},
   ${"document"}::text, ${financialTransactionCoverageAxisSql(alias, "document", facts)},
-  'itemization', ${financialTransactionCoverageAxisSql(alias, "itemization", facts)},
+  'itemization', ${financialTransactionCoverageAxisSql(alias, "itemization", facts, accepted)},
   'products', ${financialTransactionCoverageAxisSql(alias, "products", facts)}
 ) FROM (
   SELECT ep_ft_reimbursed.reimbursed, CASE

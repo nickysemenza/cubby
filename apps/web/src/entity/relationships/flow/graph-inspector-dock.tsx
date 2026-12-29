@@ -55,6 +55,7 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 import type { GraphNodeViewModel } from "./graph-flow-types";
+import { computeSubgraphRollup } from "./graph-lenses";
 import type { GraphSubgraphAnswer } from "./graph-lenses";
 
 export type GraphInspectorTab = "overview" | "connections" | "paths" | "ask";
@@ -349,19 +350,10 @@ function MultiSelectionSummaryCard({
   onIsolateSelection?: () => void;
   onClearSelection?: () => void;
 }) {
-  const summary = useMemo(() => {
-    let spendTotal = 0;
-    const counts = new Map<Entity, number>();
-    for (const node of selectedNodes) {
-      if (node.spendAmount !== undefined) spendTotal += node.spendAmount;
-      const kind = node.record.entityKind;
-      counts.set(kind, (counts.get(kind) ?? 0) + 1);
-    }
-    const breakdown = [...counts.entries()]
-      .map(([entityKind, count]) => ({ entityKind, count }))
-      .sort((a, b) => b.count - a.count);
-    return { spendTotal, breakdown };
-  }, [selectedNodes]);
+  const summary = useMemo(
+    () => computeSubgraphRollup(selectedNodes, []),
+    [selectedNodes],
+  );
 
   if (selectedNodes.length <= 1) return null;
 
@@ -374,7 +366,7 @@ function MultiSelectionSummaryCard({
         <span className="text-xs font-semibold text-foreground tabular-nums">
           {countLabel(selectedNodes.length, "record")} selected
         </span>
-        {summary.spendTotal > 0 ? (
+        {summary.spendNodeCount > 0 ? (
           <Badge
             variant="secondary"
             size="sm"
@@ -387,7 +379,7 @@ function MultiSelectionSummaryCard({
       </div>
 
       <div className="flex flex-wrap gap-1">
-        {summary.breakdown.map(({ entityKind, count }) => (
+        {summary.byEntityKind.map(({ entityKind, count }) => (
           <Badge key={entityKind} variant="outline" size="sm" className="gap-1">
             <EntityIcon entity={entityKind} className="size-3" />
             <span>{entityLabel(entityKind)}</span>

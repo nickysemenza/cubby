@@ -69,6 +69,14 @@ package struct DailyNutritionView: View {
         DiaryMealSlot.defaultForCurrentTime()
     }
 
+    private var isShowingSelectedDay: Bool {
+        diary?.day == selectedDay && diary?.summary != nil
+    }
+
+    private var canChangeDay: Bool {
+        activeSheet == nil && pendingDelete.isEmpty && diary?.isMutating != true
+    }
+
     package var body: some View {
         Group {
             if let diary {
@@ -84,7 +92,14 @@ package struct DailyNutritionView: View {
         #endif
         .toolbar { dayControls }
         .safeAreaInset(edge: .top, spacing: 0) { dateControls }
-        .onChange(of: selectedDay) { _, _ in selection = nil }
+        .onChange(of: selectedDay) { _, _ in
+            selection = nil
+            pendingDelete = []
+        }
+        .onChange(of: diary?.scope) { _, _ in
+            selection = nil
+            pendingDelete = []
+        }
         .task(id: selectedDay) {
             if let existing = diary {
                 await existing.load(day: selectedDay)
@@ -168,14 +183,19 @@ package struct DailyNutritionView: View {
                     }
                 }
 
-                RetainedLoadFailure(load: diary.summaryLoad) { await diary.load() }
-
-                switch diary.summaryLoad.state {
-                case .loading:
+                if diary.day == selectedDay {
+                    RetainedLoadFailure(load: diary.summaryLoad) { await diary.load(day: selectedDay) }
+                }
+                if diary.day != selectedDay || (diary.summary == nil && diary.summaryLoad.failure == nil) {
                     LoadingIndicator(label: "Loading nutrition diary")
                         .frame(maxWidth: .infinity, minHeight: 200)
-                case .failed: EmptyView()
-                case .loaded:
+                } else if isShowingSelectedDay {
+                    if let targetError = diary.targetError {
+                        InlineLoadFailure(message: targetError, isRetrying: diary.summaryLoad.isLoading) {
+                            await diary.load(day: selectedDay)
+                        }
+                    }
+
                     if diary.canReviewDay, let reviewed = diary.selectedWeekDay, reviewed.isReviewedIncomplete
                     {
                         DiaryDayReviewBanner(summary: reviewed) { activeSheet = .dayReview }
@@ -212,7 +232,7 @@ package struct DailyNutritionView: View {
             .frame(maxWidth: .infinity)
         }
         .background(CubbyTokens.canvas)
-        .refreshControl { await diary.load(forceHistory: true) }
+        .refreshControl { await diary.load(day: selectedDay, forceHistory: true) }
         .accessibilityIdentifier("nutrition.day")
     }
 
@@ -338,35 +358,41 @@ package struct DailyNutritionView: View {
 
     /// Diary lines currently selected, in on-screen order.
     private var selectedEntries: [DiaryEntrySelection] {
-        guard let diary, let selection, !selection.isEmpty else { return [] }
-        return diary.people.flatMap { person in
-            (diary.summary?.people.first(where: { $0.id == person.id })?.foods ?? []).map {
-                DiaryEntrySelection(food: $0, personID: person.id)
-            }
-        }
-        .filter { selection.contains($0.id) }
+        guard let diary, isShowingSelectedDay, let selection, !selection.isEmpty else { return [] }
+        return diary.mealCards.flatMap { card in
+            DiaryFoodGroup.groups(card.entries).flatMap(\.entries)
+        }.filter { selection.contains($0.id) }
     }
 
     @ViewBuilder private var bottomBar: some View {
-        if diary?.summary != nil {
+        if isShowingSelectedDay {
             if selection != nil {
                 let entries = selectedEntries
                 DiarySelectionBar(
                     count: entries.count,
                     canRepeat: entries.allSatisfy { $0.food.foodEntryID != nil },
-                    onMove: { activeSheet = .moveCopy(mode: .move, entries: entries, drafts: [], slot: nil) },
+                    onMove: {
+                        let current = selectedEntries
+                        guard !current.isEmpty else { return }
+                        activeSheet = .moveCopy(mode: .move, entries: current, drafts: [], slot: nil)
+                    },
                     onCopy: {
-                        activeSheet = .moveCopy(
-                            mode: .copy, entries: entries.filter { $0.food.foodEntryID != nil }, drafts: [],
-                            slot: nil)
+                        let current = selectedEntries
+                        guard !current.isEmpty, current.allSatisfy({ $0.food.foodEntryID != nil }) else {
+                            return
+                        }
+                        activeSheet = .moveCopy(mode: .copy, entries: current, drafts: [], slot: nil)
                     },
                     canResolveDuplicates: (2...21).contains(entries.count)
                         && Set(entries.map(\.personID)).count == 1,
                     onResolveDuplicates: {
+                        let current = selectedEntries
+                        guard (2...21).contains(current.count), Set(current.map(\.personID)).count == 1
+                        else { return }
                         selection = nil
-                        activeSheet = .review(.resolveDuplicates, entries)
+                        activeSheet = .review(.resolveDuplicates, current)
                     },
-                    onDelete: { pendingDelete = entries },
+                    onDelete: { pendingDelete = selectedEntries },
                     onDone: { selection = nil }
                 )
             } else {
@@ -385,7 +411,7 @@ package struct DailyNutritionView: View {
 
     private func confirmDelete(_ entries: [DiaryEntrySelection]) async {
         defer { pendingDelete = [] }
-        guard let diary, !entries.isEmpty else { return }
+        guard let diary, isShowingSelectedDay, !entries.isEmpty else { return }
         do {
             try await diary.removeEntries(entries)
             selection = nil
@@ -446,7 +472,7 @@ package struct DailyNutritionView: View {
                             .labelsHidden()
                             .environment(\.timeZone, HouseholdDay.timeZone)
                         Button("Today") {
-                            selectedDay = HouseholdDay.string(for: .now)
+                            changeDay(to: HouseholdDay.string(for: .now))
                             choosingDate = false
                         }
                         .disabled(isToday)
@@ -469,11 +495,12 @@ package struct DailyNutritionView: View {
                 DiaryWeekStrip(
                     model: diary,
                     selectedDay: selectedDay,
-                    onSelect: { selectedDay = $0 },
+                    onSelect: { changeDay(to: $0) },
                     onShiftWeek: { moveDay(by: $0 * 7) }
                 )
             }
         }
+        .disabled(!canChangeDay)
         .padding(.horizontal, CubbyTokens.Space.md)
         .padding(.bottom, CubbyTokens.Space.xs)
         .frame(maxWidth: CubbyTokens.readingWidth)
@@ -488,11 +515,12 @@ package struct DailyNutritionView: View {
                     mode: .search, slot: defaultSlot, mealID: nil, editing: nil, focusSearch: true)
             }
             .keyboardShortcut("n", modifiers: .command)
+            .disabled(!isShowingSelectedDay)
             Menu("More", systemImage: CubbyIcon.more.systemName) {
                 Button("Review day…", systemImage: CubbyIcon.partial.systemName) {
                     activeSheet = .dayReview
                 }
-                .disabled(diary?.canReviewDay != true)
+                .disabled(!isShowingSelectedDay || diary?.canReviewDay != true)
                 Button(
                     selection == nil ? "Select entries" : "Done selecting",
                     systemImage: CubbyIcon.checkbox.systemName
@@ -500,18 +528,21 @@ package struct DailyNutritionView: View {
                     selection = selection == nil ? [] : nil
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled(!isShowingSelectedDay)
                 Button("Repeat meal, day or week…", systemImage: CubbyIcon.copy.systemName) {
                     activeSheet = .repeatSheet(focusedMeal: nil)
                 }
+                .disabled(!isShowingSelectedDay)
                 Button("Today", systemImage: CubbyIcon.calendar.systemName) {
-                    selectedDay = HouseholdDay.string(for: .now)
+                    changeDay(to: HouseholdDay.string(for: .now))
                 }
                 .keyboardShortcut("t", modifiers: .command)
-                .disabled(isToday)
+                .disabled(isToday || !canChangeDay)
                 Divider()
                 Button("Nutrition details", systemImage: CubbyIcon.breakdown.systemName) {
                     activeSheet = .insights
                 }
+                .disabled(!isShowingSelectedDay)
                 Button("Trend and program", systemImage: CubbyIcon.trend.systemName) {
                     activeSheet = .targets
                 }
@@ -532,7 +563,7 @@ package struct DailyNutritionView: View {
     private var selectedDate: Binding<Date> {
         Binding(
             get: { HouseholdDay.date(from: selectedDay) ?? .now },
-            set: { selectedDay = HouseholdDay.string(for: $0) })
+            set: { changeDay(to: HouseholdDay.string(for: $0)) })
     }
 
     private var isToday: Bool {
@@ -541,6 +572,11 @@ package struct DailyNutritionView: View {
 
     private func moveDay(by value: Int) {
         guard let moved = NutritionFormat.shiftDay(selectedDay, by: value) else { return }
-        selectedDay = moved
+        changeDay(to: moved)
+    }
+
+    private func changeDay(to day: String) {
+        guard canChangeDay else { return }
+        selectedDay = day
     }
 }

@@ -36,7 +36,7 @@ import { ResetIcon } from "~/ui/icons/reset.gen";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 
-const BULK_EXPLANATION_CONCURRENCY = 4;
+const BULK_CHECK_CONCURRENCY = 4;
 
 const resolutionPatchSchema = z.record(z.string(), z.json());
 type ResolutionPatch = z.output<typeof resolutionPatchSchema>;
@@ -112,7 +112,7 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
           );
           const checks = await mapConcurrently(
             candidates,
-            BULK_EXPLANATION_CONCURRENCY,
+            BULK_CHECK_CONCURRENCY,
             async ({ id, field }) => {
               if (!field.resolution) return null;
               const { envelope } = await queryClient.fetchQuery({
@@ -185,13 +185,33 @@ export function useRedundantOverrideBulkActions<TData extends { id: string }>(
                 : undefined,
             });
           }
-          for (const [id, patch] of patches) {
-            await commands.submit({
-              operation: "update",
-              intent: "full",
+          const updates = await mapConcurrently(
+            [...patches],
+            BULK_CHECK_CONCURRENCY,
+            async ([id, patch]) => ({
+              operation: "update" as const,
+              intent: "full" as const,
               id,
               data: await parseEntityEditUpdateInput(entity, patch),
-            });
+            }),
+          );
+          const saved = new Set<string>();
+          for (const update of updates) {
+            try {
+              await commands.submit(update);
+              saved.add(update.id);
+            } catch (error) {
+              showErrorToast(
+                error,
+                `Reset confirmed for ${saved.size} of ${updates.length} records. ${getErrorMessage(error)}. Review the remaining selection before retrying.`,
+              );
+              return {
+                success: false,
+                succeededIds: rows
+                  .filter((row) => saved.has(row.original.id))
+                  .map((row) => row.id),
+              };
+            }
           }
           return { success: true };
         },

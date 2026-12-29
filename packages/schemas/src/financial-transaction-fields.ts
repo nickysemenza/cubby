@@ -2,7 +2,7 @@ import { z } from "zod";
 import { uniqueBy } from "./base-entity";
 import { externalIdSource } from "./external-id";
 import { purchaseShortcode, vendorShortcode } from "./identifier-fields";
-import { wholeCentAmount } from "./money";
+import { settledMoney } from "./money";
 import { plainDate } from "./base-entity";
 
 const financialTransactionKindValues = [
@@ -84,7 +84,7 @@ export const PROOF_TIER_RANK: Record<FinancialTransactionProofTier, number> = {
 /** Posting state reported by the source, independent of Cubby classification. */
 export const financialTransactionProviderStatus = z.enum(["posted", "pending"]);
 
-export const financialTransactionNonZeroAmount = wholeCentAmount.refine(
+export const financialTransactionNonZeroAmount = settledMoney.refine(
   (amount) => amount !== 0,
   "amount must be non-zero",
 );
@@ -109,7 +109,7 @@ export const financialTransactionSourceRefs = z
 
 export const financialTransactionAllocation = z.object({
   purchaseId: purchaseShortcode,
-  amount: wholeCentAmount,
+  amount: settledMoney,
   confirmsMerchant: z
     .boolean()
     .optional()
@@ -306,7 +306,10 @@ const postedDateStatusSchema = z.object({
 export const postedRequiresDate = <T extends z.ZodType>(schema: T) =>
   schema.refine(
     (value) => {
-      const transaction = postedDateStatusSchema.parse(value);
+      const result = postedDateStatusSchema.safeParse(value);
+      // The underlying schema already reports malformed date and status fields.
+      if (!result.success) return true;
+      const transaction = result.data;
       return (
         transaction.status !== "posted" ||
         transaction.transactionDate !== null ||

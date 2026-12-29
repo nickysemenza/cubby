@@ -89,6 +89,48 @@ export type RecipeTreeNode = {
   sections: RecipeTreeSection[];
 };
 
+/**
+ * Grams you actually put on the scale. A made sub-recipe weighs out at least
+ * one full batch of its parts; an already-made one weighs its as-used share
+ * from the jar.
+ */
+export const weighOutGrams = (
+  node: RecipeTreeNode,
+  plannedFactor = node.cumulativeFactor,
+): { lower: number; upper: number } => {
+  const batchScale = plannedFactor / (node.cumulativeFactor || 1);
+  let lower = 0;
+  let upper = 0;
+  for (const section of node.sections) {
+    for (const row of section.rows) {
+      if (row.resolved.excluded) continue;
+      if (row.kind === "subrecipe") {
+        const child = row.child;
+        const batch = weighOutGrams(
+          child,
+          Math.max(1, child.cumulativeFactor * batchScale),
+        );
+        lower += batch.lower;
+        upper += batch.upper;
+        continue;
+      }
+      const item = node.costing?.rows.find((entry) => entry.id === row.id);
+      const gram = item?.priceInfo?.gram;
+      const preparation = item?.preparationWeight;
+      const weight =
+        preparation?.lower ?? (gram?.isOk() ? gram.value.value : 0);
+      const high = preparation
+        ? (preparation.upper ?? weight)
+        : gram?.isOk()
+          ? (gram.value.upper_value ?? weight)
+          : weight;
+      lower += weight * plannedFactor;
+      upper += high * plannedFactor;
+    }
+  }
+  return { lower, upper };
+};
+
 const numericGrams = (
   costing: RecipeCosting | null,
   rowId: string,
@@ -120,6 +162,7 @@ export const buildRecipeTree = (
   ports: YieldPorts,
   decisions?: RecipeDecisions,
   substituteNames?: Map<string, string> | Readonly<Record<string, string>>,
+  costingByPath?: ReadonlyMap<string, RecipeCosting>,
 ): RecipeTreeNode => {
   const { resolvedByPath } = resolveRecipeDecisions(
     root,
@@ -127,6 +170,8 @@ export const buildRecipeTree = (
     decisions,
     substituteNames,
   );
+  const costingFor = (recipeId: RecipeShortcode, path: string) =>
+    costingByPath?.get(path) ?? costingById.get(recipeId) ?? null;
   const buildNode = (
     recipe: RecipeTreeRecipe,
     depth: number,
@@ -134,7 +179,7 @@ export const buildRecipeTree = (
     visited: ReadonlySet<RecipeShortcode>,
     pathPrefix: string,
   ): RecipeTreeNode => {
-    const costing = costingById.get(recipe.id) ?? null;
+    const costing = costingFor(recipe.id, pathPrefix);
     const baseRowId = costing ? pickDefaultBaseRowId(costing) : null;
     const pctMap = costing
       ? computeScalingPercentages(costing, baseRowId)
@@ -215,7 +260,8 @@ export const buildRecipeTree = (
         let estimated = false;
         let estimateReason: SubRecipeBlockReason | null = null;
         if (ratio == null) {
-          const weightSum = costingById.get(childId)?.totals.weight ?? null;
+          const weightSum =
+            costingFor(childId, linePath)?.totals.weight ?? null;
           ratio =
             grams != null && weightSum != null && weightSum > 0
               ? grams / weightSum
@@ -267,7 +313,10 @@ export const buildRecipeTree = (
   return buildNode(root, 0, 1, new Set<RecipeShortcode>([root.id]), "");
 };
 
-export const flattenComponents = (root: RecipeTreeNode): RecipeTreeNode[] => {
+export const flattenComponents = (
+  root: RecipeTreeNode,
+  componentKey = (node: RecipeTreeNode): string => node.recipe.id,
+): RecipeTreeNode[] => {
   const seen = new Set<string>();
   const out: RecipeTreeNode[] = [];
   const visit = (node: RecipeTreeNode) => {
@@ -276,13 +325,43 @@ export const flattenComponents = (root: RecipeTreeNode): RecipeTreeNode[] => {
         if (row.kind === "subrecipe") visit(row.child);
       }
     }
-    if (!seen.has(node.recipe.id)) {
-      seen.add(node.recipe.id);
+    const key = componentKey(node);
+    if (!seen.has(key)) {
+      seen.add(key);
       out.push(node);
     }
   };
   visit(root);
   return out;
+};
+
+/** Components can have different inputs under different occurrence choices. */
+const componentInputsKey = (node: RecipeTreeNode): string => {
+  const costs = new Map(
+    node.costing?.rows.map((row) => [row.id, row.priceInfo]),
+  );
+  const inputs = node.sections.flatMap((section) =>
+    section.rows.flatMap((row) => {
+      if (
+        row.kind !== "ingredient" ||
+        row.resolved.excluded ||
+        row.resolved.kind !== "ingredient"
+      )
+        return [];
+      const price = costs.get(row.id)?.price;
+      return [
+        [
+          row.id,
+          row.resolved.targetId,
+          row.resolved.amounts,
+          row.resolved.quantity,
+          row.grams,
+          price?.isOk() ? price.value : null,
+        ],
+      ];
+    }),
+  );
+  return JSON.stringify([node.recipe.id, inputs]);
 };
 
 export const firstExpansionRowIds = (root: RecipeTreeNode): Set<string> => {
@@ -345,7 +424,7 @@ export const buildIngredientMatrix = (root: RecipeTreeNode): MatrixRow[] => {
   const out: MatrixRow[] = [];
   const byId = new Map<string, MatrixRow>();
 
-  for (const node of flattenComponents(root)) {
+  for (const node of flattenComponents(root, componentInputsKey)) {
     for (const section of node.sections) {
       for (const row of section.rows) {
         // Only active leaf ingredients — sub-recipes (and already-made or
@@ -434,7 +513,7 @@ export const fullBatchCostByComponent = (root: RecipeTreeNode) => {
   const byComponent = new Map<string, ComponentCost>();
   let any = false;
   let anyUpper = false;
-  for (const node of flattenComponents(root)) {
+  for (const node of flattenComponents(root, componentInputsKey)) {
     const costing = node.costing;
     if (!costing) continue;
     let sum = 0;
@@ -463,8 +542,13 @@ export const fullBatchCostByComponent = (root: RecipeTreeNode) => {
         }
       }
     }
-    if (has)
-      byComponent.set(node.recipe.id, { price: sum, priceUpper: sumUpper });
+    if (has) {
+      const previous = byComponent.get(node.recipe.id);
+      byComponent.set(node.recipe.id, {
+        price: (previous?.price ?? 0) + sum,
+        priceUpper: (previous?.priceUpper ?? 0) + sumUpper,
+      });
+    }
   }
   let total: number | null = null;
   let totalUpper: number | null = null;

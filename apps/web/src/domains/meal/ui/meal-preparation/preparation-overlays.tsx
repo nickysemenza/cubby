@@ -1,6 +1,7 @@
 import type { MealShortcode } from "@cubby/schemas/identifiers";
 
 import { Picker } from "~/ui/forms/picker";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -31,15 +32,28 @@ export function MealPreparationOverlays({
         }}
         primary={{
           label: "Continue",
-          disabled: preparation.selectedSourceChoice == null,
+          disabled:
+            preparation.selectedSourceChoice == null ||
+            preparation.sourceChoicesError != null ||
+            preparation.isLoadingSourcePreparation,
           onClick: preparation.chooseSource,
         }}
       >
         {preparation.isLoadingSourceChoices ? (
           <LoadingLine align="center" label="Loading prepared recipes…" />
+        ) : preparation.sourceChoicesError ? (
+          <>
+            <Description role="alert">
+              Could not load prepared recipes.
+            </Description>
+            <Button onClick={() => void preparation.refetchSourceChoices()}>
+              Retry
+            </Button>
+          </>
         ) : preparation.sourceChoices.length ? (
           <Picker
             mode="choose"
+            disabled={preparation.isLoadingSourcePreparation}
             options={preparation.sourceChoices.map(({ value, label }) => ({
               value,
               label,
@@ -53,6 +67,9 @@ export function MealPreparationOverlays({
           <Description>
             No prepared recipes are available from another recent meal.
           </Description>
+        )}
+        {preparation.sourceOpenError && (
+          <Description role="alert">{preparation.sourceOpenError}</Description>
         )}
       </Overlay>
       {selected ? (

@@ -310,24 +310,31 @@ function expectedTime(
   delivery: ParcelDelivery,
   capturedAt: Date,
 ): { time: Exclude<EventTime, { kind: "unknown" }>; raw: string } | null {
-  const stamp = delivery.timestamp_expected_end ?? delivery.timestamp_expected;
-  // Out-of-range epochs would make `toISOString` throw; they fall back to the printed date.
-  if (
-    typeof stamp === "number" &&
-    Number.isFinite(stamp) &&
-    stamp >= MIN_EPOCH_SECONDS &&
-    stamp <= MAX_EPOCH_SECONDS
-  )
-    return {
-      time: {
-        kind: "instant",
-        value: new Date(Math.round(stamp * 1000)).toISOString(),
-      },
-      raw: String(stamp),
-    };
-  const printed = delivery.date_expected_end ?? delivery.date_expected;
-  const time = printed ? parseParcelDate(printed, capturedAt) : null;
-  return time && printed ? { time, raw: printed.trim() } : null;
+  // Out-of-range epochs would make `toISOString` throw.
+  for (const stamp of [
+    delivery.timestamp_expected_end,
+    delivery.timestamp_expected,
+  ]) {
+    if (
+      typeof stamp === "number" &&
+      Number.isFinite(stamp) &&
+      stamp >= MIN_EPOCH_SECONDS &&
+      stamp <= MAX_EPOCH_SECONDS
+    )
+      return {
+        time: {
+          kind: "instant",
+          value: new Date(Math.round(stamp * 1000)).toISOString(),
+        },
+        raw: String(stamp),
+      };
+  }
+  for (const printed of [delivery.date_expected_end, delivery.date_expected]) {
+    if (!printed) continue;
+    const time = parseParcelDate(printed, capturedAt);
+    if (time) return { time, raw: printed.trim() };
+  }
+  return null;
 }
 
 const MAX_OBSERVATIONS = 400;
@@ -357,8 +364,6 @@ export function normalizeParcelDelivery(
   const carrierName = parcelCarrierName(carrierCode);
   const events = delivery.events ?? [];
   const statusCode = delivery.status_code;
-  const emptyDeliveredWarning =
-    statusCode === PARCEL_STATUS.completed && events.length === 0;
   const base = {
     location: null,
     carrierId: null,
@@ -373,7 +378,7 @@ export function normalizeParcelDelivery(
     2,
   );
   // Parcel lists the newest scan first.
-  for (const [index, event] of events.entries()) {
+  for (const event of events) {
     const time = event.date
       ? parseParcelDate(event.date, context.capturedAt)
       : null;
@@ -392,13 +397,18 @@ export function normalizeParcelDelivery(
     seen.add(sourceEventKey);
     const stated = parcelEventKind(rawStatus);
     // A failed attempt or exception is never delivered, whatever its newest scan says.
+    const newest = observations.length === 0;
     const undelivered =
-      index === 0 &&
+      newest &&
       (statusCode === PARCEL_STATUS.failedAttempt ||
         statusCode === PARCEL_STATUS.exception);
+    const fallback = newest ? STATUS_KINDS[statusCode] : undefined;
     const kind =
       (undelivered && stated === "delivered" ? undefined : stated) ??
-      (index === 0 ? STATUS_KINDS[statusCode] : undefined) ??
+      (fallback === "delivered" &&
+      NOT_AFFIRMED_DELIVERY.some((rule) => rule.test(rawStatus))
+        ? undefined
+        : fallback) ??
       "in_transit";
     observations.push({
       ...base,
@@ -411,12 +421,12 @@ export function normalizeParcelDelivery(
     });
     if (observations.length >= MAX_OBSERVATIONS) break;
   }
+  const emptyDeliveredWarning =
+    statusCode === PARCEL_STATUS.completed && observations.length === 0;
   const delivered =
-    !emptyDeliveredWarning &&
     statusCode !== PARCEL_STATUS.failedAttempt &&
     statusCode !== PARCEL_STATUS.exception &&
-    (statusCode === PARCEL_STATUS.completed ||
-      observations.some((observation) => observation.kind === "delivered"));
+    observations.some((observation) => observation.kind === "delivered");
   const expected = delivered
     ? null
     : expectedTime(delivery, context.capturedAt);

@@ -7,7 +7,9 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { getDb } from "~/server/db/helpers/core";
+import * as moneyLock from "~/server/db/money-lock";
 import { expense, financialTransactionAllocation } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import {
   insertManyWithShortcode,
   insertWithShortcode as insert,
@@ -91,7 +93,10 @@ describe("finance credit convergence", () => {
         .spyOn(financialBooking, "bookFinancialTransaction")
         .mockImplementation(async (db, input, actor) => {
           if (refused.some((code) => code === input.transactionId)) {
-            throw new Error("Synthetic booking refusal");
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "Synthetic booking refusal",
+            );
           }
           return book(db, input, actor);
         });
@@ -588,7 +593,10 @@ describe("finance credit convergence", () => {
       .spyOn(financialBooking, "bookFinancialTransaction")
       .mockImplementation(async (db, input, actor) => {
         if (input.transactionId === refundA.shortcode) {
-          throw new Error("Synthetic refusal on refundA");
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Synthetic refusal on refundA",
+          );
         }
         return realBook(db, input, actor);
       });
@@ -896,12 +904,33 @@ describe("finance credit convergence", () => {
       merchant,
     });
 
-    const [run1, run2] = await Promise.all([
-      convergeRefundsPage(ctx.db),
-      convergeRefundsPage(ctx.db),
-    ]);
+    const released = Promise.withResolvers<void>();
+    const lock = moneyLock.withMoneyLock;
+    let arrivals = 0;
+    const enter = async (
+      db: Parameters<typeof lock>[0],
+      run: Parameters<typeof lock>[1],
+    ) => {
+      if (++arrivals === 2) released.resolve();
+      await released.promise;
+      return lock(db, run);
+    };
+    const barrier = vi
+      .spyOn(moneyLock, "withMoneyLock")
+      .mockImplementationOnce(enter)
+      .mockImplementationOnce(enter);
 
-    expect(run1.booked + run2.booked).toBe(1);
+    try {
+      const [run1, run2] = await Promise.all([
+        convergeRefundsPage(ctx.db),
+        convergeRefundsPage(ctx.db),
+      ]);
+      expect(arrivals).toBe(2);
+      expect(run1.booked + run2.booked).toBe(1);
+    } finally {
+      released.resolve();
+      barrier.mockRestore();
+    }
 
     const committedRefunds = await getDb(ctx.db)
       .select({

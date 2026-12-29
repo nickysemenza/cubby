@@ -159,28 +159,49 @@ export const findIngredientsWithUnusedAliases = async (
   return problems;
 };
 
-// Strip the given aliases (by value, case-insensitive) from each ingredient,
-// leaving the ingredient itself intact. Used by both the per-card "Remove
-// aliases" fix (one item) and the section's bulk "Remove all" (every item). The
-// client passes exactly the aliases it rendered, so we never re-derive the set.
+/** Remove only the occurrences flagged in the selected alias list. */
 export const pruneUnusedAliases = async (
   db: Database,
-  items: { ingredientId: IngredientId; remove: string[] }[],
+  items: {
+    ingredientId: IngredientId;
+    name: string;
+    aliases: readonly string[];
+    remove: readonly string[];
+  }[],
 ): Promise<{ pruned: number }> => {
   let pruned = 0;
   await withTransaction(db, async (tx) => {
-    for (const item of items) {
+    for (const item of [...items].sort((a, b) =>
+      a.ingredientId.localeCompare(b.ingredientId),
+    )) {
       if (item.remove.length === 0) continue;
-      const removeLower = new Set(item.remove.map((a) => a.toLowerCase()));
       const [row] = await tx
-        .select({ aliases: ingredient.aliases })
+        .select({ name: ingredient.name, aliases: ingredient.aliases })
         .from(ingredient)
         .where(
           and(eq(ingredient.id, item.ingredientId), notDeleted(ingredient)),
         )
-        .limit(1);
-      if (!row) continue;
-      const keep = row.aliases.filter((a) => !removeLower.has(a.toLowerCase()));
+        .for("update");
+      if (
+        !row ||
+        row.name !== item.name ||
+        row.aliases.length !== item.aliases.length ||
+        row.aliases.some((alias, index) => alias !== item.aliases[index])
+      )
+        continue;
+      const remaining = new Map<string, number>();
+      for (const alias of item.remove)
+        remaining.set(alias, (remaining.get(alias) ?? 0) + 1);
+      // Exact duplicate spellings are flagged from the second occurrence on.
+      const keep = row.aliases
+        .toReversed()
+        .filter((alias) => {
+          const count = remaining.get(alias) ?? 0;
+          if (count === 0) return true;
+          remaining.set(alias, count - 1);
+          return false;
+        })
+        .reverse();
       if (keep.length === row.aliases.length) continue;
       pruned += row.aliases.length - keep.length;
       await updateAndReturn(

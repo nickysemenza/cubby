@@ -192,7 +192,7 @@ public struct EntityCounts: Sendable, Equatable {
     public func count(for key: EntityKey) -> Int? {
         if key == .usdaFood, fields["usdaFoodsAvailable"] != .bool(true) { return nil }
         let field = key == .usdaFood ? "usdaFoods" : key.rawValue
-        if case .number(let value) = fields[field] ?? .null { return Int(value) }
+        if case .number(let value) = fields[field] ?? .null, value >= 0 { return Int(exactly: value) }
         return nil
     }
 }

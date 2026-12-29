@@ -33,9 +33,13 @@ import {
   financeClusterKey,
   matchFinanceStandingRule,
 } from "~/domains/standing-rules/server/policy/match-standing-rule";
+import { resolveRawDescription } from "~/domains/transaction-import/server/policy/source-intake-plan";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import {
+  repositoryQueries,
+  repositoryTransactionDatabase,
+} from "~/server/db/repository-access.boundary";
 import { financialAccount } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -44,6 +48,7 @@ import {
   type StandingRuleRow,
 } from "~/server/db/tables/standing-rules";
 import { createAppError } from "~/server/errors/app-error";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const SHORTCODE_ATTEMPTS = 6;
 
@@ -149,7 +154,8 @@ async function findLiveRuleByShortcode(
         isNull(standingRule.deletedAt),
       ),
     )
-    .limit(1);
+    .limit(1)
+    .for("update");
   if (!row)
     throw createAppError(
       "REFERENCED_RECORD_MISSING",
@@ -219,7 +225,11 @@ async function assertValidOutcomeReferences(
   db: Database,
   outcome: StandingRuleDraft["outcome"],
 ): Promise<void> {
-  if (outcome.domain === "finance" && outcome.spendingCategoryId) {
+  if (
+    (outcome.domain === "finance" || outcome.domain === "purchase") &&
+    outcome.spendingCategoryId
+  ) {
+    await resolveOrThrow(db, "spendingCategory", outcome.spendingCategoryId);
     await assertAssignableSpendingCategoryShortcode(
       db,
       outcome.spendingCategoryId,
@@ -234,21 +244,23 @@ export async function createStandingRule(
   actor: ActorContext,
   options: { source?: StandingRuleSource; confidence?: number | null } = {},
 ): Promise<StandingRuleRecord> {
-  const parsed = standingRuleCreateInputSchema.parse(input);
-  const domain = assertDomainsAgree(parsed);
-  await assertValidOutcomeReferences(db, parsed.outcome);
-  const row = await insertRule(db, {
-    domain,
-    status: parsed.status,
-    source: options.source ?? "member",
-    priority: parsed.priority,
-    label: parsed.label,
-    match: parsed.match,
-    outcome: parsed.outcome,
-    confidence: options.confidence ?? null,
+  return repositoryTransactionDatabase(db, async (db) => {
+    const parsed = standingRuleCreateInputSchema.parse(input);
+    const domain = assertDomainsAgree(parsed);
+    await assertValidOutcomeReferences(db, parsed.outcome);
+    const row = await insertRule(db, {
+      domain,
+      status: parsed.status,
+      source: options.source ?? "member",
+      priority: parsed.priority,
+      label: parsed.label,
+      match: parsed.match,
+      outcome: parsed.outcome,
+      confidence: options.confidence ?? null,
+    });
+    await recordRuleDecision(db, actor, row, row.status);
+    return toRecordOrThrow(row);
   });
-  await recordRuleDecision(db, actor, row, row.status);
-  return toRecordOrThrow(row);
 }
 
 /** Patch a live rule's body, priority or status. */
@@ -257,37 +269,42 @@ export async function updateStandingRule(
   input: StandingRuleUpdateInput,
   actor: ActorContext,
 ): Promise<StandingRuleRecord> {
-  const existing = await findLiveRuleByShortcode(db, input.id);
-  const match = input.match ?? standingRuleMatchSchema.parse(existing.match);
-  const outcome =
-    input.outcome ?? standingRuleOutcomeSchema.parse(existing.outcome);
-  const domain = assertDomainsAgree({ match, outcome });
-  if (domain !== existing.domain)
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "A standing rule cannot change domain; create a new rule instead.",
-    );
-  await assertValidOutcomeReferences(db, outcome);
-  const [row] = await repositoryQueries(db)
-    .update(standingRule)
-    .set({
-      match,
-      outcome,
-      ...(input.label !== undefined && { label: input.label }),
-      ...(input.priority !== undefined && { priority: input.priority }),
-      ...(input.status !== undefined && { status: input.status }),
-      updatedAt: new Date(),
-    })
-    .where(eq(standingRule.id, existing.id))
-    .returning();
-  if (!row)
-    throw createAppError(
-      "REFERENCED_RECORD_MISSING",
-      `Standing rule ${input.id} was not found.`,
-    );
-  if (input.status !== undefined && input.status !== existing.status)
-    await recordRuleDecision(db, actor, row, row.status);
-  return toRecordOrThrow(row);
+  return repositoryTransactionDatabase(db, async (db) => {
+    const existing = await findLiveRuleByShortcode(db, input.id);
+    const match = input.match ?? standingRuleMatchSchema.parse(existing.match);
+    const outcome =
+      input.outcome ?? standingRuleOutcomeSchema.parse(existing.outcome);
+    const domain = assertDomainsAgree({ match, outcome });
+    if (domain !== existing.domain)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "A standing rule cannot change domain; create a new rule instead.",
+      );
+    if (input.outcome !== undefined)
+      await assertValidOutcomeReferences(db, outcome);
+    const [row] = await repositoryQueries(db)
+      .update(standingRule)
+      .set({
+        ...(input.match !== undefined && { match }),
+        ...(input.outcome !== undefined && { outcome }),
+        ...(input.label !== undefined && { label: input.label }),
+        ...(input.priority !== undefined && { priority: input.priority }),
+        ...(input.status !== undefined && { status: input.status }),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(standingRule.id, existing.id), isNull(standingRule.deletedAt)),
+      )
+      .returning();
+    if (!row)
+      throw createAppError(
+        "REFERENCED_RECORD_MISSING",
+        `Standing rule ${input.id} was not found.`,
+      );
+    if (input.status !== undefined && input.status !== existing.status)
+      await recordRuleDecision(db, actor, row, row.status);
+    return toRecordOrThrow(row);
+  });
 }
 
 /** Soft-delete a rule; past outcomes it produced stay as recorded. */
@@ -296,14 +313,18 @@ export async function deleteStandingRule(
   input: StandingRuleDeleteInput,
   actor: ActorContext,
 ): Promise<StandingRuleDeleteOutput> {
-  const existing = await findLiveRuleByShortcode(db, input.id);
-  const now = new Date();
-  await repositoryQueries(db)
-    .update(standingRule)
-    .set({ deletedAt: now, updatedAt: now })
-    .where(eq(standingRule.id, existing.id));
-  await recordRuleDecision(db, actor, existing, "deleted");
-  return { id: existing.shortcode, deleted: true };
+  return repositoryTransactionDatabase(db, async (db) => {
+    const existing = await findLiveRuleByShortcode(db, input.id);
+    const now = new Date();
+    await repositoryQueries(db)
+      .update(standingRule)
+      .set({ deletedAt: now, updatedAt: now })
+      .where(
+        and(eq(standingRule.id, existing.id), isNull(standingRule.deletedAt)),
+      );
+    await recordRuleDecision(db, actor, existing, "deleted");
+    return { id: existing.shortcode, deleted: true };
+  });
 }
 
 /** Promote a `proposed` rule to `active`; an already active rule is returned as is. */
@@ -312,26 +333,33 @@ export async function approveStandingRule(
   input: StandingRuleApproveInput,
   actor: ActorContext,
 ): Promise<StandingRuleRecord> {
-  const existing = await findLiveRuleByShortcode(db, input.id);
-  if (existing.status === "active") return toRecordOrThrow(existing);
-  if (existing.status !== "proposed")
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      `Standing rule ${existing.shortcode} is ${existing.status}; only a proposed rule can be approved.`,
-    );
-  const [row] = await repositoryQueries(db)
-    .update(standingRule)
-    .set({ status: "active", updatedAt: new Date() })
-    .where(
-      and(
-        eq(standingRule.id, existing.id),
-        eq(standingRule.status, "proposed"),
-      ),
-    )
-    .returning();
-  const approved = row ?? (await findLiveRuleByShortcode(db, input.id));
-  if (row) await recordRuleDecision(db, actor, row, "active");
-  return toRecordOrThrow(approved);
+  return repositoryTransactionDatabase(db, async (db) => {
+    const existing = await findLiveRuleByShortcode(db, input.id);
+    if (existing.status === "active") return toRecordOrThrow(existing);
+    if (existing.status !== "proposed")
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Standing rule ${existing.shortcode} is ${existing.status}; only a proposed rule can be approved.`,
+      );
+    const [row] = await repositoryQueries(db)
+      .update(standingRule)
+      .set({ status: "active", updatedAt: new Date() })
+      .where(
+        and(
+          eq(standingRule.id, existing.id),
+          eq(standingRule.status, "proposed"),
+          isNull(standingRule.deletedAt),
+        ),
+      )
+      .returning();
+    if (!row)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The standing rule could not be approved.",
+      );
+    await recordRuleDecision(db, actor, row, "active");
+    return toRecordOrThrow(row);
+  });
 }
 
 async function findLiveRuleByMatch(
@@ -349,8 +377,9 @@ async function findLiveRuleByMatch(
         sql`${standingRule.match} = ${JSON.stringify(match)}::jsonb`,
       ),
     )
-    .orderBy(asc(standingRule.createdAt))
-    .limit(1);
+    .orderBy(asc(standingRule.createdAt), asc(standingRule.id))
+    .limit(1)
+    .for("update");
   return existing;
 }
 
@@ -364,38 +393,46 @@ export async function saveMemberStandingRule(
   input: StandingRuleDraft,
   actor: ActorContext,
 ): Promise<StandingRuleRecord> {
-  const match = standingRuleMatchSchema.parse(input.match);
-  const outcome = standingRuleOutcomeSchema.parse(input.outcome);
-  const domain = assertDomainsAgree({ match, outcome });
-  await assertValidOutcomeReferences(db, outcome);
-  const existing = await findLiveRuleByMatch(db, domain, match);
-  if (!existing)
-    return createStandingRule(
-      db,
-      {
+  return repositoryTransactionDatabase(db, async (db) => {
+    const match = standingRuleMatchSchema.parse(input.match);
+    const outcome = standingRuleOutcomeSchema.parse(input.outcome);
+    const domain = assertDomainsAgree({ match, outcome });
+    await assertValidOutcomeReferences(db, outcome);
+    const existing = await findLiveRuleByMatch(db, domain, match);
+    if (!existing)
+      return createStandingRule(
+        db,
+        {
+          label: input.label,
+          match,
+          outcome,
+          priority: input.priority ?? 100,
+          status: "active",
+        },
+        actor,
+      );
+    const [row] = await repositoryQueries(db)
+      .update(standingRule)
+      .set({
         label: input.label,
-        match,
         outcome,
-        priority: input.priority ?? 100,
         status: "active",
-      },
-      actor,
-    );
-  const [row] = await repositoryQueries(db)
-    .update(standingRule)
-    .set({
-      label: input.label,
-      outcome,
-      status: "active",
-      ...(input.priority !== undefined && { priority: input.priority }),
-      updatedAt: new Date(),
-    })
-    .where(eq(standingRule.id, existing.id))
-    .returning();
-  if (!row) return toRecordOrThrow(existing);
-  if (existing.status !== "active")
-    await recordRuleDecision(db, actor, row, "active");
-  return toRecordOrThrow(row);
+        ...(input.priority !== undefined && { priority: input.priority }),
+        updatedAt: new Date(),
+      })
+      .where(
+        and(eq(standingRule.id, existing.id), isNull(standingRule.deletedAt)),
+      )
+      .returning();
+    if (!row)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The standing rule could not be saved.",
+      );
+    if (existing.status !== "active")
+      await recordRuleDecision(db, actor, row, "active");
+    return toRecordOrThrow(row);
+  });
 }
 
 /** Count applications of a rule (one by default). */
@@ -417,7 +454,6 @@ export async function recordStandingRuleHit(
 }
 
 type ClusterRow = {
-  accountId: string | null;
   accountShortcode: string | null;
   normalizedDescriptor: string;
   direction: "inflow" | "outflow";
@@ -426,6 +462,11 @@ type ClusterRow = {
   sampleShortcode: string;
   sampleDescriptor: string;
   source: string | null;
+  accountKind: string | null;
+  rawDescription: string | null;
+  merchant: string | null;
+  providerData: unknown;
+  category: string | null;
 };
 
 /**
@@ -466,29 +507,37 @@ export async function previewStandingRuleClusters(
   const descriptor = sql`coalesce(nullif(trim(r.merchant), ''), r."rawDescription")`;
   const normalized = sql`trim(regexp_replace(lower(${descriptor}), '[^a-z]+', ' ', 'g'))`;
   const { rows } = await q.execute<ClusterRow>(sql`
-    SELECT
-      o."accountId"::text AS "accountId",
-      fa.shortcode AS "accountShortcode",
-      ${normalized} AS "normalizedDescriptor",
-      CASE WHEN r."amountMinor" > 0 THEN ${outflow} ELSE ${inflow} END AS direction,
-      count(*)::int AS "openCount",
-      sum(abs(r."amountMinor"))::text AS "totalAmountMinor",
-      min(o.shortcode) AS "sampleShortcode",
-      min(${descriptor}) AS "sampleDescriptor",
-      min(r.source) AS source
-    FROM "SourceTransactionRecord" o
-    JOIN "SourceTransactionRecord" r
-      ON r.id = o."currentObservationId" AND r."eventId" = o.id AND ${notDeleted("r")}
-    LEFT JOIN "FinancialAccount" fa ON fa.id = o."accountId"
-    WHERE o.id = o."eventId" AND o."retiredAt" IS NULL AND ${notDeleted("o")}
-      AND o."acceptedTransactionId" IS NULL AND o.disposition = ${open}
-      AND o."reviewState" = ${ready} AND o."withdrawnAt" IS NULL
-      AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL
-      AND r."amountMinor" <> 0
-      ${accountFilter}
-    GROUP BY 1, 2, 3, 4
-    ORDER BY count(*) DESC, 2 NULLS LAST, 3, 4
-    LIMIT ${parsed.limit}`);
+    WITH clusters AS (
+      SELECT
+        o."accountId",
+        fa.shortcode AS "accountShortcode",
+        ${normalized} AS "normalizedDescriptor",
+        CASE WHEN r."amountMinor" > 0 THEN ${outflow} ELSE ${inflow} END AS direction,
+        count(*)::int AS "openCount",
+        sum(abs(r."amountMinor"))::text AS "totalAmountMinor",
+        min(o.shortcode) AS "sampleShortcode"
+      FROM "SourceTransactionRecord" o
+      JOIN "SourceTransactionRecord" r
+        ON r.id = o."currentObservationId" AND r."eventId" = o.id AND ${notDeleted("r")}
+      LEFT JOIN "FinancialAccount" fa ON fa.id = o."accountId" AND ${notDeleted("fa")}
+      WHERE o.id = o."eventId" AND o."retiredAt" IS NULL AND ${notDeleted("o")}
+        AND o."acceptedTransactionId" IS NULL AND o.disposition = ${open}
+        AND o."reviewState" = ${ready} AND o."withdrawnAt" IS NULL
+        AND o."supersededByEventId" IS NULL AND o."replacementObservationId" IS NULL
+        AND r."amountMinor" <> 0
+        ${accountFilter}
+      GROUP BY 1, 2, 3, 4
+      ORDER BY count(*) DESC, 2 NULLS LAST, 3, 4, 7
+      LIMIT ${parsed.limit}
+    )
+    SELECT clusters.*, ${descriptor} AS "sampleDescriptor", r.merchant, r.source,
+      r."rawDescription", r."providerData", r."sourceCategory" AS category,
+      fa.identity->>'kind' AS "accountKind"
+    FROM clusters
+    JOIN "SourceTransactionRecord" o ON o.shortcode = clusters."sampleShortcode"
+    JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId" AND r."eventId" = o.id
+    LEFT JOIN "FinancialAccount" fa ON fa.id = clusters."accountId" AND ${notDeleted("fa")}
+    ORDER BY "openCount" DESC, "accountShortcode" NULLS LAST, "normalizedDescriptor", direction, "sampleShortcode"`);
 
   const ruleRows = await q
     .select()
@@ -513,18 +562,22 @@ export async function previewStandingRuleClusters(
       accountId: row.accountShortcode,
       source: row.source,
       direction: row.direction,
-      descriptor: row.sampleDescriptor,
-      merchant: row.sampleDescriptor,
+      descriptor: resolveRawDescription(row),
+      merchant: row.merchant,
+      category: row.category,
+      accountKind: row.accountKind,
     };
     const rule =
       matchFinanceStandingRule(active, candidate) ??
       matchFinanceStandingRule(proposed, candidate);
     return {
-      clusterKey: financeClusterKey({
+      // Preview groups on the entire descriptor. The sample suffix keeps
+      // distinct groups separate when the shared finance slug truncates.
+      clusterKey: `${financeClusterKey({
         accountShortcode: row.accountShortcode ?? "unassigned",
         descriptor: row.normalizedDescriptor,
         direction: row.direction,
-      }),
+      })}:${row.sampleShortcode}`,
       accountShortcode: row.accountShortcode
         ? financialAccountShortcode.parse(row.accountShortcode)
         : null,

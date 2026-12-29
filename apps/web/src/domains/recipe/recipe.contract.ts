@@ -1,5 +1,5 @@
 import { recipeAvailabilityOut } from "@cubby/schemas/availability";
-import { positiveAmount } from "@cubby/schemas/codec";
+import { amount, positiveAmount } from "@cubby/schemas/codec";
 import { cookbookOut as cookbookSummary } from "@cubby/schemas/entities/cookbook";
 import { equivalenceReportSchema } from "@cubby/schemas/equivalences";
 import {
@@ -190,7 +190,7 @@ const recipeLinePatchOut = z.object({
     type: z.enum(["ingredient", "recipe"]),
     ingredientId: ingredientShortcode.nullable(),
     subRecipeId: recipeShortcode.nullable(),
-    amounts: z.array(z.object({ value: z.number(), unit: z.string() })),
+    amounts: z.array(amount),
     rawLine: z.string().nullish(),
     modifier: z.string().nullish(),
   }),

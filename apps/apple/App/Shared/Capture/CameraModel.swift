@@ -117,9 +117,15 @@ final class CameraModel {
     // MARK: Code
 
     func lookup(_ raw: String) {
-        codes.read(raw, client: client) { [capture] outcome in
+        codes.read(raw, service: client) { [capture] outcome in
             // A shelf label in frame moves the location pill; it writes nothing.
-            if case .link(.entity(.location, let id)) = outcome { capture.select(id: LocationCode(id)) }
+            if case .link(.entity(.location, let id)) = outcome {
+                guard capture.select(id: LocationCode(id)) else {
+                    capture.locationError = "Couldn’t select location \(id). Refresh locations and try again."
+                    return true
+                }
+                capture.locationError = nil
+            }
             return false
         }
     }
@@ -152,8 +158,12 @@ final class CameraModel {
         let session = recount
         await session.loadTree()
         // A link may have replaced the session while it loaded; that one owns the resume.
-        guard recount === session else { return }
-        if await session.resumePending(scope: capture.location?.id) { adoptRecountScope() }
+        guard recount === session, mode == .count, countWrite == .recount else { return }
+        if await session.resumePending(scope: capture.location?.id),
+            recount === session, mode == .count, countWrite == .recount
+        {
+            adoptRecountScope()
+        }
     }
 
     /// A link or intent asked for the recount: a fresh session resumes the saved walk for
@@ -163,12 +173,16 @@ final class CameraModel {
         countWrite = .recount
         // A bin in progress for this scope keeps its strays, adoptions and chips.
         if recount.phase == .bin, scope == nil || recount.scope?.id == scope { return }
-        recount = RecountSession(service: client, persistenceNamespace: recountNamespace)
-        await recount.loadTree()
-        if await recount.resumePending(scope: scope) {
+        let session = RecountSession(service: client, persistenceNamespace: recountNamespace)
+        recount = session
+        await session.loadTree()
+        guard recount === session, mode == .count, countWrite == .recount else { return }
+        let resumed = await session.resumePending(scope: scope)
+        guard recount === session, mode == .count, countWrite == .recount else { return }
+        if resumed {
             adoptRecountScope()
         } else if let scope {
-            await recount.start(scope: scope)
+            await session.start(scope: scope)
         }
     }
 
@@ -200,11 +214,13 @@ final class CameraModel {
     }
 
     func addShot() async {
-        guard let shot = await takeStill() else { return }
-        shotTags[shot.id] = captureTag
-        shotContexts[shot.id] = PhotoCaptureContext(
+        let tag = captureTag
+        let context = PhotoCaptureContext(
             locationID: capture.location?.id.rawValue,
-            captureHint: PhotoCaptureContext.Hint(rawValue: captureTag.rawValue))
+            captureHint: PhotoCaptureContext.Hint(rawValue: tag.rawValue))
+        guard let shot = await takeStill() else { return }
+        shotTags[shot.id] = tag
+        shotContexts[shot.id] = context
         shotOrder[shot.id] = nextShotOrder
         nextShotOrder += 1
         shots.append(shot)

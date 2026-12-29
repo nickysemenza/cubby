@@ -40,7 +40,6 @@ const cancellationReceipt = z.object({
     .array(
       z.object({ originalId: expenseShortcode, reversalId: expenseShortcode }),
     )
-    .min(1)
     .max(500),
 });
 

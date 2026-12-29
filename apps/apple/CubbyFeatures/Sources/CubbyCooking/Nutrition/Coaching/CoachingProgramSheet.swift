@@ -535,6 +535,12 @@ package struct CoachingProgramEditorSheet: View {
     }
 
     private var validationErrors: [String] {
+        validationErrors(
+            targetKg: draft.parsedTargetWeightKg(),
+            initialExpenditure: draft.parsedInitialExpenditure())
+    }
+
+    private func validationErrors(targetKg: Double?, initialExpenditure: Double?) -> [String] {
         var issues: [String] = []
         if draft.goalKind == .lose,
             draft.weeklyRatePct <= 0 || draft.weeklyRatePct > CoachingFormat.maxLossRatePct
@@ -546,8 +552,8 @@ package struct CoachingProgramEditorSheet: View {
         {
             issues.append("Gain pace must be between 0.1% and 1.0% per week.")
         }
-        if !draft.targetWeightText.trimmingCharacters(in: .whitespaces).isEmpty {
-            if let kg = draft.parsedTargetWeightKg() {
+        if !draft.targetWeightText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let kg = targetKg {
                 if kg < 25 || kg > 300 {
                     issues.append("Target weight must be between 55 and 661 lb.")
                 }
@@ -555,8 +561,8 @@ package struct CoachingProgramEditorSheet: View {
                 issues.append("Enter a valid number for target weight.")
             }
         }
-        if !draft.initialExpenditureText.trimmingCharacters(in: .whitespaces).isEmpty {
-            if let exp = Double(draft.initialExpenditureText.trimmingCharacters(in: .whitespaces)) {
+        if !draft.initialExpenditureText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let exp = initialExpenditure {
                 if exp < 900 || exp > 6500 {
                     issues.append("Initial expenditure must be between 900 and 6,500 kcal.")
                 }
@@ -599,13 +605,14 @@ package struct CoachingProgramEditorSheet: View {
     }
 
     private func save() async {
-        guard isOwner, !isSaving, validationErrors.isEmpty else { return }
+        guard isOwner, !isSaving else { return }
+        let targetKg = draft.parsedTargetWeightKg()
+        let initialExp = draft.parsedInitialExpenditure()
+        guard validationErrors(targetKg: targetKg, initialExpenditure: initialExp).isEmpty else { return }
         isSaving = true
         saveError = nil
         defer { isSaving = false }
 
-        let targetKg = draft.parsedTargetWeightKg()
-        let initialExp = Double(draft.initialExpenditureText.trimmingCharacters(in: .whitespaces))
         let manualKcal = Int(draft.manualTargetKcalText.trimmingCharacters(in: .whitespaces))
         let trimmedNotes = draft.notes.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -698,6 +705,8 @@ private struct ProgramDraft {
     var hasCutoverDate = false
     var cutoverDate: Date = .now
     var notes = ""
+    private var seededTargetWeight: (text: String, kg: Double)?
+    private var seededInitialExpenditure: (text: String, kcal: Double)?
 
     mutating func seed(from program: CoachingProgramOut?) {
         guard let program else { return }
@@ -707,6 +716,7 @@ private struct ProgramDraft {
         if let targetKg = program.targetWeightKg {
             targetWeightText = CoachingFormat.decimal(
                 BodyWeight.pounds(fromKg: targetKg), fractionDigits: 1)
+            seededTargetWeight = (targetWeightText, targetKg)
         }
         proteinMode = program.proteinTargetMode
         if program.proteinTargetMode == .gPerKg {
@@ -718,6 +728,7 @@ private struct ProgramDraft {
         calorieFloorKcal = max(program.calorieFloorKcal, CoachingFormat.minCalorieFloorKcal)
         if let initialExp = program.initialExpenditureKcal {
             initialExpenditureText = "\(Int(initialExp.rounded()))"
+            seededInitialExpenditure = (initialExpenditureText, initialExp)
         }
         if program.coachingMode == .manual, let activeKcal = program.activeTargetKcal {
             manualTargetKcalText = "\(activeKcal)"
@@ -797,9 +808,19 @@ private struct ProgramDraft {
     }
 
     func parsedTargetWeightKg() -> Double? {
-        let trimmed = targetWeightText.trimmingCharacters(in: .whitespaces)
-        guard !trimmed.isEmpty, let value = Double(trimmed), value > 0 else { return nil }
-        return (BodyWeight.kilograms(fromPounds: value) * 100).rounded() / 100
+        if let seededTargetWeight, targetWeightText == seededTargetWeight.text {
+            return seededTargetWeight.kg
+        }
+        guard let value = CoachingFormat.parseDecimal(targetWeightText), value > 0 else { return nil }
+        let kg = (BodyWeight.kilograms(fromPounds: value) * 100).rounded() / 100
+        return kg.isFinite ? kg : nil
+    }
+
+    func parsedInitialExpenditure() -> Double? {
+        if let seededInitialExpenditure, initialExpenditureText == seededInitialExpenditure.text {
+            return seededInitialExpenditure.kcal
+        }
+        return CoachingFormat.parseDecimal(initialExpenditureText)
     }
 }
 

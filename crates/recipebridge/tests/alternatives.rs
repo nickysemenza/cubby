@@ -560,3 +560,43 @@ fn chosen_packages_keep_their_own_printed_values() {
         assert_eq!(nutrient(&result["estimates"], "208")["lower"], amount);
     }
 }
+
+#[test]
+fn a_product_id_does_not_grant_access_to_a_formulations_evidence() {
+    let standalone = product("overlap", vec![label((10.0, "g protein"))]);
+    let unrelated = formulation(product("iron", vec![label((4.0, "mg iron"))]), "overlap");
+    let direct = log(grams(100.0), &[standalone.clone(), unrelated.clone()]);
+    let iron = nutrient(&direct["totals"], "303");
+    assert_eq!(iron["coverage"]["alternativesCovered"], 1);
+    assert_eq!(iron["coverage"]["alternativesTotal"], 2);
+    let pinned = recipe(
+        json!([{"id":"food","products":[standalone,unrelated]}]),
+        json!([{"id":"root","rows":[line("row","food",grams(100.0))]}]),
+        json!({"row":{"product_id":"overlap"}}),
+    );
+    assert_eq!(
+        nutrient(&pinned["estimates"], "303")["status"],
+        "unavailable"
+    );
+}
+
+#[test]
+fn superseded_printed_positive_cannot_fill_a_sibling_packages_omission() {
+    let labeled = formulation(
+        product(
+            "labeled",
+            vec![label((4.0, "mg iron")), label((0.0, "mg iron"))],
+        ),
+        "shared",
+    );
+    let sibling = formulation(product("sibling", vec![]), "shared");
+    let rows = json!([{"id":"root","rows":[line("row","food",grams(100.0))]}]);
+    for id in ["labeled", "sibling"] {
+        let result = recipe(
+            json!([{"id":"food","products":[labeled,sibling]}]),
+            rows.clone(),
+            json!({"row":{"product_id":id}}),
+        );
+        assert_eq!(nutrient(&result["estimates"], "303")["lower"], 0.0);
+    }
+}

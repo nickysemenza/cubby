@@ -180,6 +180,24 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     expect(sent).toHaveLength(0);
   });
 
+  it("rejects duplicate provider positions for different photos", async () => {
+    stubEmbeddingGateway({
+      result: {
+        data: [
+          { object: "embedding", index: 0, embedding: embedding().fill(0.75) },
+          { object: "embedding", index: 0, embedding: embedding().fill(0.25) },
+        ],
+        usage: { prompt_tokens: 516, total_tokens: 516 },
+      },
+    });
+    await expect(
+      embedImages([
+        { base64: "AAA=", mimeType: "image/jpeg" },
+        { base64: "BBB=", mimeType: "image/png" },
+      ]),
+    ).rejects.toThrow(/embedding response.*position/i);
+  });
+
   it("sends EmbeddingGemma 2 multimodal messages payload for embedImages and preserves order", async () => {
     const { sent } = stubEmbeddingGateway({
       result: {

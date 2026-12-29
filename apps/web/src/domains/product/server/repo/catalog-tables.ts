@@ -289,9 +289,13 @@ export const catalogPlacementChanges = (
   row: CatalogInput,
   tableId: string | null,
   cells: CatalogCells,
+  cellsHash: string = row.inputsHash,
 ) =>
   (row.catalogEntry?.tableId ?? null) !== tableId ||
-  canonicalJson(row.catalogEntry?.cells ?? {}) !== canonicalJson(cells);
+  canonicalJson(row.catalogEntry?.cells ?? {}) !== canonicalJson(cells) ||
+  (Object.keys(cells).length > 0 &&
+    (row.catalogEntry?.cellsHash === row.inputsHash) !==
+      (cellsHash === row.inputsHash));
 
 /** Upserts only catalog columns; never touches groupKey, facts, factsHash, answerHash or runId. */
 async function upsertEntries(
@@ -346,13 +350,19 @@ export async function writeCatalogEntries(
   })[],
 ): Promise<number> {
   const next = placements.map((p) => {
-    const changed = catalogPlacementChanges(p.row, p.tableId, p.cells);
+    const cellsHash = p.cellsHash ?? p.row.inputsHash;
+    const changed = catalogPlacementChanges(
+      p.row,
+      p.tableId,
+      p.cells,
+      cellsHash,
+    );
     return {
       changed,
       productId: p.row.id,
       tableId: p.tableId,
       cells: p.cells,
-      cellsHash: p.cellsHash ?? p.row.inputsHash,
+      cellsHash,
       catalogAnswerHash: p.answerHash,
       catalogRunId:
         (changed && runId) || (p.row.catalogEntry?.catalogRunId ?? null),
