@@ -175,10 +175,15 @@ query and acquire waits, and uses the worst outcome. Phase points include the
 scope, phase, outcome, slowest shape and release in the first five blobs.
 Doubles 10–15 report candidates, changed, unchanged, skipped, pages and retries.
 
-On `db_job`, doubles 11–16 hold optional field-fill and quality outcomes.
-Quality counts include distinct IDs attempted per publication and snapshots
-changed or removed after the transaction commits. The queue skips these
-collectors when the `TELEMETRY` binding is absent.
+On `db_job`, doubles 11–14 count fields written, offered for review, kept
+and skipped. For bursts, look for `field_fill_batch_enqueued` in Worker logs.
+It records the producer and counts by entity for batches of ten or more jobs.
+One job can handle several fields.
+
+Doubles 15 and 16 count distinct IDs attempted per quality publication and
+snapshots changed or removed after commit. A superseded attempt can leave
+nothing to write, so the difference does not measure unchanged results.
+The queue skips these collectors when the `TELEMETRY` binding is absent.
 
 Hosted Pi and single-shot `pi-ai` completions export full-content OpenTelemetry
 GenAI spans through `env.OTLP` to Cloudflare Agent Tracing
