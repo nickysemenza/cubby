@@ -1889,12 +1889,13 @@ async function observeAgentPage(
     if (errorCode === "captcha" || errorCode === "login_required") {
       const tabId = await signInTab(command.url, url, initiatingGrantId);
       const { runShortcode: run, url: page } = command;
-      if (tabId && !command.productResearch)
+      if (tabId)
         await mayWait({
           run,
           grantId: initiatingGrantId,
           url: page,
           tabId,
+          ...(command.productResearch && { productResearch: true as const }),
           ...(errorCode === "captcha" && { only: "tab" }),
           ...(kind === "root_redirect" && { only: "orders" }),
         });
@@ -1918,6 +1919,7 @@ async function observeAgentPage(
       command,
       taskId: `agent:${command.id}`,
       homepageDiscovery: command.kind === "read" && !command.productResearch,
+      exactUrl: productResearchAddressCheck(command),
       claimToken,
       grantId: initiatingGrantId,
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
@@ -2097,6 +2099,24 @@ async function observeAgentPage(
     void read.end();
     await finishAgentTab(read.tabId);
   }
+}
+
+function productResearchAddressCheck(command: ClaimedAgentCommand) {
+  if (!command.productResearch) return undefined;
+  const allowed = [command.url, command.productResearchHistory].flatMap((url) =>
+    url ? [new URL(url)] : [],
+  );
+  return (candidate: string) => {
+    const page = URL.parse(candidate);
+    return (
+      !!page &&
+      allowed.some(
+        (address) =>
+          samePage(page.href, address) &&
+          meaningfulQueryKey(page) === meaningfulQueryKey(address),
+      )
+    );
+  };
 }
 
 /**
@@ -2654,6 +2674,7 @@ export async function runAgentCommands(
   if (!grantId || (expectedGrant && expectedGrant !== grantId)) return 0;
 
   const lastKey = "lastTracking:" + grantId;
+  const researchCursorKey = "productResearchCursor:" + grantId;
   const discoveryDue =
     poll === "normal" &&
     (requestedGrant === grantId ||
@@ -2702,6 +2723,14 @@ export async function runAgentCommands(
           discoveryDue,
           i > 0,
         );
+        const researchCursor =
+          slot !== undefined &&
+          !resumeParcel &&
+          !("pendingOnly" in body.evidence)
+            ? (await chrome.storage.local.get(researchCursorKey))[
+                researchCursorKey
+              ]
+            : undefined;
         if (slot !== undefined) busyEvidenceSlots.add(slot);
         let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
@@ -2715,11 +2744,18 @@ export async function runAgentCommands(
                 ...(slot !== undefined && body),
                 skipImages: true,
                 ...(supportsBrowserEvidence && { productResearch: true }),
+                ...(typeof researchCursor === "string" && {
+                  productResearchCursor: researchCursor,
+                }),
               },
               expectedGrantId: grantId,
             },
           ).catch(() => null);
           if (!res?.ok) return;
+          if (res.body.productResearchCursor !== undefined)
+            await chrome.storage.local.set({
+              [researchCursorKey]: res.body.productResearchCursor,
+            });
           if (poll === "normal" && !selectedEvidence) {
             await chrome.storage.local.set({
               [lastCommandPollKey(grantId)]: Date.now(),

@@ -4,6 +4,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   exactListingFacts,
   orderedProductListing,
+  orderVariantHints,
   productHistoryLead,
 } from "./product-research-page";
 
@@ -53,7 +54,8 @@ const proofText = [
   "Brand: Synthetic Gear",
   "Color: Steel",
   "Size: 2 L",
-  "GTIN: " + gtin,
+  "UPC: 036000291452",
+  "SKU: SKU-2",
   "Model: K-2",
 ].join("\n");
 
@@ -146,10 +148,12 @@ describe("Capture Product evidence", () => {
       text: proofText,
       jsonLdSummary: JSON.stringify(node),
     });
-    const facts = exactListingFacts(observed, listing, {
-      ...ordered,
-      sku: "SKU-2",
-    });
+    const facts = exactListingFacts(
+      observed,
+      listing,
+      { ...ordered, sku: "SKU-2" },
+      { sku: "SKU-2" },
+    );
     expect(facts.map(({ field, proof }) => [field, proof])).toEqual(
       ["brand", "model", "size", "color", "identifier"].map((field) => [
         field,
@@ -157,7 +161,8 @@ describe("Capture Product evidence", () => {
       ]),
     );
     expect(facts.at(-1)).toMatchObject({
-      value: { source: "gtin", kind: "gtin_14", externalId: gtin },
+      value: { source: "gtin", kind: "gtin_14", externalId: "036000291452" },
+      excerpt: "UPC: 036000291452",
       sourceUrl: listing,
       observedAt,
     });
@@ -173,11 +178,34 @@ describe("Capture Product evidence", () => {
       exactListingFacts(
         {
           ...observed,
-          jsonLdSummary: JSON.stringify([node, { ...node, color: "Copper" }]),
+          jsonLdSummary: JSON.stringify([
+            node,
+            { ...node, "@type": ["Product"], color: "Copper" },
+          ]),
         },
         listing,
         { ...ordered, sku: "SKU-2" },
       ),
     ).toEqual([]);
+  });
+
+  it("holds an apparent SKU match when visible order or listing text contradicts it", () => {
+    const hints = orderVariantHints(
+      page(order, { text: title + "\nColor: Steel" }),
+    );
+    const red = page(listing, {
+      text: proofText.replace("Color: Steel", "Color: Red"),
+      jsonLdSummary: JSON.stringify({ ...node, color: "Red" }),
+    });
+    const sku = { sku: "SKU-2" };
+    const accepted = { ...ordered, ...sku, color: null };
+    expect(exactListingFacts(red, listing, accepted, sku, hints)).toEqual([]);
+    const conflictingSku = page(listing, {
+      text: proofText.replace("SKU: SKU-2", "SKU: SKU-9"),
+      jsonLdSummary: JSON.stringify(node),
+    });
+    expect(exactListingFacts(conflictingSku, listing, accepted, sku)).toEqual(
+      [],
+    );
   });
 });

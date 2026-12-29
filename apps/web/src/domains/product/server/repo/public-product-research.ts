@@ -54,6 +54,7 @@ const storedAttempt = z.object({
   productId: z.uuid(),
   revision: z.string(),
   writeRevision: z.string().optional(),
+  coveredWriteRevision: z.string().optional(),
   result: productResearchResult.nullable(),
 });
 
@@ -203,7 +204,9 @@ export async function hasPublicResearchResult(
   return !!storedAttempt.safeParse(row?.result).data?.result;
 }
 
-export const completedPublicResearchResultForRun = sql`EXISTS (
+export const completedPublicResearchResultForRun = (
+  revision?: string,
+) => sql`EXISTS (
   SELECT 1 FROM ${runOperation}
   WHERE ${runOperation.runId} = ${run.id}
     AND ${inArray(runOperation.kind, publicResearchResultKinds)}
@@ -211,7 +214,42 @@ export const completedPublicResearchResultForRun = sql`EXISTS (
     AND ${runOperation.result}->>'generation' = ${run.dispatchEventId}::text
     AND ${runOperation.result}->>'productId' = ${run.input}->>'productId'
     AND ${runOperation.result}->'result'->>'status' IS NOT NULL
+    ${revision === undefined ? sql`` : sql`AND coalesce(${runOperation.result}->>'coveredWriteRevision', ${runOperation.result}->>'writeRevision') = ${revision}`}
 )`;
+
+const publicFactDisputes = z.object({
+  disputedFields: z.array(z.string()).optional(),
+  result: z.object({
+    conflictingFacts: z.array(z.object({ field: z.string() })).optional(),
+  }),
+});
+
+export async function readPublicCaptureDisputes(
+  tx: DrizzleTransaction,
+  publicRunId: RunId,
+) {
+  const records = await tx
+    .select({ result: runOperation.result })
+    .from(runOperation)
+    .innerJoin(run, eq(run.id, runOperation.runId))
+    .where(
+      and(
+        eq(run.id, publicRunId),
+        eq(runOperation.state, "completed"),
+        inArray(runOperation.kind, publicResearchResultKinds),
+        sql`${runOperation.result}->>'generation' = ${run.dispatchEventId}::text`,
+      ),
+    );
+  return new Set(
+    records.flatMap(({ result }) => {
+      const entry = publicFactDisputes.safeParse(result).data;
+      return [
+        ...(entry?.disputedFields ?? []),
+        ...(entry?.result.conflictingFacts?.map(({ field }) => field) ?? []),
+      ];
+    }),
+  );
+}
 
 function attemptLedger(
   tx: DrizzleTransaction,
@@ -267,7 +305,11 @@ function attemptLedger(
           kind: reuseKind,
           state: "completed",
           inputFingerprint: attempt.revision,
-          result: storedAttempt.parse({ ...attempt, productId }),
+          result: storedAttempt.parse({
+            ...attempt,
+            productId,
+            coveredWriteRevision: writeRevision,
+          }),
         },
         { ifAbsent: true },
       );
@@ -422,6 +464,7 @@ export function publicProductResearchHost(
             )
               throw new StaleProductResearch();
             let savedFacts = false;
+            let coveredWriteRevision = target.revision;
             if (owner.trigger === "scheduled" && stored.writeRevision) {
               if (stored.writeRevision !== target.revision)
                 throw new StaleProductResearch();
@@ -471,11 +514,17 @@ export function publicProductResearchHost(
                 });
                 if (!writes) throw new StaleProductResearch();
                 savedFacts = writes.length > 0;
+                if (savedFacts) {
+                  const after = await lockProductResearchTarget(tx, productId);
+                  if (!after) throw new StaleProductResearch();
+                  coveredWriteRevision = after.revision;
+                }
               }
             }
             await ledger.complete({
               ...attempt,
               writeRevision: stored.writeRevision,
+              coveredWriteRevision,
             });
             if (savedFacts) {
               // The writer consumed this evidence key. Keep its deterministic

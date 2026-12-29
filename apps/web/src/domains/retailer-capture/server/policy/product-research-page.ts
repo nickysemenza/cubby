@@ -101,6 +101,34 @@ const orderedProduct = z.strictObject({
 export type OrderedProduct = z.infer<typeof orderedProduct>;
 
 type OrderedAxes = NonNullable<ProductCaptureInput["orderedAxes"]>;
+type OrderVariantHints = NonNullable<ProductCaptureInput["orderVariantHints"]>;
+
+const axisLabels = {
+  size: /^size\s*:\s*(.+)$/iu,
+  color: /^colou?r\s*:\s*(.+)$/iu,
+  sku: /^(?:seller\s+)?sku\s*:\s*(.+)$/iu,
+  gtin: /^(?:gtin|upc|ean|barcode)\s*:\s*(.+)$/iu,
+};
+
+/** Unbound printed options may rule out a default. Only the exact item row
+ * can positively prove an option in an order with multiple lines. */
+export function orderVariantHints(
+  page: BrowserCommandObservation,
+): OrderVariantHints {
+  const hints: OrderVariantHints = {};
+  for (const field of ["size", "color", "sku"] as const) {
+    const values = printedFields(page, axisLabels[field]);
+    const first = values[0]?.printed;
+    if (!first) continue;
+    if (
+      first.length > 120 ||
+      values.some(({ printed }) => !match(first, printed))
+    )
+      hints.ambiguous = true;
+    else hints[field] = first;
+  }
+  return hints;
+}
 
 /** Only explicit columns in the one visible row carrying this exact title
  * prove which option or code the member ordered. */
@@ -196,8 +224,15 @@ function productListing(summary: string | undefined) {
       return;
     }
     const record = node as Record<string, unknown>;
-    const type = record["@type"];
-    if (type === "Product" || type === "ProductGroup") {
+    const types = [record["@type"]]
+      .flat()
+      .map((type) =>
+        typeof type === "string"
+          ? type.replace(/^https?:\/\/schema\.org\//u, "")
+          : null,
+      );
+    const isGroup = types.includes("ProductGroup");
+    if (types.includes("Product") || isGroup) {
       const listing = catalogue.safeParse(node).data;
       // A malformed second Product still invalidates one we could parse.
       if (!listing) {
@@ -206,9 +241,8 @@ function productListing(summary: string | undefined) {
       }
       products.push({
         listing,
-        family: type === "ProductGroup" || "hasVariant" in record,
+        family: isGroup || "hasVariant" in record,
       });
-      return;
     }
     visit(record["@graph"], depth + 1);
     visit(record.mainEntity, depth + 1);
@@ -225,6 +259,16 @@ function productListing(summary: string | undefined) {
 const match = (a: string, b: string) =>
   a.trim().toLowerCase() === b.trim().toLowerCase();
 
+function printedFields(page: BrowserCommandObservation, label: RegExp) {
+  return [
+    ...page.text.split("\n"),
+    ...page.tables.flatMap(({ rows }) => rows.map((row) => row.join(": "))),
+  ].flatMap((line) => {
+    const printed = label.exec(line.trim())?.[1]?.trim();
+    return printed ? [{ printed, line: line.trim() }] : [];
+  });
+}
+
 /** A fact must have a single printed value and agree with the product's own
  * structured record. Related cards and undisplayed default axes are ignored. */
 function printedField(
@@ -233,15 +277,7 @@ function printedField(
   value: string,
 ) {
   if (!value || value.length > 180 || /[\r\n\t]/u.test(value)) return null;
-  const lines = [
-    ...page.text.split("\n"),
-    ...page.tables.flatMap(({ rows }) => rows.map((row) => row.join(": "))),
-  ];
-  const fields = lines.flatMap((line) => {
-    const hit = label.exec(line.trim());
-    const printed = hit?.[1]?.trim();
-    return printed ? [{ printed, line: line.trim() }] : [];
-  });
+  const fields = printedFields(page, label);
   const [first] = fields;
   return first &&
     fields.every(({ printed }) => match(printed, value)) &&
@@ -269,6 +305,7 @@ export function exactListingFacts(
   address: string,
   ordered: OrderedProduct,
   axes: OrderedAxes = {},
+  hints: OrderVariantHints = {},
 ): CapturedProductFact[] {
   if (
     !sameAddress(page.finalUrl, address) ||
@@ -289,22 +326,39 @@ export function exactListingFacts(
     !h1.includes(targetTitle)
   )
     return [];
-  if (
-    (ordered.size && listing.size && !match(ordered.size, listing.size)) ||
-    (ordered.color && listing.color && !match(ordered.color, listing.color))
-  )
-    return [];
+  const axesDisagree = (["size", "color", "sku"] as const).some((field) => {
+    const expected = [ordered[field], hints[field]].filter(Boolean);
+    const value = listing[field];
+    const values = printedFields(page, axisLabels[field]).map(
+      ({ printed }) => printed,
+    );
+    if (value) values.push(value);
+    const all = [...expected, ...values];
+    const first = all[0];
+    return !!first && all.some((other) => !!other && !match(first, other));
+  });
+  if (axesDisagree) return [];
   const gtin = listingGtin(listing);
   if (
     (ordered.gtin && gtin && ordered.gtin !== gtin) ||
     (ordered.sku && listing.sku && !match(ordered.sku, listing.sku))
   )
     return [];
-  const sameGtin = Boolean(gtin && gtin === ordered.gtin);
+  const visibleCodes = printedFields(page, axisLabels.gtin);
+  const printedCode = gtin && visibleCodes[0];
+  if (
+    printedCode &&
+    visibleCodes.some(({ printed }) => normalizeGtin(printed) !== gtin)
+  )
+    return [];
+  const sameGtin = Boolean(printedCode && gtin === ordered.gtin);
   const sameSku = Boolean(
-    listing.sku && ordered.sku && match(listing.sku, ordered.sku),
+    listing.sku &&
+    axes.sku &&
+    match(listing.sku, axes.sku) &&
+    printedField(page, axisLabels.sku, listing.sku),
   );
-  const exact = !family && (sameGtin || sameSku);
+  const exact = !family && !hints.ambiguous && (sameGtin || sameSku);
   const origin = { observedAt: page.observedAt, sourceUrl: address };
   const brand =
     typeof listing.brand === "string" ? listing.brand : listing.brand?.name;
@@ -329,32 +383,31 @@ export function exactListingFacts(
       });
   }
   for (const [field, value, label] of [
-    ["size", listing.size, /^size\s*:\s*(.+)$/iu],
-    ["color", listing.color, /^colou?r\s*:\s*(.+)$/iu],
+    ["size", listing.size, axisLabels.size],
+    ["color", listing.color, axisLabels.color],
   ] as const) {
     const excerpt = value && printedField(page, label, value);
     const orderedValue = axes[field];
     if (
       value &&
       excerpt &&
+      !hints.ambiguous &&
       (exact || (orderedValue && match(value, orderedValue)))
     )
       facts.push({ ...origin, field, value, proof: "exact_variant", excerpt });
   }
-  if (gtin && exact) {
-    const barcode = [...(page.text.match(/\b\d{8,14}\b/gu) ?? [])].find(
-      (code) => normalizeGtin(code) === gtin,
-    );
-    const excerpt =
-      barcode &&
-      printedField(page, /^(?:gtin|upc|ean|barcode)\s*:\s*(.+)$/iu, barcode);
-    if (excerpt)
+  if (printedCode && exact) {
+    if (printedCode.line.length <= 300)
       facts.push({
         ...origin,
         field: "identifier",
         proof: "exact_variant",
-        excerpt,
-        value: { source: GTIN_SOURCE, kind: GTIN_KIND, externalId: gtin },
+        excerpt: printedCode.line,
+        value: {
+          source: GTIN_SOURCE,
+          kind: GTIN_KIND,
+          externalId: printedCode.printed,
+        },
       });
   }
   return facts;

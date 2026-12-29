@@ -152,6 +152,7 @@ export type CaptureEndpointDeps = {
     grant: ActiveGrant,
     runShortcode: string,
     input: BrowserRunInterventionInput,
+    chrome: boolean,
   ): Promise<BrowserRunInterventionOut>;
   search?(
     grant: ActiveGrant,
@@ -171,7 +172,8 @@ export type CaptureEndpointDeps = {
   admitPurchaseGap?(
     grant: ActiveGrant,
     productResearch?: boolean,
-  ): Promise<void>;
+    productResearchCursor?: string,
+  ): Promise<string | null | void>;
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
@@ -803,7 +805,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
       });
       // Only a full discovery that found this browser idle may start a Run.
       // The doorbell then delivers its first page.
-      if (
+      const nextCursor =
         grant.unattended &&
         skipImages &&
         !evidence.pendingOnly &&
@@ -811,9 +813,17 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         response.action === "claim" &&
         !response.claim &&
         !response.busy
-      )
-        await deps.admitPurchaseGap?.(grant, productResearch);
-      return { ...pending, evidence: response };
+          ? await deps.admitPurchaseGap?.(
+              grant,
+              productResearch,
+              productResearch ? input?.productResearchCursor : undefined,
+            )
+          : undefined;
+      return {
+        ...pending,
+        evidence: response,
+        ...(nextCursor !== undefined && { productResearchCursor: nextCursor }),
+      };
     },
   );
 
@@ -924,6 +934,9 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           grant.grant,
           parsed.data,
           body.value,
+          request.headers.get("origin")?.startsWith("chrome-extension://") ===
+            true &&
+            request.headers.get(BROWSER_GRANT_HEADER) === grant.grant.grantId,
         );
         return json(browserRunInterventionOut.parse(out), 200, headers);
       });

@@ -1947,6 +1947,13 @@ export async function claimNextBrowserCommand(
           claimExpiresAt: claimExpiresAt.toISOString(),
           skipImages: true as const,
           productResearch: true as const,
+          ...(captureScope.visit.kind === "order" &&
+            !captureScope.orderFoundInHistory &&
+            captureScope.historyUrl &&
+            new URL(captureScope.historyUrl).origin ===
+              new URL(chosen.command.url).origin && {
+              productResearchHistory: captureScope.historyUrl,
+            }),
           target: target
             ? {
                 kind: "product" as const,

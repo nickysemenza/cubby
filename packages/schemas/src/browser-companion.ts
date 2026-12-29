@@ -797,12 +797,15 @@ export const browserAgentCommandClaimInput = z
     skipImages: z.literal(true).optional(),
     /** This Chrome build can execute read-only Product research commands. */
     productResearch: z.literal(true).optional(),
+    /** Exclusive cursor for this member's last completed public research Run scanned. */
+    productResearchCursor: z.uuid().optional(),
   })
   .optional();
 
 export const browserAgentCommandClaimResponse =
   browserAgentCommandClaimOut.extend({
     evidence: browserEvidenceResponse.optional(),
+    productResearchCursor: z.uuid().nullable().optional(),
   });
 export type BrowserAgentCommandClaimResponse = z.infer<
   typeof browserAgentCommandClaimResponse

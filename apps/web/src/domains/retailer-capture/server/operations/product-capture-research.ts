@@ -1,4 +1,8 @@
-import type { BrowserRunStatusOut } from "@cubby/schemas/browser-companion";
+import type {
+  BrowserRunInterventionInput,
+  BrowserRunInterventionOut,
+  BrowserRunStatusOut,
+} from "@cubby/schemas/browser-companion";
 import {
   BROWSER_COMMAND_TTL_MS,
   browserCommandStatus,
@@ -30,6 +34,7 @@ import {
   lockProductResearchTarget,
   scheduledProductCapture,
 } from "~/domains/product/server/repo/product-research-facts";
+import { readPublicCaptureDisputes } from "~/domains/product/server/repo/public-product-research";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
@@ -54,6 +59,7 @@ import {
   exactListingFacts,
   orderedProductAxes,
   orderedProductListing,
+  orderVariantHints,
   productHistoryLead,
   type CapturedProductFact,
 } from "../policy/product-research-page";
@@ -69,10 +75,14 @@ import {
   CAPTURE_PRODUCT_EVIDENCE,
   captureOrderTitles,
   captureStoreAllows,
+  currentPublicCapturePrior,
+  latestProductCaptureStoreStop,
   liveProductCaptureSource,
+  pendingProductCaptureResumes,
   productCaptureBusy,
   productCaptureKey,
   productCapturePlans,
+  productOrderAccountProof,
 } from "../repo/product-capture-target";
 import type { ActiveGrant } from "./capture-endpoint";
 
@@ -161,12 +171,25 @@ async function queueCaptureVisit(
   );
 }
 
+type AdmissionScan = NonNullable<Parameters<typeof productCapturePlans>[3]>;
+
+async function* captureAdmissionPlans(
+  db: Database,
+  grant: ActiveGrant,
+  scan?: AdmissionScan,
+) {
+  for (const resume of await pendingProductCaptureResumes(db, grant))
+    yield* productCapturePlans(db, grant, resume);
+  yield* productCapturePlans(db, grant, undefined, scan);
+}
+
 /** The browser is idle, and its member has a public Run with a recorded result.
  * This Run only owns browser visits and completion evidence. */
 export async function admitProductCaptureResearch(
   db: Database,
   grant: ActiveGrant,
   now = new Date(),
+  scan?: AdmissionScan,
 ) {
   if (
     !grant.unattended ||
@@ -176,7 +199,7 @@ export async function admitProductCaptureResearch(
   if (!(await unattendedEnabled(db, grant.member.ledgerPartyId))) return null;
   await retireExpiredResearch(db, grant, now);
   if (await productCaptureBusy(db, grant.member)) return null;
-  for await (const plan of productCapturePlans(db, grant)) {
+  for await (const plan of captureAdmissionPlans(db, grant, scan)) {
     const admitted = await withMoneyLock(db, (locked) =>
       withTransaction(locked, async (tx) => {
         const current = databaseForTransaction(tx);
@@ -194,6 +217,7 @@ export async function admitProductCaptureResearch(
         const { value: again } = await productCapturePlans(current, grant, {
           publicRunId: plan.publicRunId,
           binding,
+          recoveryOf: plan.recoveryOf,
         }).next();
         if (!again || again.evidenceKey !== plan.evidenceKey) return null;
         const target = await lockProductResearchTarget(
@@ -210,6 +234,16 @@ export async function admitProductCaptureResearch(
             target.gtins.length > 0)
         )
           return null;
+        if (
+          !(await currentPublicCapturePrior(
+            current,
+            grant.member,
+            again.publicRunId,
+            productId,
+            target.revision,
+          ))
+        )
+          return null;
         const clientKey = await productCaptureKey(again, target.revision);
         if (
           await repositoryQueries(current).$count(
@@ -218,10 +252,17 @@ export async function admitProductCaptureResearch(
           )
         )
           return null;
-        const address = again.directUrl ?? again.knownOrder?.url;
+        const usingKnownOrder = !!again.historyUrl && !!again.knownOrder;
+        const address = usingKnownOrder
+          ? again.knownOrder?.url
+          : (again.directUrl ?? again.historyUrl);
         if (!address) return null;
         const visit = captureVisit(
-          again.directUrl ? "order" : "login_proof",
+          usingKnownOrder
+            ? "login_proof"
+            : again.directUrl
+              ? "order"
+              : "history",
           address,
         );
         const input = productCaptureInput.parse({
@@ -237,9 +278,13 @@ export async function admitProductCaptureResearch(
           historyUrl: again.historyUrl,
           knownOrder: again.knownOrder,
           restoredBy: again.restoredBy,
+          recoveryOf: again.recoveryOf,
           binding,
           evidenceKey: again.evidenceKey,
-          visitedHistory: [],
+          visitedHistory:
+            visit.kind === "history" && again.historyUrl
+              ? [again.historyUrl]
+              : [],
           visit,
         });
         const generation = crypto.randomUUID();
@@ -341,73 +386,49 @@ async function nextCapture(
   const { visit } = scope;
   if (page.challenge.detected)
     return browserStopped(page.challenge.reason ?? "login_required");
-  if (!sameAddress(page.finalUrl, visit.url) || page.incomplete)
+  if (page.incomplete)
     return stop("unresolved", "The store did not show the requested page.");
-  if (visit.kind === "login_proof") {
+  if (!sameAddress(page.finalUrl, visit.url)) {
     if (
-      !scope.knownOrder ||
-      !scope.historyUrl ||
-      !(await proveAccountOrderPage(
+      visit.kind === "order" &&
+      !scope.orderFoundInHistory &&
+      scope.historyUrl &&
+      sameAddress(page.finalUrl, scope.historyUrl) &&
+      new URL(scope.historyUrl).origin === new URL(visit.url).origin &&
+      (await captureStoreAllows(db, member, account, scope.historyUrl))
+    )
+      return nextCaptureHistory(
         db,
         member,
-        account,
-        scope.knownOrder,
+        {
+          ...scope,
+          visitedHistory: [scope.historyUrl],
+        },
         page,
-      ))
-    )
-      return stop(
-        "identity",
-        "The known order could not prove this account’s login.",
-        OTHER_LOGIN,
+        scope.historyUrl,
       );
-    return {
-      visit: captureVisit("history", scope.historyUrl),
-      patch: { loginProvedBy: visit.id, visitedHistory: [scope.historyUrl] },
-    };
+    return stop("unresolved", "The store did not show the requested page.");
   }
-  if (visit.kind === "history") {
-    if (!scope.loginProvedBy || !scope.historyUrl)
-      return stop("identity", "The order history had no live account proof.");
-    const history = await proveAccountHistoryPage(
+  if (visit.kind === "login_proof") {
+    if (!scope.knownOrder || !scope.historyUrl)
+      return stop("unresolved", "This account proof had no approved history.");
+    const proof = await proveAccountOrderPage(
       db,
       member,
-      scope.vendorId,
-      visit.url,
+      account,
+      scope.knownOrder,
       page,
     );
-    if (!history.page)
-      return stop(
-        history.errorCode === OTHER_LOGIN ? "identity" : "unresolved",
-        history.errorMessage,
-        history.errorCode,
-      );
-    const lead = productHistoryLead(
-      history.page,
-      scope.historyUrl,
-      scope.orderNumber,
-      scope.visitedHistory,
-    );
-    if (!lead)
-      return stop(
-        "unresolved",
-        "The history did not link the exact order unambiguously.",
-      );
-    if (
-      lead.kind === "history" &&
-      scope.visitedHistory.length >= MAX_HISTORY_PAGES
-    )
-      return stop(
-        "unresolved",
-        "The order was beyond this Run’s history page limit.",
-      );
     return {
-      visit: captureVisit(lead.kind, lead.url),
-      patch:
-        lead.kind === "order"
-          ? { orderFoundInHistory: true }
-          : { visitedHistory: [...scope.visitedHistory, lead.url] },
+      visit: captureVisit("history", scope.historyUrl),
+      patch: {
+        ...(proof && { loginProvedBy: visit.id }),
+        visitedHistory: [scope.historyUrl],
+      },
     };
   }
+  if (visit.kind === "history")
+    return nextCaptureHistory(db, member, scope, page, visit.url);
   if (visit.kind === "order")
     return await nextOrderListing(db, member, scope, { account, line }, page);
   if (!scope.orderProvedBy)
@@ -433,7 +454,61 @@ async function nextCapture(
         gtin: axes.gtin ?? registeredGtin,
       },
       axes,
+      scope.orderVariantHints,
     ),
+  };
+}
+
+async function nextCaptureHistory(
+  db: Database,
+  member: ActiveGrant["member"],
+  scope: ProductCaptureInput,
+  page: BrowserCommandObservation,
+  url: string,
+): Promise<NextCapture> {
+  if (!scope.historyUrl)
+    return stop("unresolved", "This order history has no approved address.");
+  const history = await proveAccountHistoryPage(
+    db,
+    member,
+    scope.vendorId,
+    url,
+    page,
+  );
+  if (!history.page)
+    return stop(
+      history.errorCode === OTHER_LOGIN ? "identity" : "unresolved",
+      history.errorMessage,
+      history.errorCode,
+    );
+  const lead = productHistoryLead(
+    history.page,
+    scope.historyUrl,
+    scope.orderNumber,
+    scope.visitedHistory,
+  );
+  if (!lead)
+    return stop(
+      "unresolved",
+      "The history did not link the exact order unambiguously.",
+    );
+  if (
+    lead.kind === "history" &&
+    scope.visitedHistory.length >= MAX_HISTORY_PAGES
+  )
+    return stop(
+      "unresolved",
+      "The order was beyond this Run’s history page limit.",
+    );
+  return {
+    visit: captureVisit(lead.kind, lead.url),
+    patch: {
+      visitedHistory:
+        lead.kind === "history"
+          ? [...scope.visitedHistory, lead.url]
+          : scope.visitedHistory,
+      ...(lead.kind === "order" && { orderFoundInHistory: true }),
+    },
   };
 }
 
@@ -445,21 +520,6 @@ async function nextOrderListing(
   page: BrowserCommandObservation,
 ): Promise<NextCapture> {
   const { visit } = scope;
-  const loginProved =
-    (scope.loginProvedBy && scope.orderFoundInHistory) ||
-    (await proveAccountOrderPage(
-      db,
-      member,
-      account,
-      { purchaseId: line.purchaseId, url: visit.url },
-      page,
-    ));
-  if (!loginProved)
-    return stop(
-      "identity",
-      "This order could not prove this account’s login.",
-      OTHER_LOGIN,
-    );
   const others = await captureOrderTitles(db, line);
   const proof = unattendedPage(
     page,
@@ -468,8 +528,24 @@ async function nextOrderListing(
     new Set(page.links.map(({ label }) => foldTitle(label))),
   );
   if (!proof.page) return stop("unresolved", proof.errorMessage);
+  const login = await productOrderAccountProof(
+    db,
+    member,
+    { account, line },
+    proof.page,
+    !!(scope.loginProvedBy && scope.orderFoundInHistory),
+  );
+  if (login === "wrong_member")
+    return stop(
+      "identity",
+      "This order shows another member’s account.",
+      OTHER_LOGIN,
+    );
+  if (login !== "proved")
+    return stop("unresolved", "This order did not prove the member’s account.");
   const url = orderedProductListing(proof.page, line.title, others);
   const axes = orderedProductAxes(proof.page, line.title);
+  const hints = orderVariantHints(proof.page);
   if (
     (["color", "size", "sku"] as const).some(
       (field) =>
@@ -485,7 +561,12 @@ async function nextOrderListing(
   return url
     ? {
         visit: captureVisit("listing", url),
-        patch: { orderProvedBy: visit.id, orderedAxes: axes },
+        patch: {
+          orderProvedBy: visit.id,
+          loginProvedBy: scope.loginProvedBy ?? visit.id,
+          orderedAxes: axes,
+          orderVariantHints: hints,
+        },
       }
     : stop("unresolved", "The order did not link this item to one listing.");
 }
@@ -677,27 +758,40 @@ export function reportProductCaptureCommand(
           inputFingerprint: await sha256CanonicalJson(evidence),
           result: evidence,
         });
-        if (next.facts.length)
-          await applyProductResearchFacts(tx, {
-            runId: command.runId,
-            generation: command.generation,
-            member: grant.member,
-            target,
-            expectedRevision: scope.revision,
-            facts: next.facts,
-            source: "capture",
-            sourceRef,
-          });
+        const disputed = await readPublicCaptureDisputes(
+          tx,
+          parseEntityId("run", scope.publicRunId),
+        );
+        const facts = next.facts.filter(({ field }) => !disputed.has(field));
+        const writes = facts.length
+          ? await applyProductResearchFacts(tx, {
+              runId: command.runId,
+              generation: command.generation,
+              member: grant.member,
+              target,
+              expectedRevision: scope.revision,
+              facts,
+              source: "capture",
+              sourceRef,
+            })
+          : [];
+        const saved = !!writes?.length;
         await finishCapture(
           tx,
           command.runId,
           scope,
-          next.facts.length ? "verified" : "unresolved",
+          saved ? "verified" : "unresolved",
           now,
-          next.facts.length
+          saved
             ? null
-            : "The listing did not independently verify Product facts.",
-          next.facts.some(({ proof }) => proof === "exact_variant"),
+            : next.facts.length
+              ? "The verified evidence did not change the Product."
+              : "The listing did not independently verify Product facts.",
+          !!writes?.some(({ field }) =>
+            next.facts.some(
+              (fact) => fact.field === field && fact.proof === "exact_variant",
+            ),
+          ),
         );
       }
       return { accepted: true, status: "completed" };
@@ -848,6 +942,7 @@ export async function readProductCaptureStatus(
   const [row] = await repositoryQueries(db)
     .select({
       shortcode: run.shortcode,
+      id: run.id,
       input: run.input,
       status: run.status,
       detail: run.dispatchError,
@@ -870,6 +965,91 @@ export async function readProductCaptureStatus(
     stage: row.status === "running" ? "Reading store evidence" : null,
     summary: row.detail ?? SUMMARY,
     steps: [],
-    pendingIntervention: null,
+    pendingIntervention:
+      productCaptureCanResume(scope, grant) &&
+      row.id ===
+        (await latestProductCaptureStoreStop(db, grant.member, scope.vendorId))
+          ?.id
+        ? {
+            kind: scope.result === "challenge" ? "captcha" : "sign_in",
+            prompt: "Sign in at the store if you want Cubby to continue.",
+            interventionId: scope.visit.id,
+            taskId: scope.visit.id,
+            openUrl: null,
+          }
+        : null,
   };
+}
+
+function productCaptureCanResume(
+  scope: ProductCaptureInput,
+  grant: ActiveGrant,
+) {
+  return (
+    grant.unattended &&
+    scope.targetGrantId === grant.grantId &&
+    !scope.resumeRequestedAt &&
+    !scope.resumeDismissed &&
+    (scope.result === "sign_in" || scope.result === "challenge")
+  );
+}
+
+/** The sign-in tab only requests one fresh proof. It cannot name a new page
+ * or stand in for the actual order and account proof. */
+export async function respondProductCaptureIntervention(
+  db: Database,
+  grant: ActiveGrant,
+  shortcode: string,
+  input: BrowserRunInterventionInput,
+  chrome: boolean,
+  now = new Date(),
+): Promise<BrowserRunInterventionOut | null> {
+  const result = await withMoneyLock(db, (locked) =>
+    withTransaction(locked, async (tx) => {
+      const current = databaseForTransaction(tx);
+      const live =
+        chrome && !(await lockLiveGrant(current, grant.member, grant.grantId));
+      const [row] = await tx
+        .select({ id: run.id, input: run.input })
+        .from(run)
+        .where(and(LIVE, memberScope(grant), eq(run.shortcode, shortcode)))
+        .for("no key update");
+      if (!row) return null;
+      const scope = productCaptureInput.safeParse(row.input).data;
+      const accepted = { accepted: false, action: input.action };
+      if (
+        !live ||
+        !scope ||
+        !productCaptureCanResume(scope, grant) ||
+        scope.visit.id !== input.interventionId ||
+        scope.visit.id !== input.taskId ||
+        !(await unattendedEnabled(current, grant.member.ledgerPartyId)) ||
+        row.id !==
+          (
+            await latestProductCaptureStoreStop(
+              current,
+              grant.member,
+              scope.vendorId,
+            )
+          )?.id
+      )
+        return accepted;
+      await tx
+        .update(run)
+        .set({
+          input: {
+            ...scope,
+            ...(input.action === "continue"
+              ? { resumeRequestedAt: now.toISOString() }
+              : { resumeDismissed: true as const }),
+          },
+          updatedAt: now,
+        })
+        .where(eq(run.id, row.id));
+      return { ...accepted, accepted: true };
+    }),
+  );
+  if (result?.accepted && input.action === "continue")
+    await admitProductCaptureResearch(db, grant, now);
+  return result;
 }

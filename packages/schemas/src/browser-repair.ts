@@ -366,6 +366,8 @@ const browserAgentCommandClaim = z.object({
   skipImages: z.literal(true).optional(),
   /** Never press page controls, fetch images, or act on a sign-in page. */
   productResearch: z.literal(true).optional(),
+  /** The exact same-origin order list a configured order address may redirect to. */
+  productResearchHistory: z.url().max(2_048).optional(),
   /** What the Run works on, for a browser that did not start it. */
   target: z
     .object({

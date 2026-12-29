@@ -50,8 +50,19 @@ export const productCaptureInput = z.strictObject({
       gtin: z.string().max(14).optional(),
     })
     .optional(),
+  orderVariantHints: z
+    .strictObject({
+      color: z.string().max(120).optional(),
+      size: z.string().max(120).optional(),
+      sku: z.string().max(120).optional(),
+      ambiguous: z.literal(true).optional(),
+    })
+    .optional(),
   orderFoundInHistory: z.literal(true).optional(),
   restoredBy: z.uuid().optional(),
+  resumeRequestedAt: z.iso.datetime().optional(),
+  resumeDismissed: z.literal(true).optional(),
+  recoveryOf: z.uuid().optional(),
   result: productCaptureResult.optional(),
 });
 export type ProductCaptureInput = z.infer<typeof productCaptureInput>;
