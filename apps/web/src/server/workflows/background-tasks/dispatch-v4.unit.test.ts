@@ -96,6 +96,10 @@ vi.mock("~/domains/dashboard/server/repo/dashboard", () => ({
 vi.mock("~/domains/product/server/service/cover-lookup", () => ({
   runDirectProductCoverLookup,
 }));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- derived drain tests use a fake database.
+vi.mock("~/domains/product/server/repo/catalog-requests", () => ({
+  wakeReadyCatalogQualityWaits: async () => {},
+}));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids loading full domain compute graph in unit tests.
 vi.mock("~/server/workflows/derived-computes", () => ({
   derivedComputes: {},
@@ -260,6 +264,112 @@ it("releases a failed send so an empty redelivery can reserve the retry", async 
   );
 });
 
+it("keeps the retry another worker schedules while an empty timer is active", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  const nextAt = new Date(Date.now() + 300_000);
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 1,
+    failures: [],
+    nextAt,
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  send.mockClear();
+  vi.setSystemTime(nextAt);
+  const started = Promise.withResolvers<void>();
+  const finished = Promise.withResolvers<{
+    claimed: number;
+    failures: Error[];
+    nextAt: Date | null;
+  }>();
+  runDirectProductCoverLookup.mockImplementationOnce(() => {
+    started.resolve();
+    return finished.promise;
+  });
+  const delivery = withCfEnv(env, () => executeBackgroundJobV4(db, timer));
+  await started.promise;
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 1,
+    failures: [],
+    nextAt: new Date(Date.now() + 900_000),
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  finished.resolve({ claimed: 0, failures: [], nextAt: null });
+  await delivery;
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    { ...job, wakeToken: expect.any(String) },
+    { delaySeconds: 900 },
+  );
+  const successor = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  runDirectProductCoverLookup.mockClear();
+  await withCfEnv(env, () => executeBackgroundJobV4(db, successor));
+  expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
+    skipOverdueWhenIdle: false,
+  });
+});
+
+it("recovers a consumed timer when its successor send fails", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  const nextAt = new Date(Date.now() + 300_000);
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 1,
+    failures: [],
+    nextAt,
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  vi.setSystemTime(nextAt);
+  runDirectProductCoverLookup.mockResolvedValue({
+    claimed: 0,
+    failures: [],
+    nextAt: new Date(Date.now() + 900_000),
+  });
+  send.mockRejectedValueOnce(new Error("Synthetic queue send error"));
+  await expect(
+    withCfEnv(env, () => executeBackgroundJobV4(db, timer, 1)),
+  ).rejects.toThrow("Synthetic queue send error");
+  send.mockClear();
+  await withCfEnv(env, () => executeBackgroundJobV4(db, timer, 2));
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    { ...job, wakeToken: expect.any(String) },
+    { delaySeconds: 900 },
+  );
+});
+
+it("rechecks an overdue locked row once, then looks only for future work when idle", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 0,
+    failures: [],
+    nextAt: new Date(Date.now() - 1000),
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    { ...job, wakeToken: expect.any(String), overdueRecheck: true },
+    { delaySeconds: 60 },
+  );
+  const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  send.mockClear();
+  runDirectProductCoverLookup.mockClear();
+  await withCfEnv(env, () => executeBackgroundJobV4(db, timer));
+  expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
+    skipOverdueWhenIdle: true,
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
 it("recovers a pending retry at the morning sweep", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-06-15T14:00:00Z"));
@@ -279,7 +389,7 @@ it("recovers a pending retry at the morning sweep", async () => {
     }),
   );
   expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
-    recoverQualityWaits: true,
+    skipOverdueWhenIdle: false,
   });
   expect(send).toHaveBeenCalledExactlyOnceWith(
     { version: 4, kind: "product_cover_lookup", wakeToken: expect.any(String) },

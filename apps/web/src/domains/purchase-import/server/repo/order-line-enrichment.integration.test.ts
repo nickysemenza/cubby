@@ -37,7 +37,10 @@ import { commitOrderEvidence } from "~/domains/purchase-money/server/repo/order-
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
-import { derivedDirtyTarget } from "~/server/db/derived-write-schema";
+import {
+  derivedDirtyTarget,
+  DERIVED_BROAD_ENTITY_ID,
+} from "~/server/db/derived-write-schema";
 import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -562,17 +565,13 @@ describe("order-line enrichment", () => {
           checks: { product_external_id: "gap" as const },
         })),
       );
-    const sweep = await runDirectProductCoverLookup(ctx.db, {
-      recoverQualityWaits: true,
-    });
+    const sweep = await runDirectProductCoverLookup(ctx.db);
     expect(sweep.claimed).toBe(10);
     expect(sweep.nextAt).toBeInstanceOf(Date);
     expect(await q().select().from(productCatalogLookup)).toContainEqual(
       expect.objectContaining({ outcome: { status: "awaiting_quality" } }),
     );
-    expect(
-      await runDirectProductCoverLookup(ctx.db, { recoverQualityWaits: true }),
-    ).toMatchObject({
+    expect(await runDirectProductCoverLookup(ctx.db)).toMatchObject({
       claimed: 1,
       nextAt: null,
     });
@@ -675,6 +674,39 @@ describe("order-line enrichment", () => {
     }
     expect(await runCatalogPage(ctx.db)).toBe(1);
   });
+
+  it.each([
+    ["sweep:product.dataQuality", DERIVED_BROAD_ENTITY_ID, "sweep"],
+    ["table:ProductCategory", "00000000-0000-0000-0000-00000000aaaa", "update"],
+    ["table:InventoryEntry", "00000000-0000-0000-0000-00000000bbbb", "update"],
+  ] as const)(
+    "holds current-version snapshots during %s work",
+    async (compute, entityId, op) => {
+      const row = await insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic catalog product",
+      });
+      const id = parseEntityId("product", row.id);
+      await clearCapturedQualityInputs();
+      await q()
+        .insert(qualitySnapshot)
+        .values({
+          entityId: id,
+          kind: "product",
+          rulesVersion: storedEntryFor("product").rulesVersion,
+          checks: { product_brand: "pass" },
+        });
+      await q().insert(derivedDirtyTarget).values({ compute, entityId, op });
+      await requestCatalogLookups(ctx.db, [id], "synthetic evidence");
+      expect(await runCatalogPage(ctx.db)).toBe(1);
+      expect(await q().select().from(productCatalogLookup)).toMatchObject([
+        {
+          attempts: 0,
+          nextAttemptAt: null,
+          outcome: { status: "awaiting_quality" },
+        },
+      ]);
+    },
+  );
 
   it("fills an absent GTIN only from one exact catalog variant and returns contradictions", async () => {
     const { member, retailer, product } = await world(ctx.actor);

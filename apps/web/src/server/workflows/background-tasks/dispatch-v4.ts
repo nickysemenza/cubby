@@ -9,7 +9,6 @@ import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
   databaseForTransaction,
-  withAfterCommitScope,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { withWorkContext } from "~/server/errors/work-errors";
@@ -142,55 +141,57 @@ const runDirectProductCoverLookup = lazyJob(
   () => import("~/domains/product/server/service/cover-lookup"),
   "runDirectProductCoverLookup",
 );
+const wakeReadyCatalogQualityWaits = lazyJob(
+  () => import("~/domains/product/server/repo/catalog-requests"),
+  "wakeReadyCatalogQualityWaits",
+);
 
 const PRODUCT_CATALOG_WAKE = "productCatalogWake";
 const PRODUCT_CATALOG_WAKE_GRACE_MS = 15 * 60_000;
+const PRODUCT_CATALOG_OVERDUE_RECHECK_SECONDS = 60;
 
 async function dispatchProductCoverLookup(
   db: Database,
-  scheduled = false,
-  wakeToken?: string,
-  recoverQualityWaits = false,
+  options: {
+    wakeToken?: string;
+    overdueRecheck?: boolean;
+    redelivery?: boolean;
+  } = {},
 ) {
+  const { wakeToken, overdueRecheck, redelivery } = options;
   const gate = getCronGateStub();
-  if (
-    wakeToken &&
-    gate &&
-    (await readCronGateSetting(gate, PRODUCT_CATALOG_WAKE)) !== wakeToken
-  )
-    return;
-  const recovering = scheduled || recoverQualityWaits;
+  if (gate && wakeToken) {
+    const taken = await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
+      ifCurrent: wakeToken,
+    });
+    // The queue can redeliver a timer whose worker exited after consuming it.
+    if (!taken.applied && !(redelivery && taken.value === null)) return;
+  }
   const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
-    recoverQualityWaits: recovering,
+    skipOverdueWhenIdle: overdueRecheck === true,
   });
   const now = Date.now();
   if (
     !nextAt ||
     quietHoursEnd() ||
     (nextAt.getTime() > now && quietHoursEnd(nextAt))
-  ) {
-    if (gate && wakeToken)
-      await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
-        ifCurrent: wakeToken,
-      });
+  )
     return;
-  }
+  const idleOverdue = claimed === 0 && nextAt.getTime() <= now;
   const delaySeconds = Math.min(
     MAX_QUEUE_DELAY_SECONDS,
     Math.max(
-      claimed || scheduled ? 0 : 1,
+      idleOverdue ? PRODUCT_CATALOG_OVERDUE_RECHECK_SECONDS : 0,
       Math.ceil((nextAt.getTime() - now) / 1_000),
     ),
   );
   const job = {
     version: 4,
     kind: "product_cover_lookup",
-    ...(recovering && nextAt.getTime() <= now
-      ? { recoverQualityWaits: true }
-      : {}),
+    ...(idleOverdue ? { overdueRecheck: true } : {}),
   } as const;
   if (!gate) {
-    if (claimed || scheduled) await enqueueBackgroundJob(job, { delaySeconds });
+    await enqueueBackgroundJob(job, { delaySeconds });
     return;
   }
 
@@ -198,12 +199,10 @@ async function dispatchProductCoverLookup(
   const reservation = `${deadline}:${crypto.randomUUID()}`;
   let current = await readCronGateSetting(gate, PRODUCT_CATALOG_WAKE);
   for (;;) {
-    if (wakeToken && current !== wakeToken) return;
     const currentDeadline = Number(current?.split(":")[0]);
     if (
-      !wakeToken &&
-      currentDeadline >=
-        now - (scheduled ? 0 : PRODUCT_CATALOG_WAKE_GRACE_MS) &&
+      currentDeadline >= now - PRODUCT_CATALOG_WAKE_GRACE_MS &&
+      !quietHoursEnd(new Date(currentDeadline)) &&
       currentDeadline <= deadline
     )
       return;
@@ -225,9 +224,7 @@ async function dispatchProductCoverLookup(
     )
       throw new Error("Could not queue the Product lookup continuation.");
   } catch (error) {
-    // Only restore a token we received, since a concurrent producer may also
-    // have failed to send the reservation we replaced.
-    await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, wakeToken ?? null, {
+    await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
       ifCurrent: reservation,
     });
     throw error;
@@ -849,7 +846,7 @@ async function runScheduledJob(
         });
         break;
       case "product-cover-lookup": {
-        await dispatchProductCoverLookup(db, true);
+        await dispatchProductCoverLookup(db);
         break;
       }
       case "daily-maintenance": {
@@ -1053,8 +1050,9 @@ async function runScheduledJob(
 export async function executeBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
+  attempts = 1,
 ): Promise<void> {
-  return withWorkContext(() => runBackgroundJobV4(db, message));
+  return withWorkContext(() => runBackgroundJobV4(db, message, attempts));
 }
 
 const renewConversionPage = lazyJob(
@@ -1116,33 +1114,34 @@ async function recheckDrainLater(
   }
 }
 
-async function runDerivedDrainJob(db: Database): Promise<void> {
+async function runDerivedDrainJob(
+  db: Database,
+  redelivery: boolean,
+): Promise<void> {
   const computes = await loadDerivedComputes();
   // Rechecks coalesce through the gate. Without one (tests), each wake drains.
   const gate = getCronGateStub();
   const loopStartedAt = Date.now();
   let pagesRun = 0;
   let anyNotSkipped = false;
+  let retiredInputs = false;
   let lastOutcome: Awaited<ReturnType<typeof drainDerivedWrites>> | null = null;
 
   while (true) {
-    // Quality wakes must see the captured inputs retired, even when the
-    // recomputation leaves the snapshot itself unchanged.
     const outcome = await timedPage("derived.drain", () =>
-      withAfterCommitScope(() =>
-        drainDerivedWrites(db, computes, {
-          groupBursts: gate !== null,
-          reconcilers: {
-            emailState: async (database, ids) => {
-              await reconcileEmailStates(database, ids);
-            },
+      drainDerivedWrites(db, computes, {
+        groupBursts: gate !== null,
+        reconcilers: {
+          emailState: async (database, ids) => {
+            await reconcileEmailStates(database, ids);
           },
-          afterRefresh: async (writes, broadTables) => {
-            await runDerivedDrainObligations(db, writes, broadTables);
-          },
-        }),
-      ),
+        },
+        afterRefresh: async (writes, broadTables) => {
+          await runDerivedDrainObligations(db, writes, broadTables);
+        },
+      }),
     );
+    if (outcome.drained > 0) retiredInputs = true;
     lastOutcome = outcome;
     pagesRun += 1;
     if (outcome.lagMs !== null)
@@ -1164,6 +1163,7 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
     if (!shouldContinue) break;
   }
 
+  if (retiredInputs || redelivery) await wakeReadyCatalogQualityWaits(db);
   if (anyNotSkipped) {
     const { compactEntityKindCounts } =
       await import("~/domains/dashboard/server/repo/dashboard");
@@ -1196,6 +1196,7 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
 async function runBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
+  attempts: number,
 ): Promise<void> {
   switch (message.kind) {
     case "calendar_invalidate":
@@ -1240,7 +1241,7 @@ async function runBackgroundJobV4(
       return;
     }
     case "derived_drain":
-      await runDerivedDrainJob(db);
+      await runDerivedDrainJob(db, attempts > 1);
       return;
     case "derived_target_sweep": {
       const { target } = message;
@@ -1268,7 +1269,6 @@ async function runBackgroundJobV4(
         await enqueueBackgroundJob({
           version: 4,
           kind: "product_cover_lookup",
-          recoverQualityWaits: true,
         });
       if (finished)
         log.info("derived target sweep finished", {
@@ -1371,12 +1371,11 @@ async function runBackgroundJobV4(
       await dispatchDueCloudImageJobs(db, { wake: wakeCloudImageJobs });
       return;
     case "product_cover_lookup": {
-      await dispatchProductCoverLookup(
-        db,
-        false,
-        message.wakeToken,
-        message.recoverQualityWaits,
-      );
+      await dispatchProductCoverLookup(db, {
+        wakeToken: message.wakeToken,
+        overdueRecheck: message.overdueRecheck,
+        redelivery: attempts > 1,
+      });
       return;
     }
     case "recipe_cover": {

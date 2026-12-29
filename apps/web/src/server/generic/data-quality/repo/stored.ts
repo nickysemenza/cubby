@@ -251,10 +251,7 @@ export function hasScopedDirtyChecks(entity: ScoredEntity): boolean {
  * Anchors on `w.compute = ANY(allComputes)` so PostgreSQL uses the PK index
  * `(compute, entityId)` and applies column/predicate filters only to matching rows.
  */
-export function qualityDirtyExistsSql(
-  entity: ScoredEntity,
-  entityId?: SQL,
-): SQL {
+export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
   const checks = qualityDirtyChecks(entity);
   const allComputes = [
     ...checks.unconditionalComputes,
@@ -262,7 +259,6 @@ export function qualityDirtyExistsSql(
     ...checks.predicateScopedTables.map((t) => t.compute),
   ].sort();
   if (allComputes.length === 0) return sql`false`;
-  const scope = entityId ? sql`AND w."entityId" = ${entityId}` : sql``;
   if (
     checks.columnScopedTables.length === 0 &&
     checks.predicateScopedTables.length === 0
@@ -270,7 +266,6 @@ export function qualityDirtyExistsSql(
     return sql`EXISTS (
       SELECT 1 FROM "DerivedDirtyTarget" w
       WHERE w.compute = ANY(${textArrayParam(allComputes)})
-      ${scope}
     )`;
   }
   const updateOp = sqlEnumConstant(
@@ -294,7 +289,6 @@ export function qualityDirtyExistsSql(
   return sql`EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" w
     WHERE w.compute = ANY(${textArrayParam(allComputes)})
-      ${scope}
       AND (${sql.join(branches, sql` OR `)})
   )`;
 }

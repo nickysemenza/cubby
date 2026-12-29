@@ -112,6 +112,8 @@ const productCoverLookupJobSchema = z.strictObject({
   kind: z.literal("product_cover_lookup"),
   productId: z.string().min(1).optional(),
   wakeToken: z.string().optional(),
+  overdueRecheck: z.boolean().optional(),
+  // Messages from before every lookup page recovered quality waits.
   recoverQualityWaits: z.boolean().optional(),
 });
 

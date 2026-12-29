@@ -609,7 +609,12 @@ async function runQueueInvocation(
                                   route: backgroundJobLabel(entry.job),
                                   workload,
                                 },
-                                () => executeBackgroundJobV4(db, entry.job),
+                                () =>
+                                  executeBackgroundJobV4(
+                                    db,
+                                    entry.job,
+                                    entry.message.attempts,
+                                  ),
                                 "db_job",
                               );
                               entry.message.ack();

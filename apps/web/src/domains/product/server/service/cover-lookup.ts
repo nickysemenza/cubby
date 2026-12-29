@@ -208,24 +208,24 @@ export async function runProductCoverLookupPage(
 /** Runs one bounded product cover lookup page directly (ADR 0036). */
 export async function runDirectProductCoverLookup(
   db: Database,
-  options: { recoverQualityWaits?: boolean } = {},
+  options: { skipOverdueWhenIdle?: boolean } = {},
 ): Promise<Omit<ProductCoverLookupPage, "more" | "retired">> {
-  const catalogClaimed = await runCatalogPage(
-    db,
-    undefined,
-    options.recoverQualityWaits,
-  );
+  const catalogClaimed = await runCatalogPage(db);
   const page = await runProductCoverLookupPage(
     db,
     productCoverLookupPorts(db),
     productCoverLookupFence(db),
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
+  const claimed = page.claimed + page.retired + catalogClaimed;
+  const futureOnly = claimed === 0 && options.skipOverdueWhenIdle;
   const [catalogAt, coverAt] = await Promise.all([
-    options.recoverQualityWaits && catalogClaimed === CATALOG_LOOKUP_PAGE_SIZE
+    catalogClaimed === CATALOG_LOOKUP_PAGE_SIZE
       ? new Date()
-      : nextCatalogLookupAt(db),
-    page.more ? nextProductCoverLookupAt(db) : page.nextAt,
+      : nextCatalogLookupAt(db, futureOnly),
+    page.more || futureOnly
+      ? nextProductCoverLookupAt(db, futureOnly)
+      : page.nextAt,
   ]);
   const nextAt =
     catalogAt && coverAt
@@ -234,7 +234,7 @@ export async function runDirectProductCoverLookup(
         : coverAt
       : (catalogAt ?? coverAt);
   return {
-    claimed: page.claimed + page.retired + catalogClaimed,
+    claimed,
     failures: page.failures,
     nextAt,
   };

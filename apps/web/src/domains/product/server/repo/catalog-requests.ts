@@ -1,8 +1,7 @@
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
-import { and, eq, min, sql } from "drizzle-orm";
+import { and, eq, gt, isNotNull, min, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { tableDirtyCompute } from "~/server/db/derived-write-schema";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -19,17 +18,13 @@ import {
 
 const MAX_CATALOG_ATTEMPTS = 5;
 const awaitingQuality = sql`${productCatalogLookup.outcome}->>'status' = 'awaiting_quality'`;
-const currentQuality =
-  () => sql`NOT ${qualityDirtyExistsSql("product", sql`${productCatalogLookup.productId}`)}
-  -- includes-deleted: a removed identifier can change published Product quality.
-  AND NOT EXISTS (
-    SELECT 1 FROM "EntityExternalId" identifier JOIN "DerivedDirtyTarget" dirty
-      ON dirty.compute = ${tableDirtyCompute("EntityExternalId")} AND dirty."entityId" = identifier.id
-    WHERE identifier."entityId" = ${productCatalogLookup.productId}
-  )
-  AND EXISTS(SELECT 1 FROM "QualitySnapshot" q
+const currentQuality = () => sql`EXISTS(SELECT 1 FROM "QualitySnapshot" q
   WHERE q."entityId"=${productCatalogLookup.productId} AND q.kind=${"product"}
     AND q."rulesVersion"=${storedEntryFor("product").rulesVersion})`;
+
+// Quality inputs include broad sweeps and changes keyed by a dependent row
+// rather than by Product ID. Use the evaluator's full invalidation predicate.
+const qualitySettled = () => sql`NOT ${qualityDirtyExistsSql("product")}`;
 
 export async function requestCatalogLookup(
   db: Database,
@@ -90,11 +85,21 @@ export async function resumeCatalogQualityWaits(
       and(
         sql`${productCatalogLookup.productId} = ANY(${uuidArrayParam(ids)})`,
         awaitingQuality,
+        qualitySettled(),
         currentQuality(),
       ),
     )
     .returning({ id: productCatalogLookup.productId });
   return resumed.length;
+}
+
+export async function wakeReadyCatalogQualityWaits(db: Database) {
+  const [ready] = await repositoryQueries(db)
+    .select({ id: productCatalogLookup.productId })
+    .from(productCatalogLookup)
+    .where(and(awaitingQuality, qualitySettled(), currentQuality()))
+    .limit(1);
+  if (ready) await wakeCatalogLookup();
 }
 
 export async function wakeCatalogOnQualityPublication(
@@ -113,21 +118,25 @@ export async function wakeCatalogOnQualityPublication(
   });
 }
 
-export async function nextCatalogLookupAt(db: Database): Promise<Date | null> {
+export async function nextCatalogLookupAt(
+  db: Database,
+  futureOnly = false,
+): Promise<Date | null> {
   const [row] = await repositoryQueries(db)
     .select({ at: min(productCatalogLookup.nextAttemptAt) })
     .from(productCatalogLookup)
     .where(
-      sql`(${awaitingQuality}) IS NOT TRUE AND ${productCatalogLookup.nextAttemptAt} IS NOT NULL`,
+      and(
+        sql`(${awaitingQuality}) IS NOT TRUE`,
+        futureOnly
+          ? gt(productCatalogLookup.nextAttemptAt, sql`now()`)
+          : isNotNull(productCatalogLookup.nextAttemptAt),
+      ),
     );
   return row?.at ?? null;
 }
 
-export async function claimCatalogLookups(
-  db: Database,
-  limit: number,
-  recover = false,
-) {
+export async function claimCatalogLookups(db: Database, limit: number) {
   // Due work and recovery share a page budget. The due time also serves as
   // the lease if the worker exits after claim.
   const result = await repositoryQueries(db).execute<{
@@ -137,18 +146,19 @@ export async function claimCatalogLookups(
     requestId: string;
     attempts: number;
   }>(sql`
-    WITH due AS (
+    WITH quality AS MATERIALIZED (SELECT ${qualitySettled()} AS settled),
+    due AS (
       SELECT "productId", attempts >= ${MAX_CATALOG_ATTEMPTS} AND (${awaitingQuality}) IS NOT TRUE AS expired
       FROM "ProductCatalogLookup"
       WHERE "nextAttemptAt" <= now()
       ORDER BY "nextAttemptAt","productId" LIMIT ${limit} FOR UPDATE SKIP LOCKED
     ), recovered AS (
       SELECT "productId", false AS expired FROM "ProductCatalogLookup"
-      WHERE ${recover} AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" > now())
+      WHERE (SELECT settled FROM quality) AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" > now())
         AND ${awaitingQuality} AND (${currentQuality()})
       ORDER BY "productId" LIMIT (${limit} - (SELECT count(*) FROM due)) FOR UPDATE SKIP LOCKED
     ), selected AS (
-      SELECT ready.*, NOT ready.expired AND (${currentQuality()}) AS published
+      SELECT ready.*, NOT ready.expired AND (SELECT settled FROM quality) AND (${currentQuality()}) AS published
       FROM (SELECT * FROM due UNION ALL SELECT * FROM recovered) ready
       JOIN "ProductCatalogLookup" USING ("productId")
     )

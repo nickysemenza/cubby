@@ -23,7 +23,17 @@ import {
   type ImageId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
-import { and, asc, eq, inArray, isNotNull, lte, min, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  lte,
+  min,
+  sql,
+} from "drizzle-orm";
 
 import {
   linkStagedCatalogImageToProduct,
@@ -351,6 +361,7 @@ export async function claimDueProductCoverLookups(db: Database, limit: number) {
 /** The earliest pending retry, so the Pass can ask to be woken then. */
 export async function nextProductCoverLookupAt(
   db: Database,
+  futureOnly = false,
 ): Promise<Date | null> {
   const [row] = await repositoryQueries(db)
     .select({ at: min(productCoverLookup.nextAttemptAt) })
@@ -358,7 +369,9 @@ export async function nextProductCoverLookupAt(
     .where(
       and(
         eq(productCoverLookup.status, "pending"),
-        isNotNull(productCoverLookup.nextAttemptAt),
+        futureOnly
+          ? gt(productCoverLookup.nextAttemptAt, sql`now()`)
+          : isNotNull(productCoverLookup.nextAttemptAt),
       ),
     );
   return row?.at ?? null;

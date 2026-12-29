@@ -382,13 +382,8 @@ export const CATALOG_LOOKUP_PAGE_SIZE = 10;
 export async function runCatalogPage(
   db: Database,
   ports?: CatalogIdentityPorts,
-  recover = false,
 ) {
-  const claims = await claimCatalogLookups(
-    db,
-    CATALOG_LOOKUP_PAGE_SIZE,
-    recover,
-  );
+  const claims = await claimCatalogLookups(db, CATALOG_LOOKUP_PAGE_SIZE);
   const ready = claims.filter((row) => row.published);
   const waiting = claims.filter((row) => !row.published && !row.expired);
   await resumeCatalogQualityWaits(
