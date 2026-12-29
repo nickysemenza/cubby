@@ -1,5 +1,6 @@
 import CubbyKit
 import CubbyTestSupport
+import Foundation
 import Testing
 
 @testable import CubbyRecords
@@ -68,24 +69,93 @@ struct PurchaseReceiptTests {
     }
 
     @Test
-    func receiptLineKeepsEachCategoryAllocationAndItsTentativeState() {
-        let adjustment = row([
-            "spendingCategoryAllocations": [
-                [
-                    "spendingCategoryId": "SPC-TEST1", "spendingCategoryName": "Art supplies",
-                    "amount": 2, "basis": "positive", "incomplete": false, "suggested": true,
-                ],
-                [
-                    "spendingCategoryId": "SPC-TEST2", "spendingCategoryName": "Office supplies",
-                    "amount": 1, "basis": "positive", "incomplete": false,
-                ],
-            ]
-        ])
+    func splitAdjustmentKeepsAmountsWhenAnAllocationIsIncomplete() throws {
+        let adjustment = try readRow(
+            .expense,
+            """
+            {
+              "id": "EXP-TEST1", "name": "Tax", "cost": 3.5,
+              "spendingCategoryAllocations": [
+                {"spendingCategoryId": "SPC-TEST1", "spendingCategoryName": "Art supplies",
+                 "amount": 2.5, "basis": "positive", "incomplete": true, "suggested": true},
+                {"spendingCategoryId": null, "spendingCategoryName": null,
+                 "amount": 1, "basis": "unclassified", "incomplete": true}
+              ]
+            }
+            """)
+        let categories = PurchaseReceipt.categories(for: adjustment)
         #expect(
-            PurchaseReceipt.categories(for: adjustment) == [
-                .init(name: "Art supplies", suggested: true),
-                .init(name: "Office supplies", suggested: false),
+            categories == [
+                .init(name: "Art supplies", suggested: true, amount: 2.5, incomplete: true),
+                .init(name: "Uncategorized", suggested: false, amount: 1, incomplete: true),
             ])
+        #expect(
+            categories.first?.label(showAmount: true)
+                == "Art supplies · $2.50 · Suggested · Allocation incomplete")
+        #expect(
+            categories.last?.label(showAmount: true)
+                == "Uncategorized · $1.00 · Allocation incomplete")
+    }
+
+    @Test
+    func partialPurchaseUsesTheOrderWideUnpricedCount() throws {
+        let purchase = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST1", "displayName": "Stationery order", "statedTotal": 40,
+              "expenseCount": 7, "unpricedExpenseCount": 1, "expenseTotal": 32.5
+            }
+            """)
+        #expect(PurchaseReceipt.unpricedLineNote(in: purchase) == "1 expense line unpriced")
+        #expect(PurchaseReceipt.expenseTotalLabel(in: purchase) == "Priced lines subtotal")
+
+        let unpriced = try readRow(
+            .purchase,
+            """
+            {"id": "PUR-TEST2", "displayName": "Unpriced order", "expenseCount": 2,
+             "unpricedExpenseCount": 2, "expenseTotal": 0}
+            """)
+        #expect(PurchaseReceipt.expenseTotalLabel(in: unpriced) == nil)
+    }
+
+    @Test
+    func linkedExpenseShowsSignedQuantityAndItsMassUnit() throws {
+        let linked = try readRow(
+            .expense,
+            """
+            {
+              "id": "EXP-TEST1", "name": "Rice return", "productId": "PRD-TEST1",
+              "productQuantity": -1.5, "productQuantityUnit": "kg", "printedQuantity": null
+            }
+            """)
+        let unlinked = try readRow(
+            .expense,
+            """
+            {
+              "id": "EXP-TEST2", "name": "Mugs", "productId": null,
+              "productQuantity": null, "productQuantityUnit": null, "printedQuantity": 2
+            }
+            """)
+        #expect(PurchaseReceipt.quantity(in: linked) == ValueFormat.displayQuantity(value: -1.5, unit: "kg"))
+        #expect(PurchaseReceipt.quantity(in: unlinked) == "2")
+    }
+
+    @Test
+    func linkedPendingTransactionAwaitsPosting() throws {
+        let purchase = try readRow(
+            .purchase,
+            """
+            {
+              "id": "PUR-TEST1", "displayName": "Stationery order", "expenseTotal": 32.5,
+              "financialReconciliation": {
+                "status": "pending", "transactionCount": 1, "postedTransactionCount": 0,
+                "outstandingTransactionCount": 1, "postedTotal": 0, "projectedTotal": 32.5,
+                "expectedRemainder": 32.5, "postedRefundTotal": 0, "delta": 0
+              }
+            }
+            """)
+        #expect(PurchaseReceipt.paymentStatus(in: purchase) == "Awaiting bank posting")
     }
 
     @Test
@@ -128,6 +198,11 @@ struct PurchaseReceiptTests {
             PurchaseReceipt.productGaps(
                 product: current, id: "PRD-TEST1", expense: expense, purchase: purchase
             ).isEmpty)
+    }
+
+    private func readRow(_ entity: EntityKey, _ wire: String) throws -> EntityRow {
+        let raw = try JSONDecoder().decode(JSONValue.self, from: Data(wire.utf8))
+        return try #require(EntityCatalog[entity].row(from: raw))
     }
 
     private func row(_ raw: JSONValue) -> EntityRow {

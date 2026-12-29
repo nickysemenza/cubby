@@ -82,7 +82,9 @@ enum PurchaseReceipt {
             let allocations = try? value.decoded(SpendingCategoryAllocations.self), !allocations.isEmpty
         {
             return allocations.map {
-                Category(name: $0.spendingCategoryName ?? "Uncategorized", suggested: $0.suggested == true)
+                Category(
+                    name: $0.spendingCategoryName ?? "Uncategorized", suggested: $0.suggested == true,
+                    amount: $0.amount, incomplete: $0.incomplete)
             }
         }
         let descriptor = EntityCatalog[.expense]
@@ -103,14 +105,59 @@ enum PurchaseReceipt {
     struct Category: Equatable {
         let name: String
         let suggested: Bool
+        var amount: Double? = nil
+        var incomplete = false
+
+        func label(showAmount: Bool) -> String {
+            var parts = [name]
+            if showAmount {
+                if let amount {
+                    parts.append(amount.usdColumn)
+                } else if incomplete {
+                    parts.append("Unpriced share")
+                }
+            }
+            if suggested { parts.append("Suggested") }
+            if incomplete { parts.append("Allocation incomplete") }
+            return parts.joined(separator: " · ")
+        }
+    }
+
+    static func quantity(in expense: EntityRow) -> String? {
+        if let quantity = expense.raw.recordValue("productQuantity")?.doubleValue {
+            if let unit = expense.raw.recordValue("productQuantityUnit")?.stringValue {
+                return ValueFormat.displayQuantity(value: quantity, unit: unit)
+            }
+            return ValueFormat.number(quantity)
+        }
+        return expense.raw.recordValue("printedQuantity")?.doubleValue.map(ValueFormat.number)
+    }
+
+    static func unpricedLineNote(in purchase: EntityRow) -> String? {
+        guard let count = purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue, count > 0 else {
+            return nil
+        }
+        return count == 1 ? "1 expense line unpriced" : "\(ValueFormat.count(count)) expense lines unpriced"
+    }
+
+    static func expenseTotalLabel(in purchase: EntityRow) -> String? {
+        guard let unpriced = purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue, unpriced > 0
+        else {
+            return "Expense lines"
+        }
+        if purchase.raw.recordValue("expenseCount")?.doubleValue == unpriced { return nil }
+        return "Priced lines subtotal"
     }
 
     static func paymentStatus(in row: EntityRow) -> String? {
-        guard let status = row.raw.recordValue("financialReconciliation")?["status"]?.stringValue else {
+        let settlement = row.raw.recordValue("financialReconciliation")
+        guard let status = settlement?["status"]?.stringValue else {
             return nil
         }
         switch status {
-        case "pending": return "Pending bank match"
+        case "pending":
+            return (settlement?["outstandingTransactionCount"]?.doubleValue ?? 0) > 0
+                ? "Awaiting bank posting" : "Pending bank match"
         case "partly_settled": return "Partly settled"
         case "match": return "Settled"
         case "mismatch": return "Payment mismatch"
@@ -147,15 +194,23 @@ struct PurchaseReceiptTotals: View {
 
     var body: some View {
         let descriptor = EntityCatalog[.purchase]
+        let unpriced = PurchaseReceipt.unpricedLineNote(in: row)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-            ForEach(["statedTotal", "expenseTotal"], id: \.self) { key in
-                if let fact = EntityRowPresentation.fact(key, descriptor: descriptor, row: row),
+            let entries = [
+                ("statedTotal", "Stated total"),
+                ("expenseTotal", PurchaseReceipt.expenseTotalLabel(in: row)),
+            ]
+            ForEach(entries, id: \.0) { key, label in
+                if let label, let fact = EntityRowPresentation.fact(key, descriptor: descriptor, row: row),
                     EntityRowPresentation.isVisibleListFactValue(fact.value)
                 {
-                    LabeledContent(key == "statedTotal" ? "Stated total" : "Expense lines") {
+                    LabeledContent(label) {
                         Text(fact.value).monospacedDigit()
                     }
                 }
+            }
+            if let unpriced {
+                Label(unpriced, icon: .info)
             }
         }
         .font(.footnote)
@@ -174,6 +229,7 @@ struct PurchaseReceiptLine: View {
     var body: some View {
         let reference = PurchaseReceipt.product(for: row)
         let categories = PurchaseReceipt.categories(for: row)
+        let cost = row.raw.recordValue("cost")?.doubleValue
         let expenseGaps = PurchaseReceipt.gaps(in: row, entity: .expense)
         let productGaps =
             reference.map {
@@ -184,8 +240,10 @@ struct PurchaseReceiptLine: View {
             NavigationLink(value: Route.entityDetail(.expense, id: row.id)) {
                 EntityRowView(
                     key: .expense, row: row, columns: columns,
-                    contextFields: contextFields.union(["spendingCategoryId", "productId", "printedQuantity"]
-                    ),
+                    contextFields: contextFields.union([
+                        "spendingCategoryId", "productId", "printedQuantity", "productQuantity",
+                        "productQuantityUnit",
+                    ]),
                     showsFallbackImage: showsFallbackImage
                 )
                 .frame(minHeight: CubbyTokens.touchTarget)
@@ -195,22 +253,24 @@ struct PurchaseReceiptLine: View {
             .accessibilityIdentifier("relation.row.expense.\(row.id)")
 
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
-                if let quantity = EntityRowPresentation.fact(
-                    "printedQuantity", descriptor: expense, row: row),
-                    EntityRowPresentation.isVisibleListFactValue(quantity.value)
-                {
-                    Label(quantity.value, icon: .number)
+                if let quantity = PurchaseReceipt.quantity(in: row) {
+                    Label(quantity, icon: .number)
                         .foregroundStyle(CubbyTokens.foregroundSecondary)
-                        .accessibilityLabel("Quantity, \(quantity.value)")
+                        .accessibilityLabel("Quantity, \(quantity)")
                 }
                 if let field = expense.field("spendingCategoryId") {
                     ForEach(categories.stableKeyed { $0.name }) { entry in
-                        categoryLabel(entry.value)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                            .modifier(
-                                FieldExplanationPresenter(
-                                    field: field, subject: EntityRef(entity: .expense, id: row.id),
-                                    opensOnClick: true, displayed: FieldEnvelope.of(row.raw, field: field)))
+                        let category = entry.value
+                        categoryLabel(
+                            category,
+                            showAmount: categories.count > 1 || category.incomplete
+                                || (category.amount != nil && category.amount != cost)
+                        )
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                        .modifier(
+                            FieldExplanationPresenter(
+                                field: field, subject: EntityRef(entity: .expense, id: row.id),
+                                opensOnClick: true, displayed: FieldEnvelope.of(row.raw, field: field)))
                     }
                 }
                 if let reference {
@@ -225,9 +285,10 @@ struct PurchaseReceiptLine: View {
     }
 
     @ViewBuilder
-    private func categoryLabel(_ category: PurchaseReceipt.Category) -> some View {
+    private func categoryLabel(_ category: PurchaseReceipt.Category, showAmount: Bool) -> some View {
+        let label = category.label(showAmount: showAmount)
         if category.suggested {
-            Label("\(category.name) · Suggested", icon: .info)
+            Label(label, icon: .info)
                 .padding(.horizontal, CubbyTokens.Space.sm)
                 .padding(.vertical, CubbyTokens.Space.xs)
                 .background(CubbyTokens.proposalSurface, in: .rect(cornerRadius: CubbyTokens.Radius.chip))
@@ -236,7 +297,7 @@ struct PurchaseReceiptLine: View {
                         .strokeBorder(CubbyTokens.proposalBorder, lineWidth: CubbyTokens.hairlineWidth)
                 }
         } else {
-            Label(category.name, icon: .info)
+            Label(label, icon: .info)
                 .foregroundStyle(CubbyTokens.interaction)
         }
     }

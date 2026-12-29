@@ -447,6 +447,7 @@ struct RecordPageContent: View {
                             compactInventoryOverview
                             compactInventoryHistory(plan: plan)
                         } else if usesInlinePurchaseReceipt {
+                            needsCard
                             purchaseReceiptStatus(plan: plan)
                             machineryFold
                             tabBar(plan: plan)
@@ -544,6 +545,7 @@ struct RecordPageContent: View {
                     onAddPhoto: onAddPhoto,
                     title: usesCompactInventory ? row.raw.pathText("product.name") : nil,
                     showsHeaderCaption: !usesCompactInventory
+                        && (!usesInlinePurchaseReceipt || PurchaseReceipt.unpricedLineNote(in: row) == nil)
                 ) { EmptyView() }
             }
             if descriptor.key == .run {
@@ -804,7 +806,14 @@ struct RecordPageContent: View {
             && RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
                 .contains { $0.id == "expenses" && !$0.hidden }
         if !receiptIsVisible {
-            figuresCards(plan: plan)
+            if usesInlinePurchaseReceipt, PurchaseReceipt.unpricedLineNote(in: row) != nil {
+                SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                    PurchaseReceiptTotals(row: row)
+                }
+                .id("totals")
+            } else {
+                figuresCards(plan: plan)
+            }
         }
         if !usesInlinePurchaseReceipt {
             needsCard
