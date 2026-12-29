@@ -150,7 +150,35 @@ flowchart TD
 
 See [Investigate a Worker or Durable Object memory reset](../runbooks/worker-memory.md) for checkpoint fields, Cloudflare queries and local heap profiling.
 
-Request-level DB operation telemetry (`db_op`), the same figures per queue job (`db_job`, named by job in `blob1`; a subset of `db_op`, so never add the two), periodic `pg_stat_statements` expensive-query flags (`expensive_query`, piggybacking on daytime `tracking-link-poll` runs so Neon is never woken extra), and MCP tool invocations (`mcp_tool_call`) emit fire-and-forget data points to Workers Analytics Engine (`cubby_telemetry`), keeping analytics writes off Neon. Hosted Pi (`PurchaseImportRunAgent` via `agents/observability/pi`) and single-shot `pi-ai` completions (`tracePiCompletion` via `env.OTLP`) export full-content OpenTelemetry GenAI spans through the native `env.OTLP` binding to Cloudflare Agent Tracing (`cf o11y agents traces`), decoupled from the 5% Workers Traces sampling rate.
+Workers Analytics Engine receives `db_op` for requests and queue invocations,
+`db_job` for individual queue jobs, and `db_phase` for discovery phases. Use
+either `db_op` or `db_job` for totals because both count the same queue work.
+`pg_stat_statements` flags expensive queries (`expensive_query`) during daytime
+`tracking-link-poll` runs. MCP invocations emit `mcp_tool_call`.
+
+On `db_op` and `db_job`, `blob7` and `blob8` identify the slowest query's shape
+and phase when it takes at least 250 ms. `blob6` still holds the routine flag.
+The shape ID starts with a fixed verb or category such as `lock:advisory`.
+Complete query shapes add an eight-digit hash based on SQL structure, with
+identifiers, values, binds and comments removed. Long, incomplete and utility
+statements report only the category. Use `statementShapeId(sql)` locally to
+compare a template with a reported shape. Different templates can share a shape.
+
+A job emits at most one `db_phase` point per discovery phase, even across
+multiple pages. It sums the durations and reported counts, keeps the highest
+query and acquire waits, and uses the worst outcome. Phase points include the
+scope, phase, outcome, slowest shape and release in the first five blobs.
+Doubles 10–15 report candidates, changed, unchanged, skipped, pages and retries.
+
+On `db_job`, doubles 11–16 hold optional field-fill and quality outcomes.
+Quality counts include distinct IDs attempted per publication and snapshots
+changed or removed after the transaction commits. The queue skips these
+collectors when the `TELEMETRY` binding is absent.
+
+Hosted Pi and single-shot `pi-ai` completions export full-content OpenTelemetry
+GenAI spans through `env.OTLP` to Cloudflare Agent Tracing
+(`cf o11y agents traces`). These spans are independent of the 5% Workers Traces
+sampling rate.
 
 ```mermaid
 flowchart LR

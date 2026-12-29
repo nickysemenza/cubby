@@ -450,7 +450,11 @@ const traceQuery = (
             "cubby.db.caller": databaseTraceCaller(),
           });
         }
-        const finishQuery = beginDatabaseQuery(undefined, parameterCount);
+        const finishQuery = beginDatabaseQuery(
+          undefined,
+          parameterCount,
+          rawText,
+        );
         try {
           const response = await run(...args);
           if (span.isRecording) {
