@@ -3,9 +3,16 @@ import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { supersedeShipmentObservationByIdWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import { shipment, shopOrder } from "~/server/db/schema";
+import {
+  shipment,
+  shipmentObservation,
+  shipmentObservationCapture,
+  shipmentSourceCapture,
+  shopOrder,
+} from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 
 import { retainUnresolvedShopOrder } from "../operations/order-intake";
@@ -34,15 +41,11 @@ function carrierEmail(id: string, ...events: ShopRecord[]): ShopRecord {
 describe("Shop order tracking evidence filters", () => {
   const ctx = withTestDb();
 
-  it("lists covered tracking by Shop account and keeps incomplete and merchant evidence in Orders", async () => {
+  async function shopAccount() {
     const member = await insert(ctx.db, "ledgerParty", {
       name: "Synthetic Shop account owner",
       kind: "member",
       userId: ctx.actor.userId,
-    });
-    const other = await insert(ctx.db, "ledgerParty", {
-      name: "Synthetic other buyer",
-      kind: "member",
     });
     const runId = await startShopSync(
       ctx.db,
@@ -59,6 +62,35 @@ describe("Shop order tracking evidence filters", () => {
         await mapShopOrder(raw, standalone),
       );
 
+    const context = buildKernelContext(ctx.db, ctx.actor.userId);
+    async function expectList(
+      trackingEvidence: "has" | "none",
+      expected: readonly string[],
+      account = member.shortcode,
+    ) {
+      const result = await executeEntity(context, {
+        action: "list",
+        entity: "shopOrder",
+        filters: { trackingEvidence, ledgerPartyId: [account] },
+        pagination: { pageIndex: 0, pageSize: 20 },
+        includeCount: true,
+      });
+      if (result.action !== "list")
+        throw new Error("Expected a Shop order list");
+      expect(result.items.map((row) => row.id).sort()).toEqual(
+        [...expected].sort(),
+      );
+      expect(result.meta.totalCount).toBe(expected.length);
+    }
+    return { member, retain, expectList };
+  }
+
+  it("lists covered tracking by Shop account and keeps incomplete and merchant evidence in Orders", async () => {
+    const { member, retain, expectList } = await shopAccount();
+    const other = await insert(ctx.db, "ledgerParty", {
+      name: "Synthetic other buyer",
+      kind: "member",
+    });
     const unresolved = await retain(
       { id: "synthetic-unresolved", ...parcel(1) },
       true,
@@ -128,27 +160,6 @@ describe("Shop order tracking evidence filters", () => {
       .set({ linkedPurchaseId: ownPurchase.id })
       .where(eq(shopOrder.id, sameBuyer.id));
 
-    const context = buildKernelContext(ctx.db, ctx.actor.userId);
-    async function expectList(
-      trackingEvidence: "has" | "none",
-      expected: readonly string[],
-      account = member.shortcode,
-    ) {
-      const result = await executeEntity(context, {
-        action: "list",
-        entity: "shopOrder",
-        filters: { trackingEvidence, ledgerPartyId: [account] },
-        pagination: { pageIndex: 0, pageSize: 20 },
-        includeCount: true,
-      });
-      if (result.action !== "list")
-        throw new Error("Expected a Shop order list");
-      expect(result.items.map((row) => row.id).sort()).toEqual(
-        [...expected].sort(),
-      );
-      expect(result.meta.totalCount).toBe(expected.length);
-    }
-
     const tracked = [
       unresolved.shortcode,
       crossMember.shortcode,
@@ -179,5 +190,113 @@ describe("Shop order tracking evidence filters", () => {
       partial.shortcode,
       refreshed.shortcode,
     ]);
+  });
+
+  it("keeps uncertain parcel data and printed order numbers in Orders while accepting carrier aliases and absent optional fields", async () => {
+    const { retain, expectList } = await shopAccount();
+    const uncertainPayloads: ShopRecord[] = [
+      {
+        ...carrierEmail("synthetic-malformed-event"),
+        fulfillment: { events: [parcel(12), "invalid event"] },
+      },
+      carrierEmail("synthetic-unnumbered-event", parcel(13), {
+        status: "IN_TRANSIT",
+      }),
+      {
+        ...carrierEmail("synthetic-malformed-container"),
+        ...parcel(14),
+        fulfillment: { events: {} },
+      },
+      {
+        ...carrierEmail("synthetic-order-name", parcel(15)),
+        name: "Order #12345",
+      },
+      {
+        ...carrierEmail("synthetic-order-label", parcel(16)),
+        label: "Order #67890",
+      },
+    ];
+    const orders = [];
+    for (const payload of uncertainPayloads) {
+      const row = await retain(payload);
+      expect(await shopOrderShipments(ctx.db, [row.id])).toHaveLength(1);
+      orders.push(row.shortcode);
+    }
+
+    const aliases = [
+      {
+        seller: "OnTrac",
+        event: {
+          ...parcel(17),
+          tracking_number: "C12345678901234",
+          carrier: "OnTrac",
+        },
+      },
+      { seller: "United States Postal Service", event: parcel(18) },
+    ];
+    const tracking = [];
+    for (const { seller, event } of aliases) {
+      const row = await retain({
+        ...carrierEmail(`synthetic-alias-${event.tracking_number}`, event),
+        seller: { name: seller },
+      });
+      tracking.push(row.shortcode);
+    }
+    const explicitNulls = await retain({
+      ...carrierEmail("synthetic-optional-nulls", parcel(19)),
+      order_number: null,
+      totals: null,
+      line_items: null,
+      payment_status: null,
+      shopify_order_id: null,
+    });
+    await expectList("none", orders);
+    await expectList("has", [...tracking, explicitNulls.shortcode]);
+  });
+
+  it("requires an active observation even when the obsolete observation stays linked through the capture junction", async () => {
+    const { retain, expectList } = await shopAccount();
+    const original = await retain(
+      carrierEmail("synthetic-obsolete", parcel(20)),
+    );
+    const replacement = await retain(
+      carrierEmail("synthetic-replacement", {
+        ...parcel(20),
+        status: "DELIVERED",
+      }),
+    );
+    const tracking = [original.shortcode, replacement.shortcode];
+    await expectList("has", tracking);
+
+    const q = getDb(ctx.db);
+    const observations = (orderId: typeof original.id) =>
+      q
+        .select({
+          id: shipmentObservation.id,
+          shipmentId: shipmentObservation.shipmentId,
+        })
+        .from(shipmentSourceCapture)
+        .innerJoin(
+          shipmentObservationCapture,
+          eq(shipmentObservationCapture.captureId, shipmentSourceCapture.id),
+        )
+        .innerJoin(
+          shipmentObservation,
+          eq(shipmentObservation.id, shipmentObservationCapture.observationId),
+        )
+        .where(eq(shipmentSourceCapture.shopOrderId, orderId));
+    const [obsolete] = await observations(original.id);
+    const [successor] = await observations(replacement.id);
+    if (!obsolete || !successor)
+      throw new Error("Expected both capture junctions");
+    expect(obsolete.shipmentId).toBe(successor.shipmentId);
+    await supersedeShipmentObservationByIdWithIdentity(
+      ctx.db,
+      obsolete.id,
+      successor.id,
+    );
+
+    await expectList("has", [replacement.shortcode]);
+    await expectList("none", [original.shortcode]);
   });
 });
