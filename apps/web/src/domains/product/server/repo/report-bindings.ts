@@ -1,5 +1,10 @@
+import { and, count, eq } from "drizzle-orm";
+
 import { productOperatorReport } from "~/domains/product/server/repo/report-product-operator";
 import { listProductRuns } from "~/domains/run/server/repo/run-target";
+import { getDb } from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { product, productFit, productUse } from "~/server/db/schema";
 import {
   identityBuilder,
   reportBuilder,
@@ -55,5 +60,44 @@ export const reportBindings = {
       ),
     };
   }),
-  "product.operator": reportBuilder(productOperatorReport),
+  "product.operator": reportBuilder(async (db, code) => {
+    const dbc = getDb(db);
+    const [[fits], [uses], report] = await Promise.all([
+      dbc
+        .select({ count: count() })
+        .from(productFit)
+        .innerJoin(product, eq(product.id, productFit.productId))
+        .where(and(eq(product.shortcode, code), notDeleted(productFit))),
+      dbc
+        .select({ count: count() })
+        .from(productUse)
+        .innerJoin(product, eq(product.id, productUse.productId))
+        .where(and(eq(product.shortcode, code), notDeleted(productUse))),
+      productOperatorReport(db, code),
+    ]);
+    return fits?.count || uses?.count
+      ? {
+          ...report,
+          blocks: [
+            ...report.blocks,
+            {
+              kind: "stats",
+              title: "Wardrobe history",
+              figures: [
+                {
+                  label: "Current fit judgments",
+                  value: fits?.count ?? 0,
+                  format: "count",
+                },
+                {
+                  label: "Logged member days",
+                  value: uses?.count ?? 0,
+                  format: "count",
+                },
+              ],
+            },
+          ],
+        }
+      : report;
+  }),
 };

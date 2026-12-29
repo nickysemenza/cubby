@@ -160,6 +160,11 @@ async function lockCuratedEntityId(
   tx: DrizzleTransaction,
   ref: EntityRef,
 ): Promise<string> {
+  if (ref.entityKind === "inventorySet")
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Change look inspiration through the Wardrobe save.",
+    );
   const entityId = await resolvePublicEntityId(tx, ref);
   // Hide and pin use separate tables. Serialize both on the same root
   // before testing eligibility, even if neither preference exists yet.
@@ -320,6 +325,11 @@ export async function setImageSubjectAssociations(
     }> = [];
     const seen = new Set<string>();
     for (const ref of input.subjects) {
+      if (ref.entityKind === "inventorySet")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Change look inspiration through the Wardrobe save.",
+        );
       const subjectEntityId = await resolvePublicEntityId(tx, ref);
       if (seen.has(subjectEntityId)) continue;
       seen.add(subjectEntityId);

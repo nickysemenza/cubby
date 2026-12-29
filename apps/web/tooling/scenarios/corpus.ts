@@ -23,6 +23,14 @@ import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence"
 import { mapShopOrder } from "~/domains/shop/server/policy/order";
 import { saveMealFoodInput } from "@cubby/schemas/meal";
 import { outingSetInput } from "@cubby/schemas/outing-fields";
+import {
+  saveWardrobeLookInput,
+  setProductFitInput,
+} from "@cubby/schemas/wardrobe";
+import {
+  saveWardrobeLook,
+  setWardrobeProductFit,
+} from "~/domains/inventory/server/repo/wardrobe-write";
 import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
 import { z } from "zod";
 import type { Pool } from "pg";
@@ -441,12 +449,32 @@ const CORE_VENDORS = [
 ] as const;
 
 const CLOTHING_ITEMS = [
-  ["Cotton field shirt", 42],
-  ["Garden boots", 65],
-  [
-    "Merino wool overshirt with reinforced elbow patches and inside pockets",
-    88,
-  ],
+  {
+    name: "Cotton field shirt",
+    price: 42,
+    garmentType: "Shirt",
+    color: "Olive",
+    colorFamily: "Green",
+    size: "M",
+    fit: "Regular",
+  },
+  {
+    name: "Garden boots",
+    price: 65,
+    garmentType: "Boot",
+    color: "Black",
+    colorFamily: "Black",
+    size: "9",
+  },
+  {
+    name: "Merino wool overshirt with reinforced elbow patches and inside pockets",
+    price: 88,
+    garmentType: "Shirt",
+    color: "Navy",
+    colorFamily: "Navy",
+    size: "L",
+    fit: "Relaxed",
+  },
 ] as const;
 
 const TASK_NAMES = [
@@ -1007,12 +1035,11 @@ async function seedConnectedHousehold(
       notes:
         "Keep the battery charged before starting the pantry shelf repair.",
     }),
-    ...CLOTHING_ITEMS.map(([name, price]) =>
+    ...CLOTHING_ITEMS.map((garment) =>
       prepare("product", {
-        name,
+        ...garment,
         brandId: clothingBrand.id,
         categoryId: taxonomyShortcode("apparel"),
-        price,
         notes: "Care instructions: air dry and store on the upper shelf.",
       }),
     ),
@@ -1270,6 +1297,23 @@ async function seedConnectedHousehold(
     const step4AResults = await runTasks(
       step4ATasks,
       NON_MONEY_OVERLAP_CONCURRENCY,
+    );
+    // The wardrobe writers require the member's stock to exist first.
+    const fieldShirt = parseShortcodeFor("product", clothing[0]!.id);
+    const gardenBoots = parseShortcodeFor("product", clothing[1]!.id);
+    await saveWardrobeLook(
+      db,
+      context.actorContext,
+      saveWardrobeLookInput.parse({
+        actionId: crypto.randomUUID(),
+        name: "Rainy garden morning",
+        productIds: [fieldShirt, gardenBoots],
+      }),
+    );
+    await setWardrobeProductFit(
+      db,
+      context.actorContext,
+      setProductFitInput.parse({ productId: fieldShirt, verdict: "fits" }),
     );
     const tasksOffset =
       2 + 1 + clothing.length + seedProducts.length + HOUSEHOLD_SUPPLIES.length;

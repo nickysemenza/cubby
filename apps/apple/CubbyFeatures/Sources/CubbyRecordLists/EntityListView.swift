@@ -981,6 +981,12 @@ package struct EntityListView: View {
         Menu("Saved views", systemImage: CubbyIcon.filter.systemName) {
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
+                    #if os(iOS)
+                        if key == .inventory, savedView.id == "wardrobe" {
+                            appModel.navigator.open(.wardrobe)
+                            return
+                        }
+                    #endif
                     Task { await model.apply(savedView: savedView) }
                 } label: {
                     if model.activeSavedView?.id == savedView.id {

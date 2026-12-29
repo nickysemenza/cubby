@@ -273,6 +273,7 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     body: string,
     now = Date.now(),
     epoch?: number,
+    privatePayload?: boolean,
   ) {
     const bucket = REFUSAL_BUCKETS[source];
     const currentEpoch = this.creditEpoch(bucket);
@@ -285,8 +286,13 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     );
     // A missing paid BYOK key must not hold every paid provider.
     if (!refusal || refusal.kind === "byok_missing") return;
-    // Raw diagnostics stay whole (AGENTS.md); only credentials are redacted.
-    const reason = body;
+    const reason = !privatePayload
+      ? body
+      : refusal.kind === "gateway_balance_empty"
+        ? JSON.stringify({
+            error: { message: "Insufficient unified billing balance" },
+          })
+        : "Provider credit is unavailable.";
     this.bumpCreditEpoch(bucket);
     const held = {
       untilMs: refusalUntil(refusal, now),
@@ -513,7 +519,14 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
     const { token, epoch } = admitted;
     const settleFunding = async (status: number | undefined, body = "") => {
       if (source)
-        await this.noteFundingResponse(source, status, body, Date.now(), epoch);
+        await this.noteFundingResponse(
+          source,
+          status,
+          body,
+          Date.now(),
+          epoch,
+          input.controls.privatePayload,
+        );
     };
     const controller = new AbortController();
     const abort = () => controller.abort(request.signal.reason);

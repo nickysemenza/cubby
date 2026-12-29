@@ -1163,7 +1163,16 @@ const { definition, readSchemas } = defineEntityModel(
       update: { module: "@cubby/schemas/image", export: "imageUpdateInput" },
     },
     storage: {
+      columns: [
+        {
+          key: "wardrobeUploadUserId",
+          kind: "text",
+          type: { module: "@cubby/schemas/identifiers", export: "UserId" },
+          reference: "user",
+        },
+      ],
       indexes: [
+        { on: ["wardrobeUploadUserId"] },
         { on: ["key"], unique: true, where: "{deletedAt} IS NULL" },
         { on: ["createdAt"] },
         { on: ["status"] },

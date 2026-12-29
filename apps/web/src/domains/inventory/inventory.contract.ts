@@ -47,6 +47,7 @@ import {
   scanAtLocationInput,
   scanAtLocationOut,
 } from "@cubby/schemas/scan";
+import * as wardrobe from "@cubby/schemas/wardrobe";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -55,6 +56,94 @@ const inventoryItemsRead = z.array(inventoryFieldEnvelopeSchemas.detail);
 export const inventoryContract = defineContract(
   "inventory",
   {
+    wardrobeFits: query({
+      native: { method: "wardrobeFits" },
+      exposure: "view",
+      input: wardrobe.wardrobeFitsInput,
+      output: wardrobe.wardrobeFitsOut,
+      readPolicy: "strong",
+      cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
+    }),
+    setProductFit: mutation({
+      note: "The interactive Wardrobe workflow records an explicit member decision and exposes its undo.",
+      native: { method: "setProductFit" },
+      exposure: "view",
+      input: wardrobe.setProductFitInput,
+      output: wardrobe.setProductFitOut,
+      invalidates: ["inventory", "product"],
+    }),
+    wardrobeFitComparison: query({
+      native: { method: "wardrobeFitComparison" },
+      exposure: "view",
+      input: wardrobe.wardrobeFitComparisonInput,
+      output: wardrobe.wardrobeFitComparisonOut,
+      readPolicy: "strong",
+      cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
+    }),
+    logProductUse: mutation({
+      note: "The interactive Wardrobe workflow records an explicit member decision and exposes its undo.",
+      native: { method: "logProductUse" },
+      exposure: "view",
+      input: wardrobe.logProductUseInput,
+      output: wardrobe.logProductUseOut,
+      invalidates: ["inventory", "product"],
+    }),
+    undoWardrobe: mutation({
+      note: "The interactive Wardrobe workflow records an explicit member decision and exposes its undo.",
+      native: { method: "undoWardrobe" },
+      exposure: "view",
+      input: wardrobe.undoWardrobeInput,
+      output: wardrobe.undoWardrobeOut,
+      invalidates: ["inventory", "product"],
+    }),
+    wardrobeLooks: query({
+      native: { method: "wardrobeLooks" },
+      exposure: "view",
+      input: wardrobe.wardrobeLooksInput,
+      output: wardrobe.wardrobeLooksOut,
+      readPolicy: "strong",
+      cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
+    }),
+    saveWardrobeLook: mutation({
+      note: "The interactive Wardrobe workflow records an explicit member decision and exposes its undo.",
+      native: { method: "saveWardrobeLook" },
+      exposure: "view",
+      input: wardrobe.saveWardrobeLookInput,
+      output: wardrobe.saveWardrobeLookOut,
+      invalidates: ["inventory", "product"],
+    }),
+    deleteWardrobeLook: mutation({
+      note: "The interactive Wardrobe workflow records an explicit member decision and exposes its undo.",
+      native: { method: "deleteWardrobeLook" },
+      exposure: "view",
+      input: wardrobe.deleteWardrobeLookInput,
+      output: wardrobe.deleteWardrobeLookOut,
+      invalidates: ["inventory", "product"],
+    }),
+    wardrobeInsights: query({
+      native: { method: "wardrobeInsights" },
+      exposure: "view",
+      input: wardrobe.wardrobeInsightsInput,
+      output: wardrobe.wardrobeInsightsOut,
+      readPolicy: "strong",
+      cache: { tags: [["inventory"], ["product"], ["ledgerParty"]] },
+    }),
+    wardrobeStylePreview: query({
+      native: { method: "wardrobeStylePreview" },
+      exposure: "view",
+      input: wardrobe.wardrobeStylePreviewInput,
+      output: wardrobe.wardrobeStylePreviewOut,
+      readPolicy: "strong",
+    }),
+    styleWardrobe: mutation({
+      note: "The member previews and consents to the exact styling request.",
+      modelBacked: true,
+      native: { method: "styleWardrobe" },
+      exposure: "view",
+      input: wardrobe.styleWardrobeInput,
+      output: wardrobe.styleWardrobeOut,
+      invalidates: [],
+    }),
     inventoryShelf: query({
       native: { method: "inventoryShelf" },
       exposure: "view",

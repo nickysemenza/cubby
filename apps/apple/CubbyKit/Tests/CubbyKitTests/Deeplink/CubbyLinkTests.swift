@@ -22,6 +22,13 @@ struct CubbyLinkTests {
         #expect(link(urlString) == .entity(kind, id: id))
     }
 
+    @Test func wardrobeShortcutRoundTripsWithNoArguments() {
+        #expect(CubbyLink.wardrobe.url.absoluteString == "cubby://wardrobe")
+        #expect(link("cubby://wardrobe") == .wardrobe)
+        #expect(link("cubby://wardrobe/extra") == nil)
+        #expect(link("cubby://wardrobe?scope=all") == nil)
+    }
+
     @Test func captureAndAuditTakeAnOptionalLocation() {
         #expect(link("cubby://capture") == .capture(location: nil))
         #expect(link("cubby://capture?location=LOC-2345") == .capture(location: LocationCode("LOC-2345")))

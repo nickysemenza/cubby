@@ -290,7 +290,13 @@ export const imageUploadHandlers = implementOperationDomain(
       translateImageFailure(
         async () =>
           uploadReceipt(
-            await initiateImageUploadWithoutEntity(context.db, input),
+            await initiateImageUploadWithoutEntity(context.db, {
+              ...input,
+              wardrobeUploadUserId:
+                input.entityKind === "INVENTORYSET"
+                  ? context.actorContext.userId
+                  : undefined,
+            }),
           ),
         "IMAGE_UPLOAD_FAILED",
         "Failed to initiate upload",
