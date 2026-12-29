@@ -333,6 +333,7 @@ class PurchaseImportRunAgentHost
   private placedService?: {
     claim: PurchaseCoordinatorClaim;
     call: RunServiceCall;
+    dispose?: () => void;
   };
   private claimGeneration: string | undefined;
   /** Executor calls started since the current page was admitted. */
@@ -394,26 +395,60 @@ class PurchaseImportRunAgentHost
     return this.pageCalls <= MAX_SENT_CALLS_PER_PAGE;
   }
 
+  private clearPlacedService(placed = this.placedService) {
+    if (!placed || this.placedService !== placed) return;
+    this.placedService = undefined;
+    placed.dispose?.();
+  }
+
+  private setPlacedService(
+    claim: PurchaseCoordinatorClaim,
+    call: RunServiceCall,
+    keepAfterReturn = false,
+  ) {
+    this.clearPlacedService();
+    if (this.retiring) return;
+    if (!keepAfterReturn) {
+      this.placedService = { claim, call };
+      return;
+    }
+    // Workerd disposes the parameter stub when dispatch returns.
+    const kept = (
+      call as RunServiceCall & {
+        dup(): RunServiceCall & Disposable;
+      }
+    ).dup();
+    return (this.placedService = {
+      claim,
+      call: kept,
+      dispose: () => kept[Symbol.dispose](),
+    });
+  }
+
   /** `local`, with its executor calls run outside this isolate. */
   private remoteServices(local: RunServices) {
     const claim = () => {
       const { claimToken: token, claimGeneration: generation } = this;
       return token && generation ? { token, generation } : undefined;
     };
+    const placedFor = (sent: NonNullable<ReturnType<typeof claim>>) => {
+      const placed = this.placedService;
+      if (
+        placed?.claim.token === sent.token &&
+        placed.claim.generation === sent.generation
+      )
+        return placed;
+    };
     return withRemoteRunServices(
       local,
       {
         call: async (...args) => {
-          const [sent] = args;
-          const placed = this.placedService;
-          if (
-            placed?.claim.token === sent.token &&
-            placed.claim.generation === sent.generation
-          ) {
+          const placed = placedFor(args[0]);
+          if (placed) {
             const answer = await placed.call(...args);
             if (answer !== null) return answer;
             // Never started, and this route has no calls left.
-            if (this.placedService === placed) this.placedService = undefined;
+            this.clearPlacedService(placed);
           }
           return runServiceStub(this.ctx).call(...args);
         },
@@ -422,8 +457,9 @@ class PurchaseImportRunAgentHost
       claim,
       () => this.sendsOut(),
       // Rejected or out of time: Pi's repeat must not wait on the same route.
-      () => {
-        this.placedService = undefined;
+      (sent) => {
+        const placed = placedFor(sent);
+        if (placed) return () => this.clearPlacedService(placed);
       },
     );
   }
@@ -873,6 +909,7 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     const { current } = await this.authorizeRetirement();
     this.retiring = true;
+    this.clearPlacedService();
     this.fence();
     await Promise.allSettled(this.admitted);
     return this.ctx.blockConcurrencyWhile(() => this.dispose(current));
@@ -1024,7 +1061,6 @@ class PurchaseImportRunAgentHost
     claim: PurchaseCoordinatorClaim,
     work: () => Promise<T>,
     refused: T,
-    serviceCall?: () => RunServiceCall | undefined,
   ): Promise<T> {
     return this.admit(async () => {
       if (this.retiring) return refused;
@@ -1040,19 +1076,20 @@ class PurchaseImportRunAgentHost
       if (!retired) this.liveUntil = Date.now() + NOT_RETIRED_TTL_MS;
       if (retired || this.retiring) return refused;
       await this.ctx.storage.put("cubby_admitted", claim.token);
+      if (
+        this.claimToken !== claim.token ||
+        this.claimGeneration !== claim.generation
+      ) {
+        this.clearPlacedService();
+      }
       this.claimToken = claim.token;
       this.claimGeneration = claim.generation;
       this.turns.stopSendingAt(claim.sendBefore);
-      const call = serviceCall?.();
-      const placed = call && { claim, call };
-      if (placed) this.placedService = placed;
       try {
         return await work();
       } catch (error) {
         this.dropClaim(claim.token);
         throw error;
-      } finally {
-        if (this.placedService === placed) this.placedService = undefined;
       }
     }, refused);
   }
@@ -1065,7 +1102,7 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     // Checked and set with no await between, so concurrent RPCs cannot both pass.
     if (this.activeWork) return { state: "busy" };
-    this.placedService = undefined;
+    this.clearPlacedService();
     const page = withWorkerInvocation(
       "purchase-agent.work",
       async () => {
@@ -1106,6 +1143,7 @@ class PurchaseImportRunAgentHost
     return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
+        if (callService) this.setPlacedService(claim, callService);
         this.pageCalls = 0;
         const parked = this.turns.parked;
         if (parked?.state === "waiting" && parked.at > Date.now()) {
@@ -1292,7 +1330,6 @@ class PurchaseImportRunAgentHost
         }
       },
       { state: "idle" },
-      () => callService,
     );
   }
 
@@ -1309,6 +1346,7 @@ class PurchaseImportRunAgentHost
 
   private dropClaim(token: string) {
     if (this.claimToken !== token) return;
+    this.clearPlacedService();
     this.claimToken = undefined;
     this.claimGeneration = undefined;
   }
@@ -1345,6 +1383,10 @@ class PurchaseImportRunAgentHost
         return this.runUnderClaim(
           claim,
           async () => {
+            const placed =
+              callService && !this.activeWork
+                ? this.setPlacedService(claim, callService, true)
+                : undefined;
             memoryCheckpoint("agent.dispatch.start");
             const agent = await this.loaded();
             await agent.__unsafe_ensureInitialized();
@@ -1357,8 +1399,11 @@ class PurchaseImportRunAgentHost
             try {
               const result = await agent.dispatch(input);
               memoryCheckpoint("agent.dispatch.submitted");
-              if (!result.accepted && !(await agent.working()))
-                await this.clearAdmission(claim.token);
+              if (!result.accepted) {
+                if (placed) this.clearPlacedService(placed);
+                if (!(await agent.working()))
+                  await this.clearAdmission(claim.token);
+              }
               return result;
             } finally {
               recordWorkerTrace(
@@ -1371,7 +1416,6 @@ class PurchaseImportRunAgentHost
             }
           },
           { accepted: false },
-          () => (this.activeWork ? undefined : callService),
         );
       },
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },

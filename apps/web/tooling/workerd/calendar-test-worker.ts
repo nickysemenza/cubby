@@ -1,5 +1,8 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 
+import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
+import { fromPartial } from "@total-typescript/shoehorn";
+
 import { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/durable-object";
 
 import type { RunServiceCall } from "~/domains/purchase-import/server/operations/run-service-rpc";
@@ -40,6 +43,23 @@ export default {
       } catch (error) {
         return Response.json({ error: String(error) }, { status: 400 });
       }
+    }
+    if (new URL(request.url).pathname === "/dispatch-and-exit") {
+      const runId = new URL(request.url).hostname;
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+      await stub.dispatch(
+        fromPartial({}),
+        {
+          mode: "run_actor",
+          token: "dispatch",
+          generation: "synthetic-generation",
+          sendBefore: Date.now() + 60_000,
+        },
+        async () => ({ ok: true, value: "caller still alive" }),
+      );
+      return new Response(null, { status: 204 });
     }
     const object = env.CALENDAR_FEED.getByName(new URL(request.url).hostname);
     return await object.fetch(request);

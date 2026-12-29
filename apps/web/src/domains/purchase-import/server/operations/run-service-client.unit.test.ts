@@ -35,7 +35,7 @@ function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
     "run",
     () => ({ token: "turn", generation: "dispatch" }),
     () => true,
-    onLost,
+    () => onLost,
   );
   const write = () =>
     services.writeRepair(
