@@ -61,6 +61,7 @@ import {
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 
 import { requestOrderLineEnrichment } from "./order-line-enrichment";
 
@@ -537,6 +538,65 @@ describe("order-line enrichment", () => {
     );
     await commit("SYN-ACC-2");
     expect(await accountOf("SYN-ACC-2")).toBe(memberAccount.id);
+  });
+
+  it("reaches an identifier wait on the first catalog page after the quality drain", async () => {
+    const { member, retailer, product } = await world(ctx.actor);
+    const item = await product("Synthetic product awaiting quality");
+    await capture(member.id, [
+      {
+        ...order(retailer.shortcode, "SYN-QUALITY", [
+          {
+            title: "Synthetic product awaiting quality",
+            amount: 10,
+            productCode: item.shortcode,
+          },
+        ]),
+        orderedAt: new Date().toISOString().slice(0, 10),
+      },
+    ]);
+    await settle("SYN-QUALITY");
+    const lookup = () =>
+      q()
+        .select()
+        .from(productCatalogLookup)
+        .where(eq(productCatalogLookup.productId, item.id));
+    const ports = {
+      lookupVariants: async () => {
+        throw new Error("An identifier wait must not call the provider");
+      },
+    };
+    await runCatalogPage(ctx.db, ports);
+    expect(await lookup()).toMatchObject([
+      {
+        attempts: 0,
+        nextAttemptAt: null,
+        outcome: { status: "awaiting_quality" },
+      },
+    ]);
+
+    const queue = captureBackgroundQueue();
+    try {
+      await withAfterCommitScope(() => drainFixtureDerivedWrites(ctx.db));
+      expect(
+        queue.messages.filter(
+          (job) => "kind" in job && job.kind === "product_cover_lookup",
+        ),
+      ).toEqual([{ version: 4, kind: "product_cover_lookup" }]);
+    } finally {
+      queue.restore();
+    }
+    await runCatalogPage(ctx.db, ports);
+    expect(await lookup()).toMatchObject([
+      {
+        attempts: 1,
+        nextAttemptAt: null,
+        outcome: {
+          status: "waiting",
+          waits: [{ kind: null, reason: "no_identifier" }],
+        },
+      },
+    ]);
   });
 
   it("bounds the catalog page and recovers quality waits whose wake was lost", async () => {
