@@ -36,6 +36,7 @@ import {
   historicalEvidenceFixture,
   listSourceTransactionRecords,
 } from "./source-transaction-record.fixtures";
+import { acceptStatementHistory } from "./statement-history";
 
 const EVENT = "synthetic-event";
 const ACCOUNT = "synthetic-account";
@@ -540,6 +541,8 @@ describe("statement revisions", () => {
       ["blank-hold", "", "original_description"],
       ["populated-hold", "Uber", "originalStatement"],
       ["caller-hold", hold, null],
+      ["caller-tab-hold", "\tUBER * PENDING", null],
+      ["caller-nbsp-hold", "\u00a0UBER * PENDING", null],
     ] as const) {
       await record(
         collection(
@@ -557,7 +560,9 @@ describe("statement revisions", () => {
           at(1),
         ),
       );
-      expect(await head(id)).toMatchObject({ rawDescription: hold });
+      expect(await head(id)).toMatchObject({
+        rawDescription: originalField ? hold : rawDescription,
+      });
       await assertNotBooked(id);
     }
 
@@ -605,6 +610,79 @@ describe("statement revisions", () => {
       inserted: 1,
       conflicts: [{ reason: "revision_order_unknown" }],
     });
+  });
+
+  it("does not promote an accepted pending charge from a later authorization hold", async () => {
+    const { account } = await seedAccount();
+    const id = "accepted-before-hold";
+    await record(
+      collection(
+        "accepted-pending",
+        [
+          row({
+            providerTransactionId: id,
+            cleansed: "Uber",
+            providerStatus: "pending",
+          }),
+        ],
+        at(1),
+      ),
+    );
+    const first = await owner(id);
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: account.id,
+      kind: "purchase",
+      status: "pending",
+      amount: moneyToMinor(40),
+      postedDate: null,
+      transactionDate: "2026-05-04",
+    });
+    await getDb(ctx.db)
+      .update(sourceTransactionRecord)
+      .set({ acceptedTransactionId: charge.id, accountId: account.id })
+      .where(eq(sourceTransactionRecord.id, first.id));
+    await record(
+      collection(
+        "posted-hold",
+        [
+          row({
+            providerTransactionId: id,
+            cleansed: "Uber",
+            providerStatus: "posted",
+            providerData: {
+              transaction: {
+                id,
+                account_id: ACCOUNT,
+                cleansed_description: "Uber",
+                original_description: "UBER * PENDING",
+              },
+            },
+          }),
+        ],
+        at(2),
+      ),
+    );
+    const event = await owner(id);
+    await expect(
+      reconcileBankTransaction(ctx.db, event.currentObservationId!, {
+        actor: ctx.actor,
+      }),
+    ).resolves.toEqual({ kind: "skipped", reason: "authorization_hold" });
+    const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+      accounts: "all",
+      preview: true,
+    });
+    expect(
+      Object.values(preview.preview!.accounts).every(
+        (entry) => entry.wouldAccept === 0,
+      ),
+    ).toBe(true);
+    await acceptStatementHistory(ctx.db, ctx.actor, { accounts: "all" });
+    const [saved] = await getDb(ctx.db)
+      .select()
+      .from(financialTransaction)
+      .where(eq(financialTransaction.id, charge.id));
+    expect(saved?.status).toBe("pending");
   });
 
   it("replays collections retained under the caller's own description", async () => {

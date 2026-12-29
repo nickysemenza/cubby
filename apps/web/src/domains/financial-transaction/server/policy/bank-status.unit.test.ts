@@ -129,6 +129,9 @@ describe("resolveBankPostedDate", () => {
 describe("isAuthorizationHold", () => {
   it.each([
     ["UBER * PENDING SYNTHETIC CITY", true],
+    ["\tUBER * PENDING", true],
+    ["\u00a0UBER * PENDING", true],
+    ["\nAPPLE PAY UBER * PENDING", true],
     ["UBR* PENDING.UBER.COM", true],
     ["AplPay UBER *PENDING", true],
     ["APPLE PAY UBER * PENDING", true],

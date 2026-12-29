@@ -14,7 +14,7 @@ const BANK_STATUS_RANK = {
  * JavaScript and Postgres read alike, because statement selectors apply it too.
  */
 export const AUTHORIZATION_DESCRIPTOR =
-  "^ *((aplpay|apple pay|google pay|gpay) +)?ube?r *[*] *pending";
+  "^[ \t\r\n\f\v\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]*((aplpay|apple pay|google pay|gpay) +)?ube?r *[*] *pending";
 const authorizationDescriptor = new RegExp(AUTHORIZATION_DESCRIPTOR, "i");
 
 /**

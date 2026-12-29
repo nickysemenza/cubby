@@ -356,7 +356,7 @@ async function selectStatementHistoryPage(
         WHEN o.disposition <> ${"open"} THEN o.disposition
         WHEN o."reviewState" <> ${"ready"} THEN o."reviewState"
         WHEN r.id IS NULL THEN 'no_current_observation'
-        WHEN o."acceptedTransactionId" IS NULL AND ${statementRowIsHold} THEN ${"authorization_hold"}
+        WHEN ${statementRowIsHold} THEN ${"authorization_hold"}
         WHEN ${statementRejected} THEN ${"rejected"}
         WHEN ${sourceOccurrenceHasUnresolvedHistory(sql`o.id`, sql`o."acceptedTransactionId"`)} THEN ${"ownership_conflict"}
         END AS reason

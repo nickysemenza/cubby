@@ -3596,7 +3596,7 @@ async function inspectBankRecord(
   }
   const observationDescription = resolveRawDescription(record);
   // The occurrence stays open, because the settled charge may reuse its id.
-  if (!acceptedTx && isAuthorizationHold(observationDescription))
+  if (isAuthorizationHold(observationDescription))
     return dismiss({ kind: "skipped", reason: "authorization_hold" });
   if (acceptedAdmission.kind === "ignore_zero_amount") {
     return { step: "ignore_zero_amount", record, owner };
