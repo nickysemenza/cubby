@@ -580,19 +580,15 @@ class PurchaseImportRunAgentHost
     // database scopes and check the active claim.
     const runId = parseImportRunAgentIdentity(this.ctx.id.name);
     memoryCheckpoint("agent.modules.start", {}, runId);
-    this.repairWarmup = Promise.allSettled([
-      this.loadAgentModules().then(async () => {
+    this.repairWarmup = this.loadAgentModules()
+      .then(async () => {
         // The Worker clock only advances after yielding to the event loop.
         await new Promise((resolve) => setTimeout(resolve, 0));
         memoryCheckpoint("agent.modules.ready", {}, runId);
-      }),
-      Promise.resolve().then(() => runServiceStub(this.ctx).prepareRepair()),
-    ]).then((results) => {
-      for (const result of results) {
-        if (result.status === "rejected")
-          serviceLog.debug("repair warm-up failed", { error: result.reason });
-      }
-    });
+      })
+      .catch((error: unknown) => {
+        serviceLog.debug("repair warm-up failed", { error });
+      });
     this.ctx.waitUntil(this.repairWarmup);
   }
 

@@ -51,7 +51,6 @@ export type RunServiceCaller = {
 };
 
 export interface RunServiceRpc {
-  prepareRepair(): Promise<void>;
   call(
     turn: RunServiceTurn,
     method: RemoteRunService,

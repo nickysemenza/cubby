@@ -694,53 +694,37 @@ describe("coordinator idle settlement", () => {
     };
   }
 
-  it("warms a member's repair once across start and dispatch, even if service preparation fails", async () => {
+  it("warms the coordinator modules once across repair start and dispatch", async () => {
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(crypto.randomUUID(), "purchase_repair"),
     );
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInDurableObject(stub, async (instance) => {
       const host = instance as HostInternals & {
         repairWarmup?: Promise<void>;
         agentModules?: Promise<unknown>;
       };
-      const preparing = Promise.withResolvers<void>();
-      const prepareRepair = vi.fn(() => preparing.promise);
-      Object.defineProperty(state, "exports", {
-        configurable: true,
-        value: { PurchaseRunServices: { prepareRepair } },
-      });
       const checkCoordinatorAndFenceDispatch = vi.fn(async () => ({
         retired: true,
       }));
       host.agentServices = Promise.resolve({
         checkCoordinatorAndFenceDispatch,
       });
-      try {
-        await instance.startNow();
-        // The first step leaves before module loading can block the isolate.
-        expect(host.repairWarmup).toBeUndefined();
-        await vi.waitFor(() => expect(host.repairWarmup).toBeDefined());
-        const { agentModules, repairWarmup } = host;
-        expect(agentModules).toBeDefined();
-        expect(repairWarmup).toBeDefined();
-        expect(host.agent).toBeUndefined();
-        expect(checkCoordinatorAndFenceDispatch).not.toHaveBeenCalled();
+      await instance.startNow();
+      // The first step leaves before module loading can block the isolate.
+      expect(host.repairWarmup).toBeUndefined();
+      await vi.waitFor(() => expect(host.repairWarmup).toBeDefined());
+      const { agentModules, repairWarmup } = host;
+      expect(agentModules).toBeDefined();
+      expect(host.agent).toBeUndefined();
+      expect(checkCoordinatorAndFenceDispatch).not.toHaveBeenCalled();
 
-        preparing.reject(new Error("Synthetic service preparation failure"));
-        await expect(repairWarmup).resolves.toBeUndefined();
-        await expect(
-          instance.dispatch(fromPartial({}), claim("dispatch")),
-        ).resolves.toEqual({
-          accepted: false,
-        });
-        expect(checkCoordinatorAndFenceDispatch).toHaveBeenCalledTimes(1);
-        expect(prepareRepair).toHaveBeenCalledTimes(1);
-        expect(host.agentModules).toBe(agentModules);
-        expect(host.repairWarmup).toBe(repairWarmup);
-      } finally {
-        preparing.resolve();
-        Reflect.deleteProperty(state, "exports");
-      }
+      await expect(repairWarmup).resolves.toBeUndefined();
+      await expect(
+        instance.dispatch(fromPartial({}), claim("dispatch")),
+      ).resolves.toEqual({ accepted: false });
+      expect(checkCoordinatorAndFenceDispatch).toHaveBeenCalledTimes(1);
+      expect(host.agentModules).toBe(agentModules);
+      expect(host.repairWarmup).toBe(repairWarmup);
     });
   });
 
