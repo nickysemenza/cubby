@@ -327,7 +327,7 @@ describe("public Product research", () => {
       citationFailure: "identity",
     });
     expect(complete).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ result }),
+      expect.objectContaining({ result, disputedFields: ["brand"] }),
       undefined,
     );
     expect(fetcher).toHaveBeenCalledTimes(2);
