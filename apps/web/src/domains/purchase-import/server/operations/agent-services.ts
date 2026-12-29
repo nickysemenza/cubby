@@ -79,13 +79,7 @@ import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
-import { recordMailAttempt } from "../repo/mail-attempts";
 import { assertMailRunMembership } from "../repo/mail-run-membership";
-import {
-  loadReceiptRepairHandoff,
-  matchesReceiptRepairRef,
-  receiptRepairRefused,
-} from "../repo/receipt-repair-handoff";
 import {
   assertRetirableLegacySession,
   coordinatorRetired,
@@ -114,6 +108,11 @@ async function loadMcpIngress() {
     import("~/server/mcp/http-handler"),
   ]);
   return { unauthorizedResponse, handleMcpHttpRequest, serveMcpWithPrincipal };
+}
+
+function loadMailClaimAuthorization() {
+  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- receipt handoff authorization is only needed when claiming Mail work.
+  return import("../repo/receipt-repair-handoff");
 }
 
 /** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
@@ -802,13 +801,22 @@ export function runServicesFor(
 
     mailAttempt: (input) => {
       const parsed = mailAttemptInput.parse(input);
-      return withAgentDatabase(async (db) =>
-        recordMailAttempt(db, runId, parsed),
-      );
+      return withAgentDatabase(async (db) => {
+        const { recordMailAttempt } =
+          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load Mail attempt handling only when recording one.
+          await import("../repo/mail-attempts");
+        return recordMailAttempt(db, runId, parsed);
+      });
     },
     claimNextWork: (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
       return withAgentDatabase(async (db, service, operation, scope) => {
+        const purpose = agentImportRunPurpose.parse(scope.public.purpose);
+        // Load before the lease can complete, so a load failure leaves new work retryable.
+        const mailAuthorization =
+          purpose === "mail_import"
+            ? await loadMailClaimAuthorization()
+            : undefined;
         const result = await operation.executeLeasedOperation(
           db,
           {
@@ -818,7 +826,6 @@ export function runServicesFor(
             payload: { runId, ...ref },
           },
           async () => {
-            const purpose = agentImportRunPurpose.parse(scope.public.purpose);
             // Load the claim implementation only for the Run that uses it.
             switch (purpose) {
               case "mail_import": {
@@ -854,7 +861,12 @@ export function runServicesFor(
         );
         // A leased operation can replay a previously disclosed original.
         // Check the current authorization even on that path.
-        if (result?.kind === "email")
+        if (result?.kind === "email") {
+          const {
+            loadReceiptRepairHandoff,
+            matchesReceiptRepairRef,
+            receiptRepairRefused,
+          } = mailAuthorization ?? (await loadMailClaimAuthorization());
           await withTransactionDatabase(db, async (tx) => {
             const repair = await loadReceiptRepairHandoff(tx, runId);
             if (!repair) return;
@@ -871,6 +883,7 @@ export function runServicesFor(
               repair.original.orderMailId,
             );
           });
+        }
         return result;
       });
     },
