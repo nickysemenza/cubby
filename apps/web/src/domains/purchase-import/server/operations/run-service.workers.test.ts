@@ -29,10 +29,9 @@ const fromCoordinator = <T>(work: (stub: RunServiceRpc) => Promise<T>) =>
     (_instance, state) => work(runServiceStub(state)),
   );
 
-it("prepares repair services over loopback without a Run or database", async () => {
-  await expect(
-    fromCoordinator((stub) => stub.prepareRepair()),
-  ).resolves.toBeUndefined();
+it("warms repair services in the caller without a Run or database", async () => {
+  const { prepareRepairServices } = await import("./run-service-executor");
+  await expect(prepareRepairServices()).resolves.toBeUndefined();
 });
 
 it.each([

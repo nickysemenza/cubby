@@ -83,8 +83,11 @@ export function withRemoteRunServices(
   claim: () => { token: string; generation: string } | undefined,
   /** Counts a call about to start. A refused one runs here and is never sent. */
   sendsOut: () => boolean,
-  /** An answer was lost, so its call's outcome is unknown. */
-  lost?: () => void,
+  /** Capture the route to clear if this call loses its answer. */
+  onLost?: (sent: {
+    token: string;
+    generation: string;
+  }) => (() => void) | undefined,
 ): RunServices {
   const call = async (
     method: RemoteRunService,
@@ -108,6 +111,7 @@ export function withRemoteRunServices(
     };
     signal?.addEventListener("abort", abort, { once: true });
     try {
+      const lost = onLost?.(sent);
       return await answered(
         runId,
         method,

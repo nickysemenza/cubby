@@ -2123,8 +2123,8 @@ has not moved. The executing isolate is also near the limit, so watch its own
 resets. Then compare coordinator memory and resets with the baseline.
 
 **First-turn startup.** Five isolated repair Runs first logged `model.send`
-11.7–18.8 seconds after `startedAt`. Cold coordinators now start loading the
-service modules before checking their dispatch claim. Compare `service.prepare.ready`,
+11.7–18.8 seconds after `startedAt`. Cold coordinators start loading their
+own modules before checking the dispatch claim. Compare `service.prepare.ready`,
 `service.start`, and queue-to-`model.send` latency on cold Runs, checking isolate
 reuse and peak memory.
 
@@ -2135,20 +2135,17 @@ count. In sampled production logs, no request covered two pages. A page that
 often switches keeps the old memory risk, so watch for
 `run service calls stay in the coordinator`.
 
-**Service calls next to the database.** Placement applies to `fetch` on the
-default entrypoint. RPC methods and named entrypoints run where their caller
-is, so calls sent by a coordinator ran in its data center, where a small
-statement took 45 to 75 ms against 13 ms in placed work. The placed step that
-starts a page now lends the coordinator a callback, and the calls run from
-there. It lasts for that `dispatch` or `work` RPC and its claim. One placed
-request starts at most 16 calls, a guess at a safe share of the 32. Later ones,
-and those after a lost answer, run near the coordinator as before.
+**Service calls next to the database.** A placed step lends the coordinator a
+callback for the same claim through dispatch and the first page, so startup
+authorization, scope and repair reads run near Postgres. A Run's first placed
+step also warms the repair executor. Each placed request can start up to 16
+service calls. Later calls, and those after a lost answer, run near the
+coordinator until a new page lends its own callback.
 
 **Proof gap.** On live Runs compare `db.SELECT` time under `PurchaseRunServices`
 with placed work, and `service.start` to `model.send` with the 5.2-second
-median. The executor may share an isolate with other placed work, so watch that
-memory. `prepareRepair` still warms the coordinator's data center, so time a
-cold first call on its own.
+median. The executor may share an isolate with other placed work, so watch its
+memory and time a cold first call on its own.
 
 ### Saved receipt links and Product variants
 

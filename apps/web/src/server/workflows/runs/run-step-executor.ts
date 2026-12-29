@@ -597,6 +597,19 @@ async function executeCoordinatorStep(
       };
     }
 
+    const callService = getPlacedRunServiceCall();
+    if (
+      purpose === "purchase_repair" &&
+      callService &&
+      row.coordinatorStartedAt === null
+    ) {
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only the first placed repair step warms the repair executor graph (#5075).
+      void import("~/domains/purchase-import/server/operations/run-service-executor")
+        .then(({ prepareRepairServices }) => prepareRepairServices())
+        .catch(() => {
+          // SILENT: the first call loads the same modules if warm-up fails.
+        });
+    }
     const generation = row.dispatchEventId;
     const hostedClaim: PurchaseCoordinatorClaim = {
       mode: "run_actor",
@@ -618,7 +631,6 @@ async function executeCoordinatorStep(
       hostedClaim,
     );
 
-    const callService = getPlacedRunServiceCall();
     let outcome: CoordinatorPage;
     try {
       if (row.coordinatorStartedAt === null) {

@@ -14,7 +14,7 @@ import {
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { openPiSessionStore } from "agents/harness/pi";
-import { runInDurableObject } from "cloudflare:test";
+import { runInDurableObject, SELF } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
@@ -539,9 +539,11 @@ describe("coordinator idle settlement", () => {
     agentServices?: Promise<unknown>;
     settledRepairSignals: () => Promise<unknown>;
     sendsOut: () => boolean;
+    pageCalls: number;
     claimToken?: string;
     claimGeneration?: string;
     placedService?: { call: RunServiceCall };
+    dropClaim: (token: string) => void;
     remoteServices: (local: RunServices) => RunServices;
     turns: {
       page?: AbortController;
@@ -692,53 +694,37 @@ describe("coordinator idle settlement", () => {
     };
   }
 
-  it("warms a member's repair once across start and dispatch, even if service preparation fails", async () => {
+  it("warms the coordinator modules once across repair start and dispatch", async () => {
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(crypto.randomUUID(), "purchase_repair"),
     );
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInDurableObject(stub, async (instance) => {
       const host = instance as HostInternals & {
         repairWarmup?: Promise<void>;
         agentModules?: Promise<unknown>;
       };
-      const preparing = Promise.withResolvers<void>();
-      const prepareRepair = vi.fn(() => preparing.promise);
-      Object.defineProperty(state, "exports", {
-        configurable: true,
-        value: { PurchaseRunServices: { prepareRepair } },
-      });
       const checkCoordinatorAndFenceDispatch = vi.fn(async () => ({
         retired: true,
       }));
       host.agentServices = Promise.resolve({
         checkCoordinatorAndFenceDispatch,
       });
-      try {
-        await instance.startNow();
-        // The first step leaves before module loading can block the isolate.
-        expect(host.repairWarmup).toBeUndefined();
-        await vi.waitFor(() => expect(host.repairWarmup).toBeDefined());
-        const { agentModules, repairWarmup } = host;
-        expect(agentModules).toBeDefined();
-        expect(repairWarmup).toBeDefined();
-        expect(host.agent).toBeUndefined();
-        expect(checkCoordinatorAndFenceDispatch).not.toHaveBeenCalled();
+      await instance.startNow();
+      // The first step leaves before module loading can block the isolate.
+      expect(host.repairWarmup).toBeUndefined();
+      await vi.waitFor(() => expect(host.repairWarmup).toBeDefined());
+      const { agentModules, repairWarmup } = host;
+      expect(agentModules).toBeDefined();
+      expect(host.agent).toBeUndefined();
+      expect(checkCoordinatorAndFenceDispatch).not.toHaveBeenCalled();
 
-        preparing.reject(new Error("Synthetic service preparation failure"));
-        await expect(repairWarmup).resolves.toBeUndefined();
-        await expect(
-          instance.dispatch(fromPartial({}), claim("dispatch")),
-        ).resolves.toEqual({
-          accepted: false,
-        });
-        expect(checkCoordinatorAndFenceDispatch).toHaveBeenCalledTimes(1);
-        expect(prepareRepair).toHaveBeenCalledTimes(1);
-        expect(host.agentModules).toBe(agentModules);
-        expect(host.repairWarmup).toBe(repairWarmup);
-      } finally {
-        preparing.resolve();
-        Reflect.deleteProperty(state, "exports");
-      }
+      await expect(repairWarmup).resolves.toBeUndefined();
+      await expect(
+        instance.dispatch(fromPartial({}), claim("dispatch")),
+      ).resolves.toEqual({ accepted: false });
+      expect(checkCoordinatorAndFenceDispatch).toHaveBeenCalledTimes(1);
+      expect(host.agentModules).toBe(agentModules);
+      expect(host.repairWarmup).toBe(repairWarmup);
     });
   });
 
@@ -793,86 +779,204 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("scopes the RPC callback to admitted work or dispatch and the matching claim", async () => {
+  it("keeps the dispatch route until work is admitted, answers its pending call, and fences it by claim", async () => {
     const runId = crypto.randomUUID();
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(runId, "mail_import"),
     );
-    const loopback: string[] = [];
-    let mountedHost: HostInternals | undefined;
+    const sent: string[] = [];
+    let read!: RunServices["claimNextWork"];
+    let host!: HostInternals;
+    let kept: RunServiceCall | undefined;
+    const receipt = { operationId: "synthetic-read" };
+    let pending: Promise<unknown> | undefined;
     await runInDurableObject(stub, async (instance, state) => {
-      const resume = Promise.withResolvers<void>();
-      let parked: Promise<void>;
-      const { host } = await mountTestSettlementHost(state, instance, {
+      ({ host } = await mountTestSettlementHost(state, instance, {
         runId,
         operationId: "mail-op-callback",
         reconcileSettledRun: vi.fn(),
         pending: () => true,
         onWaitUntilParked: async () => {
-          if (host.claimToken === "mismatch") {
-            // Like a Pi turn parked by an earlier page, the continuation
-            // was registered under dispatch and now runs under work.
-            resume.resolve();
-            await parked;
-            host.claimGeneration = "other-generation";
-            await read();
-            host.claimGeneration = GENERATION;
-            host.claimToken = "other-token";
-            await read();
-            host.claimToken = "mismatch";
-          } else {
-            await read();
-          }
-          if (host.claimToken === "throws") throw new Error("Synthetic page");
+          await expect(async () => await kept!(...probe)).rejects.toThrow(
+            /disposed/i,
+          );
+          expect(sent).toHaveLength(4);
+          await pending;
+          await read(receipt);
         },
-      });
+      }));
+      host.settledRepairSignals = async () => ({});
+      read = host.remoteServices(fromPartial({})).claimNextWork;
       Object.defineProperty(state, "exports", {
-        configurable: true,
         value: {
           PurchaseRunServices: {
             call: async (turn: Parameters<RunServiceCall>[0]) => {
-              loopback.push(turn.token);
+              sent.push(`loopback:${turn.token}`);
               return { ok: true, value: null };
             },
           },
         },
       });
-      mountedHost = host;
-      host.settledRepairSignals = async () => ({});
-      // Cache the service client before any claim, as a living agent would.
-      const services = host.remoteServices(fromPartial({}));
-      async function read() {
-        await services.claimNextWork({ operationId: "synthetic-read" });
-      }
       (await host.agent!).dispatch = async () => {
-        parked = resume.promise.then(read);
-        await read();
+        kept = host.placedService?.call;
         return { accepted: true };
       };
     });
+    const probe: Parameters<RunServiceCall> = [
+      { ...claim("dispatch"), runId, callerIsolateId: "synthetic" },
+      "claimNextWork",
+      [receipt],
+      { holds: async () => true, canceled: async () => null },
+    ];
+    const callback =
+      (route: string): RunServiceCall =>
+      async (turn, _method, _args, caller) => {
+        expect(await caller.holds()).toBe(true);
+        sent.push(`${route}:${turn.token}`);
+        // Still unanswered when work() replaces the route.
+        if (sent.length === 4)
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        return { ok: true, value: null };
+      };
 
-    const placed: string[] = [];
-    const callback: RunServiceCall = async (turn, _method, _args, caller) => {
-      expect(await caller.holds()).toBe(true);
-      placed.push(turn.token);
-      return { ok: true, value: null };
-    };
-    await stub.dispatch(fromPartial({}), claim("dispatch"), callback);
-    expect(mountedHost?.placedService).toBeUndefined();
-    await stub.work(claim("without"));
-    await stub.work(claim("mismatch"), callback);
-    expect(mountedHost?.placedService).toBeUndefined();
-    await runInDurableObject(stub, async (instance) => {
-      await expect(instance.work(claim("throws"), callback)).rejects.toThrow(
-        "Synthetic page",
-      );
+    await stub.dispatch(
+      fromPartial({}),
+      claim("dispatch"),
+      callback("dispatch"),
+    );
+    await runInDurableObject(stub, async () => {
+      await read(receipt);
+      host.claimGeneration = "other-generation";
+      await read(receipt);
+      host.claimGeneration = GENERATION;
+      host.claimToken = "other-token";
+      await read(receipt);
+      host.claimToken = "dispatch";
+      host.agentServices = Promise.resolve({
+        ...((await host.agentServices) as object),
+        checkCoordinatorAndFenceDispatch: async () => {
+          pending = read(receipt);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { retired: false };
+        },
+      });
     });
-    expect(mountedHost?.placedService).toBeUndefined();
-    expect(placed).toEqual(["dispatch", "mismatch", "throws"]);
-    expect(loopback).toEqual(["without", "mismatch", "other-token"]);
+    await stub.work(claim("dispatch"), callback("work"));
+    expect(host.pageCalls).toBe(5);
+    expect(sent).toEqual([
+      "dispatch:dispatch",
+      "loopback:dispatch",
+      "loopback:other-token",
+      "dispatch:dispatch",
+      "work:dispatch",
+    ]);
+    expect(host.placedService).toBeUndefined();
     await runInDurableObject(stub, (_instance, state) =>
       state.storage.deleteAlarm(),
     );
+  });
+
+  it.each(["dropped", "rejected", "failed", "retired"])(
+    "releases the retained dispatch stub when %s",
+    async (outcome) => {
+      const runId = crypto.randomUUID();
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+      let kept: RunServiceCall | undefined;
+      let host: HostInternals;
+      await runInDurableObject(stub, (instance) => {
+        host = instance;
+        host.agentServices = Promise.resolve({
+          checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+          runServicesFor: () => ({
+            authorizeRetirement: async () => ({ current: false }),
+          }),
+        });
+        host.agent = Promise.resolve(
+          fromPartial({
+            __unsafe_ensureInitialized: async () => {},
+            working: async () => true,
+            flushTracing: async () => {},
+            dispatch: async () => {
+              kept = host.placedService?.call;
+              if (outcome === "failed")
+                throw new Error("Synthetic dispatch failure");
+              return { accepted: outcome !== "rejected" };
+            },
+          }),
+        );
+      });
+      const dispatch = stub.dispatch(
+        fromPartial({}),
+        claim("dispatch"),
+        async () => ({
+          ok: true,
+          value: null,
+        }),
+      );
+      expect(
+        await dispatch.then(
+          (result: { accepted: boolean }) => result,
+          (error: Error) => error.message,
+        ),
+      ).toEqual(
+        outcome === "failed"
+          ? "Synthetic dispatch failure"
+          : { accepted: outcome !== "rejected" },
+      );
+      if (outcome === "retired") await stub.retire();
+      await runInDurableObject(stub, async (_instance, state) => {
+        if (outcome === "dropped") host.dropClaim("dispatch");
+        expect(host.placedService).toBeUndefined();
+        await expect(
+          async () =>
+            await kept!(
+              { ...claim("dispatch"), runId, callerIsolateId: "synthetic" },
+              "claimNextWork",
+              [],
+              { holds: async () => true, canceled: async () => null },
+            ),
+        ).rejects.toThrow(/disposed/i);
+        await state.storage.deleteAlarm();
+      });
+    },
+  );
+
+  it("reports one lost answer when the placed request ends and loops back only on repeat", async () => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+    const loopback = vi.fn(async () => ({ ok: true, value: null }));
+    let services!: RunServices;
+    await runInDurableObject(stub, (instance, state) => {
+      const host = instance as unknown as HostInternals;
+      services = host.remoteServices(fromPartial({}));
+      host.agentServices = Promise.resolve({
+        checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+      });
+      host.agent = Promise.resolve(
+        fromPartial({
+          __unsafe_ensureInitialized: async () => {},
+          flushTracing: async () => {},
+          dispatch: async () => ({ accepted: true }),
+        }),
+      );
+      Object.defineProperty(state, "exports", {
+        value: { PurchaseRunServices: { call: loopback } },
+      });
+    });
+    expect(
+      (await SELF.fetch(`https://${runId}/dispatch-and-exit`)).status,
+    ).toBe(204);
+    await runInDurableObject(stub, async () => {
+      const read = () => services.claimNextWork({ operationId: "same" });
+      await expect(read()).rejects.toThrow("outcome is unknown");
+      expect(loopback).not.toHaveBeenCalled();
+      await expect(read()).resolves.toBeNull();
+      expect(loopback).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("keeps the running RPC callback through a busy reply and drops it only for the next call after a lost answer", async () => {
