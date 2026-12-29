@@ -542,17 +542,11 @@ export async function captureSourceRevisionFence(
     };
   }
   const trackDrainXmin = options.trackDrainXmin === true;
-  const tableComputes = contributingTables.map(tableDirtyCompute);
-  const tableComputeSet = new Set(tableComputes);
+  const tableComputeSet = new Set(contributingTables.map(tableDirtyCompute));
   const relevantCapturedRows = capturedRows.filter((row) =>
     tableComputeSet.has(row.compute),
   );
-  const computes = [
-    ...new Set([
-      ...tableComputes,
-      ...relevantCapturedRows.map((row) => row.compute),
-    ]),
-  ].sort();
+  const computes = [...tableComputeSet].sort();
   if (!computes.length) {
     return {
       mode,
