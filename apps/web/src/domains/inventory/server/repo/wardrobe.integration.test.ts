@@ -2,6 +2,7 @@ import { buildActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { testUserId } from "@cubby/schemas/testing";
 import {
+  deleteWardrobeLookInput,
   saveWardrobeLookInput,
   styleWardrobeInput,
 } from "@cubby/schemas/wardrobe";
@@ -194,18 +195,42 @@ describe("authored wardrobe looks and styling", () => {
     expect(
       await undoWardrobe(ctx.db, ctx.actor, { undoToken: edited.undoToken }),
     ).toEqual({ undone: true });
-    const deleted = await deleteWardrobeLook(ctx.db, ctx.actor, {
+    const deleteRequest = deleteWardrobeLookInput.parse({
+      actionId: crypto.randomUUID(),
       id: saved.look.id,
     });
+    await expect(
+      deleteWardrobeLook(ctx.db, ctx.actor, {
+        ...deleteRequest,
+        actionId: firstDraft.actionId,
+      }),
+    ).rejects.toThrow(/action ID/);
+    const [deleted, replayedDelete] = await Promise.all([
+      deleteWardrobeLook(ctx.db, ctx.actor, deleteRequest),
+      deleteWardrobeLook(ctx.db, ctx.actor, deleteRequest),
+    ]);
+    expect(deleted).toEqual({ undoToken: deleteRequest.actionId });
+    expect(replayedDelete).toEqual(deleted);
+    const { undoToken } = replayedDelete;
+    if (!undoToken) throw new Error("Expected an undo token for the deletion.");
     expect((await readWardrobeLooks(ctx.db, ctx.actor, {})).looks).toEqual([]);
-    expect(
-      await undoWardrobe(ctx.db, ctx.actor, { undoToken: deleted.undoToken }),
-    ).toEqual({ undone: true });
+    await expect(
+      deleteWardrobeLook(ctx.db, other, deleteRequest),
+    ).rejects.toThrow(/no longer available/);
+    expect(await undoWardrobe(ctx.db, ctx.actor, { undoToken })).toEqual({
+      undone: true,
+    });
+    expect(await deleteWardrobeLook(ctx.db, ctx.actor, deleteRequest)).toEqual(
+      deleted,
+    );
     const restored = (await readWardrobeLooks(ctx.db, ctx.actor, {})).looks[0];
     expect(restored?.id).toBe(saved.look.id);
     expect(restored?.pieces.map(({ productId }) => productId).sort()).toEqual(
       [shirt.shortcode, coat.shortcode].sort(),
     );
+    expect(await undoWardrobe(ctx.db, ctx.actor, { undoToken })).toEqual({
+      undone: false,
+    });
   });
 
   it("refuses generic writes, media changes, and attribution changes through merge or login reassignment", async () => {
@@ -292,7 +317,10 @@ describe("authored wardrobe looks and styling", () => {
       ctx.actor,
     );
     await expect(
-      deleteWardrobeLook(ctx.db, other, { id: saved.look.id }),
+      deleteWardrobeLook(ctx.db, other, {
+        actionId: crypto.randomUUID(),
+        id: saved.look.id,
+      }),
     ).rejects.toThrow(/original author/);
     expect((await readWardrobeLooks(ctx.db, other, {})).looks[0]?.canEdit).toBe(
       false,
@@ -348,8 +376,11 @@ describe("authored wardrobe looks and styling", () => {
       expect(promoted?.status).toBe("UPLOADED");
       expect(storage.objects.get(promoted?.key ?? "")).toEqual(ONE_PIXEL_PNG);
       const { undoToken } = await deleteWardrobeLook(ctx.db, ctx.actor, {
+        actionId: crypto.randomUUID(),
         id: saved.look.id,
       });
+      if (!undoToken)
+        throw new Error("Expected an undo token for the deletion.");
       await expect(deleteImages(ctx.db, [pending.id])).rejects.toThrow(/look/);
       expect(await undoWardrobe(ctx.db, ctx.actor, { undoToken })).toEqual({
         undone: true,

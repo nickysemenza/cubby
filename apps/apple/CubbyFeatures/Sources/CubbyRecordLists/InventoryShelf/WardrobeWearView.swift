@@ -87,7 +87,7 @@
 
         private func log() async {
             guard !isWorking, !selected.isEmpty else { return }
-            let action = pending ?? WardrobeWearAction(productIDs: Array(selected))
+            let action = WardrobeWearAction(productIDs: Array(selected), retrying: pending)
             pending = action
             isWorking = true
             failure = nil
@@ -126,6 +126,7 @@
     struct WardrobeGarmentActions: View {
         @Environment(AppModel.self) private var app
         @State private var fitHistory: WardrobeFitsOut?
+        @State private var pendingFit: WardrobeWriteAttempt<WardrobeFitIntent>?
         @State private var fitUndo: String?
         @State private var notice: String?
         @State private var failure: String?
@@ -220,12 +221,17 @@
                             DiagnosticMessage(diagnostic: .from(message: failure))
                         }
                     }
+                    if let pendingFit, pendingFit.intent.productID == item.productId, !isWorking {
+                        Button("Retry fit change") { Task { await setFit(pendingFit.intent.verdict) } }
+                            .frame(minHeight: CubbyTokens.touchTarget)
+                    }
                 }
                 .padding(CubbyTokens.Space.md)
                 .background(CubbyTokens.surface, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
             }
             .task(id: item.productId) {
                 fitHistory = nil
+                if pendingFit?.intent.productID != item.productId { pendingFit = nil }
                 fitUndo = nil
                 notice = nil
                 await load()
@@ -253,17 +259,25 @@
 
         private func setFit(_ verdict: ProductFitVerdict?) async {
             guard !isWorking else { return }
+            let intent = WardrobeFitIntent(productID: item.productId, verdict: verdict)
+            let action = WardrobeWriteAttempt(intent, retrying: pendingFit)
+            pendingFit = action
             isWorking = true
             failure = nil
             defer { isWorking = false }
             do {
                 let result = try await app.client.setProductFit(
-                    .init(productId: item.productId, verdict: verdict))
+                    .init(
+                        actionId: action.id, productId: action.intent.productID,
+                        verdict: action.intent.verdict))
+                app.recordEntityMutation(keys: [.product])
+                guard pendingFit?.id == action.id else { return }
+                pendingFit = nil
                 fitUndo = result.undoToken
                 notice = verdict == nil ? "Fit cleared" : "Fit recorded"
-                app.recordEntityMutation(keys: [.product])
                 await load()
             } catch {
+                guard pendingFit?.id == action.id else { return }
                 failure = error.userMessage
             }
         }

@@ -45,6 +45,7 @@ export const wardrobeFitsOut = z.object({
   viewerMemberId: memberId.nullable(),
 });
 export const setProductFitInput = z.strictObject({
+  actionId: z.uuid(),
   productId: productShortcode,
   verdict: productFitVerdict.nullable(),
 });
@@ -131,7 +132,10 @@ export const saveWardrobeLookOut = z.object({
   look: wardrobeLook,
   undoToken: undoToken.nullable(),
 });
-export const deleteWardrobeLookInput = z.strictObject({ id: lookId });
+export const deleteWardrobeLookInput = z.strictObject({
+  actionId: z.uuid(),
+  id: lookId,
+});
 export const deleteWardrobeLookOut = z.object({
   undoToken: undoToken.nullable(),
 });

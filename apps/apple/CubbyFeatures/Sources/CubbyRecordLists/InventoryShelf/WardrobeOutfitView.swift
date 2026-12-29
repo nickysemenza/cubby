@@ -533,26 +533,15 @@
             }
         }
 
-        private func checkAvailability(of productIDs: [String]) async throws {
-            let latest = try await readCloset()
-            let available = Set(latest.filter { $0.availableQuantity >= 1 }.map(\.productId))
-            guard Set(productIDs).isSubset(of: available) else {
-                closet = .ready(latest)
-                resetToLocal()
-                throw WardrobeError.pieceUnavailable
-            }
-        }
-
+        // The server can replay both writes before checking current stock.
         private func save(_ draft: WardrobeLookDraft) async throws {
             guard let onSave else { return }
-            try await checkAvailability(of: draft.productIDs)
             try await onSave(draft)
             notice = "Saved \(draft.name) to Looks."
         }
 
         private func recordWear(_ productIDs: [String]) async throws {
             guard let onWear else { return }
-            try await checkAvailability(of: productIDs)
             let receipt = try await onWear(productIDs)
             let count = receipt.recordedProductIDs.count
             wearUndo = count > 0 && onUndoWear != nil && receipt.undoToken != nil ? receipt : nil
@@ -619,13 +608,11 @@
         }
 
         private enum WardrobeError: LocalizedError {
-            case previewUnavailable, pieceUnavailable
+            case previewUnavailable
 
             var errorDescription: String? {
                 switch self {
                 case .previewUnavailable: "The closet changed. Refresh it and preview the request again."
-                case .pieceUnavailable:
-                    "A selected piece is unavailable. Go back to choose from the refreshed pairings."
                 }
             }
         }

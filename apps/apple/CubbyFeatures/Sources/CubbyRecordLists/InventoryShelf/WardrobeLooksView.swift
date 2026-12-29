@@ -17,9 +17,7 @@
                 if let looks, !looks.isEmpty {
                     Section("Visible to the household") {
                         ForEach(looks, id: \.id) { look in
-                            NavigationLink {
-                                WardrobeLookDetail(look: look)
-                            } label: {
+                            NavigationLink(value: look) {
                                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                                     Text(look.name).font(.headline)
                                     Label(look.authorName, icon: .person)
@@ -50,6 +48,9 @@
                 }
             }
             .navigationTitle("Looks")
+            .navigationDestination(for: WardrobeLook.self) { look in
+                WardrobeLookDetail(look: look)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Cubby", systemImage: CubbyIcon.back.systemName, action: onReturn)
@@ -84,6 +85,7 @@
         @State private var isLogging = false
         @State private var isWorking = false
         @State private var isDeleted = false
+        @State private var pendingRemoval: WardrobeWriteAttempt<String>?
         @State private var removalUndo: String?
         @State private var editUndo: String?
         @State private var failure: String?
@@ -148,12 +150,19 @@
                     if look.canEdit, look.pieces.contains(where: \.available) {
                         Button("Wore today", systemImage: CubbyIcon.check.systemName) { isLogging = true }
                     }
-                    if look.canEdit {
+                    if look.canEdit, pendingRemoval == nil {
                         Button("Remove look", role: .destructive) { confirmDelete = true }
                             .disabled(isWorking)
                     }
                 }
                 if let failure { DiagnosticMessage(diagnostic: .from(message: failure)) }
+                // A refresh can see the removal before the original response reaches this view.
+                if pendingRemoval != nil {
+                    Button(isWorking ? "Removing look…" : "Retry removing look", role: .destructive) {
+                        Task { await remove() }
+                    }
+                    .disabled(isWorking)
+                }
             }
             .navigationTitle(look.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -231,11 +240,15 @@
 
         private func remove() async {
             guard !isWorking else { return }
+            let action = WardrobeWriteAttempt(look.id, retrying: pendingRemoval)
+            pendingRemoval = action
             isWorking = true
             failure = nil
             defer { isWorking = false }
             do {
-                let result = try await app.client.deleteWardrobeLook(.init(id: look.id))
+                let result = try await app.client.deleteWardrobeLook(
+                    .init(actionId: action.id, id: action.intent))
+                pendingRemoval = nil
                 removalUndo = result.undoToken
                 isDeleted = true
                 app.recordEntityMutation(keys: [.inventorySet])

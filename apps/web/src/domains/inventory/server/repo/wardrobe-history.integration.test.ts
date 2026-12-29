@@ -11,7 +11,10 @@ import {
   rankingLogExperienceInput,
 } from "@cubby/schemas/ranking";
 import { testUserId } from "@cubby/schemas/testing";
-import { logProductUseInput } from "@cubby/schemas/wardrobe";
+import {
+  logProductUseInput,
+  setProductFitInput,
+} from "@cubby/schemas/wardrobe";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -161,18 +164,47 @@ describe("wardrobe history", () => {
     await stock(shirt.id, second.id);
     await stock(otherSize.id, second.id);
 
-    const input = { productId: shirt.shortcode, verdict: "fits" } as const;
-    const original = await setWardrobeProductFit(ctx.db, ctx.actor, input);
+    const input = setProductFitInput.parse({
+      actionId: crypto.randomUUID(),
+      productId: shirt.shortcode,
+      verdict: "fits",
+    });
+    const [original, replayed] = await Promise.all([
+      setWardrobeProductFit(ctx.db, ctx.actor, input),
+      setWardrobeProductFit(ctx.db, ctx.actor, input),
+    ]);
+    expect(original.undoToken).toBe(input.actionId);
+    expect(replayed).toEqual(original);
     const other = await setWardrobeProductFit(ctx.db, secondActor, {
       ...input,
+      actionId: crypto.randomUUID(),
       verdict: "afterAlterations",
     });
-    expect(await setWardrobeProductFit(ctx.db, ctx.actor, input)).toEqual({
+    await expect(
+      setWardrobeProductFit(ctx.db, ctx.actor, {
+        ...input,
+        verdict: "tooLarge",
+      }),
+    ).rejects.toThrow(/action ID/);
+    await expect(
+      logWardrobeProductUse(ctx.db, ctx.actor, {
+        ...wearRequest(shirt.shortcode),
+        actionId: input.actionId,
+      }),
+    ).rejects.toThrow(/action ID/);
+    const noChangeInput = { ...input, actionId: crypto.randomUUID() };
+    const noChange = await setWardrobeProductFit(
+      ctx.db,
+      ctx.actor,
+      noChangeInput,
+    );
+    expect(noChange).toEqual({
       fit: original.fit,
       undoToken: null,
     });
     await expect(
       setWardrobeProductFit(ctx.db, ctx.actor, {
+        actionId: crypto.randomUUID(),
         productId: otherSize.shortcode,
         verdict: "fits",
       }),
@@ -215,10 +247,22 @@ describe("wardrobe history", () => {
       unconfirmed: [{ productId: otherSize.shortcode, verdict: null }],
     });
 
-    const cleared = await setWardrobeProductFit(ctx.db, ctx.actor, {
+    const clearInput = {
       ...input,
+      actionId: crypto.randomUUID(),
       verdict: null,
-    });
+    };
+    const cleared = await setWardrobeProductFit(ctx.db, ctx.actor, clearInput);
+    expect(cleared).toEqual({ fit: null, undoToken: clearInput.actionId });
+    expect(await setWardrobeProductFit(ctx.db, ctx.actor, clearInput)).toEqual(
+      cleared,
+    );
+    expect(await setWardrobeProductFit(ctx.db, ctx.actor, input)).toEqual(
+      original,
+    );
+    expect(
+      await setWardrobeProductFit(ctx.db, ctx.actor, noChangeInput),
+    ).toEqual(noChange);
     expect((await read()).fits).toMatchObject([
       {
         memberId: second.shortcode,
@@ -228,6 +272,7 @@ describe("wardrobe history", () => {
     ]);
     const changed = await setWardrobeProductFit(ctx.db, ctx.actor, {
       ...input,
+      actionId: crypto.randomUUID(),
       verdict: "tooSmall",
     });
     await expect(
@@ -250,10 +295,12 @@ describe("wardrobe history", () => {
     const shirt = await variant("Shirt");
     await stock(shirt.id, first.id);
     await stock(shirt.id, second.id);
-    const fit = await setWardrobeProductFit(ctx.db, ctx.actor, {
+    const fitInput = setProductFitInput.parse({
+      actionId: crypto.randomUUID(),
       productId: shirt.shortcode,
       verdict: "fits",
     });
+    const fit = await setWardrobeProductFit(ctx.db, ctx.actor, fitInput);
     const request = wearRequest(shirt.shortcode);
     const wear = await logWardrobeProductUse(ctx.db, ctx.actor, request);
     const secondWear = await logWardrobeProductUse(
@@ -278,10 +325,13 @@ describe("wardrobe history", () => {
     });
     await expect(
       setWardrobeProductFit(ctx.db, replacement, {
-        productId: shirt.shortcode,
+        ...fitInput,
         verdict: null,
       }),
     ).rejects.toThrow("Only the original author");
+    await expect(
+      setWardrobeProductFit(ctx.db, ctx.actor, fitInput),
+    ).rejects.toThrow("Link your login");
     await expect(
       undoWardrobe(ctx.db, ctx.actor, undoInput(wear)),
     ).rejects.toThrow("Link your login");
@@ -294,6 +344,14 @@ describe("wardrobe history", () => {
       recordedProductIds: [],
       undoToken: null,
     });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Reassigned Wearer",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    await expect(
+      setWardrobeProductFit(ctx.db, ctx.actor, fitInput),
+    ).rejects.toThrow(/action ID/);
     expect(await liveUses()).toMatchObject([
       {
         memberId: first.id,
@@ -347,6 +405,7 @@ describe("wardrobe history", () => {
       unconfirmed: [{ productId: scarf.shortcode, verdict: null }],
     });
     await setWardrobeProductFit(ctx.db, ctx.actor, {
+      actionId: crypto.randomUUID(),
       productId: scarf.shortcode,
       verdict: "fits",
     });
@@ -411,6 +470,7 @@ describe("wardrobe history", () => {
 
     for (const item of [rated, unrated]) {
       await setWardrobeProductFit(ctx.db, ctx.actor, {
+        actionId: crypto.randomUUID(),
         productId: item.shortcode,
         verdict: "fits",
       });
@@ -547,6 +607,7 @@ describe("wardrobe history", () => {
     const entry = await stock(coat.id, first.id, 2);
     await stock(coat.id, second.id);
     await setWardrobeProductFit(ctx.db, ctx.actor, {
+      actionId: crypto.randomUUID(),
       productId: coat.shortcode,
       verdict: "fits",
     });

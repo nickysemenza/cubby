@@ -95,10 +95,7 @@
         }
 
         private func wear(_ ids: [String]) async throws -> WardrobeWearReceipt {
-            let selection = WardrobeWearAction.selection(ids)
-            let action =
-                pendingWear.flatMap { $0.productIDs == selection ? $0 : nil }
-                ?? WardrobeWearAction(productIDs: selection)
+            let action = WardrobeWearAction(productIDs: ids, retrying: pendingWear)
             pendingWear = action
             let receipt = try await wardrobe.log(action)
             pendingWear = nil

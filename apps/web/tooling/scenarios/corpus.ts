@@ -1313,7 +1313,11 @@ async function seedConnectedHousehold(
     await setWardrobeProductFit(
       db,
       context.actorContext,
-      setProductFitInput.parse({ productId: fieldShirt, verdict: "fits" }),
+      setProductFitInput.parse({
+        actionId: crypto.randomUUID(),
+        productId: fieldShirt,
+        verdict: "fits",
+      }),
     );
     const tasksOffset =
       2 + 1 + clothing.length + seedProducts.length + HOUSEHOLD_SUPPLIES.length;

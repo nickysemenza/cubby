@@ -96,6 +96,26 @@ function receiptKey(actor: ActorContext, requestId: string) {
   );
 }
 
+async function readReceipt(
+  tx: DrizzleTransaction,
+  actor: ActorContext,
+  requestId: string,
+  fingerprint: string,
+) {
+  await advisoryXactLocks(tx, "wardrobe", [
+    `receipt/${actor.userId}/${requestId.toLowerCase()}`,
+  ]);
+  const [receipt] = await tx
+    .select()
+    .from(inventoryShelfWriteReceipt)
+    .where(receiptKey(actor, requestId));
+  if (receipt && receipt.fingerprint !== fingerprint)
+    throw wardrobeConflict(
+      "That action ID already belongs to a different change.",
+    );
+  return receipt;
+}
+
 async function writeReceipt(
   tx: DrizzleTransaction,
   actor: ActorContext,
@@ -171,9 +191,21 @@ export async function setWardrobeProductFit(
   actor: ActorContext,
   input: z.output<typeof wardrobe.setProductFitInput>,
 ) {
+  const { actionId, productId, verdict } = input;
   return withTransaction(db, async (tx) => {
     const member = await requireWardrobeMember(tx, actor);
-    const [variant] = await exactProducts(tx, [input.productId]);
+    const fingerprint = await sha256CanonicalJson(
+      jsonSnapshot.parse({
+        kind: "wardrobeFit",
+        memberId: member.id,
+        productId,
+        verdict,
+      }),
+    );
+    const receipt = await readReceipt(tx, actor, actionId, fingerprint);
+    if (receipt) return wardrobe.setProductFitOut.parse(receipt.result);
+
+    const [variant] = await exactProducts(tx, [productId]);
     if (!variant) throw stale();
     await advisoryXactLocks(tx, "wardrobe", [`fit/${member.id}/${variant.id}`]);
     const [current] = await tx
@@ -199,21 +231,23 @@ export async function setWardrobeProductFit(
         updatedAt,
         canEdit: true,
       });
-    if ((current?.verdict ?? null) === input.verdict)
-      return {
+    if ((current?.verdict ?? null) === verdict) {
+      const result = {
         fit: current ? readFit(current.verdict, current.updatedAt) : null,
         undoToken: null,
       };
-    if (!current && input.verdict)
-      await assertOwnStock(tx, member, [variant.id]);
+      await writeReceipt(tx, actor, actionId, fingerprint, result, null);
+      return result;
+    }
+    if (!current && verdict) await assertOwnStock(tx, member, [variant.id]);
     const [row] = current
       ? await tx
           .update(productFit)
           .set({
-            verdict: input.verdict ?? current.verdict,
+            verdict: verdict ?? current.verdict,
             updatedAt: now,
             revision,
-            deletedAt: input.verdict === null ? now : null,
+            deletedAt: verdict === null ? now : null,
           })
           .where(eq(productFit.id, current.id))
           .returning()
@@ -223,18 +257,17 @@ export async function setWardrobeProductFit(
             memberId: member.id,
             authorUserId: actor.userId,
             productId: variant.id,
-            verdict: wardrobe.productFitVerdict.parse(input.verdict),
+            verdict: wardrobe.productFitVerdict.parse(verdict),
             updatedAt: now,
             revision,
           })
           .returning();
     if (!row) throw stale();
-    const undoToken = crypto.randomUUID();
     const result = {
-      fit: input.verdict ? readFit(row.verdict, row.updatedAt) : null,
-      undoToken,
+      fit: verdict ? readFit(row.verdict, row.updatedAt) : null,
+      undoToken: actionId,
     };
-    await writeReceipt(tx, actor, undoToken, "wardrobeFit", result, {
+    await writeReceipt(tx, actor, actionId, fingerprint, result, {
       kind: "wardrobeFit",
       memberId: member.id,
       id: row.id,
@@ -249,7 +282,7 @@ export async function setWardrobeProductFit(
       entityId: variant.id,
       action: "update",
       changes: {
-        productFit: { from: current?.verdict ?? null, to: input.verdict },
+        productFit: { from: current?.verdict ?? null, to: verdict },
       },
     });
     await changes(tx);
@@ -272,21 +305,8 @@ export async function logWardrobeProductUse(
   );
   return withTransaction(db, async (tx) => {
     const member = await requireWardrobeMember(tx, actor);
-    await advisoryXactLocks(tx, "wardrobe", [
-      `receipt/${actor.userId}/${input.actionId}`,
-    ]);
-    const [receipt] = await tx
-      .select()
-      .from(inventoryShelfWriteReceipt)
-      .where(receiptKey(actor, input.actionId))
-      .for("update");
-    if (receipt) {
-      if (receipt.fingerprint !== fingerprint)
-        throw wardrobeConflict(
-          "That action ID already belongs to a different change.",
-        );
-      return wardrobe.logProductUseOut.parse(receipt.result);
-    }
+    const receipt = await readReceipt(tx, actor, input.actionId, fingerprint);
+    if (receipt) return wardrobe.logProductUseOut.parse(receipt.result);
     const products = await exactProducts(tx, codes);
     await assertOwnStock(
       tx,
@@ -423,15 +443,8 @@ export async function saveWardrobeLook(
     jsonSnapshot.parse({ kind: "wardrobeLook", ...input }),
   );
   const replay = async (tx: DrizzleTransaction, member: Member) => {
-    const [receipt] = await tx
-      .select()
-      .from(inventoryShelfWriteReceipt)
-      .where(receiptKey(actor, input.actionId));
+    const receipt = await readReceipt(tx, actor, input.actionId, fingerprint);
     if (!receipt) return null;
-    if (receipt.fingerprint !== fingerprint)
-      throw wardrobeConflict(
-        "That action ID already belongs to a different change.",
-      );
     const result = wardrobe.saveWardrobeLookOut.parse(receipt.result);
     if (result.look.authorMemberId !== member.shortcode) throw authored();
     return result;
@@ -439,9 +452,6 @@ export async function saveWardrobeLook(
   const preflight = (checkImage: boolean) =>
     withTransaction(db, async (tx) => {
       const member = await requireWardrobeMember(tx, actor);
-      await advisoryXactLocks(tx, "wardrobe", [
-        `receipt/${actor.userId}/${input.actionId}`,
-      ]);
       const result = await replay(tx, member);
       if (!result && checkImage && imageCode) {
         if (input.id)
@@ -467,9 +477,6 @@ export async function saveWardrobeLook(
         withTransaction(db, async (tx) => {
           const txDb = databaseForTransaction(tx);
           const member = await requireWardrobeMember(tx, actor);
-          await advisoryXactLocks(tx, "wardrobe", [
-            `receipt/${actor.userId}/${input.actionId}`,
-          ]);
           const prior = await replay(tx, member);
           if (prior) return prior;
           const existing = input.id
@@ -590,13 +597,24 @@ export async function deleteWardrobeLook(
   actor: ActorContext,
   input: z.output<typeof wardrobe.deleteWardrobeLookInput>,
 ) {
+  const { actionId, id: lookId } = input;
   return withTransaction(db, async (tx) => {
     const member = await requireWardrobeMember(tx, actor);
+    const fingerprint = await sha256CanonicalJson(
+      jsonSnapshot.parse({
+        kind: "wardrobeLookDelete",
+        memberId: member.id,
+        lookId,
+      }),
+    );
+    const receipt = await readReceipt(tx, actor, actionId, fingerprint);
+    if (receipt) return wardrobe.deleteWardrobeLookOut.parse(receipt.result);
+
     const set = await lockOwnedSet(
       tx,
       actor,
       member,
-      eq(inventorySet.shortcode, input.id),
+      eq(inventorySet.shortcode, lookId),
     );
     const links = await readSetLinks(tx, set.id);
     const now = new Date();
@@ -606,9 +624,8 @@ export async function deleteWardrobeLook(
       .update(inventorySet)
       .set({ deletedAt: now, updatedAt: now, revision })
       .where(eq(inventorySet.id, set.id));
-    const undoToken = crypto.randomUUID();
-    const result = { undoToken };
-    await writeReceipt(tx, actor, undoToken, "wardrobeLook", result, {
+    const result = { undoToken: actionId };
+    await writeReceipt(tx, actor, actionId, fingerprint, result, {
       kind: "wardrobeLook",
       memberId: member.id,
       id: set.id,

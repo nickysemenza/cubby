@@ -40,20 +40,43 @@
         let undoToken: String?
     }
 
+    struct WardrobeWriteAttempt<Intent: Equatable> {
+        let intent: Intent
+        let id: String
+
+        init(_ intent: Intent, retrying pending: Self?) {
+            if let pending, pending.intent == intent {
+                self = pending
+            } else {
+                self.intent = intent
+                id = UUID().uuidString
+            }
+        }
+    }
+
+    struct WardrobeFitIntent: Equatable {
+        let productID: ProductCode
+        let verdict: ProductFitVerdict?
+    }
+
     /// Preserve the action identity and local day if a response is lost and the wearer retries.
     struct WardrobeWearAction {
         let productIDs: [String]
         let localDate: PlainDate
         let id: String
 
-        init(productIDs: [String], date: Date = .now, timeZone: TimeZone = .current) {
-            self.productIDs = Self.selection(productIDs)
+        init(
+            productIDs: [String], retrying pending: Self? = nil, date: Date = .now,
+            timeZone: TimeZone = .current
+        ) {
+            let selection = Array(Set(productIDs)).sorted()
+            if let pending, pending.productIDs == selection {
+                self = pending
+                return
+            }
+            self.productIDs = selection
             localDate = PlainDate(date, in: timeZone)
             id = UUID().uuidString
-        }
-
-        static func selection(_ ids: [String]) -> [String] {
-            Array(Set(ids)).sorted()
         }
     }
 
