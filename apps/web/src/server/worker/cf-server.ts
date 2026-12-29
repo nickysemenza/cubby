@@ -7,6 +7,10 @@ import {
   workerSentryOptions,
 } from "~/server/observability/worker-sentry";
 import { withStoreSecrets } from "~/server/store-secrets";
+import {
+  COPY_SECRETS_PATH,
+  copyWorkerSecrets,
+} from "~/server/worker/copy-secrets";
 import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -31,6 +35,9 @@ registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
   fetch: async (request, bindings, ctx) => {
+    // Raw bindings: the resolved environment holds the new auth secret.
+    if (new URL(request.url).pathname === COPY_SECRETS_PATH)
+      return copyWorkerSecrets(request, bindings);
     const env = await withStoreSecrets(bindings);
     return handleHttpRequest(adoptLegacySession(request, env), env, ctx);
   },
