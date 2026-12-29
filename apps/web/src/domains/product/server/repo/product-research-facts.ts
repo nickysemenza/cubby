@@ -1,4 +1,5 @@
 import {
+  productRepairKind,
   productResearchField,
   repairWriteRef,
   type RunRepairWrite,
@@ -581,6 +582,14 @@ function ensureOnlyFactChanged(
     );
 }
 
+export const scheduledProductCapture = () =>
+  and(
+    eq(run.purpose, "product_enrichment"),
+    eq(run.trigger, "scheduled"),
+    eq(run.cause, "scheduled"),
+    sql`${run.input}->>'kind' = 'product_capture_research'`,
+  );
+
 export async function applyProductResearchFacts(
   tx: DrizzleTransaction,
   input: {
@@ -601,7 +610,13 @@ export async function applyProductResearchFacts(
     .where(
       and(
         eq(run.id, input.runId),
-        eq(run.purpose, "purchase_repair"),
+        input.source === "capture"
+          ? scheduledProductCapture()
+          : and(
+              eq(run.purpose, "purchase_repair"),
+              sql`${run.input}->>'kind' = ${productRepairKind.enum.included_product_research}`,
+            ),
+        sql`${run.input}->>'productId' = ${input.target.id}::text`,
         eq(run.trigger, "scheduled"),
         eq(run.status, "running"),
         eq(run.dispatchEventId, input.generation),

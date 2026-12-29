@@ -1,4 +1,3 @@
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -20,6 +19,7 @@ import {
   entityExternalId,
   externalSource,
   product,
+  run as runTable,
 } from "~/server/db/schema";
 
 import { publicProductResearchService } from "../service/public-product-research";
@@ -87,8 +87,8 @@ describe("applying Product research facts", () => {
     });
     const generation = crypto.randomUUID();
     const run = await insert(ctx.db, "run", {
-      purpose: "purchase_repair",
-      coordinatorModel: coordinatorModelFor("purchase_repair"),
+      purpose: "product_enrichment",
+      input: { kind: "product_capture_research", productId: row.id },
       status: "running",
       trigger: "scheduled",
       cause: "scheduled",
@@ -146,6 +146,21 @@ describe("applying Product research facts", () => {
         .where(eq(entityExternalId.entityId, row.id));
     return { row, maker, category, run, read, apply, undo, ids };
   }
+
+  it("rejects a different Capture target and historical enrichment Runs", async () => {
+    const f = await seed();
+    for (const input of [
+      { kind: "product_capture_research", productId: crypto.randomUUID() },
+      { kind: "historical", productId: f.row.id },
+    ]) {
+      await q()
+        .update(runTable)
+        .set({ input })
+        .where(eq(runTable.id, f.run.id));
+      expect(await f.apply([model])).toBeNull();
+    }
+    expect((await f.read())?.model).toBeNull();
+  });
 
   it("writes independent family and exact-variant facts with one sourced receipt each", async () => {
     const f = await seed();

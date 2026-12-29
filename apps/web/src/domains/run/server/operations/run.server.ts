@@ -763,7 +763,9 @@ export const runHandlers = implementOperationDomain(runContract, {
             })
           : undefined,
       repairWrites:
-        party && run.purpose === "purchase_repair"
+        party &&
+        (run.purpose === "purchase_repair" ||
+          run.purpose === "product_enrichment")
           ? await readRunRepairWrites(context.db, runId, context.auth.userId)
           : undefined,
       publicManual:

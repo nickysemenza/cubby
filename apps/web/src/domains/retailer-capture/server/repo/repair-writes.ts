@@ -19,10 +19,13 @@ import {
   type RunId,
   type UserId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { readRunProductResearchWrites } from "~/domains/product/server/repo/product-research-facts";
+import {
+  readRunProductResearchWrites,
+  scheduledProductCapture,
+} from "~/domains/product/server/repo/product-research-facts";
 import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -283,7 +286,13 @@ export async function readRunRepairWrites(
     const [own] = await repositoryQueries(db)
       .select({ id: run.id })
       .from(run)
-      .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
+      .where(
+        and(
+          eq(run.id, runId),
+          eq(run.actorUserId, owner),
+          or(eq(run.purpose, "purchase_repair"), scheduledProductCapture()),
+        ),
+      );
     if (!own) return [];
   }
   const [receipts, itemizations, writes, facts] = await Promise.all([
