@@ -874,6 +874,9 @@ export const purchaseRepairRunInput = z.union([
       productShortcode: productShortcode,
       productName: z.string().trim().min(1).max(300),
       publicResearch: z.literal(true).optional(),
+      /** Browser whose idle poll admitted included public research. It grants
+       * no permission for this Run to dispatch a browser command. */
+      researchGrantId: z.uuid().optional(),
       vendorId: z.uuid().nullable(),
       initialUrl: z.string().url().max(2_048).nullable(),
       allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
@@ -885,8 +888,9 @@ export const purchaseRepairRunInput = z.union([
           input.mode === "investigate" &&
           !input.targetGrantId &&
           !input.initialUrl &&
-          input.allowedOrigins.length === 0
-        : !input.publicResearch,
+          input.allowedOrigins.length === 0 &&
+          (!input.researchGrantId || input.kind === "included_product_research")
+        : !input.publicResearch && !input.researchGrantId,
     ),
   savedPageRunInput,
   z.object({

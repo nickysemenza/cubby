@@ -23,13 +23,19 @@ function page({
   code = gtin,
   text = quote,
   competingVariant = false,
-}: { code?: string; text?: string; competingVariant?: boolean } = {}) {
+  model = "MODEL-4",
+}: {
+  code?: string;
+  text?: string;
+  competingVariant?: boolean;
+  model?: string;
+} = {}) {
   const item = {
     "@type": "Product",
     name,
     gtin14: code,
     brand: "Synthetic Brand",
-    mpn: "MODEL-4",
+    mpn: model,
   };
   const products = competingVariant
     ? [item, { ...item, name: "Synthetic Brand Kettle 1 L 2 Pack" }]
@@ -65,8 +71,12 @@ function fixture(
   const target = {
     id: "product-1",
     gtins: [gtin],
-    brand: "Synthetic Brand",
-    model: "MODEL-4",
+    brand: "Synthetic Brand" as string | null,
+    model: "MODEL-4" as string | null,
+    name,
+    size: "2 L",
+    color: "Steel",
+    unattended: false,
   };
   const state = {
     ownerRunId: "run-1",
@@ -132,6 +142,138 @@ function fixture(
 }
 
 describe("public Product research", () => {
+  it("searches from five catalog fields when an item has no barcode", async () => {
+    const { service, ask, target } = fixture();
+    target.gtins = [];
+    target.unattended = true;
+    target.name = `${name} (JANE EXAMPLE)`;
+    Object.assign(target, {
+      notes: "PRIVATE_NOTE",
+      orderId: "PRIVATE_ORDER",
+      account: "PRIVATE_ACCOUNT",
+      price: "$123.45",
+      personalization: "PRIVATE_MONOGRAM",
+    });
+    expect(await researchPublicProduct(service, call, ask)).toMatchObject({
+      status: "unverified",
+      preview: { sourceUrl: url, matchBasis: "product_terms" },
+    });
+    expect(ask.mock.calls).toEqual([
+      [
+        expect.any(String),
+        `Find the manufacturer's or seller's product listing. ${JSON.stringify({
+          name,
+          brand: "Synthetic Brand",
+          model: "MODEL-4",
+          size: "2 L",
+          color: "Steel",
+        })}`,
+        call.generation,
+      ],
+    ]);
+    await researchPublicProduct(
+      service,
+      { ...call, callId: "another-run" },
+      ask,
+    );
+    expect(ask).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    "Kettle (personalization Jane Example)",
+    "Kettle — Order 123-456",
+    "Kettle custom engraving",
+    "Kettle $22.50",
+    "Kettle\nJane Example",
+    "Kettle user@example.com",
+  ])("refuses public discovery from %s", async (title) => {
+    const { service, ask, target, fetcher } = fixture();
+    target.name = title;
+    target.unattended = true;
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "no_safe_search_terms",
+    });
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it("keeps known GTINs local and independently checks a visible model", async () => {
+    const modelQuote = `${quote} Model: MODEL-4`;
+    const { service, target, fetcher } = fixture(
+      vi.fn(async () => page({ text: modelQuote })),
+    );
+    target.unattended = true;
+    target.model = null;
+    const ask = vi.fn(async () => ({
+      text: JSON.stringify({
+        answer: "Model MODEL-4",
+        sources: [{ url, title: name, quote: modelQuote }],
+      }),
+    }));
+    expect(await researchPublicProduct(service, call, ask)).toMatchObject({
+      status: "verified",
+      gtin,
+      facts: [
+        {
+          field: "model",
+          value: "MODEL-4",
+          sourceUrl: url,
+          excerpt: modelQuote,
+        },
+      ],
+    });
+    expect(JSON.stringify(ask.mock.calls)).not.toContain(gtin);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps mixed variants out of no-barcode previews", async () => {
+    const { service, ask, target } = fixture(
+      vi.fn(async () => page({ competingVariant: true })),
+    );
+    target.gtins = [];
+    target.unattended = true;
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "source_unverified",
+      citationFailure: "ambiguous",
+    });
+  });
+
+  it("keeps a fact with independent proof and holds conflicting model values", async () => {
+    const otherUrl = "https://example.com/products/synthetic-kettle-details";
+    const first = `${quote} Brand: Synthetic Brand | Model: MODEL-4`;
+    const second = `${quote} Model: MODEL-8`;
+    const fetcher = vi.fn(async () => page({ text: first }));
+    fetcher.mockResolvedValueOnce(page({ text: first }));
+    fetcher.mockResolvedValueOnce(page({ text: second, model: "MODEL-8" }));
+    const { service, target } = fixture(fetcher);
+    target.unattended = true;
+    target.model = null;
+    const answer = async () => ({
+      text: JSON.stringify({
+        answer: "Published information",
+        sources: [
+          { url, title: name, quote: first },
+          { url: otherUrl, title: name, quote: second },
+        ],
+      }),
+    });
+    expect(await researchPublicProduct(service, call, answer)).toMatchObject({
+      status: "verified",
+      facts: [{ field: "brand", value: "Synthetic Brand", sourceUrl: url }],
+      conflictingFacts: [
+        { field: "model", value: "MODEL-4", sourceUrl: url, excerpt: first },
+        {
+          field: "model",
+          value: "MODEL-8",
+          sourceUrl: otherUrl,
+          excerpt: second,
+        },
+      ],
+    });
+  });
+
   it("uses only the registered public barcode and returns facts from the verified page", async () => {
     const { service, ask } = fixture();
     const result = await researchPublicProduct(service, call, ask);

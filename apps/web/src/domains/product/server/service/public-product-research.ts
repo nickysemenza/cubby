@@ -1,5 +1,6 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
+import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
@@ -21,6 +22,10 @@ type ResearchTarget = {
   gtins: readonly string[];
   brand: string | null;
   model: string | null;
+  name?: string;
+  size?: string | null;
+  color?: string | null;
+  unattended?: boolean;
 };
 
 /** One recorded discovery attempt. A null result still spends the attempt. */
@@ -66,16 +71,39 @@ const unverified = (
 const compact = (text: string): string => text.replace(/\s+/gu, " ").trim();
 
 async function exactTarget(target: ResearchTarget) {
-  const gtins = new Set(target.gtins.map(normalizeGtin).filter(Boolean));
-  const gtin = [...gtins][0];
-  if (gtins.size !== 1 || !gtin) return null;
+  const gtins = new Set(
+    target.gtins.map(normalizeGtin).filter((gtin) => gtin !== null),
+  );
+  const gtin = gtins.size === 1 ? ([...gtins][0] ?? null) : null;
   const brand = target.brand ? compact(target.brand).toLowerCase() : null;
   const model = target.model ? compact(target.model).toLowerCase() : null;
+  // Keep the established GTIN revision for manual previews. Background
+  // discovery uses catalog text and keeps registered identifiers local.
+  const terms = target.unattended ? cleanPublicProductTerms(target) : null;
+  const search = terms
+    ? { terms }
+    : !target.unattended && gtin
+      ? { gtin }
+      : null;
+  if (!search) return null;
   return {
     gtin,
     brand,
     model,
-    revision: await sha256Hex(JSON.stringify([target.id, gtin, brand, model])),
+    terms,
+    search,
+    unattended: target.unattended === true,
+    revision: await sha256Hex(
+      JSON.stringify(
+        terms
+          ? [
+              target.id,
+              [...gtins].sort((left, right) => left.localeCompare(right)),
+              terms,
+            ]
+          : [target.id, gtin, brand, model],
+      ),
+    ),
   };
 }
 
@@ -116,147 +144,282 @@ function matchesLabel(text: string, quote: string, gtin: string) {
   );
 }
 
+type ExpectedTarget = NonNullable<Awaited<ReturnType<typeof exactTarget>>>;
+type VerifiedResult = Extract<ProductResearchResult, { status: "verified" }>;
+type UnverifiedResult = Extract<
+  ProductResearchResult,
+  { status: "unverified" }
+>;
+type Fact = NonNullable<VerifiedResult["facts"]>[number];
+type Preview = NonNullable<UnverifiedResult["preview"]>;
+type CitationFailure = NonNullable<UnverifiedResult["citationFailure"]>;
+type Citation = Pick<VerifiedResult, "sourceUrl" | "observedAt" | "excerpt">;
+type Page = NonNullable<WebFetchResult["document"]>;
+type Listing = NonNullable<Page["structured"]>["jsonLdProducts"][number];
+
+const citationStrength = {
+  unreadable: 0,
+  ambiguous: 1,
+  identity: 2,
+  quote: 3,
+} satisfies Record<CitationFailure, number>;
+
+const site = (url: URL) => url.hostname.replace(/^www\./u, "");
+
+async function fetchCitation(
+  url: URL,
+  allowBrowser: boolean,
+  ports?: WebFetchPorts,
+) {
+  const response = await fetchWebResource(
+    {
+      url,
+      caller: "product_enrichment",
+      collectListingLabel: true,
+      useBrowser: allowBrowser ? "js_shell" : false,
+      onRedirect: (redirect) => {
+        const allowed = citationUrl(redirect.href);
+        if (!allowed || site(allowed) !== site(url))
+          throw new Error(
+            "Product citation redirected outside its public source",
+          );
+      },
+    },
+    ports,
+  ).catch((error: unknown) => {
+    // The gateway rejects non-public destinations before any fetch.
+    if (error instanceof ExternalFetchError) return null;
+    throw error;
+  });
+  const page = response?.outcome === "ok" ? response.document : undefined;
+  const final = page && citationUrl(page.finalUrl);
+  return {
+    rendered: response?.browser.attempted === true,
+    page: final && page && site(final) === site(url) ? { page, final } : null,
+  };
+}
+
+function matchesKnownFields(listing: Listing, expected: ExpectedTarget) {
+  return (
+    (!expected.brand ||
+      compact(listing.brand ?? "").toLowerCase() === expected.brand) &&
+    (!expected.model ||
+      compact(listing.mpn ?? "").toLowerCase() === expected.model)
+  );
+}
+
+function titlePreview(
+  listing: Listing,
+  expected: ExpectedTarget,
+  citation: Citation,
+  text: string,
+): Preview | undefined {
+  const title = listing.name && compact(listing.name);
+  if (
+    title &&
+    cleanPublicProductTerms({ name: title })?.name.toLowerCase() ===
+      expected.terms?.name.toLowerCase() &&
+    matchesKnownFields(listing, expected) &&
+    citation.excerpt.includes(title) &&
+    text.includes(citation.excerpt)
+  )
+    return { ...citation, matchBasis: "product_terms" };
+  return undefined;
+}
+
+function listingLabel(
+  page: Page,
+  gtin: string,
+  title: string,
+): VerifiedResult["label"] {
+  const panel = page.status === 200 ? page.structured?.listingLabel : undefined;
+  if (!panel || panel.gtin !== gtin || panel.variant !== title)
+    return undefined;
+  return {
+    servingGrams: panel.servingGrams,
+    nutrients: panel.nutrients,
+    ...(panel.ingredients && { ingredients: panel.ingredients }),
+    ...(panel.packageWeight && { packageWeight: panel.packageWeight }),
+  };
+}
+
+function observedFacts(listing: Listing, citation: Citation): Fact[] {
+  const fields = [
+    ["brand", listing.brand],
+    ["model", listing.mpn],
+  ] as const;
+  return fields.flatMap(([field, raw]) => {
+    const value = raw?.trim();
+    return value &&
+      value.length <= 48 &&
+      exactFieldQuote(field, value, citation.excerpt)
+      ? [{ ...citation, field, value }]
+      : [];
+  });
+}
+
+type CitationCheck =
+  | { failure: CitationFailure; preview?: Preview }
+  | { verified: VerifiedResult; facts: Fact[] };
+
+function verifyCitation(
+  expected: ExpectedTarget,
+  { page, final }: { page: Page; final: URL },
+  quote: string,
+): CitationCheck {
+  const citation = {
+    sourceUrl: final.href,
+    excerpt: quote,
+    observedAt: new Date().toISOString(),
+  };
+  if (page.tier === "browser_run") {
+    const sameLabel =
+      expected.gtin && matchesLabel(page.markdown, quote, expected.gtin);
+    return { failure: "ambiguous", ...(sameLabel && { preview: citation }) };
+  }
+
+  // Family and recommendation pages can mix fields from different variants.
+  const products = page.structured?.jsonLdProducts;
+  const listing = products?.length === 1 ? products[0] : undefined;
+  if (!listing) return { failure: "ambiguous" };
+  const text = compact(page.markdown);
+  if (!expected.gtin)
+    return {
+      failure: "identity",
+      preview: titlePreview(listing, expected, citation, text),
+    };
+
+  const { gtin } = expected;
+  if (
+    !listing.name ||
+    !listing.gtin ||
+    normalizeGtin(listing.gtin) !== gtin ||
+    !matchesKnownFields(listing, expected)
+  )
+    return { failure: "identity" };
+  if (
+    !quote.includes(compact(listing.name)) ||
+    ![...quote.matchAll(/\b\d{8,14}\b/gu)].some(
+      ([code]) => normalizeGtin(code) === gtin,
+    ) ||
+    !text.includes(quote)
+  )
+    return { failure: "quote" };
+
+  const label = listingLabel(page, gtin, listing.name);
+  return {
+    verified: {
+      ...citation,
+      status: "verified",
+      publisherHost: final.hostname,
+      productName: listing.name,
+      gtin,
+      ...(label && { label }),
+    },
+    facts: expected.unattended ? observedFacts(listing, citation) : [],
+  };
+}
+
+function reconcileFacts(
+  verified: VerifiedResult,
+  facts: readonly Fact[],
+): VerifiedResult {
+  const consistent: Fact[] = [];
+  const conflicts: Fact[] = [];
+  for (const field of ["brand", "model"] as const) {
+    const observed = facts.filter((one) => one.field === field);
+    const [first] = observed;
+    if (!first) continue;
+    if (
+      observed.some(
+        ({ value }) => value.toLowerCase() !== first.value.toLowerCase(),
+      )
+    )
+      conflicts.push(...observed);
+    else consistent.push(first);
+  }
+  return {
+    ...verified,
+    ...(consistent.length > 0 && { facts: consistent }),
+    ...(conflicts.length > 0 && { conflictingFacts: conflicts }),
+  };
+}
+
 async function verifyPublicProductSources(
-  expected: NonNullable<Awaited<ReturnType<typeof exactTarget>>>,
+  expected: ExpectedTarget,
   sources: WebResearchAnswer["sources"],
   ports?: WebFetchPorts,
   previous?: ProductResearchResult,
 ): Promise<ProductResearchResult> {
-  // Explain the closest candidate even if the next citation was less useful.
-  let readable = false;
-  let single = false;
-  let exact = false;
+  if (!sources.length) return unverified("no_cited_source");
+
   const seen = new Set<string>();
-  let preview: Extract<
-    ProductResearchResult,
-    { status: "unverified" }
-  >["preview"];
+  let preview: Preview | undefined;
+  let citationFailure: CitationFailure = "unreadable";
   let rendered = false;
+  let verified: VerifiedResult | undefined;
+  const facts: Fact[] = [];
   for (const source of sources.slice(0, 2)) {
     const url = citationUrl(source.url);
     if (!url || seen.has(url.href)) continue;
     seen.add(url.href);
     const quote = compact(source.quote);
     if (quote.length < 12 || quote.length > 300) continue;
-
     if (
       previous?.status === "unverified" &&
       previous.preview?.sourceUrl === url.href
     ) {
-      readable = true;
-      preview = previous.preview;
+      preview ??= previous.preview;
+      if (citationFailure === "unreadable") citationFailure = "ambiguous";
       continue;
     }
-    const response: WebFetchResult | null = await fetchWebResource(
-      {
-        url,
-        caller: "product_enrichment",
-        collectListingLabel: true,
-        useBrowser: rendered ? false : "js_shell",
-        onRedirect: (redirect) => {
-          const allowed = citationUrl(redirect.href);
-          if (
-            !allowed ||
-            allowed.hostname.replace(/^www\./u, "") !==
-              url.hostname.replace(/^www\./u, "")
-          )
-            throw new Error(
-              "Product citation redirected outside its public source",
-            );
-        },
-      },
+
+    const read = await fetchCitation(
+      url,
+      !rendered && !expected.unattended,
       ports,
-    ).catch((error: unknown) => {
-      // The gateway rejects non-public destinations before any fetch.
-      if (error instanceof ExternalFetchError) return null;
-      throw error;
-    });
-    rendered ||= !!response?.browser.attempted;
-    const page = response?.document;
-    if (response?.outcome !== "ok" || !page) continue;
-    const final = citationUrl(page.finalUrl);
-    if (
-      !final ||
-      final.hostname.replace(/^www\./u, "") !==
-        url.hostname.replace(/^www\./u, "")
-    )
-      continue;
-
-    readable = true;
-    const products = page.structured?.jsonLdProducts;
-    // Family and recommendation pages can mix different variant fields in one
-    // excerpt. Require one structured product and the same barcode and title
-    // together in visible source text. A GTIN identifies the packaged trade
-    // item, including its pack variant. Keep unproven model, units, pack count
-    // and seller identity out of the returned facts.
-    if (page.tier === "browser_run") {
-      if (!preview && matchesLabel(page.markdown, quote, expected.gtin)) {
-        preview = {
-          sourceUrl: final.href,
-          excerpt: quote,
-          observedAt: new Date().toISOString(),
-        };
-      }
+    );
+    rendered ||= read.rendered;
+    if (!read.page) continue;
+    const check = verifyCitation(expected, read.page, quote);
+    if ("verified" in check) {
+      if (!expected.unattended) return check.verified;
+      verified ??= check.verified;
+      facts.push(...check.facts);
       continue;
     }
-    if (products?.length !== 1) continue;
-    single = true;
-    const candidate = products[0];
-    if (
-      !candidate?.name ||
-      !candidate.gtin ||
-      normalizeGtin(candidate.gtin) !== expected.gtin ||
-      (expected.brand &&
-        compact(candidate.brand ?? "").toLowerCase() !== expected.brand) ||
-      (expected.model &&
-        compact(candidate.mpn ?? "").toLowerCase() !== expected.model)
-    )
-      continue;
-    exact = true;
-    if (
-      !quote.includes(compact(candidate.name)) ||
-      ![...quote.matchAll(/\b\d{8,14}\b/gu)].some(
-        ([code]) => normalizeGtin(code) === expected.gtin,
-      ) ||
-      !compact(page.markdown).includes(quote)
-    )
-      continue;
-
-    const panel =
-      page.status === 200 ? page.structured?.listingLabel : undefined;
-    return {
-      ...(panel &&
-        panel.gtin === expected.gtin &&
-        panel.variant === candidate.name && {
-          label: {
-            servingGrams: panel.servingGrams,
-            nutrients: panel.nutrients,
-            ...(panel.ingredients && { ingredients: panel.ingredients }),
-            ...(panel.packageWeight && { packageWeight: panel.packageWeight }),
-          },
-        }),
-      status: "verified",
-      sourceUrl: final.href,
-      observedAt: new Date().toISOString(),
-      excerpt: quote,
-      publisherHost: final.hostname,
-      productName: candidate.name,
-      gtin: expected.gtin,
-    };
+    preview ??= check.preview;
+    if (citationStrength[check.failure] > citationStrength[citationFailure])
+      citationFailure = check.failure;
   }
-  if (!sources.length) return unverified("no_cited_source");
+  if (verified) return reconcileFacts(verified, facts);
   return {
     status: "unverified",
     reason: "source_unverified",
     ...(preview && { preview }),
-    citationFailure: exact
-      ? "quote"
-      : single
-        ? "identity"
-        : readable
-          ? "ambiguous"
-          : "unreadable",
+    citationFailure,
   };
+}
+
+/** The structured value and the explicitly labelled visible field must agree.
+ * A manufacturer's part number alone does not establish a model. */
+function exactFieldQuote(
+  field: "brand" | "model",
+  value: string,
+  quote: string,
+) {
+  const labelled =
+    field === "brand"
+      ? /\bbrand\s*:\s*/giu
+      : /\bmodel(?:\s+(?:no\.?|number))?\s*[:#]?\s+/giu;
+  const [entry, second] = [...quote.matchAll(labelled)];
+  if (!entry || second) return false;
+  const printed = quote.slice(entry.index + entry[0].length);
+  return (
+    printed === value ||
+    (printed.startsWith(value) &&
+      /^\s*(?:[,;·|]|(?:brand|model)\s*:)/iu.test(printed.slice(value.length)))
+  );
 }
 
 export function publicProductResearchService(
@@ -271,7 +434,11 @@ export function publicProductResearchService(
           if (!exact)
             return {
               kind: "settled",
-              result: unverified("no_exact_identifier"),
+              result: unverified(
+                tx.target.unattended
+                  ? "no_safe_search_terms"
+                  : "no_exact_identifier",
+              ),
             } as const;
           const replay = await tx.findCall(call.callId);
           if (
@@ -319,7 +486,7 @@ export function publicProductResearchService(
           });
           return {
             kind: "reserved",
-            gtin: exact.gtin,
+            ...exact.search,
             revision: exact.revision,
           } as const;
         })) ?? { kind: "settled", result: unverified("stale_target") }

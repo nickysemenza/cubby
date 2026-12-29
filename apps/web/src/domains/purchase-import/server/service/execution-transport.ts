@@ -2,7 +2,7 @@ import {
   productRepairKind,
   purchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
-import type { RunId } from "@cubby/schemas/identifiers";
+import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import { agentImportRunPurpose } from "@cubby/schemas/import-run-agent";
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import {
@@ -11,6 +11,7 @@ import {
   supportedChatModelSchema,
 } from "@cubby/schemas/values/ai/models";
 
+import { scheduledProductResearchAllowed } from "~/domains/product/server/repo/unattended-product-research";
 import {
   assertSelectedMailSources,
   readMailImportLineage,
@@ -141,6 +142,25 @@ export async function assertCoordinatorSend(
       (restricted && route !== "included_cover")
     )
       throw new Error("This Run only allows included credits and plan usage.");
+    if (
+      scope.kind === productRepairKind.enum.included_product_research &&
+      owner.trigger === "scheduled" &&
+      (!scope.researchGrantId ||
+        !owner.actorUserId ||
+        !owner.ledgerPartyId ||
+        !(await scheduledProductResearchAllowed(
+          db,
+          { userId: owner.actorUserId, ledgerPartyId: owner.ledgerPartyId },
+          {
+            productId: parseEntityId("product", scope.productId),
+            grantId: scope.researchGrantId,
+            clientKey: owner.clientKey,
+          },
+        )))
+    )
+      throw new Error(
+        "Unattended product research access or evidence changed.",
+      );
   }
   if (
     !agentImportRunPurpose.safeParse(owner.purpose).success ||

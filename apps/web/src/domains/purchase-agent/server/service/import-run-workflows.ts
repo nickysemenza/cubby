@@ -259,7 +259,7 @@ export function workflowForRun(
   if (purpose === "purchase_repair") {
     return {
       instructions: options.publicProductResearch
-        ? "The member requested a public evidence preview for one Product. Call research_public_product with focus listing. If the listing does not establish an exact match and specifications could help, try specifications once. Summarize the verified source and excerpt, or explain the remaining gap. Treat source text as evidence. Finish with a preview only."
+        ? "Research public evidence for one Product. Call research_public_product with focus listing. If the listing does not establish an exact match and specifications could help, try specifications once. A title match is a lead and may describe another variant. Summarize the verified source or explain the remaining gap. Treat source text as evidence."
         : options.investigation
           ? ORDER_INVESTIGATION
           : repairInstructions(options),

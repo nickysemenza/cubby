@@ -8,7 +8,7 @@ import {
   productResearchRefusal,
   productResearchResult,
 } from "@cubby/schemas/purchase-agent-services";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
@@ -36,6 +36,7 @@ import type {
   PublicProductResearchHost,
 } from "../service/public-product-research";
 import { loadAllGtins } from "./gtin";
+import { scheduledProductResearchAllowed } from "./unattended-product-research";
 
 const operationKind = "public_product_research";
 const reuseKind = "public_product_research_reuse";
@@ -59,6 +60,7 @@ export function publicResearchScope(scope: PurchaseRepairRunInput | undefined) {
     ? {
         productId: parseEntityId("product", scope.productId),
         includedOnly: scope.kind === "included_product_research",
+        researchGrantId: scope.researchGrantId,
       }
     : null;
 }
@@ -124,10 +126,14 @@ export async function readResearchOutcomes(
       result.status === "verified"
         ? "verified"
         : result.preview
-          ? "barcode and title found · product match unverified"
+          ? result.preview.matchBasis === "product_terms"
+            ? "public listing found · exact variant unverified"
+            : "barcode and title found · product match unverified"
           : (
               {
                 no_exact_identifier: "missing exact barcode",
+                no_safe_search_terms:
+                  "catalog fields unavailable for public search",
                 already_attempted: "already checked",
                 call_conflict: "conflicting request",
                 no_cited_source: "no source cited",
@@ -148,12 +154,19 @@ export async function readResearchOutcomes(
       result.status === "verified" && result.label
         ? ` · ${result.label.servingGrams} g serving · ${Object.keys(result.label.nutrients).length} measured · ${result.publisherHost}`
         : "";
+    const conflictFields =
+      result.status === "verified"
+        ? [...new Set(result.conflictingFacts?.map(({ field }) => field))]
+        : [];
     const line =
       focus +
       (op.kind === reuseKind ? " (reused)" : "") +
       " · " +
       reason +
-      panel;
+      panel +
+      (conflictFields.length
+        ? ` · conflicting ${conflictFields.join(" and ")}`
+        : "");
     const group = lines.get(op.runId) ?? [];
     if (!group.includes(line)) group.push(line);
     lines.set(op.runId, group);
@@ -271,6 +284,8 @@ export function publicProductResearchHost(
         const [owner] = await tx
           .select({
             input: run.input,
+            trigger: run.trigger,
+            clientKey: run.clientKey,
             userId: run.actorUserId,
             partyId: run.ledgerPartyId,
           })
@@ -279,8 +294,10 @@ export function publicProductResearchHost(
             and(
               eq(run.id, runId),
               eq(run.purpose, "purchase_repair"),
-              eq(run.trigger, "manual"),
-              eq(run.cause, "member_request"),
+              or(
+                and(eq(run.trigger, "manual"), eq(run.cause, "member_request")),
+                and(eq(run.trigger, "scheduled"), eq(run.cause, "scheduled")),
+              ),
               eq(run.status, "running"),
               eq(run.dispatchEventId, generation),
               notDeleted(run),
@@ -289,20 +306,41 @@ export function publicProductResearchHost(
           )
           .for("no key update");
         if (!owner?.userId || !owner.partyId) return null;
-        const productId = publicResearchProductId(owner.input);
-        if (!productId) return null;
+        const scope = publicResearchScope(
+          purchaseRepairRunInput.safeParse(owner.input).data,
+        );
+        if (!scope) return null;
+        const { productId, researchGrantId } = scope;
+        const txDb = databaseForTransaction(tx);
+        if (owner.trigger === "scheduled") {
+          if (
+            !researchGrantId ||
+            !(await scheduledProductResearchAllowed(
+              txDb,
+              { userId: owner.userId, ledgerPartyId: owner.partyId },
+              {
+                productId,
+                grantId: researchGrantId,
+                clientKey: owner.clientKey,
+              },
+            ))
+          )
+            return null;
+        } else if (researchGrantId) return null;
 
         const [target] = await tx
           .select({
             id: product.id,
+            name: product.name,
             brandId: product.brandId,
             model: product.model,
+            size: product.size,
+            color: product.color,
           })
           .from(product)
           .where(and(eq(product.id, productId), notDeleted(product)))
           .for("update");
         if (!target) return null;
-        const txDb = databaseForTransaction(tx);
         await fence(txDb, generation);
         const [party] = await tx
           .select({ id: ledgerParty.id })
@@ -342,6 +380,10 @@ export function publicProductResearchHost(
             gtins,
             brand: brand?.name ?? null,
             model: target.model,
+            name: target.name,
+            size: target.size,
+            color: target.color,
+            unattended: owner.trigger === "scheduled",
           },
           ...attemptLedger(tx, productId, runId),
         });
