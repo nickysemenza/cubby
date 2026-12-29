@@ -552,6 +552,7 @@ export const findWeightSoldProducts = async (
       WHERE ${notDeleted("e")}
         AND e."productId" IS NOT NULL
         AND e."lineKind" = ${principalLine}
+        AND e."productQuantityUnit" IS NULL
         AND e."costMinor" > 0
     ),
     spread AS (

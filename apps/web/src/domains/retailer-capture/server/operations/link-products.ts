@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { productQuantityUnitSchema } from "@cubby/schemas/expense-fields";
 import { externalIdKind } from "@cubby/schemas/external-id";
 import {
   parseEntityId,
@@ -6,6 +7,7 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import type {
   LinkProductsRequest,
   LinkProductsResult,
@@ -318,7 +320,11 @@ async function linkAcceptedReceiptLine(
     item,
     resolution.kind === "new" ? productForLine : await productForLine(),
     null,
-    { quantity: accepted.line.quantity, importRef: accepted.importReceiptRef },
+    {
+      quantity: accepted.line.quantity,
+      quantityUnit: accepted.line.quantityUnit,
+      importRef: accepted.importReceiptRef,
+    },
   );
 }
 
@@ -514,7 +520,9 @@ export async function saveLink(
   /** The Product, or how to make it. */
   choice: string | (() => Promise<string>),
   listing: { vendorId: VendorId; url: string; sku: string | null } | null,
-  acceptedReceipt?: { quantity?: number; importRef: string },
+  acceptedReceipt?: Pick<ExtractedPurchaseLine, "quantity" | "quantityUnit"> & {
+    importRef: string;
+  },
 ): Promise<RepairWrite> {
   const { shortcode: expenseShortcode } = item;
   const decisionsBefore = await lineDecisions(tx, item.id);
@@ -554,6 +562,11 @@ export async function saveLink(
         data: {
           productId: productShortcode,
           ...(count && { productQuantity: count }),
+          ...(count &&
+          count === acceptedReceipt?.quantity &&
+          acceptedReceipt?.quantityUnit
+            ? { productQuantityUnit: acceptedReceipt.quantityUnit }
+            : {}),
         },
       }),
     );
@@ -565,6 +578,7 @@ export async function saveLink(
     .select({
       productId: product.id,
       productQuantity: expense.productQuantity,
+      productQuantityUnit: expense.productQuantityUnit,
     })
     .from(expense)
     .innerJoin(product, eq(product.id, expense.productId))
@@ -606,8 +620,16 @@ export async function saveLink(
         productId: item.productId,
         productShortcode: item.linked,
         productQuantity: item.productQuantity,
+        productQuantityUnit: productQuantityUnitSchema
+          .nullable()
+          .parse(item.productQuantityUnit),
       },
-      after: linked,
+      after: {
+        ...linked,
+        productQuantityUnit: productQuantityUnitSchema
+          .nullable()
+          .parse(linked.productQuantityUnit),
+      },
     },
     line: {
       expenseId: item.id,
@@ -693,10 +715,12 @@ export async function openLine(
       id: expense.id,
       shortcode: expense.shortcode,
       name: expense.name,
-      row: sql<object>`to_jsonb(${expense}) - '{createdAt,updatedAt}'::text[]`,
+      row: sql<object>`to_jsonb(${expense}) - '{createdAt,updatedAt}'::text[]
+        - CASE WHEN ${expense.productQuantityUnit} IS NULL THEN 'productQuantityUnit' ELSE '' END`,
       productId: expense.productId,
       linked: product.shortcode,
       productQuantity: expense.productQuantity,
+      productQuantityUnit: expense.productQuantityUnit,
       cost: expense.cost,
       takenBack: repairLinkTakenBack,
       cleared: memberClearedProductLink,
@@ -1238,11 +1262,11 @@ export async function booksWithout(
     parties: await partyCents(tx, graph),
     graph: {
       ...graph,
-      expenses: graph.expenses.map((row) =>
-        row.id === expenseId
-          ? { ...row, productId: null, productQuantity: null, ...changing }
-          : row,
-      ),
+      expenses: graph.expenses.map((row) => {
+        if (row.id !== expenseId) return row;
+        const { productQuantityUnit: _unit, ...rest } = row;
+        return { ...rest, productId: null, productQuantity: null, ...changing };
+      }),
       decisions: graph.decisions.filter(
         ({ subject }) => subject !== `expense:${expenseId}`,
       ),
@@ -1250,11 +1274,11 @@ export async function booksWithout(
   });
 }
 
-/** The line's Product and quantity decisions, which a link and its undo
+/** The line's Product and measurement decisions, which a link and its undo
  * both rewrite. */
 export async function lineDecisions(tx: Database, expenseId: string) {
   const subject = `expense:${expenseId}`;
-  const slots = ["productId", "productQuantity"];
+  const slots = ["productId", "productQuantity", "productQuantityUnit"];
   const rows = await repositoryQueries(tx)
     .select({
       subject: decisionCurrentState.subject,
@@ -1308,10 +1332,13 @@ export async function undoProductLink(
   );
   if (!(await q.$count(expense, here)))
     constraintViolation("This item is no longer on the purchase.");
-  if (
-    digestValue(await decisionRevisions(tx, line.expenseId)) !==
-    digestValue(line.decisionsAfter)
-  )
+  const currentDecisions = await decisionRevisions(tx, line.expenseId);
+  // Receipts written before the unit column have only the first two slots.
+  const expectedDecisions =
+    line.decisionsAfter.length === 2
+      ? [...line.decisionsAfter, null]
+      : line.decisionsAfter;
+  if (digestValue(currentDecisions) !== digestValue(expectedDecisions))
     constraintViolation(
       "This item's Product or quantity was decided again since. Undo is refused.",
     );

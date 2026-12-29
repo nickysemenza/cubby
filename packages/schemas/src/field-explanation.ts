@@ -49,6 +49,50 @@ export const fieldExplanationInput = entityRefSchema.extend({
   surface: z.enum(["list", "detail", "summary"]).default("detail"),
 });
 
+const qualityBreakdownCheck = z
+  .object({
+    check: z.string(),
+    label: z.string(),
+    facet: z.string(),
+    kind: dataQualityCheckKind,
+    /** 3 (essential), 2 (core), 1 (polish), or 0 (defect gate / diagnostic). */
+    weight: z.number(),
+    /** Assessed check tier; null for defect gates and diagnostics. */
+    tier: dataQualityCheckTier.nullable().optional(),
+    /** Always 100; kept for shipped native builds. */
+    scoreCap: z.number(),
+    state: z.enum(["satisfied", "gap", "excepted"]),
+    /** Display text for `state` (and `kind` when a gap): "Problem", "Missing data", … */
+    stateLabel: z.string(),
+    /** Display text for what the check is: "Essential", "Core", "Polish", or "Problem check". */
+    weightLabel: z.string(),
+    /** Server-computed score if this open check were accepted as exempt (no client recomputation). */
+    scoreAfterExemption: z.int().min(0).max(100).nullable().optional(),
+    description: z.string(),
+    /**
+     * Reasons the server accepts for `dataQuality.setException` on this
+     * check; empty when the check forbids exceptions, so no client restates
+     * the list.
+     */
+    exceptionReasons: z.array(
+      z.object({ reason: dataExceptionReason, label: z.string() }),
+    ),
+    /**
+     * The recorded exception that `clearException` removes. A stale receipt
+     * stays visible when its evidence or the applicable rule changes.
+     */
+    exception: z
+      .object({
+        reason: dataExceptionReason,
+        recordedAt: z.iso.datetime().optional(),
+        note: z.string(),
+        state: z.enum(["active", "stale"]),
+      })
+      .meta({ id: "FieldExplanationQualityException" })
+      .optional(),
+  })
+  .meta({ id: "FieldExplanationQualityCheck" });
+
 export const qualityBreakdown = z.object({
   ...qualityCounts,
   status: dataQualityStatus,
@@ -61,48 +105,7 @@ export const qualityBreakdown = z.object({
   satisfiedWeight: z.number(),
   /** What is missing, as display text; clients render it verbatim. */
   summary: z.string(),
-  checks: z.array(
-    z.object({
-      check: z.string(),
-      label: z.string(),
-      facet: z.string(),
-      kind: dataQualityCheckKind,
-      /** 3 (essential), 2 (core), 1 (polish), or 0 (defect gate / diagnostic). */
-      weight: z.number(),
-      /** Assessed check tier; null for defect gates and diagnostics. */
-      tier: dataQualityCheckTier.nullable().optional(),
-      /** Always 100; kept for shipped native builds. */
-      scoreCap: z.number(),
-      state: z.enum(["satisfied", "gap", "excepted"]),
-      /** Display text for `state` (and `kind` when a gap): "Problem", "Missing data", … */
-      stateLabel: z.string(),
-      /** Display text for what the check is: "Essential", "Core", "Polish", or "Problem check". */
-      weightLabel: z.string(),
-      /** Server-computed score if this open check were accepted as exempt (no client recomputation). */
-      scoreAfterExemption: z.int().min(0).max(100).nullable().optional(),
-      description: z.string(),
-      /**
-       * Reasons the server accepts for `dataQuality.setException` on this
-       * check; empty when the check forbids exceptions, so no client restates
-       * the list.
-       */
-      exceptionReasons: z.array(
-        z.object({ reason: dataExceptionReason, label: z.string() }),
-      ),
-      /**
-       * The recorded exception that `clearException` removes. A stale receipt
-       * stays visible when its evidence or the applicable rule changes.
-       */
-      exception: z
-        .object({
-          reason: dataExceptionReason,
-          recordedAt: z.iso.datetime().optional(),
-          note: z.string(),
-          state: z.enum(["active", "stale"]),
-        })
-        .optional(),
-    }),
-  ),
+  checks: z.array(qualityBreakdownCheck),
 });
 
 /**

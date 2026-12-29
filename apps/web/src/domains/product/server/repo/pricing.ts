@@ -39,6 +39,7 @@ import {
 } from "~/domains/product/server/repo/service-category";
 import { formatCurrency } from "~/lib/number-format";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { expensePackCountSql } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
@@ -171,10 +172,12 @@ export const resolveProductPriceField = (
  * pricing use the correlated aggregate through {@link kitProjectionFrom};
  * the full-filter footer groups the same measures for visited ancestors.
  */
-const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE kpe."productQuantity" IS NOT NULL) / 100.0)::double precision AS "knownCost",
-         sum(abs(kpe."productQuantity")) AS "knownUnitCount",
-         count(*) FILTER (WHERE kpe."productQuantity" IS NOT NULL) AS "knownExpenseCount",
-         count(*) FILTER (WHERE kpe."productQuantity" IS NULL) AS "unknownExpenseCount"`;
+const PRICING_PACK_COUNT = expensePackCountSql("kpe");
+
+const PRICING_OWN_MEASURES = `(sum(kpe."costMinor") FILTER (WHERE ${PRICING_PACK_COUNT} IS NOT NULL) / 100.0)::double precision AS "knownCost",
+         sum(abs(${PRICING_PACK_COUNT})) AS "knownUnitCount",
+         count(*) FILTER (WHERE ${PRICING_PACK_COUNT} IS NOT NULL) AS "knownExpenseCount",
+         count(*) FILTER (WHERE ${PRICING_PACK_COUNT} IS NULL) AS "unknownExpenseCount"`;
 
 const PRINCIPAL_PRODUCT_FACTS = `NOT ${serviceProductSqlText('kpe."productId"')}
      AND ${actualExpenseSql("kpe")}
@@ -198,11 +201,11 @@ export async function loadProductPaidPrices(
       FROM "Product" p
       CROSS JOIN LATERAL (
         SELECT kpe.shortcode AS "expenseId", kpe.name AS "expenseName", coalesce(po.date, kpe.date)::text AS date,
-               kpe."costMinor"::float8 AS "costMinor", kpe."productQuantity" AS quantity
+               kpe."costMinor"::float8 AS "costMinor", ${sql.raw(PRICING_PACK_COUNT)} AS quantity
         FROM "Expense" kpe
         LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
         WHERE kpe."productId" = p.id AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
-          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."costMinor" >= 0 AND kpe."productQuantity" > 0
+          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."costMinor" >= 0 AND ${sql.raw(PRICING_PACK_COUNT)} > 0
         ORDER BY coalesce(po.date, kpe.date) DESC, kpe.id DESC
         LIMIT 24
       ) paid
@@ -231,11 +234,11 @@ export async function loadLatestProductPaidPrices(
       FROM "Product" p
       CROSS JOIN LATERAL (
         SELECT coalesce(po.date, kpe.date)::text AS date,
-               kpe."costMinor"::float8 AS "costMinor", kpe."productQuantity" AS quantity
+               kpe."costMinor"::float8 AS "costMinor", ${sql.raw(PRICING_PACK_COUNT)} AS quantity
         FROM "Expense" kpe
         LEFT JOIN "Purchase" po ON po.id = kpe."purchaseId" AND ${sql.raw(liveAliasSqlText("po"))}
         WHERE kpe."productId" = p.id AND ${sql.raw(PRICING_OWN_PREDICATES)}
-          AND coalesce(po.date, kpe.date) IS NOT NULL AND kpe."productQuantity" > 0
+          AND coalesce(po.date, kpe.date) IS NOT NULL AND ${sql.raw(PRICING_PACK_COUNT)} > 0
         ORDER BY coalesce(po.date, kpe.date) DESC, kpe.id DESC
         LIMIT 1
       ) paid
@@ -260,7 +263,10 @@ const inventoryPaidLine = z.object({
   quantity: z.number().nullable(),
 });
 
-/** Same-Product actual principal lines only, with free acquisitions included. */
+/**
+ * Same-Product actual principal lines, including free acquisitions.
+ * Keep measured receipts available as evidence with an unknown pack count.
+ */
 export const loadInventoryPaidLines = async (
   db: Database | DrizzleTransaction,
   ids: readonly ProductId[],
@@ -270,7 +276,7 @@ export const loadInventoryPaidLines = async (
     await unwrapDb(db).execute(sql`
       SELECT kpe.id, kpe.shortcode, kpe."purchaseId", kpe."productId",
              (kpe."costMinor" / 100.0)::double precision AS cost,
-             kpe."productQuantity" AS quantity
+             ${sql.raw(PRICING_PACK_COUNT)} AS quantity
         FROM "Expense" kpe
        WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
          AND ${sql.raw(ACTUAL_PRINCIPAL_PRODUCT_LINES)}
@@ -538,7 +544,7 @@ export function hasVisibleProductPrice(
   return sql`EXISTS (
     ${kitAncestorCteSql(sql`SELECT ${id}, ${id}, 1::numeric, 1::numeric, 0`)}
     SELECT FROM kit_anc ka JOIN "Expense" kpe ON kpe."productId" = ka."productId"
-    WHERE ${notDeleted("kpe")} AND ${sql.raw(PRINCIPAL_PRODUCT_FACTS)} AND kpe."costMinor" > 0 AND kpe."productQuantity" <> 0
+    WHERE ${notDeleted("kpe")} AND ${sql.raw(PRINCIPAL_PRODUCT_FACTS)} AND kpe."costMinor" > 0 AND ${sql.raw(PRICING_PACK_COUNT)} <> 0
       AND ${visible(sql`kpe."purchaseId"`, sql`kpe."bookingTransactionCode"`)}
   )`;
 }

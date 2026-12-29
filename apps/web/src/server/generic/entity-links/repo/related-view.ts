@@ -31,6 +31,7 @@ import { z } from "zod";
 
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb } from "~/server/db/helpers/core";
 import {
   ilikeContains,
@@ -843,7 +844,7 @@ export async function loadRelatedSummary(
           (allocation."attributedCents"::bigint / 100.0) AS "cost",
           CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
           allocation.incomplete AS "allocationIncomplete",
-          e."productQuantity", e."future", e."date" AS "expenseDate",
+          ${expensePackCount("e")} AS "packCount", e."future", e."date" AS "expenseDate",
           e."purchaseId", allocation."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
         FROM (${allocation}) allocation
@@ -855,7 +856,7 @@ export async function loadRelatedSummary(
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
           CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-          false AS "allocationIncomplete", e."productQuantity", e."future",
+          false AS "allocationIncomplete", ${expensePackCount("e")} AS "packCount", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
         FROM "Vendor" s
@@ -868,7 +869,7 @@ export async function loadRelatedSummary(
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
           CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-          false AS "allocationIncomplete", e."productQuantity", e."future",
+          false AS "allocationIncomplete", ${expensePackCount("e")} AS "packCount", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
         FROM "Purchase" p
@@ -880,7 +881,7 @@ export async function loadRelatedSummary(
       return sql`scoped_expenses AS (
         SELECT e."id" AS "expenseId", (e."costMinor" / 100.0) AS "cost",
           CASE WHEN e."lineKind" = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
-          false AS "allocationIncomplete", e."productQuantity", e."future",
+          false AS "allocationIncomplete", ${expensePackCount("e")} AS "packCount", e."future",
           e."date" AS "expenseDate", e."purchaseId", e."projectId", e."productId",
           p."date" AS "purchaseDate", p."vendorId"
         FROM "Product" s
@@ -911,7 +912,7 @@ export async function loadRelatedSummary(
         (allocation."attributedCents"::bigint / 100.0) AS "cost",
         CASE WHEN allocation.basis = ${principalLine} THEN ${itemCost} ELSE ${sharedCost} END AS "costComponent",
         allocation.incomplete AS "allocationIncomplete",
-        e."productQuantity", e."future",
+        ${expensePackCount("e")} AS "packCount", e."future",
         e."date" AS "expenseDate", e."purchaseId", allocation."projectId", e."productId",
         p."date" AS "purchaseDate", p."vendorId"
       FROM project_scope scope
@@ -972,8 +973,8 @@ export async function loadRelatedSummary(
         COALESCE(sum("cost"), 0)::float8 AS "netSpend",
         COALESCE(bool_or("allocationIncomplete"), false) AS "incomplete",
         max(COALESCE("purchaseDate", "expenseDate"))::text AS "latestActivity",
-        COALESCE(sum(abs("productQuantity")) FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "productQuantity" IS NOT NULL), 0)::double precision AS "knownAcquiredUnits",
-        count(DISTINCT "expenseId") FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "productQuantity" IS NULL)::int AS "unknownAcquisitionQuantityCount"
+        COALESCE(sum(abs("packCount")) FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "packCount" IS NOT NULL), 0)::double precision AS "knownAcquiredUnits",
+        count(DISTINCT "expenseId") FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "packCount" IS NULL)::int AS "unknownAcquisitionQuantityCount"
       FROM targeted
       GROUP BY "targetId", "targetLabel", "imageId", "imageKey", "imageFilename", "imageContentType"
     ), totals AS (
@@ -985,8 +986,8 @@ export async function loadRelatedSummary(
         COALESCE(sum("cost") FILTER (WHERE "costComponent" = ${sharedCost}), 0)::float8 AS "totalSharedChargeSpend",
         COALESCE(sum("cost"), 0)::float8 AS "totalNetSpend",
         COALESCE(bool_or("allocationIncomplete"), false) AS "totalIncomplete",
-        COALESCE(sum(abs("productQuantity")) FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "productQuantity" IS NOT NULL), 0)::double precision AS "totalKnownAcquiredUnits",
-        count(DISTINCT "expenseId") FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "productQuantity" IS NULL)::int AS "totalUnknownAcquisitionQuantityCount"
+        COALESCE(sum(abs("packCount")) FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "packCount" IS NOT NULL), 0)::double precision AS "totalKnownAcquiredUnits",
+        count(DISTINCT "expenseId") FILTER (WHERE "cost" > 0 AND ${sql.raw(actualExpenseSql("targeted"))} AND "packCount" IS NULL)::int AS "totalUnknownAcquisitionQuantityCount"
       FROM targeted
     ), paged AS (
       SELECT grouped.*, true AS "isPageRow"

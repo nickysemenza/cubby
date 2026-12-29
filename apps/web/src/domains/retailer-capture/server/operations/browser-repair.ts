@@ -3767,6 +3767,42 @@ export async function undoPurchaseMetadataInTx(
   }
 }
 
+function assertExpenseLinkUndoSnapshot(
+  undo: BrowserRepairUndoRecord,
+  row:
+    | Pick<
+        typeof expense.$inferSelect,
+        | "productId"
+        | "productQuantity"
+        | "productQuantityUnit"
+        | "name"
+        | "lineBasis"
+      >
+    | undefined,
+) {
+  if (undo.after?.productId && row?.productId !== undo.after.productId) {
+    throw new Error(
+      `${undo.expenseShortcode} was modified after Pi linked it; undo skipped.`,
+    );
+  }
+  if (
+    (undo.after?.productQuantity !== undefined &&
+      (row?.productQuantity ?? null) !== undo.after.productQuantity) ||
+    (row?.productQuantityUnit ?? null) !==
+      (undo.after?.productQuantityUnit ?? null)
+  ) {
+    constraintViolation(
+      `${undo.expenseShortcode} product quantity or unit was modified after the link. Undo is refused.`,
+    );
+  }
+  // Only a fill from a billing history changes the line's name and basis.
+  const { name, lineBasis } = undo.after ?? {};
+  if (name !== undefined && (row?.name !== name || row.lineBasis !== lineBasis))
+    constraintViolation(
+      `${undo.expenseShortcode} was changed after Pi named it. Undo is refused.`,
+    );
+}
+
 export async function undoLinkExpenseProductInTx(
   txDb: Database,
   kernelCtx: UndoKernelCtx,
@@ -3786,6 +3822,7 @@ export async function undoLinkExpenseProductInTx(
     .select({
       productId: expense.productId,
       productQuantity: expense.productQuantity,
+      productQuantityUnit: expense.productQuantityUnit,
       name: expense.name,
       lineBasis: expense.lineBasis,
     })
@@ -3793,28 +3830,7 @@ export async function undoLinkExpenseProductInTx(
     .where(eq(expense.id, parseEntityId("expense", expUuid)))
     .for("no key update")
     .limit(1);
-  if (undo.after?.productId && expRow?.productId !== undo.after.productId) {
-    throw new Error(
-      `${undo.expenseShortcode} was modified after Pi linked it; undo skipped.`,
-    );
-  }
-  if (
-    undo.after?.productQuantity !== undefined &&
-    (expRow?.productQuantity ?? null) !== (undo.after.productQuantity ?? null)
-  ) {
-    throw new Error(
-      `${undo.expenseShortcode} quantity was modified after Pi linked it; undo skipped.`,
-    );
-  }
-  // Only a fill from a billing history changed these too.
-  const { name, lineBasis } = undo.after ?? {};
-  if (
-    name !== undefined &&
-    (expRow?.name !== name || expRow.lineBasis !== lineBasis)
-  )
-    constraintViolation(
-      `${undo.expenseShortcode} was changed after Pi named it. Undo is refused.`,
-    );
+  assertExpenseLinkUndoSnapshot(undo, expRow);
   // Lock and inspect any newly created Product BEFORE unlinking the expense,
   // because unlinking touches Product.updatedAt inside expense/crud.ts.
   let createdProdId: ProductId | null = null;
@@ -3896,14 +3912,14 @@ export async function undoLinkExpenseProductInTx(
   }
   await restoreEntity(kernelCtx, "expense", undo.expenseShortcode, {
     productId: restoreProductShortcode,
-    ...(name !== undefined && {
+    ...(undo.after?.name !== undefined && {
       name: undo.before?.name,
       lineBasis: undo.before?.lineBasis,
     }),
-    ...(restoreProductShortcode !== null &&
-    undo.before?.productQuantity !== undefined
-      ? { productQuantity: undo.before.productQuantity }
-      : {}),
+    ...(restoreProductShortcode !== null && {
+      productQuantity: undo.before?.productQuantity,
+      productQuantityUnit: undo.before?.productQuantityUnit,
+    }),
   });
   if (undo.createdProductShortcode && createdProdId && createdProdUntouched) {
     if (

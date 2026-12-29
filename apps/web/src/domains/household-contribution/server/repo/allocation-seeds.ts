@@ -343,6 +343,7 @@ export const expenseAllocationSeedsSql = (
         e."lineKind",
         e."productId",
         e."productQuantity",
+        e."productQuantityUnit",
         e."offsetsExpenseId"
       FROM ${expense} e
       WHERE e."purchaseId" IN (SELECT id FROM candidate_not_charged_purchases)
@@ -380,6 +381,7 @@ export const expenseAllocationSeedsSql = (
                   OR orig."costMinor" <> -off."costMinor"
                   OR orig."lineKind" <> off."lineKind"
                   OR orig."productId" IS DISTINCT FROM off."productId"
+                  OR orig."productQuantityUnit" IS DISTINCT FROM off."productQuantityUnit"
                   OR (
                     CASE
                       WHEN orig."productQuantity" IS NOT NULL AND orig."productQuantity" <> 0

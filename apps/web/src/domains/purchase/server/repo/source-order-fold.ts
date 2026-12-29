@@ -108,6 +108,9 @@ async function readLines(
     productId: row.productId,
     projectId: row.projectId,
     productQuantity: row.productQuantity,
+    ...(row.productQuantityUnit
+      ? { productQuantityUnit: row.productQuantityUnit }
+      : {}),
     unpaidFallback: (attributions[row.id] ?? []).every(
       (item) =>
         item.basis === "unknown" ||

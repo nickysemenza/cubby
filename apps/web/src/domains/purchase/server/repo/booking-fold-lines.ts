@@ -28,6 +28,7 @@ const fields = {
   trade: "trades",
   productId: "Products",
   productQuantity: "Product quantities",
+  productQuantityUnit: "Product quantity units",
   bookingTransactionCode: "booking transaction codes",
   notes: "notes",
   url: "URLs",
@@ -64,7 +65,8 @@ const assignmentFields = Object.keys(assignmentOnlyFields).filter(
 export const receiptLineBlocker =
   "owns a receipt line that needs source convergence";
 
-export type BookingLine = LineFields &
+export type BookingLine = Omit<LineFields, "productQuantityUnit"> &
+  Partial<Pick<LineFields, "productQuantityUnit">> &
   Pick<
     typeof expense.$inferSelect,
     | "id"
@@ -104,6 +106,7 @@ export async function readFoldLines(
       trade: expense.trade,
       productId: expense.productId,
       productQuantity: expense.productQuantity,
+      productQuantityUnit: expense.productQuantityUnit,
       bookingTransactionCode: expense.bookingTransactionCode,
       notes: expense.notes,
       url: expense.url,
@@ -118,11 +121,14 @@ export async function readFoldLines(
     })
     .from(expense)
     .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)));
-  if (options.orderByShortcode) {
-    const ordered = query.orderBy(expense.shortcode);
-    return options.lock ? await ordered.for("update") : await ordered;
-  }
-  return options.lock ? await query.for("update") : await query;
+  const ordered = options.orderByShortcode
+    ? query.orderBy(expense.shortcode)
+    : query;
+  const rows = options.lock ? await ordered.for("update") : await ordered;
+  return rows.map(({ productQuantityUnit, ...row }) => ({
+    ...row,
+    ...(productQuantityUnit === null ? {} : { productQuantityUnit }),
+  }));
 }
 
 export async function readFoldLineShares(
@@ -397,6 +403,7 @@ export function planBookingLineRetirement(
       reasons.push(`${from.shortcode} and ${to.shortcode} ${detail}.`);
     const resolved = (line: BookingLine): LineFields => ({
       ...line,
+      productQuantityUnit: line.productQuantityUnit ?? null,
       projectId: line.projectId ?? line.fallback.projectId,
       trade: line.trade ?? line.fallback.trade,
       spendingCategoryId:
@@ -440,7 +447,7 @@ export function planBookingLineRetirement(
       ) {
         conflict(`have conflicting ${label}`);
       } else if (
-        (incoming !== null && to[field] === null) ||
+        (incoming !== null && to[field] == null) ||
         (sourceChoice && !targetChoice)
       ) {
         values[field] = incoming;
@@ -450,6 +457,7 @@ export function planBookingLineRetirement(
       !lump ||
       (field !== "productId" &&
         field !== "productQuantity" &&
+        field !== "productQuantityUnit" &&
         (to.lineKind === "principal" ||
           !["projectId", "spendingCategoryId"].includes(field)));
     for (const field of carryFields)

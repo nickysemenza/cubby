@@ -14,7 +14,10 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import type { z } from "zod";
 
 import { sameLineTitle } from "~/domains/purchase-money/server/policy/import-lines";
-import { receiptProductQuantity } from "~/domains/purchase-money/server/repo/writer-plan";
+import {
+  receiptProductQuantity,
+  receiptProductQuantityUnit,
+} from "~/domains/purchase-money/server/repo/writer-plan";
 import { assertClassificationPolicies } from "~/domains/spending-category/server/repo/classification-field-policy";
 import {
   expense,
@@ -120,6 +123,14 @@ function planReconciledExpense(
 ) {
   const template = existing ?? selected[0];
   const principal = line.lineKind === "principal";
+  const productQuantity = productId
+    ? (receiptProductQuantity(productId, line, { reversalKind: null }) ??
+      existing?.productQuantity ??
+      (existing &&
+      state.unpricedForeignExpenses.some((row) => row.id === existing.id)
+        ? originalExpenseQuantity(state, existing.id)
+        : null))
+    : null;
   const fields = {
     purchaseId: state.target.id,
     name: line.title,
@@ -127,14 +138,13 @@ function planReconciledExpense(
     lineKind: line.lineKind,
     lineBasis: "item_line" as const,
     productId,
-    productQuantity: productId
-      ? (receiptProductQuantity(productId, line, { reversalKind: null }) ??
-        existing?.productQuantity ??
-        (existing &&
-        state.unpricedForeignExpenses.some((row) => row.id === existing.id)
-          ? originalExpenseQuantity(state, existing.id)
-          : null))
-      : null,
+    productQuantity,
+    productQuantityUnit:
+      receiptProductQuantityUnit(line, productQuantity) ??
+      (existing?.productId === productId &&
+      existing?.productQuantity === productQuantity
+        ? existing.productQuantityUnit
+        : null),
     projectId: principal ? (template?.projectId ?? null) : null,
     spendingCategoryId: principal
       ? (template?.spendingCategoryId ?? null)
@@ -287,7 +297,11 @@ export function planReconciliationLine(
 ) {
   const { binding, line, existing } = entry;
 
-  if (plan.resolution.kind === "attach_only")
+  if (plan.resolution.kind === "attach_only") {
+    const productQuantity = productId
+      ? (existing?.productQuantity ??
+        receiptProductQuantity(productId, line, { reversalKind: null }))
+      : null;
     return {
       kind: "attach" as const,
       fields:
@@ -296,12 +310,16 @@ export function planReconciliationLine(
           ? {
               purchaseId: state.target.id,
               productId,
-              productQuantity:
-                existing.productQuantity ??
-                receiptProductQuantity(productId, line, { reversalKind: null }),
+              productQuantity,
+              productQuantityUnit:
+                receiptProductQuantityUnit(line, productQuantity) ??
+                (existing.productId === productId
+                  ? existing.productQuantityUnit
+                  : null),
             }
           : null,
     };
+  }
   const { fields } = planReconciledExpense(
     state,
     line,

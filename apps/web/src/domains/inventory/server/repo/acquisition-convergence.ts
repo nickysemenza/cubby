@@ -8,6 +8,7 @@ import type {
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -33,6 +34,7 @@ export type ConvergedPhysicalCopyLink = {
  * Safety invariants:
  * - Never creates or modifies `InventoryEntry.amountValue` (zero double-counting).
  * - Never mutates settled money (`Expense`, `Purchase`, `FinancialTransaction`).
+ * - Compares pack counts only and abstains when receipt or stock is measured.
  * - Abstains whenever multiple unlinked copies or multiple unclaimed expenses exist,
  *   or when an explicit inventory owner disagrees with explicit Expense beneficiaries.
  */
@@ -74,7 +76,8 @@ export async function convergePhysicalCopyAcquisitionLinks(
         productId: expense.productId,
         purchaseId: expense.purchaseId,
         cost: expense.cost,
-        productQuantity: expense.productQuantity,
+        packCount: expensePackCount(),
+        quantityKnown: sql<boolean>`${expense.productQuantity} IS NOT NULL`,
       })
       .from(expense)
       .where(
@@ -132,9 +135,11 @@ export async function convergePhysicalCopyAcquisitionLinks(
 
     const [entry] = unlinkedEntries;
     const [targetExpense] = unclaimedExpenses;
-    if (!entry || !targetExpense) continue;
+    if (!entry || entry.amountUnit !== "each" || !targetExpense) continue;
 
-    const acquiredQty = targetExpense.productQuantity ?? 1;
+    if (targetExpense.packCount === null && targetExpense.quantityKnown)
+      continue;
+    const acquiredQty = targetExpense.packCount ?? 1;
     if (entry.amountValue <= 0 || entry.amountValue > acquiredQty) continue;
 
     candidatePairs.push({ entry, expense: targetExpense });

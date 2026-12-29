@@ -292,8 +292,8 @@ export function fieldReviewPlan(
   };
 }
 
-// Category clears, including legacy held blanks, mean Reset. Other fields
-// can still distinguish an intentionally empty value from inheritance.
+// Category clears mean Reset. A cleared quantity unit means the measurement
+// basis is unknown again, so later explicit receipt evidence can supply it.
 export function assignmentKind(
   entity: ShortcodeEntity,
   field: string,
@@ -301,7 +301,8 @@ export function assignmentKind(
 ): DecisionKind {
   return kind === "none" &&
     (financeReviewContext(entity, field) ||
-      (entity === "product" && field === "categoryId"))
+      (entity === "product" && field === "categoryId") ||
+      (entity === "expense" && field === "productQuantityUnit"))
     ? "release"
     : kind;
 }

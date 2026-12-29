@@ -42,6 +42,7 @@ import {
 import { refreshShipmentSellers } from "~/domains/shipment/server/repo/shipment-vendor";
 import { mergeTrackingRegistrations } from "~/domains/shipment/server/repo/tracking-registrations";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import {
   columnArrayParam,
   textArrayParam,
@@ -1111,7 +1112,7 @@ async function attachParcelBatch(
     .select({
       expenseCode: expense.shortcode,
       productCode: product.shortcode,
-      quantity: expense.productQuantity,
+      quantity: expensePackCount(),
     })
     .from(expense)
     .innerJoin(product, eq(product.id, expense.productId))
@@ -1212,7 +1213,7 @@ async function associateParcelItem(
         and(
           eq(expense.id, expenseId),
           eq(product.id, productId),
-          eq(expense.productQuantity, quantity),
+          eq(expensePackCount(), quantity),
           notDeleted(expense),
           notDeleted(product),
         ),

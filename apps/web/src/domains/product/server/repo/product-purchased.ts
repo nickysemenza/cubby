@@ -10,6 +10,7 @@ import {
 import { sql, type SQL } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
@@ -19,12 +20,13 @@ import { PRICING_OWN_PREDICATES } from "./pricing";
 
 function purchasedQuery(productScope: SQL, vendorScope = sql``) {
   const date = sql`coalesce(po.date, kpe.date)`;
-  const quantity = sql`abs(kpe."productQuantity")`;
+  const packCount = expensePackCount("kpe");
+  const quantity = sql`abs(${packCount})`;
   return sql`
     SELECT p.id AS "productId", p.shortcode AS "productShortcode",
            coalesce(sum(${quantity}), 0)::float8 AS "knownUnitCount",
            count(DISTINCT po.id)::int AS "orderCount",
-           count(*) FILTER (WHERE kpe."productQuantity" IS NULL)::int AS "unknownQuantityCount",
+           count(*) FILTER (WHERE ${packCount} IS NULL)::int AS "unknownQuantityCount",
            jsonb_agg(jsonb_build_object(
              'expenseId', kpe.shortcode,
              'expenseName', kpe.name,

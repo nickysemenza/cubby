@@ -206,6 +206,7 @@ const expenseUpdateValues = (data: ResolvedExpenseUpdate) =>
     productId: data.productId,
     outingId: data.outingId,
     productQuantity: data.productQuantity,
+    productQuantityUnit: data.productQuantityUnit,
     purchaseId: data.purchaseId,
   });
 
@@ -380,6 +381,7 @@ const assertExpenseProductLink = (input: {
   spendingCategoryId?: string | null;
   projectId?: ProjectId | null;
   productQuantity: number | null;
+  productQuantityUnit: string | null;
   cost: number | null;
 }) => {
   assertClassificationPolicies("expense", input);
@@ -390,6 +392,12 @@ const assertExpenseProductLink = (input: {
     );
   }
   assertQuantitySignMatchesCost(input.cost, input.productQuantity);
+  if (input.productQuantityUnit !== null && !input.productQuantity) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "A mass unit requires a nonzero product quantity.",
+    );
+  }
 };
 
 const readNestedExpenseAudits = async (
@@ -456,6 +464,7 @@ const readExpenseUpdateRows = async (
       productId: true,
       outingId: true,
       productQuantity: true,
+      productQuantityUnit: true,
       purchaseId: true,
       lineKind: true,
       lineBasis: true,
@@ -479,6 +488,7 @@ const expensePriceCanChange = (data: ExpenseUpdateData) =>
     data.future,
     data.productId,
     data.productQuantity,
+    data.productQuantityUnit,
     data.lineKind,
     data.lineBasis,
   ].some((value) => value !== undefined);
@@ -566,14 +576,27 @@ const normalizeExpenseUpdate = (
     update.productQuantity = null;
   const resultingProductId =
     update.productId === undefined ? previous.productId : update.productId;
+  const resultingQuantity =
+    update.productQuantity === undefined
+      ? previous.productQuantity
+      : update.productQuantity;
+  if (
+    update.productQuantityUnit === undefined &&
+    previous.productQuantityUnit !== null &&
+    (resultingProductId !== previous.productId ||
+      resultingQuantity !== previous.productQuantity)
+  ) {
+    update.productQuantityUnit = null;
+  }
   assertExpenseProductLink({
     productId: resultingProductId,
     lineKind: update.lineKind ?? previous.lineKind,
     lineBasis: update.lineBasis ?? previous.lineBasis,
-    productQuantity:
-      update.productQuantity === undefined
-        ? previous.productQuantity
-        : update.productQuantity,
+    productQuantity: resultingQuantity,
+    productQuantityUnit:
+      update.productQuantityUnit === undefined
+        ? previous.productQuantityUnit
+        : update.productQuantityUnit,
     cost: nextCost,
   });
   return resultingProductId;
@@ -1575,6 +1598,7 @@ function expenseCreateTuple(
     spendingCategoryId: data.spendingCategoryId ?? null,
     projectId: references.projectId,
     productQuantity: data.productQuantity,
+    productQuantityUnit: data.productQuantityUnit,
     cost: data.cost,
   });
   assertExpenseDate(data.cost, data.date);
@@ -1605,6 +1629,7 @@ const expenseInsertValues = (
   productId: tuple.productId,
   outingId: tuple.outingId,
   productQuantity: data.productQuantity,
+  productQuantityUnit: data.productQuantityUnit,
   purchaseId: tuple.purchaseId,
 });
 

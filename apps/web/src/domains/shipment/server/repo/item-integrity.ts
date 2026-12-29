@@ -1,6 +1,7 @@
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { sql } from "drizzle-orm";
 
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -10,7 +11,8 @@ import {
 
 /** Product-only memberships carry no Expense claim. Compare only live parcels
  * in the same direction, so a return never consumes the inbound allowance.
- * Membership proves at least one unit. Exit expenses use negative quantities. */
+ * Membership proves at least one unit. Exit expenses use negative quantities.
+ * An expense with unknown pack count supplies no quantity cap. */
 export async function parcelItemProblems(
   db: RepositoryQueryInput,
   ids: readonly string[],
@@ -38,7 +40,7 @@ export async function parcelItemProblems(
     LEFT JOIN totals n ON n."expenseId" = e.id AND n."purchaseId" = e."purchaseId"
       AND n."productId" = e."productId" AND n.purpose = t.purpose
     WHERE e.id IS NULL OR n.units > CASE WHEN t.purpose IN (${shipmentPurpose.enum.return}, ${shipmentPurpose.enum.outgoing})
-      THEN abs(e."productQuantity") ELSE e."productQuantity" END
+      THEN abs(${expensePackCount("e")}) ELSE ${expensePackCount("e")} END
     GROUP BY t.id`);
   for (const row of rows.rows)
     problems.set(

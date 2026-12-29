@@ -14,6 +14,7 @@ import { z } from "zod";
 
 import { formatCurrency, formatPercent } from "~/lib/number-format";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { getDb, unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted, actualExpenseSql } from "~/server/db/helpers/predicates";
 import {
@@ -762,7 +763,7 @@ async function productPriceEvidence(
   const result = await unwrapDb(db).execute(
     sql`
     ${kitAncestorCteSql(sql`SELECT p.id,p.id,1::numeric,1::numeric,0 FROM "Product" p WHERE p.shortcode=${shortcode} AND ${notDeleted("p")}`)}
-    SELECT e.shortcode,e.name,e.date,(e."costMinor"::float8 / 100) AS cost,e."productQuantity",p.shortcode AS "productCode",p.name AS "productName",
+    SELECT e.shortcode,e.name,e.date,(e."costMinor"::float8 / 100) AS cost,${expensePackCount("e")} AS "productQuantity",p.shortcode AS "productCode",p.name AS "productName",
       ka."costWeight"::double precision AS "costWeight",ka."unitWeight"::double precision AS "unitWeight",ka.depth,
       count(*) OVER()::int AS total
     FROM kit_anc ka JOIN "Product" p ON p.id=ka."productId" AND ${notDeleted("p")}
@@ -820,10 +821,10 @@ async function productPriceEvidence(
                 )
               : row.productQuantity === 0
                 ? "Cost only; zero units"
-                : "Quantity unknown",
+                : "Pack count unknown",
             state:
               row.productQuantity === null
-                ? { kind: "skipped", label: "Quantity missing" }
+                ? { kind: "skipped", label: "Pack count missing" }
                 : { kind: "done", label: "Price sample" },
             lines: [
               {

@@ -5,6 +5,15 @@ export const expenseSearchTerms = z.union([z.string(), z.array(z.string())]);
 
 export const expenseEconomicRoleSchema = z.enum(["vendor", "reimbursement"]);
 
+export const productQuantityUnits = {
+  gram: "g",
+  kilogram: "kg",
+  ounce: "oz",
+  pound: "lb",
+} as const;
+export const productQuantityUnitSchema = z.enum(productQuantityUnits);
+export type ProductQuantityUnit = z.infer<typeof productQuantityUnitSchema>;
+
 export const costTypeValues = ["materials", "tools", "services"] as const;
 export const costTypeSchema = z.enum(costTypeValues);
 export type CostType = z.infer<typeof costTypeSchema>;

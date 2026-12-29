@@ -10,6 +10,7 @@ import {
 } from "@cubby/schemas/values/money";
 import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
 import { transactionDollars } from "~/domains/financial-transaction/server/repo/transaction-money";
 import { paymentEvidenceDollars } from "~/domains/purchase-import/server/repo/payment-evidence";
@@ -550,6 +551,7 @@ export async function sourceReconciliationStateFingerprint(
   return reconciliationFingerprint({
     ...state,
     target: purchaseDigestRow(state.target),
+    expenses: state.expenses.map(expenseReceiptRow),
     proposal: {
       source: proposal.source,
       orderKey: proposal.orderKey,
@@ -575,6 +577,7 @@ export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
           line.amount,
           line.lineKind,
           line.quantity ?? null,
+          ...(line.quantityUnit ? [line.quantityUnit] : []),
         ]),
       )
       .sort(),
@@ -589,6 +592,9 @@ export function historicalDiscrepancyFingerprint(state: ReconciliationState) {
         cost: row.cost,
         lineKind: row.lineKind,
         productQuantity: row.productQuantity,
+        ...(row.productQuantityUnit
+          ? { productQuantityUnit: row.productQuantityUnit }
+          : {}),
       })),
   });
 }

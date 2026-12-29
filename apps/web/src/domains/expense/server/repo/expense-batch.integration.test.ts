@@ -1,6 +1,6 @@
 import { parseShortcodeFor, type ExpenseId } from "@cubby/schemas/identifiers";
 import { ledgerSourceClaimInput } from "@cubby/schemas/ledger-transfer-fields";
-import { eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { expectStatementBudget } from "tooling/test/statement-budget";
@@ -21,12 +21,18 @@ import {
   ledgerSourceClaim,
   product,
 } from "~/server/db/schema";
+import { decisionCurrentState } from "~/server/db/tables/field-provenance";
 import {
   executeEntity,
   executeEntityUpdates,
 } from "~/server/entity-kernel/execute";
+import { requireActor } from "~/server/http/request-context";
+import { createMcpServer } from "~/server/mcp/server";
+import { callMcpTool } from "~/server/testing/mcp-test-utils";
+import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { updateExpenses } from "./crud";
+import { memberHoldsProductLink } from "./product-link-hold";
 
 async function snapshot(db: Database, ids: ExpenseId[], timestamps = false) {
   const q = unwrapDb(db);
@@ -157,6 +163,156 @@ describe("Expense batch saves", () => {
       .where(inArray(auditLog.entityId, [created.entityId]));
     expect(entries).toHaveLength(1);
     expect(entries[0]?.changes?.cost?.to).toBe("1000");
+  });
+
+  it("restores an unlinked principal's ledger fields and retains the member's unlink hold", async () => {
+    const { output, entityId } = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic counter item",
+      lineKind: "principal",
+      trade: "other",
+      date: "2026-01-05",
+      cost: 10,
+    });
+    const linked = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic counter product",
+    });
+    const kernel = buildKernelContext(ctx.db, ctx.actor.userId);
+    const id = output.id;
+    const db = unwrapDb(ctx.db);
+    const held = async () =>
+      (
+        await db
+          .select({ held: memberHoldsProductLink })
+          .from(expense)
+          .where(eq(expense.id, entityId))
+      )[0]?.held;
+    const before = await snapshot(ctx.db, [entityId]);
+    expect(await held()).toBe(false);
+
+    await executeEntity(kernel, {
+      action: "update",
+      entity: "expense",
+      id,
+      data: { productId: linked.shortcode, productQuantity: 2 },
+    });
+    expect((await snapshot(ctx.db, [entityId])).rows[0]).toMatchObject({
+      productId: linked.id,
+      productQuantity: 2,
+      productQuantityUnit: null,
+    });
+    expect(await held()).toBe(false);
+
+    await executeEntity(kernel, {
+      action: "update",
+      entity: "expense",
+      id,
+      data: { productId: null, productQuantity: null },
+    });
+    const after = await snapshot(ctx.db, [entityId]);
+    expect(after.rows).toEqual(before.rows);
+    expect(after.claims).toEqual(before.claims);
+    expect(after.roles).toEqual(before.roles);
+    expect(after.shares).toEqual(before.shares);
+    expect(after.contributions).toEqual(before.contributions);
+    expect(after.audits.length).toBe(before.audits.length + 2);
+    expect(after.decisions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          field: "productId",
+          kind: "none",
+          actorKind: "member",
+        }),
+        expect.objectContaining({
+          field: "productQuantity",
+          kind: "none",
+          actorKind: "member",
+        }),
+      ]),
+    );
+    expect(await held()).toBe(true);
+    const principal = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    for (const field of ["productId", "productQuantity"]) {
+      const result = await callMcpTool(
+        createMcpServer(),
+        "field_authority",
+        {
+          action: "apply",
+          input: { operationAction: "release", entity: "expense", id, field },
+        },
+        principal,
+      );
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result.content)).toContain(
+        `expense.${field} is not a suggested field`,
+      );
+    }
+    expect(await held()).toBe(true);
+    expect(await snapshot(ctx.db, [entityId])).toEqual(after);
+  });
+
+  it("audits a unit backfill and its explicit inverse, and clears a stale unit on a quantity change", async () => {
+    const linked = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic weighed product",
+    });
+    const { output, entityId } = await createRepoEntity(ctx, "expense", {
+      name: "Synthetic weighed line",
+      lineKind: "principal",
+      trade: "other",
+      date: "2026-01-05",
+      cost: 10,
+      productId: linked.shortcode,
+      productQuantity: 1.25,
+    });
+    const update = (data: {
+      productQuantityUnit?: "lb" | null;
+      productQuantity?: number;
+    }) =>
+      executeEntity(buildKernelContext(ctx.db, ctx.actor.userId), {
+        action: "update",
+        entity: "expense",
+        id: output.id,
+        data,
+      });
+    const db = unwrapDb(ctx.db);
+    const read = async () => (await snapshot(ctx.db, [entityId])).rows[0];
+    const before = await read();
+    await update({ productQuantityUnit: "lb" });
+    expect(await read()).toEqual({ ...before, productQuantityUnit: "lb" });
+    await update({ productQuantityUnit: null });
+    expect(await read()).toEqual(before);
+    expect(
+      (
+        await db
+          .select({ kind: decisionCurrentState.kind })
+          .from(decisionCurrentState)
+          .where(
+            and(
+              eq(decisionCurrentState.subject, `expense:${entityId}`),
+              eq(decisionCurrentState.channel, "assignment"),
+              eq(decisionCurrentState.slot, "productQuantityUnit"),
+            ),
+          )
+      )[0]?.kind,
+    ).toBe("release");
+    expect(
+      await db
+        .select({
+          change: sql`${auditLog.changes} -> 'productQuantityUnit'`,
+        })
+        .from(auditLog)
+        .where(eq(auditLog.entityId, entityId)),
+    ).toEqual(
+      expect.arrayContaining([
+        { change: { from: null, to: "lb" } },
+        { change: { from: "lb", to: null } },
+      ]),
+    );
+
+    await update({ productQuantityUnit: "lb" });
+    await update({ productQuantity: 2 });
+    expect(await read()).toEqual({ ...before, productQuantity: 2 });
   });
 
   it("keeps the same kernel statement count for 3 and 16 lines", async () => {

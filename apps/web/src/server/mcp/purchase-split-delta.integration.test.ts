@@ -232,73 +232,87 @@ describe("finance.split_with_delta MCP action — originalCost/partsSum/delta", 
     expect(out.delta).toBeNull();
   });
 
-  it("promotes an allocation lump to item_line with product link and preserves undo_split", async () => {
-    const product = await insertFieldsFixture(ctx.db, "product", {
-      name: "Synthetic Fastener Pack",
-    });
-    const { output: original } = await createRepoEntity(
-      ctx,
-      "expense",
-      makeExpenseInput({
-        name: "Synthetic Store lump",
-        cost: 25,
-        lineBasis: "allocation",
-        vendor: "Split Basis Vendor",
-        orderId: "SPLIT-BASIS-1",
-      }),
-    );
+  it.each(["allocation", "item_line"] as const)(
+    "splits a %s with its Product quantity and keeps the original available for undo",
+    async (lineBasis) => {
+      const product = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Fastener Pack",
+      });
+      const { output: original } = await createRepoEntity(
+        ctx,
+        "expense",
+        makeExpenseInput({
+          name: "Synthetic Store lump",
+          cost: 25,
+          lineBasis,
+          ...(lineBasis === "item_line" && {
+            productId: product.shortcode,
+            productQuantity: 1.25,
+            productQuantityUnit: "lb",
+          }),
+          vendor: "Split Basis Vendor",
+          orderId: "SPLIT-BASIS-1",
+        }),
+      );
 
-    const result = await callTool(
-      "finance",
-      {
-        action: "split_with_delta",
-        input: {
-          expenseId: original.id,
-          lineBasis: "item_line",
-          parts: [
-            {
-              name: "Fastener pack",
-              cost: 22.5,
-              lineKind: "principal",
-              costType: "materials",
-              trade: "other",
-              productId: product.shortcode,
-              productQuantity: 1,
-            },
-            {
-              name: "Sales tax",
-              cost: 2.5,
-              lineKind: "tax",
-              costType: "materials",
-              trade: null,
-            },
-          ],
+      const result = await callTool(
+        "finance",
+        {
+          action: "split_with_delta",
+          input: {
+            expenseId: original.id,
+            lineBasis: "item_line",
+            parts: [
+              {
+                name: "Fastener pack",
+                cost: 22.5,
+                lineKind: "principal",
+                costType: "materials",
+                trade: "other",
+                productId: product.shortcode,
+                productQuantity: lineBasis === "item_line" ? 1.25 : 1,
+              },
+              {
+                name: "Sales tax",
+                cost: 2.5,
+                lineKind: "tax",
+                costType: "materials",
+                trade: null,
+              },
+            ],
+          },
         },
-      },
-      caller(),
-      workflowContext(ctx.db, ctx.actor.userId),
-    );
+        caller(),
+        workflowContext(ctx.db, ctx.actor.userId),
+      );
 
-    // oxlint-disable-next-line vitest/valid-expect -- Assertion label for MCP tool check.
-    expect(result.isError, errorText(result)).not.toBe(true);
-    const out = structured(result);
-    expect(out.delta).toBe(0);
-    expect(out.splitId).toBeTruthy();
-    expect(out.items.map((item) => item.lineBasis)).toEqual([
-      "item_line",
-      "item_line",
-    ]);
+      // oxlint-disable-next-line vitest/valid-expect -- Assertion label for MCP tool check.
+      expect(result.isError, errorText(result)).not.toBe(true);
+      const out = structured(result);
+      expect(out.delta).toBe(0);
+      expect(out.splitId).toBeTruthy();
+      expect(out.items.map((item) => item.lineBasis)).toEqual([
+        "item_line",
+        "item_line",
+      ]);
+      expect(
+        (await readExpense(ctx.db, out.items[0]!.id))?.productQuantityUnit,
+      ).toBe(lineBasis === "item_line" ? "lb" : null);
 
-    const undone = await undoExpenseSplit(
-      ctx.db,
-      { expenseId: original.id, splitId: out.splitId! },
-      ctx.actor,
-    );
-    expect(undone.replayed).toBe(false);
-    const restored = await readExpense(ctx.db, original.id);
-    expect(restored?.lineBasis).toBe("allocation");
-    expect(restored?.cost).toBe(25);
-  });
+      const undone = await undoExpenseSplit(
+        ctx.db,
+        { expenseId: original.id, splitId: out.splitId! },
+        ctx.actor,
+      );
+      expect(undone.replayed).toBe(false);
+      const restored = await readExpense(ctx.db, original.id);
+      expect(restored?.lineBasis).toBe(lineBasis);
+      expect(restored?.productQuantityUnit).toBe(
+        lineBasis === "item_line" ? "lb" : null,
+      );
+      expect(restored?.cost).toBe(25);
+    },
+  );
 
   it("refuses downgrading an item_line expense to allocation when splitting", async () => {
     const { output: original } = await createRepoEntity(

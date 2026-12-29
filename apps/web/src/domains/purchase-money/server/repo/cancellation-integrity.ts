@@ -29,6 +29,7 @@ export async function brokenCancellationIds(
       cost: expense.cost,
       productId: expense.productId,
       productQuantity: expense.productQuantity,
+      productQuantityUnit: expense.productQuantityUnit,
     })
     .from(expense)
     .where(and(inArray(expense.purchaseId, ids), notDeleted(expense)));

@@ -37,6 +37,7 @@ import {
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { expenseReceiptRow } from "~/domains/expense/server/repo/helpers";
 import { removeExpenseChildren } from "~/domains/expense/server/repo/remove-children";
 import { allocationDollars } from "~/domains/financial-transaction/server/repo/allocation-money";
 import {
@@ -93,6 +94,7 @@ import {
   sourceObservationIdentitySql,
 } from "~/domains/purchase-money/server/repo/source-observation-identity";
 import type { LineIdentityDecision } from "~/domains/purchase-money/server/repo/writer-decisions";
+import { receiptProductQuantityUnit } from "~/domains/purchase-money/server/repo/writer-plan";
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import { purchaseDigestRow } from "~/domains/purchase/server/policy/purchase-points";
 import {
@@ -641,6 +643,9 @@ async function reviewResolution(
           binding.productId !== null &&
           line.quantity !== undefined &&
           selected.productQuantity !== line.quantity) ||
+        (selected.productQuantityUnit &&
+          line.quantityUnit &&
+          selected.productQuantityUnit !== line.quantityUnit) ||
         (selected.productId &&
           state.products.find((row) => row.id === selected.productId)
             ?.shortcode !== binding.productId))
@@ -748,7 +753,10 @@ async function reviewResolution(
           line.lineKind !== row.lineKind ||
           (line.quantity !== undefined &&
             quantity !== null &&
-            line.quantity !== quantity)
+            line.quantity !== quantity) ||
+          (row.productQuantityUnit &&
+            line.quantityUnit &&
+            row.productQuantityUnit !== line.quantityUnit)
         )
           throw createAppError(
             "PURCHASE_IMPORT_REVIEW_INVALID",
@@ -2700,6 +2708,7 @@ async function acceptedMoneyFingerprint(db: Database, purchaseId: PurchaseId) {
         updatedAt: null,
         productId: null,
         productQuantity: null,
+        productQuantityUnit: null,
         cost: row.cost?.toString() ?? null,
       })),
       attributions,
@@ -2729,7 +2738,7 @@ function acceptedFingerprint(state: Awaited<ReturnType<typeof acceptedState>>) {
         statedTotal: state.target.statedTotal?.toString() ?? null,
       },
       expenses: state.expenses.map((row) => ({
-        ...row,
+        ...expenseReceiptRow(row),
         cost: row.cost?.toString() ?? null,
       })),
     }),
@@ -2913,16 +2922,20 @@ async function prepareAcceptedSourceOrderReconciliation(
   });
 }
 
-function resolvedProductQuantity(
+function resolvedProductMeasurement(
   selected: typeof expense.$inferSelect,
   fact: typeof sourceOrderObservation.$inferSelect,
   lineIndex: number,
 ) {
-  return (
+  const line = fact.extraction.candidate?.lines[lineIndex];
+  const productQuantity =
     selected.productQuantity ??
-    fact.extraction.candidate?.lines[lineIndex]?.quantity ??
-    (importLineWritePolicy(fact.extraction).unpriced ? null : 1)
-  );
+    line?.quantity ??
+    (importLineWritePolicy(fact.extraction).unpriced ? null : 1);
+  return {
+    productQuantity,
+    productQuantityUnit: receiptProductQuantityUnit(line, productQuantity),
+  };
 }
 
 export async function commitAcceptedSourceOrderReconciliation(
@@ -3006,7 +3019,7 @@ export async function commitAcceptedSourceOrderReconciliation(
           "expense",
           {
             productId,
-            productQuantity: resolvedProductQuantity(
+            ...resolvedProductMeasurement(
               selected,
               state.fact,
               binding.lineIndex,
@@ -3044,9 +3057,13 @@ export async function commitAcceptedSourceOrderReconciliation(
           "expense",
           {
             productId,
-            productQuantity: productId
-              ? resolvedProductQuantity(selected, state.fact, binding.lineIndex)
-              : null,
+            ...(productId
+              ? resolvedProductMeasurement(
+                  selected,
+                  state.fact,
+                  binding.lineIndex,
+                )
+              : { productQuantity: null, productQuantityUnit: null }),
           },
           eq(expense.id, selected.id),
           actor,

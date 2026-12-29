@@ -1,7 +1,6 @@
 import {
   normalizeBrowserDomain,
   type BrowserEnrichmentOutcome,
-  type BrowserLineEvidence,
 } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import type { CaptureRefusal } from "@cubby/schemas/capture-refusal";
@@ -34,6 +33,7 @@ import { isUndoHold } from "~/domains/purchase-money/server/repo/purchase-itemiz
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
 import type { Database } from "~/server/db";
+import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -100,6 +100,7 @@ import {
   orderPageKey,
   replayAliases,
   resolveEvidenceBindings,
+  type BoundOrderLine,
   type ClipPurchase,
   type ClipStoreVendor,
 } from "./clip-handler";
@@ -178,7 +179,7 @@ export type MatchedOrder = {
   purchaseShortcode: PurchaseShortcode | null;
   reviewReasons: string[];
   vendor: ClipStoreVendor | null;
-  lines: BrowserLineEvidence[];
+  lines: BoundOrderLine[];
   /** Remembered only once the lines are enriched, so a failure tries again. A
    * `matched` order is remembered with its booking instead. */
   memory: OrderMemory | null;
@@ -295,7 +296,7 @@ async function printsRecordedLines(
       title: expense.name,
       cost: expense.cost,
       lineKind: expense.lineKind,
-      quantity: expense.productQuantity,
+      quantity: expensePackCount(),
     })
     .from(expense)
     .where(
@@ -314,7 +315,7 @@ async function printsRecordedLines(
   );
 }
 
-const hasBoundAssets = (lines: readonly BrowserLineEvidence[]) =>
+const hasBoundAssets = (lines: readonly BoundOrderLine[]) =>
   lines.some((line) => line.productUrl || line.stagedMediaKey || line.sku);
 
 const isSiblingVendorPromotion = (
@@ -768,7 +769,7 @@ async function enrichLines(
   input: {
     purchase: ClipPurchase;
     vendor: ClipStoreVendor;
-    lines: readonly BrowserLineEvidence[];
+    lines: readonly BoundOrderLine[];
     pageUrl: string;
     linkUnlinkedProducts: boolean;
   },
@@ -824,7 +825,8 @@ async function enrichLines(
       name: expense.name,
       cost: expense.cost,
       lineKind: expense.lineKind,
-      productQuantity: expense.productQuantity,
+      packCount: expensePackCount(),
+      measured: sql<boolean>`"Expense"."productQuantityUnit" IS NOT NULL`,
       productId: product.id,
       productShortcode: product.shortcode,
       productName: product.name,
@@ -908,7 +910,10 @@ async function enrichLines(
             hasCover: !!line.hasCover,
           }
         : null;
-    const price = unitPriceFor(line.cost, line.productQuantity, row.quantity);
+    const price =
+      line.measured || row.measured
+        ? null
+        : unitPriceFor(line.cost, line.packCount, row.quantity);
     let outcome: LineOutcome = "skipped";
     if (linked && !url) outcome = { ...linked, listing: "own" };
     else if (

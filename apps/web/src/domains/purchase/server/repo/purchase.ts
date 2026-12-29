@@ -3320,6 +3320,12 @@ export const splitExpense = async (
       );
 
       const inserted: ExpenseId[] = [];
+      const unitPart =
+        original.productQuantityUnit !== null
+          ? preparedParts.filter(
+              ({ productId }) => productId === original.productId,
+            )
+          : [];
       for (const {
         part,
         productId,
@@ -3356,6 +3362,12 @@ export const splitExpense = async (
             productId,
             outingId,
             productQuantity: part.productQuantity,
+            productQuantityUnit:
+              unitPart.length === 1 &&
+              unitPart[0]?.part === part &&
+              part.productQuantity === original.productQuantity
+                ? original.productQuantityUnit
+                : null,
             purchaseId: chargeId,
             sourceCurrency: splitSource ? splitSource.currency : null,
             sourceCostMinor: splitSource

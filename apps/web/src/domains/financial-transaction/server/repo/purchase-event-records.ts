@@ -47,6 +47,7 @@ const expenseColumns: readonly string[] = [
   "productId",
   "outingId",
   "productQuantity",
+  "productQuantityUnit",
   "purchaseId",
   "spendingCategoryId",
   "economicRole",

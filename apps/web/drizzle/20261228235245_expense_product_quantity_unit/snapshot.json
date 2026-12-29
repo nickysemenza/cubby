@@ -1,0 +1,77 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "75207ee4-60dc-4417-87a8-54b1a78c069f",
+  "prevIds": [
+    "f58604a7-5e28-4021-873d-a31b973c734a"
+  ],
+  "footprints": [
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Expense",
+        "productQuantityUnit"
+      ],
+      "writes": [
+        "s|col|public.Expense.productQuantityUnit",
+        "n|col|public.Expense.productQuantityUnit",
+        "e|col|public.Expense.productQuantityUnit"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_check",
+      "statementTarget": [
+        "table",
+        "public",
+        "Expense"
+      ],
+      "writes": [
+        "s|ck|public.Expense.Expense_productQuantityUnit_check",
+        "n|ck|public.Expense.Expense_productQuantityUnit_check",
+        "e|ck|public.Expense.Expense_productQuantityUnit_check",
+        "n|con|public.Expense.Expense_productQuantityUnit_check"
+      ],
+      "reads": [
+        "n|tbl|public.Expense",
+        "n|sch|public",
+        "n|col|public.Expense.productQuantityUnit",
+        "n|col|public.Expense.productQuantity"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "productQuantityUnit",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Expense",
+        "name": "Expense_productQuantityUnit_check",
+        "value": "\"productQuantityUnit\" IS NULL OR (\"productQuantity\" IS NOT NULL AND \"productQuantity\" <> 0 AND \"productQuantityUnit\" IN ('g', 'kg', 'oz', 'lb'))",
+        "entityType": "checks"
+      }
+    }
+  ]
+}
