@@ -1,10 +1,19 @@
+import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { runInDurableObject } from "cloudflare:test";
-import { env } from "cloudflare:workers";
+import * as workers from "cloudflare:workers";
 import { expect, it } from "vite-plus/test";
 
+import type { RunServices } from "~/domains/purchase-agent/server/service/environment";
+import {
+  withPlacedRunServices,
+  getPlacedRunServiceCall,
+} from "~/server/workflows/runs/hosted-coordinator";
+
 import { runServiceStub, withRemoteRunServices } from "./run-service-client";
-import type { RunServiceRpc } from "./run-service-rpc";
+import type { RunServiceCall, RunServiceRpc } from "./run-service-rpc";
+
+const { env } = workers;
 
 const turn = {
   runId: crypto.randomUUID(),
@@ -73,4 +82,75 @@ it("answers its own failure, so only a dead callee reads as a lost answer", asyn
       status: "rejected",
       reason: { message: expect.not.stringContaining("outcome is unknown") },
     });
+});
+
+it("forwards the wire format, claim probe, and cancellation through the placed loopback", async () => {
+  const stub = env.PURCHASE_IMPORT_RUN.getByName(
+    importRunAgentIdentity(turn.runId, "mail_import"),
+  );
+  await runInDurableObject(stub, (instance) => {
+    // Stub admission and the agent, leaving the host and both RPC hops real.
+    const host = instance as unknown as {
+      remoteServices(local: RunServices): RunServices;
+      agent: Promise<unknown>;
+      agentServices: Promise<unknown>;
+    };
+    const services = host.remoteServices(fromPartial({}));
+    host.agentServices = Promise.resolve({
+      checkCoordinatorAndFenceDispatch: async () => ({ retired: false }),
+    });
+    host.agent = Promise.resolve({
+      __unsafe_ensureInitialized: async () => {},
+      flushTracing: async () => {},
+      dispatch: async () => {
+        const result = await services.mcpFetch(
+          new Request("https://cubby.internal/synthetic", {
+            method: "POST",
+            body: Uint8Array.of(0, 128, 255),
+          }),
+          "synthetic-model",
+        );
+        expect(result.status).toBe(201);
+        expect(result.headers.get("x-held")).toBe("true");
+        expect(new Uint8Array(await result.arrayBuffer())).toEqual(
+          Uint8Array.of(0, 128, 255),
+        );
+
+        const abort = new AbortController();
+        const pending = services.writeRepair(
+          {},
+          "synthetic-model",
+          abort.signal,
+        );
+        abort.abort(new DOMException("Synthetic stop", "AbortError"));
+        expect(await pending).toEqual({
+          held: true,
+          canceled: { name: "AbortError", message: "Synthetic stop" },
+        });
+        return { accepted: true };
+      },
+    });
+  });
+  // Workerd supplies the global loopback exports, but the checked-in types omit it.
+  const {
+    exports: { RunServiceWireTest },
+  } = workers as typeof workers & {
+    exports: { RunServiceWireTest: { call: RunServiceCall } };
+  };
+  await withPlacedRunServices(
+    { exports: { PurchaseRunServices: RunServiceWireTest } },
+    async () => {
+      await expect(
+        stub.dispatch(
+          fromPartial({}),
+          {
+            mode: "run_actor",
+            ...turn,
+            sendBefore: Date.now() + 60_000,
+          },
+          getPlacedRunServiceCall(),
+        ),
+      ).resolves.toEqual({ accepted: true });
+    },
+  );
 });

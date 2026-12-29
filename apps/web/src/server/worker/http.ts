@@ -70,6 +70,7 @@ import {
   withResponseDiagnostics,
 } from "~/server/worker/response-headers";
 import { runPlacedScheduled } from "~/server/worker/scheduled";
+import { withPlacedRunServices } from "~/server/workflows/runs/hosted-coordinator";
 
 // A selected protocol's first evaluation is caught by the invocation failure
 // policy. A rejected ESM evaluation stays failed; clearing a promise is not recovery.
@@ -144,7 +145,10 @@ const log = createLogger("cf-server");
 
 let fetchInvocationOrdinal = 0;
 
-type HttpContext = { waitUntil(promise: Promise<unknown>): void };
+type HttpContext = {
+  waitUntil(promise: Promise<unknown>): void;
+  readonly exports?: object;
+};
 
 async function invokeApplication(
   request: Request,
@@ -388,7 +392,7 @@ export async function handleHttpRequest(
 ): Promise<Response> {
   if (new URL(request.url).pathname === PLACED_PATH)
     return isPlacedRequest(request, env)
-      ? runPlacedEvent(request, env)
+      ? withPlacedRunServices(ctx, () => runPlacedEvent(request, env))
       : new Response("Not found", { status: 404 });
   const startedAt = performance.now();
   const invocationOrdinal = ++fetchInvocationOrdinal;

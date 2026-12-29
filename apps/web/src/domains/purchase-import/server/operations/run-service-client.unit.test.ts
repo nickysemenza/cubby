@@ -10,6 +10,10 @@ import type { RunServices } from "~/domains/purchase-agent/server/service/enviro
 import { isExpectedAppError } from "~/server/errors/app-error";
 import { unreportedReason } from "~/server/errors/unreported-error";
 import { WorkRetryableError } from "~/server/errors/work-errors";
+import {
+  getPlacedRunServiceCall,
+  withPlacedRunServices,
+} from "~/server/workflows/runs/hosted-coordinator";
 import { isIsolateMemoryLimitError } from "~/server/workflows/runs/run-step-executor";
 
 import { withRemoteRunServices } from "./run-service-client";
@@ -86,4 +90,22 @@ describe("coordinator service calls", () => {
     expect(unreportedReason(error)).toBe(reason);
     expect(isExpectedAppError(error)).toBe(reason === "refusal");
   });
+});
+
+it("exposes the placed loopback only to the invocation that supplied it", async () => {
+  const call = vi.fn().mockResolvedValue({ ok: true, value: null });
+  const pending = Promise.withResolvers<void>();
+  const callback = withPlacedRunServices(
+    { exports: { PurchaseRunServices: { call } } },
+    async () => {
+      await pending.promise;
+      return getPlacedRunServiceCall();
+    },
+  );
+  await withPlacedRunServices({}, async () => {
+    expect(getPlacedRunServiceCall()).toBeUndefined();
+  });
+  pending.resolve();
+  expect(await callback).toBeTypeOf("function");
+  expect(getPlacedRunServiceCall()).toBeUndefined();
 });

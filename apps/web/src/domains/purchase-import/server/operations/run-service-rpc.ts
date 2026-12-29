@@ -57,3 +57,5 @@ export interface RunServiceRpc {
     caller: RunServiceCaller,
   ): Promise<RunServiceAnswer>;
 }
+
+export type RunServiceCall = RunServiceRpc["call"];
