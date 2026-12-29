@@ -72,12 +72,40 @@ const WATERMARK_OVERLAP_MS = 2 * 60_000;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
 
+/**
+ * Phases a sweep may skip when nothing they read changed. Every other phase
+ * always runs, because some of its inputs change without touching a table a
+ * cheap check could name.
+ */
+const gatedPhase = z.enum(["p2p_reimbursements", "refunds"]);
+
+type GatedPhase = z.infer<typeof gatedPhase>;
+
+/** Every table both gated phases read before they pick a candidate. */
+const GATED_PHASE_TABLES = [
+  "FinancialTransaction",
+  "FinancialTransactionAllocation",
+  "Purchase",
+  "Expense",
+  "FinancialAccount",
+  "Vendor",
+] as const;
+
 const discoveryWatermarkSchema = z.object({
   lastSweepAt: z.string(),
   lastFullVerificationAt: z.string(),
-  /** That sweep refused or left a candidate, so the next one asks no gate. */
+  /** Some phase refused or left a candidate. A build without `retry` reads it. */
   incomplete: z.boolean().default(false),
+  /** Gated phases that did, so the next sweep runs them without asking. */
+  retry: z.array(gatedPhase).optional(),
 });
+
+/** Phases to retry; a build without `retry` did not say which, so all of them. */
+const phasesToRetry = (state: {
+  incomplete: boolean;
+  retry?: GatedPhase[] | null | undefined;
+}): GatedPhase[] =>
+  state.retry ?? (state.incomplete ? [...gatedPhase.options] : []);
 
 type DiscoveryWatermark = z.infer<typeof discoveryWatermarkSchema>;
 
@@ -133,50 +161,18 @@ async function writeDiscoveryWatermark(
  * Whether any table feeding a gated phase was written since `since`. A weekly
  * full verification sweep runs every phase without asking.
  *
- * No `updatedAt` is indexed, so an idle check reads each listed table whole.
- * Only phases that read about the same small tables ask. The others always
- * run: ruling out a changed Email or Run reads more pages than their work
- * does, and some of their inputs change without touching `updatedAt`.
+ * No `updatedAt` is indexed, so an idle check reads each table whole. Every
+ * writer sets `updatedAt`, and the one hard delete, of an allocation, touches
+ * its Purchase.
  */
-async function hasPhaseActivitySince(
+async function hasGatedPhaseActivitySince(
   db: Database,
-  phase: GatedPhase,
   since: Date,
 ): Promise<boolean> {
-  const sinceIso = since.toISOString();
-  const tables: readonly string[] = (() => {
-    switch (phase) {
-      case "photo_duplicates":
-        return ["Purchase", "Product", "Expense"];
-      case "finance_duplicates":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Purchase",
-          "Expense",
-        ];
-      case "p2p_reimbursements":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Expense",
-          "LedgerTransfer",
-          "Purchase",
-        ];
-      case "refunds":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Purchase",
-          "Expense",
-        ];
-    }
-  })();
-
-  const checks = tables.map((table) => {
-    const quoted = sql.raw(`"${table}"`);
-    return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
-  });
+  const checks = GATED_PHASE_TABLES.map(
+    (table) =>
+      sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} WHERE "updatedAt" >= ${since.toISOString()}::timestamptz LIMIT 1)`,
+  );
   const res = await repositoryQueries(db).execute<{ active: boolean }>(
     sql`SELECT (${sql.join(checks, sql` OR `)}) AS active`,
   );
@@ -303,8 +299,10 @@ const discoveryCursor = z.object({
   phaseFirst: z.boolean().default(false),
   watermarkAt: z.string().nullable().default(null),
   fullVerification: z.boolean().default(false),
-  /** A gated phase refused or left a candidate, so the next sweep retries it. */
+  /** Some phase refused or left a candidate, or a retry is still owed. */
   incomplete: z.boolean().default(false),
+  /** Gated phases to run without asking; what is left goes to the next sweep. */
+  retry: z.array(gatedPhase).nullable().default(null),
   /** Run the newest-first mail pass alone, then stop. */
   mailOnly: z.boolean().default(false),
   /** Mail of any age may be ready, such as after a Mail import slot freed up. */
@@ -334,6 +332,7 @@ const startPhase = (
   watermarkAt: sweep?.watermarkAt ?? null,
   fullVerification: sweep?.fullVerification ?? false,
   incomplete: sweep?.incomplete ?? false,
+  retry: sweep?.retry ?? [],
   mailOnly: false,
   mailWanted: sweep?.mailWanted ?? false,
 });
@@ -346,16 +345,7 @@ type SweepMetadata = Pick<
   | "fullVerification"
   | "incomplete"
   | "mailWanted"
->;
-
-const gatedPhase = z.enum([
-  "photo_duplicates",
-  "finance_duplicates",
-  "p2p_reimbursements",
-  "refunds",
-]);
-
-type GatedPhase = z.infer<typeof gatedPhase>;
+> & { retry: GatedPhase[] };
 
 type ConvergencePhase =
   | "shipments"
@@ -363,6 +353,8 @@ type ConvergencePhase =
   | "shop_orders"
   | "shipment_emails"
   | "photo_proposals"
+  | "photo_duplicates"
+  | "finance_duplicates"
   | GatedPhase;
 
 type StepOutcome =
@@ -393,12 +385,13 @@ async function runConvergencePhase(
   if (
     gated.success &&
     cursor.financeAfter === null &&
-    cursor.watermarkAt !== null
+    cursor.watermarkAt !== null &&
+    !sweep.retry.includes(gated.data)
   ) {
     const since = new Date(
       Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
     );
-    if (!(await hasPhaseActivitySince(db, gated.data, since))) {
+    if (!(await hasGatedPhaseActivitySince(db, since))) {
       return {
         kind: "continue",
         next: startPhase(nextPhase, cursor.deferredMail, sweep),
@@ -538,6 +531,8 @@ async function runConvergencePhase(
           next: cursor,
         };
       }
+      if (cursor.financeAfter === null)
+        sweep.retry = sweep.retry.filter((owed) => owed !== phase);
       const options = { claim, after: cursor.financeAfter };
       const converged =
         phase === "finance_duplicates"
@@ -548,8 +543,11 @@ async function runConvergencePhase(
       if (
         converged.skipped > 0 ||
         ("questionsLeft" in converged && converged.questionsLeft)
-      )
+      ) {
         sweep.incomplete = true;
+        if (gated.success && !sweep.retry.includes(gated.data))
+          sweep.retry = [...sweep.retry, gated.data];
+      }
       const { next } = converged;
       return next
         ? {
@@ -558,6 +556,7 @@ async function runConvergencePhase(
               ...cursor,
               financeAfter: next,
               incomplete: sweep.incomplete,
+              retry: sweep.retry,
             },
           }
         : {
@@ -640,12 +639,15 @@ export async function discoverPurchases(
       !existing ||
       now.getTime() - Date.parse(existing.lastFullVerificationAt) >=
         FULL_VERIFICATION_INTERVAL_MS;
+    const retry = existing ? phasesToRetry(existing) : [];
     cursor = {
       ...cursor,
       sweepStartedAt: now.toISOString(),
-      watermarkAt:
-        fullVerification || existing.incomplete ? null : existing.lastSweepAt,
+      watermarkAt: fullVerification ? null : existing.lastSweepAt,
       fullVerification,
+      // A build without `retry` that takes over this sweep keeps it owed.
+      incomplete: retry.length > 0,
+      retry,
     };
   }
   const sweep: SweepMetadata = {
@@ -654,6 +656,7 @@ export async function discoverPurchases(
     watermarkAt: cursor.watermarkAt,
     fullVerification: cursor.fullVerification,
     incomplete: cursor.incomplete,
+    retry: phasesToRetry(cursor),
     mailWanted: cursor.mailWanted,
   };
   const errors: unknown[] = [];
@@ -800,13 +803,12 @@ export async function discoverPurchases(
           await writeDiscoveryWatermark(
             db,
             {
-              lastSweepAt: cursor.incomplete
-                ? (prev?.lastSweepAt ?? new Date(0).toISOString())
-                : cursor.sweepStartedAt,
+              lastSweepAt: cursor.sweepStartedAt,
               lastFullVerificationAt: cursor.fullVerification
                 ? cursor.sweepStartedAt
                 : (prev?.lastFullVerificationAt ?? cursor.sweepStartedAt),
               incomplete: cursor.incomplete,
+              retry: sweep.retry,
             },
             now,
           );

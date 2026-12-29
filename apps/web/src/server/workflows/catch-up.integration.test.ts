@@ -6,20 +6,25 @@ import {
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
+import * as financePhases from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
-import * as splitRepo from "~/domains/financial-transaction/server/repo/split-order-payments";
+import { restoreSettlementAllocations } from "~/domains/financial-transaction/server/repo/financial-transaction-allocations";
+import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import * as photoPhase from "~/domains/product/server/operations/converge-duplicates";
 import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import * as browserEvidence from "~/domains/retailer-capture/server/repo/browser-evidence";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -27,12 +32,19 @@ import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
   emailPurchaseLink,
   emailTrackingRef,
+  expense,
+  financialAccount,
+  financialTransaction,
   needsYouQuestion,
   orderMailEvent,
+  purchase,
   shipment,
   shipmentObservation,
   shopOrder,
+  vendor,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { financialTransactionAllocation } from "~/server/db/tables/finance";
 
 import { discoverPurchases } from "./catch-up";
 
@@ -75,6 +87,7 @@ describe("purchase discovery sweep", () => {
         lastSweepAt: z.string(),
         lastFullVerificationAt: z.string(),
         incomplete: z.boolean().default(false),
+        retry: z.array(z.string()).optional(),
       })
       .optional()
       .parse(row?.payload);
@@ -105,6 +118,7 @@ describe("purchase discovery sweep", () => {
         ["Email", "updatedAt"],
         ["Email", "projectionComputedAt"],
         ["Expense", "updatedAt"],
+        ["FinancialAccount", "updatedAt"],
         ["FinancialTransaction", "updatedAt"],
         ["FinancialTransactionAllocation", "updatedAt"],
         ["LedgerTransfer", "updatedAt"],
@@ -362,89 +376,421 @@ describe("purchase discovery sweep", () => {
     },
   );
 
-  it.each([{ full: false }, { full: true }])(
-    "retries a refused candidate next sweep though nothing changed (full: $full)",
-    async ({ full }) => {
-      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const order = await insert(ctx.db, "purchase", {
-        vendorId: vendor.id,
-        date: "2026-07-01",
-      });
-      await age();
-      const before = await startAfterSweep(full);
-      const group = {
-        id: order.id,
-        shortcode: order.shortcode,
-        donors: [],
-      };
-      const spy = vi.spyOn(splitRepo, "splitOrderPayments");
-      try {
-        // The full sweep runs every phase, so only it needs no change here.
-        if (!full)
-          await getDb(ctx.db).execute(
-            sql`UPDATE "Purchase" SET "updatedAt" = now()`,
-          );
-        spy.mockImplementation(async (_db, id) => {
-          if (id) throw new Error("Synthetic conflict");
-          return [group];
+  it("asks about a pair whose release touched no transaction", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 9_100n,
+      postedDate: "2026-07-01",
+      merchant: "Synthetic bookshop",
+      proofTier: "proven",
+    } as const;
+    const first = await insert(ctx.db, "financialTransaction", charge);
+    const second = await insert(ctx.db, "financialTransaction", charge);
+    const answer = (kind: "distinct" | "release", at: Date) =>
+      getDb(ctx.db)
+        .insert(decision)
+        .values({
+          channel: "identity",
+          subject: `financialTransaction:${first.id}`,
+          slot: `financialTransaction:${second.id}`,
+          kind,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at,
         });
+    const asked = () =>
+      getDb(ctx.db)
+        .select({ dedupeKey: needsYouQuestion.dedupeKey })
+        .from(needsYouQuestion);
+    await answer("distinct", new Date(Date.now() - 2 * DAY_MS));
+    await age();
+    await startAfterSweep();
+    await sweep();
+    expect(await asked()).toEqual([]);
+    await answer("release", new Date());
+    await sweep();
+    expect(await asked()).toHaveLength(1);
+  });
+
+  /** One paid order, and refunds of it no Purchase holds yet. */
+  const refundWorld = async (refunds = 1) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+      { vendor: { name: "Synthetic Lodge" } },
+    );
+    const account = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-01",
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 10_000n,
+      postedDate: "2026-07-01",
+      merchant: "Synthetic Lodge",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-07-01",
+      name: "Synthetic stay",
+      cost: 10_000n,
+      costType: "services",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "allocation",
+      trade: "other",
+      bookingTransactionCode: charge.shortcode,
+    });
+    // Newest first, as the phase reads them.
+    const credits: Awaited<
+      ReturnType<typeof insert<"financialTransaction">>
+    >[] = [];
+    for (let n = 0; n < refunds; n += 1)
+      credits.push(
+        await insert(ctx.db, "financialTransaction", {
+          accountId: account.id,
+          kind: "refund",
+          status: "posted",
+          amount: -(500n + BigInt(n)),
+          postedDate: `2026-07-${28 - n}`,
+          merchant: "Synthetic Lodge",
+        }),
+      );
+    const booked = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.purchaseId, order.id),
+              inArray(
+                financialTransactionAllocation.transactionId,
+                credits.map((credit) => credit.id),
+              ),
+            ),
+          )
+      ).length;
+    return { seller, account, order, charge, credits, booked };
+  };
+
+  const spyOnPhases = () => ({
+    photo: vi.spyOn(photoPhase, "convergePhotoPurchaseDuplicatesPage"),
+    finance: vi.spyOn(financePhases, "convergeFinanceDuplicatesPage"),
+    p2p: vi.spyOn(financePhases, "convergeP2pReimbursementsPage"),
+    refunds: vi.spyOn(financePhases, "convergeRefundsPage"),
+  });
+
+  it.each([{ full: false }, { full: true }])(
+    "retries only the phase that refused a candidate (full: $full)",
+    async ({ full }) => {
+      const { credits, booked } = await refundWorld(10);
+      const phases = spyOnPhases();
+      const ran = () =>
+        Object.entries(phases)
+          .filter(([, spy]) => spy.mock.calls.length > 0)
+          .map(([name]) => name);
+      const book = financialBooking.bookFinancialTransaction;
+      const refused = new Set<string>(
+        credits.slice(0, 8).map((row) => row.shortcode),
+      );
+      const booking = vi
+        .spyOn(financialBooking, "bookFinancialTransaction")
+        .mockImplementation(async (db, input, actor) => {
+          if (refused.has(input.transactionId))
+            throw new Error("Synthetic refusal");
+          return book(db, input, actor);
+        });
+      try {
+        const before = await startAfterSweep(full);
+        // The first page refuses eight and the second books the rest, which
+        // must not clear what the first one still owes.
         await sweep();
-        await age();
+        expect(phases.refunds.mock.calls.length).toBeGreaterThan(1);
+        expect(await booked()).toBe(2);
         const held = await watermark();
-        expect(held?.lastSweepAt).toBe(before.lastSweepAt);
+        expect(held).toMatchObject({ incomplete: true, retry: ["refunds"] });
+        expect(Date.parse(held!.lastSweepAt)).toBeGreaterThan(
+          Date.parse(before.lastSweepAt),
+        );
         // The weekly cadence advances whether or not a candidate was refused.
         expect(
           Date.parse(held!.lastFullVerificationAt) >
             Date.parse(before.lastFullVerificationAt),
         ).toBe(full);
 
-        // No table changed since, yet the next sweep tries again.
-        spy.mockReset().mockResolvedValue([]);
+        // No table changed since, and it is refused again.
+        await age();
+        vi.clearAllMocks();
         await sweep();
-        expect(spy).toHaveBeenCalled();
-        const settled = await watermark();
-        expect(Date.parse(settled!.lastSweepAt)).toBeGreaterThan(
-          Date.parse(before.lastSweepAt),
-        );
+        expect(ran()).toEqual(["photo", "finance", "refunds"]);
+        expect(await watermark()).toMatchObject({ retry: ["refunds"] });
 
-        // Nothing is left to retry, so an idle sweep skips the phase.
-        spy.mockClear();
+        refused.clear();
         await sweep();
-        expect(spy).not.toHaveBeenCalled();
+        expect(await booked()).toBe(10);
+        expect(await watermark()).toMatchObject({
+          incomplete: true,
+          retry: [],
+        });
+
+        // Nothing is left to retry, so an idle sweep skips both credit phases.
+        await age();
+        vi.clearAllMocks();
+        await sweep();
+        expect(ran()).toEqual(["photo", "finance"]);
+        expect(await watermark()).toMatchObject({
+          incomplete: false,
+          retry: [],
+        });
       } finally {
-        spy.mockRestore();
+        booking.mockRestore();
+        for (const spy of Object.values(phases)) spy.mockRestore();
       }
     },
   );
 
-  it("resumes a cursor a build without the retry flag wrote", async () => {
-    const before = await startAfterSweep();
-    const sweepStartedAt = new Date().toISOString();
-    const page = await discoverPurchases(
-      ctx.db,
-      {
-        phase: "refunds",
-        after: null,
-        financeAfter: null,
-        sweepStartedAt,
-        watermarkAt: before.lastSweepAt,
-        fullVerification: false,
+  type RefundWorld = Awaited<ReturnType<typeof refundWorld>>;
+  const lateInputs: Record<
+    string,
+    {
+      block: (world: RefundWorld) => Promise<unknown>;
+      change: (world: RefundWorld) => Promise<unknown>;
+    }
+  > = {
+    Vendor: {
+      block: ({ seller, charge }) =>
+        Promise.all([
+          getDb(ctx.db)
+            .update(vendor)
+            .set({ name: "Unrelated Cobbler" })
+            .where(eq(vendor.id, seller.id)),
+          getDb(ctx.db)
+            .update(financialTransaction)
+            .set({ merchant: "Unrelated Cobbler" })
+            .where(eq(financialTransaction.id, charge.id)),
+        ]),
+      change: ({ seller }) =>
+        getDb(ctx.db)
+          .update(vendor)
+          .set({ name: "Synthetic Lodge" })
+          .where(eq(vendor.id, seller.id)),
+    },
+    FinancialAccount: {
+      block: ({ account }) =>
+        getDb(ctx.db)
+          .update(financialAccount)
+          .set({ deletedAt: new Date() })
+          .where(eq(financialAccount.id, account.id)),
+      change: ({ account }) =>
+        getDb(ctx.db)
+          .update(financialAccount)
+          .set({ deletedAt: null })
+          .where(eq(financialAccount.id, account.id)),
+    },
+    Purchase: {
+      block: ({ order }) =>
+        getDb(ctx.db)
+          .update(purchase)
+          .set({ lifecycleDisposition: "cancelled" })
+          .where(eq(purchase.id, order.id)),
+      change: ({ order }) =>
+        getDb(ctx.db)
+          .update(purchase)
+          .set({ lifecycleDisposition: "active" })
+          .where(eq(purchase.id, order.id)),
+    },
+    FinancialTransaction: {
+      block: ({ charge }) =>
+        getDb(ctx.db)
+          .update(financialTransaction)
+          .set({ status: "observed" })
+          .where(eq(financialTransaction.id, charge.id)),
+      change: ({ charge }) =>
+        getDb(ctx.db)
+          .update(financialTransaction)
+          .set({ status: "posted" })
+          .where(eq(financialTransaction.id, charge.id)),
+    },
+    Expense: {
+      block: ({ order, credits }) =>
+        insert(ctx.db, "expense", {
+          purchaseId: order.id,
+          date: "2026-07-20",
+          name: "Synthetic credit",
+          cost: -500n,
+          costType: "services",
+          trade: "other",
+          bookingTransactionCode: credits[0]!.shortcode,
+        }),
+      change: ({ credits }) =>
+        getDb(ctx.db)
+          .update(expense)
+          .set({ deletedAt: new Date() })
+          .where(eq(expense.bookingTransactionCode, credits[0]!.shortcode)),
+    },
+    "a deleted allocation": {
+      block: async ({ seller, credits }) => {
+        const other = await insert(ctx.db, "purchase", {
+          vendorId: seller.id,
+          date: "2026-07-20",
+        });
+        await insertPurchaseEventRows(
+          ctx.db,
+          "FinancialTransactionAllocation",
+          {
+            transactionId: credits[0]!.id,
+            purchaseId: other.id,
+            amountMinor: -500n,
+          },
+        );
       },
-      {
-        deadline: new Date(Date.now() + 25_000),
-        signal: new AbortController().signal,
-        fence: async () => {},
-        renew: async () => true,
-        fenced: async (work) => work(ctx.db),
+      change: async ({ credits }) => {
+        const [row] = await getDb(ctx.db)
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation)
+          .where(
+            eq(financialTransactionAllocation.transactionId, credits[0]!.id),
+          );
+        await restoreSettlementAllocations(
+          ctx.db,
+          { updates: [], removeAllocationIds: [row!.id] },
+          ctx.actor,
+        );
       },
-    );
-    expect(page).toEqual({ cursor: null, done: true });
-    expect(await watermark()).toEqual({
-      ...before,
-      lastSweepAt: sweepStartedAt,
-      incomplete: false,
-    });
+    },
+  };
+
+  it.each(Object.keys(lateInputs))(
+    "books a refund once a late change to %s allows it",
+    async (name) => {
+      const world = await refundWorld();
+      await lateInputs[name]!.block(world);
+      await age();
+      await startAfterSweep();
+      await sweep();
+      expect(await world.booked()).toBe(0);
+      await lateInputs[name]!.change(world);
+      await sweep();
+      expect(await world.booked()).toBe(1);
+    },
+  );
+
+  it.each([
+    { when: "before", sweeps: 1 },
+    { when: "after", sweeps: 2 },
+  ])(
+    "sees a change made $when the refunds phase of the running sweep",
+    async ({ when, sweeps }) => {
+      const world = await refundWorld();
+      await lateInputs.Vendor!.block(world);
+      await age();
+      await startAfterSweep();
+      const page = financePhases.convergeFinanceDuplicatesPage;
+      const expire = vi.spyOn(
+        browserEvidence,
+        "expireBrowserEvidenceApprovals",
+      );
+      const finance = vi.spyOn(financePhases, "convergeFinanceDuplicatesPage");
+      try {
+        if (when === "before")
+          finance.mockImplementationOnce(async (db, options) => {
+            await lateInputs.Vendor!.change(world);
+            return page(db, options);
+          });
+        else
+          expire.mockImplementationOnce(async () => {
+            await lateInputs.Vendor!.change(world);
+          });
+        for (let n = 1; n <= sweeps; n += 1) {
+          await sweep();
+          expect(await world.booked()).toBe(n === sweeps ? 1 : 0);
+        }
+      } finally {
+        finance.mockRestore();
+        expire.mockRestore();
+      }
+    },
+  );
+
+  it("retries both credit phases for a build that did not say which", async () => {
+    const phases = spyOnPhases();
+    try {
+      await age();
+      const payload = {
+        lastSweepAt: daysAgo(1),
+        lastFullVerificationAt: daysAgo(2),
+        incomplete: true,
+      };
+      await getDb(ctx.db)
+        .insert(observabilitySnapshot)
+        .values({ key: WATERMARK, payload, computedAt: new Date() });
+      await sweep();
+      expect(phases.p2p).toHaveBeenCalled();
+      expect(phases.refunds).toHaveBeenCalled();
+      expect(await watermark()).toMatchObject({ retry: [] });
+    } finally {
+      for (const spy of Object.values(phases)) spy.mockRestore();
+    }
   });
+
+  it.each([
+    { incomplete: false, retry: [] },
+    // It ran P2P reimbursements already, so only a later sweep can retry them.
+    { incomplete: true, retry: ["p2p_reimbursements"] },
+  ])(
+    "resumes a cursor a build without the retry list (incomplete: $incomplete)",
+    async ({ incomplete, retry }) => {
+      const before = await startAfterSweep();
+      const sweepStartedAt = new Date().toISOString();
+      const page = await discoverPurchases(
+        ctx.db,
+        {
+          phase: "refunds",
+          after: null,
+          financeAfter: null,
+          sweepStartedAt,
+          watermarkAt: before.lastSweepAt,
+          fullVerification: false,
+          incomplete,
+        },
+        {
+          deadline: new Date(Date.now() + 25_000),
+          signal: new AbortController().signal,
+          fence: async () => {},
+          renew: async () => true,
+          fenced: async (work) => work(ctx.db),
+        },
+      );
+      expect(page).toEqual({ cursor: null, done: true });
+      expect(await watermark()).toEqual({
+        ...before,
+        lastSweepAt: sweepStartedAt,
+        incomplete,
+        retry,
+      });
+    },
+  );
 
   it("finds an Email by number however either side prints it", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
