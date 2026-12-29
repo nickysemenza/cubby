@@ -141,10 +141,20 @@ const { definition, readSchemas } = defineEntityModel({
       description: "Sync a connected Shop account to see its orders.",
     },
     list: {
-      // Opens on Mine (docs/guide/terminology.md). A Shop order
-      // always names a member, so there is no unknown to include.
-      initialFilter: [{ id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] }],
+      initialFilter: [
+        { id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] },
+        { id: "trackingEvidence", value: "none" },
+      ],
       savedViews: [
+        {
+          id: "tracking",
+          label: "Tracking",
+          description: "Tracking records from your connected Shop account",
+          filters: [
+            { id: "ledgerPartyId", value: [CURRENT_MEMBER_FILTER] },
+            { id: "trackingEvidence", value: "has" },
+          ],
+        },
         {
           id: "shopify-orders",
           label: "Shopify orders",
@@ -155,19 +165,28 @@ const { definition, readSchemas } = defineEntityModel({
           id: "unlinked",
           label: "Unlinked",
           description: "Records without a linked purchase",
-          filters: [{ id: "linkedPurchasePresence", value: "none" }],
+          filters: [
+            { id: "linkedPurchasePresence", value: "none" },
+            { id: "trackingEvidence", value: "none" },
+          ],
         },
         {
           id: "in-progress",
           label: "In progress",
           description: "Orders in progress",
-          filters: [{ id: "status", value: ["in_progress"] }],
+          filters: [
+            { id: "status", value: ["in_progress"] },
+            { id: "trackingEvidence", value: "none" },
+          ],
         },
         {
           id: "email-leads",
           label: "Email leads",
           description: "Order leads from Shop email",
-          filters: [{ id: "source", value: ["email"] }],
+          filters: [
+            { id: "source", value: ["email"] },
+            { id: "trackingEvidence", value: "none" },
+          ],
         },
       ],
       rail: [{ field: "placedAt" }],
@@ -438,6 +457,7 @@ const { definition, readSchemas } = defineEntityModel({
       }),
     ],
 
+    derived: { trackingEvidence: { type: "boolean" } },
     sort: { fields: ["placedAt", "lastSyncedAt", "displayName"] },
   },
   fields: { create: null, update: null },
@@ -560,6 +580,15 @@ const { definition, readSchemas } = defineEntityModel({
         brandRef: { entity: "ledgerParty" },
         currentMember: true,
         deriveSchema: true,
+      },
+      {
+        columnId: "trackingEvidence",
+        kind: "presence",
+        derived: "trackingEvidence",
+        deriveSchema: true,
+        label: "Type",
+        placeholder: "Filter by type...",
+        options: presenceOptions("Tracking", "Orders"),
       },
       {
         columnId: "source",

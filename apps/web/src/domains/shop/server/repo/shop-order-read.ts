@@ -39,6 +39,7 @@ import { shopLineVariant } from "../../variant";
 import { shopAmount } from "../policy/amount";
 import { scrubRecord } from "../policy/scrub";
 import { loadEmailsByShopOrderIds } from "./shop-order-emails";
+import { shopTrackingEvidenceSql } from "./shop-tracking";
 import { loadVariantOwners } from "./variant-owners";
 
 const storedAmount = z.tuple([z.string().nullable(), z.string().nullable()]);
@@ -181,6 +182,7 @@ const loadShopOrderShipments = async (
 
 const shopOrderScaffold = listScaffold("shopOrder", shopOrder, {
   readSchema: shopOrderRepositoryReadSchema,
+  derived: { trackingEvidence: shopTrackingEvidenceSql() },
   read: {
     media: true,
     columns: {

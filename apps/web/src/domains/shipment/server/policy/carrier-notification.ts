@@ -61,14 +61,30 @@ export function carrierNotificationSql(message: SQL, tracking: SQL) {
     )), false)`;
 }
 
-// A standalone Shop shipment has no checkout. A carrier alert parsed by Shop
-// as an email order must also lack merchant order, payment and item evidence.
+export const shopCheckoutPayloadKeys = [
+  "order_number",
+  "merchant_order_id",
+  "checkout_id",
+  "totals",
+  "external_order_url",
+] as const;
+
+// Standalone shipments and carrier alerts can both be parsed by Shop as orders.
+export function shopTrackingCandidateSql(
+  row: SQL,
+  carrierSeller: SQL,
+): SQL<boolean> {
+  return sql<boolean>`(${row}."shopifyOrderId" IS NULL AND ${row}."totalMinor" IS NULL
+    AND ${row}."paymentStatus" IS NULL
+    AND (${row}.source = ${shopOrderSource.enum.shipment} OR
+      (${row}.source = ${shopOrderSource.enum.email} AND ${carrierSeller})))`;
+}
+
+// Intake uses the direct Purchase link when deciding whether to suppress the
+// Shop account's owner claim.
 export function shopTrackingOnlySql(row: SQL) {
   return sql<boolean>`(${row}."linkedPurchaseId" IS NULL
-    AND ${row}."shopifyOrderId" IS NULL AND ${row}."totalMinor" IS NULL
-    AND ${row}."paymentStatus" IS NULL
-    AND NOT (${row}."rawPayload" ?| ARRAY['order_number', 'merchant_order_id', 'checkout_id', 'totals', 'external_order_url'])
+    AND NOT (${row}."rawPayload" ?| ${textArrayParam([...shopCheckoutPayloadKeys])})
     AND coalesce(${row}."rawPayload"->'line_items', '[]'::jsonb) = '[]'::jsonb
-    AND (${row}.source = ${shopOrderSource.enum.shipment} OR
-      (${row}.source = ${shopOrderSource.enum.email} AND upper(trim(${row}."sellerName")) = ANY(${textArrayParam(["UPS", "FEDEX", "USPS", "DHL"])}))))`;
+    AND ${shopTrackingCandidateSql(row, sql`upper(trim(${row}."sellerName")) = ANY(${textArrayParam(["UPS", "FEDEX", "USPS", "DHL"])})`)})`;
 }
