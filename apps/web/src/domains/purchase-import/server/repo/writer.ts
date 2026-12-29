@@ -44,6 +44,7 @@ import {
 } from "~/domains/product/server/repo/product-identifier-source";
 import {
   extractOrderLineStructuredIdentity,
+  findUnstatedVariants,
   type OrderLineStructuredIdentity,
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
@@ -758,6 +759,17 @@ export function lineProductResolver(
       if (!decision.productId && resolvedEarlier) {
         const id = parseEntityId("product", resolvedEarlier);
         await checkExactOwners(id, line, source, guards.get(line)?.owners);
+        // A shared SKU does not establish that both lines name the same variant.
+        if (
+          (
+            await findUnstatedVariants(
+              databaseForTransaction(tx),
+              { name: line.title },
+              [id],
+            )
+          ).size
+        )
+          return null;
         await fillMissingIdentityFields(id, line, source);
         return id;
       }
@@ -794,7 +806,14 @@ export function lineProductResolver(
           if (
             exact.length !== 1 ||
             exact[0]?.id !== reviewedId ||
-            review.some(({ id }) => id !== reviewedId)
+            review.some(({ id }) => id !== reviewedId) ||
+            (
+              await findUnstatedVariants(
+                databaseForTransaction(tx),
+                { name: line.title },
+                [reviewedId],
+              )
+            ).size
           )
             throw createAppError(
               "CONSTRAINT_VIOLATION",

@@ -1,9 +1,11 @@
 /**
  * Failures: an order line bound one vintage's purchase to another that shares
- * its barcode, dropped the Brand of a new size because a sibling had the name,
- * or aborted the money commit by filling a size its sibling already holds.
+ * its barcode or name, dropped the Brand of a new size because a sibling had
+ * the name, or aborted the money commit by filling a size its sibling already
+ * holds.
  */
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -19,7 +21,11 @@ import { entityExternalId, product } from "~/server/db/schema";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 
 import { prepareProductCandidates } from "../operations/import-orders";
-import { lineProductResolver, writableBrand } from "./writer";
+import {
+  lineProductResolver,
+  resolveAcceptedReceiptProduct,
+  writableBrand,
+} from "./writer";
 
 const GTIN = "00036000291452";
 
@@ -37,9 +43,13 @@ describe("order lines beside Product variants", () => {
     const seller = await insertFieldsFixture(ctx.db, "vendor", {
       name: "Synthetic Shop",
     });
-    const make = (size: string | null, attributes: ProductAttributes = {}) =>
+    const make = (
+      size: string | null,
+      attributes: ProductAttributes = {},
+      name = "Synthetic Red",
+    ) =>
       insertFieldsFixture(ctx.db, "product", {
-        name: "Synthetic Red",
+        name,
         brandId: brand.id,
         categoryId: category.id,
         size,
@@ -166,5 +176,114 @@ describe("order lines beside Product variants", () => {
       .from(product)
       .where(eq(product.id, bare.id));
     expect(row?.size).toBeNull();
+  });
+
+  describe("choosing an existing Product for a verified receipt", () => {
+    const VINTAGE = { vintage: "2018" };
+    it.each([
+      {
+        label: "refuses a barcode's holder when the title omits its variant",
+        profile: "wine" as const,
+        name: "Synthetic Red",
+        title: "Synthetic Red",
+        sku: GTIN,
+        binds: false,
+      },
+      {
+        label: "refuses the only namesake when the title omits its variant",
+        profile: "wine" as const,
+        name: "Synthetic Red",
+        title: "Synthetic Red",
+        binds: false,
+      },
+      {
+        label: "refuses a namesake whose stored variant the title contradicts",
+        profile: "wine" as const,
+        name: "Synthetic Red 2019",
+        title: "Synthetic Red 2019",
+        sku: GTIN,
+        binds: false,
+      },
+      {
+        label: "binds a barcode's holder when the title names its variant",
+        profile: "wine" as const,
+        name: "Synthetic Red",
+        title: "Synthetic Red 2018",
+        sku: GTIN,
+        binds: true,
+      },
+      {
+        label: "binds the only namesake when the title names its variant",
+        profile: "wine" as const,
+        name: "Synthetic Red 2018",
+        title: "Synthetic Red 2018",
+        binds: true,
+      },
+      {
+        label: "binds the only namesake of an ordinary Product",
+        profile: null,
+        name: "Synthetic Red",
+        title: "Synthetic Red",
+        binds: true,
+      },
+    ])("$label", async ({ profile, name, title, sku, binds }) => {
+      const { seller, make, barcode } = await setup(profile);
+      const red = await make(null, VINTAGE, name);
+      await barcode(red.id);
+      const resolved = await resolveAcceptedReceiptProduct(
+        ctx.db,
+        ctx.actor,
+        seller.id,
+        line(title, { sku }),
+        {
+          kind: "existing",
+          productId: parseShortcodeFor("product", red.shortcode),
+        },
+      ).catch((error: Error) => error.message);
+      expect(resolved).toMatch(
+        binds ? new RegExp(`^${red.shortcode}$`) : /does not uniquely identify/,
+      );
+    });
+
+    it("keeps an existing link without extending it to an unstated variant on the same order", async () => {
+      const { seller, make } = await setup();
+      const red = await make(null, VINTAGE);
+      const bound = line("Synthetic Red", { sku: GTIN });
+      const other = line("Synthetic Red 2019", { sku: GTIN });
+      const decision = {
+        productId: red.id,
+        reviewedExisting: { retainedMatch: true },
+        lineKind: "principal" as const,
+        promote: false,
+        variantDoubt: false,
+        unresolvedReason: null,
+        probability: 1,
+        kitKind: "single" as const,
+        reversalKind: null,
+      };
+      const unresolved = {
+        ...decision,
+        productId: null,
+        reviewedExisting: undefined,
+        unresolvedReason: "unknown variant",
+      };
+      await withTransaction(ctx.db, async (tx) => {
+        const resolver = lineProductResolver(
+          tx,
+          seller.id,
+          [
+            { line: bound, decision },
+            { line: other, decision: unresolved },
+          ],
+          {
+            actor: ctx.actor,
+            bindingOnly: true,
+            verifyReceiptProduct: true,
+          },
+        );
+        expect(await resolver.resolve(bound, decision)).toBe(red.id);
+        expect(await resolver.resolve(other, unresolved)).toBeNull();
+      });
+    });
   });
 });
