@@ -16,7 +16,7 @@ import { useCellActive, useCoarsePointer, useRowActive } from "./row-activity";
 
 const FRAME_CLASS = "relative flex w-full min-w-0 items-center gap-0.5";
 const RAIL_CLASS = "flex shrink-0 items-center";
-const FLOATING_RAIL_CLASS = `${RAIL_CLASS} absolute inset-y-0 end-0 my-auto h-fit rounded-sm bg-(--table-row-surface) [td.text-right_&]:start-0 [td.text-right_&]:end-auto`;
+const FLOATING_RAIL_CLASS = `${RAIL_CLASS} table-row-surface absolute inset-y-0 end-0 my-auto h-fit rounded-sm bg-[var(--table-record-surface,var(--table-row-surface))] [td.text-right_&]:start-0 [td.text-right_&]:end-auto`;
 
 type FrameProps = {
   children: ReactNode;

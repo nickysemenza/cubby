@@ -43,6 +43,33 @@ struct EntityListSectionsTests {
         #expect(sections.map { $0.rows.map(\.id) } == [[], [alpha.id], [alpha.id, beta.id]])
     }
 
+    @Test func membershipOrderAndDeduplicationAreLocalToTheFullPath() {
+        let alpha = Self.row("Alpha")
+        let beta = Self.row("Beta")
+        let duplicate = EntityRow(
+            id: alpha.id, title: "Duplicate", subtitle: nil, imageURL: nil, raw: .null)
+        let sections = EntityListSection.sections(
+            rows: [alpha, beta, duplicate],
+            keeping: ["kept"],
+            groups: [
+                (key: "a", path: ["A"], label: "A", count: 2, subtree: false),
+                (key: "ax", path: ["A", "x"], label: "X in A", count: 2, subtree: false),
+                (key: "kept", path: ["A", "kept"], label: "Kept", count: 0, subtree: false),
+                (key: "b", path: ["B"], label: "B", count: 1, subtree: false),
+                (key: "bx", path: ["B", "x"], label: "X in B", count: 1, subtree: false),
+            ],
+            memberships: [
+                (id: alpha.id, path: ["B", "x"]),
+                (id: beta.id, path: ["A", "x"]),
+                (id: "missing", path: ["A", "x"]),
+                (id: alpha.id, path: ["A", "x"]),
+                (id: beta.id, path: ["A", "x"]),
+                (id: beta.id, path: ["unknown", "x"]),
+            ])
+        #expect(sections.map(\.id) == ["a", "ax", "kept", "b", "bx"])
+        #expect(sections.map(\.rows) == [[], [beta, alpha], [], [], [alpha]])
+    }
+
     @Test func filteringToASectionIncludesOnlyItsOwnValue() throws {
         let category = [ListGroupDimension(key: "category")]
         var state = EntityFilterState()

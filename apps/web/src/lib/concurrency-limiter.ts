@@ -3,13 +3,13 @@ import type { BatchResult } from "@cubby/schemas/batch";
 export const abortError = () =>
   new DOMException("Request cancelled", "AbortError");
 
-/** Run at most `limit` tasks at once, FIFO; a task whose signal aborts while
- * queued is dropped without ever starting. */
-export function createConcurrencyLimiter(limit: number) {
+/** Admit tasks FIFO up to the current limit. A task aborted while queued
+ * never starts. Call `recheck` to admit more work when a dynamic limit rises. */
+export function createConcurrencyLimiter(limit: number | (() => number)) {
   let active = 0;
   const queued: Array<() => void> = [];
   const drain = () => {
-    const slots = limit - active;
+    const slots = (typeof limit === "number" ? limit : limit()) - active;
     for (let index = 0; index < slots; index += 1) {
       const next = queued.shift();
       if (!next) break;
@@ -17,6 +17,7 @@ export function createConcurrencyLimiter(limit: number) {
     }
   };
   return {
+    recheck: drain,
     run<T>(work: () => Promise<T>, signal: AbortSignal): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         const abort = () => {

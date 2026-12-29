@@ -1,4 +1,5 @@
 import { userId } from "@cubby/schemas/identifiers";
+import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -6,6 +7,7 @@ import { seedBankTransaction } from "~/domains/financial-transaction/server/repo
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  expense,
   healthStream,
   healthReading,
   outingAttendance,
@@ -227,7 +229,7 @@ describe("year in review record scope", () => {
       transactionDate: day,
       merchant: "Example supply store",
     });
-    await insertFieldsFixture(ctx.db, "expense", {
+    const hidden = await insertFieldsFixture(ctx.db, "expense", {
       name: "Other member's line",
       date: day,
       cost: 3000n,
@@ -244,5 +246,25 @@ describe("year in review record scope", () => {
       { label: "Unclassified", value: 113.05 },
     ]);
     expect(recap.projectCosts.size).toBe(0);
+
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, hidden.id));
+    const restored = await readMoney(scope, { from: day, to: day });
+    expect(restored.expenses).toHaveLength(money.expenses.length);
+    const tax = restored.expenses.find(({ label }) => label === "tax");
+    expect(
+      tax?.shares
+        .toSorted((a, b) => (b.cents ?? 0) - (a.cents ?? 0))
+        .map(({ categoryName, projectName, cents }) => [
+          categoryName,
+          projectName,
+          cents,
+        ]),
+    ).toEqual([
+      ["Floor", "Floor", 483],
+      ["Wall", "Wall", 322],
+    ]);
   });
 });

@@ -17,11 +17,12 @@ import {
   setHistoricalMailImport,
   setMailImport,
 } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import * as runProgress from "~/domains/run/server/repo/run-progress";
 import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { account } from "~/server/db/auth.schema";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   mailboxCursor,
@@ -30,6 +31,7 @@ import {
   orderMailAttachment,
   run,
 } from "~/server/db/schema";
+import { isTransientConnectionError } from "~/server/errors/db-errors";
 import {
   captureBackgroundQueue,
   withTestRunExecution,
@@ -890,6 +892,150 @@ describe("scheduled Gmail discovery", () => {
     expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(2);
   });
 
+  it("relists a frozen page when its cursor disappears", async () => {
+    const { params } = await seed();
+    const seam = ports(gmail());
+    await listMailDiscovery(ctx.db, params, seam);
+    await getDb(ctx.db).delete(mailboxCursor);
+
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+      kind: "relist",
+    });
+    expect(await getDb(ctx.db).select().from(mailboxCursor)).toEqual([]);
+    const progress = mailboxDiscoveryProgress.parse(
+      (await readRun(params.runId)).progress,
+    );
+    expect(progress).toMatchObject({ phase: "listing", pagesDone: 0 });
+    expect(progress.page).toBeUndefined();
+  });
+
+  it("merges a frozen page with cursor progress committed while it waits for the lock", async () => {
+    const { params } = await seed();
+    const seam = ports(
+      gmail({ listMessages: async () => ({ nextPageToken: "page-two" }) }),
+    );
+    await listMailDiscovery(ctx.db, params, seam);
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    if (!cursor?.coverage) throw new Error("Synthetic cursor missing");
+    const { coverage } = cursor;
+    const history = {
+      historyId: "160",
+      pageToken: null,
+      targetHistoryId: null,
+    };
+    const release = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<number>();
+    const holder = withTransactionDatabase(ctx.db, async (tx) => {
+      const [backend] = (
+        await getDb(tx).execute<{ pid: number }>(
+          sql`SELECT pg_backend_pid() AS pid`,
+        )
+      ).rows;
+      if (!backend) throw new Error("Synthetic cursor writer backend missing");
+      await getDb(tx)
+        .update(mailboxCursor)
+        .set({
+          coverage: { ...coverage, history },
+          historyId: history.historyId,
+        })
+        .where(eq(mailboxCursor.id, cursor.id));
+      ready.resolve(backend.pid);
+      await release.promise;
+    });
+    void holder.catch(ready.reject);
+    const pending = ready.promise.then(() =>
+      saveMailDiscoveryBatch(ctx.db, params, 0, seam),
+    );
+    void pending.catch(() => {});
+    try {
+      const pid = await ready.promise;
+      await expect
+        .poll(
+          async () => {
+            const [state] = (
+              await getDb(ctx.db).execute<{ waiting: boolean }>(sql`
+            SELECT EXISTS (
+              SELECT 1 FROM pg_stat_activity
+              WHERE datname = current_database() AND ${pid} = ANY(pg_blocking_pids(pid))
+            ) AS waiting`)
+            ).rows;
+            return state?.waiting;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(true);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([holder, pending]);
+    }
+    await holder;
+    expect(await pending).toEqual({ kind: "done" });
+    expect((await getDb(ctx.db).select().from(mailboxCursor))[0]).toMatchObject(
+      {
+        historyId: history.historyId,
+        lastPolledAt: expect.any(Date),
+        coverage: { history, scoped: [{ pageToken: "page-two" }] },
+      },
+    );
+  });
+
+  it.each(["rollback", "disconnect"] as const)(
+    "retries a frozen page after checkpoint %s",
+    async (failure) => {
+      const { params } = await seed();
+      const provider = gmail();
+      const seam = ports(provider);
+      const listMessages = vi.spyOn(provider, "listMessages");
+      await listMailDiscovery(ctx.db, params, seam);
+      const [cursorBefore] = await getDb(ctx.db).select().from(mailboxCursor);
+      const fail = vi
+        .spyOn(runProgress, "recordRunProgress")
+        .mockImplementationOnce(async (tx) => {
+          const [updated] = await getDb(tx).select().from(mailboxCursor);
+          expect(updated?.coverage?.scoped[0]?.pageToken).toBe("page-two");
+          if (failure === "disconnect")
+            await getDb(tx).execute(
+              sql`SELECT pg_terminate_backend(pg_backend_pid())`,
+            );
+          throw new Error("Synthetic checkpoint rollback");
+        });
+      const matchesFailure =
+        failure === "disconnect"
+          ? isTransientConnectionError
+          : (error: unknown) =>
+              error instanceof Error &&
+              error.message === "Synthetic checkpoint rollback";
+      await expect(
+        saveMailDiscoveryBatch(ctx.db, params, 0, seam),
+      ).rejects.toSatisfy(matchesFailure);
+      expect(fail).toHaveBeenCalledOnce();
+      expect((await getDb(ctx.db).select().from(mailboxCursor))[0]).toEqual(
+        cursorBefore,
+      );
+      expect((await readRun(params.runId)).progress).toMatchObject({
+        pagesDone: 0,
+        page: { messageIds: ["source-one"] },
+      });
+
+      expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+        kind: "done",
+      });
+      expect(await saveMailDiscoveryBatch(ctx.db, params, 0, seam)).toEqual({
+        kind: "done",
+      });
+      expect(listMessages).toHaveBeenCalledOnce();
+      expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(1);
+      const [saved] = await getDb(ctx.db).select().from(mailboxCursor);
+      expect(saved?.coverage?.scoped[0]).toMatchObject({
+        pageToken: "page-two",
+        messageCount: 1,
+        emailCount: 1,
+      });
+      expect((await readRun(params.runId)).progress).toMatchObject({
+        pagesDone: 1,
+      });
+    },
+  );
   it("dispatches expanded history records in bounded import batches and checkpoints after acquisition", async () => {
     const state = await seed({ targeted: false });
     const messages = Array.from({ length: 11 }, (_, index) => ({
