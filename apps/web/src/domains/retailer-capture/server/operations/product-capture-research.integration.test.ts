@@ -19,6 +19,7 @@ import {
 
 import { lockProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
 import { PRODUCT_RESEARCH_PREFIX } from "~/domains/product/server/repo/unattended-product-research";
+import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { listRunTargetOutcomes } from "~/domains/run/server/repo/run-target";
@@ -32,15 +33,18 @@ import {
 } from "~/server/db/browser-companion-schema";
 import { withTransaction } from "~/server/db/helpers/core";
 import { withMoneyLock } from "~/server/db/money-lock";
+import { qualitySnapshot } from "~/server/db/quality-snapshot-schema";
 import {
   entityExternalId,
   externalSource,
+  expense,
   product,
   run,
   runOperation,
   sourceOrderObservation,
   vendor,
 } from "~/server/db/schema";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
@@ -53,6 +57,7 @@ import {
   claimNextBrowserCommand,
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
+import { captureDepsForDatabase } from "./capture-routes";
 import {
   admitProductCaptureResearch,
   readProductCaptureStatus,
@@ -1116,6 +1121,124 @@ describe("Capture Product research from a member’s accepted order", () => {
         .command,
     ).toBeNull();
   });
+
+  it("gives a due Capture retry precedence over new public research through the hook", async () => {
+    const { grant, publicRun, next } = await setup();
+    await authorizePurchaseAgent(ctx.db, grant.member.userId);
+    const initial = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    const command = await next();
+    await reportBrowserCommandResult(ctx.db, grant, command.id, {
+      outcome: "failed",
+      claimToken: command.claimToken,
+      errorCode: "timeout",
+      errorMessage: "Synthetic timeout",
+    });
+    await q()
+      .update(run)
+      .set({
+        endedAt: new Date(Date.now() - 6 * 60_000),
+      })
+      .where(eq(run.id, initial.id));
+
+    await captureDepsForDatabase(ctx.db).admitPurchaseGap?.(grant, true);
+    const fresh = (
+      await q().select().from(run).where(eq(run.trigger, "scheduled"))
+    ).filter(({ id }) => id !== publicRun.id && id !== initial.id);
+    expect(fresh).toHaveLength(1);
+    expect(productCaptureInput.parse(fresh[0]?.input)).toMatchObject({
+      retryOf: initial.id,
+    });
+  });
+
+  it.each(["recent", "backlog"] as const)(
+    "gives new public research a turn before serving reserved %s Capture work",
+    async (age) => {
+      const { grant, kettle, publicRun, item, itemOrder, otherProduct } =
+        await setup(true);
+      await q()
+        .delete(runOperation)
+        .where(eq(runOperation.runId, publicRun.id));
+      await q().delete(run).where(eq(run.id, publicRun.id));
+      await q()
+        .update(product)
+        .set({
+          name: "Canvas Tote Printed With Jamie Example",
+          kind: "durable",
+        })
+        .where(eq(product.id, kettle.id));
+      if (age === "backlog") {
+        await q()
+          .update(expense)
+          .set({
+            createdAt: new Date(Date.now() - 30 * 24 * 60 * 60_000),
+          })
+          .where(eq(expense.id, item.id));
+      }
+      await q()
+        .insert(qualitySnapshot)
+        .values({
+          entityId: kettle.id,
+          kind: "product",
+          rulesVersion: storedEntryFor("product").rulesVersion,
+          checks: { product_category: "gap" },
+        });
+      await authorizePurchaseAgent(ctx.db, grant.member.userId);
+      const recent = new Set<string>([otherProduct.id]);
+      for (let index = 0; index < 3; index++) {
+        const target = await insert(ctx.db, "product", { name: PRODUCT });
+        recent.add(target.id);
+        await insert(ctx.db, "expense", {
+          productId: target.id,
+          purchaseId: itemOrder.id,
+          name: PRODUCT,
+          date: itemOrder.date,
+          lineKind: "principal",
+          lineBasis: "item_line",
+          costType: "tools",
+          trade: "other",
+        });
+      }
+
+      const { admitPurchaseGap } = captureDepsForDatabase(ctx.db);
+      const admitted = new Set<string>();
+      const nextStart = async () => {
+        await admitPurchaseGap?.(grant, true);
+        const starts = (
+          await q().select().from(run).where(eq(run.trigger, "scheduled"))
+        ).filter(({ id }) => !admitted.has(id));
+        expect(starts).toHaveLength(1);
+        const [started] = starts;
+        if (!started) throw new Error("Expected one admission");
+        admitted.add(started.id);
+        return started;
+      };
+      for (let index = 0; index < 3; index++) {
+        const started = await nextStart();
+        expect(started.clientKey?.startsWith(PRODUCT_RESEARCH_PREFIX)).toBe(
+          true,
+        );
+        const { productId } = started.input as { productId: string };
+        expect(recent.has(productId)).toBe(true);
+        recent.delete(productId);
+        await q()
+          .update(run)
+          .set({
+            status: "completed",
+            createdAt: new Date(Date.now() - 60 * 60_000),
+          })
+          .where(eq(run.id, started.id));
+      }
+      expect(recent.size).toBe(1);
+      const reserved = await nextStart();
+      expect(productCaptureInput.parse(reserved.input)).toMatchObject({
+        publicRunId: null,
+        productId: kettle.id,
+        binding: { purchaseId: itemOrder.id },
+      });
+    },
+  );
 
   it("checks the authorized order with a local GTIN and no public query or listing", async () => {
     const { grant, kettle, publicRun, home, itemOrder, next } =
