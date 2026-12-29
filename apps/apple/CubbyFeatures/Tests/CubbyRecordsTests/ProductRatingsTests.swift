@@ -83,12 +83,17 @@ struct ProductRatingsTests {
     }
 
     private func model(
-        _ sent: Sent, change: JSONValue = nil, categories: [String] = ["CAT-2222"]
+        _ sent: Sent, change: JSONValue = nil, categories: [String] = ["CAT-2222"],
+        undoFailure: (status: Int, body: JSONValue)? = nil
     ) throws -> CategoryRatingsModel {
         RatingStub.handler.withLock {
             $0 = { request in
                 let name = request.url?.lastPathComponent ?? ""
                 sent.calls.withLock { $0.append((name, StubNetworking.operationInput(of: request) ?? nil)) }
+                // The first undo fails; the next one is answered.
+                if let undoFailure, name == "ranking.undoComparison", sent.inputs(name).count == 1 {
+                    return (undoFailure.status, try! JSONEncoder().encode(undoFailure.body))
+                }
                 let answer: JSONValue =
                     switch name {
                     case "ranking.experiences":
@@ -161,6 +166,44 @@ struct ProductRatingsTests {
         #expect(!model.hasSkips)
         // Only the vote just cast is named; the server finds the one before it.
         #expect(sent.inputs("ranking.undoComparison").map { $0["comparisonId"] } == ["vote-2", nil])
+    }
+
+    /// Failure: a vote voided or uncounted elsewhere stayed pinned, so every later Undo failed too.
+    @Test(
+        "A refused vote is dropped for the next Undo; any other failure retries it",
+        arguments: [
+            (400, "BAD_REQUEST", "INVALID_INPUT", false),
+            (400, "BAD_REQUEST", "CONSTRAINT_VIOLATION", false),
+            (503, "SERVICE_UNAVAILABLE", "DATABASE_WRITE_BUSY", true),
+            (500, "INTERNAL_SERVER_ERROR", nil, true),
+            (403, "FORBIDDEN", "HOUSEHOLD_MEMBER_REQUIRED", true),
+        ] as [(Int, String, String?, Bool)])
+    func undoRefused(status: Int, code: String, reason: String?, retries: Bool) async throws {
+        defer { RatingStub.handler.withLock { $0 = nil } }
+        let sent = Sent()
+        let model = try model(
+            sent,
+            undoFailure: (
+                status,
+                [
+                    "code": .string(code), "message": "Synthetic refusal",
+                    "reason": reason.map(JSONValue.string) ?? nil,
+                ]
+            ))
+        await model.loadMatch()
+        await model.vote(.a)
+
+        await model.undoVote()
+        // One tap sends one undo: the member sees why, and decides on the next.
+        #expect(sent.inputs("ranking.undoComparison").map { $0["comparisonId"] } == ["vote-1"])
+        #expect(model.actionError?.contains("Synthetic refusal") == true)
+        #expect(model.canUndoVote)
+
+        await model.undoVote()
+        #expect(
+            sent.inputs("ranking.undoComparison").map { $0["comparisonId"] }
+                == ["vote-1", retries ? "vote-1" : nil])
+        #expect(model.actionError == nil)
     }
 
     @Test("A new product goes in the ranking's one category, or waits for a choice")

@@ -289,6 +289,9 @@ final class CategoryRatingsModel {
             lastVoteId = nil
             await loadMatch()
         } catch {
+            // Refused for good: voided, or not counted here any more. The next Undo asks for the latest.
+            let reason = (error as? CubbyAPIError)?.reason
+            if reason == "INVALID_INPUT" || reason == "CONSTRAINT_VIOLATION" { lastVoteId = nil }
             fail(error, context: "ranking.undoComparison")
         }
     }

@@ -62,6 +62,8 @@ import { unknownProductVariantComparison } from "~/domains/product/server/repo/p
 import {
   findProvenProducts,
   loadVerifiedIdentifiers,
+  productVariantColumns,
+  type ProvenIdentityFields,
 } from "~/domains/product/server/repo/proven-identity";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import { acceptedOrdersBoundTo } from "~/domains/purchase-money/server/repo/accepted-order-read";
@@ -231,7 +233,7 @@ type CandidateFact = {
   hasPhotoImport: boolean;
   hasPurchase: boolean;
   hasInventory: boolean;
-};
+} & Pick<ProvenIdentityFields, "attributes" | "ratingProfile">;
 
 type RankedCandidate = CandidateFact & {
   sharedNameTerms: string[];
@@ -295,6 +297,8 @@ export function rankPhotoProductCandidates(
         sizeSystem: candidate.sizeSystem,
         color: candidate.color,
         fit: candidate.fit,
+        attributes: candidate.attributes,
+        ratingProfile: candidate.ratingProfile,
         verifiedIdentifiers: candidate.verifiedGtins?.length
           ? { gtins: candidate.verifiedGtins }
           : undefined,
@@ -822,6 +826,8 @@ export async function findPhotoProductCandidates(
       color: product.color,
       fit: product.fit,
       aliases: product.aliases,
+      attributes: productVariantColumns.attributes,
+      ratingProfile: productVariantColumns.ratingProfile.as("rating_profile"),
     })
     .from(product)
     .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
@@ -889,6 +895,8 @@ export async function findPhotoProductCandidates(
       color: matched.color,
       fit: matched.fit,
       aliases: matched.aliases,
+      attributes: matched.attributes,
+      ratingProfile: matched.ratingProfile,
       hasOwnPhoto: hasOwnPhotoSql(matched.id),
       hasPhotoImport: hasPhotoImportSql(matched.id),
       hasPurchase: hasPurchaseSql(matched.id),

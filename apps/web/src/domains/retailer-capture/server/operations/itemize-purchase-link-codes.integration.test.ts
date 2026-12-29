@@ -601,6 +601,48 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       ).toEqual([expected]);
     });
 
+    // Failure: a store reuses one listing, code and title for every vintage, so
+    // a new order was linked to the vintage bought before.
+    it.each([
+      ["listing", "wine", "Pine red", false],
+      ["listing", "wine", "Pine red 2019", false],
+      ["listing", "wine", "Pine red 2018", true],
+      ["listing", null, "Pine red", true],
+      ["code", "wine", "Pine red", false],
+      ["code", "wine", "Pine red 2018", true],
+      ["code", null, "Pine red", true],
+      ["name", "wine", "Pine red", false],
+      ["name", null, "Pine red", true],
+    ] as const)(
+      "weighs the %s of a 2018 in a %s category for “%s”: links %s",
+      async (by, ratingProfile, title, links) => {
+        const href = by === "code" ? `https://${HOST}/items/RED-1` : LISTING;
+        const { home, code, link } = await itemized([title], {
+          page:
+            by === "name"
+              ? orderPage(title)
+              : mugRow("SKU RED-1", href, title).page,
+        });
+        const existing = await stocked(home, "Pine red", {
+          ...(by === "listing" && { seen: LISTING }),
+          ...(by === "code" && { sku: "RED-1" }),
+        });
+        await cupListed(home);
+        const category = await insert(ctx.db, "productCategory", {
+          name: "Synthetic cellar",
+          ratingProfile,
+        });
+        await q()
+          .update(product)
+          .set({ categoryId: category.id, attributes: { vintage: "2018" } })
+          .where(eq(product.shortcode, existing));
+        const result = await link([
+          { expenseShortcode: code, choices: [{ existing }] },
+        ]);
+        expect(reasons(result)).toEqual([links ? "applied" : "needs_member"]);
+      },
+    );
+
     it.each<[string, string, string, Partial<typeof product.$inferInsert>]>([
       ["color", "Pine Mug Blue", "Pine Mug Red", {}],
       ["size", "Pine Shirt Size S", "Pine Shirt", { size: "L" }],
