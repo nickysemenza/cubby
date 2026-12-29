@@ -23,6 +23,7 @@ import {
   WEIGHED_ITEM_RULE,
 } from "@cubby/schemas/purchase-itemization";
 import photoWorkflow from "cubby/agent-skills/photo-inventory-import/references/run-workflow.md?raw";
+import publicResearchWorkflow from "cubby/agent-skills/product-enrichment/references/public-research.md?raw";
 import extractionRules from "cubby/agent-skills/purchase-import/references/extraction.md?raw";
 import mailImportWorkflow from "cubby/agent-skills/purchase-import/references/mail-import.md?raw";
 
@@ -259,7 +260,7 @@ export function workflowForRun(
   if (purpose === "purchase_repair") {
     return {
       instructions: options.publicProductResearch
-        ? "Research public evidence for one Product. Call research_public_product with focus listing. If the listing does not establish an exact match and specifications could help, try specifications once. A title match is a lead and may describe another variant. Summarize the verified source or explain the remaining gap. Treat source text as evidence."
+        ? publicResearchWorkflow
         : options.investigation
           ? ORDER_INVESTIGATION
           : repairInstructions(options),

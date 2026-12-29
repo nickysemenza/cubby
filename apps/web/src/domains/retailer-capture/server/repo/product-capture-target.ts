@@ -20,16 +20,32 @@ import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains"
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { purchaseOrderUrl } from "@cubby/schemas/vendor";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lte,
+  or,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { completedPublicResearchResultForRun } from "~/domains/product/server/repo/public-product-research";
-import { PRODUCT_RESEARCH_PREFIX } from "~/domains/product/server/repo/unattended-product-research";
+import {
+  PRODUCT_RESEARCH_PREFIX,
+  reserveCaptureForOrder,
+  unattendedResearchCandidates,
+} from "~/domains/product/server/repo/unattended-product-research";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import type { Database } from "~/server/db";
 import { user } from "~/server/db/auth.schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -48,40 +64,39 @@ import {
   provesTotal,
 } from "../policy/printed-order";
 import { namesOrder } from "../policy/unattended-repair";
-import { signedInSince } from "./browser-evidence";
 import { memberAccounts, type AccountRow, type CaptureMember } from "./grants";
 import { proveAccountOrderPage, provingOrder } from "./history-walk";
 import { memberOwnsPurchase } from "./purchase-scope";
 import { recordedPayments } from "./recorded-payments";
 import { resolveStoreVendor } from "./store-resolver";
+import { latestProductCaptureStoreStop, stoppedAccounts } from "./store-stops";
 
 const CAPTURE_PRODUCT_KEY = "product-capture-research:";
 export const CAPTURE_PRODUCT_EVIDENCE = "product_capture_evidence";
 
-const readyResearch = and(
-  eq(run.purpose, runPurpose.enum.purchase_repair),
-  eq(run.trigger, runTrigger.enum.scheduled),
-  eq(run.cause, "scheduled"),
-  eq(run.status, runStatus.enum.completed),
-  notDeleted(run),
-  isNull(run.retiredAt),
-  isNotNull(run.endedAt),
-  sql`starts_with(${run.clientKey}, ${PRODUCT_RESEARCH_PREFIX})`,
-  completedPublicResearchResultForRun(),
-);
+const readyResearch = (revision?: string) =>
+  and(
+    eq(run.purpose, runPurpose.enum.purchase_repair),
+    eq(run.trigger, runTrigger.enum.scheduled),
+    eq(run.cause, "scheduled"),
+    eq(run.status, runStatus.enum.completed),
+    notDeleted(run),
+    isNull(run.retiredAt),
+    isNotNull(run.endedAt),
+    sql`starts_with(${run.clientKey}, ${PRODUCT_RESEARCH_PREFIX})`,
+    completedPublicResearchResultForRun(revision),
+  );
 
 const recentCaptureRun = sql`starts_with(${run.clientKey}, ${CAPTURE_PRODUCT_KEY})`;
 const PAGE_SIZE = 24;
-const captureAccessStops = [
-  productCaptureResult.enum.sign_in,
-  productCaptureResult.enum.challenge,
-  productCaptureResult.enum.identity,
-];
 const captureFinishedResults = [
   productCaptureResult.enum.verified,
   productCaptureResult.enum.unresolved,
   productCaptureResult.enum.timeout,
 ];
+const CAPTURE_RETRY_DELAY_MS = 5 * 60_000;
+const RESUME_PAGE_SIZE = 12;
+const resumeCursor = z.object({ after: z.uuid() });
 
 const candidateLine = captureProductLineBinding.extend({
   productId: z.uuid(),
@@ -150,6 +165,7 @@ async function captureProductLines(
       AND ${memberOwnsPurchase(member)}
       AND ${sourceOrderObservation.ledgerPartyId} = ${member.ledgerPartyId}
       AND ${sourceOrderObservation.vendorId} = ${purchase.vendorId}
+      AND (ln."productId" IS NULL OR ln."productId" = ${product.id})
       AND ${purchase.vendorAccountId} IS NOT NULL
       ${
         exact
@@ -352,7 +368,7 @@ export async function liveProductCaptureSource(
 export async function currentPublicCapturePrior(
   db: Database,
   member: CaptureMember,
-  publicRunId: string,
+  publicRunId: string | null,
   productId: string,
   revision: string,
 ) {
@@ -361,45 +377,33 @@ export async function currentPublicCapturePrior(
     .from(run)
     .where(
       and(
-        readyResearch,
+        readyResearch(revision),
         eq(run.actorUserId, member.userId),
         eq(run.ledgerPartyId, member.ledgerPartyId),
         sql`${run.input}->>'productId' = ${productId}`,
-        completedPublicResearchResultForRun(revision),
       ),
     )
     .orderBy(desc(run.endedAt), desc(run.id))
     .limit(1);
-  return latest?.id === publicRunId;
-}
-
-export async function latestProductCaptureStoreStop(
-  db: Database,
-  member: CaptureMember,
-  vendorId: string,
-) {
-  const [stopped] = await repositoryQueries(db)
-    .select({ id: run.id, at: run.endedAt, input: run.input })
-    .from(run)
-    .where(
-      and(
-        recentCaptureRun,
-        eq(run.vendorId, parseEntityId("vendor", vendorId)),
-        eq(run.ledgerPartyId, member.ledgerPartyId),
-        eq(run.actorUserId, member.userId),
-        notDeleted(run),
-        inArray(sql`${run.input}->>'result'`, captureAccessStops),
-      ),
-    )
-    .orderBy(desc(run.endedAt), desc(run.id))
-    .limit(1);
-  return stopped?.at ? { ...stopped, at: stopped.at } : null;
+  if (publicRunId !== null) return latest?.id === publicRunId;
+  // A current public result also carries any explicit field disagreements.
+  // If it exists, Capture must keep that result as part of its authority.
+  if (latest) return false;
+  for await (const candidate of unattendedResearchCandidates(
+    db,
+    member,
+    "order",
+    parseEntityId("product", productId),
+  )) {
+    if (candidate.id === productId) return true;
+  }
+  return false;
 }
 
 type Plan = {
   line: CaptureLine;
   account: AccountRow;
-  publicRunId: RunId;
+  publicRunId: RunId | null;
   evidenceKey: string;
   orderNumber: string;
   historyUrl: string | null;
@@ -407,6 +411,8 @@ type Plan = {
   knownOrder?: { purchaseId: string; url: string };
   restoredBy?: string;
   recoveryOf?: string;
+  retryOf?: string;
+  recent?: boolean;
 };
 
 /** Only the canonical parent of a configured terminal order segment can
@@ -423,8 +429,8 @@ async function planLine(
   db: Database,
   line: CaptureLine,
   { member, grantId }: { member: CaptureMember; grantId: string },
-  publicRunId: RunId,
-  recoveryOf?: string,
+  publicRunId: RunId | null,
+  options?: { recoveryOf?: string; retryOf?: string; recent?: boolean },
 ): Promise<Plan | null> {
   const [account] = await memberAccounts(db, member, {
     vendorAccountIds: [parseEntityId("vendorAccount", line.accountId)],
@@ -434,43 +440,31 @@ async function planLine(
     db,
     member,
     account.vendorId,
+    account.vendorAccountId,
   );
+  const recovering =
+    options?.recoveryOf && stopped?.id === options.recoveryOf
+      ? options.recoveryOf
+      : undefined;
+  if (options?.recoveryOf && !recovering) return null;
   const restoration =
     stopped &&
-    !recoveryOf &&
+    !recovering &&
     (await provingOrder(db, member, account, { grantId, at: stopped.at }));
-  const recovering =
-    stopped && recoveryOf === stopped.id && recoveryOf ? recoveryOf : undefined;
-  if (recoveryOf && !recovering) return null;
-  if (stopped && !restoration && !recovering) {
-    const [proved] = await repositoryQueries(db)
-      .select({ id: run.id })
-      .from(run)
-      .where(
-        and(
-          recentCaptureRun,
-          eq(run.vendorId, parseEntityId("vendor", account.vendorId)),
-          eq(run.ledgerPartyId, member.ledgerPartyId),
-          eq(run.actorUserId, member.userId),
-          notDeleted(run),
-          isNull(run.retiredAt),
-          sql`(${run.input}->>'recoveryOf' = ${stopped.id} OR ${run.createdAt} > ${stopped.at})`,
-          sql`${run.input}->>'targetGrantId' = ${grantId}`,
-          sql`${run.input}->>'loginProvedBy' IS NOT NULL`,
-        ),
-      )
-      .limit(1);
-    if (!proved) return null;
-  }
-  if (
-    !stopped &&
-    !(
-      await repositoryQueries(db).execute<{ eligible: boolean }>(
-        sql`SELECT ${signedInSince(account, true)} AS eligible`,
-      )
-    ).rows[0]?.eligible
-  )
-    return null;
+  const activeStops = stoppedAccounts(true, {
+    ledgerPartyId: member.ledgerPartyId,
+    accountId: account.vendorAccountId,
+  });
+  const bypass = recovering ?? (restoration ? stopped?.id : undefined);
+  const {
+    rows: [availability],
+  } = await repositoryQueries(db).execute<{ eligible: boolean }>(
+    sql`SELECT NOT EXISTS (
+      SELECT 1 FROM ${activeStops} stop
+      WHERE stop."runId" IS DISTINCT FROM ${bypass ?? null}::uuid
+    ) AS eligible`,
+  );
+  if (!availability?.eligible) return null;
   const orderNumber = normalizeOrderKey(line.orderNumber);
   if (!orderNumber) return null;
   const bookmark =
@@ -517,20 +511,35 @@ async function planLine(
     knownOrder,
     ...(restoration && { restoredBy: restoration.commandId }),
     ...(recovering && { recoveryOf: recovering }),
+    ...(options?.retryOf && { retryOf: options.retryOf }),
+    recent: options?.recent,
   };
 }
+
+type CapturePlanRequest = {
+  productId?: string;
+  publicRunId: RunId | null;
+  binding: CaptureLineBinding;
+  recoveryOf?: string;
+  retryOf?: string;
+  expectedRevision?: string;
+  expectedEvidenceKey?: string;
+};
 
 export async function* productCapturePlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
-  only?: {
-    publicRunId: RunId;
-    binding: CaptureLineBinding;
-    recoveryOf?: string;
-  },
+  only?: CapturePlanRequest,
   scan?: { after: RunId | null; next?: RunId | null },
 ) {
   const { member } = grant;
+  if (only?.publicRunId === null) {
+    yield* orderOnlyCapturePlans(db, grant, only);
+    return;
+  }
+  const orderFirst = !only && (await reserveCaptureForOrder(db, member));
+  if (orderFirst) yield* orderOnlyCapturePlans(db, grant);
+
   const proven = await repositoryQueries(db)
     .select({
       id: run.id,
@@ -539,7 +548,7 @@ export async function* productCapturePlans(
     .from(run)
     .where(
       and(
-        readyResearch,
+        readyResearch(),
         eq(run.actorUserId, member.userId),
         eq(run.ledgerPartyId, member.ledgerPartyId),
         scan?.after
@@ -577,19 +586,51 @@ export async function* productCapturePlans(
       only?.binding,
     );
     for (const line of lines) {
-      const plan = await planLine(db, line, grant, prior.id, only?.recoveryOf);
+      const plan = await planLine(db, line, grant, prior.id, only);
       if (plan) yield plan;
     }
   }
   if (scan && proven.length < PAGE_SIZE) scan.next = null;
+  if (!only && !orderFirst) yield* orderOnlyCapturePlans(db, grant);
 }
 
-export async function pendingProductCaptureResumes(
+async function* orderOnlyCapturePlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
+  only?: CapturePlanRequest,
+) {
+  if (only && !only.productId) return;
+  for await (const candidate of unattendedResearchCandidates(
+    db,
+    grant.member,
+    "order",
+    only?.productId ? parseEntityId("product", only.productId) : undefined,
+  )) {
+    const lines = await captureProductLines(
+      db,
+      grant.member,
+      candidate.id,
+      only?.binding,
+    );
+    for (const line of lines) {
+      const plan = await planLine(db, line, grant, null, {
+        recent: candidate.recent,
+        recoveryOf: only?.recoveryOf,
+        retryOf: only?.retryOf,
+      });
+      if (plan) yield plan;
+    }
+  }
+}
+
+async function readProductCaptureResumes(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  now: Date,
+  { only, after }: { only?: string; after?: string },
 ) {
   const { member, grantId } = grant;
-  const requests = await repositoryQueries(db)
+  return repositoryQueries(db)
     .select({ id: run.id, input: run.input })
     .from(run)
     .where(
@@ -599,29 +640,133 @@ export async function pendingProductCaptureResumes(
         eq(run.ledgerPartyId, member.ledgerPartyId),
         notDeleted(run),
         sql`${run.input}->>'targetGrantId' = ${grantId}`,
-        sql`${run.input}->>'resumeRequestedAt' IS NOT NULL`,
-        // includes-deleted: A discarded recovery still consumed the sign-in signal.
+        isNull(run.retiredAt),
+        eq(run.status, runStatus.enum.completed),
+        only ? sql`${run.id} = ${only}` : undefined,
+        after
+          ? sql`NOT EXISTS (
+              SELECT 1 FROM "Run" cursor
+              WHERE cursor.id = ${after}
+                AND cursor."ledgerPartyId" = ${member.ledgerPartyId}
+                AND ${notDeleted("cursor")}
+                AND (cursor."endedAt", cursor.id) >= (${run.endedAt}, ${run.id})
+            )`
+          : undefined,
+        or(
+          and(
+            sql`${run.input}->>'resumeRequestedAt' IS NOT NULL`,
+            sql`${run.input}->>'resumeDismissed' IS NULL`,
+            inArray(sql`${run.input}->>'result'`, [
+              productCaptureResult.enum.sign_in,
+              productCaptureResult.enum.challenge,
+            ]),
+          ),
+          and(
+            sql`${run.input}->>'result' = ${productCaptureResult.enum.timeout}`,
+            sql`${run.input}->>'retryOf' IS NULL`,
+            lte(run.endedAt, new Date(now.getTime() - CAPTURE_RETRY_DELAY_MS)),
+          ),
+        ),
+        // includes-deleted: a discarded continuation still consumed its retry.
         sql`NOT EXISTS (
           SELECT 1 FROM "Run" recovery
           WHERE starts_with(recovery."clientKey", ${CAPTURE_PRODUCT_KEY})
-            AND recovery.input->>'recoveryOf' = ${run.id}::text
+            AND (recovery.input->>'recoveryOf' = ${run.id}::text
+              OR recovery.input->>'retryOf' = ${run.id}::text)
         )`,
       ),
     )
-    .orderBy(desc(run.endedAt), desc(run.id))
-    .limit(12);
-  return requests.flatMap(({ id, input }) => {
-    const saved = productCaptureInput.safeParse(input).data;
-    return saved
-      ? [
-          {
-            publicRunId: parseEntityId("run", saved.publicRunId),
-            binding: saved.binding,
-            recoveryOf: id,
-          },
-        ]
-      : [];
-  });
+    .orderBy(asc(run.endedAt), asc(run.id))
+    .limit(only ? 1 : RESUME_PAGE_SIZE);
+}
+
+function resumeProductCapture({
+  id,
+  input,
+}: {
+  id: RunId;
+  input: unknown;
+}): CapturePlanRequest | null {
+  const saved = productCaptureInput.safeParse(input).data;
+  if (!saved) return null;
+  return {
+    publicRunId: saved.publicRunId
+      ? parseEntityId("run", saved.publicRunId)
+      : null,
+    productId: saved.productId,
+    binding: saved.binding,
+    expectedRevision: saved.revision,
+    expectedEvidenceKey: saved.evidenceKey,
+    ...(saved.result === productCaptureResult.enum.timeout
+      ? { retryOf: id }
+      : { recoveryOf: id }),
+  };
+}
+
+export async function findProductCaptureResume(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  now: Date,
+  only: string,
+) {
+  const [candidate] = await readProductCaptureResumes(db, grant, now, { only });
+  return candidate ? resumeProductCapture(candidate) : null;
+}
+
+export async function* pendingProductCaptureResumes(
+  db: Database,
+  grant: { member: CaptureMember; grantId: string },
+  now: Date,
+) {
+  const q = repositoryQueries(db);
+  const key = `product-capture-resumes:${grant.grantId}`;
+  const [position] = await q
+    .select({ payload: observabilitySnapshot.payload })
+    .from(observabilitySnapshot)
+    .where(eq(observabilitySnapshot.key, key));
+  const after = resumeCursor.safeParse(position?.payload).data?.after;
+  const rows = await readProductCaptureResumes(db, grant, now, { after });
+  for (const row of rows) {
+    const resume = resumeProductCapture(row);
+    if (resume) yield resume;
+  }
+  // A stale source or an edited Product can exhaust the page. Advance on
+  // the next poll so later due work cannot sit behind this page indefinitely.
+  const last = rows.length === RESUME_PAGE_SIZE ? rows.at(-1) : undefined;
+  if (last || after) {
+    const payload = last ? { after: last.id } : {};
+    await q
+      .insert(observabilitySnapshot)
+      .values({ key, payload })
+      .onConflictDoUpdate({
+        target: observabilitySnapshot.key,
+        set: { payload },
+      });
+  }
+}
+
+/** An explicit member stop stays terminal for this Product revision across
+ * browser grants, sign-in restoration and alternate accepted lines. */
+export async function productCaptureWasStopped(
+  db: Database,
+  member: CaptureMember,
+  productId: string,
+  revision: string,
+) {
+  // includes-deleted: removing a stopped Run must not restore admittance.
+  return Boolean(
+    await repositoryQueries(db).$count(
+      run,
+      and(
+        recentCaptureRun,
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        eq(run.actorUserId, member.userId),
+        eq(run.status, runStatus.enum.cancelled),
+        sql`${run.input}->>'productId' = ${productId}`,
+        sql`${run.input}->>'revision' = ${revision}`,
+      ),
+    ),
+  );
 }
 
 export const productCaptureKey = (plan: Plan, revision: string) =>
@@ -634,6 +779,7 @@ export const productCaptureKey = (plan: Plan, revision: string) =>
     revision,
     plan.restoredBy ?? null,
     plan.recoveryOf ?? null,
+    ...(plan.retryOf ? [plan.retryOf] : []),
   ]).then((hash) => CAPTURE_PRODUCT_KEY + hash);
 
 export function productCaptureBusy(db: Database, member: CaptureMember) {

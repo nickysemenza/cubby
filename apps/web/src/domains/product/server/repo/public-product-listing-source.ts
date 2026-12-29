@@ -4,9 +4,10 @@ import {
   SHARED_COMMERCE_PLATFORM_DOMAINS,
   normalizeBrowserDomain,
 } from "@cubby/schemas/values/browser-domains";
-import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 
 import { validateExternalHttpUrl } from "~/server/external-fetch";
+
+import { listingEvidenceUrl } from "../policy/product-listing-evidence";
 
 type ListingIdentifier = Pick<
   ExternalIdInput,
@@ -24,8 +25,6 @@ export type PublicProductListingBinding = {
   identifier: ListingIdentifier | null;
 };
 
-const privatePath =
-  /(?:^|\/)(?:accounts?|carts?|checkouts?|customers?|orders?|receipts?|invoices?|sessions?|tokens?|my-account)(?:[/_.-]|$)/iu;
 const sharedHosts = new Set<string>([
   ...SHARED_COMMERCE_PLATFORM_DOMAINS,
   ...MARKETPLACE_DOMAINS,
@@ -33,20 +32,12 @@ const sharedHosts = new Set<string>([
 
 /** Only exact store hosts (with or without www) and public product addresses. */
 export function publicProductListingUrl(raw: string): URL | null {
-  const verified = verifiedPageUrl(raw);
+  const verified = listingEvidenceUrl(raw);
   if (!verified) return null;
   try {
     const url = validateExternalHttpUrl(verified);
     const host = normalizeBrowserDomain(url.hostname);
-    if (
-      !host ||
-      sharedHosts.has(host) ||
-      url.pathname === "/" ||
-      url.pathname.includes("%") ||
-      privatePath.test(url.pathname) ||
-      (url.search && !/^\?variant=\d{1,20}$/u.test(url.search))
-    )
-      return null;
+    if (!host || sharedHosts.has(host) || url.pathname === "/") return null;
     return url;
   } catch {
     return null;

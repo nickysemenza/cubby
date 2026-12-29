@@ -183,10 +183,13 @@ function ReceiptLine({
   );
   const categoryId = readRecordField(row, "spendingCategoryId", text);
   const categoryName = readRecordField(row, "spendingCategoryName", text);
+  const productQuantity = readRecordField(row, "productQuantity", number);
   const quantity =
-    readRecordField(row, "printedQuantity", number) ??
-    readRecordField(row, "productQuantity", number);
-  const unit = readRecordField(row, "productQuantityUnit", text);
+    productQuantity ?? readRecordField(row, "printedQuantity", number);
+  const unit =
+    productQuantity == null
+      ? null
+      : readRecordField(row, "productQuantityUnit", text);
   const cost = readRecordField(row, "cost", number);
   const planned =
     readRecordField(row, "future", z.boolean().nullish()) === true;

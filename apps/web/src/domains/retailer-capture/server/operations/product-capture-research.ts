@@ -35,7 +35,16 @@ import {
   scheduledProductCapture,
 } from "~/domains/product/server/repo/product-research-facts";
 import { readPublicCaptureDisputes } from "~/domains/product/server/repo/public-product-research";
+import { recordProductResearchTurn } from "~/domains/product/server/repo/unattended-product-research";
+import {
+  privateCaptureDecision,
+  privateCaptureRequest,
+  type PrivateCaptureContext,
+  type PrivateCaptureDecision,
+} from "~/domains/purchase-agent/server/service/private-product-capture";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
+import { defineFeature } from "~/server/ai/policy/feature-identity";
+import { runStructuredFeature } from "~/server/ai/run-feature";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
@@ -47,6 +56,7 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { hasExclusiveMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run } from "~/server/db/schema";
@@ -58,10 +68,12 @@ import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
 import { foldTitle } from "../policy/order-item-evidence";
 import {
   exactListingFacts,
+  exactProductHistoryOrder,
+  observedProductHistoryViews,
   orderedProductAxes,
   orderedProductListing,
   orderVariantHints,
-  productHistoryLead,
+  productHistoryView,
   type CapturedProductFact,
 } from "../policy/product-research-page";
 import { bare, sameAddress, unattendedPage } from "../policy/unattended-repair";
@@ -77,19 +89,34 @@ import {
   captureOrderTitles,
   captureStoreAllows,
   currentPublicCapturePrior,
-  latestProductCaptureStoreStop,
+  findProductCaptureResume,
   liveProductCaptureSource,
   pendingProductCaptureResumes,
   productCaptureBusy,
   productCaptureKey,
   productCapturePlans,
+  productCaptureWasStopped,
   productOrderAccountProof,
 } from "../repo/product-capture-target";
+import { latestProductCaptureStoreStop } from "../repo/store-stops";
 import type { ActiveGrant } from "./capture-endpoint";
 
 export const PRODUCT_CAPTURE_COMMAND = "product-capture:";
 const SUMMARY = "Read store evidence for Product research";
 const MAX_HISTORY_PAGES = 20;
+const NAVIGATION = "private_product_capture_navigation";
+const PRIVATE_CAPTURE_FEATURE = defineFeature({
+  feature: "private-product-capture",
+  promptVersion: "2026-12-29.1",
+  tier: "fast",
+  effort: "low",
+  maxTokens: 300,
+  cache: false,
+  collectPayload: false,
+  privatePayload: true,
+  schema: privateCaptureDecision,
+  request: privateCaptureRequest,
+});
 const LIVE = and(
   scheduledProductCapture(),
   notDeleted(run),
@@ -115,27 +142,59 @@ async function retireExpiredResearch(
   grant: ActiveGrant,
   now: Date,
 ) {
-  const q = repositoryQueries(db);
-  await q
-    .update(run)
-    .set({
-      status: "completed",
-      endedAt: now,
-      dispatchError: "Chrome did not return this Product research page.",
-      input: sql`${run.input} || jsonb_build_object('result', ${"timeout"}::text)`,
-    })
-    .where(
-      and(
-        LIVE,
-        memberScope(grant),
-        eq(run.status, runStatus.enum.running),
-        sql`EXISTS (
-      SELECT 1 FROM ${browserAgentCommand} cmd
-      WHERE cmd."runId" = ${run.id} AND cmd.id::text = ${run.input}->'visit'->>'id'
-        AND cmd.status IN (${browserCommandStatus.enum.expired}, ${browserCommandStatus.enum.cancelled})
-    )`,
-      ),
-    );
+  const stoppedVisit = sql<string | null>`(
+    SELECT cmd.status FROM ${browserAgentCommand} cmd
+    WHERE cmd."runId" = ${outer(run.id)}
+      AND cmd.id::text = ${outer(run.input)}->'visit'->>'id'
+      AND cmd.status IN (
+        ${browserCommandStatus.enum.expired}, ${browserCommandStatus.enum.cancelled}
+      )
+  )`;
+  const filter = and(
+    LIVE,
+    memberScope(grant),
+    eq(run.status, runStatus.enum.running),
+    sql`${stoppedVisit} IS NOT NULL`,
+  );
+  const [stopped] = await repositoryQueries(db)
+    .select({ id: run.id })
+    .from(run)
+    .where(filter)
+    .limit(1);
+  if (!stopped) return;
+  await withTransaction(db, async (tx) => {
+    const [entry] = await tx
+      .select({ input: run.input, status: stoppedVisit })
+      .from(run)
+      .where(and(filter, eq(run.id, stopped.id)))
+      .for("no key update");
+    if (!entry) return;
+    const scope = productCaptureInput.safeParse(entry.input).data;
+    const timedOut = entry.status === browserCommandStatus.enum.expired;
+    const detail = timedOut
+      ? "Chrome did not return this Product research page."
+      : "Access or Product evidence changed before Capture returned.";
+    if (scope) {
+      await finishCapture(
+        tx,
+        stopped.id,
+        scope,
+        timedOut ? "timeout" : "stale_source",
+        now,
+        detail,
+      );
+    } else {
+      await tx
+        .update(run)
+        .set({
+          status: runStatus.enum.failed,
+          endedAt: now,
+          updatedAt: now,
+          dispatchError: detail,
+        })
+        .where(eq(run.id, stopped.id));
+    }
+  });
 }
 
 function captureVisit(
@@ -152,6 +211,7 @@ async function queueCaptureVisit(
   grant: ActiveGrant,
   visit: CaptureProductVisit,
   now: Date,
+  follow = visit.kind === "order" || visit.kind === "listing",
 ) {
   await tx.insert(browserAgentCommand).values({
     id: visit.id,
@@ -161,8 +221,7 @@ async function queueCaptureVisit(
     ledgerPartyId: grant.member.ledgerPartyId,
     userId: grant.member.userId,
     targetGrantId: grant.grantId,
-    kind:
-      visit.kind === "order" || visit.kind === "listing" ? "follow" : "read",
+    kind: follow ? "follow" : "read",
     url: visit.url,
     expectedHost: new URL(visit.url).hostname,
     status: "pending",
@@ -180,15 +239,16 @@ type AdmissionScan = NonNullable<Parameters<typeof productCapturePlans>[3]>;
 async function* captureAdmissionPlans(
   db: Database,
   grant: ActiveGrant,
+  now: Date,
   scan?: AdmissionScan,
 ) {
-  for (const resume of await pendingProductCaptureResumes(db, grant))
+  for await (const resume of pendingProductCaptureResumes(db, grant, now))
     yield* productCapturePlans(db, grant, resume);
   yield* productCapturePlans(db, grant, undefined, scan);
 }
 
-/** The browser is idle, and its member has a public Run with a recorded result.
- * This Run only owns browser visits and completion evidence. */
+/** Continue due work or read an accepted order in the member's idle browser.
+ * The Run owns only scoped browser visits and Product evidence. */
 export async function admitProductCaptureResearch(
   db: Database,
   grant: ActiveGrant,
@@ -203,7 +263,7 @@ export async function admitProductCaptureResearch(
   if (!(await unattendedEnabled(db, grant.member.ledgerPartyId))) return null;
   await retireExpiredResearch(db, grant, now);
   if (await productCaptureBusy(db, grant.member)) return null;
-  for await (const plan of captureAdmissionPlans(db, grant, scan)) {
+  for await (const plan of captureAdmissionPlans(db, grant, now, scan)) {
     const admitted = await withMoneyLock(db, (locked) =>
       withTransaction(locked, async (tx) => {
         const current = databaseForTransaction(tx);
@@ -218,10 +278,18 @@ export async function admitProductCaptureResearch(
         const { purchaseId, expenseId, observationId, lineKey, productId } =
           plan.line;
         const binding = { purchaseId, expenseId, observationId, lineKey };
+        const continuation = plan.recoveryOf || plan.retryOf;
+        const resumed = continuation
+          ? await findProductCaptureResume(current, grant, now, continuation)
+          : null;
+        if (continuation && resumed?.expectedEvidenceKey !== plan.evidenceKey)
+          return null;
         const { value: again } = await productCapturePlans(current, grant, {
+          productId,
           publicRunId: plan.publicRunId,
           binding,
           recoveryOf: plan.recoveryOf,
+          retryOf: plan.retryOf,
         }).next();
         if (!again || again.evidenceKey !== plan.evidenceKey) return null;
         const target = await lockProductResearchTarget(
@@ -230,6 +298,7 @@ export async function admitProductCaptureResearch(
         );
         if (
           !target ||
+          (resumed && target.revision !== resumed.expectedRevision) ||
           (target.brandId &&
             target.categoryId &&
             target.model &&
@@ -239,6 +308,12 @@ export async function admitProductCaptureResearch(
         )
           return null;
         if (
+          (await productCaptureWasStopped(
+            current,
+            grant.member,
+            productId,
+            target.revision,
+          )) ||
           !(await currentPublicCapturePrior(
             current,
             grant.member,
@@ -283,6 +358,7 @@ export async function admitProductCaptureResearch(
           knownOrder: again.knownOrder,
           restoredBy: again.restoredBy,
           recoveryOf: again.recoveryOf,
+          retryOf: again.retryOf,
           binding,
           evidenceKey: again.evidenceKey,
           visitedHistory:
@@ -316,6 +392,21 @@ export async function admitProductCaptureResearch(
           vendorId: parseEntityId("vendor", input.vendorId),
           vendorAccountId: parseEntityId("vendorAccount", input.accountId),
         });
+        if (!continuation) {
+          await recordProductResearchTurn(
+            current,
+            grant.member,
+            "capture",
+            again.publicRunId !== null,
+          );
+          if (again.recent !== undefined)
+            await recordProductResearchTurn(
+              current,
+              grant.member,
+              "order",
+              again.recent,
+            );
+        }
         await queueCaptureVisit(tx, created.id, generation, grant, visit, now);
         return parseShortcodeFor("run", created.shortcode);
       }),
@@ -333,6 +424,7 @@ async function productCaptureScopeAllowed(
   now: Date,
 ) {
   return (
+    grant.unattended &&
     !scope.result &&
     scope.targetGrantId === grant.grantId &&
     command.targetGrantId === grant.grantId &&
@@ -391,10 +483,26 @@ export async function hasPendingProductCapture(
   return !!pending;
 }
 
-type NextCapture =
+type CaptureNavigation = {
+  context: PrivateCaptureContext;
+  urls: string[];
+  visitedHistory: string[];
+};
+type ReservedNavigation = {
+  runId: RunId;
+  navigation: CaptureNavigation;
+  decisionToken: string;
+};
+
+type CaptureResolution =
   | { stop: Result; detail: string; errorCode?: string; loginProvedBy?: string }
-  | { visit: CaptureProductVisit; patch: Partial<ProductCaptureInput> }
+  | {
+      visit: CaptureProductVisit;
+      patch: Partial<ProductCaptureInput>;
+      follow?: true;
+    }
   | { facts: CapturedProductFact[] };
+type NextCapture = CaptureResolution | CaptureNavigation;
 
 const stop = (result: Result, detail: string, errorCode?: string) => ({
   stop: result,
@@ -402,8 +510,11 @@ const stop = (result: Result, detail: string, errorCode?: string) => ({
   errorCode,
 });
 
-/** Reuse the approved history once when its direct order address is stale. */
-function startHistoryAfterDirectOrder(scope: ProductCaptureInput) {
+/** Offer the independently approved history after the direct order fails. */
+function historyAfterDirectOrder(
+  scope: ProductCaptureInput,
+  orderDate: string | null,
+): CaptureNavigation | null {
   const { visit, directUrl, historyUrl, visitedHistory, orderFoundInHistory } =
     scope;
   if (
@@ -416,12 +527,19 @@ function startHistoryAfterDirectOrder(scope: ProductCaptureInput) {
   )
     return null;
   return {
-    visit: captureVisit("history", historyUrl),
-    patch: { visitedHistory: [historyUrl] },
+    context: {
+      reason: "direct_order_unavailable",
+      orderDate,
+      currentView: null,
+      visitedViews: [],
+      steps: [{ action: "browser_read", ref: 0, view: {} }],
+    },
+    urls: [historyUrl],
+    visitedHistory,
   };
 }
 
-function browserStopped(errorCode: string): NextCapture {
+function browserStopped(errorCode: string): CaptureResolution {
   if (errorCode === "login_required")
     return stop(
       "sign_in",
@@ -457,7 +575,7 @@ async function nextCapture(
   if (page.incomplete)
     return (
       (sameAddress(page.finalUrl, visit.url) &&
-        startHistoryAfterDirectOrder(scope)) ||
+        historyAfterDirectOrder(scope, line.acceptedDay)) ||
       stop("unresolved", "The store did not show the requested page.")
     );
   if (!sameAddress(page.finalUrl, visit.url)) {
@@ -478,6 +596,7 @@ async function nextCapture(
         },
         page,
         scope.historyUrl,
+        line.acceptedDay,
       );
     return stop("unresolved", "The store did not show the requested page.");
   }
@@ -500,7 +619,14 @@ async function nextCapture(
     };
   }
   if (visit.kind === "history")
-    return nextCaptureHistory(db, member, scope, page, visit.url);
+    return nextCaptureHistory(
+      db,
+      member,
+      scope,
+      page,
+      visit.url,
+      line.acceptedDay,
+    );
   if (visit.kind === "order")
     return await nextOrderListing(db, member, scope, { account, line }, page);
   if (!scope.orderProvedBy)
@@ -533,6 +659,7 @@ async function nextCaptureHistory(
   scope: ProductCaptureInput,
   page: BrowserCommandObservation,
   url: string,
+  orderDate: string | null,
 ): Promise<NextCapture> {
   if (!scope.historyUrl)
     return stop("unresolved", "This order history has no approved address.");
@@ -549,35 +676,79 @@ async function nextCaptureHistory(
       history.errorMessage,
       history.errorCode,
     );
-  const lead = productHistoryLead(
+  const exactOrder = exactProductHistoryOrder(
     history.page,
     scope.historyUrl,
     scope.orderNumber,
-    scope.visitedHistory,
   );
-  if (!lead)
+  if (exactOrder)
+    return {
+      visit: captureVisit("order", exactOrder),
+      patch: {
+        visitedHistory: scope.visitedHistory,
+        orderFoundInHistory: true,
+      },
+    };
+  if (exactOrder === null)
     return stop(
       "unresolved",
       "The history did not link the exact order unambiguously.",
     );
-  if (
-    lead.kind === "history" &&
-    scope.visitedHistory.length >= MAX_HISTORY_PAGES
-  )
+  if (scope.visitedHistory.length >= MAX_HISTORY_PAGES)
     return stop(
       "unresolved",
       "The order was beyond this Run’s history page limit.",
     );
+  const views = observedProductHistoryViews(
+    page,
+    scope.historyUrl,
+    scope.visitedHistory,
+  );
+  if (!views.length)
+    return stop(
+      "unresolved",
+      "The history did not show the exact order or another available history view.",
+    );
+  const historyUrl = scope.historyUrl;
   return {
-    visit: captureVisit(lead.kind, lead.url),
-    patch: {
-      visitedHistory:
-        lead.kind === "history"
-          ? [...scope.visitedHistory, lead.url]
-          : scope.visitedHistory,
-      ...(lead.kind === "order" && { orderFoundInHistory: true }),
+    context: {
+      reason: "order_not_on_page",
+      orderDate,
+      currentView: productHistoryView(url, historyUrl),
+      visitedViews: scope.visitedHistory.flatMap((visited) => {
+        const view = productHistoryView(visited, historyUrl);
+        return view ? [view] : [];
+      }),
+      steps: views.map(({ view }, ref) => ({
+        action: "browser_follow",
+        ref,
+        view,
+      })),
     },
+    urls: views.map(({ url }) => url),
+    visitedHistory: scope.visitedHistory,
   };
+}
+
+function chosenCaptureStep(
+  navigation: CaptureNavigation,
+  decision: PrivateCaptureDecision | null,
+): CaptureResolution {
+  if (!decision)
+    return stop("unresolved", "Pi could not choose another store page.");
+  if (decision.action === "stop" && decision.ref === null)
+    return stop("unresolved", "Pi did not find another useful store page.");
+  const step = navigation.context.steps.find(
+    ({ action, ref }) => action === decision.action && ref === decision.ref,
+  );
+  const url = step && navigation.urls[step.ref];
+  return url
+    ? {
+        visit: captureVisit("history", url),
+        patch: { visitedHistory: [...navigation.visitedHistory, url] },
+        ...(step.action === "browser_follow" && { follow: true as const }),
+      }
+    : stop("unresolved", "Pi did not return an authorized store step.");
 }
 
 async function nextOrderListing(
@@ -597,7 +768,7 @@ async function nextOrderListing(
   );
   if (!proof.page)
     return (
-      startHistoryAfterDirectOrder(scope) ??
+      historyAfterDirectOrder(scope, line.acceptedDay) ??
       stop("unresolved", proof.errorMessage)
     );
   const login = await productOrderAccountProof(
@@ -669,14 +840,65 @@ export async function isProductCaptureCommand(
 }
 
 /** Lease, consent, account, accepted line and Product revision are all fenced
- * before any retained fact or Product write. No Pi service sees these pages. */
-export function reportProductCaptureCommand(
+ * before a private navigation decision and before using its answer. */
+export async function reportProductCaptureCommand(
   db: Database,
   grant: ActiveGrant,
   commandId: string,
   report: BrowserAgentCommandResultInput,
   now: Date,
 ): Promise<BrowserAgentCommandResultOut> {
+  const started = Date.now();
+  const first = await applyCaptureReport(db, grant, commandId, report, now);
+  if (!("navigation" in first)) return first;
+
+  // Run one private Pi decision outside the browser, money and grant locks.
+  // Reserving the lease spent the browser's token, so duplicates cannot issue a second call.
+  const decision = await runStructuredFeature(
+    PRIVATE_CAPTURE_FEATURE,
+    PRIVATE_CAPTURE_FEATURE.request(first.navigation.context),
+    {
+      db,
+      runId: first.runId,
+      operation: NAVIGATION,
+      funding: "subscription",
+      interactive: true,
+      ownAsk: true,
+    },
+  ).catch(() => null);
+  return applyCaptureReport(
+    db,
+    grant,
+    commandId,
+    { ...report, claimToken: first.decisionToken },
+    new Date(now.getTime() + Math.max(0, Date.now() - started)),
+    decision,
+  );
+}
+
+function applyCaptureReport(
+  db: Database,
+  grant: ActiveGrant,
+  commandId: string,
+  report: BrowserAgentCommandResultInput,
+  now: Date,
+  decision: PrivateCaptureDecision | null,
+): Promise<BrowserAgentCommandResultOut>;
+function applyCaptureReport(
+  db: Database,
+  grant: ActiveGrant,
+  commandId: string,
+  report: BrowserAgentCommandResultInput,
+  now: Date,
+): Promise<BrowserAgentCommandResultOut | ReservedNavigation>;
+function applyCaptureReport(
+  db: Database,
+  grant: ActiveGrant,
+  commandId: string,
+  report: BrowserAgentCommandResultInput,
+  now: Date,
+  decision?: PrivateCaptureDecision | null,
+): Promise<BrowserAgentCommandResultOut | ReservedNavigation> {
   return withMoneyLock(db, (locked) =>
     withTransaction(locked, async (tx) => {
       const current = databaseForTransaction(tx);
@@ -738,14 +960,41 @@ export function reportProductCaptureCommand(
       // still locate the order, once, without trusting the redirect target.
       const fallback =
         report.outcome === "failed" && report.errorCode === "host_changed"
-          ? startHistoryAfterDirectOrder(scope)
+          ? historyAfterDirectOrder(scope, source.line.acceptedDay)
           : null;
-      const next: NextCapture = page
+      const resolution: NextCapture = page
         ? await nextCapture(current, grant.member, scope, source, page, target)
         : (fallback ??
           browserStopped(
             report.outcome === "failed" ? report.errorCode : "unavailable",
           ));
+      let next: CaptureResolution;
+      if ("context" in resolution) {
+        if (decision === undefined) {
+          const decisionToken = crypto.randomUUID();
+          await tx
+            .update(browserAgentCommand)
+            .set({ claimToken: decisionToken, updatedAt: now })
+            .where(eq(browserAgentCommand.id, command.id));
+          return {
+            runId: command.runId,
+            navigation: resolution,
+            decisionToken,
+          };
+        }
+        next = chosenCaptureStep(resolution, decision);
+        await insertOperation(tx, {
+          runId: command.runId,
+          operationId: `${NAVIGATION}:${command.id}`,
+          kind: NAVIGATION,
+          inputFingerprint: command.id,
+          state: "completed",
+          result: {
+            result: "visit" in next ? (decision?.action ?? null) : "stopped",
+            offeredSteps: resolution.context.steps.length,
+          },
+        });
+      } else next = resolution;
       if (
         "visit" in next &&
         !(await captureStoreAllows(
@@ -827,6 +1076,7 @@ export function reportProductCaptureCommand(
           grant,
           next.visit,
           now,
+          next.follow,
         );
       } else {
         const sourceRef = CAPTURE_PRODUCT_EVIDENCE + ":" + command.id;
@@ -848,11 +1098,13 @@ export function reportProductCaptureCommand(
           inputFingerprint: await sha256CanonicalJson(evidence),
           result: evidence,
         });
-        const disputed = await readPublicCaptureDisputes(
-          tx,
-          parseEntityId("run", scope.publicRunId),
-        );
-        const facts = next.facts.filter(({ field }) => !disputed.has(field));
+        const disputed = scope.publicRunId
+          ? await readPublicCaptureDisputes(
+              tx,
+              parseEntityId("run", scope.publicRunId),
+            )
+          : null;
+        const facts = next.facts.filter(({ field }) => !disputed?.has(field));
         const writes = facts.length
           ? await applyProductResearchFacts(tx, {
               runId: command.runId,
@@ -951,15 +1203,20 @@ async function cancelProductCapture(
   now: Date,
 ): Promise<BrowserAgentCommandResultOut> {
   await settleCaptureCommand(tx, command, "cancelled", now);
-  if (scope)
+  if (scope) {
+    const quiet = quietHoursEndAt(now.getTime()) !== null;
+    const detail = quiet
+      ? "Product research paused for quiet hours."
+      : "Access or Product evidence changed before Capture returned.";
     await finishCapture(
       tx,
       command.runId,
       scope,
-      "stale_source",
+      quiet ? "timeout" : "stale_source",
       now,
-      "Access or Product evidence changed before Capture returned.",
+      detail,
     );
+  }
   return { accepted: false, status: "cancelled" };
 }
 
@@ -1056,10 +1313,18 @@ export async function readProductCaptureStatus(
     summary: row.detail ?? SUMMARY,
     steps: [],
     pendingIntervention:
+      row.status === "completed" &&
       productCaptureCanResume(scope, grant) &&
       row.id ===
-        (await latestProductCaptureStoreStop(db, grant.member, scope.vendorId))
-          ?.id
+        (
+          await latestProductCaptureStoreStop(
+            db,
+            grant.member,
+            scope.vendorId,
+            undefined,
+            true,
+          )
+        )?.id
         ? {
             kind: scope.result === "challenge" ? "captcha" : "sign_in",
             prompt: "Sign in at the store if you want Cubby to continue.",
@@ -1078,6 +1343,7 @@ function productCaptureCanResume(
   return (
     grant.unattended &&
     scope.targetGrantId === grant.grantId &&
+    !scope.recoveryOf &&
     !scope.resumeRequestedAt &&
     !scope.resumeDismissed &&
     (scope.result === "sign_in" || scope.result === "challenge")
@@ -1100,7 +1366,7 @@ export async function respondProductCaptureIntervention(
       const live =
         chrome && !(await lockLiveGrant(current, grant.member, grant.grantId));
       const [row] = await tx
-        .select({ id: run.id, input: run.input })
+        .select({ id: run.id, input: run.input, status: run.status })
         .from(run)
         .where(and(LIVE, memberScope(grant), eq(run.shortcode, shortcode)))
         .for("no key update");
@@ -1110,6 +1376,7 @@ export async function respondProductCaptureIntervention(
       if (
         !live ||
         !scope ||
+        row.status !== "completed" ||
         !productCaptureCanResume(scope, grant) ||
         scope.visit.id !== input.interventionId ||
         scope.visit.id !== input.taskId ||
@@ -1120,6 +1387,8 @@ export async function respondProductCaptureIntervention(
               current,
               grant.member,
               scope.vendorId,
+              undefined,
+              true,
             )
           )?.id
       )

@@ -228,6 +228,32 @@ describe("public Product research", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { code: gtin, status: "verified" },
+    { code: "012345678905", status: "unverified" },
+  ])(
+    "compares a bound listing GTIN locally with no safe hosted terms ($status)",
+    async ({ code, status }) => {
+      const fetcher = vi.fn(async () =>
+        page({ code, text: quote.replace(gtin, code) }),
+      );
+      const { target, service, ask } = fixture(fetcher);
+      Object.assign(target, {
+        unattended: true,
+        name: "Imaginary Glimmer Kettle",
+        listingBindings: [boundListing],
+      });
+      const result = await researchPublicProduct(service, call, ask);
+      expect(result).toMatchObject(
+        status === "verified"
+          ? { status, gtin }
+          : { status, reason: "no_safe_search_terms" },
+      );
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      expect(ask).not.toHaveBeenCalled();
+    },
+  );
+
   it("proves shared facts directly from a bound listing before hosted search and reuses the result", async () => {
     const { target, service, fetcher, ask, complete } = fixture(
       vi.fn(async () => labelledListing()),
@@ -468,7 +494,7 @@ describe("public Product research", () => {
     });
     expect(await researchPublicProduct(service, call, ask)).toMatchObject({
       status: "unverified",
-      preview: { sourceUrl: url, matchBasis: "product_terms" },
+      reason: "source_unverified",
     });
     expect(ask.mock.calls).toEqual([
       [
@@ -492,16 +518,45 @@ describe("public Product research", () => {
   });
 
   it.each([
-    "Kettle — Order 123-456",
+    ["Kettle — Order 123-456", "Kettle"],
+    ["Kettle\nJane Example", "Kettle"],
+    ["Travel mug - For Jane Smith", "Travel mug"],
+    ["Plate - Happy Birthday Sam", "Plate"],
+  ])("searches the public remainder of %s", async (title, name) => {
+    const { service, ask, target, complete } = fixture();
+    Object.assign(target, {
+      name: title,
+      unattended: true,
+      gtins: [],
+      brand: null,
+      model: null,
+      size: null,
+      color: null,
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toEqual({
+      status: "unverified",
+      reason: "source_unverified",
+      citationFailure: "identity",
+    });
+    expect(ask).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      `Find the manufacturer's or seller's product listing. ${JSON.stringify({ name })}`,
+      call.generation,
+    );
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result }),
+      undefined,
+    );
+  });
+
+  it.each([
     "Kettle custom engraving",
     "Kettle $22.50",
-    "Kettle\nJane Example",
     "Kettle user@example.com",
-    "Travel mug - For Jane Smith",
     "Plaque - 123 Main Street",
     "Canvas tote embroidered Jane Doe",
     "Photo book jane.example.com",
-    "Plate - Happy Birthday Sam",
     "Tee AB-123456",
   ])("refuses public discovery from %s", async (title) => {
     const { service, ask, target, fetcher } = fixture();
@@ -514,6 +569,41 @@ describe("public Product research", () => {
     expect(ask).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["Stainless Steel Travel Mug - Rose", "Stainless Steel Travel Mug"],
+    ["Stainless Steel Travel Mug", "Stainless Steel Travel Mug - Rose"],
+  ])(
+    "requires the full target title %s and listing title %s for a title match",
+    async (targetName, listingName) => {
+      const { target, service, complete } = fixture(
+        vi.fn(async () =>
+          labelledListing("Synthetic Brand", undefined, listingName),
+        ),
+      );
+      Object.assign(target, {
+        name: targetName,
+        unattended: true,
+        gtins: [],
+        model: null,
+      });
+      const result = await researchPublicProduct(service, call, async () => ({
+        text: JSON.stringify({
+          answer: "Possible listing",
+          sources: [{ url, title: listingName, quote: listingName }],
+        }),
+      }));
+      expect(result).toEqual({
+        status: "unverified",
+        reason: "source_unverified",
+        citationFailure: "identity",
+      });
+      expect(complete).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ result }),
+        undefined,
+      );
+    },
+  );
 
   const privateTerms = [
     "Embroidered Hat for Jamie Doe",

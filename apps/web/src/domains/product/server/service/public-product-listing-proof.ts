@@ -2,18 +2,27 @@ import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
 
 import type { WebFetchDocument } from "~/server/generic/web-fetch/service/gateway";
 
+import {
+  compactListingText,
+  listingAxesAgree,
+  listingBarcodesAgree,
+  listingFamilyFields,
+  listingTextKey as key,
+  sameListingText as sameText,
+  singleListingGtin,
+  familyListingValue,
+  hasConflictingListingGtin,
+  readListingGtinEvidence,
+  readProductListingStructure,
+  visibleListingField,
+  type ListingField,
+  type StructuredProductListing,
+} from "../policy/product-listing-evidence";
 import type { ProvenProductResearchFact } from "../repo/product-research-facts";
 import {
   publicProductListingUrl,
   type PublicProductListingBinding,
 } from "../repo/public-product-listing-source";
-import {
-  compactListingText,
-  hasConflictingListingGtin,
-  readListingGtinEvidence,
-  readProductListingStructure,
-  type StructuredProductListing,
-} from "./public-product-listing-structure";
 
 export { publicProductListingUrl, type PublicProductListingBinding };
 
@@ -27,20 +36,7 @@ type Target = {
   color?: string | null;
 };
 
-const familyFields = ["brand", "category", "model"] as const;
 const variantFields = ["size", "color"] as const;
-const labels = {
-  brand: "Brand",
-  category: "Category",
-  model: "Model(?: (?:No\\.?|Number))?",
-  size: "Size",
-  color: "Colou?r",
-  sku: "(?:Retailer )?SKU",
-  mpn: "(?:Manufacturer )?Part Number|MPN",
-} as const;
-
-const key = (value: string) => compactListingText(value).toLowerCase();
-const sameText = (left: string, right: string) => key(left) === key(right);
 const hostOf = (url: URL) => normalizeBrowserDomain(url.hostname);
 const pathOf = (url: URL) => url.pathname.replace(/\/$/u, "");
 const sameListing = (left: URL, right: URL) =>
@@ -62,35 +58,16 @@ function one<T>(values: readonly T[]): T | undefined {
   return values.length === 1 ? values[0] : undefined;
 }
 
-/** A single complete labelled line, including the table syntax the gateway preserves. */
-function visibleField(
-  text: readonly string[],
-  field: keyof typeof labels,
-  value: string,
-  exact = false,
-): string | undefined {
-  const candidates = text.flatMap((line) => {
-    const match = new RegExp(
-      `^(?:- )?(?:${labels[field]})\\s*(?::|\\|)\\s*(.+?)\\s*\\|?$`,
-      "iu",
-    ).exec(line);
-    return match?.[1] ? [{ line, value: match[1] }] : [];
-  });
-  const entry = one(candidates);
-  if (
-    entry &&
-    entry.line.length <= 300 &&
-    (exact ? entry.value === value : sameText(entry.value, value))
-  )
-    return entry.line;
-}
+type VariantCode = {
+  listing: StructuredProductListing;
+  field: "sku" | "mpn" | "gtin";
+  value: string;
+};
 
 function variantCode(
   bindings: readonly PublicProductListingBinding[],
   variants: readonly StructuredProductListing[],
-):
-  | { listing: StructuredProductListing; field: "sku" | "mpn"; value: string }
-  | undefined {
+): VariantCode | undefined {
   const skus = new Set(
     bindings.flatMap(({ sku, identifier }) =>
       [
@@ -125,12 +102,13 @@ function variantCode(
     : { listing, field: "mpn", value: mpn! };
 }
 
-function sameDeclaredListing(
+export function sameDeclaredPublicListing(
   raw: string | undefined,
   page: URL,
   exact: boolean,
 ) {
-  if (!raw) return true;
+  if (raw === undefined) return true;
+  if (!raw) return false;
   const absolute = URL.parse(raw, page);
   const declared = absolute && publicProductListingUrl(absolute.href);
   return (
@@ -157,7 +135,7 @@ function readListingPage(
     page.status !== 200 ||
     !page.structured ||
     page.structured.jsonLdProducts.some(hasConflictingListingGtin) ||
-    !sameDeclaredListing(
+    !sameDeclaredPublicListing(
       page.structured.canonicalUrl ?? undefined,
       final,
       false,
@@ -170,15 +148,8 @@ function readListingPage(
   if (!structure) return;
   const { family, variants } = structure;
   const root = family ?? one(variants);
-  if (!root?.name || !sameDeclaredListing(root.url, final, false)) return;
-  // Several barcodes are expected only when the listing actually declares
-  // those identities as members of this family.
-  const declared = new Set([root, ...variants].map(({ gtin }) => gtin));
-  if (
-    barcodes.all.size > 1 &&
-    (!family || [...barcodes.all].some((gtin) => !declared.has(gtin)))
-  )
-    return;
+  if (!root?.name || !sameDeclaredPublicListing(root.url, final, false)) return;
+  if (!listingBarcodesAgree(barcodes.all, structure)) return;
   const name = root.name;
   const pageNames = [root, ...variants].flatMap((item) =>
     item.name ? [key(item.name)] : [],
@@ -236,9 +207,18 @@ function listingAuthority(
     return binding.url === null || (!!bound && sameListing(bound, final));
   });
   if (!listingBindings.length) return;
-  const found = variantCode(listingBindings, variants);
+  const skuOrPart = variantCode(listingBindings, variants);
+  const gtin = singleListingGtin(target.gtins);
+  if (gtin === null) return;
+  const withGtin =
+    gtin && one(variants.filter((variant) => variant.gtin === gtin));
+  if (gtin && !withGtin) return;
+  const found: VariantCode | undefined =
+    gtin && withGtin
+      ? { listing: withGtin, field: "gtin", value: gtin }
+      : skuOrPart;
   const code =
-    found && sameDeclaredListing(found.listing.url, final, false)
+    found && sameDeclaredPublicListing(found.listing.url, final, false)
       ? found
       : undefined;
   const exactName = code?.listing.name;
@@ -264,15 +244,31 @@ function listingAuthority(
   )
     return;
   if (target.brand && root.brand && !sameText(target.brand, root.brand)) return;
-  return { listingBindings, code };
+  return {
+    listingBindings,
+    code,
+    codeAgrees:
+      !gtin ||
+      !listingBindings.some(
+        ({ sku, identifier }) =>
+          !!sku ||
+          identifier?.kind === "retailer_sku" ||
+          identifier?.kind === "manufacturer_part",
+      ) ||
+      skuOrPart?.listing === withGtin,
+  };
 }
 
 function selectedVariant(
   { requested, final, family, name, lines, heading, barcodes }: ListingPage,
-  { listingBindings, code }: NonNullable<ReturnType<typeof listingAuthority>>,
+  {
+    listingBindings,
+    code,
+    codeAgrees,
+  }: NonNullable<ReturnType<typeof listingAuthority>>,
   target: Target & { name: string },
 ) {
-  if (!code) return;
+  if (!code || !codeAgrees) return;
   const selected = code.listing;
   const selectedName = selected.name;
   if (!selectedName) return;
@@ -302,9 +298,12 @@ function selectedVariant(
   if (
     requested.search === final.search &&
     boundSelectors.every((search) => search === final.search) &&
-    sameDeclaredListing(selected.url, final, true) &&
+    sameDeclaredPublicListing(selected.url, final, true) &&
     (sameText(heading, selectedName) || (family && sameText(heading, name))) &&
-    visibleField(lines, code.field, code.value, true) &&
+    (code.field === "gtin"
+      ? barcodes.printed.has(code.value)
+      : visibleListingField(lines, code.field, code.value, { exact: true })) &&
+    listingAxesAgree(selected, lines, target) &&
     (!target.size || (selected.size && sameText(target.size, selected.size))) &&
     (!target.color ||
       (selected.color && sameText(target.color, selected.color))) &&
@@ -332,12 +331,7 @@ export function verifyPublicProductListing({
   quote?: string;
   observedAt: string;
 }): ProvenProductResearchFact[] {
-  if (
-    !target.name ||
-    target.gtins.length ||
-    !Number.isFinite(Date.parse(observedAt))
-  )
-    return [];
+  if (!target.name || !Number.isFinite(Date.parse(observedAt))) return [];
   const listing = readListingPage(page, requestedUrl, quote);
   if (!listing) return [];
   const liveTarget = { ...target, name: target.name };
@@ -354,8 +348,8 @@ export function verifyPublicProductListing({
       !compactListingText(page.markdown).includes(citation))
   )
     return [];
-  const excerptFor = (field: keyof typeof labels, value: string) => {
-    const excerpt = visibleField(lines, field, value);
+  const excerptFor = (field: ListingField, value: string) => {
+    const excerpt = visibleListingField(lines, field, value);
     return excerpt && (citation === undefined || citation.includes(excerpt))
       ? excerpt
       : undefined;
@@ -366,14 +360,12 @@ export function verifyPublicProductListing({
   const provenance = { sourceUrl: final.href, observedAt };
   // A generic Product can independently establish brand at its bound address.
   // Category and model at family scope must be declared on the group itself.
-  for (const field of familyFields) {
-    const shared = family || field === "brand" ? root[field] : undefined;
-    const consistent =
-      shared &&
-      variants.every(
-        (variant) => !variant[field] || sameText(variant[field], shared),
-      );
-    const value = consistent ? shared : exactVariant?.[field];
+  for (const field of listingFamilyFields) {
+    const shared =
+      family || field === "brand"
+        ? familyListingValue(field, root, variants)
+        : undefined;
+    const value = shared ?? exactVariant?.[field];
     if (
       field === "model" &&
       target.model &&
@@ -388,7 +380,7 @@ export function verifyPublicProductListing({
         field,
         value,
         excerpt,
-        proof: consistent ? "product_family" : "exact_variant",
+        proof: shared ? "product_family" : "exact_variant",
       });
   }
   if (!exactVariant || !code) return facts;

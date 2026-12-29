@@ -83,11 +83,64 @@ type Candidate = {
   color: string | null;
   baseKey: string;
   ownsPurchase: boolean;
-  hasGtin: boolean;
+  recent: boolean;
 };
 
 const PAGE_SIZE = 32;
 const scanPosition = z.object({ after: z.uuid() });
+const turnState = z.object({ priorityStarts: z.number().int().nonnegative() });
+const PRIORITY_STARTS = 3;
+type ResearchLane = "public" | "order";
+type ResearchSchedule = ResearchLane | "capture";
+type ResearchTurn = "priority" | "backlog";
+const turnKey = (member: CaptureMember, lane: ResearchSchedule) =>
+  `product-research-turn:${lane}:${member.ledgerPartyId}`;
+
+async function researchTurns(
+  db: Database,
+  member: CaptureMember,
+  lane: ResearchSchedule,
+) {
+  const [row] = await repositoryQueries(db)
+    .select({ payload: observabilitySnapshot.payload })
+    .from(observabilitySnapshot)
+    .where(eq(observabilitySnapshot.key, turnKey(member, lane)));
+  const count = turnState.safeParse(row?.payload).data?.priorityStarts ?? 0;
+  return count >= PRIORITY_STARTS
+    ? (["backlog", "priority"] as const)
+    : (["priority", "backlog"] as const);
+}
+
+/** Store-only Orders also get a turn when public results keep arriving. */
+export async function reserveCaptureForOrder(
+  db: Database,
+  member: CaptureMember,
+) {
+  return (await researchTurns(db, member, "capture"))[0] === "backlog";
+}
+
+/** Count only committed starts. After three recent starts, serve a backlog
+ * item when one is available. Either side can borrow unused capacity. */
+export async function recordProductResearchTurn(
+  db: Database,
+  member: CaptureMember,
+  lane: ResearchSchedule,
+  recent: boolean,
+) {
+  const key = turnKey(member, lane);
+  await repositoryQueries(db)
+    .insert(observabilitySnapshot)
+    .values({ key, payload: { priorityStarts: recent ? 1 : 0 } })
+    .onConflictDoUpdate({
+      target: observabilitySnapshot.key,
+      set: {
+        payload: recent
+          ? sql`jsonb_build_object('priorityStarts', least(${PRIORITY_STARTS}, 1 +
+            coalesce((${observabilitySnapshot.payload}->>'priorityStarts')::int, 0)))`
+          : { priorityStarts: 0 },
+      },
+    });
+}
 const { gap } = entityQualityCheckState.enum;
 const productKind = entitySchema.enum.product;
 
@@ -275,19 +328,27 @@ export async function recordProductResearchEvidenceKey(
 function candidateRows(
   db: Database,
   member: CaptureMember,
-  { only, after }: { only?: ProductId; after?: string },
+  {
+    only,
+    after,
+    turn,
+    lane,
+  }: {
+    only?: ProductId;
+    after?: string;
+    turn?: ResearchTurn;
+    lane: ResearchLane;
+  },
 ) {
   const baseKey = baseResearchEvidenceKey();
+  const recent = sql`coalesce(acquisition."latestItemization" >= now() - interval '7 days', false)`;
   return repositoryQueries(db).execute<Candidate>(sql`
     SELECT ${product.id} AS id, ${product.shortcode} AS shortcode,
       ${product.name} AS name, ${vendor.name} AS brand, ${product.model} AS model,
       ${vendor.website} AS "brandWebsite", ${vendor.kind} AS "brandKind",
       ${product.size} AS size, ${product.color} AS color, ${baseKey} AS "baseKey",
       acquisition.owned AS "ownsPurchase",
-      EXISTS(SELECT FROM ${entityExternalId} x
-        WHERE x."entityId" = ${product.id} AND x."entityKind" = ${productKind}
-          AND (x.kind = ${GTIN_KIND} OR x.source = ${GTIN_SOURCE}) AND ${notDeleted("x")}
-      ) AS "hasGtin"
+      ${recent} AS recent
     FROM ${product}
     LEFT JOIN ${vendor} ON ${liveBrand}
     LEFT JOIN "QualitySnapshot" quality
@@ -309,6 +370,8 @@ function candidateRows(
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
       AND ${after ? sql`${product.id} > ${after}` : sql`true`}
+      AND ${lane === "order" ? sql`acquisition.owned` : sql`true`}
+      AND ${turn ? sql`${recent} = ${turn === "priority"}` : sql`true`}
       AND NOT (${catalogResearchDoesNotApply(product)})
       AND (acquisition.owned OR EXISTS (
         SELECT FROM ${inventoryEntry}
@@ -358,11 +421,12 @@ function candidateRows(
   `);
 }
 
-async function firstEligibleCandidate(
+async function eligibleCandidates(
   db: Database,
   member: CaptureMember,
   rows: readonly Candidate[],
   allowSpent: boolean,
+  lane: ResearchLane,
 ) {
   const inventory = await ownedInventoryProducts(
     db,
@@ -373,7 +437,7 @@ async function firstEligibleCandidate(
   const safe = rows.filter(
     ({ ownsPurchase, id }) => ownsPurchase || inventory.has(id),
   );
-  if (!safe.length) return null;
+  if (!safe.length) return [];
   const ids = safe.map(({ id }) => id);
   const [catalog, receipts, accepted] = await Promise.all([
     catalogEvidence(db, ids),
@@ -401,15 +465,22 @@ async function firstEligibleCandidate(
           kind: row.brandKind,
         }),
       );
+      const possibleListing =
+        (accepted[id] ?? []).some(({ url }) => url !== null) ||
+        (receipts[id] ?? []).some(({ url }) => url !== null) ||
+        evidence.some(({ url }) => url && publicProductListingUrl(url));
       const directListing =
-        !row.hasGtin &&
-        ((accepted[id] ?? []).some(({ url }) => url !== null) ||
-          evidence.some(({ url }) => url && publicProductListingUrl(url)));
-      if (!terms && !directListing) return null;
+        !terms &&
+        possibleListing &&
+        (await readPublicProductListingBindings(db, member, id)).some(
+          ({ url }) => url !== null,
+        );
+      if ((lane === "public") !== Boolean(terms || directListing)) return null;
       return {
         candidate: {
           id,
           shortcode,
+          recent: row.recent,
           clientKey: await extendKey(
             key,
             listings.map(([, identity]) => identity),
@@ -417,11 +488,10 @@ async function firstEligibleCandidate(
         },
         markerKey: RESEARCH_WRITE_PREFIX + key,
         listings,
-        needsDirectListing: !terms,
       };
     }),
   ).then((entries) => entries.filter((entry) => entry !== null));
-  if (!candidates.length) return null;
+  if (!candidates.length) return [];
   const q = repositoryQueries(db);
   const [markers, spent] = await Promise.all([
     q
@@ -437,7 +507,7 @@ async function firstEligibleCandidate(
         ),
       ),
     // includes-deleted: removing a Run does not restore its search allowance.
-    allowSpent
+    allowSpent || lane === "order"
       ? []
       : q
           .select({ key: run.clientKey })
@@ -459,12 +529,8 @@ async function firstEligibleCandidate(
     ),
   );
   const spentKeys = new Set(spent.map(({ key }) => key));
-  for (const {
-    candidate,
-    markerKey,
-    listings,
-    needsDirectListing,
-  } of candidates) {
+  const result = [];
+  for (const { candidate, markerKey, listings } of candidates) {
     if (spentKeys.has(candidate.clientKey)) continue;
     const written = writtenListings.get(markerKey);
     if (
@@ -472,17 +538,50 @@ async function firstEligibleCandidate(
       !(await listingHashes(listings)).some((hash) => !written.has(hash))
     )
       continue;
-    if (
-      allowSpent &&
-      needsDirectListing &&
-      !(await readPublicProductListingBindings(db, member, candidate.id)).some(
-        ({ url }) => url !== null,
-      )
-    )
-      continue;
-    return candidate;
+    result.push(candidate);
   }
-  return null;
+  return result;
+}
+
+/** A page at a time, with independent cursors for recent imports and backlog.
+ * Return the cursor only if the caller exhausts the page without starting work. */
+export async function* unattendedResearchCandidates(
+  db: Database,
+  member: CaptureMember,
+  lane: ResearchLane,
+  only?: ProductId,
+) {
+  if (only) {
+    const { rows } = await candidateRows(db, member, { only, lane });
+    yield* await eligibleCandidates(db, member, rows, true, lane);
+    return;
+  }
+  const q = repositoryQueries(db);
+  for (const turn of await researchTurns(db, member, lane)) {
+    const key =
+      lane === "public" && turn === "backlog"
+        ? `product-research-scan:${member.ledgerPartyId}`
+        : `product-research-scan:${lane}:${turn}:${member.ledgerPartyId}`;
+    const [stored] = await q
+      .select({ payload: observabilitySnapshot.payload })
+      .from(observabilitySnapshot)
+      .where(eq(observabilitySnapshot.key, key));
+    const after = scanPosition.safeParse(stored?.payload).data?.after;
+    const { rows } = await candidateRows(db, member, { after, lane, turn });
+    yield* await eligibleCandidates(db, member, rows, false, lane);
+    // Wrap on the following poll so new evidence can enter.
+    const last = rows.length === PAGE_SIZE ? rows.at(-1) : undefined;
+    if (last || after) {
+      const payload = last ? { after: last.id } : {};
+      await q
+        .insert(observabilitySnapshot)
+        .values({ key, payload })
+        .onConflictDoUpdate({
+          target: observabilitySnapshot.key,
+          set: { payload },
+        });
+    }
+  }
 }
 
 export async function nextUnattendedProductResearch(
@@ -490,33 +589,13 @@ export async function nextUnattendedProductResearch(
   member: CaptureMember,
   only?: ProductId,
 ) {
-  if (only) {
-    const { rows } = await candidateRows(db, member, { only });
-    return firstEligibleCandidate(db, member, rows, true);
-  }
-  const q = repositoryQueries(db);
-  const key = `product-research-scan:${member.ledgerPartyId}`;
-  const [stored] = await q
-    .select({ payload: observabilitySnapshot.payload })
-    .from(observabilitySnapshot)
-    .where(eq(observabilitySnapshot.key, key));
-  const after = scanPosition.safeParse(stored?.payload).data?.after;
-  const { rows } = await candidateRows(db, member, { after });
-  const candidate = await firstEligibleCandidate(db, member, rows, false);
-  if (candidate) return candidate;
-  // Move past a full page of spent or unusable Products. Wrap on the
-  // following poll so new evidence can enter.
-  const last = rows.length === PAGE_SIZE ? rows.at(-1) : undefined;
-  if (last || after) {
-    const payload = last ? { after: last.id } : {};
-    await q
-      .insert(observabilitySnapshot)
-      .values({ key, payload })
-      .onConflictDoUpdate({
-        target: observabilitySnapshot.key,
-        set: { payload },
-      });
-  }
+  for await (const candidate of unattendedResearchCandidates(
+    db,
+    member,
+    "public",
+    only,
+  ))
+    return candidate;
   return null;
 }
 

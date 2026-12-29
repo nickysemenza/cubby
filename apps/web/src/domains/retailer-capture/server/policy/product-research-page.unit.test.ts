@@ -3,9 +3,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   exactListingFacts,
+  exactProductHistoryOrder,
+  observedProductHistoryViews,
   orderedProductListing,
   orderVariantHints,
-  productHistoryLead,
 } from "./product-research-page";
 
 const home = "https://store.example";
@@ -60,7 +61,7 @@ const proofText = [
 ].join("\n");
 
 describe("Capture Product evidence", () => {
-  it("takes only the exact history row and only forward pagination when it is absent", () => {
+  it("takes only the exact history row and exposes verified history views", () => {
     const first = page(history, {
       kind: "order_list",
       links: [
@@ -72,13 +73,41 @@ describe("Capture Product evidence", () => {
           kind: "order",
         },
         { ref: "l3", label: "Shop", href: listing, kind: "product" },
+        {
+          ref: "l5",
+          label: "2024",
+          href: history + "?timefilter=year-2024",
+          kind: "other",
+        },
+        {
+          ref: "l6",
+          label: "Other store",
+          href: "https://other.example/orders?page=3",
+          kind: "other",
+        },
+        {
+          ref: "l7",
+          label: "Change",
+          href: history + "?page=3&action=cancel",
+          kind: "other",
+        },
       ],
       visibleOrders: [{ orderId: "SYN-221", linkRef: "l2" }],
     });
-    expect(productHistoryLead(first, history, "SYN-22", [history])).toEqual({
-      kind: "history",
-      url: history + "?page=2",
-    });
+    expect(exactProductHistoryOrder(first, history, "SYN-22")).toBeUndefined();
+    expect(observedProductHistoryViews(first, history, [history])).toEqual([
+      { url: history + "?page=2", view: { page: "2" } },
+      {
+        url: history + "?timefilter=year-2024",
+        view: { timefilter: "year-2024" },
+      },
+    ]);
+    expect(
+      observedProductHistoryViews(first, history, [history + "?page=2"]),
+    ).toHaveLength(1);
+    expect(
+      observedProductHistoryViews({ ...first, truncated: true }, history, []),
+    ).toEqual([]);
     const matching = {
       ...first,
       visibleOrders: [{ orderId: "SYN-22", linkRef: "l4" }],
@@ -92,14 +121,9 @@ describe("Capture Product evidence", () => {
         },
       ],
     };
-    expect(productHistoryLead(matching, history, "SYN-22", [history])).toEqual({
-      kind: "order",
-      url: order,
-    });
+    expect(exactProductHistoryOrder(matching, history, "SYN-22")).toBe(order);
     matching.visibleOrders.push({ orderId: "SYN-22", linkRef: "l2" });
-    expect(
-      productHistoryLead(matching, history, "SYN-22", [history]),
-    ).toBeNull();
+    expect(exactProductHistoryOrder(matching, history, "SYN-22")).toBeNull();
   });
 
   it("requires a listing linked by only this purchased line on the same storefront", () => {
@@ -140,6 +164,64 @@ describe("Capture Product evidence", () => {
     ]);
     expect(
       exactListingFacts(observed, listing, { ...ordered, color: "Red" }),
+    ).toEqual([
+      expect.objectContaining({ field: "brand", proof: "product_family" }),
+    ]);
+    expect(
+      exactListingFacts(observed, listing, {
+        ...ordered,
+        title: "Synthetic Rival Kettle",
+      }),
+    ).toEqual([]);
+  });
+
+  it("rejects malformed structured identity and contradicting listing addresses", () => {
+    for (const claims of [
+      { gtin12: "012345678905" },
+      { gtin12: "invalid" },
+      { url: "/products/other-kettle" },
+      { url: { label: listing } },
+    ]) {
+      const observed = page(listing, {
+        text: proofText,
+        jsonLdSummary: JSON.stringify({ ...node, ...claims }),
+      });
+      expect(exactListingFacts(observed, listing, ordered)).toEqual([]);
+    }
+  });
+
+  it("keeps visible group facts when Capture shows a declared sibling", () => {
+    const group = {
+      "@type": "ProductGroup",
+      name: title,
+      brand: node.brand,
+      model: node.model,
+      hasVariant: [
+        node,
+        {
+          ...node,
+          name: title + " – Red",
+          color: "Red",
+          gtin14: "00012345678905",
+        },
+      ],
+    };
+    const observed = page(listing, {
+      text: proofText,
+      jsonLdSummary: JSON.stringify(group),
+    });
+    const red = { ...ordered, color: "Red", gtin: "00012345678905" };
+    expect(
+      exactListingFacts(observed, listing, red).map(({ field, proof }) => [
+        field,
+        proof,
+      ]),
+    ).toEqual([
+      ["brand", "product_family"],
+      ["model", "product_family"],
+    ]);
+    expect(
+      exactListingFacts(observed, listing, { ...red, gtin: "4006381333931" }),
     ).toEqual([]);
   });
 
@@ -199,13 +281,18 @@ describe("Capture Product evidence", () => {
     });
     const sku = { sku: "SKU-2" };
     const accepted = { ...ordered, ...sku, color: null };
-    expect(exactListingFacts(red, listing, accepted, sku, hints)).toEqual([]);
+    const family = [
+      expect.objectContaining({ field: "brand", proof: "product_family" }),
+    ];
+    expect(exactListingFacts(red, listing, accepted, sku, hints)).toEqual(
+      family,
+    );
     const conflictingSku = page(listing, {
       text: proofText.replace("SKU: SKU-2", "SKU: SKU-9"),
       jsonLdSummary: JSON.stringify(node),
     });
     expect(exactListingFacts(conflictingSku, listing, accepted, sku)).toEqual(
-      [],
+      family,
     );
   });
 
@@ -240,7 +327,9 @@ describe("Capture Product evidence", () => {
     });
     expect(
       exactListingFacts(red, listing, expected, sku, {}, confirmed),
-    ).toEqual([]);
+    ).toEqual([
+      expect.objectContaining({ field: "brand", proof: "product_family" }),
+    ]);
     const unspecified = {
       ...red,
       text: proofText.replace("Color: Steel\n", ""),

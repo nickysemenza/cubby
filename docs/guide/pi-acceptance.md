@@ -270,6 +270,38 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Scheduled product research · J3–J5 and J7
+
+Use `5d778e89fd` as the baseline. Replay the same saved receipt, public
+listing and authorized browser observations with each workflow. Score each
+proven fact after readback. A different selected color must leave the ordered
+variant open. A personalized title must keep personal text out of search.
+A different account must stop before order disclosure. Interrupt the first
+visit after sign-in and verify that recovery neither loses work nor repeats a
+write. Include an exact listing as a control and count unnecessary model calls.
+
+The [workflow test](../../apps/web/src/domains/purchase-agent/server/service/public-product-workflow.unit.test.ts)
+loaded the research instructions only for public research. Both Worker startup
+cases passed. The [Capture tests](../../apps/web/src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts)
+used a scripted decision to select an observed year view. The server verified
+the order and listing before saving the brand. Stopping the Run, withdrawing
+unattended consent or returning an unknown step each blocked further visits.
+
+Run the synthetic Capture cases with `pnpm --dir apps/web test:postgres
+src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts`.
+The fixture offers pagination and a year view on the same history page. Its
+model response selects `browser_follow` with reference `1`. The test checks
+which Chrome command is claimed, verifies the Product after the listing, and
+checks that exact evidence needed no further inference.
+
+The installed Chrome and live Pi comparison remains open. Local replay with
+scripted page observations can establish routing and write behavior. It cannot
+establish model accuracy, browser completion time or cost per verified result.
+A live replay can use the same frozen inputs on the existing connected
+ChatGPT subscription, record the model decision and elapsed time, then compare
+the visits and verified facts against the baseline. Repeat with an installed
+Chrome build on authorized stores to measure browser completion.
+
 ### Repairs that start from an unlinked receipt · J1, G2
 
 26 December 2026 · Baseline `b29a263bb2`. Cubby started a repair by itself only for a

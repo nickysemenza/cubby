@@ -1,3 +1,4 @@
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
@@ -198,7 +199,7 @@ describe("unattended public Product research", () => {
     },
   );
 
-  it("admits an unsupported title only to check its trusted direct listing", async () => {
+  it("admits an unsupported title with a local GTIN only to check its trusted direct listing", async () => {
     const { home, good, stock } = await inventoryItem();
     await stock({
       ownershipMode: "explicit",
@@ -208,6 +209,18 @@ describe("unattended public Product research", () => {
       .update(product)
       .set({ name: "Imaginary Glimmer Kettle" })
       .where(eq(product.id, good.id));
+    await q()
+      .insert(externalSource)
+      .values({ slug: GTIN_SOURCE, label: "GTIN" })
+      .onConflictDoNothing();
+    await q().insert(entityExternalId).values({
+      entityId: good.id,
+      entityKind: "product",
+      kind: GTIN_KIND,
+      source: GTIN_SOURCE,
+      externalId: "00036000291452",
+      isPrimary: true,
+    });
     expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
     const source = "synthetic-direct-catalog";
     await q().insert(externalSource).values({
@@ -409,6 +422,50 @@ describe("unattended public Product research", () => {
     await expect(
       assertCoordinatorSend(ctx.db, started.id, "included_search"),
     ).rejects.toThrow("access or evidence changed");
+  });
+
+  it("prioritizes three new imports and reserves the next turn for backlog", async () => {
+    const { home, good: old, line } = await item();
+    await q()
+      .update(expense)
+      .set({
+        createdAt: new Date(Date.now() - 30 * 24 * 60 * 60_000),
+      })
+      .where(eq(expense.id, line.id));
+    await q()
+      .update(product)
+      .set({ kind: "durable" })
+      .where(eq(product.id, old.id));
+    await publishGap(old.id, "product_category");
+    const order = await home.order("SYN-RECENT-ITEMS", { daysAgo: 730 });
+    const recent: string[] = [];
+    for (let index = 0; index < 4; index++) {
+      const target = await insert(ctx.db, "product", {
+        name: "Synthetic Trail Kettle",
+      });
+      recent.push(target.id);
+      await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        productId: target.id,
+        name: "Synthetic item",
+        date: order.date,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+    }
+    const starts = [];
+    for (let index = 0; index < 5; index++) {
+      const started = await load(await admitPurchaseGap(ctx.db, home.primary));
+      starts.push((started.input as { productId: string }).productId);
+      await complete(started.id);
+    }
+    expect(starts.slice(0, 3).every((id) => recent.includes(id))).toBe(true);
+    expect(starts[3]).toBe(old.id);
+    expect(new Set([starts[0], starts[1], starts[2], starts[4]])).toEqual(
+      new Set(recent),
+    );
   });
 
   it("uses category-only gaps and spends a Product revision once", async () => {

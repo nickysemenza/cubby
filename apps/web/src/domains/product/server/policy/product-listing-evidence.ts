@@ -1,4 +1,20 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+
+const privateListingPath =
+  /\/(?:accounts?|carts?|checkouts?|customers?|orders?|receipts?|invoices?|sessions?|tokens?|my-account)(?:[/_.-]|$)/iu;
+
+/** Common address checks. The caller still needs authority for the source. */
+export function listingEvidenceUrl(raw: string): URL | null {
+  const safe = verifiedPageUrl(raw);
+  if (!safe) return null;
+  const url = new URL(safe);
+  return url.pathname.includes("%") ||
+    privateListingPath.test(url.pathname) ||
+    (url.search && !/^\?variant=\d{1,20}$/u.test(url.search))
+    ? null
+    : url;
+}
 
 /**
  * The gateway's flattened JSON-LD products are useful for discovery. Fact
@@ -33,28 +49,110 @@ function hasType(node: Node, type: string): boolean {
 export const compactListingText = (text: string) =>
   text.replace(/\s+/gu, " ").trim();
 
+export const listingTextKey = (value: string) =>
+  compactListingText(value).toLowerCase();
+export const sameListingText = (left: string, right: string) =>
+  listingTextKey(left) === listingTextKey(right);
+
+export const listingAxes = ["size", "color", "sku"] as const;
+const fieldLabels = {
+  brand: "Brand",
+  category: "Category",
+  model: "Model(?:\\s+(?:No\\.?|Number))?",
+  size: "Size",
+  color: "Colou?r",
+  sku: "(?:(?:Seller|Retailer)\\s+)?SKU",
+  mpn: "(?:Manufacturer\\s+)?Part Number|MPN",
+  gtin: "GTIN(?:[- ]?(?:8|12|13|14))?|UPC(?:[- ]?[AE])?|EAN(?:[- ]?(?:8|13))?|Barcode",
+} as const;
+export type ListingField = keyof typeof fieldLabels;
+
+export function printedListingFields(
+  lines: readonly string[],
+  field: ListingField,
+) {
+  const label = new RegExp(
+    `^(?:- )?(?:${fieldLabels[field]})\\s*(?::|\\||#)\\s*(.+?)\\s*\\|?$`,
+    "iu",
+  );
+  return lines.flatMap((line) => {
+    const printed = label.exec(line)?.[1]?.trim();
+    return printed ? [{ printed, line }] : [];
+  });
+}
+
+export function visibleListingField(
+  lines: readonly string[],
+  field: ListingField,
+  value: string,
+  { exact = false, unique = true } = {},
+) {
+  const candidates = printedListingFields(lines, field);
+  const [first] = candidates;
+  const agrees = exact
+    ? (printed: string) => printed === value
+    : (printed: string) => sameListingText(printed, value);
+  return first &&
+    (!unique || candidates.length === 1) &&
+    first.line.length <= 300 &&
+    candidates.every(({ printed }) => agrees(printed))
+    ? first.line
+    : undefined;
+}
+
+/** A variant claim cannot survive disagreement between the listing, its visible
+ * options and independently held values. Missing fields alone do not conflict. */
+export function listingAxesAgree(
+  listing: StructuredProductListing,
+  lines: readonly string[],
+  ...expected: ReadonlyArray<
+    Partial<Record<(typeof listingAxes)[number], string | null>>
+  >
+) {
+  return listingAxes.every((field) => {
+    const claims = [
+      listing[field],
+      ...printedListingFields(lines, field).map(({ printed }) => printed),
+      ...expected.map((source) => source[field]),
+    ].filter((value): value is string => !!value);
+    const [first] = claims;
+    return (
+      first === undefined ||
+      claims.every((claim) => sameListingText(first, claim))
+    );
+  });
+}
+
+/** Undefined means absent. Null means invalid or contradictory identity. */
+export function singleListingGtin(
+  claims: readonly unknown[],
+): string | null | undefined {
+  let known: string | undefined;
+  for (const claim of claims) {
+    const gtin =
+      typeof claim === "string" || typeof claim === "number"
+        ? normalizeGtin(String(claim).trim())
+        : null;
+    if (!gtin || (known && gtin !== known)) return null;
+    known = gtin;
+  }
+  return known;
+}
+
 export function hasConflictingListingGtin(listing: object): boolean {
   return "gtinConflict" in listing && listing.gtinConflict === true;
 }
 
 function structuredGtin(node: Node): string | null | undefined {
   if (hasConflictingListingGtin(node)) return null;
-  let known: string | undefined;
+  const claims: unknown[] = [];
   for (const field of ["gtin", "gtin14", "gtin13", "gtin12", "gtin8"]) {
     if (!Object.hasOwn(node, field)) continue;
     const value = node[field];
-    const claims: unknown[] = Array.isArray(value) ? value : [value];
-    if (!claims.length) return null;
-    for (const claim of claims) {
-      const gtin =
-        typeof claim === "string" || typeof claim === "number"
-          ? normalizeGtin(String(claim).trim())
-          : null;
-      if (!gtin || (known && gtin !== known)) return null;
-      known = gtin;
-    }
+    if (Array.isArray(value) && !value.length) return null;
+    claims.push(...(Array.isArray(value) ? value : [value]));
   }
-  return known;
+  return singleListingGtin(claims);
 }
 
 const bareBarcode = /(?<![\p{L}\p{N}])(?:\d{12,14}|\d{8})(?![\p{L}\p{N}])/gu;
@@ -106,6 +204,23 @@ export type StructuredProductListing = {
   url?: string;
 };
 
+export const listingFamilyFields = ["brand", "category", "model"] as const;
+
+/** A family field must be declared on the family and agree wherever variants repeat it. */
+export function familyListingValue(
+  field: (typeof listingFamilyFields)[number],
+  root: StructuredProductListing,
+  variants: readonly StructuredProductListing[],
+) {
+  const shared = root[field];
+  return shared &&
+    variants.every(
+      (variant) => !variant[field] || sameListingText(variant[field], shared),
+    )
+    ? shared
+    : undefined;
+}
+
 function productFields(
   node: Node,
   gtins: ReadonlyMap<Node, string>,
@@ -120,13 +235,14 @@ function productFields(
     sku: fullText(node.sku),
     mpn: fullText(node.mpn),
     gtin: gtins.get(node),
-    url: fullText(node.url, 2_048),
+    url: Object.hasOwn(node, "url")
+      ? (fullText(node.url, 2_048) ?? "")
+      : undefined,
   };
 }
 
-function inspectListingGraph(html: string) {
+function inspectListingGraph(documents: Iterable<string>) {
   const roots: Node[] = [];
-  if (html.length > maxHtmlLength) return;
   const gtins = new Map<Node, string>();
   let remaining = maxNodes;
   let blocks = 0;
@@ -154,14 +270,8 @@ function inspectListingGraph(html: string) {
       ),
     );
   }
-  for (const [, attributes = "", raw = "", close] of html.matchAll(script)) {
-    if (!jsonLdType.test(attributes)) continue;
-    if (!close || ++blocks > maxBlocks || raw.length > maxBlockLength) return;
-    const body = raw
-      .trim()
-      .replace(/^<!--|-->$/gu, "")
-      .replace(/^\s*\/\/\s*<!\[CDATA\[|\/\/\s*\]\]>\s*$/gu, "")
-      .trim();
+  for (const body of documents) {
+    if (++blocks > maxBlocks || body.length > maxBlockLength) return;
     try {
       if (!visit(JSON.parse(body), 0, true)) return;
     } catch {
@@ -172,13 +282,54 @@ function inspectListingGraph(html: string) {
   return { roots, gtins };
 }
 
+function inspectHtmlListingGraph(html: string) {
+  if (html.length > maxHtmlLength) return;
+  const documents: string[] = [];
+  for (const [, attributes = "", raw = "", close] of html.matchAll(script)) {
+    if (!jsonLdType.test(attributes)) continue;
+    if (!close || documents.length >= maxBlocks || raw.length > maxBlockLength)
+      return;
+    documents.push(
+      raw
+        .trim()
+        .replace(/^<!--|-->$/gu, "")
+        .replace(/^\s*\/\/\s*<!\[CDATA\[|\/\/\s*\]\]>\s*$/gu, "")
+        .trim(),
+    );
+  }
+  return inspectListingGraph(documents);
+}
+
+/** Capture supplies a bounded JSON summary instead of the fetched HTML. */
+export function readCapturedListingStructure(summary: string | undefined) {
+  if (!summary) return null;
+  const graph = inspectListingGraph([summary]);
+  if (!graph) return null;
+  const structure = readProductListingStructure(graph);
+  return structure ? { ...structure, gtins: [...graph.gtins.values()] } : null;
+}
+
+/** Multiple identities may coexist only as declared members of a family. */
+export function listingBarcodesAgree(
+  codes: ReadonlySet<string>,
+  {
+    family,
+    variants,
+  }: NonNullable<ReturnType<typeof readProductListingStructure>>,
+) {
+  if (codes.size <= 1) return true;
+  if (!family) return false;
+  const declared = new Set([family, ...variants].map(({ gtin }) => gtin));
+  return [...codes].every((code) => declared.has(code));
+}
+
 /** Raw claims stay separate by node until verification decides the listing's scope. */
 export function readListingGtinEvidence(
   markdown: string,
   quote?: string,
   html?: string,
 ) {
-  const graph = html === undefined ? undefined : inspectListingGraph(html);
+  const graph = html === undefined ? undefined : inspectHtmlListingGraph(html);
   if (html !== undefined && !graph) return;
   const visible = printedGtins(markdown);
   const quoted = printedGtins(quote ?? "");
@@ -215,7 +366,7 @@ export function readProductListingStructure(
           isNode(node) &&
           hasType(node, "Product") &&
           !hasType(node, "ProductGroup") &&
-          !node.hasVariant,
+          !Object.hasOwn(node, "hasVariant"),
       )
     )
       return null;
@@ -224,7 +375,7 @@ export function readProductListingStructure(
       variants: variants.map((variant) => productFields(variant, gtins)),
     };
   }
-  if (root.hasVariant) return null;
+  if (Object.hasOwn(root, "hasVariant")) return null;
   if (root.isVariantOf === undefined)
     return { family: null, variants: [productFields(root, gtins)] };
   const group = root.isVariantOf;
@@ -232,7 +383,7 @@ export function readProductListingStructure(
     !isNode(group) ||
     !hasType(group, "ProductGroup") ||
     hasType(group, "Product") ||
-    group.hasVariant
+    Object.hasOwn(group, "hasVariant")
   )
     return null;
   return {

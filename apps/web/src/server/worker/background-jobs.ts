@@ -113,8 +113,6 @@ const productCoverLookupJobSchema = z.strictObject({
   productId: z.string().min(1).optional(),
   wakeToken: z.string().optional(),
   overdueRecheck: z.boolean().optional(),
-  // Messages from before every lookup page recovered quality waits.
-  recoverQualityWaits: z.boolean().optional(),
 });
 
 /** A recipe saved from a web page still needs one of the page's photos. */

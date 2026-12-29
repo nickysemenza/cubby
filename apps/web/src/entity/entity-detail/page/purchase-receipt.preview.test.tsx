@@ -146,7 +146,9 @@ const rows = [
     productId,
     productName,
     lineKind: "principal" as const,
-    productQuantity: 2,
+    printedQuantity: 2,
+    productQuantity: 1.5,
+    productQuantityUnit: "lb" as const,
     fields: { productId: computed(productId) },
     spendingCategoryAllocations: [
       {
@@ -403,6 +405,7 @@ it.each([
       const tax = within(lines)
         .getByRole("link", { name: "Tax" })
         .closest("li")!;
+      expect(within(coupling).getByText("1.5 lb")).toBeInTheDocument();
       const gaps = within(coupling).getByRole("button", {
         name: "Missing · brand, image",
       });

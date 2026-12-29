@@ -12,6 +12,7 @@ import { z } from "zod";
 import {
   nextUnattendedProductResearch,
   PRODUCT_RESEARCH_PREFIX,
+  recordProductResearchTurn,
 } from "~/domains/product/server/repo/unattended-product-research";
 import { createSenderProofCache } from "~/domains/purchase-money/server/repo/sender-vendors";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
@@ -60,6 +61,7 @@ type Candidate = {
   target: Parameters<typeof startPurchaseRepairRun>[3];
   scheduled: NonNullable<Start["scheduled"]>;
   productId?: Parameters<typeof nextUnattendedProductResearch>[2];
+  recent?: boolean;
 };
 
 type ReceiptCandidate = Candidate & { purchaseId: PurchaseId };
@@ -132,6 +134,7 @@ async function nextResearch(
     return null;
   return {
     productId: target.id,
+    recent: target.recent,
     target: {
       productShortcode: parseShortcodeFor("product", target.shortcode),
       mode: "investigate",
@@ -220,6 +223,13 @@ async function start(
             throw new RepairNotAdmitted();
           // Saved as it was verified here, not as it was first read.
           candidate.scheduled.admission = locked.scheduled.admission;
+          if (locked.recent !== undefined)
+            await recordProductResearchTurn(
+              tx,
+              by.member,
+              "public",
+              locked.recent,
+            );
         },
       },
     );

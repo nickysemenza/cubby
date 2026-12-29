@@ -28,7 +28,7 @@ export const productCaptureInput = z.strictObject({
   kind: z.literal(CAPTURE_PRODUCT_KIND),
   productId: z.uuid(),
   revision: z.hash("sha256"),
-  publicRunId: z.uuid(),
+  publicRunId: z.uuid().nullable(),
   targetGrantId: z.uuid(),
   accountId: z.uuid(),
   vendorId: z.uuid(),
@@ -63,6 +63,7 @@ export const productCaptureInput = z.strictObject({
   resumeRequestedAt: z.iso.datetime().optional(),
   resumeDismissed: z.literal(true).optional(),
   recoveryOf: z.uuid().optional(),
+  retryOf: z.uuid().optional(),
   result: productCaptureResult.optional(),
 });
 export type ProductCaptureInput = z.infer<typeof productCaptureInput>;

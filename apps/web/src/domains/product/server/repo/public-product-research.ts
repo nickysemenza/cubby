@@ -439,13 +439,11 @@ export function publicProductResearchHost(
             unattended: owner.trigger === "scheduled",
             ...(owner.trigger === "scheduled" && {
               admissionKey: owner.clientKey,
-              listingBindings: target.gtins.length
-                ? []
-                : await readPublicProductListingBindings(
-                    txDb,
-                    member,
-                    productId,
-                  ),
+              listingBindings: await readPublicProductListingBindings(
+                txDb,
+                member,
+                productId,
+              ),
             }),
           },
           ...ledger,

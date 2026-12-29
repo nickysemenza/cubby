@@ -1,18 +1,29 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
 import { lockProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
 import { PRODUCT_RESEARCH_PREFIX } from "~/domains/product/server/repo/unattended-product-research";
+import { controlRun } from "~/domains/run/server/repo/run-control";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
 import { listRunTargetOutcomes } from "~/domains/run/server/repo/run-target";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import * as runFeature from "~/server/ai/run-feature";
 import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
@@ -31,6 +42,7 @@ import {
   vendor,
 } from "~/server/db/schema";
 
+import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
 import {
   ORIGIN,
@@ -48,7 +60,7 @@ import {
 } from "./product-capture-research";
 
 const PRODUCT = "Synthetic Trail Kettle";
-const OTHER_PRODUCT = "Synthetic Camp Tray";
+const OTHER_PRODUCT = "Cast iron skillet";
 const KNOWN_ORDER = "SYN-2201";
 const ITEM_ORDER = "SYN-3102";
 const HISTORY = ORIGIN + "/history";
@@ -69,6 +81,16 @@ describe("Capture Product research from a member’s accepted order", () => {
     purchaseGapFixture(ctx);
 
   beforeEach(() => {
+    vi.spyOn(runFeature, "runStructuredFeature").mockImplementation(
+      async (_feature, request) => ({
+        action: JSON.stringify(request.messages).includes(
+          "direct_order_unavailable",
+        )
+          ? "browser_read"
+          : "browser_follow",
+        ref: 0,
+      }),
+    );
     Object.assign(globalThis, {
       [clock]: Date.parse("2026-08-11T18:00:00Z") - Date.now(),
     });
@@ -82,6 +104,7 @@ describe("Capture Product research from a member’s accepted order", () => {
     );
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     Reflect.deleteProperty(globalThis, clock);
     setCfEnv(undefined);
   });
@@ -337,7 +360,8 @@ describe("Capture Product research from a member’s accepted order", () => {
   }
 
   it("proves the login, walks history to an older exact order, and files only proven listing facts", async () => {
-    const { grant, home, known, kettle, maker, next, read } = await setup();
+    const { grant, home, known, itemOrder, kettle, maker, next, read } =
+      await setup();
     const peer = await partnerOf(home);
     await setRepairWritesSwitch(
       ctx.db,
@@ -375,12 +399,63 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).resolves.toMatchObject({ accepted: true, status: "completed" });
     command = await next();
     expect(command.url).toBe(HISTORY);
+    const model = vi.mocked(runFeature.runStructuredFeature);
+    expect(model).not.toHaveBeenCalled();
+    const year = itemOrder.date!.slice(0, 4);
+    const yearView = HISTORY + "?timefilter=year-" + year;
+    model.mockResolvedValueOnce({ action: "browser_follow", ref: 1 });
     await read(command, {
       kind: "order_list",
-      links: [{ ref: "next", label: "Next", kind: "other", href: NEXT_PAGE }],
+      text: `${ACCOUNT_EMAIL}\n${PRODUCT}\n${ITEM_ORDER}`,
+      links: [
+        { ref: "next", label: "Next", kind: "other", href: NEXT_PAGE },
+        {
+          ref: "year",
+          label: `Orders from ${year}`,
+          kind: "other",
+          href: yearView,
+        },
+        {
+          ref: "other",
+          label: "More results",
+          kind: "other",
+          href: "https://other.example/history?page=3",
+        },
+      ],
     });
+    expect(model).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        privatePayload: true,
+        cache: false,
+        collectPayload: false,
+      }),
+      expect.objectContaining({
+        systemPrompts: [expect.stringContaining("Prefer a date or year view")],
+      }),
+      expect.objectContaining({ funding: "subscription" }),
+    );
+    const request = model.mock.calls[0]![1];
+    expect(request.messages).toEqual([
+      {
+        role: "user",
+        content: JSON.stringify({
+          reason: "order_not_on_page",
+          orderDate: itemOrder.date,
+          currentView: {},
+          visitedViews: [{}],
+          steps: [
+            { action: "browser_follow", ref: 0, view: { page: "2" } },
+            {
+              action: "browser_follow",
+              ref: 1,
+              view: { timefilter: "year-" + year },
+            },
+          ],
+        }),
+      },
+    ]);
     command = await next();
-    expect(command.url).toBe(NEXT_PAGE);
+    expect(command).toMatchObject({ url: yearView, kind: "follow" });
     await read(command, {
       kind: "order_list",
       links: [
@@ -423,6 +498,7 @@ describe("Capture Product research from a member’s accepted order", () => {
       }),
     });
     expect(listing).toMatchObject({ accepted: true, status: "completed" });
+    expect(model).toHaveBeenCalledTimes(1);
     const [readBack] = await q()
       .select({
         brandId: product.brandId,
@@ -829,6 +905,87 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect(command).toEqual({ status: "cancelled", claimedBy: null });
   });
 
+  it("counts the redirected history page before following another view", async () => {
+    const { grant, next, read } = await setup(true);
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    const yearView = TEMPLATE_HISTORY + "?offset=20";
+    await read(await next(), {
+      kind: "order_list",
+      origin: SUBDOMAIN,
+      finalUrl: TEMPLATE_HISTORY,
+      links: [{ ref: "older", label: "Older", kind: "other", href: yearView }],
+    });
+    expect(await next()).toMatchObject({ url: yearView, kind: "follow" });
+    expect(
+      (await load(parseShortcodeFor("run", admitted.shortcode))).input,
+    ).toMatchObject({
+      visitedHistory: [TEMPLATE_HISTORY, yearView],
+    });
+  });
+
+  it.each(["out-of-scope step", "revoked consent", "member Stop"] as const)(
+    "does not queue a second page after a Pi decision with %s",
+    async (condition) => {
+      const { grant, known, next, read } = await setup();
+      const admitted = await load(
+        await admitProductCaptureResearch(ctx.db, grant),
+      );
+      await read(await next(), { text: orderProof(KNOWN_ORDER, known.date!) });
+      const history = await next();
+      const observation = {
+        kind: "order_list" as const,
+        links: [
+          {
+            ref: "next",
+            label: "Next",
+            kind: "other" as const,
+            href: NEXT_PAGE,
+          },
+        ],
+      };
+      const model = vi.mocked(runFeature.runStructuredFeature);
+      let duplicate: Awaited<ReturnType<typeof read>> | undefined;
+      let stopped: Awaited<ReturnType<typeof controlRun>> | undefined;
+      model.mockImplementationOnce(async () => {
+        // The browser lease is now reserved for the decision. Retrying the
+        // original report cannot initiate another model call or browser step.
+        duplicate = await read(history, observation);
+        if (condition === "revoked consent")
+          await setRepairWritesSwitch(ctx.db, {
+            enabled: true,
+            unattended: false,
+          });
+        if (condition === "member Stop")
+          stopped = await controlRun(ctx.db, ctx.actor, {
+            action: "cancel",
+            runPublicId: admitted.shortcode,
+          });
+        return {
+          action: "browser_follow",
+          ref: condition === "out-of-scope step" ? 999 : 0,
+        };
+      });
+      const outcome =
+        condition === "out-of-scope step"
+          ? { accepted: true, status: "failed" }
+          : { accepted: false, status: "cancelled" };
+      expect(await read(history, observation)).toEqual(outcome);
+      expect(duplicate).toEqual({ accepted: false, status: "claimed" });
+      expect(stopped?.status).toBe(
+        condition === "member Stop" ? "cancelled" : undefined,
+      );
+      expect(model).toHaveBeenCalledTimes(1);
+      const commands = await q()
+        .select({ url: browserAgentCommand.url })
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, admitted.id));
+      expect(commands.map(({ url }) => url)).not.toContain(NEXT_PAGE);
+      expect(commands).toHaveLength(2);
+    },
+  );
+
   it("stops a scope after unattended consent is revoked before the page returns", async () => {
     const { grant, known, next, read } = await setup();
     await load(await admitProductCaptureResearch(ctx.db, grant));
@@ -843,7 +1000,202 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).toBeNull();
   });
 
-  it("spends an interrupted page instead of reissuing its lease or starting the same Run again", async () => {
+  it("checks the authorized order with a local GTIN and no public query or listing", async () => {
+    const { grant, kettle, publicRun, home, itemOrder, next } =
+      await setup(true);
+    await q().delete(runOperation).where(eq(runOperation.runId, publicRun.id));
+    await q().delete(run).where(eq(run.id, publicRun.id));
+    await q()
+      .update(product)
+      .set({ name: "Canvas Tote Printed With Jamie Example" })
+      .where(eq(product.id, kettle.id));
+    await q()
+      .insert(externalSource)
+      .values({ slug: "gtin", label: "GTIN" })
+      .onConflictDoNothing();
+    await q().insert(entityExternalId).values({
+      entityId: kettle.id,
+      entityKind: "product",
+      kind: GTIN_KIND,
+      source: GTIN_SOURCE,
+      externalId: "00036000291452",
+      isPrimary: true,
+    });
+
+    const peer = await partnerOf(home);
+    await setRepairWritesSwitch(
+      ctx.db,
+      { enabled: true, unattended: true },
+      peer.party.id,
+    );
+    expect(
+      await admitProductCaptureResearch(ctx.db, {
+        ...peer.primary,
+        unattended: true,
+      }),
+    ).toBeNull();
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    expect(admitted.input).toMatchObject({
+      publicRunId: null,
+      productId: kettle.id,
+      binding: { purchaseId: itemOrder.id },
+    });
+    expect(await q().$count(run, eq(run.purpose, "purchase_repair"))).toBe(0);
+    const command = await next();
+    expect(command.url).toBe(TEMPLATE_HISTORY + "/" + ITEM_ORDER);
+    expect(command.target).toMatchObject({ label: "Product research" });
+    expect(JSON.stringify(command)).not.toContain("Jamie Example");
+    expect(JSON.stringify(command)).not.toContain("00036000291452");
+  });
+
+  it("keeps purchase repair open when Product research reaches a sign-in", async () => {
+    const { grant, home, next } = await setup(true);
+    const waiting = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    const command = await next();
+    await reportBrowserCommandResult(ctx.db, grant, command.id, {
+      outcome: "failed",
+      claimToken: command.claimToken,
+      errorCode: "login_required",
+      errorMessage: "Synthetic sign-in",
+    });
+    const account = {
+      vendorAccountId: home.account.id,
+      ledgerPartyId: home.party.id,
+    };
+    const { rows } = await q().execute<{
+      repair: boolean;
+      listings: boolean;
+    }>(sql`
+      SELECT ${signedInSince(account)} AS repair, ${signedInSince(account, true)} AS listings
+    `);
+    expect(rows).toEqual([{ repair: true, listings: false }]);
+    expect(
+      (await readProductCaptureStatus(ctx.db, grant, waiting.shortcode))
+        ?.pendingIntervention?.interventionId,
+    ).toBe(command.id);
+    expect(
+      await respondProductCaptureIntervention(
+        ctx.db,
+        grant,
+        waiting.shortcode,
+        {
+          action: "continue",
+          interventionId: command.id,
+          taskId: command.id,
+        },
+        true,
+      ),
+    ).toMatchObject({ accepted: true });
+    const retry = await next();
+    await reportBrowserCommandResult(ctx.db, grant, retry.id, {
+      outcome: "failed",
+      claimToken: retry.claimToken,
+      errorCode: "login_required",
+      errorMessage: "Synthetic sign-in still required",
+    });
+    expect(
+      (await readProductCaptureStatus(ctx.db, grant, retry.runShortcode))
+        ?.pendingIntervention,
+    ).toBeNull();
+    expect(
+      (await readProductCaptureStatus(ctx.db, grant, waiting.shortcode))
+        ?.pendingIntervention,
+    ).toBeNull();
+  });
+
+  it("finds a due retry beyond a full page of stale accepted lines", async () => {
+    const { grant, home } = await setup();
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    // Leave the real retry at the back of the due queue.
+    const input = productCaptureInput.parse(admitted.input);
+    await q()
+      .update(run)
+      .set({
+        input: { ...input, result: "timeout" },
+        status: "completed",
+        endedAt: new Date(Date.now() - 10 * 60_000),
+      })
+      .where(eq(run.id, admitted.id));
+    for (let index = 0; index < 12; index++) {
+      await insert(ctx.db, "run", {
+        actorUserId: grant.member.userId,
+        actorName: grant.memberName,
+        actorEmail: "",
+        actorLedgerPartyShortcode: home.party.shortcode,
+        actorLedgerPartyName: grant.memberName,
+        actorLedgerPartyKind: "person",
+        ledgerPartyId: grant.member.ledgerPartyId,
+        purpose: "product_enrichment",
+        trigger: "scheduled",
+        cause: "scheduled",
+        status: "completed",
+        clientKey: "product-capture-research:" + crypto.randomUUID(),
+        endedAt: new Date(Date.now() - 20 * 60_000),
+        input: {
+          ...input,
+          result: "timeout",
+          binding: { ...input.binding, expenseId: crypto.randomUUID() },
+        },
+      });
+    }
+    expect(await admitProductCaptureResearch(ctx.db, grant)).toBeNull();
+    const retried = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    expect(retried.input).toMatchObject({ retryOf: admitted.id });
+  });
+
+  it("defers research interrupted by quiet hours until a new lease is allowed", async () => {
+    const { grant, next } = await setup();
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    const command = await next();
+    Object.assign(globalThis, {
+      [clock]: Date.parse("2026-08-12T06:30:00Z") - Date.now(),
+    });
+    expect(
+      await reportBrowserCommandResult(ctx.db, grant, command.id, {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "timeout",
+        errorMessage: "Synthetic quiet-hours interruption",
+      }),
+    ).toEqual({ accepted: false, status: "cancelled" });
+    const due = new Date(Date.now() + 6 * 60_000);
+    expect(await admitProductCaptureResearch(ctx.db, grant, due)).toBeNull();
+    Object.assign(globalThis, {
+      [clock]: Date.parse("2026-08-12T18:00:00Z") - Date.now(),
+    });
+    const retry = await load(
+      await admitProductCaptureResearch(ctx.db, grant, due),
+    );
+    expect(retry.input).toMatchObject({ retryOf: admitted.id });
+  });
+
+  it("does not re-admit a member-stopped Capture Run", async () => {
+    const { grant } = await setup();
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    await q()
+      .update(run)
+      .set({ status: "cancelled", endedAt: new Date() })
+      .where(eq(run.id, admitted.id));
+    const later = new Date(Date.now() + 10 * 60_000);
+    expect(await admitProductCaptureResearch(ctx.db, grant, later)).toBeNull();
+    expect(
+      (await load(parseShortcodeFor("run", admitted.shortcode))).status,
+    ).toBe("cancelled");
+  });
+
+  it("expires the lease and offers one new Run after the retry delay", async () => {
     const { grant, known, next, read } = await setup();
     const admitted = await load(
       await admitProductCaptureResearch(ctx.db, grant),
@@ -864,5 +1216,27 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect(
       (await load(parseShortcodeFor("run", admitted.shortcode))).input,
     ).toMatchObject({ result: "timeout" });
+
+    const due = new Date(Date.now() + 6 * 60_000);
+    const retry = await load(
+      await admitProductCaptureResearch(ctx.db, grant, due),
+    );
+    expect(retry.input).toMatchObject({ retryOf: admitted.id });
+    expect(retry.id).not.toBe(admitted.id);
+    const expiredAgain = new Date(due.getTime() + 6 * 60_000);
+    expect(
+      (await claimNextBrowserCommand(ctx.db, grant, expiredAgain, true, true))
+        .command,
+    ).toBeNull();
+    expect(
+      await admitProductCaptureResearch(ctx.db, grant, expiredAgain),
+    ).toBeNull();
+    expect(
+      await admitProductCaptureResearch(
+        ctx.db,
+        grant,
+        new Date(expiredAgain.getTime() + 6 * 60_000),
+      ),
+    ).toBeNull();
   });
 });

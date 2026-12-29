@@ -162,6 +162,42 @@ describe("public product listing proof", () => {
     expect(proof(conflicting, { bindings })).toEqual([]);
   });
 
+  it("uses a registered GTIN to confirm the bound variant only when it is visibly selected", () => {
+    const gtin = "00036000291452";
+    const jsonLd = {
+      ...group,
+      hasVariant: [
+        { ...blue, gtin13: "4006381333931" },
+        { ...steel, gtin14: gtin },
+      ],
+    };
+    const page = document(
+      jsonLd,
+      `<h1>${steel.name}</h1><p>Brand: Synthetic Works</p><p>Color: Steel</p><p>UPC: 036000291452</p>`,
+      selectedUrl,
+    );
+    const target = {
+      id: binding.productId,
+      gtins: [gtin],
+      name: steel.name,
+      color: "Steel",
+    };
+    const bindings = [{ ...binding, url: selectedUrl }];
+    expect(proof(page, { target, bindings })).toMatchObject([
+      { field: "brand", proof: "product_family" },
+      { field: "color", value: "Steel", proof: "exact_variant" },
+    ]);
+    expect(
+      proof(page, {
+        target,
+        bindings: [{ ...binding, url: selectedUrl, sku: blue.sku }],
+      }),
+    ).toMatchObject([{ field: "brand", proof: "product_family" }]);
+    expect(
+      proof(page, { target: { ...target, gtins: ["012345678905"] }, bindings }),
+    ).toEqual([]);
+  });
+
   it("holds exact facts when the page prints several declared sibling barcodes", () => {
     const page = document(
       {
@@ -363,6 +399,23 @@ describe("public product listing proof", () => {
         },
       }),
     ).toEqual([]);
+  });
+
+  it("holds exact facts when visible options disagree with the selected structured variant", () => {
+    const bindings = [{ ...binding, sku: steel.sku, url: selectedUrl }];
+    const page = selectedPage();
+    expect(
+      proof(
+        {
+          ...page,
+          markdown: page.markdown.replace("Color: Steel", "Color: Blue"),
+        },
+        { bindings },
+      ).map(({ field, proof: basis }) => [field, basis]),
+    ).toEqual([
+      ["brand", "product_family"],
+      ["category", "product_family"],
+    ]);
   });
 
   it("refuses variant facts when the observed code belongs to the default or the selected URL has changed", () => {

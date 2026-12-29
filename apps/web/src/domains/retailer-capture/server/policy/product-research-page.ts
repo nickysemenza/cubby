@@ -8,10 +8,25 @@ import type { ProductCaptureInput } from "@cubby/schemas/product-capture-researc
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { z } from "zod";
 
+import {
+  familyListingValue,
+  listingAxes,
+  listingAxesAgree,
+  listingBarcodesAgree,
+  listingEvidenceUrl,
+  listingFamilyFields,
+  printedListingFields,
+  readCapturedListingStructure,
+  readListingGtinEvidence,
+  sameListingText,
+  singleListingGtin,
+  visibleListingField,
+  type ListingField,
+} from "~/domains/product/server/policy/product-listing-evidence";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 
 import { foldTitle, orderItemEvidence } from "./order-item-evidence";
-import { isHistoryPage, sameAddress } from "./unattended-repair";
+import { sameAddress } from "./unattended-repair";
 
 const factSource = {
   sourceUrl: z.url(),
@@ -44,18 +59,36 @@ const capturedProductFact = z.union([
 ]);
 export type CapturedProductFact = z.infer<typeof capturedProductFact>;
 
-function historyNumber(url: string) {
-  const value = new URL(url).searchParams.get("page") ?? "1";
-  return /^\d{1,6}$/u.test(value) ? Number(value) : Infinity;
+/** Project the read-only controls of the approved history, without its URL. */
+export function productHistoryView(url: string, historyUrl: string) {
+  if (verifiedPageUrl(url) !== url) return null;
+  const page = new URL(url);
+  const history = new URL(historyUrl);
+  if (page.origin !== history.origin || page.pathname !== history.pathname)
+    return null;
+  const view: Record<string, string> = {};
+  for (const [key, value] of page.searchParams) {
+    if (/^(?:page|year|month|offset|startindex)$/u.test(key)) {
+      if (!/^\d{1,6}$/u.test(value)) return null;
+    } else if (/^(?:period|range|timefilter)$/u.test(key)) {
+      if (
+        !/^(?:\d{4}|year-\d{4}|months?-\d{1,2}|last-\d{1,3}-(?:days|months)|all)$/u.test(
+          value,
+        )
+      )
+        return null;
+    } else return null;
+    view[key] = value;
+  }
+  return view;
 }
 
-/** The exact visible order ID alone authorizes its paired detail link. */
-export function productHistoryLead(
+/** Undefined means absent. Null means the exact visible order has no unique, safe detail link. */
+export function exactProductHistoryOrder(
   page: BrowserCommandObservation,
   historyUrl: string,
   orderKey: string,
-  visited: readonly string[],
-): { kind: "order" | "history"; url: string } | null {
+): string | null | undefined {
   const matches =
     page.visibleOrders?.filter(
       ({ orderId }) => normalizeOrderKey(orderId) === orderKey,
@@ -72,23 +105,37 @@ export function productHistoryLead(
     return url &&
       new URL(url).origin === new URL(historyUrl).origin &&
       !sameAddress(url, historyUrl) &&
-      !isHistoryPage(url, historyUrl)
-      ? { kind: "order", url }
+      !productHistoryView(url, historyUrl)
+      ? url
       : null;
   }
-  if (page.truncated) return null;
-  const at = historyNumber(page.finalUrl);
-  const [next] = page.links
-    .map(({ href }) => href)
-    .filter(
-      (url) =>
-        isHistoryPage(url, historyUrl) &&
-        historyNumber(url) > at &&
-        historyNumber(url) < Infinity &&
-        !visited.some((read) => sameAddress(url, read)),
+  return undefined;
+}
+
+export function observedProductHistoryViews(
+  page: BrowserCommandObservation,
+  historyUrl: string,
+  visited: readonly string[],
+) {
+  if (page.truncated) return [];
+  const orderRefs = new Set(page.visibleOrders?.map(({ linkRef }) => linkRef));
+  const views: {
+    url: string;
+    view: NonNullable<ReturnType<typeof productHistoryView>>;
+  }[] = [];
+  for (const { kind, href, ref } of page.links) {
+    if (kind !== "other" || orderRefs.has(ref)) continue;
+    const view = productHistoryView(href, historyUrl);
+    if (
+      !view ||
+      sameAddress(href, page.finalUrl) ||
+      visited.some((read) => sameAddress(href, read)) ||
+      views.some(({ url }) => sameAddress(href, url))
     )
-    .sort((a, b) => historyNumber(a) - historyNumber(b));
-  return next ? { kind: "history", url: next } : null;
+      continue;
+    views.push({ url: href, view });
+  }
+  return views;
 }
 
 const orderedProduct = z.strictObject({
@@ -103,12 +150,12 @@ export type OrderedProduct = z.infer<typeof orderedProduct>;
 type OrderedAxes = NonNullable<ProductCaptureInput["orderedAxes"]>;
 type OrderVariantHints = NonNullable<ProductCaptureInput["orderVariantHints"]>;
 
-const axisLabels = {
-  size: /^size\s*:\s*(.+)$/iu,
-  color: /^colou?r\s*:\s*(.+)$/iu,
-  sku: /^(?:seller\s+)?sku\s*:\s*(.+)$/iu,
-  gtin: /^(?:gtin|upc|ean|barcode)\s*:\s*(.+)$/iu,
-};
+function printedLines(page: BrowserCommandObservation) {
+  return [
+    ...page.text.split("\n"),
+    ...page.tables.flatMap(({ rows }) => rows.map((row) => row.join(": "))),
+  ].map((line) => line.trim());
+}
 
 /** Unbound printed options may rule out a default. Only the exact item row
  * can positively prove an option in an order with multiple lines. */
@@ -116,13 +163,14 @@ export function orderVariantHints(
   page: BrowserCommandObservation,
 ): OrderVariantHints {
   const hints: OrderVariantHints = {};
-  for (const field of ["size", "color", "sku"] as const) {
-    const values = printedFields(page, axisLabels[field]);
+  const lines = printedLines(page);
+  for (const field of listingAxes) {
+    const values = printedListingFields(lines, field);
     const first = values[0]?.printed;
     if (!first) continue;
     if (
       first.length > 120 ||
-      values.some(({ printed }) => !match(first, printed))
+      values.some(({ printed }) => !sameListingText(first, printed))
     )
       hints.ambiguous = true;
     else hints[field] = first;
@@ -165,9 +213,6 @@ export function orderedProductAxes(
   return out;
 }
 
-const publicListingPath =
-  /\/(?:accounts?|cart|checkouts?|customers?|orders?|receipts?|invoices?|sessions?|tokens?)(?:[/_.-]|$)/iu;
-
 /** One exact label may authorize one listing. A shared link or a link in
  * account UI doesn't select this ordered item. */
 export function orderedProductListing(
@@ -180,120 +225,8 @@ export function orderedProductListing(
     return null;
   const link = orderItemEvidence(page, [page], title, otherTitles).ownListing;
   if (!link) return null;
-  const parsed = new URL(link);
-  if (
-    parsed.origin !== new URL(page.finalUrl).origin ||
-    publicListingPath.test(parsed.pathname) ||
-    (parsed.search && !/^\?variant=\d{1,20}$/u.test(parsed.search))
-  )
-    return null;
-  return parsed.href;
-}
-
-const catalogue = z.object({
-  name: z.string().trim().min(1).max(300),
-  brand: z.union([z.string(), z.object({ name: z.string() })]).optional(),
-  category: z.string().optional(),
-  model: z.string().optional(),
-  color: z.string().optional(),
-  size: z.string().optional(),
-  sku: z.string().optional(),
-  gtin: z.string().optional(),
-  gtin8: z.string().optional(),
-  gtin12: z.string().optional(),
-  gtin13: z.string().optional(),
-  gtin14: z.string().optional(),
-});
-type Catalogue = z.infer<typeof catalogue>;
-
-function productListing(summary: string | undefined) {
-  if (!summary) return null;
-  let raw: unknown;
-  try {
-    raw = JSON.parse(summary);
-  } catch {
-    // SILENT: incomplete structured evidence cannot prove a listing.
-    return null;
-  }
-  const products: Array<{ listing: Catalogue; family: boolean }> = [];
-  function visit(node: unknown, depth: number) {
-    if (depth > 8 || products.length > 1 || !node || typeof node !== "object")
-      return;
-    if (Array.isArray(node)) {
-      for (const value of node) visit(value, depth + 1);
-      return;
-    }
-    const record = node as Record<string, unknown>;
-    const types = [record["@type"]]
-      .flat()
-      .map((type) =>
-        typeof type === "string"
-          ? type.replace(/^https?:\/\/schema\.org\//u, "")
-          : null,
-      );
-    const isGroup = types.includes("ProductGroup");
-    if (types.includes("Product") || isGroup) {
-      const listing = catalogue.safeParse(node).data;
-      // A malformed second Product still invalidates one we could parse.
-      if (!listing) {
-        products.splice(0, products.length);
-        throw new Error("Incomplete Product node");
-      }
-      products.push({
-        listing,
-        family: isGroup || "hasVariant" in record,
-      });
-    }
-    visit(record["@graph"], depth + 1);
-    visit(record.mainEntity, depth + 1);
-  }
-  try {
-    visit(raw, 0);
-  } catch {
-    // SILENT: a malformed Product node prevents a unique match.
-    return null;
-  }
-  return products.length === 1 ? (products[0] ?? null) : null;
-}
-
-const match = (a: string, b: string) =>
-  a.trim().toLowerCase() === b.trim().toLowerCase();
-
-function printedFields(page: BrowserCommandObservation, label: RegExp) {
-  return [
-    ...page.text.split("\n"),
-    ...page.tables.flatMap(({ rows }) => rows.map((row) => row.join(": "))),
-  ].flatMap((line) => {
-    const printed = label.exec(line.trim())?.[1]?.trim();
-    return printed ? [{ printed, line: line.trim() }] : [];
-  });
-}
-
-/** A fact must have a single printed value and agree with the product's own
- * structured record. Related cards and undisplayed default axes are ignored. */
-function printedField(
-  page: BrowserCommandObservation,
-  label: RegExp,
-  value: string,
-) {
-  if (!value || value.length > 180 || /[\r\n\t]/u.test(value)) return null;
-  const fields = printedFields(page, label);
-  const [first] = fields;
-  return first &&
-    fields.every(({ printed }) => match(printed, value)) &&
-    first.line.length <= 300
-    ? first.line
-    : null;
-}
-
-function listingGtinValues(listing: Catalogue) {
-  return [
-    listing.gtin,
-    listing.gtin8,
-    listing.gtin12,
-    listing.gtin13,
-    listing.gtin14,
-  ].filter((code): code is string => typeof code === "string");
+  const parsed = listingEvidenceUrl(link);
+  return parsed?.origin === new URL(page.finalUrl).origin ? parsed.href : null;
 }
 
 type ProductVariant = {
@@ -301,6 +234,47 @@ type ProductVariant = {
   color: string | null;
   gtins: readonly string[];
 };
+
+function matchingCapturedListing(
+  page: BrowserCommandObservation,
+  address: string,
+  title: string,
+) {
+  const source = listingEvidenceUrl(address);
+  if (
+    !source ||
+    !sameAddress(page.finalUrl, address) ||
+    page.kind !== "product" ||
+    page.incomplete ||
+    page.truncated ||
+    page.challenge.detected
+  )
+    return;
+  const structure = readCapturedListingStructure(page.jsonLdSummary);
+  if (!structure) return;
+  const { family, variants } = structure;
+  const listing = family ?? variants[0];
+  if (!listing?.name) return;
+  if (listing.url !== undefined) {
+    const declared = URL.parse(listing.url, source);
+    if (!listing.url || !declared || !listingEvidenceUrl(declared.href)) return;
+    if (family) {
+      const unselected = new URL(source);
+      unselected.search = "";
+      declared.search = "";
+      if (!sameAddress(declared.href, unselected.href)) return;
+    } else if (!sameAddress(declared.href, source.href)) return;
+  }
+  const targetTitle = foldTitle(title);
+  if (
+    !targetTitle ||
+    foldTitle(listing.name) !== targetTitle ||
+    !page.headings.map(foldTitle).includes(targetTitle)
+  )
+    return;
+
+  return { ...structure, listing };
+}
 
 export function exactListingFacts(
   page: BrowserCommandObservation,
@@ -310,81 +284,61 @@ export function exactListingFacts(
   hints: OrderVariantHints = {},
   knownVariant?: ProductVariant,
 ): CapturedProductFact[] {
-  if (
-    !sameAddress(page.finalUrl, address) ||
-    page.kind !== "product" ||
-    page.incomplete ||
-    page.truncated ||
-    page.challenge.detected
-  )
-    return [];
-  const parsed = productListing(page.jsonLdSummary);
-  if (!parsed) return [];
-  const { listing, family } = parsed;
-  const targetTitle = foldTitle(ordered.title);
-  const h1 = page.headings.map(foldTitle);
-  if (
-    !targetTitle ||
-    foldTitle(listing.name) !== targetTitle ||
-    !h1.includes(targetTitle)
-  )
-    return [];
-  const axesDisagree = (["size", "color", "sku"] as const).some((field) => {
-    const expected = [ordered[field], hints[field]];
-    if (field !== "sku") expected.push(knownVariant?.[field]);
-    const value = listing[field];
-    const values = printedFields(page, axisLabels[field]).map(
-      ({ printed }) => printed,
-    );
-    if (value) values.push(value);
-    const present = [...expected, ...values].filter(
-      (one): one is string => !!one,
-    );
-    const first = present[0];
-    return !!first && present.some((other) => !match(first, other));
-  });
-  if (axesDisagree) return [];
-  const declaredCodes = listingGtinValues(listing);
-  const visibleCodes = printedFields(page, axisLabels.gtin);
-  const codes = new Set(
-    [
-      ...declaredCodes,
-      ...visibleCodes.map(({ printed }) => printed),
-      ...(ordered.gtin ? [ordered.gtin] : []),
-      ...(knownVariant?.gtins ?? []),
-    ].map(normalizeGtin),
+  const matched = matchingCapturedListing(page, address, ordered.title);
+  if (!matched) return [];
+  const { family, variants, gtins, listing } = matched;
+  const lines = printedLines(page);
+  const visibleCodes = printedListingFields(lines, "gtin");
+  const printedGtin = singleListingGtin(
+    visibleCodes.map(({ printed }) => printed),
   );
-  if (codes.has(null) || codes.size > 1) return [];
-  const printedCode = declaredCodes.length ? visibleCodes[0] : undefined;
-  const sameGtin = Boolean(
-    printedCode && (ordered.gtin || knownVariant?.gtins.length),
-  );
+  const knownGtin = singleListingGtin([
+    ...(ordered.gtin ? [ordered.gtin] : []),
+    ...(axes.gtin ? [axes.gtin] : []),
+    ...(knownVariant?.gtins ?? []),
+  ]);
+  const barcodes = readListingGtinEvidence(lines.join("\n"));
+  if (knownGtin === null || !barcodes) return [];
+  const allCodes = new Set([
+    ...gtins,
+    ...barcodes.printed,
+    ...(knownGtin ? [knownGtin] : []),
+  ]);
+  if (!listingBarcodesAgree(allCodes, matched)) return [];
+  // A group can print more than one valid code. A single Product cannot use
+  // an ambiguous or invalid printed identifier as corroboration.
+  if (printedGtin === null && (!family || barcodes.printed.size < 2)) return [];
+
+  const shown = (field: ListingField, value: string) =>
+    visibleListingField(lines, field, value, { unique: false });
+  const agrees =
+    !family &&
+    !hints.ambiguous &&
+    listingAxesAgree(listing, lines, ordered, axes, hints, knownVariant ?? {});
+  const printedCode =
+    listing.gtin && printedGtin === listing.gtin ? visibleCodes[0] : undefined;
+  const sameGtin = !!printedCode && printedGtin === knownGtin;
   const sameSku = Boolean(
     listing.sku &&
     axes.sku &&
-    match(listing.sku, axes.sku) &&
-    printedField(page, axisLabels.sku, listing.sku) &&
+    sameListingText(listing.sku, axes.sku) &&
+    shown("sku", listing.sku) &&
     (["color", "size"] as const).every((field) => {
       const expected = knownVariant?.[field];
-      return !expected || printedField(page, axisLabels[field], expected);
+      return !expected || shown(field, expected);
     }),
   );
-  const exact = !family && !hints.ambiguous && (sameGtin || sameSku);
+  const exact = agrees && (sameGtin || sameSku);
   const origin = { observedAt: page.observedAt, sourceUrl: address };
-  const brand =
-    typeof listing.brand === "string" ? listing.brand : listing.brand?.name;
   const facts: CapturedProductFact[] = [];
-  for (const [field, value, label] of [
-    ["brand", brand, /^brand\s*:\s*(.+)$/iu],
-    ["category", listing.category, /^category\s*:\s*(.+)$/iu],
-    [
-      "model",
-      exact || family ? listing.model : undefined,
-      /^model(?:\s+(?:number|no\.?))?\s*[:#]\s*(.+)$/iu,
-    ],
-  ] as const) {
-    const excerpt = value && printedField(page, label, value);
-    if (value && excerpt)
+  for (const field of listingFamilyFields) {
+    if (field !== "brand" && !exact && !family) continue;
+    const value = family
+      ? familyListingValue(field, family, variants)
+      : listing[field];
+    if (!value) continue;
+    const excerpt = shown(field, value);
+    if (excerpt)
       facts.push({
         ...origin,
         field,
@@ -393,33 +347,29 @@ export function exactListingFacts(
         excerpt,
       });
   }
-  for (const [field, value, label] of [
-    ["size", listing.size, axisLabels.size],
-    ["color", listing.color, axisLabels.color],
-  ] as const) {
-    const excerpt = value && printedField(page, label, value);
+  for (const field of ["size", "color"] as const) {
+    const value = listing[field];
+    const excerpt = value && shown(field, value);
     const orderedValue = axes[field];
     if (
       value &&
       excerpt &&
-      !hints.ambiguous &&
-      (exact || (orderedValue && match(value, orderedValue)))
+      agrees &&
+      (exact || (orderedValue && sameListingText(value, orderedValue)))
     )
       facts.push({ ...origin, field, value, proof: "exact_variant", excerpt });
   }
-  if (printedCode && exact) {
-    if (printedCode.line.length <= 300)
-      facts.push({
-        ...origin,
-        field: "identifier",
-        proof: "exact_variant",
-        excerpt: printedCode.line,
-        value: {
-          source: GTIN_SOURCE,
-          kind: GTIN_KIND,
-          externalId: printedCode.printed,
-        },
-      });
-  }
+  if (printedCode && exact && printedCode.line.length <= 300)
+    facts.push({
+      ...origin,
+      field: "identifier",
+      proof: "exact_variant",
+      excerpt: printedCode.line,
+      value: {
+        source: GTIN_SOURCE,
+        kind: GTIN_KIND,
+        externalId: printedCode.printed,
+      },
+    });
   return facts;
 }

@@ -20,6 +20,7 @@ import {
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { expense } from "~/server/db/schema";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
@@ -38,9 +39,15 @@ export async function repairProductUsesDigest(db: Database, id: ProductId) {
       const table = getColumnTable(edge.column);
       if (!is(table, PgTable))
         throw new Error("Cannot verify Product dependency " + key);
+      const row = sql`to_jsonb(${table})`;
+      // A line rename leaves its Product link and purchase evidence intact.
+      const dependency =
+        key === "Expense.productId"
+          ? sql`(${row} - ${expense.name.name}::text - ${expense.updatedAt.name}::text)`
+          : row;
       return [
         sql`SELECT ${key}::text AS edge,
-        encode(sha256(convert_to(to_jsonb(${table})::text, 'UTF8')), 'hex') AS digest
+        encode(sha256(convert_to(${dependency}::text, 'UTF8')), 'hex') AS digest
         FROM ${table} WHERE ${and(eq(edge.column, id), edgeScopeWhere(edge), notDeleted(table))}`,
       ];
     },

@@ -5,6 +5,7 @@ import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import {
   agentModelTurn,
   ClaimLapsedError,
@@ -26,6 +27,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   auditLog,
   entityExternalId,
+  expense,
   externalSource,
   ledgerParty,
   product,
@@ -242,7 +244,27 @@ describe("applying Product research facts", () => {
         .select()
         .from(entityExternalId)
         .where(eq(entityExternalId.entityId, row.id));
-    return { row, maker, category, run, member, read, apply, undo, ids };
+    const linkExpense = () =>
+      insert(ctx.db, "expense", {
+        name: "Synthetic linked line",
+        productId: row.id,
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        date: "2026-08-11",
+      });
+    return {
+      row,
+      maker,
+      category,
+      run,
+      member,
+      read,
+      apply,
+      undo,
+      ids,
+      linkExpense,
+    };
   }
 
   it("rejects a different Capture target and historical enrichment Runs", async () => {
@@ -503,19 +525,74 @@ describe("applying Product research facts", () => {
       ctx.actor,
     );
     await expect(f.undo(identity!.receiptRef)).rejects.toThrow("slot changed");
-    await insert(ctx.db, "expense", {
-      name: "Synthetic later linked line",
-      productId: f.row.id,
-      lineKind: "principal",
-      costType: "materials",
-      trade: "other",
-      date: "2026-08-11",
-    });
+    await f.linkExpense();
     await expect(f.undo(scalar!.receiptRef)).rejects.toThrow(
       "dependencies changed",
     );
     expect(await f.read()).toMatchObject({ size: size.value });
     expect(await f.ids()).toHaveLength(2);
+  });
+
+  it("undoes a fact after an existing linked Expense is renamed", async () => {
+    const f = await seed();
+    const line = await f.linkExpense();
+    const [saved] = (await f.apply([model])) ?? [];
+    if (!saved) throw new Error("Expected a model receipt");
+    const name = "Renamed synthetic line";
+    await updateExpenses(
+      ctx.db,
+      [{ id: line.shortcode, data: { name } }],
+      ctx.actor,
+    );
+
+    await expect(f.undo(saved.receiptRef)).resolves.toEqual({
+      replayed: false,
+    });
+    expect(await f.read()).toMatchObject({ model: null });
+    const [updated] = await q()
+      .select({ name: expense.name, productId: expense.productId })
+      .from(expense)
+      .where(eq(expense.id, line.id));
+    expect(updated).toEqual({ name, productId: f.row.id });
+    expect(await readRunRepairWrites(ctx.db, f.run.id, f.member)).toMatchObject(
+      [{ receiptRef: saved.receiptRef, undone: true }],
+    );
+  });
+
+  it("holds a fact inverse when an existing linked Expense is repriced", async () => {
+    const f = await seed();
+    const line = await f.linkExpense();
+    const [saved] = (await f.apply([model])) ?? [];
+    if (!saved) throw new Error("Expected a model receipt");
+    await updateExpenses(
+      ctx.db,
+      [{ id: line.shortcode, data: { cost: 12 } }],
+      ctx.actor,
+    );
+
+    await expect(f.undo(saved.receiptRef)).rejects.toThrow(
+      "dependencies changed",
+    );
+    expect(await f.read()).toMatchObject({ model: model.value });
+  });
+
+  it("holds a fact inverse after a later member veto on that field", async () => {
+    const f = await seed();
+    const [saved] = (await f.apply([model])) ?? [];
+    if (!saved) throw new Error("Expected a model receipt");
+    await appendDecisions(ctx.db, ctx.actor, [
+      {
+        channel: "assignment",
+        subject: recordScopeKey("product", f.row.id),
+        field: "model",
+        kind: "none",
+      },
+    ]);
+
+    await expect(f.undo(saved.receiptRef)).rejects.toThrow(
+      "dependencies changed",
+    );
+    expect(await f.read()).toMatchObject({ model: model.value });
   });
 
   it.each([

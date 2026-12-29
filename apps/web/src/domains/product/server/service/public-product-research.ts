@@ -1,7 +1,6 @@
 import { normalizeGtin } from "@cubby/schemas/external-id";
 import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
-import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { groupBy } from "es-toolkit";
 
@@ -17,16 +16,21 @@ import {
   type WebFetchResult,
 } from "~/server/generic/web-fetch/service/gateway";
 
+import {
+  hasConflictingListingGtin,
+  listingEvidenceUrl,
+  listingAxesAgree,
+  readListingGtinEvidence,
+  readProductListingStructure,
+  singleListingGtin,
+} from "../policy/product-listing-evidence";
 import type { ProvenProductResearchFact } from "../repo/product-research-facts";
 import {
   publicProductListingUrl,
+  sameDeclaredPublicListing,
   verifyPublicProductListing,
   type PublicProductListingBinding,
 } from "./public-product-listing-proof";
-import {
-  hasConflictingListingGtin,
-  readListingGtinEvidence,
-} from "./public-product-listing-structure";
 
 type ResearchTarget = {
   id: string;
@@ -110,10 +114,8 @@ function bindingRevision(bindings: readonly PublicProductListingBinding[]) {
 }
 
 async function exactTarget(target: ResearchTarget) {
-  const gtins = new Set(
-    target.gtins.map(normalizeGtin).filter((gtin) => gtin !== null),
-  );
-  const gtin = gtins.size === 1 ? ([...gtins][0] ?? null) : null;
+  const gtins = new Set(target.gtins.map((gtin) => normalizeGtin(gtin.trim())));
+  const gtin = singleListingGtin(target.gtins) ?? null;
   const brand = target.brand ? compact(target.brand).toLowerCase() : null;
   const model = target.model ? compact(target.model).toLowerCase() : null;
   // Keep the established GTIN revision for manual previews. Background
@@ -121,10 +123,9 @@ async function exactTarget(target: ResearchTarget) {
   const terms = target.unattended
     ? cleanPublicProductTerms(target, target.trustedBrand)
     : null;
-  const listingBindings =
-    target.unattended && !target.gtins.length
-      ? (target.listingBindings ?? [])
-      : [];
+  const listingBindings = target.unattended
+    ? (target.listingBindings ?? [])
+    : [];
   const search = terms
     ? { terms, ...(terms.brand && { trustedBrand: terms.brand }) }
     : !target.unattended && gtin
@@ -145,7 +146,7 @@ async function exactTarget(target: ResearchTarget) {
         target.unattended
           ? [
               target.id,
-              [...gtins].sort((left, right) => left.localeCompare(right)),
+              [...gtins].sort((a, b) => String(a).localeCompare(String(b))),
               terms,
               target.admissionKey ?? null,
               bindingRevision(listingBindings),
@@ -156,22 +157,12 @@ async function exactTarget(target: ResearchTarget) {
   };
 }
 
-const PRIVATE_PATH =
-  /(?:^|\/)(?:accounts?|cart|checkouts?|customers?|orders?|receipts?|invoices?|sessions?|tokens?|my-account)(?:[/_.-]|$)/iu;
-
 function citationUrl(raw: string): URL | null {
-  const verified = verifiedPageUrl(raw);
-  if (!verified) return null;
-  const url = new URL(verified);
-  // Reject encoded path segments, order identifiers and generic query values.
-  if (
-    /(?:^|\.)(?:ups\.com|fedex\.com|usps\.(?:com|gov))$/u.test(url.hostname) ||
-    url.pathname.includes("%") ||
-    PRIVATE_PATH.test(url.pathname) ||
-    (url.search && !/^\?variant=\d{1,20}$/u.test(url.search))
-  )
-    return null;
-  return url;
+  const url = listingEvidenceUrl(raw);
+  return url &&
+    !/(?:^|\.)(?:ups\.com|fedex\.com|usps\.(?:com|gov))$/u.test(url.hostname)
+    ? url
+    : null;
 }
 
 // The accessibility tree can corroborate a public quote but cannot prove
@@ -266,16 +257,15 @@ function titlePreview(
   text: string,
 ): Preview | undefined {
   const title = listing.name && compact(listing.name);
+  const searchName = expected.terms?.name.toLowerCase();
+  // Sanitized query text can omit a variant or engraving. A title match must
+  // compare both complete headings against the query.
   if (
     title &&
-    cleanPublicProductTerms(
-      {
-        name: title,
-        brand: expected.terms?.brand ?? expected.target.brand,
-        model: expected.terms?.model,
-      },
-      expected.terms?.brand,
-    )?.name.toLowerCase() === expected.terms?.name.toLowerCase() &&
+    searchName &&
+    title.normalize("NFKC").toLowerCase() === searchName &&
+    compact(expected.target.name?.normalize("NFKC") ?? "").toLowerCase() ===
+      searchName &&
     matchesKnownFields(listing, expected) &&
     citation.excerpt.includes(title) &&
     text.includes(citation.excerpt)
@@ -365,7 +355,25 @@ function verifyCitation(
     };
 
   const { gtin } = expected;
+  const structure =
+    barcodes.graph && readProductListingStructure(barcodes.graph);
+  const variant =
+    structure && !structure.family ? structure.variants[0] : undefined;
   if (
+    !variant?.name ||
+    variant.gtin !== gtin ||
+    (expected.unattended && page.status !== 200) ||
+    !sameDeclaredPublicListing(variant.url, final, true) ||
+    !sameDeclaredPublicListing(
+      page.structured?.canonicalUrl ?? undefined,
+      final,
+      false,
+    ) ||
+    !listingAxesAgree(
+      variant,
+      page.markdown.split("\n").map(compact),
+      expected.target,
+    ) ||
     !listing.name ||
     !listing.gtin ||
     normalizeGtin(listing.gtin) !== gtin ||
@@ -500,6 +508,7 @@ async function verifyBoundListings(
   ports?: WebFetchPorts,
 ): Promise<ResearchVerification | null> {
   let preview: Preview | undefined;
+  let verified: VerifiedResult | undefined;
   const facts: ProvenProductResearchFact[] = [];
   for (const url of urls) {
     const { page: read } = await fetchCitation(
@@ -511,15 +520,17 @@ async function verifyBoundListings(
     if (read.page.structured?.jsonLdProducts.some(hasConflictingListingGtin))
       continue;
     facts.push(...provePublicListing(expected, url, read.page));
-    if (preview) continue;
+    if (verified || preview) continue;
     const [heading, second] = read.page.markdown.matchAll(/^# (.+)$/gmu);
     const excerpt = heading?.[1] && compact(heading[1]);
     if (!excerpt || excerpt.length > 300 || second) continue;
     const check = verifyCitation(expected, read, excerpt);
-    if ("failure" in check) preview = check.preview;
+    if ("verified" in check)
+      verified = reconcileFacts(check.verified, check.facts);
+    else preview = check.preview;
   }
-  if (!preview && !facts.length) return null;
-  return listingVerification(
+  if (!verified && !preview && !facts.length) return null;
+  const reconciled = listingVerification(
     {
       status: "unverified",
       reason: "source_unverified",
@@ -528,6 +539,7 @@ async function verifyBoundListings(
     },
     facts,
   );
+  return verified ? { ...reconciled, result: verified } : reconciled;
 }
 
 async function verifyPublicProductSources(
