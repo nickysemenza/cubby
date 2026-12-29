@@ -608,7 +608,7 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).toBeNull();
   });
 
-  it.each(["redirect", "missing direct page"] as const)(
+  it.each(["redirect", "missing direct page", "rejected redirect"] as const)(
     "proves a first-time unpaid order after a %s using the exact history link",
     async (path) => {
       const { grant, itemOrder, next, read, maker, kettle } = await setup(true);
@@ -626,7 +626,14 @@ describe("Capture Product research from a member’s accepted order", () => {
         url: TEMPLATE_HISTORY + "/" + ITEM_ORDER,
         productResearchHistory: TEMPLATE_HISTORY,
       });
-      if (path === "missing direct page") {
+      if (path === "rejected redirect") {
+        await reportBrowserCommandResult(ctx.db, grant, command.id, {
+          outcome: "failed",
+          claimToken: command.claimToken,
+          errorCode: "host_changed",
+          errorMessage: "Page redirected to a different host.",
+        });
+      } else if (path === "missing direct page") {
         await read(command, {
           kind: "page",
           origin: SUBDOMAIN,

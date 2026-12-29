@@ -734,11 +734,18 @@ export function reportProductCaptureCommand(
               observedAt: now.toISOString(),
             }
           : null;
-      const next = page
+      // Discard the redirected page. The separately approved history can
+      // still locate the order, once, without trusting the redirect target.
+      const fallback =
+        report.outcome === "failed" && report.errorCode === "host_changed"
+          ? startHistoryAfterDirectOrder(scope)
+          : null;
+      const next: NextCapture = page
         ? await nextCapture(current, grant.member, scope, source, page, target)
-        : browserStopped(
+        : (fallback ??
+          browserStopped(
             report.outcome === "failed" ? report.errorCode : "unavailable",
-          );
+          ));
       if (
         "visit" in next &&
         !(await captureStoreAllows(
@@ -777,24 +784,30 @@ export function reportProductCaptureCommand(
         );
         return { accepted: true, status: "failed" };
       }
-      await settleCaptureCommand(tx, command, "completed", now, {
-        observation: page && {
-          ...bare(page, command.url),
-          title: "Store evidence read",
-          kind: page.kind,
-          ...("visit" in next &&
-            next.visit.kind === "listing" && {
-              links: [
-                {
-                  ref: "listing",
-                  label: "Ordered item listing",
-                  kind: "product" as const,
-                  href: next.visit.url,
-                },
-              ],
-            }),
-        },
-      });
+      if (fallback) {
+        await settleCaptureCommand(tx, command, "failed", now, {
+          errorCode: "host_changed",
+          errorMessage: "The store redirected the order page.",
+        });
+      } else
+        await settleCaptureCommand(tx, command, "completed", now, {
+          observation: page && {
+            ...bare(page, command.url),
+            title: "Store evidence read",
+            kind: page.kind,
+            ...("visit" in next &&
+              next.visit.kind === "listing" && {
+                links: [
+                  {
+                    ref: "listing",
+                    label: "Ordered item listing",
+                    kind: "product" as const,
+                    href: next.visit.url,
+                  },
+                ],
+              }),
+          },
+        });
       if ("visit" in next) {
         await tx
           .update(run)
@@ -871,7 +884,7 @@ export function reportProductCaptureCommand(
           ),
         );
       }
-      return { accepted: true, status: "completed" };
+      return { accepted: true, status: fallback ? "failed" : "completed" };
     }),
   );
 }
