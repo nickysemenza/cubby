@@ -214,7 +214,7 @@ function MachineryFold<E extends GenericDetailEntity>({
               <div
                 id={domId("provenance")}
                 tabIndex={-1}
-                className="outline-none"
+                className="section-frame-anchor outline-none"
               >
                 <EntityProvenanceInspector
                   entity={entity}
@@ -225,7 +225,11 @@ function MachineryFold<E extends GenericDetailEntity>({
                 />
               </div>
             ) : null}
-            <div id={domId("operator")} tabIndex={-1} className="outline-none">
+            <div
+              id={domId("operator")}
+              tabIndex={-1}
+              className="section-frame-anchor outline-none"
+            >
               <OperatorSection entity={entity} id={id} />
             </div>
           </>

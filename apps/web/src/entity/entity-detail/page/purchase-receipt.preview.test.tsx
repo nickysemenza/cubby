@@ -443,6 +443,10 @@ it.each([
       await waitFor(() =>
         expect(document.getElementById("provenance")).toBeVisible(),
       );
+      const proof = document.getElementById("provenance")!;
+      expect(
+        parseFloat(getComputedStyle(proof).scrollMarginTop),
+      ).toBeGreaterThan(0);
       expect(
         screen.getByText("Scores the checks on this purchase record only."),
       ).toBeVisible();
