@@ -119,6 +119,49 @@ describe("public product listing proof", () => {
     ).toEqual([]);
   });
 
+  it("rejects a conflicting selected variant beyond the structured discovery cap", () => {
+    const bindings = [{ ...binding, url: selectedUrl, sku: steel.sku }];
+    const unrelatedVariants = Array.from({ length: 12 }, (_, index) => ({
+      "@type": "Product",
+      name: `${groupName} - Variant ${index}`,
+      sku: `KETTLE-${index}`,
+    }));
+    const selected = {
+      ...steel,
+      gtin14: "00036000291452",
+      gtin12: "036000291452",
+    };
+    const valid = selectedPage({
+      ...group,
+      hasVariant: [
+        { ...blue, gtin13: "4006381333931" },
+        ...unrelatedVariants,
+        selected,
+      ],
+    });
+    expect(proof(valid, { bindings }).map(({ field }) => field)).toEqual([
+      "brand",
+      "category",
+      "size",
+      "color",
+      "identifier",
+    ]);
+    const conflicting = selectedPage({
+      ...group,
+      hasVariant: [
+        ...unrelatedVariants,
+        { ...selected, gtin13: "4006381333931" },
+      ],
+    });
+    expect(conflicting.structured?.jsonLdProducts).toHaveLength(12);
+    expect(
+      conflicting.structured?.jsonLdProducts.some(
+        ({ gtinConflict }) => gtinConflict,
+      ),
+    ).toBe(false);
+    expect(proof(conflicting, { bindings })).toEqual([]);
+  });
+
   it("reads individual family facts directly when the rendered default is another variant", () => {
     expect(proof(defaultPage())).toEqual([
       {
@@ -172,6 +215,41 @@ describe("public product listing proof", () => {
         }),
         { bindings },
       ).map(({ field }) => field),
+    ).toEqual(["brand", "category"]);
+  });
+
+  it.each([
+    { localName: blue.name, lineName: blue.name },
+    { localName: blue.name, lineName: steel.name },
+    { localName: steel.name, lineName: blue.name },
+  ])(
+    "holds exact facts when $localName or $lineName identifies a sibling",
+    ({ localName, lineName }) => {
+      expect(
+        proof(selectedPage(), {
+          target: { id: binding.productId, gtins: [], name: localName },
+          bindings: [
+            { ...binding, lineName, url: selectedUrl, sku: steel.sku },
+          ],
+        }).map(({ field, proof: basis }) => [field, basis]),
+      ).toEqual([
+        ["brand", "product_family"],
+        ["category", "product_family"],
+      ]);
+    },
+  );
+
+  it("holds exact facts when only the group model contradicts the stored model", () => {
+    expect(
+      proof(selectedPage(), {
+        target: {
+          id: binding.productId,
+          gtins: [],
+          name: steel.name,
+          model: "Stored 30",
+        },
+        bindings: [{ ...binding, url: selectedUrl, sku: steel.sku }],
+      }).map(({ field }) => field),
     ).toEqual(["brand", "category"]);
   });
 

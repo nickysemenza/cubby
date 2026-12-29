@@ -23,7 +23,10 @@ import {
   verifyPublicProductListing,
   type PublicProductListingBinding,
 } from "./public-product-listing-proof";
-import { hasConflictingListingGtin } from "./public-product-listing-structure";
+import {
+  hasConflictingListingGtin,
+  hasStructuredListingGtinConflict,
+} from "./public-product-listing-structure";
 
 type ResearchTarget = {
   id: string;
@@ -166,6 +169,18 @@ function citationUrl(raw: string): URL | null {
   )
     return null;
   return url;
+}
+
+const printedGtinClaim =
+  /\b(?:gtin(?:[- ]?(?:8|12|13|14))?|upc(?:[- ]?[ae])?|ean(?:[- ]?(?:8|13))?|barcode)\b(?:\s+(?:number|code))?(?:\s*[:#|=]\s*|\s+)(\d+(?:[ \t-]+\d+)*)\b/giu;
+
+function printedGtinsAgree(text: string, expected: string) {
+  for (const [, claim = ""] of text.matchAll(printedGtinClaim)) {
+    const first = /^\d{8,}/u.exec(claim)?.[0];
+    const code = first ?? claim.replace(/[ \t-]/gu, "");
+    if (normalizeGtin(code) !== expected) return false;
+  }
+  return true;
 }
 
 // The accessibility tree can corroborate a public quote but cannot prove
@@ -329,6 +344,12 @@ function verifyCitation(
   };
   const products = page.structured?.jsonLdProducts;
   if (products?.some(hasConflictingListingGtin)) return { failure: "identity" };
+  if (
+    expected.gtin &&
+    (!printedGtinsAgree(page.markdown, expected.gtin) ||
+      !printedGtinsAgree(quote, expected.gtin))
+  )
+    return { failure: "identity" };
   if (page.tier === "browser_run") {
     const sameLabel =
       expected.gtin && matchesLabel(page.markdown, quote, expected.gtin);
@@ -338,6 +359,8 @@ function verifyCitation(
   // Family and recommendation pages can mix fields from different variants.
   const listing = products?.length === 1 ? products[0] : undefined;
   if (!listing) return { failure: "ambiguous" };
+  if (page.format === "html" && hasStructuredListingGtinConflict(page.body))
+    return { failure: "identity" };
   const text = compact(page.markdown);
   if (!expected.gtin)
     return {

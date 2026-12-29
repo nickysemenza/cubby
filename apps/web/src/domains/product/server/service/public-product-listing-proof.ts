@@ -245,20 +245,34 @@ function listingAuthority(
 function selectedVariant(
   { requested, final, family, name, lines, heading }: ListingPage,
   { listingBindings, code }: NonNullable<ReturnType<typeof listingAuthority>>,
-  target: Target,
+  target: Target & { name: string },
 ) {
   if (!code) return;
   const selected = code.listing;
+  const selectedName = selected.name;
+  if (!selectedName) return;
+  // A family title does not specify a variant. An explicit local variant
+  // title must agree even when the receipt's SKU and link select a sibling.
+  const agreesWithName = (localName: string) =>
+    sameText(localName, selectedName) ||
+    (!!family && sameText(localName, name));
+  if (
+    !agreesWithName(target.name) ||
+    listingBindings.some(
+      ({ lineName }) => lineName && !agreesWithName(lineName),
+    )
+  )
+    return;
+  const model = selected.model ?? family?.model;
   const boundSelectors = listingBindings.flatMap(({ url }) => {
     const bound = url && publicProductListingUrl(url);
     return bound && bound.search ? [bound.search] : [];
   });
   if (
-    selected.name &&
     requested.search === final.search &&
     boundSelectors.every((search) => search === final.search) &&
     sameDeclaredListing(selected.url, final, true) &&
-    (sameText(heading, selected.name) || (family && sameText(heading, name))) &&
+    (sameText(heading, selectedName) || (family && sameText(heading, name))) &&
     visibleField(lines, code.field, code.value, true) &&
     (!target.size || (selected.size && sameText(target.size, selected.size))) &&
     (!target.color ||
@@ -266,7 +280,7 @@ function selectedVariant(
     (!target.brand ||
       !selected.brand ||
       sameText(target.brand, selected.brand)) &&
-    (!target.model || !selected.model || sameText(target.model, selected.model))
+    (!target.model || !model || sameText(target.model, model))
   )
     return selected;
 }
@@ -295,11 +309,8 @@ export function verifyPublicProductListing({
     return [];
   const listing = readListingPage(page, requestedUrl);
   if (!listing) return [];
-  const authority = listingAuthority(
-    { ...target, name: target.name },
-    bindings,
-    listing,
-  );
+  const liveTarget = { ...target, name: target.name };
+  const authority = listingAuthority(liveTarget, bindings, listing);
   if (!authority) return [];
   const { final, family, variants, root, lines } = listing;
   const { listingBindings, code } = authority;
@@ -319,7 +330,7 @@ export function verifyPublicProductListing({
       : undefined;
   };
 
-  const exactVariant = selectedVariant(listing, authority, target);
+  const exactVariant = selectedVariant(listing, authority, liveTarget);
   const facts: ProvenProductResearchFact[] = [];
   const provenance = { sourceUrl: final.href, observedAt };
   // A generic Product can independently establish brand at its bound address.
