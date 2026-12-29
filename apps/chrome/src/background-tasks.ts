@@ -2630,18 +2630,22 @@ function evidencePoll(
 
 /** Full fallback poll interval while the command doorbell WebSocket is healthy. */
 export const DOORBELL_FALLBACK_POLL_MS = 15 * 60_000;
+const EVIDENCE_DISCOVERY_INTERVAL_MS = 15 * 60_000;
 
 export const lastCommandPollKey = (grantId: string) =>
   `lastCommandPoll:${grantId}`;
+export const lastTrackingKey = (grantId: string) => `lastTracking:${grantId}`;
 
 /**
  * Skip idle 1-minute `TASKS_ALARM` `commands/next` polls while the WebSocket
- * doorbell is connected and healthy, keeping a 15-minute full fallback poll so
- * evidence discovery and missed wakes still run reliably.
+ * doorbell is healthy. A poll before the next evidence discovery deadline
+ * cannot postpone that deadline. Once a poll has passed it, use the ordinary
+ * fallback cadence if discovery was busy or unavailable.
  */
 export function shouldPollCommandsOnTasksAlarm(input: {
   doorbellHealthy: boolean;
   lastCommandPollAt: number | null;
+  lastTrackingAt?: number | null;
   nowMs?: number;
   fallbackIntervalMs?: number;
 }): boolean {
@@ -2649,7 +2653,10 @@ export function shouldPollCommandsOnTasksAlarm(input: {
   if (input.lastCommandPollAt === null) return true;
   const nowMs = input.nowMs ?? Date.now();
   const intervalMs = input.fallbackIntervalMs ?? DOORBELL_FALLBACK_POLL_MS;
-  return nowMs - input.lastCommandPollAt >= intervalMs;
+  if (nowMs - input.lastCommandPollAt >= intervalMs) return true;
+  if (input.lastTrackingAt == null) return false;
+  const discoveryDueAt = input.lastTrackingAt + EVIDENCE_DISCOVERY_INTERVAL_MS;
+  return input.lastCommandPollAt < discoveryDueAt && nowMs >= discoveryDueAt;
 }
 
 /**
@@ -2675,14 +2682,8 @@ export async function runAgentCommands(
   const grantId = activeGrantId(connection, state);
   if (!grantId || (expectedGrant && expectedGrant !== grantId)) return 0;
 
-  const lastKey = "lastTracking:" + grantId;
+  const lastKey = lastTrackingKey(grantId);
   const researchCursorKey = "productResearchCursor:" + grantId;
-  const discoveryDue =
-    poll === "normal" &&
-    (requestedGrant === grantId ||
-      Date.now() -
-        Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0) >=
-        15 * 60_000);
   let reported = 0;
 
   for (let i = 0; i < limit; i += 1) {
@@ -2719,6 +2720,15 @@ export async function runAgentCommands(
             ? await carrierOrigins(grantId, current)
             : undefined;
         if (resumeParcel && !origins?.length) return;
+        const lastTrackingAt =
+          poll === "normal" && requestedGrant !== grantId
+            ? Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0)
+            : 0;
+        const pollAt = Date.now();
+        const discoveryDue =
+          poll === "normal" &&
+          (requestedGrant === grantId ||
+            pollAt - lastTrackingAt >= EVIDENCE_DISCOVERY_INTERVAL_MS);
         const { discover, body } = evidencePoll(
           origins,
           resumeParcel,
@@ -2760,7 +2770,9 @@ export async function runAgentCommands(
             });
           if (poll === "normal" && !selectedEvidence) {
             await chrome.storage.local.set({
-              [lastCommandPollKey(grantId)]: Date.now(),
+              // A request decided before discovery was due must not cover a
+              // deadline that passes while the request is in flight.
+              [lastCommandPollKey(grantId)]: pollAt,
             });
           }
           if (res.body.command) {

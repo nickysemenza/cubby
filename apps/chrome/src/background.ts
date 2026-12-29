@@ -43,6 +43,7 @@ import {
   humanUrl,
   isEvidenceRunnerTab,
   lastCommandPollKey,
+  lastTrackingKey,
   openForMember,
   waitingSite,
   runAgentCommands,
@@ -406,13 +407,21 @@ chrome.alarms.onAlarm.addListener((alarm) => {
           grantId !== null && isCommandDoorbellHealthy(grantId);
         let shouldPoll = !doorbellHealthy;
         if (!shouldPoll && grantId !== null) {
-          const key = lastCommandPollKey(grantId);
-          const raw = (await chrome.storage.local.get(key))[key];
-          const lastCommandPollAt =
-            typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+          const commandKey = lastCommandPollKey(grantId);
+          const trackingKey = lastTrackingKey(grantId);
+          const { [commandKey]: lastCommandPoll, [trackingKey]: lastTracking } =
+            await chrome.storage.local.get([commandKey, trackingKey]);
           shouldPoll = shouldPollCommandsOnTasksAlarm({
             doorbellHealthy,
-            lastCommandPollAt,
+            lastCommandPollAt:
+              typeof lastCommandPoll === "number" &&
+              Number.isFinite(lastCommandPoll)
+                ? lastCommandPoll
+                : null,
+            lastTrackingAt:
+              typeof lastTracking === "number" && Number.isFinite(lastTracking)
+                ? lastTracking
+                : null,
           });
         }
         if (shouldPoll) await runAgentCommands();
