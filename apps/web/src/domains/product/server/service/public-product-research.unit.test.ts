@@ -186,6 +186,12 @@ describe("public Product research", () => {
     "Kettle $22.50",
     "Kettle\nJane Example",
     "Kettle user@example.com",
+    "Travel mug - For Jane Smith",
+    "Plaque - 123 Main Street",
+    "Canvas tote embroidered Jane Doe",
+    "Photo book jane.example.com",
+    "Plate - Happy Birthday Sam",
+    "Tee AB-123456",
   ])("refuses public discovery from %s", async (title) => {
     const { service, ask, target, fetcher } = fixture();
     target.name = title;
