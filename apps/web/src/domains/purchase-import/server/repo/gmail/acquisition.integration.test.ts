@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import {
   readRetainedMail,
   resolveOrderMailContent,
@@ -21,19 +22,26 @@ import { account } from "~/server/db/auth.schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   email as emailTable,
+  imageProcessingOrphan,
   orderMail,
   orderMailAttachment,
   orderMailEvent,
   importSourceClaim,
   importSourceOrder,
   emailClassificationObservation,
+  run,
 } from "~/server/db/schema";
 import { activeEmailPurchaseDecision as orderMailCandidateDecision } from "~/server/testing/email-link.fixtures";
 
+import { settleMail } from "../../operations/mail-tool";
 import { syntheticMailImportRun } from "../../service/gmail/execution.fixtures";
 import { ingestGmailMessages } from "../../service/gmail/ingest";
 import { syntheticRetainedMail } from "../../service/gmail/retained-mail.fixtures";
 import { importedPurchaseFixture } from "../../service/import-run.fixtures";
+import { admitMailImport } from "../mail-import-run";
+import { readMailRunRoster } from "../mail-run-membership";
+import type { OrderMailAttachmentStorage } from "./attachment-storage";
+import { loadCandidateSource } from "./candidate-source";
 import { createBetterAuthGmailAccountStore } from "./persistence";
 import { clearUnrelatedOriginal } from "./persistence";
 import { GmailAuthorizationError } from "./tokens";
@@ -89,6 +97,25 @@ describe("Gmail acquisition retention and replay", () => {
       ledgerPartyId: party.id,
       mailboxId: "google-one",
     });
+  const captureDiscoveryWakes = () => {
+    const wakes: unknown[] = [];
+    const recordWakes = <T>(work: () => Promise<T>) =>
+      withCfEnv(
+        fromPartial<Env>({
+          BACKGROUND_QUEUE: {
+            sendBatch: async (
+              batch: Iterable<{ body: { jobKey?: string; cursor?: unknown } }>,
+            ) => {
+              for (const { body } of batch)
+                if (body.jobKey === "purchase-discovery")
+                  wakes.push(body.cursor);
+            },
+          },
+        }),
+        work,
+      );
+    return { wakes, recordWakes };
+  };
   it("runs relevance fallback and discards unrelated content on classification-only retries", async () => {
     const party = await member();
     const runId = await ensureRun(ctx.db, ctx.actor, {
@@ -318,21 +345,29 @@ describe("Gmail acquisition retention and replay", () => {
     });
     expect(await getDb(ctx.db).select().from(orderMail)).toEqual(originals);
   });
-  it("keeps the first Email observation and fences refreshed original candidates before research", async () => {
+  it("keeps an ended import's accepted original resolvable after a changed Gmail refetch", async () => {
     const f = await importedPurchaseFixture(ctx.db, ctx.actor);
     if (!f.association) throw new Error("Synthetic accepted order missing");
     const input = {
       ledgerPartyId: f.party.id,
       mailboxId: "google-one",
       messageIds: ["refresh-before-research"],
+      runId: await ordinaryImportRun(f.party),
       storage,
       triage: async () => "related" as const,
+      relevance: async () => ({ classification: "related" as const }),
     };
     await ingestGmailMessages(ctx.db, provider(), input);
     const [original] = await readRetainedMail(ctx.db, {
       ledgerPartyIds: [f.party.id],
     });
     if (!original) throw new Error("Synthetic original missing");
+    const [admitted] = await admitMailImport(ctx.db, {
+      ...input,
+      userId: ctx.actor.userId,
+      messageIds: [original.id],
+    });
+    if (!admitted) throw new Error("Synthetic mail was not admitted");
     const [root] = await getDb(ctx.db)
       .insert(importSourceClaim)
       .values({
@@ -354,6 +389,17 @@ describe("Gmail acquisition retention and replay", () => {
       .set({ checksum: original.rawChecksum })
       .where(eq(importSourceOrder.id, f.association.id));
     await f.retainSource(original.id);
+    await settleMail(ctx.db, {
+      mail: original,
+      importRunId: admitted.row.id,
+      status: "completed",
+      detail: "Synthetic original imported",
+      judgment: { kind: "imported", lines: [], total: null },
+    });
+    await getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(eq(run.id, admitted.row.id));
     const [alias] = await getDb(ctx.db)
       .select()
       .from(importSourceClaim)
@@ -402,14 +448,22 @@ describe("Gmail acquisition retention and replay", () => {
         ),
       );
     expect(observed?.checksum).toBe(original.rawChecksum);
-    expect(observed?.orderMailId).not.toBe(original.id);
-    if (!observed?.orderMailId)
-      throw new Error("Synthetic refreshed original missing");
-    const [refreshed] = await getDb(ctx.db)
-      .select()
-      .from(orderMail)
-      .where(eq(orderMail.id, observed.orderMailId));
-    expect(refreshed?.rawChecksum).not.toBe(original.rawChecksum);
+    expect(observed).toMatchObject({
+      orderMailId: original.id,
+      runId: admitted.row.id,
+      status: "completed",
+    });
+    expect(await readMailRunRoster(getDb(ctx.db), admitted.row.id)).toEqual([
+      expect.objectContaining({
+        orderMailId: original.id,
+        checksum: original.rawChecksum,
+        owned: true,
+        unchanged: true,
+      }),
+    ]);
+    expect(
+      (await ingestGmailMessages(ctx.db, provider(), input)).orderMailIds,
+    ).toEqual([]);
     const [currentRoot] = await getDb(ctx.db)
       .select()
       .from(importSourceClaim)
@@ -565,37 +619,58 @@ describe("Gmail acquisition retention and replay", () => {
       "A synthetic original message",
     );
   });
-  it("asks for a full repair when an original changes under the Run that imported it", async () => {
+  it("refuses a changed Gmail original under a live import and cleans up its staged uploads", async () => {
     const party = await member();
     const runId = await ordinaryImportRun(party);
+    const attachmentStorage = {
+      ...storage,
+      put: vi.fn<OrderMailAttachmentStorage["put"]>(async () => undefined),
+      delete: vi.fn<OrderMailAttachmentStorage["delete"]>(
+        async () => undefined,
+      ),
+    };
+    const contentStorage = {
+      ...productionOrderMailContentStorage,
+      put: vi.fn(productionOrderMailContentStorage.put),
+      delete: vi.fn(productionOrderMailContentStorage.delete),
+    };
     const input = {
       ledgerPartyId: party.id,
       mailboxId: "google-one",
       messageIds: ["changed-after-import"],
       runId,
-      storage,
+      storage: attachmentStorage,
+      contentStorage,
       triage: async () => "related" as const,
+      relevance: async () => ({ classification: "related" as const }),
     };
-    const sent: { body: { jobKey?: string; cursor?: unknown } }[] = [];
+    const { wakes, recordWakes } = captureDiscoveryWakes();
     const ingest = (gmail: GmailProvider) =>
-      withCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            sendBatch: async (batch: Iterable<(typeof sent)[number]>) => {
-              sent.push(...batch);
-            },
-          },
-        }),
-        () => ingestGmailMessages(ctx.db, gmail, input),
-      );
-    await ingest(provider());
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId })
-      .where(eq(emailTable.messageId, "changed-after-import"));
-    sent.length = 0;
+      recordWakes(() => ingestGmailMessages(ctx.db, gmail, input));
+    const acquired = await ingest(provider());
+    const [admitted] = await admitMailImport(ctx.db, {
+      ...input,
+      userId: ctx.actor.userId,
+      messageIds: acquired.orderMailIds,
+    });
+    if (!admitted) throw new Error("Synthetic mail was not admitted");
+    const [before] = await getDb(ctx.db).select().from(emailTable);
+    if (!before) throw new Error("Synthetic Email missing");
+    expect(before).toMatchObject({
+      status: "researching",
+      runId: admitted.row.id,
+    });
+    const originals = await getDb(ctx.db).select().from(orderMail);
+    const attachments = await getDb(ctx.db).select().from(orderMailAttachment);
+    const observations = await getDb(ctx.db)
+      .select()
+      .from(emailClassificationObservation);
+    const sourceInput = { emailId: before.id, ledgerPartyId: party.id };
+    const source = await loadCandidateSource(ctx.db, sourceInput);
+    wakes.length = 0;
+    attachmentStorage.put.mockClear();
+    contentStorage.put.mockClear();
     const message = await provider().getMessage("changed-after-import");
-    // The changed original is published first. Only its preview is refused.
     await expect(
       ingest(
         provider({
@@ -613,17 +688,65 @@ describe("Gmail acquisition retention and replay", () => {
         }),
       ),
     ).rejects.toThrow("Email candidate original source changed");
-    // The fresh mail pass leaves out an Email a Mail import already holds.
-    expect(
-      sent.flatMap(({ body }) =>
-        body.jobKey === "purchase-discovery" ? [body.cursor] : [],
-      ),
-    ).toEqual(
-      expect.arrayContaining([
-        { wake: "mail" },
-        { wake: "repair", at: expect.any(Number) },
-      ]),
+    const [stagedAttachment] = attachmentStorage.put.mock.calls;
+    const [stagedContent] = contentStorage.put.mock.calls;
+    expect(stagedAttachment?.[0]).toBeDefined();
+    expect(stagedContent?.[0]).toBeDefined();
+    expect(attachmentStorage.delete).toHaveBeenCalledExactlyOnceWith(
+      stagedAttachment?.[0],
     );
+    expect(contentStorage.delete).toHaveBeenCalledExactlyOnceWith(
+      stagedContent?.[0],
+    );
+    expect(await getDb(ctx.db).select().from(imageProcessingOrphan)).toEqual(
+      [],
+    );
+    expect(await getDb(ctx.db).select().from(emailTable)).toEqual([before]);
+    expect(await getDb(ctx.db).select().from(orderMail)).toEqual(originals);
+    expect(await getDb(ctx.db).select().from(orderMailAttachment)).toEqual(
+      attachments,
+    );
+    expect(
+      await getDb(ctx.db).select().from(emailClassificationObservation),
+    ).toEqual(observations);
+    expect(await readMailRunRoster(getDb(ctx.db), admitted.row.id)).toEqual([
+      expect.objectContaining({
+        orderMailId: before.orderMailId,
+        checksum: before.checksum,
+        owned: true,
+        unchanged: true,
+      }),
+    ]);
+    expect(await loadCandidateSource(ctx.db, sourceInput)).toEqual(source);
+    expect((await ingest(provider())).orderMailIds).toEqual(
+      acquired.orderMailIds,
+    );
+    expect(wakes).toEqual([]);
+  });
+  it("wakes ordinary mail discovery when reclassification makes retained mail related", async () => {
+    const party = await member();
+    const input = {
+      ledgerPartyId: party.id,
+      mailboxId: "google-one",
+      messageIds: ["newly-related"],
+      storage,
+    };
+    await ingestGmailMessages(ctx.db, provider(), {
+      ...input,
+      triage: async () => "uncertain",
+      relevance: async () => ({ classification: "uncertain" }),
+    });
+    const { wakes, recordWakes } = captureDiscoveryWakes();
+    const reclassified = await recordWakes(() =>
+      ingestGmailMessages(ctx.db, provider(), {
+        ...input,
+        reclassify: true,
+        triage: async () => "related",
+        relevance: async () => ({ classification: "related" }),
+      }),
+    );
+    expect(reclassified.saved).toEqual(input.messageIds);
+    expect(wakes).toEqual([{ wake: "mail" }]);
   });
   it("returns an unchanged researching source for dispatch replay while completed sources stay completed", async () => {
     const party = await member();

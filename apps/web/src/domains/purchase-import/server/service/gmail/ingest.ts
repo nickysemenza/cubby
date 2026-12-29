@@ -1214,6 +1214,19 @@ async function acquireEligible(
             (!current || !(await isHistoryClassificationAvailable(tx, current)))
           )
             return { kind: "skipped" };
+          // An import's roster resolves through this pointer even after the Run
+          // ends. Its immutable Email checksum cannot follow a changed original.
+          if (
+            current?.runId &&
+            current.orderMailId &&
+            current.checksum !== checksum &&
+            (await deferClassificationRefresh(
+              tx,
+              "classification_only",
+              current,
+            ))
+          )
+            throw new Error("Email candidate original source changed");
           if (session) {
             if (!current)
               throw createAppError(
@@ -1362,24 +1375,19 @@ async function acquireEligible(
           }
           if (observation)
             await recordEmailClassificationApplication(tx, observation.id);
-          // Fresh mail admission leaves out an Email a Mail import already
-          // holds, so a changed original also needs the full walk's recheck.
-          const changedWhileHeld =
-            current?.checksum !== checksum && Boolean(current?.runId);
           if (
             decision.classification === "related" &&
-            (session || input.reclassify || changedWhileHeld)
+            (session || input.reclassify)
           )
             await publishBackgroundTasks(
               tx,
-              (changedWhileHeld
-                ? (["mail", "repair"] as const)
-                : (["mail"] as const)
-              ).map((wake) => ({
-                kind: "maintenance.purchase-discovery",
-                wake,
-                requestedAt: new Date().toISOString(),
-              })),
+              [
+                {
+                  kind: "maintenance.purchase-discovery",
+                  wake: "mail",
+                  requestedAt: new Date().toISOString(),
+                },
+              ],
               { source: "mail-classified" },
             );
           return {
