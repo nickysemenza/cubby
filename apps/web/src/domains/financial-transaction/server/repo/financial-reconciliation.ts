@@ -12,7 +12,7 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents, round2 } from "@cubby/schemas/values/money";
-import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
 import {
@@ -75,6 +75,14 @@ const incurredExpenses = (purchaseId: SQL) =>
   related(expense, (e) => eq(e.purchaseId, purchaseId)).where((e) =>
     actualExpense(e.future),
   );
+
+export const incurredExpenseCount = (purchaseId: SQL) =>
+  incurredExpenses(purchaseId).count();
+
+export const unpricedIncurredExpenseCount = (purchaseId: SQL) =>
+  incurredExpenses(purchaseId)
+    .where((e) => isNull(e.cost))
+    .count();
 
 export const settleableExpenseTotal = (purchaseId: SQL) =>
   incurredExpenses(purchaseId).sum((e) => vendorExpenseCost(e.cost));

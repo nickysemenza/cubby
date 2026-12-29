@@ -22,6 +22,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
+import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import {
   enqueueBrowserCommandInput,
   readBrowserCommandInput,
@@ -77,9 +78,11 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
+  product,
   purchase,
   run as runTable,
   runOperation,
@@ -127,6 +130,13 @@ import { BROWSER_AWAY } from "../repo/repair-retry";
 import { repairLeftWork } from "../repo/repair-writes";
 import { resolveStoreVendor } from "../repo/store-resolver";
 import type { ActiveGrant } from "./capture-endpoint";
+import {
+  PRODUCT_CAPTURE_COMMAND,
+  hasPendingProductCapture,
+  isProductCaptureCommand,
+  productCaptureClaimAllowed,
+  reportProductCaptureCommand,
+} from "./product-capture-research";
 
 /**
  * Validates and normalizes a browser page URL using Cubby's canonical
@@ -1708,10 +1718,15 @@ export async function claimNextBrowserCommand(
   now = new Date(),
   /** Whether this browser's build can leave a page's pictures alone. */
   skipImages = false,
+  productResearch = false,
 ): Promise<BrowserAgentCommandClaimOut> {
   const startedAt = Date.now();
   let pickupMs = 0;
-  const result = await withGrantFence(db, grant, async (tx) => {
+  const captureReady =
+    productResearch &&
+    skipImages &&
+    (await hasPendingProductCapture(db, grant, now));
+  const claim = async (tx: Database): Promise<BrowserAgentCommandClaimOut> => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
     const q = repositoryQueries(tx);
 
@@ -1723,7 +1738,13 @@ export async function claimNextBrowserCommand(
         and(
           eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
           inArray(browserAgentCommand.status, ["pending", "claimed"]),
-          lt(browserAgentCommand.expiresAt, now),
+          or(
+            lt(browserAgentCommand.expiresAt, now),
+            and(
+              sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
+              lt(browserAgentCommand.claimExpiresAt, now),
+            ),
+          ),
         ),
       );
 
@@ -1741,6 +1762,7 @@ export async function claimNextBrowserCommand(
         and(
           eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
           eq(browserAgentCommand.status, "claimed"),
+          sql`NOT starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
           lt(browserAgentCommand.claimExpiresAt, now),
           gt(browserAgentCommand.expiresAt, now),
         ),
@@ -1765,12 +1787,23 @@ export async function claimNextBrowserCommand(
             eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
             eq(browserAgentCommand.userId, grant.member.userId),
             eq(browserAgentCommand.status, "pending"),
+            captureReady
+              ? undefined
+              : sql`NOT starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
             gt(browserAgentCommand.expiresAt, now),
             or(
               isNull(browserAgentCommand.targetGrantId),
               eq(browserAgentCommand.targetGrantId, grant.grantId),
             ),
-            eq(runTable.purpose, runPurpose.enum.purchase_repair),
+            or(
+              eq(runTable.purpose, runPurpose.enum.purchase_repair),
+              captureReady
+                ? and(
+                    eq(runTable.purpose, runPurpose.enum.product_enrichment),
+                    sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
+                  )
+                : undefined,
+            ),
             eq(runTable.actorUserId, grant.member.userId),
             eq(runTable.ledgerPartyId, grant.member.ledgerPartyId),
             isNull(runTable.deletedAt),
@@ -1801,6 +1834,22 @@ export async function claimNextBrowserCommand(
         const run = { id: item.command.runId, trigger: item.runTrigger };
         if (inQuietHours(run, now) || (isUnattended(run) && !skipImages))
           continue;
+        if (item.command.piTaskId.startsWith(PRODUCT_CAPTURE_COMMAND)) {
+          if (
+            item.runStatus === "running" &&
+            item.runGeneration === item.command.generation &&
+            (await productCaptureClaimAllowed(
+              tx,
+              grant,
+              item.runInput,
+              item.command,
+              now,
+            ))
+          )
+            valid.push(item);
+          else staleIds.push(item.command.id);
+          continue;
+        }
         const parsedRunInput = purchaseRepairRunInput.safeParse(item.runInput);
         const parsedUrl = parseVerifiedBrowserUrl(item.command.url);
         const ok =
@@ -1891,6 +1940,47 @@ export async function claimNextBrowserCommand(
         );
     }
     pickupMs = Math.max(0, now.getTime() - chosen.command.createdAt.getTime());
+    const captureScope = productCaptureInput.safeParse(chosen.runInput).data;
+    if (captureScope) {
+      const [target] = await q
+        .select({ shortcode: product.shortcode })
+        .from(product)
+        .where(
+          and(
+            eq(product.id, parseEntityId("product", captureScope.productId)),
+            notDeleted(product),
+          ),
+        );
+      return {
+        command: {
+          id: chosen.command.id,
+          claimToken,
+          runShortcode: parseShortcodeFor("run", chosen.runShortcode),
+          kind: chosen.command.kind,
+          url: chosen.command.url,
+          expectedHost: chosen.command.expectedHost,
+          sectionHint: null,
+          claimExpiresAt: claimExpiresAt.toISOString(),
+          skipImages: true as const,
+          productResearch: true as const,
+          ...(captureScope.visit.kind === "order" &&
+            !captureScope.orderFoundInHistory &&
+            captureScope.historyUrl &&
+            new URL(captureScope.historyUrl).origin ===
+              new URL(chosen.command.url).origin && {
+              productResearchHistory: captureScope.historyUrl,
+            }),
+          target: target
+            ? {
+                kind: "product" as const,
+                shortcode: target.shortcode,
+                label: "Product research",
+              }
+            : undefined,
+        },
+        pendingCount: Math.max(0, valid.length - 1 + waiting),
+      };
+    }
     const run = { trigger: chosen.runTrigger };
     const runInput = purchaseRepairRunInput.parse(chosen.runInput);
     const storeDomain = runInput.allowedOrigins
@@ -1919,7 +2009,13 @@ export async function claimNextBrowserCommand(
       },
       pendingCount: Math.max(0, valid.length - 1 + waiting),
     };
-  });
+  };
+  // Capture validates its Product under the same lock order as admission and
+  // reporting. Ordinary polls and polls racing a newly queued page stay cheap.
+  const claimForGrant = (db: Database) => withGrantFence(db, grant, claim);
+  const result = await (captureReady
+    ? withMoneyLock(db, claimForGrant)
+    : claimForGrant(db));
   if (result.command) {
     commandLog.info("Capture command claimed", {
       commandId: result.command.id,
@@ -1938,6 +2034,8 @@ export async function reportBrowserCommandResult(
   now = new Date(),
 ): Promise<BrowserAgentCommandResultOut> {
   const input = browserAgentCommandResultInput.parse(rawInput);
+  if (await isProductCaptureCommand(db, grant, commandId))
+    return reportProductCaptureCommand(db, grant, commandId, input, now);
 
   const settled = await withGrantFence(db, grant, async (tx) => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);

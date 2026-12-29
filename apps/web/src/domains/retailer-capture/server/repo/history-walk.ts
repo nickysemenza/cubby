@@ -6,8 +6,9 @@ import {
   type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
+import { runTrigger } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { sumBy, uniqBy } from "es-toolkit";
 
 import {
@@ -74,7 +75,9 @@ const heldNumbers = (db: Database, vendorId: string, keys: string[]) =>
   repositoryQueries(db)
     .select({
       key: purchaseOrderKey,
-      owner: vendorAccount.ledgerPartyId,
+      owner: sql<
+        string | null
+      >`coalesce(${purchase.purchaserOverrideId}, ${vendorAccount.ledgerPartyId})`,
       date: purchase.date,
     })
     .from(purchase)
@@ -98,10 +101,13 @@ const heldNumbers = (db: Database, vendorId: string, keys: string[]) =>
  * shows it, as a repair Cubby starts has to: the order's number and
  * day, and its whole recorded payment by the one card that only this member uses.
  */
-async function ownOrderPage(
+export async function proveAccountOrderPage(
   db: Database,
   { ledgerPartyId }: CaptureMember,
-  { vendorAccountId }: Pick<AccountRow, "vendorAccountId">,
+  {
+    vendorAccountId,
+    vendorId,
+  }: Pick<AccountRow, "vendorAccountId" | "vendorId">,
   known: { purchaseId: string; url: string },
   observed: BrowserCommandObservation,
 ) {
@@ -111,10 +117,12 @@ async function ownOrderPage(
     .where(
       and(
         eq(purchase.id, parseEntityId("purchase", known.purchaseId)),
+        eq(purchase.vendorId, parseEntityId("vendor", vendorId)),
         eq(
           purchase.vendorAccountId,
           parseEntityId("vendorAccount", vendorAccountId),
         ),
+        sql`(${purchase.purchaserOverrideId} IS NULL OR ${purchase.purchaserOverrideId} = ${ledgerPartyId})`,
         notDeleted(purchase),
       ),
     );
@@ -154,7 +162,7 @@ export async function searchedPage(
 ): Promise<KeptPage> {
   if (url === walk.initialUrl && !observed.challenge.detected) {
     const known = { purchaseId: walk.search.knownPurchaseId, url };
-    const page = await ownOrderPage(db, member, walk, known, observed);
+    const page = await proveAccountOrderPage(db, member, walk, known, observed);
     return page
       ? { page }
       : {
@@ -164,10 +172,21 @@ export async function searchedPage(
             "The page of a known order does not prove that this is its member's login. Cubby did not keep the page and reads no order history.",
         };
   }
+  return proveAccountHistoryPage(db, member, walk.vendorId, url, observed);
+}
+
+/** An account history cannot include a purchase held by another member. */
+export async function proveAccountHistoryPage(
+  db: Database,
+  member: CaptureMember,
+  vendorId: string,
+  url: string,
+  observed: BrowserCommandObservation,
+): Promise<KeptPage> {
   const list = unattendedList(observed, url);
   const held = await heldNumbers(
     db,
-    walk.vendorId,
+    vendorId,
     (list.page?.visibleOrders ?? []).map(({ orderId }) =>
       normalizeOrderKey(orderId),
     ),
@@ -188,6 +207,7 @@ export async function provingOrder(
   db: Database,
   member: CaptureMember,
   account: AccountRow,
+  restoredAfter?: { grantId: string; at: Date },
 ) {
   const { observation } = browserAgentCommand;
   const rows = await repositoryQueries(db)
@@ -195,29 +215,43 @@ export async function provingOrder(
       purchaseId: browserOrderLocator.purchaseId,
       url: sql<string>`${browserOrderLocator.detailUrl}`,
       page: observation,
+      commandId: browserAgentCommand.id,
     })
     .from(browserAgentCommand)
     .innerJoin(
       browserOrderLocator,
       sql`${browserOrderLocator.detailUrl} = ${observation}->>'finalUrl'`,
     )
+    .innerJoin(run, eq(run.id, browserAgentCommand.runId))
     .where(
       and(
         eq(browserAgentCommand.ledgerPartyId, member.ledgerPartyId),
+        eq(browserAgentCommand.userId, member.userId),
         eq(browserAgentCommand.status, "completed"),
         eq(browserOrderLocator.ledgerPartyId, member.ledgerPartyId),
         eq(
           browserOrderLocator.vendorId,
           parseEntityId("vendor", account.vendorId),
         ),
+        restoredAfter &&
+          and(
+            eq(browserAgentCommand.targetGrantId, restoredAfter.grantId),
+            gt(browserAgentCommand.completedAt, restoredAfter.at),
+            eq(run.trigger, runTrigger.enum.manual),
+            notDeleted(run),
+          ),
       ),
     )
     .orderBy(desc(browserAgentCommand.completedAt))
     .limit(10);
-  for (const { purchaseId, url, page } of rows) {
+  for (const { purchaseId, url, page, commandId } of rows) {
     const known = purchaseId && { purchaseId, url };
-    if (known && page && (await ownOrderPage(db, member, account, known, page)))
-      return known;
+    if (
+      known &&
+      page &&
+      (await proveAccountOrderPage(db, member, account, known, page))
+    )
+      return { ...known, commandId };
   }
   return null;
 }

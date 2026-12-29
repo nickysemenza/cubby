@@ -79,6 +79,7 @@ import { ListWorkbench } from "../table/list-workbench";
 import type { ListQueryOptionsFn } from "../table/use-paginated-table-core";
 import { type SectionLoadReport, useReportSectionLoad } from "./detail-slots";
 import { usePageSectionReporter } from "./page/page-loads-context";
+import { PurchaseReceiptLines } from "./page/purchase-receipt";
 import { RelationScopeContext } from "./relation-scope";
 import {
   relationshipMovementSource,
@@ -146,7 +147,13 @@ const relationReadProjection =
       ...visibility,
     });
     return [
-      ...new Set([...fields, ...entityRowActionReadFields(entity)]),
+      ...new Set([
+        ...fields,
+        ...entityRowActionReadFields(entity),
+        ...(plan.source === "purchase" && plan.relation === "expenses"
+          ? ["productQuantityUnit", "future"]
+          : []),
+      ]),
     ].sort();
   };
 
@@ -361,6 +368,8 @@ type EntityRelationTableProps = {
   operations?: EntityRelationTableOperations;
   /** Rows to show on the overview; null uses the full page size and full paging. */
   overviewLimit?: number | null;
+  /** Purchase overview uses the same expense query and offers the full table. */
+  purchaseReceipt?: object;
   /** Known row count from the page's batched read, for an exact skeleton. */
   expectedRows?: number;
   /** Whether rows from deeper levels show too: one switch for every view of the section. */
@@ -623,6 +632,7 @@ function LiveEntityRelationTable({
   title,
   emptyLabel,
   overviewLimit = null,
+  purchaseReceipt,
   expectedRows,
   descendants,
   declaredOnly = false,
@@ -886,7 +896,7 @@ function LiveEntityRelationTable({
   // A filtered or widened table no longer adds up to the heading's count, and
   // one row already shows its own amount.
   const moneyTotal =
-    filtered || subtree || (list.totalCount ?? 0) < 2
+    purchaseReceipt || filtered || subtree || (list.totalCount ?? 0) < 2
       ? undefined
       : relationMoneyTotal(list.workbench.table);
   useEffect(() => {
@@ -949,6 +959,7 @@ function LiveEntityRelationTable({
               }}
             >
               <RelationWorkbench
+                purchaseReceipt={purchaseReceipt}
                 plan={plan}
                 list={list}
                 title={title}
@@ -1087,6 +1098,7 @@ function RelationPhoneRows({
 
 function RelationWorkbench({
   plan,
+  purchaseReceipt,
   list,
   title,
   inspectRows,
@@ -1096,6 +1108,7 @@ function RelationWorkbench({
   descendants,
 }: {
   plan: EntityRelationTableProps["plan"];
+  purchaseReceipt?: object;
   list: ReturnType<typeof useEntityList<RelationRow, RelationFilters>>;
   title: string;
   inspectRows: boolean;
@@ -1114,7 +1127,11 @@ function RelationWorkbench({
   } = list.inspection;
   const onPage = usePageSectionReporter() !== null;
   const mobile = useIsMobile();
-  const [asTable, setAsTable] = useState(false);
+  const [tableLimit, setTableLimit] = useState<number | null | undefined>(
+    undefined,
+  );
+  const asTable = tableLimit === overviewLimit;
+  const showTable = () => setTableLimit(overviewLimit);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
@@ -1127,17 +1144,35 @@ function RelationWorkbench({
           },
         }
       : list.workbench;
+  if (
+    purchaseReceipt &&
+    !asTable &&
+    !filtered &&
+    !model.isLoading &&
+    !model.infiniteScroll.isTransitioning &&
+    list.data.length > 0
+  )
+    return (
+      <PurchaseReceiptLines
+        rows={list.workbench.table
+          .getRowModel()
+          .rows.map(({ original }) => original)}
+        record={purchaseReceipt}
+        paging={model.infiniteScroll}
+        onShowTable={showTable}
+      />
+    );
   // A tab of its own and "Show as table" keep the sortable table.
-  if (onPage && mobile && !fillViewport && !asTable)
+  if (onPage && mobile && !fillViewport && !asTable && !purchaseReceipt)
     return (
       <RelationPhoneRows
         plan={plan}
         list={list}
         title={title}
-        onShowTable={() => setAsTable(true)}
+        onShowTable={showTable}
       />
     );
-  return (
+  const table = (
     <ListWorkbench<RelationRow>
       model={model}
       mode="embedded"
@@ -1178,5 +1213,23 @@ function RelationWorkbench({
         },
       })}
     />
+  );
+  return purchaseReceipt && (asTable || filtered) ? (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => {
+          if (filtered) model.table.setColumnFilters([]);
+          setTableLimit(undefined);
+        }}
+      >
+        Show as receipt
+      </Button>
+      {table}
+    </>
+  ) : (
+    table
   );
 }

@@ -735,7 +735,9 @@ describe("capture browser evidence protocol", () => {
     const browserEvidence = vi.fn<
       NonNullable<CaptureEndpointDeps["browserEvidence"]>
     >(async () => idle);
-    const admitPurchaseGap = vi.fn(async () => undefined);
+    const admitPurchaseGap = vi.fn<
+      NonNullable<CaptureEndpointDeps["admitPurchaseGap"]>
+    >(async () => undefined);
     const claimAgentCommand = vi.fn(async () => ({
       command: null,
       pendingCount: 0,
@@ -783,12 +785,39 @@ describe("capture browser evidence protocol", () => {
     expect(claimAgentCommand).toHaveBeenLastCalledWith(
       expect.anything(),
       undefined,
+      false,
     );
 
     expect((await poll({}, current)).status).toBe(200);
-    expect(claimAgentCommand).toHaveBeenLastCalledWith(expect.anything(), true);
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+      false,
+    );
     expect(admitPurchaseGap).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ grantId: GRANT_ID, member }),
+      false,
+      undefined,
+    );
+    const cursor = "674995cb-f2e1-4e8c-8ab7-e24f1c90e528";
+    admitPurchaseGap.mockResolvedValueOnce(cursor);
+    expect(
+      (
+        await poll(
+          {},
+          { ...current, productResearch: true, productResearchCursor: cursor },
+        )
+      ).body,
+    ).toMatchObject({ productResearchCursor: cursor });
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+      true,
+    );
+    expect(admitPurchaseGap).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      true,
+      cursor,
     );
   });
 

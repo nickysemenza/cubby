@@ -535,6 +535,7 @@ type RepairStartOptions = {
     clientKey: string;
     admission?: RepairAdmission;
     search?: OrderSearch;
+    researchGrantId?: string;
   };
 };
 
@@ -973,6 +974,7 @@ export async function startPurchaseRepairRun(
         ? {
             kind: productResearchKind(input.includedOnly),
             publicResearch: true as const,
+            researchGrantId: options?.scheduled?.researchGrantId,
           }
         : { kind: "purchase_repair" as const }),
       targetKind: "product",

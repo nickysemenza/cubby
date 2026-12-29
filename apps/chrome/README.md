@@ -103,7 +103,7 @@ also carries a purchase order ID.
 Cubby checks the Run's allowed origins, and the browser checks HTTPS, host
 permission, blocked addresses and the landing page. The browser claims commands
 through `/api/capture/commands/next` and reports to
-`/api/capture/commands/:id/result`. Cubby allows up to eight pages per Run
+`/api/capture/commands/:id/result`. Pi investigations allow up to eight pages per Run
 or 64 for account reconciliation, including a page attached at launch.
 
 In a tab Cubby opened, and only while nobody is looking at it, Capture first
@@ -145,6 +145,21 @@ The Run records progress and any decisions or requests for help. Cubby can
 apply verified, reversible repairs under member policy and holds conflicts
 for review. Starting reconciliation does not authorize overriding member
 edits or decisions.
+
+## Automatic Product research
+
+With unattended work enabled, an idle browser can help fill missing Product
+details after Cubby checks public sources. This includes earlier purchases.
+Capture can read a matching order directly, or follow links through up to
+20 order history pages to find it. It checks the account and order before
+following the purchased item's listing. These reads leave folded sections
+alone and skip image collection.
+
+If a store opens with a different color selected, its default barcode
+doesn't identify the item you bought. Cubby can keep a proven family
+fact while leaving the variant open. Open the Purchase's evidence trail
+to see the latest research outcome. A store sign-in can wait without
+holding up the receipt.
 
 ## Parcel checks
 

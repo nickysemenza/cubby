@@ -219,15 +219,26 @@ export const saveProductCoverResult = z.discriminatedUnion("status", [
 ]);
 export type SaveProductCoverResult = z.infer<typeof saveProductCoverResult>;
 
-const undoRequest = z.strictObject({
+const purchaseUndoRequest = z.strictObject({
   purchaseShortcode,
   receiptRef: z.union([itemizationRef, repairWriteRef]),
 });
-export const undoRepairWriteInput = undoRequest;
-export const undoRepairWriteResult = undoRequest.extend({
+const productUndoRequest = z.strictObject({
+  productShortcode,
+  receiptRef: repairWriteRef,
+});
+export const undoRepairWriteInput = z.union([
+  purchaseUndoRequest,
+  productUndoRequest,
+]);
+const undoResult = {
   /** True when this receipt was already undone. */
   replayed: z.boolean(),
-});
+};
+export const undoRepairWriteResult = z.union([
+  purchaseUndoRequest.extend(undoResult),
+  productUndoRequest.extend(undoResult),
+]);
 
 export const repairWritesSwitch = z.strictObject({
   enabled: z.boolean(),

@@ -11,6 +11,7 @@ import {
   memberBrowserPageInput,
   memberBrowserPage,
   runRepairWrite,
+  purchaseRunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import { mailReclassificationRead } from "@cubby/schemas/email-actions";
 import { mailImportGapCategory } from "@cubby/schemas/email-fields";
@@ -437,7 +438,7 @@ export const runContract = defineContract(
     }),
     undoRepairWrite: mutation({
       description:
-        "Members only. Undo a repair using the receiptRef from the write or run_read.work_snapshot under repairWrites. For a one-off receipt, this also reverses the links to the initiating record and removes a Purchase created by that import. A preexisting Purchase stays. Refuses if later changes depend on the repair. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing a fill from a billing history restores the line's name and keeps automatic Product links off it. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
+        "Members only. Undo a repair using the receiptRef from the write or run_read.work_snapshot under repairWrites. Use productShortcode for a saved Product research fact. Its receipt restores the prior field and holds that fact from automatic research. Use purchaseShortcode for purchase repairs. For a one-off receipt, this also reverses the links to the initiating record and removes a Purchase created by that import. A preexisting Purchase stays. Refuses if later changes depend on the repair. Undoing an itemization restores the placeholder, the purchase, any purchase it joined and their links, and removes the created lines. The order is then held, so only a new explicit request can itemize it again. Undoing a fill from a billing history restores the line's name and keeps automatic Product links off it. Undoing an order page restores the prior number and link. Undoing a Product link clears it, removes a Product it created if nothing else uses it, and holds the line. Undoing a cover removes it, and no Run adds another.",
       destructive: true,
       input: undoRepairWriteInput,
       output: undoRepairWriteResult,
@@ -445,7 +446,7 @@ export const runContract = defineContract(
     }),
     setRepairWrites: mutation({
       description:
-        "Members only. Stop or resume every purchase change a repair Run makes from pages, for the household. Stopping takes effect at once. Undo and reads keep working. unattended lets Cubby start repairs by itself, only for the member who sets it.",
+        "Members only. Stop or resume automatic repairs for the household. Stopping takes effect at once. Undo and member reads keep working. Unattended work applies only to the member who enables it. Public Product search uses included credits and plan and sends only cleaned catalog name, brand, model, size and color. For gaps left after public search, Chrome can read the member's authorized store history, the exact order and its linked listing after proving the signed-in account. If a store requires sign-in, the member can choose when to sign in.",
       input: repairWritesSwitch,
       output: repairWritesSwitch,
       invalidates: ["runOnly"],
@@ -675,7 +676,7 @@ export const runContract = defineContract(
           })
           .nullable(),
         /** Single changes to it, each undone by undoRepairWrite. */
-        repairWrites: z.array(runRepairWrite),
+        repairWrites: z.array(purchaseRunRepairWrite),
         /** The latest fold of duplicate bookings, undone by undoDuplicateFold. */
         duplicateFold: z.uuid().nullable(),
       }),

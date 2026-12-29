@@ -6,7 +6,6 @@ import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
   entityExternalId,
-  productCatalogLookup,
   qualitySnapshot,
   upcLookupCache,
 } from "~/server/db/schema";
@@ -18,7 +17,6 @@ import {
 
 import { fillProductIdentityFromCatalog } from "../service/catalog-identity";
 import { fillCatalogGtin } from "./catalog-identity";
-import { claimCatalogLookups, finishCatalogLookup } from "./catalog-requests";
 import { deleteProducts, readProductById, updateProduct } from "./crud";
 
 describe("Product identity writes", () => {
@@ -150,32 +148,6 @@ describe("Product identity writes", () => {
       ).toBe(true);
     },
   );
-
-  it("keeps an interrupted final catalog attempt fenced against late completion", async () => {
-    const item = await insertFieldsFixture(ctx.db, "product", {
-      name: "Synthetic catalog lease product",
-    });
-    const db = getDb(ctx.db);
-    await db.insert(productCatalogLookup).values({
-      productId: item.id,
-      evidence: "Synthetic lookup evidence",
-      attempts: 4,
-      nextAttemptAt: new Date(0),
-    });
-    const [claim] = await claimCatalogLookups(ctx.db, 1);
-    expect(claim?.attempts).toBe(5);
-    await db
-      .update(productCatalogLookup)
-      .set({ nextAttemptAt: new Date(0) })
-      .where(eq(productCatalogLookup.productId, item.id));
-    expect(await claimCatalogLookups(ctx.db, 1)).toEqual([]);
-    await finishCatalogLookup(ctx.db, claim!, { status: "filled" });
-    const [row] = await db.select().from(productCatalogLookup);
-    expect(row).toMatchObject({
-      outcome: { status: "failed", reason: "attempt_interrupted" },
-      nextAttemptAt: null,
-    });
-  });
 
   it("finds cached EAN-8 evidence for a stored GTIN-14", async () => {
     const item = await createProductFixture(

@@ -217,7 +217,10 @@ test("picks up commands immediately on ring without open tabs, even during quiet
     await quiet(600);
     const ringPolls = mock.callsTo("commands/next").slice(pollsBefore);
     expect(ringPolls).toHaveLength(1);
-    expect(ringPolls[0]?.body).toEqual({ skipImages: true });
+    expect(ringPolls[0]?.body).toEqual({
+      skipImages: true,
+      productResearch: true,
+    });
     expect(evidenceCalls).toBe(0);
   } finally {
     await harness.cleanup();
@@ -293,7 +296,8 @@ test("sends 22s plain ping/pong, reconnects immediately on 1008 with since revis
     await expect.poll(() => mock.results.length).toBe(2);
     const polls = mock.callsTo("commands/next").slice(pollsBefore);
     expect(polls.length).toBeGreaterThanOrEqual(2);
-    for (const poll of polls) expect(poll.body).toEqual({ skipImages: true });
+    for (const poll of polls)
+      expect(poll.body).toEqual({ skipImages: true, productResearch: true });
 
     // Abrupt non-1008 drop uses bounded backoff instead of immediate reconnect
     // and keeps the latest revision on the same live connection.

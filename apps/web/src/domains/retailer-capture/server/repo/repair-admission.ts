@@ -1,5 +1,6 @@
 import {
   historyOrderNumber,
+  productRepairKind,
   type RepairAdmission,
 } from "@cubby/schemas/browser-repair";
 import {
@@ -26,6 +27,7 @@ import {
 } from "drizzle-orm";
 
 import { emailLinkDecisionsForPurchasesSql } from "~/domains/email/server/repo/email-decision-sql";
+import { scheduledProductResearchAllowed } from "~/domains/product/server/repo/unattended-product-research";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/repo/order-identity";
 import {
   dateBeforeItemizing,
@@ -476,10 +478,11 @@ export async function* repairableOrders(
   }
 }
 
-type RepairRun = Pick<
-  NonNullable<Awaited<ReturnType<typeof loadRepairRun>>>,
-  "input" | "member"
-> & { run: { id: RunId; trigger: string | null } };
+type LoadedRepairRun = NonNullable<Awaited<ReturnType<typeof loadRepairRun>>>;
+type RepairRun = Pick<LoadedRepairRun, "input" | "member"> & {
+  run: Pick<LoadedRepairRun["run"], "id" | "trigger"> &
+    Partial<Pick<LoadedRepairRun["run"], "cause" | "clientKey">>;
+};
 
 /**
  * Whether this Run may read, send, store or write anything more. One a member
@@ -490,7 +493,7 @@ type RepairRun = Pick<
  */
 export async function mayContinue(
   db: Database,
-  { run: { id, trigger }, input, member }: RepairRun,
+  { run: { id, trigger, cause, clientKey }, input, member }: RepairRun,
 ): Promise<boolean> {
   if (input.targetKind === "saved_page")
     return (
@@ -503,6 +506,16 @@ export async function mayContinue(
       )) > 0
     );
   if (!isUnattended({ trigger })) return true;
+  if (input.kind === productRepairKind.enum.included_product_research)
+    return (
+      cause === "scheduled" &&
+      !!input.researchGrantId &&
+      (await scheduledProductResearchAllowed(db, member, {
+        productId: parseEntityId("product", input.productId),
+        grantId: input.researchGrantId,
+        clientKey: clientKey ?? null,
+      }))
+    );
   const search = searchInput(input);
   if (search?.targetGrantId) {
     const browser = { grantId: search.targetGrantId, member };

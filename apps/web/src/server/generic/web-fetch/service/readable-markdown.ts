@@ -3,6 +3,8 @@
  * real page from a JavaScript or bot-challenge shell.
  */
 
+import { normalizeGtin } from "@cubby/schemas/external-id";
+
 import { capturedLabel } from "~/lib/listing-label";
 const MIN_DIRECT_HTML_TEXT_CHARS = 120;
 const CHALLENGE_CHECK_MAX_CHARS = 1_500;
@@ -133,6 +135,8 @@ type JsonLdProduct = {
   sku?: string;
   mpn?: string;
   gtin?: string;
+  /** Supplied barcode claims could not establish one identity. */
+  gtinConflict?: true;
   /** The offer price exactly as published (decimal text, never a float). */
   price?: string;
   currency?: string;
@@ -247,6 +251,27 @@ function firstOffer(value: unknown): Record<string, unknown> | null {
   return null;
 }
 
+function productGtin(
+  node: Record<string, unknown>,
+): Pick<JsonLdProduct, "gtin" | "gtinConflict"> {
+  const claims = ["gtin", "gtin14", "gtin13", "gtin12", "gtin8"].flatMap(
+    (key) => {
+      if (!Object.hasOwn(node, key)) return [];
+      const value = node[key];
+      return Array.isArray(value) && value.length ? value : [value];
+    },
+  );
+  if (!claims.length) return {};
+  const values = claims.map((claim) => boundedText(claim));
+  const [gtin] = values;
+  const normalized = gtin && normalizeGtin(gtin);
+  return gtin &&
+    normalized &&
+    values.every((value) => value && normalizeGtin(value) === normalized)
+    ? { gtin }
+    : { gtinConflict: true };
+}
+
 function jsonLdProduct(
   node: Record<string, unknown>,
   baseUrl: string | undefined,
@@ -256,9 +281,9 @@ function jsonLdProduct(
   const priceSpecification = offer
     ? firstOffer(offer.priceSpecification)
     : null;
-  const gtin = ["gtin", "gtin14", "gtin13", "gtin12", "gtin8"]
-    .map((key) => boundedText(node[key]))
-    .find(Boolean);
+  const gtin = inherited.gtinConflict
+    ? { gtinConflict: true as const }
+    : productGtin(node);
   const images = productImages(node.image, baseUrl);
   const name = boundedText(node.name) ?? inherited.name;
   const brand = namedText(node.brand) ?? inherited.brand;
@@ -283,7 +308,7 @@ function jsonLdProduct(
     ...(brand !== undefined && { brand }),
     ...(sku !== undefined && { sku }),
     ...(mpn !== undefined && { mpn }),
-    ...(gtin !== undefined && { gtin }),
+    ...gtin,
     ...(price !== undefined && { price }),
     ...(currency !== undefined && { currency }),
     ...(availability !== undefined && { availability }),
@@ -321,6 +346,7 @@ function collectJsonLdProducts(
           jsonLdProduct(variant, baseUrl, {
             name: group.name,
             brand: group.brand,
+            gtinConflict: group.gtinConflict,
             mpn: group.mpn,
             images: group.images,
             url: group.url,
@@ -429,6 +455,7 @@ export function extractHtmlStructuredMetadata(
   const listingLabel =
     complete &&
     products.length === 1 &&
+    !products[0]?.gtinConflict &&
     blocks === (source.match(/application\/ld\+json/giu) ?? []).length
       ? capturedLabel(graphs)
       : undefined;

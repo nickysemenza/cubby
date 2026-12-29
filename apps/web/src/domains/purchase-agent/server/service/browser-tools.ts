@@ -887,7 +887,7 @@ function productResearchTool(
   return defineTool({
     name: "research_public_product",
     description:
-      "Look for the target Product's exact registered barcode on the public web. Choose listing or specifications. Returns verified preview evidence or the remaining gap.",
+      "Look for the target Product on the public web. Choose listing or specifications. Returns verified barcode evidence, a possible listing, or the remaining gap.",
     parameters: z.toJSONSchema(researchProductInput),
     replay: "safe",
     execute: async (args, api, context) => {

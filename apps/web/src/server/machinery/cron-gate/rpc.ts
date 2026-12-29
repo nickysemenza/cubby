@@ -171,10 +171,12 @@ export type CronGateStatus = {
  * - `aiModelPricingSnapshot`: out-of-band projected `<5 KB` JSON snapshot of
  *   `models.dev` pricing (`cost` + `limit`), keyed by the declared `AI_MODELS`
  *   fingerprint so cold Worker isolates skip downloading the 7 MB catalog.
+ * - `productCatalogWake`: the earliest reserved continuation for the Product lookup queue.
  */
 export type CronGateSettingKey =
   | "parcelHouseholdDefaultPartyId"
-  | "aiModelPricingSnapshot";
+  | "aiModelPricingSnapshot"
+  | "productCatalogWake";
 
 export interface CronGateRpc {
   tick(scheduledTimeMs: number): Promise<CronGateTickResult>;

@@ -78,6 +78,62 @@ import { purchaseOperatorReport } from "./report-purchase-operator";
 // Full-filter totals must include unloaded purchases and credits, without summing stated totals.
 describe("purchase list totals", () => {
   const ctx = withTestDb();
+  it.each([
+    {
+      name: "planned and unpriced",
+      costs: [null, 25],
+      planned: [false, true],
+      counts: [1, 1],
+    },
+    { name: "only planned", costs: [25], planned: [true], counts: [0, 0] },
+    {
+      name: "genuine zero with unpriced",
+      costs: [0, null, 25],
+      planned: [false, false, true],
+      counts: [2, 1],
+    },
+    {
+      name: "genuine zero",
+      costs: [0, null],
+      planned: [false, true],
+      counts: [1, 0],
+    },
+  ])(
+    "reads incurred pricing counts for $name",
+    async ({ name, costs, planned, counts }) => {
+      const vendorId = await vendorShortcodeByName(
+        ctx.db,
+        "Incurred pricing fixture vendor",
+      );
+      const { output: row } = await createRepoEntity(ctx, "purchase", {
+        vendorId,
+        date: "2026-01-15",
+        orderId: `INCURRED-${name}`,
+      });
+      for (const [index, cost] of costs.entries()) {
+        await createRepoEntity(
+          ctx,
+          "expense",
+          makeExpenseInput({
+            name: `Synthetic line ${index}`,
+            purchaseId: row.id,
+            cost,
+            future: planned[index],
+          }),
+        );
+      }
+
+      const result = await readPurchase(ctx.db, row.id);
+      expect(result).toMatchObject({
+        expenseCount: costs.length,
+        unpricedExpenseCount: costs.filter((cost) => cost === null).length,
+        incurredExpenseCount: counts[0],
+        unpricedIncurredExpenseCount: counts[1],
+        expenseTotal: 0,
+      });
+    },
+  );
+
   // Category-only rows still carry stored freshness, without hydrating Vendor fields.
   it("reads category identity and stored freshness without loading vendor fields", async () => {
     const vendorId = await vendorShortcodeByName(

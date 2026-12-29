@@ -175,19 +175,23 @@ export const RUN_KINDS = {
   },
   product_enrichment: {
     explanation: {
-      targets: "Products selected for identity research.",
-      exclusions: "Historical type; no new Runs are created.",
-      effects: "Retains researched facts, evidence and recorded changes.",
-      dependencies: "Research sources and agent session.",
-      cost: "See the retained Run’s recorded usage.",
+      targets:
+        "Products with gaps left after public research and an accepted order in an authorized store account.",
+      exclusions:
+        "Other members' accounts, purchase and inventory changes, and unproven options.",
+      effects:
+        "Reads store evidence in Chrome and records verified Product facts with receipts.",
+      dependencies:
+        "The member's Capture grant and proof of the signed-in store account.",
+      cost: "Current Chrome research uses no AI inference. Earlier Runs retain their recorded usage.",
       recovery:
-        "Use the current Research work queue for unresolved Product facts.",
+        "If the store asks for sign-in, sign in in Chrome and read an order from that account to prove access. Other gaps stay in Research.",
     },
     importReport: true,
     label: "Product enrichment",
-    description: "An agent enriching Product identity facts.",
-    trigger: "agent",
-    historical: true,
+    description:
+      "Researches prior orders and linked listings for verified Product facts.",
+    trigger: "scheduled",
     progress: "targets",
   },
   agent_work: {

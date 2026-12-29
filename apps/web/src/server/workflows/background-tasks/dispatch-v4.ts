@@ -22,7 +22,9 @@ import {
   claimCronGateSweep,
   getCronGateStub,
   recordCronJobOutcome,
+  readCronGateSetting,
   releaseCronGateSlot,
+  writeCronGateSetting,
   pauseCronGateSweep,
   renewCronGateSweep,
   settleCronGateSweep,
@@ -40,6 +42,7 @@ import { createLogger } from "~/server/observability/log";
 import {
   discoveryChainCursor,
   enqueueBackgroundJob,
+  MAX_QUEUE_DELAY_SECONDS,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 import { observeDatabasePhase } from "~/server/worker/db-operation-metric";
@@ -155,6 +158,96 @@ const runDirectProductCoverLookup = lazyJob(
   () => import("~/domains/product/server/service/cover-lookup"),
   "runDirectProductCoverLookup",
 );
+const wakeReadyCatalogQualityWaits = lazyJob(
+  () => import("~/domains/product/server/repo/catalog-requests"),
+  "wakeReadyCatalogQualityWaits",
+);
+
+const PRODUCT_CATALOG_WAKE = "productCatalogWake";
+const PRODUCT_CATALOG_WAKE_GRACE_MS = 15 * 60_000;
+const PRODUCT_CATALOG_OVERDUE_RECHECK_SECONDS = 60;
+
+async function dispatchProductCoverLookup(
+  db: Database,
+  options: {
+    wakeToken?: string;
+    overdueRecheck?: boolean;
+  } = {},
+) {
+  const { wakeToken, overdueRecheck } = options;
+  const gate = getCronGateStub();
+  if (gate && wakeToken) {
+    const taken = await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
+      ifCurrent: wakeToken,
+    });
+    // The clear may already have committed before an RPC retry or redelivery.
+    // An empty reservation still permits a bounded page.
+    if (!taken.applied && taken.value !== null) return;
+  }
+  const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
+    skipOverdueWhenIdle: overdueRecheck === true,
+  });
+  const now = Date.now();
+  if (
+    !nextAt ||
+    quietHoursEnd() ||
+    (nextAt.getTime() > now && quietHoursEnd(nextAt))
+  )
+    return;
+  const idleOverdue =
+    !overdueRecheck && claimed === 0 && nextAt.getTime() <= now;
+  const delaySeconds = Math.min(
+    MAX_QUEUE_DELAY_SECONDS,
+    Math.max(
+      idleOverdue ? PRODUCT_CATALOG_OVERDUE_RECHECK_SECONDS : 0,
+      Math.ceil((nextAt.getTime() - now) / 1_000),
+    ),
+  );
+  const job = {
+    version: 4,
+    kind: "product_cover_lookup",
+    ...(idleOverdue ? { overdueRecheck: true } : {}),
+  } as const;
+  if (!gate) {
+    await enqueueBackgroundJob(job, { delaySeconds });
+    return;
+  }
+
+  const deadline = now + delaySeconds * 1_000;
+  const reservation = `${deadline}:${crypto.randomUUID()}`;
+  let current = await readCronGateSetting(gate, PRODUCT_CATALOG_WAKE);
+  for (;;) {
+    const currentDeadline = Number(current?.split(":")[0]);
+    if (
+      currentDeadline >= now - PRODUCT_CATALOG_WAKE_GRACE_MS &&
+      !quietHoursEnd(new Date(currentDeadline)) &&
+      currentDeadline <= deadline
+    )
+      return;
+    const result = await writeCronGateSetting(
+      gate,
+      PRODUCT_CATALOG_WAKE,
+      reservation,
+      { ifCurrent: current },
+    );
+    if (result.applied || result.value === reservation) break;
+    current = result.value;
+  }
+  try {
+    if (
+      !(await enqueueBackgroundJob(
+        { ...job, wakeToken: reservation },
+        { delaySeconds },
+      ))
+    )
+      throw new Error("Could not queue the Product lookup continuation.");
+  } catch (error) {
+    await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
+      ifCurrent: reservation,
+    });
+    throw error;
+  }
+}
 const runProductGroupJob = lazyJob(
   () => import("~/domains/product/server/service/product-groups"),
   "runProductGroupJob",
@@ -1112,13 +1205,7 @@ async function runScheduledJob(
         });
         break;
       case "product-cover-lookup": {
-        const page = await runDirectProductCoverLookup(db);
-        if (page.more) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "product_cover_lookup",
-          });
-        }
+        await dispatchProductCoverLookup(db);
         break;
       }
       case "daily-maintenance": {
@@ -1301,10 +1388,11 @@ export async function executeBackgroundJobV4(
   message: BackgroundJobMessage,
   /** The queue's own message ID, the same on every redelivery. */
   messageId?: string,
+  attempts = 1,
 ): Promise<BackgroundJobDeferral | undefined> {
   return withWorkContext(async () => {
     if (message.kind !== "scheduled_job") {
-      await runBackgroundJobV4(db, message);
+      await runBackgroundJobV4(db, message, attempts);
       return undefined;
     }
     return timedPage(`scheduled.${message.jobKey}`, () =>
@@ -1378,13 +1466,17 @@ async function recheckDrainLater(
   }
 }
 
-async function runDerivedDrainJob(db: Database): Promise<void> {
+async function runDerivedDrainJob(
+  db: Database,
+  redelivery: boolean,
+): Promise<void> {
   const computes = await loadDerivedComputes();
   // Rechecks coalesce through the gate. Without one (tests), each wake drains.
   const gate = getCronGateStub();
   const loopStartedAt = Date.now();
   let pagesRun = 0;
   let anyNotSkipped = false;
+  let retiredInputs = false;
   let lastOutcome: Awaited<ReturnType<typeof drainDerivedWrites>> | null = null;
 
   while (true) {
@@ -1401,6 +1493,7 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
         },
       }),
     );
+    if (outcome.drained > 0) retiredInputs = true;
     lastOutcome = outcome;
     pagesRun += 1;
     if (outcome.lagMs !== null)
@@ -1422,6 +1515,7 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
     if (!shouldContinue) break;
   }
 
+  if (retiredInputs || redelivery) await wakeReadyCatalogQualityWaits(db);
   if (anyNotSkipped) {
     const { compactEntityKindCounts } =
       await import("~/domains/dashboard/server/repo/dashboard");
@@ -1451,9 +1545,32 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
   }
 }
 
+async function dispatchFieldFill(
+  db: Database,
+  message: Extract<BackgroundJobMessage, { kind: "field_fill" }>,
+) {
+  const outcomes = await runFieldFillJob(db, {
+    entity: shortcodeEntitySchema.parse(message.entity),
+    recordId: message.recordId,
+    fields: message.fields,
+    runId: message.runId,
+  });
+  if (hasActiveJobTelemetry()) {
+    const counts = { written: 0, review: 0, kept: 0, skipped: 0 };
+    for (const { result } of outcomes) counts[result]++;
+    recordDatabaseJobOutcomes({
+      fieldFillWritten: counts.written,
+      fieldFillReview: counts.review,
+      fieldFillKept: counts.kept,
+      fieldFillSkipped: counts.skipped,
+    });
+  }
+}
+
 async function runBackgroundJobV4(
   db: Database,
   message: Exclude<BackgroundJobMessage, { kind: "scheduled_job" }>,
+  attempts: number,
 ): Promise<void> {
   switch (message.kind) {
     case "calendar_invalidate":
@@ -1468,25 +1585,8 @@ async function runBackgroundJobV4(
       return;
     case "taxonomy_refresh":
       return refreshTaxonomyPredictions(db, message);
-    case "field_fill": {
-      const outcomes = await runFieldFillJob(db, {
-        entity: shortcodeEntitySchema.parse(message.entity),
-        recordId: message.recordId,
-        fields: message.fields,
-        runId: message.runId,
-      });
-      if (hasActiveJobTelemetry()) {
-        const counts = { written: 0, review: 0, kept: 0, skipped: 0 };
-        for (const { result } of outcomes) counts[result]++;
-        recordDatabaseJobOutcomes({
-          fieldFillWritten: counts.written,
-          fieldFillReview: counts.review,
-          fieldFillKept: counts.kept,
-          fieldFillSkipped: counts.skipped,
-        });
-      }
-      return;
-    }
+    case "field_fill":
+      return dispatchFieldFill(db, message);
     case "record_analysis":
       await runRecordAnalysisJob(db, {
         entity: message.entity,
@@ -1509,7 +1609,7 @@ async function runBackgroundJobV4(
       return;
     }
     case "derived_drain":
-      await runDerivedDrainJob(db);
+      await runDerivedDrainJob(db, attempts > 1);
       return;
     case "derived_target_sweep": {
       const { target } = message;
@@ -1532,6 +1632,12 @@ async function runBackgroundJobV4(
         },
       );
       const finished = finalPage?.done === true;
+      // By-ID markers stay pending until the whole target pass settles.
+      if (finished && target === "product.dataQuality")
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "product_cover_lookup",
+        });
       if (finished)
         log.info("derived target sweep finished", {
           target,
@@ -1633,13 +1739,10 @@ async function runBackgroundJobV4(
       await dispatchDueCloudImageJobs(db, { wake: wakeCloudImageJobs });
       return;
     case "product_cover_lookup": {
-      const page = await runDirectProductCoverLookup(db);
-      if (page.more) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "product_cover_lookup",
-        });
-      }
+      await dispatchProductCoverLookup(db, {
+        wakeToken: message.wakeToken,
+        overdueRecheck: message.overdueRecheck,
+      });
       return;
     }
     case "recipe_cover": {

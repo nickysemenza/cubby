@@ -434,6 +434,7 @@ type ChipRefLinkProps = {
   emoji?: string | null;
   displayImage?: ImageUrlSummary | null;
   className?: string;
+  shortLabel?: string;
   openInNewTab?: boolean;
   /** The shared part of `name`, drawn muted after the title. */
   qualifier?: string | null;
@@ -460,6 +461,7 @@ export function ChipRefLink({
   emoji,
   bare,
   className,
+  shortLabel,
   openInNewTab,
   qualifier,
   fact,
@@ -478,17 +480,22 @@ export function ChipRefLink({
         inspectorClick(event, { entity, id, name: leaf })
     : undefined;
   const label = parent ? `${parent} / ${leaf}` : leaf;
+  const accessibleLabel = shortLabel
+    ? `${shortLabel}: ${label}`
+    : !identity && (parent || qualifier)
+      ? label
+      : undefined;
   // The page's own record is named, not linked: the hop would lead nowhere.
   const current =
     useParams({ strict: false, select: (params) => params.shortcode }) === id;
   const state = deleted ? "deleted" : current ? "current" : undefined;
   const content = identity ? (
-    <span className="min-w-0 truncate">{label}</span>
+    <span className="min-w-0 truncate">{shortLabel ?? label}</span>
   ) : (
     <EntityPill
       entity={entity}
       id={id}
-      name={leaf}
+      name={shortLabel ?? leaf}
       parent={parent}
       qualifier={qualifier}
       fact={fact}
@@ -526,7 +533,7 @@ export function ChipRefLink({
         className,
       )}
       openInNewTab={openInNewTab}
-      ariaLabel={!identity && (parent || qualifier) ? label : undefined}
+      ariaLabel={accessibleLabel}
       onClick={openInNewTab ? undefined : onClick}
     >
       {content}
@@ -537,7 +544,7 @@ export function ChipRefLink({
       params={entityDetailParams(id)}
       state={recordOpeningState(id, { title: leaf, image: displayImage })}
       title={label}
-      ariaLabel={!identity && (parent || qualifier) ? label : undefined}
+      ariaLabel={accessibleLabel}
       tone={identity ? "identity" : undefined}
       className={cn(
         "inline-flex max-w-full min-w-0 items-center gap-1 align-middle",

@@ -62,6 +62,7 @@ import {
 } from "./browser-repair-run-detail";
 import { MemberSessionPanel } from "./member-session-panel";
 import { PhotoImportRunView } from "./photo-run-detail";
+import { ProductResearchRunChanges } from "./product-research-run-changes";
 import { RunAnchorPrefix } from "./run-anchor";
 import { RunCommands } from "./run-commands";
 import { useRunConsoleData, type RunOut } from "./run-console-shared";
@@ -688,6 +689,14 @@ function RunOutcomeAndChanges({
   // part of what a run changed, so they never replace the full list.
   const hasOwnOutcome =
     isRepair || isStepRun || isMemberSession || isOwnedAiWork;
+  const showProductResearch =
+    !data.active &&
+    (run.purpose === "product_enrichment" ||
+      (isRepair &&
+        (run.trigger === "scheduled" ||
+          lastGoodBrowserState?.repairWrites?.some(
+            (write) => write.kind === "save_product_fact",
+          ))));
 
   return (
     <Stack gap="md" className="empty:hidden">
@@ -731,6 +740,10 @@ function RunOutcomeAndChanges({
             ) : null}
           </section>
         )
+      ) : null}
+
+      {showProductResearch ? (
+        <ProductResearchRunChanges runId={run.publicId} />
       ) : null}
 
       {isImportRun ? (

@@ -54,7 +54,9 @@ struct DetailNeedsRow: View {
         opened = InspectionTrail.open(inspection, dock: dock)
     }
 
-    /// "Needs you" with its citron live count.
+    // A missing settlement can resolve with the next bank sync.
+    private var heading: String { descriptor.key == .purchase ? "Purchase checks" : "Needs you" }
+
     private var label: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             Image(.task)
@@ -63,7 +65,7 @@ struct DetailNeedsRow: View {
                 .cubbyIconSlot(relativeTo: .footnote)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text("Needs you")
+                Text(heading)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
                 if !summary.isEmpty {
@@ -80,7 +82,7 @@ struct DetailNeedsRow: View {
         .padding(.vertical, CubbyTokens.Space.xs)
         .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Needs you, \(count): \(summary)")
+        .accessibilityLabel("\(heading), \(count): \(summary)")
     }
 
     @ViewBuilder private var items: some View {
@@ -122,6 +124,7 @@ struct DetailQualityFoot: View {
     let descriptor: EntityDescriptor
     let row: EntityRow
     var quality: DetailQualityModel?
+    var scopesToPurchase = false
     @Environment(InspectorDock.self) private var dock: InspectorDock?
     @State private var opened: InspectionTrail?
 
@@ -129,13 +132,14 @@ struct DetailQualityFoot: View {
     private var subject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
 
     /// Use published counts even before the explanation loads.
-    static func label(row: EntityRow, checkCount: Int?) -> String? {
+    static func label(row: EntityRow, checkCount: Int?, scopesToPurchase: Bool = false) -> String? {
         guard let value = row.raw.recordValue(DetailQualityModel.fieldKey) else { return nil }
         var words: [String]
         if let score = value["score"]?.doubleValue {
-            words = ["Quality \(ValueFormat.count(score))/100"]
+            words = ["\(scopesToPurchase ? "Purchase quality" : "Quality") \(ValueFormat.count(score))/100"]
             if let passed = value["passed"]?.doubleValue, let missing = value["missing"]?.doubleValue {
-                words.append("\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))")
+                let fraction = "\(ValueFormat.count(passed)) of \(ValueFormat.count(passed + missing))"
+                words.append(scopesToPurchase ? "\(fraction) checks passed" : fraction)
             }
             if value["status"]?.stringValue == "defect" { words.append("Problem") }
         } else if let exempt = value["exempt"]?.doubleValue, exempt > 0 {
@@ -154,9 +158,14 @@ struct DetailQualityFoot: View {
     }
 
     var body: some View {
-        if let field, let label = Self.label(row: row, checkCount: quality?.checkCount) {
+        if let field,
+            let label = Self.label(
+                row: row, checkCount: quality?.checkCount, scopesToPurchase: scopesToPurchase)
+        {
             Button {
-                opened = InspectionTrail.open(FieldInspection(field: field, subject: subject), dock: dock)
+                let displayed = scopesToPurchase ? FieldEnvelope.of(row.raw, field: field) : nil
+                opened = InspectionTrail.open(
+                    FieldInspection(field: field, subject: subject, displayed: displayed), dock: dock)
             } label: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     HStack {
@@ -176,7 +185,7 @@ struct DetailQualityFoot: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityHint("Shows the quality checks")
+            .accessibilityHint(scopesToPurchase ? "Shows purchase checks" : "Shows the quality checks")
             .accessibilityIdentifier("detail.quality")
             .popover(item: $opened) { FieldInspectorPanel(trail: $0) { opened = nil } }
         }

@@ -785,6 +785,63 @@ describe("runStructuredFeature repair", () => {
     validate: () => ({ ok: true }),
   });
 
+  it("shares one deadline across repair attempts and cancels a late answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ports } = fakePorts([
+        respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "bad" }),
+        respondWith({ ...PRODUCT_IDENTIFICATION_FIXTURE, reasoning: "good" }),
+      ]);
+      expect(
+        planStructuredRun(PRODUCT_IDENTIFICATION_FEATURE, {
+          operation: "suggestCategory",
+          ownAsk: true,
+        }).call.requestTimeoutMs,
+      ).toBe(30_000);
+      const timeouts: (number | undefined)[] = [];
+      const signals: (AbortSignal | undefined)[] = [];
+      const delayed: StructuredRunPorts = {
+        callTarget: (model, call, policy) => {
+          const target = ports.callTarget(model, call, policy);
+          timeouts.push(call.requestTimeoutMs);
+          return {
+            ...target,
+            complete: async (context, options) => {
+              signals.push(options.signal);
+              await new Promise<void>((resolve) => setTimeout(resolve, 7_000));
+              return target.complete(context, options);
+            },
+          };
+        },
+      };
+      const answer = runStructuredFeature(
+        PRODUCT_IDENTIFICATION_FEATURE,
+        request,
+        {
+          operation: "suggestCategory",
+          ownAsk: true,
+          requestDeadlineMs: Date.now() + 10_000,
+          validate: ({ reasoning }) =>
+            reasoning === "bad"
+              ? { ok: false, issues: ["ambiguous match"] }
+              : { ok: true },
+        },
+        delayed,
+      ).catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(await answer).toEqual(
+        new Error("Structured AI request exceeded its deadline"),
+      );
+      expect(timeouts).toEqual([10_000, 3_000]);
+      expect(signals).toHaveLength(2);
+      expect(signals[0]).toBe(signals[1]);
+      expect(signals[0]?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns the first answer and places one call when validate passes", async () => {
     const { calls, ports } = fakePorts([
       respondWith(PRODUCT_IDENTIFICATION_FIXTURE),

@@ -17,15 +17,18 @@ struct DetailTraceSection: View {
     var body: some View {
         Section {
             if let model {
-                if let error = model.errorMessage, model.steps.isEmpty {
-                    InlineLoadFailure(message: error, isRetrying: model.isLoading, retry: onRetry)
-                } else if !model.hasLoaded {
+                if !model.hasLoaded, model.errorMessage == nil {
                     LoadingIndicator(label: "Tracing…")
                 } else {
                     if let error = model.errorMessage {
                         InlineLoadFailure(message: error, isRetrying: model.isLoading, retry: onRetry)
                     }
-                    traceStack(steps: model.steps)
+                    if let evidence = model.purchaseEvidence {
+                        PurchaseTraceEvidenceView(evidence: evidence, locale: locale)
+                    }
+                    if !model.steps.isEmpty {
+                        traceStack(steps: model.steps)
+                    }
                 }
             } else {
                 LoadingIndicator(label: "Tracing…")
@@ -92,6 +95,109 @@ struct DetailTraceSection: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, CubbyTokens.Space.xs)
             }
+        }
+    }
+}
+
+private struct PurchaseTraceEvidenceView: View {
+    let evidence: RecordTracePurchaseEvidence
+    let locale: Locale
+
+    var body: some View {
+        if !evidence.intake.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Intake timing").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if let elapsed = evidence.elapsed {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        if let ms = elapsed.emailToBookedMs {
+                            elapsedTime("Original email to booking", milliseconds: ms)
+                        }
+                        if let ms = elapsed.captureToBookedMs {
+                            elapsedTime("Capture to booking", milliseconds: ms)
+                        }
+                        link(
+                            entity: elapsed.email.entity, id: elapsed.email.shortcode,
+                            title: elapsed.email.label)
+                    }
+                }
+                ForEach(evidence.intake, id: \.self) { moment in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        timestamp(moment.label, at: moment.at)
+                        if moment.kind != .purchaseBooked {
+                            link(
+                                entity: moment.record.entity, id: moment.record.shortcode,
+                                title: moment.record.label)
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("detail.trace.intake")
+        }
+
+        if !evidence.catalog.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                Text("Product catalog").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                ForEach(evidence.catalog, id: \.product.shortcode) { entry in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        link(
+                            entity: entry.product.entity, id: entry.product.shortcode,
+                            title: entry.product.label)
+                        Text(entry.label).font(.caption.weight(.medium))
+                        if entry.missingIdentifier {
+                            Text("Catalog ID missing").font(.caption).foregroundStyle(
+                                CubbyTokens.graphiteSecondary)
+                        }
+                        if let reason = entry.reason {
+                            Text(reason).font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                        if let at = entry.attemptedAt {
+                            timestamp("Last attempt", at: at)
+                        } else if let at = entry.requestedAt {
+                            timestamp("Requested", at: at)
+                        }
+                        if let at = entry.dueAt {
+                            timestamp("Due for lookup or recovery", at: at)
+                        }
+                        if let research = entry.research {
+                            Text("\(research.label) · \(research.status)").font(.caption.weight(.medium))
+                            timestamp("Run created", at: research.at)
+                            link(
+                                entity: research.run.entity, id: research.run.shortcode,
+                                title: research.run.label)
+                        }
+                    }
+                }
+            }
+            .accessibilityIdentifier("detail.trace.catalog")
+        }
+    }
+
+    private func elapsedTime(_ label: String, milliseconds: Int) -> some View {
+        let duration = RunFieldPresentation.formatDuration(seconds: Double(milliseconds) / 1000)
+        return Text("\(label) · \(duration)").font(.caption)
+    }
+
+    private func timestamp(_ label: String, at date: Date) -> some View {
+        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+            Text(label)
+            Text(DatePresentation.timestamp(date, locale: locale).exact)
+                .monospacedDigit()
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func link(entity: String, id: String, title: String) -> some View {
+        if let key = EntityKey(rawValue: entity), key.nativeActions.contains(.get) {
+            let name =
+                RecordTracePresentation.isRawShortcode(title, knownShortcodes: [id.uppercased()])
+                ? nil : title
+            RecordReferenceLink(
+                ref: RecordReference(entity: key, id: id, title: name), style: .inline, showsMark: true
+            )
+            .font(.caption)
         }
     }
 }

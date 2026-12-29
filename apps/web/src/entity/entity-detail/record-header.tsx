@@ -101,7 +101,15 @@ export function recordStateOf<E extends GenericDetailEntity>(
       ? undefined
       : runWaitingOn.safeParse(valueOf(state.wait));
   return {
-    option: { label: option?.label ?? raw, stage: optionStage(option) },
+    option: {
+      label:
+        entity === "purchase" &&
+        state.field === "reconciliation" &&
+        raw === "match"
+          ? "Receipt reconciles"
+          : (option?.label ?? raw),
+      stage: optionStage(option),
+    },
     phase: option ? optionPhase(option) : "active",
     reason: text(state.reason),
     wait: wait?.success ? wait.data : undefined,

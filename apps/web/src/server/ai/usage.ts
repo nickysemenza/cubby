@@ -102,6 +102,8 @@ export interface AiRunContext<T = unknown> extends Pick<
   applicationCache?: boolean;
   /** The caller already owns durable Ask settlement for this inference. */
   ownAsk?: boolean;
+  /** Wall-clock deadline shared by all attempts of a structured request. */
+  requestDeadlineMs?: number;
   /** Restrict which funding sources can answer this call. */
   funding?: FundingPolicy;
   /** Saved artifact metadata covered by the model Ask envelope. */

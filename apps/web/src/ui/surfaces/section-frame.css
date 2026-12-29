@@ -4,6 +4,9 @@
   min-width: 0;
   padding: var(--section-frame-pad, 0.875rem 1rem);
   outline: none;
+}
+.section-frame,
+.section-frame-anchor {
   scroll-margin-top: calc(
     var(--app-chrome-top, 0px) + var(--record-sticky-height, 0px) + 0.75rem
   );

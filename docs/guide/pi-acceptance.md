@@ -270,6 +270,49 @@ Run `pnpm build`, then `pnpm --dir apps/web exec node tooling/dev-services/test-
 
 ## Evidence history
 
+### Scheduled product research · J3–J5 and J7
+
+Use `5d778e89fd` as the baseline. Replay the same saved receipt, public
+listing and authorized browser observations with each workflow. Score each
+proven fact after readback. A different selected color must leave the ordered
+variant open. A personalized title must keep personal text out of search.
+A different account must stop before order disclosure. Interrupt the first
+visit after sign-in and verify that recovery neither loses work nor repeats a
+write. Include an exact listing as a control and count unnecessary model calls.
+
+The [workflow test](../../apps/web/src/domains/purchase-agent/server/service/public-product-workflow.unit.test.ts)
+loaded the research instructions only for public research. Both Worker startup
+cases passed. The [Capture tests](../../apps/web/src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts)
+used a scripted decision to select an observed year view. The server verified
+the order and listing before saving the brand. Stopping the Run, withdrawing
+unattended consent or returning an unknown step each blocked further visits.
+
+Run the synthetic Capture cases with `pnpm --dir apps/web test:postgres
+src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts`.
+The fixture offers pagination and a year view on the same history page. Its
+model response selects `browser_follow` with reference `1`. The test checks
+which Chrome command is claimed, verifies the Product after the listing, and
+checks that exact evidence needed no further inference.
+
+29 December 2026 · At `b842a59291`, a local [subscription replay](../../apps/web/tooling/e2e/subscription-replay.ts)
+sent three synthetic `privateCaptureRequest` cases to `gpt-6.3-astra` with
+the [history instructions](../../apps/web/src/domains/purchase-agent/server/service/private-product-capture-workflow.md).
+The model matched all three choices specified before the run. It chose the
+matching year when listed second (4.77 s) and first (4.71 s). With that year
+already visited, it chose the next page (4.43 s).
+
+These times cover one decision each. The replay didn't exercise installed
+Chrome, account verification or saving facts. End-to-end completion time,
+cost per verified result and the comparison with the prior workflow remain open.
+
+The follow-up regression uses mixed-case history controls, replaces a stale
+direct order link with its one approved history read without adding a model
+call, and schedules one retry after a synthetic provider outage. A simulated
+structured request also exhausts a single deadline across two attempts. Capture
+budgets 20 seconds from report handling for the decision, leaving part of
+Chrome’s 25-second request window for settlement. The revised prompt and
+deadline still need an installed Chrome measurement.
+
 ### Repairs that start from an unlinked receipt · J1, G2
 
 26 December 2026 · Baseline `b29a263bb2`. Cubby started a repair by itself only for a
@@ -2289,6 +2332,27 @@ After the citation feedback change, both catalog cases passed in two turns
 each. Case 6 took 17.29 seconds (16.32 in the CLI) and case 7 took 16.77
 seconds (15.82 in the CLI). Neither needed a citation correction. This
 pair verifies the stored result and leaves recovery frequency unmeasured.
+
+### Scheduled research after a receipt · J2, J5
+
+The [catalog retry tests](../../apps/web/src/domains/purchase-import/server/repo/order-line-enrichment.integration.test.ts)
+hold a lookup until Product checks publish. The wait costs zero provider
+attempts. A duplicate delivery must leave one claim, and a stale worker
+must leave the newer evidence intact.
+
+In the [public research regression](../../apps/web/src/domains/product/server/repo/product-research-facts.integration.test.ts),
+saving a fact consumed the evidence key. The next coordinator turn got
+HTTP 403. The same transaction now records the fact and completes the Run.
+The local replay required zero further model calls. It also checked that
+the member can undo a single fact and that a later dependent decision
+blocks undo.
+
+The [Capture replay](../../apps/web/src/domains/retailer-capture/server/operations/product-capture-research.integration.test.ts)
+uses synthetic pages for a known order, two history pages, the matching
+order and a listing. Check the saved fields and the gaps separately. A
+completed browser visit alone proves neither a variant nor a saved fact.
+These tests exercise local PostgreSQL and scripted responses. Live store
+coverage, end-to-end latency, model usage and cost remain unmeasured.
 
 ### Product lookup on purchase lines
 

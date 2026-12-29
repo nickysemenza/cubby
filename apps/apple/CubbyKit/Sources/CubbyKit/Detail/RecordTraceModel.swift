@@ -374,14 +374,16 @@ public final class RecordTraceModel {
     private let fetcher: @Sendable (TraceInput) async throws -> RecordTrace
 
     public private(set) var steps: [RecordTraceStep] = []
+    public private(set) var purchaseEvidence: RecordTracePurchaseEvidence?
     public private(set) var hasLoaded = false
     public private(set) var isLoading = false
     public private(set) var errorMessage: String?
 
-    /// Visible while loading, on error, or when at least one step exists. Hidden when loaded empty
-    /// or for entities outside `tracedEntities`.
+    /// Visible while loading, on error, or when the record has trace evidence.
     public var isVisible: Bool {
-        Self.isTraced(subject.entity) && (!hasLoaded || errorMessage != nil || !steps.isEmpty)
+        let hasPurchaseEvidence = purchaseEvidence.map { !$0.intake.isEmpty || !$0.catalog.isEmpty } ?? false
+        return Self.isTraced(subject.entity)
+            && (!hasLoaded || errorMessage != nil || !steps.isEmpty || hasPurchaseEvidence)
     }
 
     public init(subject: EntityRef, client: CubbyClient) {
@@ -415,6 +417,7 @@ public final class RecordTraceModel {
         do {
             let trace = try await fetcher(TraceInput(id: subject.id))
             steps = RecordTracePresentation.steps(from: trace, rootEntity: subject.entity)
+            purchaseEvidence = trace.purchaseEvidence
             hasLoaded = true
             errorMessage = nil
         } catch  where error.isCancellation {

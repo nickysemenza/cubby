@@ -32,6 +32,8 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
+import { liveCatalogLeaseSql } from "./catalog-requests";
+
 export type CatalogIdentityCandidate = {
   productId: ProductId;
   facts: CatalogFacts;
@@ -176,13 +178,6 @@ export async function fillCatalogGtin(
           recorded: { productId: input.productId, gtin: held },
           catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
         };
-      if (input.requestId) {
-        const claim = await repositoryQueries(tx).execute<{ held: number }>(
-          sql`SELECT 1 as held FROM "ProductCatalogLookup" WHERE "productId"=${input.productId} AND "requestId"=${input.requestId} FOR UPDATE`,
-        );
-        if (!claim.rows.length)
-          return { status: "unchanged", reason: "binding_changed" };
-      }
       const [current] = await loadCatalogIdentityCandidates(tx, [
         input.productId,
       ]);
@@ -205,6 +200,13 @@ export async function fillCatalogGtin(
           recorded: { productId: owner.id, gtin: input.gtin },
           catalog: { gtin: input.gtin, sourceUrl: input.sourceUrl },
         };
+      if (input.requestId) {
+        const claim = await repositoryQueries(tx).execute<{ held: number }>(
+          liveCatalogLeaseSql(input.productId, input.requestId),
+        );
+        if (!claim.rows.length)
+          return { status: "unchanged", reason: "binding_changed" };
+      }
       await updateProduct(
         tx,
         input.productId,

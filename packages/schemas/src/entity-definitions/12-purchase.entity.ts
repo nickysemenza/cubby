@@ -1161,6 +1161,18 @@ const { definition, readSchemas } = defineEntityModel({
         validation: readOnly(z.number().int()),
       },
       {
+        key: "incurredExpenseCount",
+        kind: "number",
+        display: { detail: false, list: false },
+        validation: readOnly(z.number().int().nonnegative().optional()),
+      },
+      {
+        key: "unpricedIncurredExpenseCount",
+        kind: "number",
+        display: { detail: false, list: false },
+        validation: readOnly(z.number().int().nonnegative().optional()),
+      },
+      {
         // `SUM(cost)` over this purchase's incurred expenses. THIS is the purchase's
         // spend; `statedTotal` is only what the paperwork claimed. They may
         // legitimately disagree — see the reconciliation note on `statedTotal`.
