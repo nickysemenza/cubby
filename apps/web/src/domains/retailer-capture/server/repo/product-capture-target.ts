@@ -12,8 +12,10 @@ import {
   captureProductLineBinding,
   productCaptureInput,
   productCaptureResult,
+  productResearchOriginApproval,
   type CaptureLineBinding,
   type ProductCaptureInput,
+  type ProductResearchOriginApproval,
 } from "@cubby/schemas/product-capture-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { browserHostMatchesDomain } from "@cubby/schemas/values/browser-domains";
@@ -331,6 +333,72 @@ export async function captureStoreAllows(
   );
 }
 
+/** Retain the exact path and read-only selectors while changing an authorized origin. */
+export function approvedCaptureAddress(
+  address: string,
+  approvals: readonly ProductResearchOriginApproval[],
+) {
+  const source = new URL(address);
+  const approval = approvals.find(({ from }) => source.origin === from);
+  if (!approval) return address;
+  const destination = new URL(approval.to);
+  destination.pathname = source.pathname;
+  destination.search = source.search;
+  return destination.href;
+}
+
+/** A member-approved alias is effective after the device requests fresh proof. */
+export async function productCaptureOriginApprovals(
+  db: Database,
+  member: CaptureMember,
+  account: AccountRow,
+) {
+  const rows = await repositoryQueries(db)
+    .select({
+      address: sql<string>`${run.input}->'visit'->>'url'`,
+      origin: sql<string>`${run.input}->'handoff'->>'approvedOrigin'`,
+    })
+    .from(run)
+    .where(
+      and(
+        recentCaptureRun,
+        notDeleted(run),
+        isNull(run.retiredAt),
+        eq(run.status, runStatus.enum.completed),
+        eq(run.actorUserId, member.userId),
+        eq(run.ledgerPartyId, member.ledgerPartyId),
+        eq(
+          run.vendorAccountId,
+          parseEntityId("vendorAccount", account.vendorAccountId),
+        ),
+        sql`${run.input}->'handoff'->>'approvedOrigin' IS NOT NULL`,
+        sql`${run.input}->>'resumeRequestedAt' IS NOT NULL AND ${run.input}->>'resumeDismissed' IS NULL`,
+      ),
+    )
+    .orderBy(desc(run.updatedAt), desc(run.id));
+  const approved = new Map<string, ProductResearchOriginApproval>();
+  for (const row of rows) {
+    const pair = productResearchOriginApproval.safeParse({
+      from: URL.parse(row.address)?.origin,
+      to: row.origin,
+    }).data;
+    if (!pair || approved.has(pair.from)) continue;
+    if (
+      !(await captureStoreAllows(
+        db,
+        member,
+        account,
+        new URL(pair.from).href,
+      )) ||
+      !(await captureStoreAllows(db, member, account, new URL(pair.to).href))
+    )
+      continue;
+    approved.set(pair.from, pair);
+    if (approved.size >= 8) break;
+  }
+  return [...approved.values()];
+}
+
 const captureLineKey = (line: CaptureLine) =>
   sha256CanonicalJson([
     1,
@@ -353,13 +421,18 @@ export async function liveProductCaptureSource(
   db: Database,
   member: CaptureMember,
   scope: ProductCaptureInput,
+  checks?: {
+    accounts(accountId: string): Promise<AccountRow[]>;
+    storeAllows(account: AccountRow, address: string): Promise<boolean>;
+  },
 ) {
   const id = parseEntityId("product", scope.productId);
   const [[line], [account], prior] = await Promise.all([
     captureProductLines(db, member, id, scope.binding),
-    memberAccounts(db, member, {
-      vendorAccountIds: [parseEntityId("vendorAccount", scope.accountId)],
-    }),
+    checks?.accounts(scope.accountId) ??
+      memberAccounts(db, member, {
+        vendorAccountIds: [parseEntityId("vendorAccount", scope.accountId)],
+      }),
     currentPublicCapturePrior(
       db,
       member,
@@ -375,7 +448,8 @@ export async function liveProductCaptureSource(
     account.vendorId === line.vendorId &&
     account.vendorAccountId === line.accountId &&
     scope.evidenceKey === (await captureLineKey(line)) &&
-    (await captureStoreAllows(db, member, account, scope.visit.url))
+    (await (checks?.storeAllows(account, scope.visit.url) ??
+      captureStoreAllows(db, member, account, scope.visit.url)))
     ? { line, account }
     : null;
 }
@@ -737,6 +811,7 @@ async function readProductCaptureResumes(
             inArray(sql`${run.input}->>'result'`, [
               productCaptureResult.enum.sign_in,
               productCaptureResult.enum.challenge,
+              productCaptureResult.enum.unresolved,
             ]),
           ),
           and(
@@ -775,7 +850,8 @@ function resumeProductCapture({
     binding: saved.binding,
     expectedRevision: saved.revision,
     expectedEvidenceKey: saved.evidenceKey,
-    ...(saved.result === productCaptureResult.enum.timeout
+    ...(saved.result === productCaptureResult.enum.timeout ||
+    saved.result === productCaptureResult.enum.unresolved
       ? { retryOf: id, recoveryOf: saved.recoveryOf }
       : { recoveryOf: id }),
   };

@@ -172,8 +172,10 @@ type BundleLimits = {
   /** Site that may hold the listings of one order. Absent for passive captures. */
   listingDomain?: string;
   sharedHistory?: string;
-  /** Local billing read guard. Never included in the returned evidence. */
+  /** Local address guard. Never included in the returned evidence. */
   expectedDocumentUrl?: string;
+  /** Guarded Product reads stop at an interstitial before collecting page evidence. */
+  stopOnChallenge?: boolean;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -189,15 +191,16 @@ type BundleLimits = {
 // probe uses the same detector and returns before collecting page evidence.
 export type PageProbe = { url: string; reason: ChallengeReason | null };
 export function compactPageBundle(): PageProbe;
+export function compactPageBundle(expectedUrl: string): PageProbe;
 export function compactPageBundle(limits: BundleLimits): PageBundle;
 export function compactPageBundle(
-  limits?: BundleLimits,
+  input?: BundleLimits | string,
 ): PageBundle | PageProbe {
-  if (
-    limits?.expectedDocumentUrl &&
-    location.href !== limits.expectedDocumentUrl
-  )
-    throw new Error("The billing page changed before it was read.");
+  const limits = typeof input === "string" ? undefined : input;
+  const expectedUrl =
+    typeof input === "string" ? input : limits?.expectedDocumentUrl;
+  if (expectedUrl && location.href !== expectedUrl)
+    throw new Error("The page changed before it was read.");
   const detectChallenge = (): ChallengeReason | null => {
     const path = location.pathname;
     const title = document.title.trim();
@@ -208,10 +211,6 @@ export function compactPageBundle(
       ) ||
       document.querySelector(
         "#challenge-form, #cf-challenge-running, iframe[src*='challenges.cloudflare.com']",
-      ) ||
-      // A page with nothing to read but this lets the browser through later.
-      /^(?!.*[$€£¥]).{0,80}\b(?:verifying|checking|while\s+we\s+(?:verify|check))\s+(?:your\s+)?browser\b.{0,400}$/iu.test(
-        (document.body?.innerText ?? "").replace(/\s+/gu, " ").trim(),
       )
     )
       return "captcha";
@@ -226,6 +225,15 @@ export function compactPageBundle(
       )
     )
       return "login_required";
+    // Address-bound probes use document metadata and visible markup only.
+    if (typeof input === "string") return null;
+    // A page with nothing to read but this lets the browser through later.
+    if (
+      /^(?!.*[$€£¥]).{0,80}\b(?:verifying|checking|while\s+we\s+(?:verify|check))\s+(?:your\s+)?browser\b.{0,400}$/iu.test(
+        (document.body?.innerText ?? "").replace(/\s+/gu, " ").trim(),
+      )
+    )
+      return "captcha";
     // A full page may embed a comment or newsletter CAPTCHA.
     if (
       !document.querySelector(
@@ -251,6 +259,8 @@ export function compactPageBundle(
   };
   const challengeReason = detectChallenge();
   if (!limits) return { url: location.href, reason: challengeReason };
+  if (limits.stopOnChallenge && challengeReason)
+    throw new Error("The page needs the member to continue.");
   const mode = limits.mode ?? "evidence";
   const investigation = mode === "investigation";
   const fullRead = investigation || mode === "evidence";

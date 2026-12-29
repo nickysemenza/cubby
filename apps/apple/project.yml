@@ -356,6 +356,7 @@ targets:
       Debug: Generated/MacDebugAppIdentity.xcconfig
     sources:
       - path: App/Tests/AppShell/NavigationTests.swift
+      - path: App/Tests/Activity/WorkResearchTests.swift
       - path: App/Tests/Auth
       - path: App/Tests/Entity
       - path: App/Tests/Search/SearchModelTests.swift

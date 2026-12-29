@@ -323,6 +323,7 @@ struct SearchContent: View {
                 case .section(.calendar): model.navigator.openCalendar()
                 case .section(.explore): model.navigator.openExplore()
                 case .section(.graph): model.navigator.openGraph()
+                case .workResearch: model.navigator.openResearch(entity: nil)
                 case .section(let section):
                     model.navigator.showsSearch = false
                     model.navigator.section = section

@@ -39,6 +39,7 @@ import {
   withTransactionDatabase,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
@@ -344,11 +345,13 @@ function candidateRows(
   member: CaptureMember,
   {
     only,
+    pageIds,
     after,
     turn,
     lane,
   }: {
     only?: ProductId;
+    pageIds?: readonly ProductId[];
     after?: string;
     turn?: ResearchTurn;
     lane: ResearchLane;
@@ -383,6 +386,7 @@ function candidateRows(
     ) acquisition
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
+      AND ${pageIds ? sql`${product.id} = ANY(${uuidArrayParam(pageIds)})` : sql`true`}
       AND ${after ? sql`${product.id} > ${after}` : sql`true`}
       AND ${lane === "order" ? sql`acquisition.owned` : sql`true`}
       AND ${turn ? sql`${recent} = ${turn === "priority"}` : sql`true`}
@@ -431,7 +435,7 @@ function candidateRows(
       `
       }
     ORDER BY ${product.id}
-    LIMIT ${only ? 1 : PAGE_SIZE}
+    LIMIT ${only ? 1 : (pageIds?.length ?? PAGE_SIZE)}
   `);
 }
 
@@ -611,6 +615,18 @@ export async function nextUnattendedProductResearch(
   ))
     return candidate;
   return null;
+}
+
+/** Read eligibility for displayed records without advancing a scheduling turn. */
+export async function eligiblePublicResearchProducts(
+  db: Database,
+  member: CaptureMember,
+  pageIds: readonly ProductId[],
+): Promise<ReadonlySet<string>> {
+  if (!pageIds.length) return new Set();
+  const { rows } = await candidateRows(db, member, { pageIds, lane: "public" });
+  const eligible = await eligibleCandidates(db, member, rows, false, "public");
+  return new Set(eligible.map(({ shortcode }) => shortcode));
 }
 
 /**

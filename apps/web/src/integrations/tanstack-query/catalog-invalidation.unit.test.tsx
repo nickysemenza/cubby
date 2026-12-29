@@ -1,6 +1,8 @@
+import { testShortcode } from "@cubby/schemas/testing";
 import {
   QueryClientProvider,
   useMutation,
+  useQuery,
   type UseMutationOptions,
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -14,6 +16,7 @@ import { location } from "./generated/domains/location.gen";
 import { mcp } from "./generated/domains/mcp.gen";
 import { recipe } from "./generated/domains/recipe.gen";
 import { run } from "./generated/domains/run.gen";
+import { workQueue } from "./generated/domains/workQueue.gen";
 import { invalidateOperationTags } from "./operation-cache";
 import { operationInvalidationTags } from "./operation-catalog";
 import type { CubbyOperationMeta } from "./operation-meta";
@@ -98,6 +101,40 @@ describe("catalog-driven invalidation", () => {
 
     expect(detail.state.isInvalidated).toBe(true);
     expect(untagged.state.isInvalidated).toBe(false);
+  });
+
+  it("refetches an open Research list after a confirmed Research action", async () => {
+    const { queryClient, wrapper } = mountedClient();
+    let accepted = false;
+    const research = workQueue.research.queryOptions({});
+    queryClient.setQueryData(research.queryKey, { items: [], totalCount: 1 });
+    const { result } = renderHook(
+      () => {
+        const records = useQuery({
+          ...research,
+          queryFn: async () => ({ items: [], totalCount: accepted ? 0 : 1 }),
+        });
+        const action = useMutation({
+          ...workQueue.researchAction.mutationOptions(),
+          mutationFn: async () => {
+            accepted = true;
+            return { accepted };
+          },
+        });
+        return { records, action };
+      },
+      { wrapper },
+    );
+    expect(result.current.records.data?.totalCount).toBe(1);
+    await act(async () => {
+      await result.current.action.mutateAsync({
+        runId: testShortcode("run", "research-action-refresh"),
+        action: "retry",
+      });
+    });
+    await waitFor(() =>
+      expect(result.current.records.data?.totalCount).toBe(0),
+    );
   });
 
   it("refreshes Vendor and its Product, Shipment, and filter-option readers from the entity write input", async () => {

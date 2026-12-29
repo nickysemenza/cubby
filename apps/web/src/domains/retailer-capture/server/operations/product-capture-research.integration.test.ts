@@ -1,3 +1,4 @@
+import { browserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
@@ -29,6 +30,7 @@ import { setCfEnv } from "~/server/cf-env";
 import { user } from "~/server/db/auth.schema";
 import {
   browserAgentCommand,
+  browserCompanionGrant,
   browserOrderLocator,
 } from "~/server/db/browser-companion-schema";
 import { withTransaction } from "~/server/db/helpers/core";
@@ -58,12 +60,24 @@ import {
   claimNextBrowserCommand,
   reportBrowserCommandResult,
 } from "./browser-command-lifecycle";
-import { captureDepsForDatabase } from "./capture-routes";
+import {
+  BROWSER_GRANT_HEADER,
+  BROWSER_INSTANCE_HEADER,
+  PINNED_CHROME_EXTENSION_ORIGIN,
+  type ActiveGrant,
+} from "./capture-endpoint";
+import { captureDepsForDatabase, captureForDatabase } from "./capture-routes";
 import {
   admitProductCaptureResearch,
   readProductCaptureStatus,
   respondProductCaptureIntervention,
 } from "./product-capture-research";
+import {
+  claimProductResearchHandoff,
+  readProductResearchActionAvailability,
+  requestProductResearchAction,
+  resumeProductResearchHandoff,
+} from "./product-capture-research-actions";
 
 const PRODUCT = "Synthetic Trail Kettle";
 const OTHER_PRODUCT = "Cast iron skillet";
@@ -630,6 +644,427 @@ describe("Capture Product research from a member’s accepted order", () => {
     expect((await next()).url).toBe(HISTORY);
   });
 
+  async function markChromeConnected(grantId: string) {
+    await q()
+      .update(browserCompanionGrant)
+      .set({ extensionVersion: "27.1.1", lastSeenAt: new Date() })
+      .where(eq(browserCompanionGrant.id, grantId));
+  }
+
+  async function chromeHandoffEndpoints(grant: ActiveGrant) {
+    const [device] = await q()
+      .select({ id: browserCompanionGrant.installationId })
+      .from(browserCompanionGrant)
+      .where(eq(browserCompanionGrant.id, grant.grantId));
+    const installationId = device?.id;
+    if (!installationId)
+      throw new Error("Missing synthetic Chrome installation");
+    const handlers = captureForDatabase(ctx.db, {
+      authenticateSession: async () => ({ userId: grant.member.userId }),
+    });
+    const request = (path: string, body: object) =>
+      new Request(`https://cubby.example/api/capture/${path}`, {
+        method: "POST",
+        headers: {
+          origin: PINNED_CHROME_EXTENSION_ORIGIN,
+          [BROWSER_GRANT_HEADER]: grant.grantId,
+          [BROWSER_INSTANCE_HEADER]: installationId,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    return {
+      async resume(id: string, url: string) {
+        const response = await handlers.researchHandoffResume.POST({
+          request: request(`research-handoffs/${id}/resume`, { url }),
+          params: { id },
+        });
+        expect(response.status).toBe(200);
+        return response.json();
+      },
+      async interactivePoll(allowAdmission = true) {
+        const response = await handlers.commandsNext.POST({
+          request: request("commands/next", {
+            ...(allowAdmission && { researchHandoff: true }),
+            productResearch: true,
+            skipImages: true,
+          }),
+          params: {},
+        });
+        expect(response.status).toBe(200);
+        return browserAgentCommandClaimResponse.parse(await response.json());
+      },
+    };
+  }
+
+  it.each(["browser proof", "explicit recheck"])(
+    "binds a sign-in handoff to its member, device and proof scope through %s",
+    async (mode) => {
+      const { home, grant, next } = await setup();
+      await markChromeConnected(grant.grantId);
+      const chrome = await chromeHandoffEndpoints(grant);
+      const runId = parseShortcodeFor(
+        "run",
+        (await load(await admitProductCaptureResearch(ctx.db, grant)))
+          .shortcode,
+      );
+      const command = await next();
+      await reportBrowserCommandResult(ctx.db, grant, command.id, {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "login_required",
+        errorMessage: "Synthetic sign-in",
+      });
+      const action = {
+        runId,
+        action: "open_store",
+        deviceId: grant.grantId,
+      } as const;
+      const allowed = (
+        await readProductResearchActionAvailability(ctx.db, grant.member, [
+          runId,
+        ])
+      ).get(runId);
+      expect(allowed).toMatchObject({
+        handoff: { host: new URL(ORIGIN).hostname, deviceId: grant.grantId },
+        actions: [{ id: "open_store", runId }],
+      });
+      expect(allowed?.handoff).not.toHaveProperty("openUrl");
+      const partner = await partnerOf(home);
+      expect(
+        await requestProductResearchAction(
+          ctx.db,
+          partner.primary.member,
+          action,
+        ),
+      ).toEqual({ accepted: false });
+      const otherDevice = { ...grant, grantId: crypto.randomUUID() };
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, {
+          ...action,
+          deviceId: otherDevice.grantId,
+        }),
+      ).toEqual({ accepted: false });
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, action),
+      ).toEqual({ accepted: true });
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, action),
+      ).toEqual({ accepted: false });
+      expect(await claimProductResearchHandoff(ctx.db, otherDevice)).toBeNull();
+      const claimedAt = new Date();
+      const firstHandoff = await claimProductResearchHandoff(
+        ctx.db,
+        grant,
+        claimedAt,
+      );
+      expect(firstHandoff).toMatchObject({
+        openUrl: HISTORY,
+        allowedProofUrls: expect.arrayContaining([HISTORY]),
+      });
+      if (!firstHandoff) throw new Error("Missing synthetic Chrome handoff");
+      expect(await claimProductResearchHandoff(ctx.db, grant)).toBeNull();
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, action),
+      ).toEqual({ accepted: true });
+      const handoff = await claimProductResearchHandoff(ctx.db, grant);
+      if (!handoff) throw new Error("Missing reopened Chrome handoff");
+      expect(handoff.id).not.toBe(firstHandoff.id);
+      expect(await chrome.resume(firstHandoff.id, HISTORY)).toEqual({
+        accepted: false,
+      });
+      const proofAt = new Date(Date.now() + 10);
+      expect(
+        await resumeProductResearchHandoff(
+          ctx.db,
+          { ...partner.primary, unattended: true },
+          handoff.id,
+          HISTORY,
+          proofAt,
+        ),
+      ).toEqual({ accepted: false });
+      expect(
+        await resumeProductResearchHandoff(
+          ctx.db,
+          otherDevice,
+          handoff.id,
+          HISTORY,
+          proofAt,
+        ),
+      ).toEqual({ accepted: false });
+      expect(
+        await resumeProductResearchHandoff(
+          ctx.db,
+          grant,
+          handoff.id,
+          HISTORY + "?page=2",
+          proofAt,
+        ),
+      ).toEqual({ accepted: false });
+      expect(
+        await resumeProductResearchHandoff(
+          ctx.db,
+          grant,
+          handoff.id,
+          HISTORY,
+          new Date(proofAt.getTime() + 16 * 60_000),
+        ),
+      ).toEqual({ accepted: false });
+      expect(
+        (
+          await readProductResearchActionAvailability(ctx.db, grant.member, [
+            runId,
+          ])
+        ).get(runId)?.actions,
+      ).toEqual([
+        { id: "open_store", label: "Open store in Chrome", runId },
+        { id: "retry", label: "Check access again", runId },
+      ]);
+      const response =
+        mode === "browser proof"
+          ? await chrome.resume(handoff.id, HISTORY)
+          : await requestProductResearchAction(
+              ctx.db,
+              grant.member,
+              { runId, action: "retry" },
+              proofAt,
+            );
+      expect(response).toEqual({ accepted: true });
+      expect(
+        await resumeProductResearchHandoff(
+          ctx.db,
+          grant,
+          handoff.id,
+          HISTORY,
+          proofAt,
+        ),
+      ).toEqual({ accepted: false });
+      const { command: proof } = await chrome.interactivePoll(
+        mode === "explicit recheck",
+      );
+      if (!proof)
+        throw new Error("Interactive poll did not deliver account proof");
+      expect(proof.url).toBe(pageOf(KNOWN_ORDER));
+      expect(
+        productCaptureInput.parse((await load(proof.runShortcode)).input)
+          .loginProvedBy,
+      ).toBeUndefined();
+    },
+  );
+
+  async function stopAtRedirect(origin: string) {
+    const { grant, next, known, read, otherProduct, recordPublicResult } =
+      await setup();
+    await markChromeConnected(grant.grantId);
+    const runId = parseShortcodeFor(
+      "run",
+      (await load(await admitProductCaptureResearch(ctx.db, grant))).shortcode,
+    );
+    const command = await next();
+    expect(command.url).toBe(pageOf(KNOWN_ORDER));
+    await reportBrowserCommandResult(ctx.db, grant, command.id, {
+      outcome: "failed",
+      claimToken: command.claimToken,
+      errorCode: "host_changed",
+      errorMessage: "Synthetic redirect",
+      redirectOrigin: origin,
+    });
+    const action = {
+      runId,
+      action: "approve_site",
+      deviceId: grant.grantId,
+    } as const;
+    const allowed = (
+      await readProductResearchActionAvailability(ctx.db, grant.member, [runId])
+    ).get(runId);
+    return {
+      grant,
+      next,
+      runId,
+      command,
+      action,
+      allowed,
+      known,
+      read,
+      otherProduct,
+      recordPublicResult,
+    };
+  }
+
+  it("does not offer approval across unrelated stores", async () => {
+    const { grant, runId, action, allowed } = await stopAtRedirect(
+      "https://unrelated.example",
+    );
+    expect(allowed).toBeUndefined();
+    expect((await load(runId)).input).not.toHaveProperty("redirectOrigin");
+    expect(
+      await requestProductResearchAction(ctx.db, grant.member, action),
+    ).toEqual({ accepted: false });
+  });
+
+  it("offers approval for a verified same-store origin and keeps the requested path", async () => {
+    const {
+      grant,
+      next,
+      runId,
+      command,
+      action,
+      allowed,
+      known,
+      read,
+      otherProduct,
+      recordPublicResult,
+    } = await stopAtRedirect(SUBDOMAIN);
+    expect((await load(runId)).input).toMatchObject({
+      result: "unresolved",
+      redirectOrigin: SUBDOMAIN,
+    });
+    expect(allowed?.actions).toEqual([
+      { id: "approve_site", label: "Approve and open site", runId },
+    ]);
+    expect(
+      await requestProductResearchAction(ctx.db, grant.member, action),
+    ).toEqual({ accepted: true });
+    const claimedAt = new Date();
+    const handoff = await claimProductResearchHandoff(ctx.db, grant, claimedAt);
+    if (!handoff) throw new Error("Missing approval handoff");
+    expect(handoff).toMatchObject({
+      openUrl: SUBDOMAIN + "/history",
+      allowedProofUrls: expect.arrayContaining([
+        HISTORY,
+        SUBDOMAIN + "/history",
+      ]),
+    });
+    expect(
+      await resumeProductResearchHandoff(
+        ctx.db,
+        grant,
+        handoff.id,
+        SUBDOMAIN + "/history",
+        new Date(claimedAt.getTime() + 10),
+      ),
+    ).toEqual({ accepted: true });
+    const proof = await next();
+    const mappedOrder = SUBDOMAIN + new URL(command.url).pathname;
+    expect(proof.url).toBe(mappedOrder);
+    await read(proof, {
+      origin: SUBDOMAIN,
+      text: orderProof(KNOWN_ORDER, known.date!),
+    });
+    const history = await next();
+    expect(history.url).toBe(SUBDOMAIN + "/history");
+    await read(history, { origin: SUBDOMAIN, kind: "order_list" });
+    await recordPublicResult(otherProduct);
+    expect(await admitProductCaptureResearch(ctx.db, grant)).toBeTruthy();
+    expect((await next()).url).toBe(mappedOrder);
+    expect(
+      await requestProductResearchAction(ctx.db, grant.member, action),
+    ).toEqual({ accepted: false });
+  });
+
+  it.each([
+    ["denied_domain", "Chrome blocked a restricted page."],
+    [
+      "origin_not_approved",
+      "Chrome does not have permission to read the store site.",
+    ],
+  ] as const)(
+    "offers one authorized retry for %s",
+    async (errorCode, detail) => {
+      const { grant, next } = await setup();
+      await markChromeConnected(grant.grantId);
+      const runId = parseShortcodeFor(
+        "run",
+        (await load(await admitProductCaptureResearch(ctx.db, grant)))
+          .shortcode,
+      );
+      const command = await next();
+      await reportBrowserCommandResult(ctx.db, grant, command.id, {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode,
+        errorMessage: "Synthetic browser restriction",
+      });
+      const stopped = await load(runId);
+      expect(stopped).toMatchObject({
+        input: { result: "unresolved" },
+        dispatchError: detail,
+      });
+      expect(
+        (await readProductCaptureStatus(ctx.db, grant, runId))
+          ?.pendingIntervention,
+      ).toBeNull();
+      const availability = (
+        await readProductResearchActionAvailability(ctx.db, grant.member, [
+          runId,
+        ])
+      ).get(runId);
+      expect(availability).toEqual({
+        handoff: null,
+        actions: [{ id: "retry", label: "Retry store research", runId }],
+      });
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, {
+          runId,
+          action: "retry",
+        }),
+      ).toEqual({ accepted: true });
+      expect(
+        await requestProductResearchAction(ctx.db, grant.member, {
+          runId,
+          action: "retry",
+        }),
+      ).toEqual({ accepted: false });
+      const chrome = await chromeHandoffEndpoints(grant);
+      const { command: retried } = await chrome.interactivePoll();
+      if (!retried) throw new Error("Interactive poll did not deliver retry");
+      expect(retried.url).toBe(command.url);
+      expect((await load(retried.runShortcode)).input).toMatchObject({
+        retryOf: stopped.id,
+      });
+    },
+  );
+
+  it("issues one pending handoff across different Product rows at the same account", async () => {
+    const { grant, next, otherProduct, recordPublicResult } = await setup();
+    await markChromeConnected(grant.grantId);
+    const stop = async (origin: string) => {
+      const waiting = await load(
+        await admitProductCaptureResearch(ctx.db, grant),
+      );
+      const command = await next();
+      await reportBrowserCommandResult(ctx.db, grant, command.id, {
+        outcome: "failed",
+        claimToken: command.claimToken,
+        errorCode: "host_changed",
+        errorMessage: "Synthetic redirect",
+        redirectOrigin: origin,
+      });
+      return parseShortcodeFor("run", waiting.shortcode);
+    };
+    const one = await stop(SUBDOMAIN);
+    await recordPublicResult(otherProduct);
+    const two = await stop("https://accounts.store.example");
+    const act = (runId: typeof one) =>
+      requestProductResearchAction(ctx.db, grant.member, {
+        runId,
+        action: "approve_site",
+        deviceId: grant.grantId,
+      });
+    const responses = await Promise.all([act(one), act(two)]);
+    expect(responses.filter(({ accepted }) => accepted)).toHaveLength(1);
+    const held = responses[0]?.accepted ? two : one;
+    expect(
+      (
+        await readProductResearchActionAvailability(ctx.db, grant.member, [
+          held,
+        ])
+      ).has(held),
+    ).toBe(false);
+    expect(await claimProductResearchHandoff(ctx.db, grant)).not.toBeNull();
+    expect(await claimProductResearchHandoff(ctx.db, grant)).toBeNull();
+  });
+
   it("retries a timed-out sign-in continuation using the original store stop once", async () => {
     const { grant, next } = await setup();
     const stopped = await load(
@@ -877,6 +1312,7 @@ describe("Capture Product research from a member’s accepted order", () => {
   it("unblocks the store when a resumed unpaid order proves the login but has no listing", async () => {
     const { grant, itemOrder, next, read, otherProduct, recordPublicResult } =
       await setup(true);
+    await markChromeConnected(grant.grantId);
     const waiting = await load(
       await admitProductCaptureResearch(ctx.db, grant),
     );
@@ -890,18 +1326,24 @@ describe("Capture Product research from a member’s accepted order", () => {
     await recordPublicResult(otherProduct);
     expect(await admitProductCaptureResearch(ctx.db, grant)).toBeNull();
     expect(
-      await respondProductCaptureIntervention(
+      await requestProductResearchAction(ctx.db, grant.member, {
+        runId: parseShortcodeFor("run", waiting.shortcode),
+        action: "open_store",
+        deviceId: grant.grantId,
+      }),
+    ).toEqual({ accepted: true });
+    const claimedAt = new Date();
+    const handoff = await claimProductResearchHandoff(ctx.db, grant, claimedAt);
+    if (!handoff) throw new Error("Missing synthetic Chrome handoff");
+    expect(
+      await resumeProductResearchHandoff(
         ctx.db,
         grant,
-        waiting.shortcode,
-        {
-          interventionId: interrupted.id,
-          taskId: interrupted.id,
-          action: "continue",
-        },
-        true,
+        handoff.id,
+        handoff.openUrl,
+        new Date(claimedAt.getTime() + 10),
       ),
-    ).toMatchObject({ accepted: true });
+    ).toEqual({ accepted: true });
     const proof = await next();
     await read(proof, {
       origin: SUBDOMAIN,

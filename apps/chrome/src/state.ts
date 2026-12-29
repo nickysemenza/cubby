@@ -221,6 +221,7 @@ export async function prepareStorage() {
 export const SIGN_IN_TAB = "signInTab:";
 /** The Runs that wait for the member, see member-wait.ts. */
 export const MEMBER_WAITS = "memberWaits";
+export const RESEARCH_HANDOFFS = "researchHandoffs";
 /** The Runs and sites the member had a notice about. */
 export const NOTICED = "noticedWaits";
 const SESSION_RUN_KEYS = ["activeRuns", MEMBER_WAITS, NOTICED] as const;
@@ -228,6 +229,7 @@ const SESSION_RUN_KEYS = ["activeRuns", MEMBER_WAITS, NOTICED] as const;
 const SESSION_MEMBER_KEYS = [
   "evidenceHandoff",
   "runner",
+  RESEARCH_HANDOFFS,
   "passiveSent",
   ...SESSION_RUN_KEYS,
 ] as const;

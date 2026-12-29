@@ -166,13 +166,17 @@ package final class Navigator {
     package var macDestination: SidebarDestination {
         get {
             if section == .browse, let browseKey { return .entity(browseKey) }
+            if section == .activity, case .workResearch = paths[.activity]?.first { return .workResearch }
             return .section(section)
         }
         set {
             guard newValue != macDestination else { return }
             switch newValue {
+            case .workResearch:
+                openResearch()
             case .section(let section):
                 self.section = section
+                if section == .activity { paths[.activity] = [] }
                 if section == .browse {
                     browseKey = nil
                     selectedRecords[.browse] = nil
@@ -501,6 +505,8 @@ package final class Navigator {
             openDesignSystem(layer: layer)
         case .activity(let run):
             openActivity(run.map { .serverRun($0) })
+        case .workResearch(let entity):
+            openResearch(entity: entity)
         case .localActivity(let id):
             openActivity(.localActivity(id))
         case .cliAuth(let port, let nonce):
@@ -544,6 +550,15 @@ package final class Navigator {
             section = .dev
             paths[.dev] = [.designSystem(layer: layer)]
         #endif
+    }
+
+    package func openResearch(entity: EntityKey? = nil) {
+        #if os(iOS)
+            showsSearch = false
+        #endif
+        section = .activity
+        selectedActivity = nil
+        paths[.activity] = [.workResearch(entity: entity)]
     }
 
     /// Opens a `BackgroundActivity`'s destination: a server run deep-links into Activity's list, a
@@ -671,12 +686,14 @@ package struct RecordSelection: Hashable, Codable {
 package enum SidebarDestination: Hashable {
     case section(AppSection)
     case entity(EntityKey)
+    case workResearch
 
     /// The root that owns this destination, or nil for a device tool. A list no root claims (Runs)
     /// belongs to Records, whose chooser names every list.
     package var manifestRoot: SidebarManifest.Root? {
         switch self {
         case .section(let section): section.manifestRoot
+        case .workResearch: .work
         case .entity(let key):
             SidebarManifest.sections.lazy.flatMap(\.destinations).first { $0.entity == key }?.root
                 ?? .records

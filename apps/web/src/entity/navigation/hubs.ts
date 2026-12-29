@@ -104,6 +104,12 @@ export const HUBS: readonly Hub[] = [
     tabs: [
       { ...workTab, label: "Needs you", name: "Needs you" },
       {
+        to: "/work/research",
+        label: "Research",
+        name: "Research",
+        icon: QualityIcon,
+      },
+      {
         to: "/work/handled",
         label: "Changes",
         name: "Changes",

@@ -1,6 +1,7 @@
 import type { AgentConversationMessage } from "@cubby/schemas/agent-conversation";
 import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import { captureStopExplanation } from "@cubby/schemas/product-capture-research";
 import {
   hasImportRunReports,
   isStepRunPurpose,
@@ -427,6 +428,57 @@ export const RunWorkflow: DetailSlotComponent<"run"> = ({ record, place }) => {
   );
 };
 
+function RunFailureNotice({
+  run,
+  stateReason,
+}: {
+  run: RunDetail;
+  stateReason: string | null;
+}) {
+  const captureStop = run.captureStopCode;
+  const failureDetail = captureStop
+    ? captureStopExplanation[captureStop]
+    : run.dispatch.error;
+  const hasFailure = Boolean(run.failureCode || failureDetail);
+  const completedWithWarning = run.status === "completed";
+  if (!hasFailure) return null;
+  return (
+    <Alert
+      variant={completedWithWarning ? "warning" : "destructive"}
+      data-testid="run-failure-alert"
+      data-says-state-reason={
+        failureDetail != null && failureDetail === stateReason ? "" : undefined
+      }
+    >
+      {completedWithWarning ? (
+        <WarningIcon aria-hidden="true" />
+      ) : (
+        <ErrorIcon aria-hidden="true" />
+      )}
+      <AlertTitle>
+        {completedWithWarning
+          ? "Run completed with a warning"
+          : captureStop
+            ? "Chrome stopped reading"
+            : failureCodeTitle(run.failureCode)}
+      </AlertTitle>
+      {failureDetail ? (
+        <AlertDescription className="wrap-anywhere">
+          {failureDetail}
+          {captureStop && (
+            <>
+              {" "}
+              <code className="text-2xs">{captureStop}</code>
+            </>
+          )}
+        </AlertDescription>
+      ) : completedWithWarning && run.failureCode ? (
+        <AlertDescription>{failureCodeTitle(run.failureCode)}</AlertDescription>
+      ) : null}
+    </Alert>
+  );
+}
+
 function RunNeedsYou({
   record,
   run,
@@ -449,7 +501,6 @@ function RunNeedsYou({
   const recordStalled = Boolean(fieldValueOf(record.fields.stalled));
   const recordStateReason = fieldValueOf(record.fields.stateReason) ?? null;
   const recordWaitingOn = fieldValueOf(record.fields.waitingOn) ?? null;
-  const hasFailure = Boolean(run.failureCode || run.dispatch.error);
   const isStalled =
     health.verdict === "stalled" ||
     (health.verdict !== "ended" && recordStalled);
@@ -515,21 +566,7 @@ function RunNeedsYou({
           />
         ) : null}
 
-        {hasFailure ? (
-          <Alert
-            variant="destructive"
-            data-testid="run-failure-alert"
-            data-says-state-reason={saysStateReason(run.dispatch.error)}
-          >
-            <ErrorIcon aria-hidden="true" />
-            <AlertTitle>{failureCodeTitle(run.failureCode)}</AlertTitle>
-            {run.dispatch.error ? (
-              <AlertDescription className="wrap-anywhere">
-                {run.dispatch.error}
-              </AlertDescription>
-            ) : null}
-          </Alert>
-        ) : null}
+        <RunFailureNotice run={run} stateReason={recordStateReason} />
 
         {hasHoldOrStall ? (
           <Alert

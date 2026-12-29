@@ -1,8 +1,9 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { shortcodeEntities } from "@cubby/schemas/entity-roster";
 import type { ListGroupBy } from "@cubby/schemas/pagination";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
 import { useEffect, useState } from "react";
@@ -27,7 +28,7 @@ import { Picker } from "~/ui/forms/picker";
 import { CheckIcon } from "~/ui/icons/check.gen";
 import { ChevronDownIcon } from "~/ui/icons/chevron-down.gen";
 import { SavedViewIcon } from "~/ui/icons/saved-view.gen";
-import { Button } from "~/ui/primitives/button";
+import { Button, buttonVariants } from "~/ui/primitives/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -352,31 +353,48 @@ export function SavedViewTabs<TData extends RowData>({
   const activeView = views.find((view) =>
     isViewActive(view, columnFilters, view.sort ?? sorting),
   );
+  const researchEntity =
+    activeView?.id === "research-queue"
+      ? shortcodeEntities.find((candidate) => candidate === entity)
+      : undefined;
   return (
-    <ViewTabs
-      onRequestCounts={() => setCountsRequested(true)}
-      tabs={[
-        {
-          key: "all",
-          label: "All",
-          count: total,
-          active: activeView === undefined && columnFilters.length === 0,
-          onSelect: () => {
-            appliers.onApplyFilters([]);
-            appliers.onResetPage?.();
-          },
-        },
-        ...views.map((view) => ({
-          key: view.id,
-          label: view.label,
-          count: counts.get(view.id),
-          unresolvedCount: unresolvedCounts.get(view.id),
-          active: view === activeView,
-          onSelect: () => applyView(view, appliers),
-          description: view.description,
-        })),
-      ]}
-    />
+    <div className="flex flex-wrap items-center justify-between gap-x-2">
+      <div className="min-w-0 flex-auto">
+        <ViewTabs
+          onRequestCounts={() => setCountsRequested(true)}
+          tabs={[
+            {
+              key: "all",
+              label: "All",
+              count: total,
+              active: activeView === undefined && columnFilters.length === 0,
+              onSelect: () => {
+                appliers.onApplyFilters([]);
+                appliers.onResetPage?.();
+              },
+            },
+            ...views.map((view) => ({
+              key: view.id,
+              label: view.label,
+              count: counts.get(view.id),
+              unresolvedCount: unresolvedCounts.get(view.id),
+              active: view === activeView,
+              onSelect: () => applyView(view, appliers),
+              description: view.description,
+            })),
+          ]}
+        />
+      </div>
+      {researchEntity && (
+        <Link
+          to="/work/research"
+          search={{ entity: researchEntity }}
+          className={buttonVariants({ variant: "ghost", size: "sm" })}
+        >
+          Open in Work
+        </Link>
+      )}
+    </div>
   );
 }
 

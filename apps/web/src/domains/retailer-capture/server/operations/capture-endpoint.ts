@@ -50,6 +50,11 @@ import {
 } from "@cubby/schemas/browser-repair";
 import { runShortcode, type UserId } from "@cubby/schemas/identifiers";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
+import {
+  productResearchActionOut,
+  productResearchHandoffResumeInput,
+  type ProductResearchHandoff,
+} from "@cubby/schemas/product-capture-research";
 import { z } from "zod";
 
 import type { HttpRouteHandlers } from "~/lib/http/route-handler";
@@ -168,12 +173,21 @@ export type CaptureEndpointDeps = {
     skipImages?: boolean,
     productResearch?: boolean,
   ): Promise<BrowserAgentCommandClaimOut>;
+  claimResearchHandoff?(
+    grant: ActiveGrant,
+  ): Promise<ProductResearchHandoff | null>;
+  resumeResearchHandoff?(
+    grant: ActiveGrant,
+    id: string,
+    url: string,
+  ): Promise<{ accepted: boolean }>;
   /** Start a repair or Product research Run when this browser has nothing else. */
   admitPurchaseGap?(
     grant: ActiveGrant,
     productResearch?: boolean,
     productResearchCursor?: string,
   ): Promise<string | null | void>;
+  admitResearchResume?(grant: ActiveGrant): Promise<boolean>;
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
@@ -523,13 +537,13 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
   async function activeGrant(
     request: Request,
     headers: Headers,
-    options: { fresh?: boolean } = {},
+    options: { fresh?: boolean; autoRegister?: boolean } = {},
   ): Promise<
     { ok: true; grant: ActiveGrant } | { ok: false; refusal: Response }
   > {
     const found = await sessionInstanceLookup(request, headers, {
       fresh: options.fresh ?? true,
-      autoRegister: true,
+      autoRegister: options.autoRegister ?? true,
     });
     if (!found.ok) return found;
     const { lookup } = found;
@@ -801,6 +815,16 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           "Sync the approved Browser Companion grant first.",
           headers,
         );
+      if (
+        input?.researchHandoff &&
+        !evidence?.resumeParcel &&
+        isCaptureExtensionOrigin(request) &&
+        request.headers.get(BROWSER_GRANT_HEADER) === grant.grantId
+      ) {
+        const handoff = await deps.claimResearchHandoff?.(grant);
+        if (handoff)
+          return { command: null, pendingCount: 0, researchHandoff: handoff };
+      }
       const pending = (!evidence?.resumeParcel &&
         (await deps.claimAgentCommand?.(
           grant,
@@ -810,7 +834,26 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         command: null,
         pendingCount: 0,
       };
-      if (pending.command || !evidence || !deps.browserEvidence) return pending;
+      if (pending.command) return pending;
+      if (!evidence) {
+        if (
+          input?.researchHandoff &&
+          productResearch &&
+          skipImages &&
+          grant.unattended &&
+          (await deps.admitResearchResume?.(grant))
+        ) {
+          return (
+            (await deps.claimAgentCommand?.(
+              grant,
+              skipImages,
+              productResearch,
+            )) ?? pending
+          );
+        }
+        return pending;
+      }
+      if (!deps.browserEvidence) return pending;
       if (!chrome)
         return refuse(
           "origin_forbidden",
@@ -923,6 +966,50 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     },
   };
 
+  const researchHandoffResume: HttpRouteHandlers<
+    { id: string },
+    "POST" | "OPTIONS"
+  > = {
+    OPTIONS: preflight,
+    POST: async ({ request, params }) => {
+      const headers = corsHeaders(request);
+      if (
+        !isCaptureExtensionOrigin(request) ||
+        !request.headers.get(BROWSER_GRANT_HEADER)?.trim()
+      )
+        return refuse(
+          "origin_forbidden",
+          "Open the store in the approved Chrome device.",
+          headers,
+        );
+      const grant = await activeGrant(request, headers, {
+        autoRegister: false,
+      });
+      if (!grant.ok) return grant.refusal;
+      const id = z.uuid().safeParse(params.id);
+      if (!id.success)
+        return refuse("invalid_payload", "Invalid handoff ID.", headers);
+      const body = await parseBody(
+        request,
+        productResearchHandoffResumeInput,
+        headers,
+      );
+      if (!body.ok) return body.response;
+      return guarded(headers, async () => {
+        const result = await deps.resumeResearchHandoff?.(
+          grant.grant,
+          id.data,
+          body.value.url,
+        );
+        return json(
+          productResearchActionOut.parse(result ?? { accepted: false }),
+          200,
+          headers,
+        );
+      });
+    },
+  };
+
   /** `POST /api/capture/runs/$shortcode/intervention`: Side Panel sign-in/captcha handoff. */
   const runIntervention: HttpRouteHandlers<
     { shortcode: string },
@@ -996,6 +1083,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     investigate,
     runStatus,
     runIntervention,
+    researchHandoffResume,
     search,
     quickAction,
     commandsNext,

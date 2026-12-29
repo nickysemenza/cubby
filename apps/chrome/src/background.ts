@@ -15,6 +15,11 @@ import type {
   BridgeReply,
   ChromeBridgeStatus,
 } from "@cubby/schemas/values/browser-bridge";
+import {
+  checkResearchHandoff,
+  expireResearchHandoffs,
+  forgetResearchHandoff,
+} from "./research-handoff.ts";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import {
   bareUrl,
@@ -359,6 +364,7 @@ void ensureRunnerReady()
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
+    if (alarm.name === TASKS_ALARM) await expireResearchHandoffs();
     const state = await readState();
     if (alarm.name === CONFIG_ALARM) {
       // A host update can interrupt the port without restarting this worker.
@@ -747,6 +753,7 @@ async function onPageSettled(
   if (expectedUrl !== undefined && url !== expectedUrl) return null;
   const { runner } = await readSession();
   if (runner?.tabId === tabId || isEvidenceRunnerTab(tabId)) return null;
+  if (await checkResearchHandoff(tabId, url)) return null;
   await showWait(tabId);
 
   const isKnown = await refreshOfflineBadge(tabId, url);
@@ -998,6 +1005,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  void forgetResearchHandoff(tabId).catch(() => {});
   cancelSettling(tabId);
   tabGeneration.delete(tabId);
   manualSaveErrors.delete(tabId);

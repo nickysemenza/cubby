@@ -1,4 +1,5 @@
 import { financialReconciliationSummary } from "./financial-reconciliation";
+import { productResearchRedirectOrigin } from "./product-capture-research";
 import {
   BROWSER_COMMAND_MAX_IMAGES,
   BROWSER_COMMAND_MAX_LINKS,
@@ -402,6 +403,8 @@ export const browserAgentCommandResultInput = z.discriminatedUnion("outcome", [
     errorMessage: z.string().trim().min(1).max(1_000),
     /** Optional sanitized observed URL (origin + path only) for member recovery. */
     observedUrl: z.string().url().max(2_048).optional(),
+    /** A Product read stopped before inspecting an unfamiliar site. */
+    redirectOrigin: productResearchRedirectOrigin.optional(),
   }),
 ]);
 /** Chrome serializes unbranded keys. The endpoint validates them on receipt. */

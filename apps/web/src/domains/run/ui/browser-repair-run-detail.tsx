@@ -117,6 +117,16 @@ function derivedRunBadge(
   }
   const writes = browserState.repairWrites ?? [];
   const left = repairWritesLabel(writes, browserState.repairAsked?.length);
+  if (
+    run.status === "completed" &&
+    (run.dispatch?.error || run.failureCode || run.captureStopCode)
+  ) {
+    return {
+      label: left ? `${left} · Warning` : "Completed with warning",
+      variant: "warning",
+      working: false,
+    };
+  }
   const proposal = browserState.latestProposal;
   if (proposal) {
     if (proposal.status === "applied") {
@@ -164,14 +174,6 @@ function derivedRunBadge(
     return { label: done ?? nothing, variant, working: false };
   }
   if (run.status === "completed") {
-    if (run.dispatch?.error)
-      return {
-        label: [done, "Pi stopped before it finished"]
-          .filter(Boolean)
-          .join(" · "),
-        variant: "warning",
-        working: false,
-      };
     if (!done)
       return { label: "Completed", variant: "positive", working: false };
     const missing = browserState.stage === "completed" ? "" : " · No summary";

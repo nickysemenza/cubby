@@ -135,9 +135,14 @@ import { clipPurchaseOf, readOrderMemory } from "./known-order";
 import { phaseLog } from "./phase-log";
 import {
   admitProductCaptureResearch,
+  admitProductCaptureResume,
   readProductCaptureStatus,
   respondProductCaptureIntervention,
 } from "./product-capture-research";
+import {
+  claimProductResearchHandoff,
+  resumeProductResearchHandoff,
+} from "./product-capture-research-actions";
 import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
 import { savedOrderPage } from "./saved-order-page";
 import {
@@ -846,6 +851,9 @@ export function captureDepsForDatabase(
         input,
         chrome,
       )) ?? respondBrowserInterventionForGrant(db, grant, shortcode, input),
+    claimResearchHandoff: (grant) => claimProductResearchHandoff(db, grant),
+    resumeResearchHandoff: (grant, id, url) =>
+      resumeProductResearchHandoff(db, grant, id, url),
     search: async (grant, input) => {
       const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
       const trimmedQuery = input.query.trim();
@@ -1227,6 +1235,8 @@ export function captureDepsForDatabase(
         skipImages,
         productResearch,
       ),
+    admitResearchResume: (grant) =>
+      admitProductCaptureResume(db, grant).then(Boolean),
     admitPurchaseGap: async (grant, productResearch, cursor) => {
       const scan: Parameters<typeof admitProductCaptureResearch>[3] = {
         after: cursor ? parseEntityId("run", cursor) : null,

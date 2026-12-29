@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/data-quality";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySummary } from "@cubby/schemas/entity-summary";
+import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import { workExecutor } from "@cubby/schemas/work-queue";
 import { and, getTableColumns, sql, type SQL } from "drizzle-orm";
 
@@ -20,7 +21,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { purchase, expense } from "~/server/db/schema";
+import { purchase, expense, qualitySnapshot } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import {
   canWaitForEvidence,
@@ -108,6 +109,10 @@ const sharedCatalogDetails: Partial<
   vendor: ["vendor_display_image", "vendor_order_evidence_conflict"],
 };
 
+/** Household scores can include another member's private source or tender. */
+export const canShowResearchScore = (entity: ScoredEntity) =>
+  visibility[entity] === "shared" && !sharedCatalogDetails[entity];
+
 function qualityRouting(entity: ScoredEntity, id: SQL) {
   const authority = visibility[entity];
   if (authority === "shared")
@@ -154,6 +159,52 @@ function qualityRouting(entity: ScoredEntity, id: SQL) {
   return { owners };
 }
 
+function qualityRecordName(entity: ScoredEntity) {
+  const columns = getTableColumns(storedEntryFor(entity).table);
+  const label = entitySummary[entity].singular;
+  const name =
+    columns.name ??
+    columns.title ??
+    columns.displayLabel ??
+    columns.displayName ??
+    columns.merchant;
+  return entity === "vendorAccount"
+    ? vendorAccountLabelSql
+    : name
+      ? sql`coalesce(nullif(${name}::text,''),${label})`
+      : sql`${label}::text`;
+}
+
+/** History still needs this member's current record authority. */
+export function researchHistoryRecords(
+  party: LedgerPartyId,
+  entityFilter?: string,
+) {
+  const queries = scoredEntities
+    .filter((entity) => !entityFilter || entity === entityFilter)
+    .map((entity) => {
+      const { table, rulesVersion } = storedEntryFor(entity);
+      const id = sql`${table.id}`;
+      const { shared, owners } = qualityRouting(entity, id);
+      const visible = sql`${shared ?? false} OR
+        (cardinality(${owners}) > 0 AND (${party}::uuid = ALL(${owners})))`;
+      return sql`SELECT ${entity}::text AS entity, ${table.shortcode} AS id,
+        ${qualityRecordName(entity)} AS name, targets.last_attempt
+        FROM research_targets targets JOIN ${table} ON ${table.id} = targets."entityId"
+        WHERE targets.entity = ${entity} AND ${liveQualityRow(table)} AND (${visible})
+          AND EXISTS (SELECT FROM ${qualitySnapshot}
+            WHERE ${qualitySnapshot.entityId} = ${table.id}
+              AND ${qualitySnapshot.kind} = ${entity}
+              AND ${qualitySnapshot.rulesVersion} = ${rulesVersion})`;
+    });
+  return queries.length
+    ? sql`WITH ${sql.identifier(workAcceptedOrderOwners.name)}
+    AS MATERIALIZED (${workAcceptedOrderOwners.sql})
+    ${sql.join(queries, sql` UNION ALL `)}`
+    : sql`SELECT NULL::text AS entity, NULL::text AS id, NULL::text AS name,
+      NULL::timestamp AS last_attempt WHERE false`;
+}
+
 const productLinkCheck = (check: DataCheck) =>
   check === "expense_product_resolution" || check === "expense_quantity";
 const expenseHolds: NonNullable<WorkSource["assessmentHolds"]> = async (
@@ -194,14 +245,7 @@ export function qualityWorkSources(
     if (!checks.length && !parked.length) return [];
     const entry = storedEntryFor(entity);
     const { table } = entry;
-    const columns = getTableColumns(table);
     const label = entitySummary[entity].singular;
-    const name =
-      columns.name ??
-      columns.title ??
-      columns.displayLabel ??
-      columns.displayName ??
-      columns.merchant;
     const id = sql`${table.shortcode}`;
     const facts =
       entity === "expense" ||
@@ -228,12 +272,7 @@ export function qualityWorkSources(
     const fields = {
       entity,
       id,
-      name:
-        entity === "vendorAccount"
-          ? vendorAccountLabelSql
-          : name
-            ? sql`coalesce(nullif(${name}::text,''),${label})`
-            : sql`${label}::text`,
+      name: qualityRecordName(entity),
       ...qualityRouting(entity, sql`${table.id}`),
       amount: facts?.amount,
       date: facts?.date,

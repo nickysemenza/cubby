@@ -23,6 +23,7 @@ import Foundation
 /// - `cubby://ui` opens the Design System kitchen sink (`cubby://ui?layer=<name>` jumps to a layer).
 /// - `cubby://activity` opens Activity; `cubby://activity/<IPR-…|RUN-…>` opens that Image job or
 ///   Run beside it (both are catalog entities; the prefix chooses the detail).
+/// - `cubby://activity/research?entity=<kind>` opens Work Research, with an optional record type.
 /// - `cubby://activity/local/<id>` opens one running device-local activity.
 /// - `cubby://cli-auth?port=<port>&nonce=<nonce>` asks the app to hand its session to a waiting
 ///   `cubby auth login` loopback listener. The nonce authenticates that listener; the app
@@ -50,6 +51,7 @@ public enum CubbyLink: Sendable, Hashable {
     case dev
     case designSystem(layer: String?)
     case activity(run: String?)
+    case workResearch(entity: EntityKey?)
     case localActivity(String)
     case cliAuth(port: UInt16, nonce: String)
     case browserSettings
@@ -113,6 +115,17 @@ public enum CubbyLink: Sendable, Hashable {
             self = .designSystem(layer: layer)
         case ("activity", 0):
             self = .activity(run: nil)
+        case ("activity", 1) where segments[0] == "research":
+            let query = components.queryItems ?? []
+            guard components.fragment == nil else { return nil }
+            if query.isEmpty {
+                self = .workResearch(entity: nil)
+            } else {
+                guard query.count == 1, query[0].name == "entity",
+                    let name = query[0].value, let entity = EntityKey(rawValue: name)
+                else { return nil }
+                self = .workResearch(entity: entity)
+            }
         case ("activity", 1):
             guard let run = Self.activityRunID(segments[0]) else { return nil }
             self = .activity(run: run)
@@ -259,6 +272,10 @@ public enum CubbyLink: Sendable, Hashable {
         case .activity(let run):
             components.host = "activity"
             components.path = run.map { "/\($0)" } ?? ""
+        case .workResearch(let entity):
+            components.host = "activity"
+            components.path = "/research"
+            components.queryItems = entity.map { [URLQueryItem(name: "entity", value: $0.rawValue)] }
         case .localActivity(let id):
             components.host = "activity"
             components.path = "/local/\(id)"

@@ -2192,7 +2192,11 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
     const resumePolls = mock.callsTo("commands/next").slice(pollsBeforeResume);
     expect(resumePolls.length).toBeGreaterThanOrEqual(1);
     for (const call of resumePolls)
-      expect(call.body).toEqual({ skipImages: true, productResearch: true });
+      expect(call.body).toEqual({
+        skipImages: true,
+        productResearch: true,
+        researchHandoff: true,
+      });
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -4250,37 +4254,32 @@ test("query order numbers require a complete printed identifier", async ({
 
 const SIGN_IN = `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`;
 
-test("Product research requests fresh proof after the member signs in normally", async () => {
+test("Product research opens only an explicit handoff and resumes from its own tab", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
-  const run = "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"];
   const history = "https://shop.example.com/account/orders";
   const order = history + "/SYN-14";
+  const landing = "https://shop.example.com/account";
+  const challengeProof = history + "/SYN-16";
+  const id = crypto.randomUUID();
   try {
     mock.setConfig((config) => {
       config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
-    mock.runStatuses.set(run, {
-      runShortcode: run,
-      status: "completed",
-      stage: null,
-      summary: "Sign in to continue Product research.",
-      steps: [],
-      pendingIntervention: {
-        interventionId: "synthetic-wait",
-        taskId: "synthetic-wait",
-        kind: "sign_in",
-        prompt: "Sign in to continue Product research.",
-        openUrl: null,
-      },
-      runUrl: `/runs/${run}`,
-    });
-    await harness.serve(order, SIGN_IN);
+    await harness.serve(
+      order,
+      '<title>Sign in</title><main><h1>Enter your email</h1><input type="email"></main>',
+    );
+    await harness.serve(
+      challengeProof,
+      "<title>Just a moment</title><main>Please wait.</main>",
+    );
+    await harness.serve(landing, "<main><h1>Account</h1></main>");
     await harness.serve(
       history,
-      "<main><h1>Order history</h1><p>No orders yet.</p></main>",
+      '<main><h1>Order history</h1><p>No orders yet.</p><input hidden type="password"></main>',
     );
-    const popup = await connect(harness);
+    await connect(harness);
     queueRead(mock, order, "shop.example.com", {
       productResearch: true,
       productResearchHistory: history,
@@ -4289,28 +4288,129 @@ test("Product research requests fresh proof after the member signs in normally",
     if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
     await expect.poll(() => mock.results.length).toBe(1);
     expect(mock.results[0]).toMatchObject({ errorCode: "login_required" });
-    const pending = () => mock.callsTo(`runs/${run}/intervention`);
-    expect(pending()).toHaveLength(0);
-    const opened = popup.evaluate(
-      (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
-      order,
-    );
-    expect(await opened).toBe(true);
+    const pending = () => mock.callsTo(`research-handoffs/${id}/resume`);
     await expect
-      .poll(() => harness.context.pages().map((page) => page.url()))
-      .toContain(order);
-    const signedIn = harness.context
+      .poll(() => harness.context.pages().some((page) => page.url() === order))
+      .toBe(false);
+
+    mock.queueResearchHandoff({
+      id,
+      openUrl: order,
+      allowedProofUrls: [order, history, challengeProof],
+    });
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
+    await expect
+      .poll(() => harness.context.pages().some((page) => page.url() === order))
+      .toBe(true);
+    const handoff = harness.context
       .pages()
       .find((page) => page.url() === order);
-    if (!signedIn) throw new Error("The sign-in tab should be left open");
-    await signedIn.goto(history);
+    if (!handoff) throw new Error("Missing explicit handoff tab");
+    expect(await handoff.locator("input[type=email]").count()).toBe(1);
+
+    const otherTab = await harness.context.newPage();
+    await otherTab.goto(history);
+    await quiet(750);
+    expect(pending()).toHaveLength(0);
+
+    await handoff.goto(landing);
+    await quiet(750);
+    expect(pending()).toHaveLength(0);
+
+    await handoff.goto(challengeProof);
+    await quiet(750);
+    expect(pending()).toHaveLength(0);
+
+    await handoff.goto(history);
     await expect.poll(() => pending().length).toBe(1);
-    expect(pending()[0]?.body).toEqual({
-      action: "continue",
-      interventionId: "synthetic-wait",
-      taskId: "synthetic-wait",
+    expect(pending()[0]?.body).toEqual({ url: history });
+    await handoff.reload();
+    await quiet(750);
+    expect(pending()).toHaveLength(1);
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+for (const [label, destination] of [
+  [
+    "store subdomain",
+    "https://signin.shop.example.com/continue?session=synthetic",
+  ],
+  [
+    "external identity host",
+    "https://accounts.identity.example/continue?session=synthetic",
+  ],
+] as const) {
+  test(`Product research reports sign-in on a ${label}`, async () => {
+    const harness = await launch("consented");
+    const { mock } = harness;
+    const order = "https://shop.example.com/orders/SYN-17";
+    try {
+      mock.setConfig((config) => {
+        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      });
+      await harness.context.route(order, (route) =>
+        route.fulfill({ status: 302, headers: { location: destination } }),
+      );
+      await harness.serve(destination, SIGN_IN);
+      queueRead(mock, order, "shop.example.com", {
+        productResearch: true,
+        skipImages: true,
+      });
+      await connect(harness);
+      await expect.poll(() => mock.results.length).toBe(1);
+      expect(mock.results[0]).toMatchObject({
+        outcome: "failed",
+        errorCode: "login_required",
+      });
+      expect(mock.results[0]).not.toHaveProperty("redirectOrigin");
+      expect(mock.results[0]).not.toHaveProperty("observedUrl");
+      await expect
+        .poll(() =>
+          harness.context.pages().some((page) => page.url() === destination),
+        )
+        .toBe(false);
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}
+
+test("Product research reports only the HTTPS origin of an unfamiliar redirect", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const order = "https://shop.example.com/orders/SYN-15";
+  const destination =
+    "https://unknown.example/continue/private-path?session=synthetic";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
     });
-    expect(mock.callsTo("investigate")).toHaveLength(0);
+    await harness.context.route(order, (route) =>
+      route.fulfill({
+        status: 302,
+        headers: { location: destination },
+      }),
+    );
+    await harness.serve(destination, SIGN_IN);
+    queueRead(mock, order, "shop.example.com", {
+      productResearch: true,
+      skipImages: true,
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "failed",
+      errorCode: "host_changed",
+      redirectOrigin: "https://unknown.example",
+    });
+    expect(mock.results[0]).not.toHaveProperty("observedUrl");
+    await expect
+      .poll(() =>
+        harness.context.pages().some((page) => page.url() === destination),
+      )
+      .toBe(false);
   } finally {
     await harness.cleanup();
   }

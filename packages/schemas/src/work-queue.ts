@@ -8,10 +8,11 @@ import { dataCheck, dataQuality, dataException } from "./data-quality";
 import { displayImagesField } from "./display-images";
 import { shortcodeEntities } from "./generated/entity-roster.gen";
 import { entityRoster } from "./generated/entity-roster.gen";
-import { projectShortcode } from "./identifier-fields";
+import { projectShortcode, runShortcode } from "./identifier-fields";
 import { anyShortcodeSchema } from "./identifier-fields";
 import { nonEmptyTuple } from "./identifiers";
 import { ledgerPartyRefOut } from "./ledger-party-fields";
+import { productResearchActionInput } from "./product-capture-research";
 import {
   defineRelationList,
   relationGroupChoice,
@@ -332,6 +333,81 @@ export const workQueueInput = workQueueList.input.extend({
     ),
 });
 export type WorkQueueInput = z.input<typeof workQueueInput>;
+
+export const workResearchInput = z.strictObject({
+  view: z.enum(["open", "history"]).default("open"),
+  entity: z.enum(shortcodeEntities).optional(),
+  query: z.string().trim().max(200).optional(),
+  pageIndex: z.int().min(0).max(100_000).default(0),
+  pageSize: z.int().min(1).max(100).default(25),
+});
+
+const researchReason = z.object({
+  message: z.string(),
+  code: z.string(),
+});
+
+const workResearchRow = z.object({
+  entity: z.enum(shortcodeEntities),
+  id: anyShortcodeSchema(nonEmptyTuple(shortcodeEntities)),
+  name: z.string(),
+  score: z.int().min(0).max(100).nullable(),
+  status: z.enum(["open", "running", "waiting", "needs_member", "resolved"]),
+  automatic: z.enum([
+    "eligible",
+    "in_progress",
+    "waiting",
+    "member",
+    "unassessed",
+    "unavailable",
+  ]),
+  reason: researchReason,
+  moreCount: z.int().nonnegative(),
+  nextStep: z.string(),
+  gaps: z.array(researchReason.extend({ executor: workExecutor })),
+  attempts: z.array(
+    z.object({
+      runId: runShortcode,
+      status: z.string(),
+      at: z.iso.datetime(),
+      reason: researchReason.nullable(),
+    }),
+  ),
+  /** Additional attempts exist beyond the rows shown. */
+  moreAttempts: z.literal(true).optional(),
+  evidence: z.array(
+    z.object({
+      label: z.string(),
+      host: z.string(),
+      url: z.url({ protocol: /^https$/u }),
+    }),
+  ),
+  handoff: z
+    .object({
+      host: z.string(),
+      accountId: z.string(),
+      accountLabel: z.string(),
+      deviceId: z.uuid(),
+      deviceLabel: z.string(),
+    })
+    .nullable(),
+  actions: z.array(
+    z.object({
+      id: productResearchActionInput.shape.action,
+      label: z.string(),
+      runId: runShortcode,
+    }),
+  ),
+});
+
+export const workResearchOutput = z.object({
+  items: z.array(workResearchRow),
+  totalCount: z.int().nonnegative(),
+});
+
+export type WorkResearchInput = z.output<typeof workResearchInput>;
+export type WorkResearchRow = z.output<typeof workResearchRow>;
+export type WorkResearchOutput = z.output<typeof workResearchOutput>;
 
 const workCauseKey = z.string().min(1).max(512);
 const workCauseOrder = z.enum(["valuable", "oldest", "newest"]);

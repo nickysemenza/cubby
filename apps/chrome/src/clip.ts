@@ -186,12 +186,14 @@ export async function readBundleDocument(
     requestedPage,
     listingDomain,
     bindAddress,
+    stopOnChallenge,
   }: {
     mode?: BundleReadMode;
     documentId?: string | undefined;
     requestedPage?: string | undefined;
     listingDomain?: string | undefined;
-    bindAddress?: string | true;
+    bindAddress?: string | true | undefined;
+    stopOnChallenge?: boolean | undefined;
   } = {},
 ) {
   const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -213,6 +215,7 @@ export async function readBundleDocument(
       {
         ...bundleLimits(mode, jsonLdSchema, requestedPage, listingDomain),
         ...(bindAddress && { expectedDocumentUrl: tab.url }),
+        ...(stopOnChallenge && { stopOnChallenge }),
       },
     ],
   });
