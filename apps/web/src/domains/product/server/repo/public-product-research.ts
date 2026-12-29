@@ -431,6 +431,7 @@ export function publicProductResearchHost(
             id: productId,
             gtins: target.gtins,
             brand: target.brand,
+            trustedBrand: target.trustedBrand,
             model: target.model,
             name: target.name,
             size: target.size,

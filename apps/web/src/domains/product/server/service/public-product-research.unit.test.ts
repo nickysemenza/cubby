@@ -98,6 +98,7 @@ function fixture(
     id: "product-1",
     gtins: [gtin],
     brand: "Synthetic Brand" as string | null,
+    trustedBrand: "Synthetic Brand" as string | null,
     model: "MODEL-4" as string | null,
     name,
     size: "2 L",
@@ -206,6 +207,23 @@ describe("public Product research", () => {
     expect(ask).not.toHaveBeenCalled();
     expect(fetcher).toHaveBeenCalledTimes(1);
     await researchPublicProduct(service, call, ask);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("reads a trusted listing without sending an unsupported title to search", async () => {
+    const fetcher = vi.fn(async () => new Response(null, { status: 404 }));
+    const { target, service, ask } = fixture(fetcher);
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      name: "Imaginary Glimmer Kettle",
+      listingBindings: [boundListing],
+    });
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "no_safe_search_terms",
+    });
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
   });
@@ -474,7 +492,6 @@ describe("public Product research", () => {
   });
 
   it.each([
-    "Kettle (personalization Jane Example)",
     "Kettle — Order 123-456",
     "Kettle custom engraving",
     "Kettle $22.50",
@@ -505,21 +522,22 @@ describe("public Product research", () => {
     "Kettle 19.99USD",
     "Kettle ORD-AB12345",
   ];
-  const catalogFields = ["name", "brand", "model", "size", "color"] as const;
+  const catalogFields = ["brand", "model", "size", "color"] as const;
   it.each(
     catalogFields.flatMap((field) =>
       privateTerms.map((text) => [field, text] as const),
     ),
-  )("blocks private catalog %s before asking about %s", async (field, text) => {
-    const { service, ask, target, fetcher } = fixture();
+  )("never sends private text from catalog %s", async (field, text) => {
+    const { service, ask, target } = fixture();
     target[field] = text;
     target.unattended = true;
-    expect(await researchPublicProduct(service, call, ask)).toEqual({
-      status: "unverified",
-      reason: "no_safe_search_terms",
-    });
-    expect(ask).not.toHaveBeenCalled();
-    expect(fetcher).not.toHaveBeenCalled();
+    await researchPublicProduct(service, call, ask);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.not.stringContaining(text),
+      call.generation,
+    );
   });
 
   it.each(["Synthetic Road Helmet for Adults", "Synthetic Embroidered Hat"])(
@@ -530,6 +548,7 @@ describe("public Product research", () => {
         unattended: true,
         name: catalogName,
         brand: "St. Ives",
+        trustedBrand: "St. Ives",
         model: "AX-10",
         size: "10.25 in",
         color: "Ash Gray",

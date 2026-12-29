@@ -17,6 +17,7 @@ import {
   recordProductResearchEvidenceKey,
 } from "~/domains/product/server/repo/unattended-product-research";
 import { publicProductResearchService } from "~/domains/product/server/service/public-product-research";
+import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import {
   agentModelTurn,
   fenceDispatchOnDb,
@@ -196,6 +197,53 @@ describe("unattended public Product research", () => {
       ).resolves.toBeUndefined();
     },
   );
+
+  it("admits an unsupported title only to check its trusted direct listing", async () => {
+    const { home, good, stock } = await inventoryItem();
+    await stock({
+      ownershipMode: "explicit",
+      ownerLedgerPartyId: home.party.id,
+    });
+    await q()
+      .update(product)
+      .set({ name: "Imaginary Glimmer Kettle" })
+      .where(eq(product.id, good.id));
+    expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
+    const source = "synthetic-direct-catalog";
+    await q().insert(externalSource).values({
+      slug: source,
+      label: "Synthetic catalog",
+      vendorId: home.vendor.id,
+      issuer: true,
+    });
+    await q().insert(entityExternalId).values({
+      entityId: good.id,
+      entityKind: "product",
+      kind: "retailer_sku",
+      source,
+      externalId: "SYN-DIRECT-KETTLE",
+      url: "https://store.example/products/synthetic-direct-kettle",
+      isPrimary: true,
+    });
+    const started = await load(await admitPurchaseGap(ctx.db, home.primary));
+    const generation = started.dispatchEventId;
+    if (!generation) throw new Error("Expected the scheduled Run generation");
+    const fetcher = vi.fn(async () => new Response(null, { status: 404 }));
+    const ask = vi.fn();
+    const service = publicProductResearchService(
+      publicProductResearchHost(ctx.db, started.id, async () => {}),
+      { fetcher, browser: null, egress: null },
+    );
+    expect(
+      await researchPublicProduct(
+        service,
+        { generation, focus: "listing", callId: "synthetic-direct" },
+        ask,
+      ),
+    ).toEqual({ status: "unverified", reason: "no_safe_search_terms" });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+  });
 
   it.each([
     "unattributed catalog",
@@ -394,7 +442,7 @@ describe("unattended public Product research", () => {
         .update(product)
         .set({ model: "AX-10" })
         .where(eq(product.id, good.id));
-      await recordProductResearchEvidenceKey(tx, good.id);
+      await recordProductResearchEvidenceKey(tx, good.id, home.primary.member);
     });
     expect(
       await nextUnattendedProductResearch(ctx.db, home.primary.member, good.id),
@@ -533,6 +581,7 @@ describe("unattended public Product research", () => {
       orderId: string,
       url: string,
       owner = home.party.id,
+      unbound = false,
     ) {
       const order = await home.order(orderId);
       const line = await insert(ctx.db, "expense", {
@@ -545,7 +594,13 @@ describe("unattended public Product research", () => {
         costType: "materials",
         trade: "other",
       });
-      await q()
+      const binding = {
+        lineIndex: 0,
+        stableLineId: "synthetic-kettle-line",
+        productId: good.id,
+        legacyExpenseId: line.id,
+      };
+      const [saved] = await q()
         .insert(sourceOrderObservation)
         .values({
           ledgerPartyId: owner,
@@ -556,14 +611,8 @@ describe("unattended public Product research", () => {
           sourceExternalKey: orderId,
           checksum: await sha256Hex(orderId),
           contentFingerprint: await sha256Hex(`receipt:${orderId}`),
-          productBindings: [
-            {
-              lineIndex: 0,
-              stableLineId: "synthetic-kettle-line",
-              productId: good.id,
-              legacyExpenseId: line.id,
-            },
-          ],
+          createdAt: new Date("2025-01-01T00:00:00Z"),
+          productBindings: unbound ? [] : [binding],
           extraction: {
             status: "ready",
             candidate: {
@@ -585,7 +634,10 @@ describe("unattended public Product research", () => {
               payments: [],
             },
           },
-        });
+        })
+        .returning({ id: sourceOrderObservation.id });
+      if (!saved) throw new Error("Expected the synthetic observation");
+      return { id: saved.id, binding };
     }
 
     const url =
@@ -600,11 +652,37 @@ describe("unattended public Product research", () => {
     );
     expect(JSON.stringify(refreshed.input)).not.toContain(url);
     await complete(refreshed.id);
+    const historical = await acceptLine(
+      "SYN-ACCEPTED-CHANGED",
+      url.replace("357", "358"),
+      home.party.id,
+      true,
+    );
+    await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .update(product)
+        .set({ model: "AX-10" })
+        .where(eq(product.id, good.id));
+      await recordProductResearchEvidenceKey(tx, good.id, home.primary.member);
+    });
     await acceptLine("SYN-ACCEPTED-REPEAT", url);
     expect(await admit()).toBeNull();
-    await acceptLine("SYN-ACCEPTED-CHANGED", url.replace("357", "358"));
+    await q()
+      .update(sourceOrderObservation)
+      .set({ productBindings: [historical.binding] })
+      .where(eq(sourceOrderObservation.id, historical.id));
     const newVariant = await load(await admit());
     expect(newVariant.clientKey).not.toBe(refreshed.clientKey);
+    await complete(newVariant.id);
+    // An undo consumes the restored catalog revision with both listings.
+    await withTransaction(ctx.db, async (tx) => {
+      await tx
+        .update(product)
+        .set({ model: null })
+        .where(eq(product.id, good.id));
+      await recordProductResearchEvidenceKey(tx, good.id, home.primary.member);
+    });
+    expect(await admit()).toBeNull();
   });
 
   it.each([

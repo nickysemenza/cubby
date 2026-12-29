@@ -15,8 +15,9 @@ const call = {
 
 describe("public catalog search terms", () => {
   it("keeps packaging, color and weight but rejects free text between them", () => {
-    const name = "Powder - Pale Blue / Refill / 500g";
-    expect(cleanPublicProductTerms({ name })).toEqual({ name });
+    const name = "PETG Matte - Pale Blue / Refill / 500g";
+    const color = "Pale Blue";
+    expect(cleanPublicProductTerms({ name, color })).toEqual({ name, color });
     expect(
       cleanPublicProductTerms({ name: name.replace("Refill", "Refill Jamie") }),
     ).toBeNull();
@@ -31,6 +32,9 @@ describe("public catalog search terms", () => {
     "Example Person Mug",
     "Plaque - Example Person",
     "Poster P.O. Box 1234",
+    "Canvas Tote Printed With Example Person",
+    "Canvas Tote 123 N. Example St",
+    "Dog Tag Example 000/000/0000",
   ])("holds synthetic title %s before reserving or sending", async (name) => {
     const insert = vi.fn();
     const ask = vi.fn();
@@ -62,7 +66,11 @@ describe("public catalog search terms", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
-  it("rejects a synthetic address that reaches dispatch in reserved terms", async () => {
+  it.each([
+    "Poster - PO Box 1234",
+    "Canvas Tote Printed With Example Person",
+    "Dog Tag Example 000/000/0000",
+  ])("rejects unproved reserved terms before dispatch", async (name) => {
     const ask = vi.fn();
     const verify = vi.fn();
     expect(
@@ -71,7 +79,7 @@ describe("public catalog search terms", () => {
           reserve: async () => ({
             kind: "reserved",
             revision: "synthetic-revision",
-            terms: { name: "Poster - PO Box 1234" },
+            terms: { name },
           }),
           verify,
         },
@@ -92,7 +100,7 @@ describe("public catalog search terms", () => {
       size: "16 oz",
     } satisfies PublicProductTerms;
     const terms = { name: raw.name, brand: raw.brand, size: raw.size };
-    expect(cleanPublicProductTerms(raw)).toEqual(terms);
+    expect(cleanPublicProductTerms(raw, raw.brand)).toEqual(terms);
     const ask = vi.fn(async () => ({
       text: '{"answer":"not found","sources":[]}',
     }));
@@ -102,6 +110,7 @@ describe("public catalog search terms", () => {
           kind: "reserved",
           revision: "synthetic-revision",
           terms: raw,
+          trustedBrand: raw.brand,
         }),
         verify: async () => ({
           status: "unverified",
@@ -116,5 +125,20 @@ describe("public catalog search terms", () => {
       expect.stringContaining(JSON.stringify(terms)),
       call.generation,
     );
+  });
+
+  it("does not use an arbitrary brand to authorize unfamiliar title words", () => {
+    expect(
+      cleanPublicProductTerms({
+        name: "Example Person Canvas Tote",
+        brand: "Example Person",
+      }),
+    ).toEqual({ name: "Canvas Tote" });
+    expect(
+      cleanPublicProductTerms({ name: "Canvas Tote", brand: "Example Person" }),
+    ).toEqual({ name: "Canvas Tote" });
+    expect(
+      cleanPublicProductTerms({ name: "Dog Tag", size: "000/000/0000" }),
+    ).toEqual({ name: "Dog Tag" });
   });
 });

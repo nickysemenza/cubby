@@ -63,7 +63,10 @@ import {
   ownedInventoryProducts,
   possiblePublicResearchInventory,
   readAcceptedProductListingEvidence,
+  readPublicProductListingBindings,
+  trustedPublicCatalogBrand,
 } from "./public-product-listing-bindings";
+import { publicProductListingUrl } from "./public-product-listing-source";
 
 export const PRODUCT_RESEARCH_PREFIX = "product-research:";
 const RESEARCH_WRITE_PREFIX = "product-research-write:";
@@ -73,11 +76,14 @@ type Candidate = {
   shortcode: string;
   name: string;
   brand: string | null;
+  brandWebsite: string | null;
+  brandKind: string | null;
   model: string | null;
   size: string | null;
   color: string | null;
   baseKey: string;
   ownsPurchase: boolean;
+  hasGtin: boolean;
 };
 
 const PAGE_SIZE = 32;
@@ -181,7 +187,6 @@ async function receiptEvidence(
       vendorId: browserProductEvidence.vendorId,
       url: browserProductEvidence.url,
       sku: browserProductEvidence.sku,
-      observedAt: browserProductEvidence.observedAt,
     })
     .from(browserProductEvidence)
     .where(
@@ -194,11 +199,41 @@ async function receiptEvidence(
   return groupBy(rows, (row) => row.productId);
 }
 
+type ListingIdentity = readonly [string, string | null, string | null];
+
+function materialListingIdentities(
+  evidence: readonly CatalogListing[],
+  rows: readonly { vendorId: string; url: string | null; sku: string | null }[],
+) {
+  const unique = new Map<string, ListingIdentity>();
+  for (const { vendorId, url, sku } of rows) {
+    if (
+      url &&
+      evidence.some(
+        (identifier) =>
+          identifier.url === url && (sku === null || sku === identifier.code),
+      )
+    )
+      continue;
+    const identity = [vendorId, url, sku] as const;
+    unique.set(JSON.stringify(identity), identity);
+  }
+  return [...unique.entries()].sort(([left], [right]) =>
+    left < right ? -1 : 1,
+  );
+}
+
+const markerPayload = z.object({ listingHashes: z.array(z.string()) });
+const listingHashes = (
+  listings: ReturnType<typeof materialListingIdentities>,
+) => Promise.all(listings.map(([serialized]) => sha256Hex(serialized)));
+
 /** A Product fact writer consumes the identity it just produced. This must
  * commit with the fact so the scheduler never sees it as new outside evidence. */
 export async function recordProductResearchEvidenceKey(
   tx: DrizzleTransaction,
   productId: ProductId,
+  member: CaptureMember,
 ): Promise<void> {
   const [target] = await tx
     .select({ baseKey: baseResearchEvidenceKey() })
@@ -206,18 +241,34 @@ export async function recordProductResearchEvidenceKey(
     .leftJoin(vendor, liveBrand)
     .where(and(eq(product.id, productId), notDeleted(product)));
   if (!target) return;
-  const catalog = await catalogEvidence(databaseForTransaction(tx), [
-    productId,
+  const database = databaseForTransaction(tx);
+  const [catalog, receipts, accepted] = await Promise.all([
+    catalogEvidence(database, [productId]),
+    receiptEvidence(database, member.ledgerPartyId, [productId]),
+    readAcceptedProductListingEvidence(database, member, [productId]),
   ]);
+  const evidence = catalog[productId] ?? [];
+  const hashes = await listingHashes(
+    materialListingIdentities(evidence, [
+      ...(receipts[productId] ?? []),
+      ...(accepted[productId] ?? []),
+    ]),
+  );
   const key =
-    RESEARCH_WRITE_PREFIX +
-    (await catalogKey(target.baseKey, catalog[productId] ?? []));
+    RESEARCH_WRITE_PREFIX + (await catalogKey(target.baseKey, evidence));
   await tx
     .insert(observabilitySnapshot)
-    .values({ key, payload: {}, computedAt: sql`clock_timestamp()` })
+    .values({ key, payload: { listingHashes: hashes } })
     .onConflictDoUpdate({
       target: observabilitySnapshot.key,
-      set: { computedAt: sql`clock_timestamp()` },
+      set: {
+        computedAt: sql`clock_timestamp()`,
+        payload: sql`jsonb_build_object('listingHashes', (
+          SELECT COALESCE(jsonb_agg(DISTINCT entry ORDER BY entry), '[]'::jsonb)
+          FROM jsonb_array_elements(COALESCE(${observabilitySnapshot.payload}->'listingHashes', '[]'::jsonb)
+            || (excluded.payload->'listingHashes')) hash(entry)
+        ))`,
+      },
     });
 }
 
@@ -230,8 +281,13 @@ function candidateRows(
   return repositoryQueries(db).execute<Candidate>(sql`
     SELECT ${product.id} AS id, ${product.shortcode} AS shortcode,
       ${product.name} AS name, ${vendor.name} AS brand, ${product.model} AS model,
+      ${vendor.website} AS "brandWebsite", ${vendor.kind} AS "brandKind",
       ${product.size} AS size, ${product.color} AS color, ${baseKey} AS "baseKey",
-      acquisition.owned AS "ownsPurchase"
+      acquisition.owned AS "ownsPurchase",
+      EXISTS(SELECT FROM ${entityExternalId} x
+        WHERE x."entityId" = ${product.id} AND x."entityKind" = ${productKind}
+          AND (x.kind = ${GTIN_KIND} OR x.source = ${GTIN_SOURCE}) AND ${notDeleted("x")}
+      ) AS "hasGtin"
     FROM ${product}
     LEFT JOIN ${vendor} ON ${liveBrand}
     LEFT JOIN "QualitySnapshot" quality
@@ -254,7 +310,6 @@ function candidateRows(
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
       AND ${after ? sql`${product.id} > ${after}` : sql`true`}
       AND NOT (${catalogResearchDoesNotApply(product)})
-      AND char_length(${product.name}) <= 120
       AND (acquisition.owned OR EXISTS (
         SELECT FROM ${inventoryEntry}
         WHERE ${inventoryEntry.productId} = ${product.id}
@@ -309,14 +364,13 @@ async function firstEligibleCandidate(
   rows: readonly Candidate[],
   allowSpent: boolean,
 ) {
-  const publicTerms = rows.filter((row) => cleanPublicProductTerms(row));
   const inventory = await ownedInventoryProducts(
     db,
     member,
-    publicTerms.filter(({ ownsPurchase }) => !ownsPurchase).map(({ id }) => id),
+    rows.filter(({ ownsPurchase }) => !ownsPurchase).map(({ id }) => id),
     allowSpent,
   );
-  const safe = publicTerms.filter(
+  const safe = rows.filter(
     ({ ownsPurchase, id }) => ownsPurchase || inventory.has(id),
   );
   if (!safe.length) return null;
@@ -331,57 +385,49 @@ async function firstEligibleCandidate(
     ),
   ]);
   const candidates = await Promise.all(
-    safe.map(async ({ baseKey, id, shortcode }) => {
+    safe.map(async (row) => {
+      const { baseKey, id, shortcode } = row;
       const evidence = catalog[id] ?? [];
       const key = await catalogKey(baseKey, evidence);
-      const listings = new Map<
-        string,
-        {
-          identity: readonly [string, string | null, string | null];
-          observedAt: Date;
-        }
-      >();
-      for (const { vendorId, url, sku, observedAt } of [
+      const listings = materialListingIdentities(evidence, [
         ...(receipts[id] ?? []),
         ...(accepted[id] ?? []),
-      ]) {
-        if (
-          url &&
-          evidence.some(
-            (identifier) =>
-              identifier.url === url &&
-              (sku === null || sku === identifier.code),
-          )
-        )
-          continue;
-        const identity = [vendorId, url, sku] as const;
-        const listing = JSON.stringify(identity);
-        const first = listings.get(listing);
-        if (!first || observedAt < first.observedAt)
-          listings.set(listing, { identity, observedAt });
-      }
+      ]);
+      const terms = cleanPublicProductTerms(
+        row,
+        trustedPublicCatalogBrand({
+          name: row.brand,
+          website: row.brandWebsite,
+          kind: row.brandKind,
+        }),
+      );
+      const directListing =
+        !row.hasGtin &&
+        ((accepted[id] ?? []).some(({ url }) => url !== null) ||
+          evidence.some(({ url }) => url && publicProductListingUrl(url)));
+      if (!terms && !directListing) return null;
       return {
         candidate: {
           id,
           shortcode,
           clientKey: await extendKey(
             key,
-            [...listings.keys()]
-              .sort()
-              .map((listing) => listings.get(listing)!.identity),
+            listings.map(([, identity]) => identity),
           ),
         },
         markerKey: RESEARCH_WRITE_PREFIX + key,
         listings,
+        needsDirectListing: !terms,
       };
     }),
-  );
+  ).then((entries) => entries.filter((entry) => entry !== null));
+  if (!candidates.length) return null;
   const q = repositoryQueries(db);
   const [markers, spent] = await Promise.all([
     q
       .select({
         key: observabilitySnapshot.key,
-        at: observabilitySnapshot.computedAt,
+        payload: observabilitySnapshot.payload,
       })
       .from(observabilitySnapshot)
       .where(
@@ -403,18 +449,40 @@ async function firstEligibleCandidate(
             ),
           ),
   ]);
-  const writtenAt = new Map(markers.map(({ key, at }) => [key, at]));
-  const spentKeys = new Set(spent.map(({ key }) => key));
-  return (
-    candidates.find(({ candidate, markerKey, listings }) => {
-      const written = writtenAt.get(markerKey);
-      return (
-        !spentKeys.has(candidate.clientKey) &&
-        (!written ||
-          [...listings.values()].some(({ observedAt }) => observedAt > written))
-      );
-    })?.candidate ?? null
+  const writtenListings = new Map(
+    markers.map(
+      ({ key, payload }) =>
+        [
+          key,
+          new Set(markerPayload.safeParse(payload).data?.listingHashes ?? []),
+        ] as const,
+    ),
   );
+  const spentKeys = new Set(spent.map(({ key }) => key));
+  for (const {
+    candidate,
+    markerKey,
+    listings,
+    needsDirectListing,
+  } of candidates) {
+    if (spentKeys.has(candidate.clientKey)) continue;
+    const written = writtenListings.get(markerKey);
+    if (
+      written &&
+      !(await listingHashes(listings)).some((hash) => !written.has(hash))
+    )
+      continue;
+    if (
+      allowSpent &&
+      needsDirectListing &&
+      !(await readPublicProductListingBindings(db, member, candidate.id)).some(
+        ({ url }) => url !== null,
+      )
+    )
+      continue;
+    return candidate;
+  }
+  return null;
 }
 
 export async function nextUnattendedProductResearch(

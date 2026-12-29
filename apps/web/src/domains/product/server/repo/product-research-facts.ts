@@ -61,6 +61,7 @@ import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 
 import { updateProduct, type ProductRepoUpdateData } from "./crud";
 import { lockProductIdentifierParents } from "./identifier-locks";
+import { trustedPublicCatalogBrand } from "./public-product-listing-bindings";
 import { repairProductUsesDigest } from "./repair-dependencies";
 import { recordProductResearchEvidenceKey } from "./unattended-product-research";
 
@@ -239,7 +240,11 @@ export async function lockProductResearchTarget(
   ]);
   const [brand] = row.brandId
     ? await tx
-        .select({ name: vendor.name })
+        .select({
+          name: vendor.name,
+          website: vendor.website,
+          kind: vendor.kind,
+        })
         .from(vendor)
         .where(and(eq(vendor.id, row.brandId), notDeleted(vendor)))
         .for("share")
@@ -287,6 +292,7 @@ export async function lockProductResearchTarget(
   return {
     ...row,
     brand: brand?.name ?? null,
+    trustedBrand: brand ? trustedPublicCatalogBrand(brand) : null,
     gtins,
     identifiers,
     assignments,
@@ -811,7 +817,8 @@ export async function applyProductResearchFacts(
         throw error;
     }
   }
-  if (saved.length) await recordProductResearchEvidenceKey(tx, target.id);
+  if (saved.length)
+    await recordProductResearchEvidenceKey(tx, target.id, input.member);
   return saved;
 }
 
@@ -958,7 +965,10 @@ export async function undoProductResearchFact(
         },
         "none",
       );
-      await recordProductResearchEvidenceKey(tx, target.id);
+      await recordProductResearchEvidenceKey(tx, target.id, {
+        userId: actor.userId,
+        ledgerPartyId: member.id,
+      });
       return { replayed: false };
     }),
   );

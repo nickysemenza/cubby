@@ -8,12 +8,14 @@ import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
 import { vendorDomainsOf } from "~/domains/retailer-capture/server/policy/browser-policy";
+import { registrableDomain } from "~/domains/retailer-capture/server/policy/domain-scope";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
 import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import type { Database } from "~/server/db";
@@ -32,6 +34,7 @@ import {
   purchase,
   vendor,
 } from "~/server/db/schema";
+import { validateExternalHttpUrl } from "~/server/external-fetch";
 
 import {
   publicProductListingUrl,
@@ -39,6 +42,30 @@ import {
 } from "./public-product-listing-source";
 
 const maxBindings = 64;
+
+/** A maker label may leave Cubby only when the linked business Vendor's
+ * public site independently matches its identity. */
+export function trustedPublicCatalogBrand(brand: {
+  name: string | null;
+  kind: string | null;
+  website: string | null;
+}): string | null {
+  const site = brand.website && verifiedPageUrl(brand.website);
+  if (brand.kind !== "business" || !brand.name || !site) return null;
+  try {
+    const domain = registrableDomain(validateExternalHttpUrl(site).hostname);
+    const key = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/gu, "");
+    const label = domain?.split(".")[0];
+    return label &&
+      /[a-z]/u.test(label) &&
+      key(label).length >= 2 &&
+      key(label) === key(brand.name)
+      ? brand.name
+      : null;
+  } catch {
+    return null;
+  }
+}
 
 const { explicit, inherit } = inventoryOwnershipMode.enum;
 
@@ -114,7 +141,6 @@ type BindingRow = Parameters<typeof vendorDomainsOf>[0] & {
   origin: "line" | "browser" | "catalog";
   productId: ProductId;
   vendorId: VendorId | null;
-  observedAt: Date | string | null;
   lineName: string | null;
   url: string | null;
   sku: string | null;
@@ -142,8 +168,7 @@ function acceptedListingRows(member: CaptureMember) {
     (id) => sql`${id} IN (SELECT owned.id FROM owned)`,
   );
   return sql`
-    SELECT ${"line"}::text AS origin, owned."productId", owned."vendorId",
-      min(obs."createdAt") AT TIME ZONE 'UTC' AS "observedAt",
+    SELECT DISTINCT ${"line"}::text AS origin, owned."productId", owned."vendorId",
       ${vendor.website}, ${vendor.browserDomains},
       entry->>'title' AS "lineName", entry->>'productUrl' AS url,
       entry->>'sku' AS sku, issuer.slug AS issuer,
@@ -163,8 +188,6 @@ function acceptedListingRows(member: CaptureMember) {
     LEFT JOIN "ExternalSource" issuer ON issuer."vendorId" = ${vendor.id} AND issuer.issuer
     CROSS JOIN LATERAL (SELECT line.extraction #> ARRAY[${"candidate"}::text,${"lines"}::text,line."lineIndex"::text] AS entry) item
     WHERE entry->>'title' IS NOT NULL
-    GROUP BY owned."productId", owned."vendorId", ${vendor.website}, ${vendor.browserDomains},
-      entry->>'title', entry->>'productUrl', entry->>'sku', issuer.slug
   `;
 }
 
@@ -180,7 +203,6 @@ type AcceptedListingEvidence = {
   vendorId: VendorId;
   url: string | null;
   sku: string | null;
-  observedAt: Date;
 };
 
 /** Hashable listing evidence from the same accepted lines the verifier reads.
@@ -209,18 +231,13 @@ export async function readAcceptedProductListingEvidence(
     if (bindings.length > maxBindings) continue;
     evidence[id] = bindings.flatMap((row) => {
       const { url, domains } = readListingUrl(row, row.url);
-      if (
-        !row.vendorId ||
-        !row.observedAt ||
-        (!url && !(row.sku && row.issuer && domains.length))
-      )
+      if (!row.vendorId || (!url && !(row.sku && row.issuer && domains.length)))
         return [];
       return [
         {
           vendorId: row.vendorId,
           url: url?.href ?? null,
           sku: row.sku,
-          observedAt: new Date(row.observedAt),
         },
       ];
     });
@@ -244,7 +261,6 @@ export async function readPublicProductListingBindings(
     WITH owned AS (${ownedProductPurchases(member, [productId])}),
     accepted AS (${acceptedListingRows(member)}), bound AS (
       SELECT ${"browser"}::text AS origin, evidence."productId", evidence."vendorId",
-        evidence."observedAt" AT TIME ZONE 'UTC',
         ${vendor.website}, ${vendor.browserDomains},
         NULL::text AS "lineName", evidence.url, evidence.sku, issuer.slug AS issuer,
         NULL::text AS "externalId", NULL::text AS source, NULL::text AS kind
@@ -255,7 +271,7 @@ export async function readPublicProductListingBindings(
         AND evidence."ledgerPartyId" = ${member.ledgerPartyId}
         AND EXISTS (SELECT FROM owned WHERE owned."vendorId" = evidence."vendorId")
       UNION ALL
-      SELECT ${"catalog"}::text, id."entityId", source."vendorId", NULL::timestamptz,
+      SELECT ${"catalog"}::text, id."entityId", source."vendorId",
         ${vendor.website}, ${vendor.browserDomains},
         NULL, id.url, NULL, CASE WHEN source.issuer THEN source.slug END,
         id."externalId", id.source, id.kind

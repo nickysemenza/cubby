@@ -26,7 +26,7 @@ export interface ProductResearchService {
   ): Promise<
     | ({ kind: "reserved"; revision: string } & (
         | { gtin: string }
-        | { terms: PublicProductTerms }
+        | { terms: PublicProductTerms; trustedBrand?: string }
       ))
     | { kind: "settled"; result: ProductResearchResult }
   >;
@@ -62,7 +62,9 @@ export async function researchPublicProduct(
       : "Find a product page with the model, package size and unit count.";
   const gtin = "gtin" in reservation ? normalizeGtin(reservation.gtin) : null;
   const terms =
-    "terms" in reservation ? cleanPublicProductTerms(reservation.terms) : null;
+    "terms" in reservation
+      ? cleanPublicProductTerms(reservation.terms, reservation.trustedBrand)
+      : null;
   // The host projects these fields from the catalog. The model can choose a
   // focus, but it cannot supply terms, a prompt, or any part of the transcript.
   if (!gtin && !terms)

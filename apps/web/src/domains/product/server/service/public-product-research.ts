@@ -33,6 +33,7 @@ type ResearchTarget = {
   /** Live registered product GTINs, read by the host from the catalog. */
   gtins: readonly string[];
   brand: string | null;
+  trustedBrand?: string | null;
   model: string | null;
   name?: string;
   size?: string | null;
@@ -117,17 +118,19 @@ async function exactTarget(target: ResearchTarget) {
   const model = target.model ? compact(target.model).toLowerCase() : null;
   // Keep the established GTIN revision for manual previews. Background
   // discovery uses catalog text and keeps registered identifiers local.
-  const terms = target.unattended ? cleanPublicProductTerms(target) : null;
+  const terms = target.unattended
+    ? cleanPublicProductTerms(target, target.trustedBrand)
+    : null;
   const listingBindings =
     target.unattended && !target.gtins.length
       ? (target.listingBindings ?? [])
       : [];
   const search = terms
-    ? { terms }
+    ? { terms, ...(terms.brand && { trustedBrand: terms.brand }) }
     : !target.unattended && gtin
       ? { gtin }
       : null;
-  if (!search) return null;
+  if (!search && !listingBindings.some(({ url }) => url !== null)) return null;
   return {
     gtin,
     brand,
@@ -139,7 +142,7 @@ async function exactTarget(target: ResearchTarget) {
     unattended: target.unattended === true,
     revision: await sha256Hex(
       JSON.stringify(
-        terms
+        target.unattended
           ? [
               target.id,
               [...gtins].sort((left, right) => left.localeCompare(right)),
@@ -265,8 +268,14 @@ function titlePreview(
   const title = listing.name && compact(listing.name);
   if (
     title &&
-    cleanPublicProductTerms({ name: title })?.name.toLowerCase() ===
-      expected.terms?.name.toLowerCase() &&
+    cleanPublicProductTerms(
+      {
+        name: title,
+        brand: expected.terms?.brand ?? expected.target.brand,
+        model: expected.terms?.model,
+      },
+      expected.terms?.brand,
+    )?.name.toLowerCase() === expected.terms?.name.toLowerCase() &&
     matchesKnownFields(listing, expected) &&
     citation.excerpt.includes(title) &&
     text.includes(citation.excerpt)
@@ -678,6 +687,15 @@ export function publicProductResearchService(
             kind: "settled",
             result: current?.attempt.result ?? unverified("stale_target"),
           };
+      }
+      if (!exact.search) {
+        const result = await complete(call, revision, {
+          result: unverified("no_safe_search_terms"),
+        });
+        return {
+          kind: "settled",
+          result: result ?? unverified("stale_target"),
+        };
       }
       return { kind: "reserved", ...exact.search, revision };
     },
