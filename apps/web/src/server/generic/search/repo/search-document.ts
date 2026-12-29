@@ -767,13 +767,33 @@ export async function getSearchDocumentOrphanPage(
   };
 }
 
+/** Lock live documents in the same order as batch publication. */
+export async function lockLiveSearchDocumentRefs(
+  tx: DrizzleTransaction,
+  refs: readonly SearchableEntityRef[],
+): Promise<SearchableEntityRef[]> {
+  const requested = requestedRecords(
+    refs.map(({ entityKind, entityId }) => ({
+      entity: entityKind,
+      id: entityId,
+    })),
+  );
+  const result = await unwrapDb(tx).execute<SearchableEntityRef>(sql`
+    SELECT d."entityKind", d."entityId"::text AS "entityId"
+    FROM "SearchDocument" d
+    WHERE ${notDeleted("d")} AND ${requested.match({ entity: sql`d."entityKind"`, id: sql`d."entityId"` })}
+    ORDER BY d."entityKind", d."entityId"
+    FOR NO KEY UPDATE OF d
+  `);
+  return result.rows;
+}
+
 /**
  * Recheck selected document refs against the authoritative source projection.
  *
  * Repair persists a page's candidates before applying them in a later
- * Workflow step. Keeping this recheck in the repository means the caller can
- * perform it inside the same transaction as the artifact retirement, rather
- * than treating an earlier keyset scan as a delete authorization.
+ * Workflow step. Before retiring artifacts, lock the live documents in the
+ * retirement transaction and recheck those locked refs here.
  */
 export async function getOrphanedSearchDocumentRefs(
   db: Database | DrizzleTransaction,

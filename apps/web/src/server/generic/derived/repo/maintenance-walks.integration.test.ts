@@ -4,7 +4,7 @@ import { runStepDeclaration } from "@cubby/schemas/run-fields";
 import type { SearchableEntity } from "@cubby/schemas/search";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { eq, sql } from "drizzle-orm";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
 
@@ -26,7 +26,7 @@ import {
 } from "~/domains/run/server/service/step-run";
 import { sourceTransactionRecordSearch } from "~/domains/transaction-import/server/repo/search-read-source-transaction-record";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb, unwrapDb } from "~/server/db/helpers/core";
+import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { requested as requestedRecords } from "~/server/db/helpers/requested";
 import {
   aiAnalysis,
@@ -45,6 +45,8 @@ import {
   getOrphanedSearchDocumentRefs,
   getSearchDocumentOrphanPage,
   refreshSearchDocument,
+  seedSearchDocumentEmbedding,
+  selectRetiredVectorTombstones,
 } from "~/server/generic/search/repo/search-document";
 import {
   captureBackgroundQueue,
@@ -602,7 +604,70 @@ describe("maintenance walks", () => {
     expect((await walkOrphans(250)).scannedCounts).toEqual([250, 250, 0]);
   });
 
-  it("amortizes cleanup batches per Run step and respects cursor, budget, and maxRetired bounds", async () => {
+  it("preserves an embedded purchase when its vendor is restored during retirement", async () => {
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic original seller",
+    });
+    const purchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      orderId: "synthetic-restoration",
+      date: "2026-05-01",
+    });
+    const ref = { entityKind: "purchase", entityId: purchase.id } as const;
+    await refreshSearchDocument(ctx.db, ref.entityKind, ref.entityId);
+    await seedSearchDocumentEmbedding(ctx.db, ref);
+    await rawDb()
+      .update(vendor)
+      .set({ deletedAt: new Date() })
+      .where(eq(vendor.id, seller.id));
+    const { refs } = await getSearchDocumentOrphanPage(ctx.db);
+    expect(refs).toContainEqual(ref);
+
+    const queue = captureBackgroundQueue();
+    try {
+      const { winner, loser } = await raceUniqueInsert(ctx, {
+        winner: ({ releaseSignal, markWinnerReady }) =>
+          withTransaction(ctx.db, async (tx) => {
+            await tx
+              .update(vendor)
+              .set({ deletedAt: null, name: "Synthetic restored seller" })
+              .where(eq(vendor.id, seller.id));
+            const result = await refreshSearchDocument(
+              tx,
+              ref.entityKind,
+              ref.entityId,
+            );
+            markWinnerReady();
+            await releaseSignal;
+            return result;
+          }),
+        loser: () => retireStillOrphanedSearchArtifacts(ctx.db, [ref]),
+      });
+      expect(winner.status).toBe("upserted");
+      expect(loser).toBe(0);
+      const [document] = await rawDb()
+        .select({
+          title: searchDocument.title,
+          deletedAt: searchDocument.deletedAt,
+          embeddedAt: searchDocument.embeddedAt,
+        })
+        .from(searchDocument)
+        .where(eq(searchDocument.entityId, ref.entityId));
+      expect(document).toEqual({
+        title: expect.stringContaining("Synthetic restored seller"),
+        deletedAt: null,
+        embeddedAt: expect.any(Date),
+      });
+      expect(await selectRetiredVectorTombstones(ctx.db)).toEqual([]);
+      expect(queue.messages).not.toContainEqual(
+        expect.objectContaining({ kind: "embedding_sync", entity: "purchase" }),
+      );
+    } finally {
+      queue.restore();
+    }
+  });
+
+  it("coalesces empty cleanup batches and checkpoints retirements within the Run page limits", async () => {
     const queue = captureBackgroundQueue();
     try {
       const driveCleanup = async (ports: MaintenancePorts) => {
@@ -660,51 +725,53 @@ describe("maintenance walks", () => {
         cursor: null,
       });
 
+      await seedBulkDocs("product", 12, 81000, () => false);
+      for (const { limits, pages } of [
+        { limits: { maxBatches: 10 }, pages: 1 },
+        { limits: { maxBatches: 2 }, pages: 3 },
+        { limits: { budgetMs: 0 }, pages: 5 },
+      ]) {
+        const result = await driveCleanup({
+          searchCleanup: { pageSize: 3, ...limits },
+        });
+        expect(result.step).toMatchObject({
+          state: "done",
+          done: 0,
+          pages,
+          cursor: null,
+        });
+      }
+      expect(await retiredIds()).toEqual([]);
+      await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
+
       const imageIds = await seedBulkDocs("image", 4, 82000, (i) => i === 0);
       const prodIds = await seedBulkDocs("product", 4, 82000, (i) => i === 2);
       const vendorIds = await seedBulkDocs("vendor", 4, 82000, (i) => i === 3);
       const expected = sortStrings([imageIds[0]!, prodIds[2]!, vendorIds[3]!]);
 
-      const amortized = await driveCleanup({
-        searchCleanup: { pageSize: 3, maxBatches: 10 },
+      const mixed = await driveCleanup({
+        searchCleanup: { pageSize: 4, maxBatches: 10 },
       });
-      expect(amortized.step).toMatchObject({
+      expect(mixed.step).toMatchObject({
         state: "done",
         done: 3,
-        pages: 1,
+        pages: 4,
         cursor: null,
       });
+      expect(mixed.doneAfterPage).toEqual([1, 2, 3, 3]);
       expect(await retiredIds()).toEqual(expected);
 
-      for (const searchCleanup of [
-        { pageSize: 3, maxBatches: 2 },
-        { pageSize: 3, budgetMs: 0 },
-      ]) {
-        await rawDb().execute(
-          sql`UPDATE "SearchDocument" SET "deletedAt" = NULL`,
-        );
-        const result = await driveCleanup({ searchCleanup });
-        expect(result.step).toMatchObject({
-          state: "done",
-          done: 3,
-          cursor: null,
-        });
-        expect(result.step.pages).toBeGreaterThan(1);
-        expect(await retiredIds()).toEqual(expected);
-      }
-
-      // Exact maxRetired boundary: 5 orphans with pageSize 3, maxRetired 4
-      // limits batch 2 scan to min(3, 4 - 3) = 1 so step page 1 retires 4.
+      // A retirement limit smaller than the scan size caps each checkpoint.
       await rawDb().execute(sql`DELETE FROM "SearchDocument"`);
       const orphanIds = await seedBulkDocs("product", 5, 83000, () => true);
       const bounded = await driveCleanup({
-        searchCleanup: { pageSize: 3, maxBatches: 10, maxRetired: 4 },
+        searchCleanup: { pageSize: 3, maxBatches: 10, maxRetired: 2 },
       });
-      expect(bounded.doneAfterPage).toEqual([4, 5]);
+      expect(bounded.doneAfterPage).toEqual([2, 4, 5]);
       expect(bounded.step).toMatchObject({
         state: "done",
         done: 5,
-        pages: 2,
+        pages: 3,
         cursor: null,
       });
       expect(await retiredIds()).toEqual(sortStrings(orphanIds));

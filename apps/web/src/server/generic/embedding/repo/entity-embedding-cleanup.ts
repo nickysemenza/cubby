@@ -11,10 +11,14 @@ import {
   unwrapDb,
   withTransaction,
 } from "~/server/db/helpers/core";
+import { retryTopLevelDeadlock } from "~/server/db/helpers/deadlock-retry";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { searchDocument } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
-import { getOrphanedSearchDocumentRefs } from "~/server/generic/search/repo/search-document";
+import {
+  getOrphanedSearchDocumentRefs,
+  lockLiveSearchDocumentRefs,
+} from "~/server/generic/search/repo/search-document";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -24,23 +28,32 @@ import { productionEmbeddingRefreshPort } from "~/server/workflows/background-ta
 /** Revalidate persisted candidates and retire orphaned search documents atomically. */
 export async function retireStillOrphanedSearchArtifacts(
   db: Database,
-  refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
+  refs: readonly SearchableEntityRef[],
 ): Promise<number> {
   if (refs.length === 0) return 0;
-  return withTransaction(db, async (tx) => {
-    const stillOrphaned = await getOrphanedSearchDocumentRefs(tx, refs);
-    const byType = new Map<SearchableEntity, string[]>();
-    for (const ref of stillOrphaned) {
-      byType.set(ref.entityKind, [
-        ...(byType.get(ref.entityKind) ?? []),
-        ref.entityId,
-      ]);
-    }
-    for (const [entityKind, ids] of byType) {
-      await retireSearchArtifactsTx(tx, entityKind, ids);
-    }
-    return stillOrphaned.length;
-  });
+  return retryTopLevelDeadlock(db, () =>
+    withTransaction(
+      db,
+      async (tx) => {
+        const locked = await lockLiveSearchDocumentRefs(tx, refs);
+        // A publisher we waited for may have also restored a source or parent.
+        // The next statement sees that commit while publication is locked out.
+        const stillOrphaned = await getOrphanedSearchDocumentRefs(tx, locked);
+        const byType = new Map<SearchableEntity, string[]>();
+        for (const { entityKind, entityId } of stillOrphaned) {
+          const ids = byType.get(entityKind);
+          if (ids) ids.push(entityId);
+          else byType.set(entityKind, [entityId]);
+        }
+        let retired = 0;
+        for (const [entityKind, ids] of byType) {
+          retired += await retireSearchArtifactsTx(tx, entityKind, ids);
+        }
+        return retired;
+      },
+      { isolationLevel: "read committed" },
+    ),
+  );
 }
 
 /**
@@ -60,7 +73,7 @@ async function retireSearchArtifactsTx(
   tx: DrizzleTransaction,
   entityKind: SearchableEntity,
   entityIds: string[],
-): Promise<void> {
+): Promise<number> {
   const changed = await tx
     .update(searchDocument)
     .set({ deletedAt: new Date() })
@@ -100,6 +113,7 @@ async function retireSearchArtifactsTx(
       });
     }
   }
+  return changed.length;
 }
 
 export async function getSearchDocumentDeletedAtForRef(

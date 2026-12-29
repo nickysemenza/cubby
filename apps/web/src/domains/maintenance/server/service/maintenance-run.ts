@@ -151,10 +151,6 @@ const searchCleanupCursor = z
 
 /** Retire orphaned search documents; the cleanup drain then deletes their vectors. */
 function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
-  const pageSize = Math.max(
-    1,
-    Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
-  );
   const budgetMs =
     ports.searchCleanup?.budgetMs ?? SEARCH_CLEANUP_PAGE_BUDGET_MS;
   const maxBatches = Math.max(
@@ -169,37 +165,42 @@ function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
       ports.searchCleanup?.maxRetired ?? SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE,
     ),
   );
+  const pageSize = Math.min(
+    maxRetired,
+    Math.max(
+      1,
+      Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
+    ),
+  );
   return {
     page: async ({ db, step, work }) => {
       const parsed = searchCleanupCursor.parse(step.cursor ?? null);
-      let cursor: SearchDocumentCursor | undefined =
+      let nextCursor: SearchDocumentCursor | null =
         parsed?.entityKind && parsed.entityId
           ? { entityKind: parsed.entityKind, entityId: parsed.entityId }
-          : undefined;
+          : null;
       const deadline = performance.now() + budgetMs;
       let retired = 0;
       let batches = 0;
-      let nextCursor: SearchDocumentCursor | null;
       do {
-        const remainingRetire = maxRetired - retired;
         const page = await work.time("scan", () =>
           getSearchDocumentOrphanPage(db, {
-            cursor,
-            pageSize: Math.min(pageSize, remainingRetire),
+            cursor: nextCursor ?? undefined,
+            pageSize,
           }),
         );
         if (page.refs.length > 0) {
-          retired += await work.time("retire", () =>
+          retired = await work.time("retire", () =>
             retireStillOrphanedSearchArtifacts(db, page.refs),
           );
         }
         nextCursor = page.nextCursor;
-        cursor = nextCursor ?? undefined;
         batches += 1;
+        // Checkpoint committed retirements before a later scan can fail.
+        if (retired > 0) break;
       } while (
         nextCursor !== null &&
         batches < maxBatches &&
-        retired < maxRetired &&
         performance.now() < deadline
       );
       return {
