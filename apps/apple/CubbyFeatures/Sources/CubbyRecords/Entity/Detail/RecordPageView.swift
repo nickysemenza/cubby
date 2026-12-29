@@ -174,6 +174,15 @@ struct RecordPageContent: View {
         #endif
     }
 
+    private var usesInlinePurchaseReceipt: Bool {
+        #if os(iOS)
+            descriptor.key == .purchase && UIDevice.current.userInterfaceIdiom == .phone
+                && !usesSideColumn
+        #else
+            false
+        #endif
+    }
+
     private func taskQuickAction(_ key: String) -> PlacedAction? {
         guard onAction != nil, let field = descriptor.field(key) else { return nil }
         return placement.actionBar.first { $0.kind == .quickField(key) }
@@ -422,6 +431,12 @@ struct RecordPageContent: View {
                         if usesCompactInventory {
                             compactInventoryOverview
                             compactInventoryHistory(plan: plan)
+                        } else if usesInlinePurchaseReceipt {
+                            purchaseReceiptStatus(plan: plan)
+                            machineryFold
+                            tabBar(plan: plan)
+                            mainColumnSections(plan: plan)
+                            phoneFactsRegion(plan: plan)
                         } else {
                             if !usesSideColumn && !usesMacInspector {
                                 phoneFactsRegion(plan: plan)
@@ -769,9 +784,16 @@ struct RecordPageContent: View {
         let counts = nonFigureSide.map(recordedFactCount)
         let allotted = DetailPagePlanner.allotPhoneFacts(counts)
 
-        figuresCards(plan: plan)
-
-        needsCard
+        let receiptIsVisible =
+            usesInlinePurchaseReceipt
+            && RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
+                .contains { $0.id == "expenses" && !$0.hidden }
+        if !receiptIsVisible {
+            figuresCards(plan: plan)
+        }
+        if !usesInlinePurchaseReceipt {
+            needsCard
+        }
 
         if usesCompactTaskChecklist {
             TaskQuickFieldsCard(descriptor: descriptor, row: row, onAction: onAction)
@@ -843,7 +865,7 @@ struct RecordPageContent: View {
                 }
             }
             gapsCard(plan: plan)
-            machineryFold
+            if !usesInlinePurchaseReceipt { machineryFold }
             if descriptor.hasRelatedness {
                 SimilarRecordsCard(subject: subject)
             }
@@ -877,7 +899,8 @@ struct RecordPageContent: View {
     /// One list whatever the tab: a kept section stays the same view, only hidden, so what a member
     /// typed in it survives.
     private func mainColumnSections(plan: DetailPagePlanner.Plan) -> some View {
-        let drawn = RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
+        let sections = RecordPageTabs.drawn(plan, page: descriptor.presentation.page, tab: activeTab)
+        let drawn = usesInlinePurchaseReceipt ? PurchaseReceipt.orderedSections(sections) : sections
         let first = drawn.first { !$0.hidden }?.id
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(drawn) { item in
@@ -912,6 +935,7 @@ struct RecordPageContent: View {
             row: row,
             section: section,
             place: place,
+            usesInlinePurchaseReceipt: usesInlinePurchaseReceipt,
             loads: loads,
             relationSections: relationSections,
             connectedRecords: connectedRecords,
@@ -1003,7 +1027,9 @@ struct RecordPageContent: View {
         SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
             DisclosureGroup(isExpanded: $machineryExpanded) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                    if !usesInlinePurchaseReceipt {
+                        DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
+                    }
                     DetailSystemGroup(descriptor: descriptor, row: row)
                     if RecordTraceModel.isTraced(descriptor.key) {
                         DetailTraceSection(model: trace) {
@@ -1023,10 +1049,17 @@ struct RecordPageContent: View {
                 .padding(.top, CubbyTokens.Space.xs)
             } label: {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                    Text("How Cubby knows this")
+                    Text(usesInlinePurchaseReceipt ? "Evidence trail" : "How Cubby knows this")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(CubbyTokens.foreground)
-                    if !machineryExpanded,
+                    if usesInlinePurchaseReceipt, !machineryExpanded,
+                        let latest = trace?.steps.last(where: { !$0.isInferred && $0.at != nil }),
+                        let date = latest.at
+                    {
+                        Text("\(latest.label) · \(DatePresentation.format(date, as: .monthDayTime))")
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    } else if !usesInlinePurchaseReceipt, !machineryExpanded,
                         let summary = DetailQualityFoot.label(row: row, checkCount: quality?.checkCount)
                     {
                         Text(summary)
@@ -1039,6 +1072,50 @@ struct RecordPageContent: View {
         }
         .id("diagnostics")
         .accessibilityIdentifier("recordPage.machinery")
+    }
+
+    @ViewBuilder
+    private func purchaseReceiptStatus(plan: DetailPagePlanner.Plan) -> some View {
+        let shipments = relationSections.first { $0.id == "shipments" }
+        let shopOrders = relationSections.first { $0.id == "shop-orders" }
+        let shipping = PurchaseReceipt.shippingStatus(
+            in: row, shipments: shipments?.list, shopOrders: shopOrders?.list)
+        let payment = PurchaseReceipt.paymentStatus(in: row)
+        let hasQuality = DetailQualityFoot.label(row: row, checkCount: quality?.checkCount) != nil
+
+        if hasQuality || payment != nil || shipping != nil {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
+                DetailQualityFoot(descriptor: descriptor, row: row, quality: quality, scopesToPurchase: true)
+                if let payment {
+                    if plan.linkTargets["financial-settlement"] != nil {
+                        Button {
+                            jump(to: "financial-settlement", in: plan)
+                        } label: {
+                            Label(payment, icon: .financialTransaction)
+                                .frame(
+                                    maxWidth: .infinity, minHeight: CubbyTokens.touchTarget,
+                                    alignment: .leading
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(CubbyTokens.interaction)
+                        .accessibilityHint("Shows settlement evidence")
+                        .accessibilityIdentifier("purchase.receipt.payment")
+                    } else {
+                        Label(payment, icon: .financialTransaction)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                    }
+                }
+                if let shipping {
+                    Label(shipping, icon: .shipment)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .accessibilityIdentifier("purchase.receipt.shipping")
+                }
+            }
+            .font(.footnote)
+        }
     }
 
     // MARK: Navigation / Link Targets
