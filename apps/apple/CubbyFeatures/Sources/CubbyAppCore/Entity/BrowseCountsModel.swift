@@ -11,7 +11,7 @@ package final class BrowseCountsModel {
     package private(set) var counts: EntityCounts?
     private var requestedHost: String?
     @ObservationIgnored private var inFlight: (host: String, task: Task<Void, Never>)?
-    @ObservationIgnored private var generation = 0
+    @ObservationIgnored package private(set) var generation = 0
 
     package init() {}
 

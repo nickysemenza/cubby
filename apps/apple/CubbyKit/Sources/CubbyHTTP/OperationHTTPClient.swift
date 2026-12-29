@@ -20,6 +20,7 @@ package struct OperationHTTPClient: Sendable {
 
     /// One query in a batch.
     package typealias BatchItem = (operationID: String, input: Data?, nullInput: Bool)
+    package typealias BatchOutcome = Result<Data, OperationHTTPFailure>
 
     private let baseURL: URL
     private let session: URLSession
@@ -86,7 +87,9 @@ package struct OperationHTTPClient: Sendable {
 
     /// Sends up to `maxBatchSize` queries as one `batch~` request. Each item settles on its own:
     /// one refusal never fails its siblings, and `result[i]` answers `items[i]`.
-    package func sendBatch(_ items: [BatchItem]) async throws -> [Result<Data, OperationHTTPFailure>] {
+    package func sendBatch(
+        _ items: [BatchItem], onOutcome: (@Sendable (Int, BatchOutcome) async -> Void)? = nil
+    ) async throws -> [BatchOutcome] {
         try Task.checkCancellation()
         guard (1...Self.maxBatchSize).contains(items.count) else {
             throw NativeRequestError.invalidBatchSize(items.count)
@@ -102,43 +105,91 @@ package struct OperationHTTPClient: Sendable {
         let path = try "batch~" + items.map { try encodedID($0.operationID) }.joined(separator: ",")
         // Matches the server's diagnostic name for a batch request.
         let operationName = items.map(\.operationID).joined(separator: ", ")
-        let (data, _) = try await post(
+        let (chunks, continuation) = AsyncStream.makeStream(of: Data.self)
+        async let response = post(
             path: path, body: requestBody, accept: "application/x-ndjson",
-            operationName: operationName, idempotencyKey: nil)
-        var outcomes = [Result<Data, OperationHTTPFailure>?](repeating: nil, count: items.count)
-        var sawMalformedLine = false
-        let decoder = JSONDecoder()
-        for line in data.split(separator: UInt8(ascii: "\n")) where !line.isEmpty {
+            operationName: operationName, idempotencyKey: nil, stream: continuation)
+        var batch = BatchResponse(operationIDs: items.map(\.operationID))
+        for await chunk in chunks {
+            try Task.checkCancellation()
+            for (index, outcome) in batch.append(chunk) {
+                try Task.checkCancellation()
+                await onOutcome?(index, outcome)
+            }
+        }
+        // A clean EOF may terminate the final record. After a drop only newline-framed
+        // records have been published, and the original transport error still propagates.
+        _ = try await response
+        try Task.checkCancellation()
+        let tail = batch.tail
+        if let (index, outcome) = batch.settleLine(tail) {
+            await onOutcome?(index, outcome)
+        }
+        return batch.outcomes.enumerated().map { index, outcome in
+            outcome ?? batch.missingOutcome(at: index)
+        }
+    }
+
+    private struct BatchResponse {
+        let operationIDs: [String]
+        var outcomes: [BatchOutcome?]
+        var tail = Data()
+        private var sawMalformedLine = false
+        private let decoder = JSONDecoder()
+
+        init(operationIDs: [String]) {
+            self.operationIDs = operationIDs
+            outcomes = .init(repeating: nil, count: operationIDs.count)
+        }
+
+        mutating func append(_ chunk: Data) -> [(Int, BatchOutcome)] {
+            var settled: [(Int, BatchOutcome)] = []
+            var start = chunk.startIndex
+            while let end = chunk[start...].firstIndex(of: UInt8(ascii: "\n")) {
+                tail.append(contentsOf: chunk[start..<end])
+                let line = tail
+                tail = Data()
+                if let result = settleLine(line) { settled.append(result) }
+                start = chunk.index(after: end)
+            }
+            tail.append(contentsOf: chunk[start...])
+            return settled
+        }
+
+        mutating func settleLine(_ line: Data) -> (Int, BatchOutcome)? {
+            guard !line.isEmpty else { return nil }
             do {
-                let lineData = Data(line)
-                // Validate JSON types strictly with JSONDecoder first so Foundation's
-                // NSNumber bridging cannot coerce `"i": true` to `1` or `"ok": 1` to `true`.
-                let envelope = try decoder.decode(BatchLineEnvelope.self, from: lineData)
+                // Decode types strictly before consulting the JSONSerialization tree.
+                let envelope = try decoder.decode(BatchLineEnvelope.self, from: line)
                 guard outcomes.indices.contains(envelope.i), outcomes[envelope.i] == nil else {
                     sawMalformedLine = true
-                    continue
+                    return nil
                 }
                 guard
-                    let rawEntry = try JSONSerialization.jsonObject(with: lineData) as? [String: Any],
+                    let rawEntry = try JSONSerialization.jsonObject(with: line) as? [String: Any],
                     let rawSettled = rawEntry["r"] as? [String: Any]
                 else {
                     sawMalformedLine = true
-                    continue
+                    return nil
                 }
-                outcomes[envelope.i] = try Self.outcome(
-                    envelope.r, rawSettled: rawSettled, operationID: items[envelope.i].operationID)
+                let outcome = try OperationHTTPClient.outcome(
+                    envelope.r, rawSettled: rawSettled, operationID: operationIDs[envelope.i])
+                outcomes[envelope.i] = outcome
+                return (envelope.i, outcome)
             } catch {
                 sawMalformedLine = true
+                return nil
             }
         }
-        return outcomes.enumerated().map { index, outcome in
-            outcome
-                ?? .failure(
-                    Self.syntheticFailure(
-                        operationID: items[index].operationID, code: "INVALID_TRANSPORT_RESPONSE",
-                        message: sawMalformedLine
-                            ? "\(items[index].operationID) returned an unreadable batch result"
-                            : "\(items[index].operationID) has no result in the batch response"))
+
+        func missingOutcome(at index: Int) -> BatchOutcome {
+            let operationID = operationIDs[index]
+            return .failure(
+                OperationHTTPClient.syntheticFailure(
+                    operationID: operationID, code: "INVALID_TRANSPORT_RESPONSE",
+                    message: sawMalformedLine
+                        ? "\(operationID) returned an unreadable batch result"
+                        : "\(operationID) has no result in the batch response"))
         }
     }
 
@@ -256,16 +307,18 @@ package struct OperationHTTPClient: Sendable {
     /// One authenticated POST under `/api/operations/`. `authorize` and its `receive` hook run
     /// once per HTTP request; a non-2xx status throws the bare `ApiError` body.
     private func post(
-        path: String, body: Data, accept: String, operationName: String, idempotencyKey: String?
+        path: String, body: Data, accept: String, operationName: String, idempotencyKey: String?,
+        stream: AsyncStream<Data>.Continuation? = nil
     ) async throws -> (Data, Int) {
-        try await perform(
+        defer { stream?.finish() }
+        return try await perform(
             method: "POST", url: baseURL.appending(path: "api/operations/\(path)"), body: body,
-            accept: accept, operationName: operationName, idempotencyKey: idempotencyKey)
+            accept: accept, operationName: operationName, idempotencyKey: idempotencyKey, stream: stream)
     }
 
     private func perform(
         method: String, url: URL, body: Data?, accept: String, operationName: String,
-        idempotencyKey: String?
+        idempotencyKey: String?, stream: AsyncStream<Data>.Continuation? = nil
     ) async throws -> (Data, Int) {
         var request = URLRequest(url: url)
         request.httpMethod = method
@@ -287,7 +340,7 @@ package struct OperationHTTPClient: Sendable {
         for field in authorization.headers {
             request.setValue(field.value, forHTTPHeaderField: field.name.rawName)
         }
-        let delegate = NativeResponseDelegate(receive: authorization.receive)
+        let delegate = NativeResponseDelegate(receive: authorization.receive, stream: stream)
         let task = session.dataTask(with: request)
         task.delegate = delegate
         let (data, response) = try await withTaskCancellationHandler {
@@ -367,8 +420,15 @@ private final class NativeResponseDelegate: NSObject, URLSessionDataDelegate, Se
         var result: Result<(Data, HTTPURLResponse), any Error>?
     }
     private let state = Mutex(State())
-    let receive: @Sendable (HTTPURLResponse) async -> Void
-    init(receive: @escaping @Sendable (HTTPURLResponse) async -> Void) { self.receive = receive }
+    private let receive: @Sendable (HTTPURLResponse) async -> Void
+    private let stream: AsyncStream<Data>.Continuation?
+
+    init(
+        receive: @escaping @Sendable (HTTPURLResponse) async -> Void, stream: AsyncStream<Data>.Continuation?
+    ) {
+        self.receive = receive
+        self.stream = stream
+    }
 
     func collect(_ task: URLSessionDataTask) async throws -> (Data, HTTPURLResponse) {
         try await withCheckedThrowingContinuation { continuation in
@@ -398,7 +458,13 @@ private final class NativeResponseDelegate: NSObject, URLSessionDataDelegate, Se
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        state.withLock { $0.data.append(data) }
+        state.withLock {
+            if let stream, let response = $0.response, (200..<300).contains(response.statusCode) {
+                stream.yield(data)
+            } else {
+                $0.data.append(data)
+            }
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {

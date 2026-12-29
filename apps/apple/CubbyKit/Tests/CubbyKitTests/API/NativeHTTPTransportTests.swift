@@ -188,6 +188,70 @@ struct NativeHTTPTransportTests {
         }
     }
 
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func todayPublishesCompleteLinesBeforeDropOrCancellation(cancel: Bool) async throws {
+        let tail = Gate()
+        let published = Gate()
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(10))  // clock-watchdog
+            published.signal()
+            tail.open()
+        }
+        defer { timeout.cancel() }
+        let updates = Mutex<[TodayBatchUpdate]>([])
+        // The final JSON is valid but lacks a newline. A drop must never publish it.
+        let body = """
+            {"i":4,"r":{"ok":true,"value":{"ok":true,"data":{"metrics":[],"presets":[],"healthAuthorized":true}}}}
+            {"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"blocks":[]}}}}
+            {"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"items":[],"days":{}}}}}
+            """
+        let server = try await InterruptedHTTPServer.start(status: 200, gate: tail, ndjson: body)
+        defer { server.listener.cancel() }
+        let (credentials, _) = try provider(with: nil)
+        let client = CubbyClient(
+            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+            credentials: credentials, session: URLSession(configuration: .ephemeral))
+        let day = try #require(CalendarDays.epochDay(PlainDate(rawValue: "2026-12-17")))
+        let load = Task {
+            try await client.loadTodayBatch(
+                day: "2026-12-17", calendarDay: day, includeCounts: false, includePlotCatalog: true
+            ) { update in
+                updates.withLock { $0.append(update) }
+                published.signal()
+            }
+        }
+        defer {
+            load.cancel()
+            tail.open()
+        }
+        await published.arrivals()
+        let first = updates.withLock { $0 }
+        guard first.count == 1, case .tasks(.success(let report)) = first[0] else {
+            Issue.record("Expected only tasks to settle before response completion")
+            return
+        }
+        #expect(report.blocks.isEmpty)
+        #expect(await client.hasFreshPlotCatalog())
+
+        if cancel {
+            load.cancel()
+            await #expect(throws: CancellationError.self) { try await load.value }
+            #expect(updates.withLock { $0.count } == 1)
+        } else {
+            tail.open()
+            try await load.value
+            let settled = updates.withLock { $0 }
+            guard settled.count == 4,
+                case .events(.failure(is URLError)) = settled[1],
+                case .nutrition(.failure(is URLError)) = settled[2],
+                case .needsYou(.failure(is URLError)) = settled[3]
+            else {
+                Issue.record("Expected transport errors only for the unfinished queries")
+                return
+            }
+        }
+    }
+
     @Test func headersApplyEvenWhenResponseBodyFails() async throws {
         for status in [200, 401, 426] {
             let (credentials, _) = try provider(with: .bearer("before"))
@@ -498,7 +562,7 @@ private struct InterruptedHTTPServer: Sendable {
     let listener: NWListener
     let port: UInt16
 
-    static func start(status: Int, gate: Gate) async throws -> Self {
+    static func start(status: Int, gate: Gate, ndjson: String? = nil) async throws -> Self {
         let parameters = NWParameters.tcp
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
         let listener = try NWListener(using: parameters)
@@ -506,10 +570,19 @@ private struct InterruptedHTTPServer: Sendable {
         listener.newConnectionHandler = { connection in
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { _, _, _, _ in
+                let framing: String
+                let body: Data
+                if let ndjson {
+                    framing = "Content-Type: application/x-ndjson\r\nTransfer-Encoding: chunked"
+                    body = Data("\(String(ndjson.utf8.count, radix: 16))\r\n\(ndjson)\r\n".utf8)
+                } else {
+                    framing = "Content-Length: 100000"
+                    body = Data(repeating: 65, count: 4096)
+                }
                 let response =
                     Data(
-                        "HTTP/1.1 \(status) Synthetic\r\nContent-Length: 100000\r\nset-auth-token: after\r\nConnection: close\r\n\r\n"
-                            .utf8) + Data(repeating: 65, count: 4096)
+                        "HTTP/1.1 \(status) Synthetic\r\n\(framing)\r\nset-auth-token: after\r\nConnection: close\r\n\r\n"
+                            .utf8) + body
                 connection.send(
                     content: response,
                     completion: .contentProcessed { _ in
