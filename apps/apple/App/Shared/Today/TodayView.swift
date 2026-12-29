@@ -643,12 +643,16 @@ struct TodayContent: View {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                     if let pulse { statusLine(pulse) }
                     CalendarWeekGlance(orders: $orders)
-                    if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
+                    if let needsYou {
+                        TodayNeedsYouSection(
+                            model: needsYou, maxPriorityGroups: Self.todayPriorityLimit,
+                            onOpenWork: openWork)
+                    }
                     eventsSection
                     TodayGroup(section: .tasks) { taskContent }
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
                         TodayNeedsYouRows(
-                            model: needsYou, style: .cards,
+                            model: needsYou, style: .inline,
                             maxPriorityGroups: Self.todayPriorityLimit,
                             onOpenWork: openWork)
                     }
@@ -688,45 +692,33 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.sections")
         }
 
-        /// Needs you: a few priority action cards under the heading, with the full queue in Work.
-        private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader(TodaySection.needsYou.rawValue) {
-                    if let count = needsYou.badgeCount, count > 0 {
-                        LiveCountBadge(count: count, attention: true)
-                    }
-                }
-                .padding(.horizontal, CubbyTokens.Space.xs)
-                TodayNeedsYouRows(
-                    model: needsYou, style: .cards,
-                    maxPriorityGroups: Self.todayPriorityLimit,
-                    onOpenWork: openWork)
-            }
-        }
     #endif
 
     @ViewBuilder private func statusLine(_ pulse: TodayPulseModel) -> some View {
-        if let data = pulse.data {
+        if pulse.data != nil {
             let retained = pulse.error != nil || pulse.meta?.fromCache == true
-            let dotColor: Color =
-                if retained {
-                    CubbyTokens.graphiteSecondary
-                } else {
-                    switch data.statusTone {
-                    case .ok, .unrecognized: CubbyTokens.positive
-                    case .warn: CubbyTokens.warning
-                    case .quiet: CubbyTokens.graphiteSecondary
-                    }
-                }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(data.caughtUpSentence)
-                        .font(.footnote)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                let openQuestionCount = needsYou?.error == nil ? needsYou?.digest?.totalCount : nil
+                if let summary = pulse.statusSummary(openQuestionCount: openQuestionCount) {
+                    let dotColor: Color =
+                        if retained {
+                            CubbyTokens.graphiteSecondary
+                        } else {
+                            switch summary.tone {
+                            case .ok, .unrecognized: CubbyTokens.positive
+                            case .warn: CubbyTokens.warning
+                            case .quiet: CubbyTokens.graphiteSecondary
+                            }
+                        }
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(summary.text)
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
                 }
                 if retained, let computedAt = pulse.meta?.computedAt {
                     Text("Observed \(DatePresentation.format(computedAt, as: .monthDayTime))")

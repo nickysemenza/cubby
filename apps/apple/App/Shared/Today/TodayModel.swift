@@ -182,6 +182,26 @@ final class TodayPulseModel {
     var isQuietNightWithoutData: Bool { meta?.nightMode == true && data == nil }
     var failureForOutage: String? { pulse == nil ? error : nil }
 
+    func statusSummary(openQuestionCount: Int?) -> (text: String, tone: HouseholdPulseDataStatusTone)? {
+        guard let data else { return nil }
+        // The daytime sentence embeds the pulse's snapshot count across both urgency bands.
+        // When the current queue disagrees, keep the source status from structured evidence.
+        guard meta?.nightMode != true, data.pausedWorkCount != nil,
+            let openQuestionCount, openQuestionCount != data.needsYouCount
+        else { return (data.caughtUpSentence, data.statusTone) }
+
+        let bank = data.sourceHeartbeats.first { $0.key == .bank }
+        if let warning = (bank?.status == .quiet ? bank : nil)
+            ?? data.sourceHeartbeats.first(where: { $0.status == .quiet })
+        {
+            return (warning.detail, .warn)
+        }
+        if let syncedAt = bank?.lastSeenAt {
+            return ("Bank synced \(DatePresentation.relativeInstant(syncedAt, compact: true))", .ok)
+        }
+        return nil
+    }
+
     /// "7:00 AM PT" from the server's quiet-hours instant, or "morning".
     var quietHoursWakeText: String {
         guard let until = meta?.quietHoursUntil else { return "morning" }

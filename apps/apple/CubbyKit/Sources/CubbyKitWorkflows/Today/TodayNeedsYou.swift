@@ -108,7 +108,8 @@ extension NeedsYouQuestionWire {
         switch self {
         case .unmappedAccount(let q):
             Common(
-                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
                 primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
                 missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
@@ -118,7 +119,8 @@ extension NeedsYouQuestionWire {
                 })
         case .duplicateOrConflict(let q):
             Common(
-                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
                 primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
                 missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
@@ -128,7 +130,8 @@ extension NeedsYouQuestionWire {
                 })
         case .ambiguousPurchaser(let q):
             Common(
-                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
                 primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
                 missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
@@ -138,7 +141,8 @@ extension NeedsYouQuestionWire {
                 })
         case .triageDecision(let q):
             Common(
-                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
                 primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
                 missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
@@ -148,7 +152,8 @@ extension NeedsYouQuestionWire {
                 })
         case .worldAnomaly(let q):
             Common(
-                id: q.id, prompt: q.prompt, clusterKey: q.clusterKey, clusterCount: q.clusterCount,
+                id: q.id, prompt: q.prompt, reason: q.reason, clusterKey: q.clusterKey,
+                clusterCount: q.clusterCount,
                 primaryRef: q.primaryRef, aiSuggestion: q.aiSuggestion, urgency: q.urgency,
                 missingFact: q.missingFact, anomaly: q.anomaly,
                 actions: q.actions.map {
@@ -163,6 +168,7 @@ extension NeedsYouQuestionWire {
     private struct Common {
         let id: String
         let prompt: String
+        let reason: String?
         let clusterKey: String
         let clusterCount: Int
         let primaryRef: NeedsYouEntityRef
@@ -177,6 +183,8 @@ extension NeedsYouQuestionWire {
     public var id: String? { common?.id }
 
     public var prompt: String? { common?.prompt }
+
+    public var reason: String? { common?.reason }
 
     public var clusterKey: String? { common?.clusterKey }
 
