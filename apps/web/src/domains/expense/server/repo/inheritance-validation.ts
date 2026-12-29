@@ -3,6 +3,7 @@ import { publicImpactItemSchema } from "@cubby/schemas/entity-integrity";
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { sql, type SQL } from "drizzle-orm";
 
+import { standaloneExpenseDiscardSql } from "~/domains/expense/server/policy/expense-discard";
 import { decidedExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
 import {
   effectiveExpenseProjectSql,
@@ -112,6 +113,7 @@ export async function validateLiveEffectiveTrades(
     SELECT ${expenseEntity}, e."shortcode", e."name"
     FROM "Expense" e
     WHERE ${scopePredicate(scope, "expense")} AND ${notDeleted("e")} AND e."lineKind" = ${principalLine}
+      AND NOT ${standaloneExpenseDiscardSql("e")}
       AND ${effectiveExpenseTradeSql("e")} IS NULL
     LIMIT 51
   `);

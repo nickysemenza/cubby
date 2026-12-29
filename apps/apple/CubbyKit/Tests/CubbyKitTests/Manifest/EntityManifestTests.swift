@@ -39,11 +39,35 @@ struct EntityManifestTests {
         #expect(EntityCatalog[.product].groupChoice("tags") != nil)
     }
 
+    @Test func inventorySavedViewPresentationArrivesOnTheWire() throws {
+        let views = EntityCatalog[.inventory].presentation.savedViews
+        #expect(
+            views.filter { $0.inventoryPresentation?.layout == "grid" }.map(\.id) == [
+                "wardrobe", "books", "records", "my-stuff",
+            ])
+        #expect(
+            views.filter { $0.inventoryPresentation?.layout == "rows" }.map(\.id) == [
+                "unconfirmed-owner", "needs-a-home", "owner-unknown", "never-verified",
+            ])
+        let wardrobe = try #require(views.first { $0.id == "wardrobe" }?.inventoryPresentation)
+        #expect(wardrobe.facets == ["maker", "color", "type", "tag"])
+        #expect(wardrobe.features == ["outfits", "garment"])
+        let records = try #require(views.first { $0.id == "records" }?.inventoryPresentation)
+        #expect(records.cardFields.first == "artists")
+        #expect(records.features.isEmpty)
+        #expect(records.quickAction == nil)
+        #expect(views.first { $0.id == "needs-a-home" }?.inventoryPresentation?.quickAction == "moveTo")
+    }
+
     @Test func productGroupingMenuShowsCanonicalChoicesAndKeepsUnlistedActiveKeys() {
         let product = EntityCatalog[.product]
         let listed = product.visibleGroupChoices(activeKeys: [])
-        #expect(listed.count == 26)
-        #expect(product.grouping.filter(\.listed).count == 26)
+        #expect(listed.count == 29)
+        #expect(listed == product.grouping.filter(\.listed))
+        #expect(listed.filter { $0.label == "Color family" }.map(\.id) == ["colorFamily"])
+        #expect(
+            listed.filter { $0.label == "Secondary color family" }.map(\.id) == ["secondaryColorFamily"])
+        #expect(listed.filter { $0.label == "Garment type" }.map(\.id) == ["garmentType"])
         #expect(listed.filter { $0.label == "Ingredient" }.map(\.id) == ["ingredient"])
         #expect(listed.filter { $0.label == "Grows plant" }.map(\.id) == ["growsPlant"])
         #expect(product.groupMenuKey("ingredientId") == "ingredient")

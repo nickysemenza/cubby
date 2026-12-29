@@ -10,7 +10,6 @@ import {
 } from "./generated/entity-field-envelope-fields.product.gen";
 import { withFieldEnvelopes } from "./field-envelope";
 import { rawReceivingInventoryStock } from "./inventory-raw-read";
-import { tradeSchema } from "./task-fields";
 import { z } from "zod";
 import { plainDate } from "./base-entity";
 import { mutationSideEffectsSchema } from "./mutation-side-effects";
@@ -275,7 +274,7 @@ const inventoryBulkDiscardItem = z.object({
 /**
  * Write off units from many shelf rows in one transaction.
  *
- * N items mint N zero-cost Expenses carrying negative `productQuantity` — one
+ * N items mint N trade-free, zero-cost Expenses carrying negative `productQuantity` — one
  * ledger line per row, which is what a discard IS; there is no combined line
  * to write. Date and reason are shared because they describe the event, not
  * the row.
@@ -285,7 +284,6 @@ const inventoryBulkDiscardItem = z.object({
  * ledger-only write-off is still available from the product surfaces.
  */
 export const inventoryBulkDiscardPayload = z.object({
-  trade: tradeSchema,
   items: z.array(inventoryBulkDiscardItem).min(1),
   date: plainDate.nullable().describe("Discard date; null when unknown."),
   reason: z

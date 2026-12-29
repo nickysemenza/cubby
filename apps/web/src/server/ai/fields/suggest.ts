@@ -86,6 +86,7 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
+  allowsLiveSuggestionTarget,
   normalizeSuggestionDraft,
   resolveFieldSuggestionDraft,
 } from "./draft-policy";
@@ -194,20 +195,20 @@ function suggestionUsage(
   };
 }
 
-async function resolveSuggestionInheritance(
-  db: Database,
+function suggestionDraftBasis(
   input: FieldSuggestionsInput,
-): Promise<FieldResolutions> {
+): FieldSuggestionsInput["basis"] {
   const draft = { ...input.basis };
   const context = fieldResolutionContext(input.basis.__resolutionContext);
   const edited = draftFieldNames(input.basis.__draftFields);
   for (const [field, envelope] of Object.entries(context)) {
     if (edited.has(field)) continue;
     const assignment = envelope.current.assignment;
-    const stored = scalarBasisValue(
-      assignment?.kind === "value" ? assignment.value : null,
-    );
-    draft[field] = stored;
+    const value = assignment?.kind === "value" ? assignment.value : null;
+    draft[field] =
+      typeof value === "number" || typeof value === "boolean"
+        ? basisValueOf(value)
+        : scalarBasisValue(value);
     // SAFETY: the suggestion entity roster is a subset of the generated field models.
     const model: EntityFieldModel<string> | undefined =
       entityFieldModels[input.entity as keyof typeof entityFieldModels];
@@ -223,11 +224,7 @@ async function resolveSuggestionInheritance(
         assignment?.kind === "inherit" ? mode.inherit : explicit;
     }
   }
-  return resolveFieldSuggestionDraft(db, {
-    entity: input.entity,
-    entityId: input.entityId,
-    draft,
-  });
+  return normalizeSuggestionDraft(input.entity, draft);
 }
 
 function fieldResolutionContext(
@@ -1244,12 +1241,18 @@ export async function suggestFields(
 
   // Production calls have no injected ports. Tests inject their the decision model/database
   // seams and deliberately exercise suggestion mechanics in isolation.
+  const draft = suggestionDraftBasis(rawInput);
   const fieldResolutions = ports?.resolveInheritance
     ? await ports.resolveInheritance(db, input)
     : ports?.registry || ports?.decisionPort
       ? {}
-      : await resolveSuggestionInheritance(db, input);
+      : await resolveFieldSuggestionDraft(db, {
+          entity: input.entity,
+          entityId: input.entityId,
+          draft,
+        });
   const eligibleTargets = input.targets.filter((target) => {
+    if (!allowsLiveSuggestionTarget(input.entity, target, draft)) return false;
     const resolution = fieldResolutions[target];
     // A value that follows a purchase's items (an adjustment's Project, trade,
     // or cost type) has no per-line choice to make, in any basis mode:

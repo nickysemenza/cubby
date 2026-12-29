@@ -1,5 +1,4 @@
 import { inventoryShortcode } from "@cubby/schemas/identifiers";
-import { tradeSchema } from "@cubby/schemas/task-fields";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 /**
  * BulkDiscardInventoryDialog — write off units from a selection of shelf rows.
@@ -43,7 +42,6 @@ import { Stack } from "~/ui/surfaces/stack";
 import { DiscardLineFields } from "./discard-line-fields";
 
 const formSchema = z.object({
-  trade: tradeSchema,
   date: z.string().nullable(),
   reason: z.string(),
   quantities: z.record(inventoryShortcode, z.number().nullable()),
@@ -108,7 +106,6 @@ export const BulkDiscardInventoryDialog: FC<
     setError(null);
     form.reset({
       date: opening ? householdLocalDate() : form.getValues("date"),
-      trade: form.getValues("trade"),
       reason: form.getValues("reason"),
       quantities: defaultQuantities(items),
     });
@@ -116,16 +113,6 @@ export const BulkDiscardInventoryDialog: FC<
   }, [selectionKey, open, form]);
 
   const quantities = useWatch({ control: form.control, name: "quantities" });
-
-  // Ambiguous with more than one product staged — same single-item gate as
-  // bulk-edit's own basis rule (`bulk-edit-entity-action.tsx`).
-  const soleProduct = useMemo(() => {
-    const ids = new Set(items.map((item) => item.product.id));
-    const only = items[0]?.product;
-    return ids.size === 1 && only?.id !== undefined
-      ? { id: only.id, name: only.name }
-      : undefined;
-  }, [items]);
 
   const discard = useMutation(
     inventory.bulkDiscard.mutationOptions({
@@ -162,7 +149,6 @@ export const BulkDiscardInventoryDialog: FC<
       result = await discard.mutateAsync({
         items: lines,
         date: values.date,
-        trade: values.trade,
         reason: values.reason.trim() || null,
       });
     } catch {
@@ -250,11 +236,7 @@ export const BulkDiscardInventoryDialog: FC<
       error={error}
     >
       <Stack gap="sm">
-        <DiscardLineFields
-          form={form}
-          productId={soleProduct?.id}
-          productName={soleProduct?.name}
-        />
+        <DiscardLineFields form={form} />
       </Stack>
     </BulkActionDialog>
   );

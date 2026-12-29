@@ -460,6 +460,7 @@ const readExpenseUpdateRows = async (
       id: true,
       shortcode: true,
       cost: true,
+      future: true,
       date: true,
       productId: true,
       outingId: true,
@@ -604,6 +605,7 @@ const normalizeExpenseUpdate = (
 
 const expenseUpdateInheritance = (
   previous: ExpenseBefore,
+  nextCost: number | null,
   update: ResolvedExpenseUpdate,
   resultingPurchaseId: PurchaseId | null,
 ) => {
@@ -624,10 +626,16 @@ const expenseUpdateInheritance = (
   }
   return {
     lineKind,
+    cost: nextCost,
+    future: update.future ?? previous.future,
     projectId:
       update.projectId === undefined ? previous.projectId : update.projectId,
     productId:
       update.productId === undefined ? previous.productId : update.productId,
+    productQuantity:
+      update.productQuantity === undefined
+        ? previous.productQuantity
+        : update.productQuantity,
     purchaseId: resultingPurchaseId,
     trade: update.trade === undefined ? previous.trade : update.trade,
   };
@@ -941,6 +949,7 @@ export const updateExpense = defineMutationWriter({
         tx,
         expenseUpdateInheritance(
           state.qualityBefore,
+          state.nextCost,
           update,
           nextPurchaseId === undefined
             ? state.qualityBefore.purchaseId
@@ -1231,7 +1240,12 @@ async function writeExpenseSet(
     const nextProduct = normalizeExpenseUpdate(before, nextCost, update);
     const nextPurchase =
       update.purchaseId === undefined ? before.purchaseId : update.purchaseId;
-    const inheritance = expenseUpdateInheritance(before, update, nextPurchase);
+    const inheritance = expenseUpdateInheritance(
+      before,
+      nextCost,
+      update,
+      nextPurchase,
+    );
     return {
       id,
       before,
@@ -1602,7 +1616,13 @@ function expenseCreateTuple(
     cost: data.cost,
   });
   assertExpenseDate(data.cost, data.date);
-  return { ...references, trade: data.trade };
+  return {
+    ...references,
+    cost: data.cost,
+    future: data.future,
+    productQuantity: data.productQuantity,
+    trade: data.trade,
+  };
 }
 
 /** A new Expense's stored values. */

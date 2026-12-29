@@ -82,6 +82,7 @@ import { loadImageAnalysisSummaries } from "~/domains/image/server/repo/image-an
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
 import { loadIngredientRecipeUsages } from "~/domains/ingredient/server/repo/recipe-usages";
+import { assertNoInventoryShelfRemindersForDeletion } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { productOwnerFilterSql } from "~/domains/inventory/server/repo/ownership";
 import { loadStoredInventoryValuations } from "~/domains/inventory/server/repo/valuation";
 import { parseLocationType } from "~/domains/location/server/repo/parse-type";
@@ -1680,12 +1681,25 @@ type ProductCreationProof =
       distinctFrom: readonly { productId: string }[];
     };
 
+function assertDistinctGarmentColors(
+  primary: string | null | undefined,
+  secondary: string | null | undefined,
+) {
+  if (primary != null && primary === secondary)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Choose a secondary color family different from the primary color family.",
+    );
+}
+
 export async function createProvenProduct(
   tx: DrizzleTransaction,
   data: InsertProductData,
   proof: ProductCreationProof,
   actor: ActorContext,
+  options?: { enqueueFieldFill?: boolean },
 ): Promise<typeof product.$inferSelect> {
+  assertDistinctGarmentColors(data.colorFamily, data.secondaryColorFamily);
   const {
     ingredientId,
     unitMappings,
@@ -1763,6 +1777,7 @@ export async function createProvenProduct(
       ingredientId: ingredientId ?? null,
     },
     "create",
+    ["colorFamily", "secondaryColorFamily", "garmentType"],
   );
   // An explicit `shortcode` only comes from the import/restore path, which
   // replays an existing code; everything else mints one through
@@ -1773,7 +1788,9 @@ export async function createProvenProduct(
         shortcode,
       })
     : await insertWithShortcode(tx, "product", fields.values);
-  await fields.settle(tx, actor, newProduct);
+  await fields.settle(tx, actor, newProduct, undefined, undefined, {
+    enqueueFill: options?.enqueueFieldFill,
+  });
   await lockProductIdentifierParents(tx, [
     { entityId: newProduct.id, entityKind: "product" },
   ]);
@@ -2159,6 +2176,8 @@ export function updateProduct<TOutput>(
      * that fill blanks: an emptied fact would go unrecorded.
      */
     deferConvergence?: boolean;
+    /** The caller owns an undo receipt for the resulting Product revision. */
+    enqueueFieldFill?: boolean;
   },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
 export async function updateProduct<TOutput>(
@@ -2170,7 +2189,7 @@ export async function updateProduct<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
-  options?: { deferConvergence?: boolean },
+  options?: { deferConvergence?: boolean; enqueueFieldFill?: boolean },
 ): Promise<{
   product: RawProductOutput | TOutput;
   detachedImageKeys: string[];
@@ -2245,6 +2264,18 @@ export async function updateProduct<TOutput>(
       aliases: resolvedTextCollection("aliases", aliases),
       tags: resolvedTextCollection("tags", tags),
     };
+    if (
+      columnData.colorFamily !== undefined ||
+      columnData.secondaryColorFamily !== undefined
+    )
+      assertDistinctGarmentColors(
+        columnData.colorFamily === undefined
+          ? beforeProduct.colorFamily
+          : columnData.colorFamily,
+        columnData.secondaryColorFamily === undefined
+          ? beforeProduct.secondaryColorFamily
+          : columnData.secondaryColorFamily,
+      );
     if (ingredientId !== undefined) updateData.ingredientId = ingredientId;
     const resultingExternalIds = desiredExternalIds ?? [
       ...(incomingGtin === undefined
@@ -2391,7 +2422,9 @@ export async function updateProduct<TOutput>(
       const updated = hasScalarChanges
         ? await updateLiveAndReturn(tx, product, fields.values, id)
         : beforeProduct;
-      await fields.settle(tx, actor, updated, beforeProduct);
+      await fields.settle(tx, actor, updated, beforeProduct, undefined, {
+        enqueueFill: options?.enqueueFieldFill,
+      });
       if (updated.categoryId !== beforeProduct.categoryId)
         await validateLiveInheritedPolicies(tx, { kind: "product", ids: [id] });
 
@@ -2978,11 +3011,16 @@ export const deleteProducts = (
       entity: "product",
       ids,
       actor,
-      beforeDelete: (tx, ids) =>
-        lockProductIdentifierParents(
+      beforeDelete: async (tx, ids) => {
+        await assertNoInventoryShelfRemindersForDeletion(tx, {
+          kind: "product",
+          ids,
+        });
+        await lockProductIdentifierParents(
           tx,
           ids.map((entityId) => ({ entityId, entityKind: "product" })),
-        ),
+        );
+      },
     });
     return { ...removal, ingredientIds };
   });

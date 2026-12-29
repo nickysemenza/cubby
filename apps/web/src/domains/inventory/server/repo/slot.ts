@@ -5,10 +5,12 @@ import type {
 } from "@cubby/schemas/identifiers";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
+import type { InventoryShelfCare } from "@cubby/schemas/inventory-shelf";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { and, eq, isNull } from "drizzle-orm";
 
 import { inventoryEntry } from "~/server/db/retained-tables";
+import { createAppError } from "~/server/errors/app-error";
 
 export type InventoryRawOwnership = {
   ownershipMode: InventoryOwnershipMode;
@@ -51,6 +53,17 @@ export const assertValidRawInventoryOwnership = (
   }
 };
 
+export function assertInventoryShelfCareOwnerChangeAllowed(
+  hasPrivateDetails: boolean,
+): void {
+  if (hasPrivateDetails) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Review the stock notes and linked tasks before changing this stock’s owner.",
+    );
+  }
+}
+
 export const inventorySnapshotToken = async (
   rows: ReadonlyArray<{
     id: string;
@@ -62,6 +75,7 @@ export const inventorySnapshotToken = async (
     amountValue: number;
     amountUnit: string;
   }>,
+  careById?: ReadonlyMap<string, InventoryShelfCare>,
 ): Promise<string> => {
   const snapshot = rows
     .map((row) => ({
@@ -74,6 +88,7 @@ export const inventorySnapshotToken = async (
       // Unit before value: the key order the jsonb column used to hand back,
       // so a token issued before the column split still matches.
       amount: { unit: row.amountUnit, value: row.amountValue },
+      care: careById?.get(row.id),
     }))
     .sort((a, b) => a.id.localeCompare(b.id));
   return sha256Hex(JSON.stringify(snapshot));

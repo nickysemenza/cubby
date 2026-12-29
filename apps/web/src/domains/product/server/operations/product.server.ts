@@ -335,16 +335,14 @@ export async function discardProductWorkflow(
   input: z.output<typeof productDiscardInput>,
 ) {
   const productId = await productShortcodes.one(context.db, input.productId);
-  const inventoryEntryId =
-    input.adjustInventory && input.inventoryEntryId
-      ? await inventoryShortcodes.one(context.db, input.inventoryEntryId)
-      : null;
+  const inventoryEntryId = input.inventoryEntryId
+    ? await inventoryShortcodes.one(context.db, input.inventoryEntryId)
+    : null;
   const result = await discardProductUnits(
     context.db,
     {
       productId,
       quantity: input.quantity,
-      trade: input.trade,
       date: input.date,
       reason: input.reason,
       inventoryEntryId,

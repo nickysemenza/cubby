@@ -18,6 +18,7 @@ import { spendingCategoryMappingMode } from "../spending-classification.js";
 import { spendingCategoryShortcode } from "../identifier-fields.js";
 import { productCategoryShortcode } from "../identifier-fields.js";
 import {
+  inventoryTagPresetList,
   PRODUCT_CATEGORY_MAX_DEPTH,
   productCategoryFeature,
   rawProductCategorySummary,
@@ -141,6 +142,11 @@ const { definition, readSchemas } = defineEntityModel({
           fields: ["feature", "stockTracked", "commodity", "ratingProfile"],
         },
         {
+          id: "inventory-tags",
+          title: "Stock tag suggestions",
+          fields: ["inventoryTagPresets", "hiddenInventoryTagPresets"],
+        },
+        {
           id: "organization",
           title: "Organization",
           fields: ["parentId", "emoji", "sortOrder", "groupOnly"],
@@ -202,7 +208,12 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "facts",
         id: "stock",
         title: "Stock",
-        fields: ["stockTracked", "commodity"],
+        fields: [
+          "stockTracked",
+          "commodity",
+          "inventoryTagPresets",
+          "hiddenInventoryTagPresets",
+        ],
       },
       {
         kind: "facts",
@@ -417,6 +428,30 @@ const { definition, readSchemas } = defineEntityModel({
           create: aliasList.default([]),
           update: aliasList.optional(),
         },
+      },
+      {
+        key: "inventoryTagPresets",
+        label: "Pinned stock tags",
+        description:
+          "Suggest these tags when editing stock in this category and its descendants.",
+        column: { defaultValue: "'{}'::text[]" },
+        kind: "text-array",
+        collection: { key: "value" },
+        control: { kind: "specialized", renderer: "tag-list" },
+        display: { list: false },
+        validation: defaultVal(inventoryTagPresetList, []),
+      },
+      {
+        key: "hiddenInventoryTagPresets",
+        label: "Hidden stock tags",
+        description:
+          "Hide matching suggestions for this category and its descendants. Existing stock tags stay applied.",
+        column: { defaultValue: "'{}'::text[]" },
+        kind: "text-array",
+        collection: { key: "value" },
+        control: { kind: "specialized", renderer: "tag-list" },
+        display: { list: false },
+        validation: defaultVal(inventoryTagPresetList, []),
       },
       {
         key: "description",

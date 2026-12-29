@@ -17,6 +17,7 @@ struct DetailActionBar: View {
     let entity: EntityKey
     let actions: [PlacedAction]
     var busy = false
+    var primaryActionID: String? = nil
     let perform: (PlacedAction) -> Void
 
     @State private var unavailableReason: String?
@@ -106,7 +107,9 @@ struct DetailActionBar: View {
                 button.buttonStyle(.bordered)
             }
         #else
-            button.buttonStyle(DetailActionTileStyle(filled: action.prominence == .filled))
+            button.buttonStyle(
+                DetailActionTileStyle(
+                    filled: primaryActionID.map { action.id == $0 } ?? (action.prominence == .filled)))
         #endif
     }
 }

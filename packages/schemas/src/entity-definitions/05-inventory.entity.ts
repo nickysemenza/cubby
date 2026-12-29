@@ -1,3 +1,4 @@
+import { fkEdge } from "./edges";
 import { relatedFilterTriplet } from "./filter-helpers";
 import { borrowedImagesField } from "./image-fields";
 import { historicalDateRangePresets } from "../date-range";
@@ -49,6 +50,46 @@ import { z } from "zod";
 const { definition, readSchemas } = defineEntityModel(
   {
     key: "inventory",
+    edges: [
+      fkEdge({
+        column: "InventoryStockCare.inventoryEntryId",
+        from: "row:InventoryStockCare",
+        to: "inventory",
+        ownership: {
+          kind: "excluded",
+          reason: "Inventory transactions own stock care transfers and undo.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "stock care",
+          description: "Tags and notes for this inventory entry.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Soft-deleted inventory retains care for undo. Hard deletion cascades.",
+          },
+        },
+      }),
+      fkEdge({
+        column: "InventoryTagTask.inventoryEntryId",
+        from: "row:InventoryTagTask",
+        to: "inventory",
+        ownership: {
+          kind: "excluded",
+          reason: "Inventory transactions own tag task transfers and undo.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "tag task links",
+          description: "Tasks linked to tags applied to this inventory entry.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "Soft-deleted inventory retains task links for undo. Hard deletion removes the links.",
+          },
+        },
+      }),
+    ],
     names: { singular: "Inventory Item", plural: "Inventory" },
     route: {
       listColumns: {
@@ -149,6 +190,12 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "grid",
+              facets: ["maker", "color", "type", "tag"],
+              cardFields: ["maker", "color", "location", "quantity"],
+              features: ["outfits", "garment"],
+            },
             // Apparel is a taxonomy root, so its clothing types (Tops,
             // Outerwear) are the second level.
             groupBy: [{ key: "category", level: 2 }],
@@ -183,6 +230,12 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "grid",
+              facets: ["category", "tag"],
+              cardFields: ["category", "location", "quantity", "owner"],
+              features: [],
+            },
             groupBy: [{ key: "category", level: 2 }],
             pin: { surface: "home", order: 4 },
           },
@@ -200,6 +253,18 @@ const { definition, readSchemas } = defineEntityModel(
             ],
             sort: [{ id: "product", desc: false }],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "grid",
+              facets: ["category", "tag"],
+              cardFields: [
+                "artists",
+                "category",
+                "location",
+                "quantity",
+                "owner",
+              ],
+              features: [],
+            },
             pin: { surface: "home", order: 5 },
           },
           {
@@ -215,6 +280,12 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "product", desc: false },
             ],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "grid",
+              facets: ["category", "maker", "tag"],
+              cardFields: ["category", "maker", "location", "quantity"],
+              features: [],
+            },
             pin: { surface: "home", order: 1 },
           },
           {
@@ -228,6 +299,12 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "ownershipMode", value: ["inherit"] },
             ],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "rows",
+              facets: ["category", "tag"],
+              cardFields: ["category", "location", "quantity", "owner"],
+              features: [],
+            },
           },
           {
             id: "needs-a-home",
@@ -239,6 +316,13 @@ const { definition, readSchemas } = defineEntityModel(
             ],
             sort: [{ id: "createdAt", desc: true }],
             view: "shelf",
+            inventoryPresentation: {
+              layout: "rows",
+              facets: ["category", "tag"],
+              cardFields: ["category", "quantity", "owner"],
+              quickAction: "moveTo",
+              features: [],
+            },
             pin: { surface: "home", order: 3 },
           },
           {
@@ -250,6 +334,12 @@ const { definition, readSchemas } = defineEntityModel(
               { id: "placement", value: ["stock"] },
               { id: "ownerLedgerPartyId", value: [OWNER_FILTER_UNKNOWN] },
             ],
+            inventoryPresentation: {
+              layout: "rows",
+              facets: ["category", "tag"],
+              cardFields: ["category", "location", "quantity"],
+              features: [],
+            },
           },
           {
             id: "never-verified",
@@ -267,6 +357,12 @@ const { definition, readSchemas } = defineEntityModel(
             ],
             // Oldest first — the longest-unverified entries lead.
             sort: [{ id: "createdAt", desc: false }],
+            inventoryPresentation: {
+              layout: "rows",
+              facets: ["category", "tag"],
+              cardFields: ["location", "quantity", "category", "owner"],
+              features: [],
+            },
           },
         ],
         totals: [
@@ -1293,6 +1389,7 @@ const { definition, readSchemas } = defineEntityModel(
     },
     extensions: {
       ports: {
+        reports: true,
         fieldEnvelope: {
           module: "~/domains/inventory/server/repo/field-envelope",
           export: "projectInventoryFieldEnvelopes",

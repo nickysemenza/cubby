@@ -16,7 +16,10 @@ import { entityMetadata } from "~/entity/metadata";
 import { readPathValue } from "~/entity/read-path";
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 
-import { type SuggestTargets } from "./suggestion-targets";
+import {
+  suggestionContextKeys,
+  type SuggestTargets,
+} from "./suggestion-targets";
 
 export { basisValueOf } from "@cubby/schemas/field-suggestion";
 
@@ -75,7 +78,7 @@ export function suggestionRecordFieldValue<TRecord extends object>(
 }
 
 /**
- * `targets.basisKeys` read off a full entity record via each field's
+ * Suggestion context read off a full entity record via each field's
  * `readKey` — the non-RHF counterpart of the provider's `useWatch` snapshot,
  * for surfaces that hold a whole record rather than a live form (detail-page
  * inline editors, table cells, bulk edit's single-row basis).
@@ -85,6 +88,7 @@ export function fieldSuggestionBasisFromRecord<TRecord extends object>(
   entity: ShortcodeEntity,
   targets: SuggestTargets,
   record: TRecord,
+  keys = suggestionContextKeys(entity, targets),
 ) {
   const basis: Record<string, string | null> = {};
   const entityId = financeSuggestionEntityId(entity, record);
@@ -95,7 +99,7 @@ export function fieldSuggestionBasisFromRecord<TRecord extends object>(
     basis.__financeEntityId = entityId;
   const referenceLabels: Record<string, { id: string; name: string | null }> =
     {};
-  for (const key of targets.basisKeys) {
+  for (const key of keys) {
     const field = fieldByKey(queryClient, entity, key);
     const value = suggestionRecordFieldValue(queryClient, entity, record, key);
     const reference = field?.reference

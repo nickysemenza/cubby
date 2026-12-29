@@ -20,6 +20,7 @@ import type { Trade } from "@cubby/schemas/project";
 import { getTableName, sql, type SQL } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 
+import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import {
   effectiveExpenseSpendingCategorySql,
   fallbackExpenseSpendingCategorySql,
@@ -424,8 +425,11 @@ export const expenseInheritanceReadExtras = () => ({
 
 export type ExpenseInheritanceTuple = {
   lineKind: ExpenseLineKind;
+  cost: number | bigint | null;
+  future: boolean;
   projectId: ProjectId | null;
   productId: ProductId | null;
+  productQuantity: number | null;
   purchaseId: PurchaseId | null;
   trade: Trade | null;
 };
@@ -438,9 +442,12 @@ export type ResolvedExpenseInheritance = {
 export type ExpenseFieldDraft = {
   name?: string | null;
   lineKind?: ExpenseLineKind | "auto";
+  cost?: number | null;
+  future?: boolean;
   projectId?: string | null;
   outingId?: string | null;
   productId?: string | null;
+  productQuantity?: number | null;
   purchaseId?: string | null;
   trade?: Trade | null;
   costType?: CostType | null;
@@ -552,8 +559,13 @@ const draftTradeResolution = (
       : row.effectiveTrade
         ? "project default"
         : "none";
+  const standaloneDiscard = isStandaloneExpenseDiscard({ ...draft, lineKind });
   return {
-    mode: trade ? "explicit" : "inherit",
+    mode: trade
+      ? "explicit"
+      : standaloneDiscard && row.effectiveTrade === null
+        ? "none"
+        : "inherit",
     storedValue: trade,
     value: row.effectiveTrade,
     fallbackValue: row.fallbackTrade,
@@ -565,12 +577,11 @@ const draftTradeResolution = (
           ? projectRef
           : null,
     matchesFallback: row.effectiveTrade === row.fallbackTrade,
-    // A principal line must keep a trade from somewhere (Expense, Purchase, or
-    // effective Project) — offering reset with no fallback would only send the
-    // write into validateExpenseInheritance's "requires a trade" error.
     canReset:
       trade !== null &&
-      (lineKind !== "principal" || row.fallbackTrade !== null),
+      (lineKind !== "principal" ||
+        row.fallbackTrade !== null ||
+        standaloneDiscard),
   };
 };
 
@@ -871,7 +882,11 @@ async function resolveExpenseInheritances(
       );
     if (tuple.purchaseId !== null && !row.purchaseIsLive)
       throw createAppError("PURCHASE_NOT_FOUND", "Purchase not found.");
-    if (tuple.lineKind === "principal" && row.effectiveTrade === null)
+    if (
+      tuple.lineKind === "principal" &&
+      row.effectiveTrade === null &&
+      !isStandaloneExpenseDiscard(tuple)
+    )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "A principal Expense requires a trade from the Expense, its Purchase, or its effective Project.",

@@ -1,0 +1,743 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "4c1b7843-0c91-492e-bf90-58bea535327f",
+  "prevIds": [
+    "75207ee4-60dc-4417-87a8-54b1a78c069f"
+  ],
+  "footprints": [
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryShelfWriteReceipt"
+      ],
+      "writes": [
+        "s|tbl|public.InventoryShelfWriteReceipt",
+        "n|tbl|public.InventoryShelfWriteReceipt",
+        "e|tbl|public.InventoryShelfWriteReceipt",
+        "n|rel|public.InventoryShelfWriteReceipt",
+        "n|type|public.InventoryShelfWriteReceipt",
+        "n|rel|public.InventoryShelfWriteReceipt_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryStockCare"
+      ],
+      "writes": [
+        "s|tbl|public.InventoryStockCare",
+        "n|tbl|public.InventoryStockCare",
+        "e|tbl|public.InventoryStockCare",
+        "n|rel|public.InventoryStockCare",
+        "n|type|public.InventoryStockCare",
+        "n|rel|public.InventoryStockCare_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_table",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryTagTask"
+      ],
+      "writes": [
+        "s|tbl|public.InventoryTagTask",
+        "n|tbl|public.InventoryTagTask",
+        "e|tbl|public.InventoryTagTask",
+        "n|rel|public.InventoryTagTask",
+        "n|type|public.InventoryTagTask",
+        "n|rel|public.InventoryTagTask_pkey"
+      ],
+      "reads": [
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "colorFamily"
+      ],
+      "writes": [
+        "s|col|public.Product.colorFamily",
+        "n|col|public.Product.colorFamily",
+        "e|col|public.Product.colorFamily"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "secondaryColorFamily"
+      ],
+      "writes": [
+        "s|col|public.Product.secondaryColorFamily",
+        "n|col|public.Product.secondaryColorFamily",
+        "e|col|public.Product.secondaryColorFamily"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "garmentType"
+      ],
+      "writes": [
+        "s|col|public.Product.garmentType",
+        "n|col|public.Product.garmentType",
+        "e|col|public.Product.garmentType"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "Product",
+        "colorSwatchHex"
+      ],
+      "writes": [
+        "s|col|public.Product.colorSwatchHex",
+        "n|col|public.Product.colorSwatchHex",
+        "e|col|public.Product.colorSwatchHex"
+      ],
+      "reads": [
+        "n|tbl|public.Product",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCategory",
+        "inventoryTagPresets"
+      ],
+      "writes": [
+        "s|col|public.ProductCategory.inventoryTagPresets",
+        "n|col|public.ProductCategory.inventoryTagPresets",
+        "e|col|public.ProductCategory.inventoryTagPresets"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "add_column",
+      "statementTarget": [
+        "column",
+        "public",
+        "ProductCategory",
+        "hiddenInventoryTagPresets"
+      ],
+      "writes": [
+        "s|col|public.ProductCategory.hiddenInventoryTagPresets",
+        "n|col|public.ProductCategory.hiddenInventoryTagPresets",
+        "e|col|public.ProductCategory.hiddenInventoryTagPresets"
+      ],
+      "reads": [
+        "n|tbl|public.ProductCategory",
+        "n|sch|public"
+      ]
+    },
+    {
+      "statementType": "create_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "InventoryTagTask",
+        "InventoryTagTask_taskId_idx"
+      ],
+      "writes": [
+        "s|idx|public.InventoryTagTask_taskId_idx",
+        "n|idx|public.InventoryTagTask_taskId_idx",
+        "e|idx|public.InventoryTagTask_taskId_idx",
+        "n|rel|public.InventoryTagTask_taskId_idx"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryTagTask",
+        "n|sch|public",
+        "n|col|public.InventoryTagTask.taskId"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryShelfWriteReceipt"
+      ],
+      "writes": [
+        "s|fk|public.InventoryShelfWriteReceipt.InventoryShelfWriteReceipt_userId_user_id_fkey",
+        "n|fk|public.InventoryShelfWriteReceipt.InventoryShelfWriteReceipt_userId_user_id_fkey",
+        "e|fk|public.InventoryShelfWriteReceipt.InventoryShelfWriteReceipt_userId_user_id_fkey",
+        "n|con|public.InventoryShelfWriteReceipt.InventoryShelfWriteReceipt_userId_user_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryShelfWriteReceipt",
+        "n|sch|public",
+        "n|tbl|public.user",
+        "n|sch|public",
+        "n|col|public.InventoryShelfWriteReceipt.userId",
+        "n|col|public.user.id",
+        "e|uniqueness|public.user.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryStockCare"
+      ],
+      "writes": [
+        "s|fk|public.InventoryStockCare.InventoryStockCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|fk|public.InventoryStockCare.InventoryStockCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "e|fk|public.InventoryStockCare.InventoryStockCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|con|public.InventoryStockCare.InventoryStockCare_inventoryEntryId_InventoryEntry_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryStockCare",
+        "n|sch|public",
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|col|public.InventoryStockCare.inventoryEntryId",
+        "n|col|public.InventoryEntry.id",
+        "e|uniqueness|public.InventoryEntry.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryTagTask"
+      ],
+      "writes": [
+        "s|fk|public.InventoryTagTask.InventoryTagTask_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|fk|public.InventoryTagTask.InventoryTagTask_inventoryEntryId_InventoryEntry_id_fkey",
+        "e|fk|public.InventoryTagTask.InventoryTagTask_inventoryEntryId_InventoryEntry_id_fkey",
+        "n|con|public.InventoryTagTask.InventoryTagTask_inventoryEntryId_InventoryEntry_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryTagTask",
+        "n|sch|public",
+        "n|tbl|public.InventoryEntry",
+        "n|sch|public",
+        "n|col|public.InventoryTagTask.inventoryEntryId",
+        "n|col|public.InventoryEntry.id",
+        "e|uniqueness|public.InventoryEntry.id"
+      ]
+    },
+    {
+      "statementType": "create_fk",
+      "statementTarget": [
+        "table",
+        "public",
+        "InventoryTagTask"
+      ],
+      "writes": [
+        "s|fk|public.InventoryTagTask.InventoryTagTask_taskId_Task_id_fkey",
+        "n|fk|public.InventoryTagTask.InventoryTagTask_taskId_Task_id_fkey",
+        "e|fk|public.InventoryTagTask.InventoryTagTask_taskId_Task_id_fkey",
+        "n|con|public.InventoryTagTask.InventoryTagTask_taskId_Task_id_fkey"
+      ],
+      "reads": [
+        "n|tbl|public.InventoryTagTask",
+        "n|sch|public",
+        "n|tbl|public.Task",
+        "n|sch|public",
+        "n|col|public.InventoryTagTask.taskId",
+        "n|col|public.Task.id",
+        "e|uniqueness|public.Task.id"
+      ]
+    }
+  ],
+  "deltas": [
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "InventoryShelfWriteReceipt",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "InventoryStockCare",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "name": "InventoryTagTask",
+        "isRlsEnabled": false,
+        "entityType": "tables"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "colorFamily",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "secondaryColorFamily",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "garmentType",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "Product",
+        "name": "colorSwatchHex",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCategory",
+        "name": "inventoryTagPresets",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "ProductCategory",
+        "name": "hiddenInventoryTagPresets",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "userId",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "requestId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "fingerprint",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "result",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "inverse",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "inventoryEntryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "groups",
+        "type": "jsonb",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": "'[]'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "notes",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": false,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "inventoryEntryId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "tag",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "taskId",
+        "type": "uuid",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 0,
+        "default": null,
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "InventoryTagTask_taskId_idx",
+        "nameExplicit": true,
+        "columns": [
+          {
+            "value": "taskId",
+            "isExpression": false,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ],
+        "isUnique": false,
+        "where": null,
+        "with": "",
+        "method": "btree",
+        "entityType": "indexes"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "InventoryShelfWriteReceipt_userId_user_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "userId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "user",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "InventoryStockCare_inventoryEntryId_InventoryEntry_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "inventoryEntryId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "InventoryEntry",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "InventoryTagTask_inventoryEntryId_InventoryEntry_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "inventoryEntryId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "InventoryEntry",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "InventoryTagTask_taskId_Task_id_fkey",
+        "nameExplicit": false,
+        "columns": [
+          "taskId"
+        ],
+        "schemaTo": "public",
+        "tableTo": "Task",
+        "columnsTo": [
+          "id"
+        ],
+        "onUpdate": "NO ACTION",
+        "onDelete": "CASCADE",
+        "entityType": "fks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryShelfWriteReceipt",
+        "name": "InventoryShelfWriteReceipt_pkey",
+        "columns": [
+          "userId",
+          "requestId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryTagTask",
+        "name": "InventoryTagTask_pkey",
+        "columns": [
+          "inventoryEntryId",
+          "tag"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "InventoryStockCare_pkey",
+        "columns": [
+          "inventoryEntryId"
+        ],
+        "nameExplicit": false,
+        "entityType": "pks"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "InventoryStockCare",
+        "name": "InventoryStockCare_groups_check",
+        "value": "jsonb_typeof(\"groups\") = 'array'",
+        "entityType": "checks"
+      }
+    }
+  ]
+}

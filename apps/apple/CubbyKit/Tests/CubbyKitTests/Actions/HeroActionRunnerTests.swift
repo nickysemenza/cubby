@@ -153,7 +153,7 @@ struct HeroActionRunnerTests {
 
     // MARK: - Body
 
-    @Test func discardBodyFillsSlotsAndNullsAHiddenShelf() throws {
+    @Test func ledgerOnlyDiscardKeepsTheShelfForItsUnit() throws {
         let plan = try #require(HeroActionRunner.plan(for: .discard, on: .product))
         guard case .operation(let operation) = plan.kind else {
             Issue.record("not an operation")
@@ -162,16 +162,16 @@ struct HeroActionRunnerTests {
         let values = try HeroActionRunner.resolvedValues(
             operation.fields,
             values: [
-                "quantity": 2, "trade": "other", "date": "2026-06-03", "reason": "  ",
+                "quantity": 2, "date": "2026-06-03", "reason": "  ",
                 "adjustInventory": false, "inventoryEntryId": "INV-4K7M",
             ])
         let body = HeroActionRunner.fill(operation.body, rowID: "PRD-4K7M", values: values)
         #expect(body["productId"] == "PRD-4K7M")
         #expect(body["quantity"] == 2)
-        // Mirrors the web dialog: a blank reason is null, and a shelf is only sent while the
-        // shelf toggle is on.
+        #expect(body["trade"] == nil)
+        // The shelf identifies the unit. Only the toggle authorizes changing its quantity.
         #expect(body["reason"] == .null)
-        #expect(body["inventoryEntryId"] == .null)
+        #expect(body["inventoryEntryId"] == "INV-4K7M")
         #expect(body["adjustInventory"] == false)
     }
 
@@ -194,7 +194,7 @@ struct HeroActionRunnerTests {
         _ = try await runner.perform(
             plan, on: .product, row: Self.row("PRD-4K7M"),
             values: [
-                "quantity": 2, "trade": "other", "date": "2026-06-03", "adjustInventory": true,
+                "quantity": 2, "date": "2026-06-03", "adjustInventory": true,
                 "inventoryEntryId": "INV-4K7M",
             ], confirmed: true)
         let request = try #require(recorder.requests.first)
@@ -203,6 +203,7 @@ struct HeroActionRunnerTests {
         #expect(request.body["productId"] == "PRD-4K7M")
         #expect(request.body["inventoryEntryId"] == "INV-4K7M")
         #expect(request.body["date"] == "2026-06-03")
+        #expect(request.body["trade"] == nil)
     }
 
     nonisolated private static let twoShelves = Data(
@@ -227,10 +228,13 @@ struct HeroActionRunnerTests {
         let (model, _) = try discardModel(Self.twoShelves)
         // Before the first preview the verdict is unknown: never submit ahead of it.
         #expect(!model.canSubmit)
+        #expect(!model.visibleFields.contains { $0.kind == .shelf })
         await model.refreshPreview()
         #expect(model.shelfOptions.map(\.value) == ["INV-4K7M", "INV-5K7M"])
         // Several shelves, none chosen: the server owes the operator a choice, not a guess.
         #expect(!model.canSubmit)
+        model.setValue("adjustInventory", false)
+        #expect(model.visibleFields.contains { $0.kind == .shelf })
     }
 
     @MainActor @Test func theServerSeedsTheSoleShelfAndTheDefaultQuantity() async throws {

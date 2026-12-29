@@ -298,7 +298,6 @@ const ratingCategoryOut = z
     emoji: z.string().nullable(),
   })
   .meta({ id: "RatingCategory" });
-export type RatingCategoryOut = z.infer<typeof ratingCategoryOut>;
 
 const rankingProductScopeOut = ratingCategoryOut
   .extend({

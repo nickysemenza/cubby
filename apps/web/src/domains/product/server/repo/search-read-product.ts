@@ -1,14 +1,17 @@
 import { entitySchema } from "@cubby/schemas/entity";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
+import { garmentSearchTerms } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql, and, inArray, type SQLWrapper } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
 import {
   loadStoredNutritionProducts,
   productNutritionFact,
 } from "~/domains/product/server/repo/nutrition-facts";
 import { loadProductPlacementFacts } from "~/domains/product/server/repo/quantity-ledger";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -28,6 +31,40 @@ import type {
 import { liveAliasSql } from "~/server/lib/live-row";
 import { wasm, wasmServerFormat } from "~/server/wasm";
 
+// The retailer colorway is a fallback for the primary apparel color.
+// Probe the latest assignment by slot so a release restores the fallback.
+function searchableColorwaySql(row: {
+  id: SQLWrapper;
+  categoryId: SQLWrapper;
+  color: SQLWrapper;
+  colorFamily: SQLWrapper;
+}) {
+  const subjectPrefix = recordScopeKey("product", "");
+  return sql<string | null>`CASE
+    WHEN ${row.color} IS NOT NULL AND ${categoryFeatureSql(sql`${row.categoryId}`, "apparel")}
+    THEN CASE
+      WHEN ${row.colorFamily} IS NOT NULL THEN NULL
+      WHEN (
+        SELECT d.kind FROM "Decision" d
+        WHERE d.subject = ${subjectPrefix} || ${row.id}::text
+          AND d.channel = ${"assignment"} AND d.slot = ${"colorFamily"}
+        ORDER BY d.at DESC, d.id DESC
+        LIMIT 1
+      ) IN (${"set"}, ${"none"}) THEN NULL
+      ELSE ${row.color}
+    END
+    ELSE ${row.color}
+  END`;
+}
+
+// Embedding text also supplies the lexical document body.
+export function productSearchBodyColorSql(row: typeof product) {
+  return sql<string | null>`COALESCE(
+    ${searchableColorwaySql(row)},
+    NULLIF(concat_ws(', ', ${row.colorFamily}, ${row.secondaryColorFamily}), '')
+  )`;
+}
+
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
@@ -39,7 +76,7 @@ async function loadEmbeddingText(
       model: product.model,
       size: product.size,
       sizeSystem: product.sizeSystem,
-      color: product.color,
+      color: productSearchBodyColorSql(product),
       fit: product.fit,
       materialComposition: product.materialComposition,
       careInstructions: product.careInstructions,
@@ -74,11 +111,44 @@ async function loadEmbeddingText(
     embeddingText: buildProductEmbeddingText(row),
   }));
 }
-export const productCodeKeywords = (keywords: readonly string[]): string[] => [
-  ...new Set(
-    keywords.flatMap((keyword) => wasm.product_code_search_terms(keyword)),
-  ),
-];
+// Keep the source of keywords that need field-specific expansion.
+const MAKER_PREFIX = "__cubby_maker__:";
+const GARMENT_TYPE_PREFIX = "__cubby_garment_type__:";
+
+export const productSearchKeywordsSql = sql`ARRAY[
+  ${MAKER_PREFIX} || ${productBrandNameSql(sql`p."brandId"`)},
+  ${searchableColorwaySql(alias(product, "p"))}, p."colorFamily", p."secondaryColorFamily",
+  ${GARMENT_TYPE_PREFIX} || p."garmentType"::text
+]::text[]`;
+
+function makerSearchTerms(name: string): string[] {
+  const words = name.replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  // A capitalized word can follow a joined initial, as in QWren.
+  const splitInitial = words.replace(/(^| )(\p{L})(?=\p{Lu}\p{Ll})/gu, "$1$2 ");
+  return [name, words, splitInitial, words.replaceAll(" ", "")].filter(Boolean);
+}
+
+export function normalizeProductSearchKeywords(
+  keywords: readonly string[],
+): string[] {
+  return [
+    ...new Set(
+      keywords.flatMap((keyword) => {
+        if (keyword.startsWith(MAKER_PREFIX)) {
+          return makerSearchTerms(keyword.slice(MAKER_PREFIX.length)).flatMap(
+            (term) => wasm.product_code_search_terms(term),
+          );
+        }
+        if (keyword.startsWith(GARMENT_TYPE_PREFIX)) {
+          const type = keyword.slice(GARMENT_TYPE_PREFIX.length);
+          const terms = garmentSearchTerms(type);
+          return terms.length > 0 ? terms : [type];
+        }
+        return wasm.product_code_search_terms(keyword);
+      }),
+    ),
+  ];
+}
 
 export const productSearch = {
   productGrouping: {
@@ -116,14 +186,17 @@ export const productSearch = {
     }
     return facts;
   },
-  normalizeKeywords: productCodeKeywords,
+  normalizeKeywords: normalizeProductSearchKeywords,
+  // Existing Product and Inventory documents need a full lexical refresh when
+  // this vocabulary or garmentSearchTerms changes; row edits refresh via the
+  // declared Product and Vendor search inputs.
   document: ({ types, requested, bounded }) => sql`
       SELECT ${entitySchema.enum.product}::text AS "entityKind", p."id"::text AS "entityId", p."shortcode",
         p."name" AS title, ${productBrandNameSql(sql`p."brandId"`)} AS subtitle, ${categorySummarySql(sql`p."categoryId"`)}->>${"name"} AS "typeHint",
         p."aliases" AS aliases,
         COALESCE((SELECT array_agg(pei."externalId") FROM "EntityExternalId" pei
                   WHERE pei."entityId" = p."id" AND (pei."source" = ${GTIN_SOURCE} OR pei."kind" = ${GTIN_KIND}) AND ${notDeleted(alias(searchTableentityExternalId, "pei"))}),
-                 ARRAY[]::text[]) || ARRAY[p."model", ${productBrandNameSql(sql`p."brandId"`)}]::text[] AS keywords
+                 ARRAY[]::text[]) || ARRAY[p."model"]::text[] || ${productSearchKeywordsSql} AS keywords
       FROM "Product" p WHERE ${notDeleted(alias(searchTableproduct, "p"))} AND ${entitySchema.enum.product} IN (${types}) AND ${requested?.match({ entity: "product", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,
   embedding: loadEmbeddingText,
 } satisfies SearchReadPort;

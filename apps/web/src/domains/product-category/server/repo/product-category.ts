@@ -21,6 +21,7 @@ import {
   type RawProductCategorySummary,
 } from "@cubby/schemas/product-category";
 import {
+  inventoryTagPresetList,
   PRODUCT_CATEGORY_MAX_DEPTH as MAX_PRODUCT_CATEGORY_DEPTH,
   productCategoryFeature,
   rawProductCategorySummary,
@@ -547,12 +548,16 @@ const assertAffectedProductsRemainAdmissible = async (
   });
 };
 
+type DefaultedProductCategoryFields =
+  | "groupOnly"
+  | "inventoryTagPresets"
+  | "hiddenInventoryTagPresets";
+
 type CreateProductCategoryInput = Omit<
   ProductCategoryCreateInput,
-  "groupOnly"
-> & {
-  groupOnly?: boolean;
-};
+  DefaultedProductCategoryFields
+> &
+  Partial<Pick<ProductCategoryCreateInput, DefaultedProductCategoryFields>>;
 
 export const createProductCategory = defineMutationWriter({
   entity: "productCategory",
@@ -587,6 +592,12 @@ export const createProductCategory = defineMutationWriter({
       const row = await insertWithShortcode(tx, "productCategory", {
         name: data.name.trim(),
         aliases: normalizeAliases(data.aliases),
+        inventoryTagPresets: inventoryTagPresetList.parse(
+          data.inventoryTagPresets ?? [],
+        ),
+        hiddenInventoryTagPresets: inventoryTagPresetList.parse(
+          data.hiddenInventoryTagPresets ?? [],
+        ),
         description: data.description,
         parentId,
         sortOrder: data.sortOrder,
@@ -714,6 +725,12 @@ export const updateProductCategory = defineMutationWriter({
         spendingCategoryId,
         name: data.name?.trim(),
         aliases: data.aliases ? normalizeAliases(data.aliases) : undefined,
+        inventoryTagPresets: inventoryTagPresetList
+          .optional()
+          .parse(data.inventoryTagPresets),
+        hiddenInventoryTagPresets: inventoryTagPresetList
+          .optional()
+          .parse(data.hiddenInventoryTagPresets),
         description: data.description,
         parentId,
         sortOrder: data.sortOrder,

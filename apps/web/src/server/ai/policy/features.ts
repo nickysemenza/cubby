@@ -815,7 +815,7 @@ export const IMAGE_DESCRIPTION_FEATURE = defineFeature({
   maxTokens: 2_500,
   effort: "low",
   cache: true,
-  promptVersion: "3",
+  promptVersion: "4",
   schema: imageDescriptionResult.omit({ nutritionFacts: true }).extend({
     claims: imageDescriptionClaim.omit({ imageId: true }).array().max(40),
   }),

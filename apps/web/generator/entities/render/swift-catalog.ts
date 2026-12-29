@@ -887,6 +887,7 @@ const presentationJSON = (
       view: view.view,
       groupBy: view.groupBy,
       pin: view.pin === null ? null : { ...view.pin },
+      inventoryPresentation: view.inventoryPresentation,
     })),
   };
 };

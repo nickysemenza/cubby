@@ -47,6 +47,8 @@ import { productImagePurpose } from "../image-summary.js";
 import { productAttributes } from "../product-rating-profiles.js";
 import { money } from "@cubby/schemas/money";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
+import { garmentType } from "../garment";
+import { productColorFamily, productSwatchHex } from "../product-color";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   moneyNullable,
@@ -93,6 +95,9 @@ const captureFields = [
   "sizeSystem",
   "size",
   "color",
+  "colorFamily",
+  "secondaryColorFamily",
+  "garmentType",
   "fit",
   "materialComposition",
   "careInstructions",
@@ -1227,6 +1232,96 @@ Rules:
             create: productAttributes.default({}),
             update: productAttributes.optional(),
           },
+        },
+        {
+          key: "colorFamily",
+          column: true,
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: productColorFamily.options.map((value) => ({
+              value,
+              label: value,
+              role: "category" as const,
+              color: "domain-house" as const,
+              glyph: "shapes" as const,
+            })),
+            suggest: {
+              basis: ["categoryId", "color"],
+              apply: "auto",
+              fillOnly: true,
+              allowNone: true,
+              rules: [
+                "Fill only with corroborated evidence of the garment's main color.",
+              ],
+            },
+          },
+          display: { columnGroup: "Apparel", listHidden: true },
+          validation: optionalVal(productColorFamily.nullable()),
+        },
+        {
+          key: "secondaryColorFamily",
+          column: true,
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: productColorFamily.options.map((value) => ({
+              value,
+              label: value,
+              role: "category" as const,
+              color: "domain-house" as const,
+              glyph: "shapes" as const,
+            })),
+            suggest: {
+              basis: ["categoryId", "colorFamily"],
+              apply: "auto",
+              fillOnly: true,
+              allowNone: true,
+              rules: [
+                "Fill only for a distinct, substantial second garment color supported by independent photos.",
+              ],
+            },
+          },
+          display: { columnGroup: "Apparel", listHidden: true },
+          validation: optionalVal(productColorFamily.nullable()),
+        },
+        {
+          key: "garmentType",
+          column: true,
+          kind: "enum",
+          nullable: true,
+          control: {
+            kind: "select",
+            options: garmentType.options.map((value) => ({
+              value,
+              label: value,
+              role: "category" as const,
+              color: "domain-house" as const,
+              glyph: "shapes" as const,
+            })),
+            suggest: {
+              basis: ["categoryId", "name"],
+              apply: "auto",
+              fillOnly: true,
+              allowNone: true,
+              rules: [
+                "Fill only for a positively identified apparel item with a supported specific type.",
+              ],
+            },
+          },
+          display: { columnGroup: "Apparel", listHidden: true },
+          validation: optionalVal(garmentType.nullable()),
+        },
+        {
+          key: "colorSwatchHex",
+          column: true,
+          label: "Photo shade",
+          kind: "text",
+          nullable: true,
+          display: { list: false },
+          validation: readOnly(productSwatchHex.nullable()),
         },
         {
           key: "fit",
