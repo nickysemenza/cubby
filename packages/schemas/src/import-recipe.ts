@@ -382,6 +382,15 @@ export const cookbookImportEventSchema = z.discriminatedUnion("type", [
   recipeImportCompletionEvent,
 ]);
 
+type CookbookImportEvent = z.output<typeof cookbookImportEventSchema>;
+export type CookbookImportItemResult = NonNullable<
+  Extract<CookbookImportEvent, { type: "progress" }>["item"]
+>;
+export type CookbookImportSummary = Extract<
+  CookbookImportEvent,
+  { type: "done" }
+>["result"];
+
 export const cookbookDiffInput = z.object({
   book: z.string().min(1),
 });

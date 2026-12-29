@@ -4,6 +4,7 @@ import type {
   GetCoachingOverviewInput,
 } from "@cubby/schemas/coaching";
 import type { ActorContext } from "@cubby/schemas/context";
+import type { CoachingPlotMetricId } from "@cubby/schemas/plot";
 
 import { kgToLb } from "~/lib/body-weight";
 import { plainDateDaysBetween } from "~/lib/household-date";
@@ -21,18 +22,8 @@ export type LoadCoachingOverview = (
   input: GetCoachingOverviewInput,
 ) => Promise<CoachingOverviewOut>;
 
-type CoachingMetricId =
-  | "coaching.trend_weight"
-  | "coaching.scale_weight"
-  | "coaching.expenditure"
-  | "coaching.intake"
-  | "coaching.protein"
-  | "coaching.carbs"
-  | "coaching.fat"
-  | "coaching.fiber";
-
 function extractDailyValue(
-  metric: CoachingMetricId,
+  metric: CoachingPlotMetricId,
   day: CoachingDailyStateOut,
 ): number | null {
   switch (metric) {
@@ -76,7 +67,7 @@ export async function runCoachingPlotSource(
   ctx: PlotSourceContext,
   loadOverview: LoadCoachingOverview,
 ): Promise<PlotSourceResult> {
-  const metric = ctx.request.metric as CoachingMetricId;
+  const metric = ctx.request.metric as CoachingPlotMetricId;
   const warnings: string[] = [];
 
   const requestedDays = Math.max(

@@ -1,3 +1,4 @@
+import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
 import { shortcodeEntities } from "@cubby/schemas/entity-manifest";
 import { anyShortcodeSchema, nonEmptyTuple } from "@cubby/schemas/identifiers";
 import {
@@ -45,15 +46,7 @@ export const entityCardsOutput = z.object({
         shortcode: entityPreviewShortcode,
         name: z.string(),
         entityLabel: z.string(),
-        domain: z.enum([
-          "plan",
-          "cook",
-          "pantry",
-          "garden",
-          "house",
-          "purchases",
-          "finance",
-        ]),
+        domain: z.enum(WAYFINDING_DOMAINS),
         glyph: z.string(),
         href: z.string().url().nullable(),
         imageUrl: z.string().url().nullable(),

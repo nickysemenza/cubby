@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import { emailPurchaseLinkState } from "@cubby/schemas/email-fields";
+import { costTypeSchema, type CostType } from "@cubby/schemas/expense-fields";
 import {
   decisionActorKind,
   decisionChannel,
@@ -14,7 +15,10 @@ import {
   financialTransactionSettlementViolation,
   type FinancialTransactionKind,
 } from "@cubby/schemas/financial-transaction";
-import { financialTransactionStatus } from "@cubby/schemas/financial-transaction-fields";
+import {
+  financialTransactionProofTier,
+  financialTransactionStatus,
+} from "@cubby/schemas/financial-transaction-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -28,10 +32,12 @@ import {
   type VendorId,
 } from "@cubby/schemas/identifiers";
 import { mailEvent } from "@cubby/schemas/mailbox-research";
+import { fxStatusSchema } from "@cubby/schemas/money";
 import {
   type ExtractedOrderCandidate,
   importExtractionReviewReason,
   isBrowserReviewHeld,
+  type PaymentTender,
 } from "@cubby/schemas/purchase-import";
 import { retailerIntakeKey } from "@cubby/schemas/retailer-intake";
 import {
@@ -821,7 +827,6 @@ export async function resolveAccountPurchaserId(
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
 
-const BANK_BOOKING_COST_TYPE = z.enum(["materials", "tools", "services"]);
 const BANK_BOOKING_BENEFICIARIES = z.array(
   z.object({
     partyId: z.string().nullable(),
@@ -835,7 +840,7 @@ type BankBookingDecisions = {
     | { kind: "none"; at: Date; decisionId: string }
     | null;
   spendingCategoryId: SpendingCategoryId | null;
-  costType?: "materials" | "tools" | "services";
+  costType?: CostType;
   beneficiaries?: readonly { partyId: LedgerPartyId | null; weight: number }[];
 };
 
@@ -941,7 +946,7 @@ async function loadBankBookingDecisions(
   let costType: BankBookingDecisions["costType"];
   const rawCostType = latest.get("costType");
   if (rawCostType?.kind === "set") {
-    const parsed = BANK_BOOKING_COST_TYPE.safeParse(rawCostType.value);
+    const parsed = costTypeSchema.safeParse(rawCostType.value);
     if (parsed.success) costType = parsed.data;
   }
 
@@ -5155,7 +5160,7 @@ const groupedReconcileUndoReceiptSchema = z.object({
     date: z.string().nullable(),
     sourceCurrency: z.string().nullable(),
     sourceStatedTotalMinor: z.number().int().nullable(),
-    fxStatus: z.enum(["estimated", "settled", "manual"]).nullable(),
+    fxStatus: fxStatusSchema.nullable(),
     fxRate: z.number().nullable(),
     fxRateDate: z.string().nullable(),
     // Absent on receipts from before Purchases recorded points.
@@ -8597,7 +8602,7 @@ function normalizedPaymentsSignature(
     amount: number;
     chargedAt?: string | null;
     cardLastFour?: string | null;
-    tender?: "card" | "stored_value" | "unknown";
+    tender?: PaymentTender;
   }[],
 ): string {
   return JSON.stringify(
@@ -9000,7 +9005,7 @@ function orderPaymentReads(
     amount: number;
     chargedAt?: string | null;
     cardLastFour?: string | null;
-    tender?: "card" | "stored_value" | "unknown";
+    tender?: PaymentTender;
   }[],
   orderDate: string,
   candidate?: Pick<ExtractedOrderCandidate, "shipments" | "sourceEvent"> | null,
@@ -10461,7 +10466,7 @@ type AttachUnallocatedOrderPaymentsInput = {
     amount: number;
     chargedAt?: string | null;
     cardLastFour?: string | null;
-    tender?: "card" | "stored_value" | "unknown";
+    tender?: PaymentTender;
     description?: string | null;
   }[];
   actor: ActorContext;
@@ -10814,7 +10819,7 @@ export async function attachResidualOrderPayments(
       amount: number;
       chargedAt?: string | null;
       cardLastFour?: string | null;
-      tender?: "card" | "stored_value" | "unknown";
+      tender?: PaymentTender;
     }[];
     actor: ActorContext;
   },
@@ -12755,10 +12760,7 @@ const settlementFoldReceiptSchema = z.object({
       purchaserOverrideId: z.string().nullable(),
       sourceCurrency: z.string().nullable(),
       sourceStatedTotalMinor: z.string().nullable(),
-      fxStatus: z
-        .enum(["estimated", "settled", "manual"])
-        .nullable()
-        .optional(),
+      fxStatus: fxStatusSchema.nullable().optional(),
       fxRate: z.number().nullable().optional(),
       fxRateDate: z.string().nullable().optional(),
       pointsAccountId: z.string().nullable().optional(),
@@ -13428,9 +13430,7 @@ export async function undoOrderSettlementSetFold(
     // 4. Restore promoted proof tiers.
     for (const entry of receipt.promotedProofTiers) {
       const txId = parseEntityId("financialTransaction", entry.transactionId);
-      const tier = z
-        .enum(["assumed", "inferred", "proven", "member_pinned"])
-        .parse(entry.proofTierBefore);
+      const tier = financialTransactionProofTier.parse(entry.proofTierBefore);
       await q
         .update(financialTransaction)
         .set({ proofTier: tier, updatedAt: now })
@@ -17371,7 +17371,7 @@ async function siblingOrderTarget(
 
 function paymentMatchesAccountTender(
   payment: {
-    tender?: "card" | "stored_value" | "unknown";
+    tender?: PaymentTender;
     cardLastFour?: string;
   },
   account: {

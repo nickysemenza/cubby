@@ -9,6 +9,7 @@ import {
   PARCEL_AUTO_ADD_PAUSE_AT,
   PARCEL_CAP_WARNING_AT,
   type ParcelRegisterOutcome,
+  type ParcelSyncSummaryOut,
   type ParcelSyncMode,
   type ShipmentTrackingRegistrationStatus,
 } from "@cubby/schemas/parcel";
@@ -97,20 +98,8 @@ export type ParcelSyncPorts = {
   now?: () => Date;
 };
 
-export type ParcelSyncSummary = {
+export type ParcelSyncSummary = Omit<ParcelSyncSummaryOut, "ledgerPartyId"> & {
   ledgerPartyId: string;
-  mode: ParcelSyncMode;
-  deliveriesSeen: number;
-  registeredCount: number;
-  updatedShipments: number;
-  standaloneShipments: number;
-  upstream429Count: number;
-  localDeferralCount: number;
-  capWarning: boolean;
-  burst: boolean;
-  error: string | null;
-  /** Deliveries the sync could not place, such as a scanless completion with no Shipment. */
-  warnings: string[];
 };
 
 type ConnectedAccount = {

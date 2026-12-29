@@ -26,6 +26,9 @@ import {
 import {
   type AttachableImageEntity,
   type ImageAssociation,
+  type ImageRenderStatus,
+  type ImageStatus,
+  type ImageStorageStatus,
   type ImageListFilters,
   type ImageHashIndex,
   type ImportTargetSummary,
@@ -287,13 +290,8 @@ const attachExistingWithBinding = async <
  * them would add (or swap a cover/logo for) an image nothing can display. */
 const refuseUnrenderableImage = (
   row: {
-    renderStatus: "unverified" | "verified" | "failed" | null;
-    storageStatus:
-      | "unverified"
-      | "available"
-      | "missing"
-      | "metadata_mismatch"
-      | null;
+    renderStatus: ImageRenderStatus | null;
+    storageStatus: ImageStorageStatus | null;
   },
   imageId: string,
 ): void => {
@@ -528,13 +526,8 @@ type UploadedImageParams = {
   height?: number | null;
   detectedContentType?: string | null;
   sha256?: string | null;
-  renderStatus?: "unverified" | "verified" | "failed" | null;
-  storageStatus?:
-    | "unverified"
-    | "available"
-    | "missing"
-    | "metadata_mismatch"
-    | null;
+  renderStatus?: ImageRenderStatus | null;
+  storageStatus?: ImageStorageStatus | null;
   verifiedAt?: Date | null;
   targetType?: string | null;
   targetId?: string | null;
@@ -1688,19 +1681,14 @@ export const getImageForR2EventByKey = async (
 ): Promise<{
   id: ImageId;
   key: string;
-  status: "PENDING" | "UPLOADED" | "FAILED";
+  status: ImageStatus;
   contentType: string;
   size: number;
   width: number | null;
   height: number | null;
   detectedContentType: string | null;
   sha256: string | null;
-  storageStatus:
-    | "unverified"
-    | "available"
-    | "missing"
-    | "metadata_mismatch"
-    | null;
+  storageStatus: ImageStorageStatus | null;
   verifiedAt: Date | null;
 } | null> => {
   const [row] = await getDb(db)

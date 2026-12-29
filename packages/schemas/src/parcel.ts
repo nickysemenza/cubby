@@ -201,6 +201,7 @@ export const parcelSyncSummaryOut = z.object({
   capWarning: z.boolean(),
   burst: z.boolean(),
   error: z.string().nullable(),
+  /** Deliveries the sync could not place, such as a scanless completion with no Shipment. */
   warnings: z.array(z.string()),
 });
 export type ParcelSyncSummaryOut = z.infer<typeof parcelSyncSummaryOut>;

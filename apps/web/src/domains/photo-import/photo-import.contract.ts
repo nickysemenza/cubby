@@ -328,11 +328,6 @@ const photoImportCommitResultSchema = z.object({
   committedAt: z.iso.datetime(),
 });
 
-const photoImportCreateRunInputSchema = photoImportCreateRunInput;
-const photoImportCreateRunOutputSchema = photoImportCreateRunOutput;
-const photoImportFinalizeInputSchema = photoImportFinalizeInput;
-const photoImportFinalizeOutputSchema = photoImportFinalizeOutput;
-
 export type LocalPhotoAnalysis = z.output<typeof localPhotoAnalysisSchema>;
 export type PhotoImportStageInput = z.output<
   typeof photoImportStageInputSchema
@@ -353,10 +348,10 @@ export type PhotoImportReconcileOutput = z.output<
   typeof photoImportReconcileOutputSchema
 >;
 export type PhotoImportFinalizeInput = z.output<
-  typeof photoImportFinalizeInputSchema
+  typeof photoImportFinalizeInput
 >;
 export type PhotoImportFinalizeOutput = z.output<
-  typeof photoImportFinalizeOutputSchema
+  typeof photoImportFinalizeOutput
 >;
 
 const [saveGroupsAction] = reviewPhotoGroupsAction.options;
@@ -588,8 +583,8 @@ export const photoImportContract = defineContract(
       exposure: "capability",
       description:
         "Start a photo inventory Run and admit its first upload batch at position offset zero. Reuse the first batch UUID and the same input on retry. Choose external for grouping in this session, or cubby for automatic Pi grouping with an active connection.",
-      input: photoImportCreateRunInputSchema,
-      output: photoImportCreateRunOutputSchema,
+      input: photoImportCreateRunInput,
+      output: photoImportCreateRunOutput,
     }),
     admitBatch: mutation({
       native: { method: "admitPhotoImportBatch" },
@@ -677,8 +672,8 @@ export const photoImportContract = defineContract(
       },
       exposure: "view",
       note: "Native upload completion handshake",
-      input: photoImportFinalizeInputSchema,
-      output: photoImportFinalizeOutputSchema,
+      input: photoImportFinalizeInput,
+      output: photoImportFinalizeOutput,
     }),
     stageUpload: mutation({
       exposure: "capability",
@@ -692,7 +687,7 @@ export const photoImportContract = defineContract(
       description:
         "Finalize up to 20 images after their direct PUTs succeed. Send the same clientId, imageId, SHA-256 and dimensions, plus the batch's positionOffset and each file's zero-based index as position. Cubby verifies the uploaded bytes and reads embedded EXIF. Supply expectedCapture only when you know the file's embedded capture instant and UTC offset. Replay the same payload after a transport failure, then seal the batch.",
       input: photoRunFinalizeUploadInput,
-      output: photoImportFinalizeOutputSchema,
+      output: photoImportFinalizeOutput,
       invalidates: ["runOnly"],
     }),
     reconcile: mutation({

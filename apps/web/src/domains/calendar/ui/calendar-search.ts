@@ -6,6 +6,7 @@ import {
   type EntityCalendarSourceKind,
 } from "@cubby/schemas/calendar-kinds";
 import { multiFilterSpec } from "@cubby/schemas/entity-definitions/list-filters";
+import { CALENDAR_VIEW_PERIODS } from "@cubby/schemas/values/calendar-layout/period";
 import { ORDER_SCOPES } from "@cubby/schemas/values/filter";
 import { z } from "zod";
 
@@ -23,16 +24,7 @@ export const calendarPeriodParam = z
   .catch(undefined);
 
 const calendarViewPeriodParam = z
-  .enum([
-    "4-weeks",
-    "month",
-    "fortnight",
-    "week",
-    "quarter",
-    "half-year",
-    "year",
-    "schedule",
-  ])
+  .enum(CALENDAR_VIEW_PERIODS)
   .optional()
   .catch(undefined);
 
