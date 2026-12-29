@@ -1,10 +1,18 @@
+import type { RunId } from "@cubby/schemas/identifiers";
 import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
+import {
+  agentModelTurn,
+  ClaimLapsedError,
+  fenceDispatchOnDb,
+  runServicesFor,
+} from "~/domains/purchase-import/server/operations/agent-services";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
+import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
 import { admitPurchaseGap } from "~/domains/retailer-capture/server/operations/admit-purchase-gap";
 import { purchaseGapFixture } from "~/domains/retailer-capture/server/operations/admit-purchase-gap.fixtures";
 import { readRunRepairWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
@@ -32,7 +40,10 @@ import {
   undoProductResearchFact,
   type ProvenProductResearchFact,
 } from "./product-research-facts";
-import { publicProductResearchHost } from "./public-product-research";
+import {
+  publicProductResearchHost,
+  readResearchOutcomes,
+} from "./public-product-research";
 import { nextUnattendedProductResearch } from "./unattended-product-research";
 
 const publicUrl = "https://maker.example/synthetic/kettle";
@@ -73,6 +84,70 @@ const sku = {
 describe("applying Product research facts", () => {
   const ctx = withTestDb();
   const q = () => repositoryQueries(ctx.db);
+
+  async function expectSettledResearch(
+    runId: RunId,
+    generation: string,
+    service: ReturnType<typeof publicProductResearchService>,
+  ) {
+    const env = fromPartial<Env>({
+      HYPERDRIVE: fromPartial({ connectionString: ctx.databaseUrl }),
+    });
+    const execution = { waitUntil: () => {} };
+    const send = vi.fn(async () => new Response("Synthetic model response"));
+    const followup = await agentModelTurn(
+      env,
+      execution,
+      runId,
+      { generation, request: { id: "synthetic-summary-turn" } },
+      send,
+      (db) => fenceDispatchOnDb(db, runId, generation, generation),
+    ).catch((error: unknown) => {
+      if (error instanceof ClaimLapsedError) return "settled" as const;
+      throw error;
+    });
+    expect(send).not.toHaveBeenCalled();
+    expect(followup === "settled" ? followup : followup.status).toBe("settled");
+    await expect(
+      assertCoordinatorSend(ctx.db, runId, "included_search"),
+    ).rejects.toThrow("Run is no longer executable.");
+    await expect(
+      service.reserve({
+        generation,
+        callId: "synthetic-after-settlement",
+        focus: "specifications",
+      }),
+    ).resolves.toMatchObject({
+      kind: "settled",
+      result: { reason: "stale_target" },
+    });
+    await expect(
+      runServicesFor(env, execution, runId).reconcileSettledRun({
+        generation,
+        operationId: "synthetic-settlement-after-completion",
+        sequence: 1,
+        receivedEventIds: [generation],
+        failure: {
+          failureCode: "agent_failed",
+          detail: "Synthetic coordinator could not continue",
+        },
+      }),
+    ).resolves.toEqual({ reconciled: false, status: "completed" });
+    const [settled] = await q()
+      .select()
+      .from(runTable)
+      .where(eq(runTable.id, runId));
+    expect(settled).toMatchObject({
+      status: "completed",
+      endedAt: expect.any(Date),
+      dispatchError: null,
+      failureCode: null,
+    });
+    if (!settled) throw new Error("Missing completed public research Run");
+    expect((await readResearchOutcomes(ctx.db, [settled])).get(runId)).toEqual([
+      "Listing · verified",
+    ]);
+  }
 
   async function seed() {
     const party = await insert(ctx.db, "ledgerParty", {
@@ -492,7 +567,9 @@ describe("applying Product research facts", () => {
       const primary = makeSource("synthetic-kettle", model.value);
       const alternative = makeSource("synthetic-kettle-alternative", "T-909");
       const service = publicProductResearchService(
-        publicProductResearchHost(ctx.db, started.id, async () => {}),
+        publicProductResearchHost(ctx.db, started.id, (db, current) =>
+          fenceDispatchOnDb(db, started.id, current, current),
+        ),
         {
           fetcher: async (url) => {
             const alternate = String(url) === alternative.url;
@@ -590,6 +667,7 @@ describe("applying Product research facts", () => {
       expect(writes).toMatchObject(
         applied ? [{ kind: "save_product_fact", field: "model" }] : [],
       );
+      if (applied) await expectSettledResearch(started.id, generation, service);
       expect(
         await nextUnattendedProductResearch(ctx.db, home.primary.member),
       ).toBeNull();

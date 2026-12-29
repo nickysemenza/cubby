@@ -16,6 +16,7 @@ import { z } from "zod";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import {
   completeOperation,
+  failOperationsForRun,
   insertOperation,
 } from "~/domains/run/server/repo/run-operation";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -27,6 +28,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { ledgerParty, run, runOperation } from "~/server/db/schema";
+import { recordChange } from "~/server/generic/changes/repo/change";
 
 import type {
   PublicProductResearchAttempt,
@@ -419,6 +421,7 @@ export function publicProductResearchHost(
               stored.revision !== attempt.revision
             )
               throw new StaleProductResearch();
+            let savedFacts = false;
             if (owner.trigger === "scheduled" && stored.writeRevision) {
               if (stored.writeRevision !== target.revision)
                 throw new StaleProductResearch();
@@ -467,12 +470,34 @@ export function publicProductResearchHost(
                   facts,
                 });
                 if (!writes) throw new StaleProductResearch();
+                savedFacts = writes.length > 0;
               }
             }
             await ledger.complete({
               ...attempt,
               writeRevision: stored.writeRevision,
             });
+            if (savedFacts) {
+              // The writer consumed this evidence key. Keep its deterministic
+              // summary and finish before any further coordinator turn.
+              const now = new Date();
+              await tx
+                .update(run)
+                .set({
+                  status: "completed",
+                  endedAt: now,
+                  updatedAt: now,
+                  dispatchError: null,
+                  failureCode: null,
+                })
+                .where(eq(run.id, runId));
+              await failOperationsForRun(
+                tx,
+                runId,
+                "Product research finished after saving facts.",
+              );
+              await recordChange(tx, { kind: "source", categories: ["run"] });
+            }
           },
         });
       };
