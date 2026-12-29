@@ -23,8 +23,12 @@ import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { image, inventorySet, productCategory, user } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
-import { entityCommandSchema } from "~/server/entity-kernel/contracts";
+import {
+  entityCommandSchema,
+  entityMcpListCommandSchema,
+} from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { readEntityGraph } from "~/server/generic/entity-graph/repo/entity-graph";
 import {
   setEntityCoverPreference,
   setEntityImageHidden,
@@ -233,6 +237,38 @@ describe("authored wardrobe looks and styling", () => {
     });
   });
 
+  it("filters saved looks by the current member's authorship", async () => {
+    const { shirt, otherShirt, other } = await closet();
+    const first = await saveWardrobeLook(ctx.db, ctx.actor, {
+      actionId: crypto.randomUUID(),
+      name: "Synthetic First Look",
+      productIds: [shirt.shortcode],
+    });
+    const second = await saveWardrobeLook(ctx.db, other, {
+      actionId: crypto.randomUUID(),
+      name: "Synthetic Second Look",
+      productIds: [otherShirt.shortcode],
+    });
+    const list = entityMcpListCommandSchema.parse({
+      action: "list",
+      entity: "inventorySet",
+      filters: { authorMemberId: "@me" },
+    });
+    const listIds = async (userId: typeof ctx.actor.userId) => {
+      const context = entityKernelContextSchema.parse(
+        createTestRequestContext(ctx.db, { auth: { userId } }),
+      );
+      const result = await executeEntity(context, list);
+      if (result.action !== "list") throw new Error("Expected a list result.");
+      return result.items.map(({ id }) => id);
+    };
+
+    expect(await listIds(ctx.actor.userId)).toEqual([first.look.id]);
+    expect(await listIds(other.userId)).toEqual([second.look.id]);
+    await setMemberLoginParty(ctx.db, other.userId, null, ctx.actor);
+    expect(await listIds(other.userId)).toEqual([]);
+  });
+
   it("refuses generic writes, media changes, and attribution changes through merge or login reassignment", async () => {
     const { shirt, coat, other, firstMember, secondMember } = await closet();
     const draft = {
@@ -389,6 +425,23 @@ describe("authored wardrobe looks and styling", () => {
         (await readWardrobeLooks(ctx.db, other, {})).looks[0]
           ?.inspirationImageId,
       ).toBe(imageId);
+      const graph = await readEntityGraph(
+        ctx.db,
+        {
+          roots: [{ entityKind: "inventorySet", entityId: saved.look.id }],
+          relationshipKeys: ["pieces", "inspiration-image"],
+        },
+        { includeImages: false },
+      );
+      expect(graph.nodes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            entityKind: "product",
+            entityId: shirt.shortcode,
+          }),
+          expect.objectContaining({ entityKind: "image", entityId: imageId }),
+        ]),
+      );
     } finally {
       storage.restore();
     }

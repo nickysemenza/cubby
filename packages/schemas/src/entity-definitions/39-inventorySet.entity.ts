@@ -133,7 +133,12 @@ const { definition } = defineEntityModel({
         fields: ["authorMemberId"],
       },
     ],
-    detail: {},
+    detail: {
+      omitRelations: {
+        pieces:
+          "Wardrobe shows the selected pieces with their stock availability.",
+      },
+    },
     list: {},
   },
   model: {
@@ -173,7 +178,18 @@ const { definition } = defineEntityModel({
       { on: ["inspirationImageId"] },
     ],
   },
-  filters: { descriptors: [] },
+  filters: {
+    descriptors: [
+      {
+        columnId: "authorMemberId",
+        kind: "idMulti",
+        placeholder: "Filter by author...",
+        brandRef: { entity: "ledgerParty" },
+        currentMember: true,
+        deriveSchema: true,
+      },
+    ],
+  },
   extensions: {
     ports: {
       reports: true,
@@ -186,7 +202,35 @@ const { definition } = defineEntityModel({
     delete: null,
     merge: false,
     lifecycle: "readOnly",
+    dataQuality: {
+      displayImage: false,
+      listHidden: true,
+      inputs: [
+        {
+          table: "EntityLink",
+          match: { fromEntityId: "id" },
+          where: { kind: "inventorySetProduct" },
+        },
+      ],
+      checks: [
+        {
+          id: "inventory_set_pieces",
+          facet: "linkage",
+          label: "Pieces",
+          placement: { section: "about" },
+          satisfiedLabel: "Pieces linked",
+          message: "This saved look has no linked pieces.",
+        },
+      ],
+    },
   },
 });
 
-export default defineEntity(definition, () => []);
+export default defineEntity(definition, (r) => [
+  r.link("inventorySetProduct", "outgoing").named("pieces", "Pieces"),
+  r
+    .path("image", "one", [
+      { edge: "InventorySet.inspirationImageId", direction: "outgoing" },
+    ])
+    .named("inspiration-image", "Inspiration image"),
+]);

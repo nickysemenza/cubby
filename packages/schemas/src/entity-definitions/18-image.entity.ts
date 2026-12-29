@@ -534,6 +534,8 @@ const { definition, readSchemas } = defineEntityModel(
       ],
       detail: {
         omitRelations: {
+          "inventory-sets":
+            "Connected records shows the saved looks that share this image.",
           "sighting-devices":
             "Connected records shows the witnessed reporting devices without a second table.",
           "sighting-members":

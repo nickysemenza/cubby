@@ -152,6 +152,23 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "metadata",
     reason: "saved report outline and estimate revisions owned by one project",
   },
+  "ProductFit.memberId": {
+    classification: "ownership",
+    reason: "the member owns their fit judgment, read through Wardrobe fit",
+  },
+  "ProductFit.productId": {
+    classification: "ownership",
+    reason: "a fit judgment is scoped to one exact Product variant",
+  },
+  "ProductUse.memberId": {
+    classification: "ownership",
+    reason:
+      "the member owns their wear history, summarized in Wardrobe insights",
+  },
+  "ProductUse.productId": {
+    classification: "ownership",
+    reason: "a logged wear day is scoped to one exact Product variant",
+  },
   "UtilityBill.vendorAccountId": {
     classification: "metadata",
     reason: "billed use by service, read only through the utility contract",
