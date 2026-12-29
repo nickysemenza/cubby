@@ -744,6 +744,9 @@ function discoveryRequest(
   const { chain, wake, at, sweepStartedAt } =
     discoveryChainCursor.safeParse(cursor ?? {}).data ?? {};
   if (chain) return { ask: "continue", from: chain };
+  // The scheduled tick retries the same household date under new queue IDs.
+  if (wake === "sweep" && at !== undefined && !manual)
+    return { ask: wake, from: `daily:${at}`, atMs: at };
   const from = messageId;
   if (wake) return { ask: wake, from, atMs: at };
   // An older Worker's bare message may be a repair, so a running walk does not

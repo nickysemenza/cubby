@@ -1,7 +1,11 @@
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
-import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import { refreshAiModelPricingSnapshot } from "~/server/ai/pricing";
 import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
@@ -70,10 +74,11 @@ async function runScheduledInvocation(
               throw new Error(`Unexpected cron trigger: ${controller.cron}`);
             const now = new Date();
             const tick = new Date(controller.scheduledTime);
+            const day = householdLocalDate(tick);
             if (
               quietHoursEnd(now) ||
               quietHoursEnd(tick) ||
-              householdLocalDate(tick) !== householdLocalDate(now)
+              day !== householdLocalDate(now)
             )
               return;
             const cronGate = env.CRON_GATE.getByName("household", {
@@ -91,7 +96,18 @@ async function runScheduledInvocation(
                 liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
               const delaySeconds = staggerMinutes * 60;
               if (jobKey === "purchase-discovery")
-                await enqueuePurchaseDiscovery("sweep", { delaySeconds });
+                await enqueueBackgroundJob(
+                  {
+                    version: 4,
+                    kind: "scheduled_job",
+                    jobKey,
+                    cursor: {
+                      wake: "sweep",
+                      at: householdDateTime(day, 7 * 60).getTime(),
+                    },
+                  },
+                  { delaySeconds },
+                );
               else
                 await enqueueBackgroundJob(
                   { version: 4, kind: "scheduled_job", jobKey },

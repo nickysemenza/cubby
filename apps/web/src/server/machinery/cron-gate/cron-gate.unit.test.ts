@@ -94,6 +94,24 @@ describe("CronGateDurableObjectImpl", () => {
     expect(first.dueJobs).toContain("shop-sync");
     expect(first.dueJobs).toContain("daily-maintenance");
     expect(first.dueJobs).toContain("derived-rebuild");
+    const daily = await gate.claimSweep("purchase_discovery", {
+      ask: "sweep",
+      from: `daily:${sevenAm}`,
+      token: "daily-owner",
+      leaseMs: 1_000,
+      atMs: sevenAm,
+      nowMs: sevenAm,
+    });
+    expect(daily).toMatchObject({ status: "owned" });
+    await gate.settleSweep(
+      "purchase_discovery",
+      "daily-owner",
+      {
+        done: true,
+        leaseMs: 1_000,
+      },
+      sevenAm + 1,
+    );
 
     const duplicate = await gate.tick(sevenTen);
     expect(duplicate.dueJobs).toEqual([]);
@@ -129,6 +147,76 @@ describe("CronGateDurableObjectImpl", () => {
     // Next Sunday starts a new week slot and runs derived-rebuild again.
     const sunday = await gate.tick(nextSunday);
     expect(sunday.dueJobs).toContain("derived-rebuild");
+  });
+
+  it("keeps the daily start due while an older Worker owns the legacy lease", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const pool = "purchase_discovery";
+    const dayStart = householdDateTime("2026-12-08", 7 * 60).getTime();
+    const nextTick = dayStart + 10 * 60_000;
+    const claim = (nowMs: number, token: string) =>
+      gate.claimSweep(pool, {
+        ask: "sweep",
+        from: `daily:${dayStart}`,
+        atMs: dayStart,
+        token,
+        leaseMs: 60_000,
+        nowMs,
+      });
+
+    await gate.acquireSlot(pool, "singleton", "sweep-chain", {
+      leaseMs: 20 * 60_000,
+      nowMs: dayStart,
+    });
+    expect((await gate.tick(dayStart)).dueJobs).toContain("purchase-discovery");
+    expect(await claim(dayStart, "first")).toMatchObject({ status: "busy" });
+    expect((await gate.tick(nextTick)).dueJobs).toContain("purchase-discovery");
+    expect(await gate.releaseSlot(pool, "singleton", "sweep-chain")).toBe(true);
+    expect(await claim(nextTick, "second")).toMatchObject({
+      status: "owned",
+      restart: true,
+    });
+    await gate.settleSweep(
+      pool,
+      "second",
+      { done: true, leaseMs: 60_000 },
+      nextTick + 1,
+    );
+    expect(await claim(nextTick + 2, "late")).toEqual({ status: "stale" });
+    expect((await gate.tick(nextTick + 3)).dueJobs).not.toContain(
+      "purchase-discovery",
+    );
+    const tomorrow = householdDateTime("2026-12-09", 7 * 60).getTime();
+    expect(await claim(tomorrow, "old-date")).toEqual({ status: "stale" });
+    expect((await gate.tick(tomorrow)).dueJobs).toContain("purchase-discovery");
+  });
+
+  it("consumes the daily slot when a running walk takes it on", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const pool = "purchase_discovery";
+    const atMs = householdDateTime("2026-12-08", 7 * 60).getTime();
+    await gate.claimSweep(pool, {
+      ask: "repair",
+      from: "repair",
+      token: "running",
+      leaseMs: 60_000,
+      nowMs: atMs,
+    });
+    expect((await gate.tick(atMs)).dueJobs).toContain("purchase-discovery");
+    expect(
+      await gate.claimSweep(pool, {
+        ask: "sweep",
+        from: `daily:${atMs}`,
+        token: "daily-token",
+        leaseMs: 60_000,
+        atMs,
+        nowMs: atMs + 1,
+      }),
+    ).toEqual({ status: "noted" });
+    const next = atMs + 10 * 60_000;
+    const recovered = await gate.tick(next);
+    expect(recovered.dueJobs).not.toContain("purchase-discovery");
+    expect(recovered).toMatchObject({ lostDiscovery: true });
   });
 
   it("enforces provider rate-limit backoff and resets on ok outcome", async () => {

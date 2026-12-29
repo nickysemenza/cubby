@@ -33,6 +33,8 @@ import type {
 
 const DEFAULT_MAX_SLOTS = 4;
 const DEFAULT_LEASE_MS = 10 * 60_000;
+const PURCHASE_DISCOVERY_JOB = "purchase-discovery";
+const PURCHASE_DISCOVERY_POOL = "purchase_discovery";
 
 // Leases once lived in `cron_state` under `slot:<pool>:<holder>` keys; the
 // `[slot:, slot;)` half-open range (`;` follows `:`) names those legacy rows.
@@ -323,7 +325,9 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       const existing = this.getCronRow(`job:${jobKey}`);
       if (!existing?.last_slot || existing.last_slot < day) {
         dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, day, scheduledTimeMs);
+        // Offer discovery again until a delivery claims it or joins a walk.
+        if (jobKey !== PURCHASE_DISCOVERY_JOB)
+          this.upsertJobSlot(jobKey, day, scheduledTimeMs);
       }
     }
 
@@ -342,8 +346,8 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       dueJobs,
       // The daily walk takes over whatever a lost one owed.
       lostDiscovery:
-        !dueJobs.includes("purchase-discovery") &&
-        this.reviveSweep("purchase_discovery", scheduledTimeMs),
+        !dueJobs.includes(PURCHASE_DISCOVERY_JOB) &&
+        this.reviveSweep(PURCHASE_DISCOVERY_POOL, scheduledTimeMs),
     };
   }
 
@@ -606,6 +610,39 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     this.ensureSchema();
     const now = input.nowMs ?? Date.now();
     const chain = this.readChain(pool);
+    if (
+      pool !== PURCHASE_DISCOVERY_POOL ||
+      input.ask !== "sweep" ||
+      input.manual
+    )
+      return this.claimSweepStep(pool, input, chain, now);
+
+    const day = householdLocalDate(new Date(now));
+    const atMs = input.atMs;
+    const dated = atMs !== undefined;
+    if (dated) {
+      const at = new Date(atMs);
+      if (Number.isNaN(at.getTime()) || householdLocalDate(at) !== day)
+        return { status: "stale" };
+    }
+    const existing = this.getCronRow(`job:${PURCHASE_DISCOVERY_JOB}`);
+    const pending = !existing?.last_slot || existing.last_slot < day;
+    if (dated && !pending && chain?.claimed_by !== input.from)
+      return { status: "stale" };
+
+    const result = this.claimSweepStep(pool, input, chain, now, dated);
+    if (pending && (result.status === "owned" || result.status === "noted"))
+      this.upsertJobSlot(PURCHASE_DISCOVERY_JOB, day, now);
+    return result;
+  }
+
+  private claimSweepStep(
+    pool: string,
+    input: SweepClaimInput,
+    chain: SweepChainRow | null,
+    now: number,
+    dated = false,
+  ): SweepClaimResult {
     const liveUntil = this.liveSweepLease(pool, now);
 
     if (chain && chain.claimed_by === input.from) {
@@ -628,7 +665,12 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     if (!owed && liveUntil !== null && input.ask !== "adopt")
       return { status: "busy", retryAtMs: liveUntil };
 
-    const asks = this.takeRequest(pool, input, chain, owed, now);
+    // The daily slot deduplicates dated requests once the chain takes them.
+    const asks = dated
+      ? owed & OWES_FULL
+        ? 0
+        : OWES_FULL
+      : this.takeRequest(pool, input, chain, owed, now);
     // A failed step reserves time for its queue retry. A member can take over
     // once the step has released its token, even if its retry never arrives.
     const abandonedForMember = input.manual && chain?.token === "";

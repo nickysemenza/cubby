@@ -568,8 +568,7 @@ describe("purchase discovery ownership", () => {
       const tick = await sim.gate.tick(Date.parse(instant));
       return tick.skipped === null && tick.lostDiscovery === true;
     };
-    // The day's own walk is due first, and would take the lost one over.
-    expect(await lostAt("2026-06-15T21:00:00Z")).toBe(false);
+    // Its daily start was claimed, so recovery now belongs to the chain.
     expect(await lostAt("2026-06-15T22:00:00Z")).toBe(true);
     sim.send(MAIL());
     await sim.minutes(20);
@@ -587,12 +586,26 @@ describe("purchase discovery ownership", () => {
 
   it("wakes only the mail pass when only mail was lost", async () => {
     const sim = simulate();
+    const morning = Date.parse("2026-06-15T14:00:00Z");
+    await sim.gate.claimSweep(POOL, {
+      ask: "sweep",
+      from: `daily:${morning}`,
+      token: "morning-walk",
+      atMs: morning,
+      nowMs: morning,
+      leaseMs: 60_000,
+    });
+    await sim.gate.settleSweep(
+      POOL,
+      "morning-walk",
+      { done: true, leaseMs: 60_000 },
+      morning + 1,
+    );
     sim.send(MAIL());
     sim.at(0.2, () => {
       sim.deliveries.at(-1)!.dead = true;
     });
     await sim.minutes(20);
-    await sim.gate.tick(Date.parse("2026-06-15T21:00:00Z"));
     expect(
       await sim.gate.tick(Date.parse("2026-06-15T22:00:00Z")),
     ).toMatchObject({ lostDiscovery: true });
