@@ -54,6 +54,17 @@ describe("year in review", () => {
     ]);
   });
 
+  it("keeps an empty live year selectable while defaulting to a completed year", () => {
+    expect(availableYears([2021, 2023], "2024-02-29")).toEqual({
+      options: [2024, 2023, 2021],
+      year: 2023,
+    });
+    expect(availableYears([2021, 2023], "2024-02-29", 2024)).toEqual({
+      options: [2024, 2023, 2021],
+      year: 2024,
+    });
+  });
+
   it("counts confirmed festival dates once and keeps an uncovered reading missing", () => {
     const range = { from: "2024-01-01", to: "2024-01-04" };
     const { attendedDates, shows } = summarizeAttendance(

@@ -34,8 +34,8 @@ export function availableYears(
   const recorded = [...new Set(years)]
     .filter((year) => year <= current)
     .sort((a, b) => b - a);
-  const options = recorded.length ? recorded : [current];
-  const defaultYear = recorded.find((year) => year < current) ?? options[0]!;
+  const options = [current, ...recorded.filter((year) => year < current)];
+  const defaultYear = options[1] ?? current;
   return {
     options,
     year:

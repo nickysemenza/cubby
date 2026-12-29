@@ -328,7 +328,13 @@ function Overview({ review }: { review: Review }) {
     const headline = reviews[0][id].measures.find(
       ({ value }) => value !== null,
     );
-    return headline ? [{ id, name, scope, headline }] : [];
+    if (!headline) return [];
+    const prior = reviews[1][id].measures.find(
+      (metric) =>
+        (metric.key ?? metric.label) === (headline.key ?? headline.label) &&
+        metric.unit === headline.unit,
+    );
+    return [{ id, name, scope, headline, prior }];
   });
   return (
     <>
@@ -349,12 +355,12 @@ function Overview({ review }: { review: Review }) {
           aria-label="Highlights"
           className="mt-5 divide-y divide-hairline border-y border-hairline"
         >
-          {highlights.map(({ id, name, scope, headline }) => (
+          {highlights.map(({ id, name, scope, headline, prior }) => (
             <li key={id}>
               <ChapterLink
                 year={year}
                 chapter={id}
-                className="group flex min-h-15 items-center justify-between gap-3 py-2.5 text-foreground focus-visible:outline-ring"
+                className="group flex min-h-15 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2.5 text-foreground focus-visible:outline-ring"
               >
                 <span className="min-w-0">
                   <span className="block text-xs text-muted-foreground">
@@ -364,9 +370,28 @@ function Overview({ review }: { review: Review }) {
                     {headline.label}
                   </span>
                 </span>
-                <span className="shrink-0 font-mono text-sm font-medium text-link tabular-nums">
-                  {formatted(headline.value, headline.unit)}{" "}
-                  <span aria-hidden>→</span>
+                <span className="ml-auto flex items-center gap-2.5 text-right font-mono text-sm tabular-nums">
+                  {prior?.value != null ? (
+                    <>
+                      <span className="font-medium text-link">
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          {year}
+                        </span>
+                        {formatted(headline.value, headline.unit)}
+                      </span>
+                      <span className="text-muted-foreground">
+                        <span className="block text-xs">{year - 1}</span>
+                        {formatted(prior.value, prior.unit)}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-medium text-link">
+                      {formatted(headline.value, headline.unit)}
+                    </span>
+                  )}
+                  <span aria-hidden className="text-link">
+                    →
+                  </span>
                 </span>
               </ChapterLink>
             </li>
