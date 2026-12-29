@@ -120,6 +120,7 @@ export async function orderProofDependencies(
     SELECT c.id,
       NOT EXISTS (SELECT 1 FROM "SourceOrderObservation" r
         WHERE r."ledgerPartyId" IS NOT DISTINCT FROM o."ledgerPartyId" AND r."orderKey" = o."orderKey"
+          AND r."vendorId" = o."vendorId"
           AND (r."createdAt", r.id) > (o."createdAt", o.id))
       AND NOT EXISTS (SELECT 1 FROM "Decision" d
         WHERE d.channel = ${"assignment"} AND d.subject IN (c.event, 'purchaseEvent:' || c.event)
@@ -160,10 +161,11 @@ export async function orderProofDependencies(
             AND r.kind IN (${charge}) AND r.status IN (${recorded})
             AND coalesce(r."transactionDate", r."postedDate")
               BETWEEN least(c.ordered, t.date) - ${day} AND greatest(c.ordered, t.date) + ${day}),
-        'rivalOrders', (SELECT count(DISTINCT (r."ledgerPartyId", r."orderKey"))::int
+        'rivalOrders', (SELECT count(DISTINCT (r."ledgerPartyId", r."vendorId", r."orderKey"))::int
           FROM "SourceOrderObservation" r
-          CROSS JOIN LATERAL (SELECT ${safeSqlUtcDate(sql`r.extraction->'candidate'->>'orderedAt'`)} AS ordered) placed
-          WHERE (r."ledgerPartyId", r."orderKey") <> (o."ledgerPartyId", o."orderKey")
+          CROSS JOIN LATERAL (SELECT ${safeSqlUtcDate(sql`left(r.extraction->'candidate'->>'orderedAt', 10)`)} AS ordered) placed
+          WHERE (r."ledgerPartyId", r."vendorId", r."orderKey")
+            IS DISTINCT FROM (o."ledgerPartyId", o."vendorId", o."orderKey")
             AND CASE WHEN jsonb_typeof(r.extraction->'candidate'->'printedGrandTotal') = ${"number"}
               THEN round((r.extraction->'candidate'->>'printedGrandTotal')::numeric * 100) = t."amountMinor"
               ELSE false END

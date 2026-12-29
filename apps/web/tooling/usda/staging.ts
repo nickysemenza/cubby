@@ -80,7 +80,13 @@ async function load<C extends string>(
   let batch: Value[][] = [];
   let loaded = 0;
   for await (const row of readCsv(file, columns)) {
-    const values = toValues(row);
+    let values: Value[] | null;
+    try {
+      values = toValues(row);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new Error(`${file}: ${error.message}`, { cause: error });
+    }
     if (values === null) continue;
     batch.push(values);
     loaded++;
@@ -100,11 +106,10 @@ async function load<C extends string>(
  * fdc_id, no nutrient amount, no portion amount or gram weight) are dropped.
  */
 export async function stageRelease(
+  db: Database.Database,
   csvDir: string,
-  scratchFile: string,
   log: (message: string) => void,
-): Promise<Database.Database> {
-  const db = new Database(scratchFile);
+): Promise<void> {
   db.pragma("journal_mode = OFF");
   db.pragma("synchronous = OFF");
   db.pragma("cache_size = -262144");
@@ -125,7 +130,7 @@ export async function stageRelease(
       ["id", "name", "unit_name", "nutrient_nbr"],
       "INSERT OR IGNORE INTO nutrient VALUES (?, ?, ?, ?)",
       (row) => {
-        const id = integer(row("id"));
+        const id = integer(row, "id");
         return id === null
           ? null
           : [id, row("name"), row("unit_name"), text(row("nutrient_nbr"))];
@@ -140,7 +145,7 @@ export async function stageRelease(
       ["fdc_id", "data_type", "description", "publication_date"],
       "INSERT OR IGNORE INTO food VALUES (?, ?, ?, ?)",
       (row) => {
-        const fdcId = integer(row("fdc_id"));
+        const fdcId = integer(row, "fdc_id");
         if (fdcId === null) return null;
         return [
           fdcId,
@@ -169,9 +174,9 @@ export async function stageRelease(
       ],
       "INSERT OR IGNORE INTO branded VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       (row) => {
-        const fdcId = integer(row("fdc_id"));
+        const fdcId = integer(row, "fdc_id");
         if (fdcId === null) return null;
-        const gtin = row("gtin_upc");
+        const gtin = row("gtin_upc").trim();
         return [
           fdcId,
           usdaBarcodeKey(gtin),
@@ -180,7 +185,7 @@ export async function stageRelease(
           text(row("brand_name")),
           text(row("branded_food_category")),
           text(row("ingredients")),
-          number(row("serving_size")),
+          number(row, "serving_size"),
           text(row("serving_size_unit")),
           text(row("household_serving_fulltext")),
         ];
@@ -195,8 +200,8 @@ export async function stageRelease(
       ["fdc_id", "NDB_number"],
       "INSERT OR IGNORE INTO legacy VALUES (?, ?)",
       (row) => {
-        const fdcId = integer(row("fdc_id"));
-        return fdcId === null ? null : [fdcId, integer(row("NDB_number"))];
+        const fdcId = integer(row, "fdc_id");
+        return fdcId === null ? null : [fdcId, integer(row, "NDB_number")];
       },
     ),
   );
@@ -230,10 +235,10 @@ export async function stageRelease(
       ["id", "fdc_id", "nutrient_id", "amount"],
       "INSERT OR IGNORE INTO food_nutrient VALUES (?, ?, ?, ?)",
       (row) => {
-        const fdcId = integer(row("fdc_id"));
-        const id = integer(row("id"));
-        const nutrientId = integer(row("nutrient_id"));
-        const amount = number(row("amount"));
+        const fdcId = integer(row, "fdc_id");
+        const id = integer(row, "id");
+        const nutrientId = integer(row, "nutrient_id");
+        const amount = number(row, "amount");
         if (fdcId === null || id === null || nutrientId === null) return null;
         if (amount === null || superseded.has(fdcId)) return null;
         return [fdcId, id, nutrientId, amount];
@@ -248,16 +253,14 @@ export async function stageRelease(
       ["id", "fdc_id", "amount", "modifier", "gram_weight"],
       "INSERT OR IGNORE INTO food_portion VALUES (?, ?, ?, ?, ?)",
       (row) => {
-        const fdcId = integer(row("fdc_id"));
-        const id = integer(row("id"));
-        const amount = number(row("amount"));
-        const gramWeight = number(row("gram_weight"));
+        const fdcId = integer(row, "fdc_id");
+        const id = integer(row, "id");
+        const amount = number(row, "amount");
+        const gramWeight = number(row, "gram_weight");
         if (fdcId === null || id === null) return null;
         if (amount === null || gramWeight === null) return null;
         return [fdcId, id, amount, text(row("modifier")), gramWeight];
       },
     ),
   );
-
-  return db;
 }

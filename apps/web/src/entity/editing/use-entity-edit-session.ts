@@ -1,7 +1,14 @@
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useQueryClient } from "@tanstack/react-query";
 import { isEqual } from "es-toolkit";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   Control,
   Field,
@@ -181,13 +188,19 @@ export function useEntityEditSession<E extends EditableEntity>(
       })
     : null;
   const [isBuilding, setIsBuilding] = useState(false);
-  const [thrownIssues, setThrownIssues] =
+  const [submitIssues, setSubmitIssues] =
     useState<readonly EntityEditIssue[]>(NO_ISSUES);
-  const issues = !isResolvedEntityEdit(resolved)
-    ? resolved.issues
-    : thrownIssues.length > 0
-      ? thrownIssues
-      : commands.issues;
+  const issues = isResolvedEntityEdit(resolved)
+    ? submitIssues
+    : resolved.issues;
+  const attemptGeneration = useRef(0);
+  const invalidateAttempt = useCallback(() => {
+    attemptGeneration.current++;
+  }, []);
+  useLayoutEffect(() => {
+    setSubmitIssues(NO_ISSUES);
+    return invalidateAttempt;
+  }, [scope, invalidateAttempt]);
 
   const applyIssues = useCallback(
     (nextIssues: readonly EntityEditIssue[]) => {
@@ -218,15 +231,17 @@ export function useEntityEditSession<E extends EditableEntity>(
     [form],
   );
   const reset = useCallback(() => {
-    setThrownIssues(NO_ISSUES);
+    invalidateAttempt();
+    setSubmitIssues(NO_ISSUES);
     form.reset();
-  }, [form]);
+  }, [form, invalidateAttempt]);
   const submit = useCallback(async (): Promise<EntityEditResult<E>> => {
     if (!isResolvedEntityEdit(resolved)) {
       applyIssues(resolved.issues);
       return { ok: false, issues: resolved.issues };
     }
-    setThrownIssues(NO_ISSUES);
+    setSubmitIssues(NO_ISSUES);
+    const generation = ++attemptGeneration.current;
     setIsBuilding(true);
     let result: EntityEditResult<E>;
     try {
@@ -236,12 +251,17 @@ export function useEntityEditSession<E extends EditableEntity>(
       );
     } catch (error) {
       const issues = issuesFromThrown(error);
-      setThrownIssues(issues);
       result = { ok: false, issues };
     }
     setIsBuilding(false);
-    if (!result.ok) applyIssues(result.issues);
-    else form.clearErrors();
+    if (generation === attemptGeneration.current) {
+      if (!result.ok) {
+        setSubmitIssues(result.issues);
+        applyIssues(result.issues);
+      } else {
+        form.clearErrors();
+      }
+    }
     return result;
   }, [applyIssues, commands, form, resolved, stableRequest]);
 

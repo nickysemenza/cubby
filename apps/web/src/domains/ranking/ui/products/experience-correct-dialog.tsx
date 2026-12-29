@@ -4,7 +4,7 @@ import type {
   RankingExperienceChangeOut,
 } from "@cubby/schemas/ranking";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
 import { useId, useState } from "react";
 import { toast } from "sonner";
 
@@ -20,6 +20,7 @@ import { Overlay } from "~/ui/surfaces/overlay";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
+import { experiencePages } from "./product-experience-queries";
 import {
   experienceContext,
   type ProductScope,
@@ -73,6 +74,7 @@ export function useMoveExperiences(
 /** Corrects the Product itself, so every experience of it follows. */
 function FixProduct({
   experience: { product },
+  openedProduct,
   scope: { profile },
   formId,
   onPending,
@@ -80,6 +82,7 @@ function FixProduct({
   onDone,
 }: {
   experience: ProductExperienceOut;
+  openedProduct: ProductExperienceOut["product"];
   scope: ProductScope;
   formId: string;
   onPending: (pending: boolean) => void;
@@ -87,10 +90,16 @@ function FixProduct({
   onDone: () => void;
 }) {
   const commands = useEntityActionCommands("product");
-  const [opened] = useState(() => factsDraft(product));
+  const [opened] = useState(() => factsDraft(openedProduct));
   const [draft, setDraft] = useState(opened);
 
   const save = async () => {
+    if (product.id !== openedProduct.id) {
+      onError(
+        "This experience moved to another Product. Reopen it to make a correction.",
+      );
+      return;
+    }
     if (sameFacts(opened, draft)) {
       onDone();
       return;
@@ -115,23 +124,28 @@ function FixProduct({
         ...product.attributes,
         ...Object.fromEntries(attributes),
       });
-      previous.attributes = product.attributes;
     }
     onPending(true);
     onError(undefined);
     try {
       await commands.updateAction({ id: product.id, data: next }, "full");
-      toast.success(`${profile.labels.product} corrected`, {
-        action: {
-          label: "Undo",
-          onClick: () => {
-            void commands
-              .updateAction({ id: product.id, data: previous }, "full")
-              .then(() => toast.success("Correction undone"))
-              .catch((error: unknown) => toast.error(getErrorMessage(error)));
+      if (next.attributes) {
+        // The update API replaces the whole attribute map and has no revision
+        // precondition. An inverse write could remove another member's edit.
+        toast.success(`${profile.labels.product} corrected`);
+      } else {
+        toast.success(`${profile.labels.product} corrected`, {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              void commands
+                .updateAction({ id: product.id, data: previous }, "full")
+                .then(() => toast.success("Correction undone"))
+                .catch((error: unknown) => toast.error(getErrorMessage(error)));
+            },
           },
-        },
-      });
+        });
+      }
       onDone();
     } catch (error) {
       onError(getErrorMessage(error));
@@ -178,24 +192,17 @@ function MoveFields({
   chosen: readonly string[];
   onChange: (ids: string[]) => void;
 }) {
-  const history = useQuery(
-    ranking.experiences.queryOptions({
-      productId: experience.product.id,
-      limit: 100,
-    }),
+  const history = useInfiniteQuery(
+    experiencePages({ productId: experience.product.id }),
   );
-  if (history.isError)
-    return (
-      <QueryError
-        query={history}
-        title={`other ${scope.profile.labels.experiences}`}
-      />
-    );
-  // The read also lists Products that share this rank; those stay put.
-  const same = (history.data?.items ?? []).filter(
-    ({ product }) => product.id === experience.product.id,
-  );
-  if (same.length < 2) return null;
+  const entries = history.data?.pages.flatMap((page) => page.items) ?? [];
+  const same = [
+    experience,
+    ...entries.filter(
+      ({ id, product }) =>
+        id !== experience.id && product.id === experience.product.id,
+    ),
+  ];
   return (
     <fieldset className="min-w-0">
       <legend className="mb-1 text-sm font-medium">Applies to</legend>
@@ -206,6 +213,7 @@ function MoveFields({
         >
           <Checkbox
             checked={chosen.includes(entry.id)}
+            disabled={!chosen.includes(entry.id) && chosen.length >= 100}
             onCheckedChange={(checked) =>
               onChange(
                 checked
@@ -217,6 +225,23 @@ function MoveFields({
           {experienceContext(entry)}
         </label>
       ))}
+      {history.isError && (
+        <QueryError
+          query={history}
+          title={`other ${scope.profile.labels.experiences}`}
+        />
+      )}
+      {history.hasNextPage && (
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={history.isFetchingNextPage}
+          onClick={() => void history.fetchNextPage()}
+        >
+          {history.isFetchingNextPage ? "Loading…" : "Show more"}
+        </Button>
+      )}
       <Description size="xs">
         Notes and scores move with the ones you choose.
       </Description>
@@ -357,6 +382,7 @@ export function ExperienceCorrectDialog({
           {mode === "fix" ? (
             <FixProduct
               experience={experience}
+              openedProduct={opened.product}
               scope={scope}
               formId={formId}
               onPending={setFixing}

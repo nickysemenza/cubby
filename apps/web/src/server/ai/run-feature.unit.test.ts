@@ -1055,6 +1055,30 @@ function userMessageText(message: UserMessage): string {
   return isStringContent(message.content) ? message.content : "";
 }
 
+it.each([
+  [0, 0],
+  [-1, 0],
+  [0, 2],
+])("rejects malformed embedding positions %j and %j", async (first, second) => {
+  await expect(
+    runEmbeddingFeature(
+      { feature: "synthetic-batch", model: DEFAULT_EMBEDDING_MODEL },
+      {
+        texts: ["first synthetic record", "second synthetic record"],
+        dimensions: 1,
+        cache: false,
+        embed: async () => ({
+          embeddings: [
+            { index: first, vector: [1] },
+            { index: second, vector: [2] },
+          ],
+        }),
+      },
+      { operation: "synthetic-batch" },
+    ),
+  ).rejects.toThrow(/embedding response.*position/i);
+});
+
 // Oversized notes must not poison a provider batch or change source text. Query
 // and background callers share this admission boundary and preserve input order.
 it("budgets oversized embedding inputs before provider submission", async () => {

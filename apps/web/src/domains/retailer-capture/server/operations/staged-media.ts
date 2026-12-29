@@ -43,7 +43,13 @@ export const kernelContext = (db: Database, actor: ActorContext) => ({
 export async function kernelCreate(
   db: Database,
   actor: ActorContext,
-  entity: "vendorAccount" | "product" | "wishlistItem",
+  entity:
+    | "vendorAccount"
+    | "product"
+    | "wishlistItem"
+    | "outing"
+    | "place"
+    | "artist",
   data: Record<string, unknown>,
 ): Promise<string> {
   const result = await executeEntity(
@@ -54,7 +60,7 @@ export async function kernelCreate(
       data,
     }),
   );
-  const id = (result as { item?: { id?: unknown } }).item?.id;
+  const id = result.action === "create" ? result.item.id : undefined;
   if (typeof id !== "string")
     throw new Error(`Creating a ${entity} returned no id.`);
   return id;
@@ -88,94 +94,133 @@ async function attachTarget(
 const isBrowserMediaType = (contentType: string) =>
   BROWSER_MEDIA_CONTENT_TYPES.some((type) => type === contentType);
 
-/**
- * Attach one staged Browser Companion upload. The upload must be reserved by
- * this member through this browser key and still unconsumed, checked under
- * the live key's fence before any bytes are copied; its stored bytes must
- * match the declared size (at most `BROWSER_MEDIA_MAX_BYTES`) and an allowed
- * type before they are copied to a server-owned key. The reservation is
- * consumed, the target re-authorized and the attachment promoted in one
- * grant-fenced transaction, so a staged key is never attached twice, by
- * another member, or after its key was revoked; a refusal there rolls the
- * attachment back and releases the copy.
- */
-export async function attachStagedMedia(
+type StagedAttachment = {
+  entityKind: "product" | "purchase" | "project" | "recipe" | "task";
+  entityId: string;
+  uploadId: ImageShortcode;
+  sourcePageUrl: string;
+};
+
+type AttachmentGrant = Pick<ActiveGrant, "grantId" | "member">;
+
+/** Copy staged bytes before locking the target, then commit the attachments
+ * and the accompanying write together. Only dispose of staged originals
+ * once their reservation and attachment have committed. */
+export async function attachStagedMediaBatch<T>(
   db: Database,
-  grant: Pick<ActiveGrant, "grantId" | "member">,
+  grant: AttachmentGrant,
   actor: ActorContext,
-  input: {
-    entityKind: "product" | "purchase" | "project" | "recipe" | "task";
-    entityId: string;
-    uploadId: ImageShortcode;
-    sourcePageUrl: string;
-  },
-): Promise<ImageShortcode> {
+  inputs: readonly StagedAttachment[],
+  work: (tx: Database) => Promise<T>,
+): Promise<{ outcome: T; attachedMedia: ImageShortcode[] }> {
   const notYours = () =>
     new ClipRefusal(
       "not_found",
       "That upload is not a staged file from this browser.",
     );
-  const stagedId = await resolveLiveShortcode(db, input.uploadId, "image");
-  if (!stagedId) throw notYours();
-  const stagedImageId = parseEntityId("image", stagedId);
-  const reservation = await withGrantFence(db, grant, (tx) =>
-    readMediaReservation(tx, grant, stagedImageId),
-  );
-  if (!reservation) throw notYours();
-  const bound = await bindStagedImageUpload(db, input.uploadId, {
-    entityKind: input.entityKind,
-    folder: "browser-companion",
-    contentType: reservation.contentType,
-    expectedBytes: reservation.byteLength,
-    browserKey: {
-      userId: grant.member.userId,
-      ledgerPartyId: grant.member.ledgerPartyId,
-      grantId: grant.grantId,
-    },
-  });
-  let linked: Awaited<ReturnType<typeof linkBoundImageUpload>>;
+  const prepared: {
+    input: StagedAttachment;
+    bound: Awaited<ReturnType<typeof bindStagedImageUpload>>;
+  }[] = [];
+  let written: {
+    outcome: T;
+    links: Awaited<ReturnType<typeof linkBoundImageUpload>>[];
+  };
   try {
-    if (
-      bound.record.size > BROWSER_MEDIA_MAX_BYTES ||
-      !isBrowserMediaType(bound.record.contentType)
-    )
-      throw new ClipRefusal(
-        "invalid_payload",
-        "A Browser Companion upload is a JPEG, PNG, WebP or PDF of at most 25 MiB.",
+    for (const input of inputs) {
+      const stagedId = await resolveLiveShortcode(db, input.uploadId, "image");
+      if (!stagedId) throw notYours();
+      const stagedImageId = parseEntityId("image", stagedId);
+      const reservation = await withGrantFence(db, grant, (tx) =>
+        readMediaReservation(tx, grant, stagedImageId),
       );
-    linked = await withGrantFence(db, grant, async (tx) => {
-      if (!(await consumeMediaReservation(tx, grant, bound.stagedImageId)))
-        throw new ClipRefusal("conflict", "That upload was already attached.");
-      const target = await attachTarget(
-        tx,
-        grant.member,
-        input.entityKind,
-        input.entityId,
-      );
-      if (!target)
-        throw new ClipRefusal(
-          "not_found",
-          `No ${input.entityKind} of yours has that id.`,
-        );
-      return linkBoundImageUpload(tx, bound, target, {
-        ...(input.entityKind === "purchase"
-          ? { documentKind: "receipt" as const }
-          : {}),
-        actor,
-        sourcePageUrl: input.sourcePageUrl,
+      if (!reservation) throw notYours();
+      const bound = await bindStagedImageUpload(db, input.uploadId, {
+        entityKind: input.entityKind,
+        folder: "browser-companion",
+        contentType: reservation.contentType,
+        expectedBytes: reservation.byteLength,
+        browserKey: {
+          userId: grant.member.userId,
+          ledgerPartyId: grant.member.ledgerPartyId,
+          grantId: grant.grantId,
+        },
       });
+      prepared.push({ input, bound });
+      if (
+        bound.record.size > BROWSER_MEDIA_MAX_BYTES ||
+        !isBrowserMediaType(bound.record.contentType)
+      )
+        throw new ClipRefusal(
+          "invalid_payload",
+          "A Browser Companion upload is a JPEG, PNG, WebP or PDF of at most 25 MiB.",
+        );
+    }
+    written = await withGrantFence(db, grant, async (tx) => {
+      const outcome = await work(tx);
+      const links: Awaited<ReturnType<typeof linkBoundImageUpload>>[] = [];
+      for (const { bound, input } of prepared) {
+        if (!(await consumeMediaReservation(tx, grant, bound.stagedImageId)))
+          throw new ClipRefusal(
+            "conflict",
+            "That upload was already attached.",
+          );
+        const target = await attachTarget(
+          tx,
+          grant.member,
+          input.entityKind,
+          input.entityId,
+        );
+        if (!target)
+          throw new ClipRefusal(
+            "not_found",
+            `No ${input.entityKind} of yours has that id.`,
+          );
+        links.push(
+          await linkBoundImageUpload(tx, bound, target, {
+            ...(input.entityKind === "purchase"
+              ? { documentKind: "receipt" as const }
+              : {}),
+            actor,
+            sourcePageUrl: input.sourcePageUrl,
+          }),
+        );
+      }
+      return { outcome, links };
     });
   } catch (error) {
-    await releaseBoundImageUpload(db, bound, "failed");
+    for (const { bound } of prepared)
+      await releaseBoundImageUpload(db, bound, "failed");
     throw error;
   }
-  await releaseBoundImageUpload(
+
+  for (const [index, linked] of written.links.entries()) {
+    await releaseBoundImageUpload(
+      db,
+      prepared[index]!.bound,
+      linked.reused ? "unused" : "attached",
+    );
+    // A replaced cover's object is swept by the pending cull if deletion fails.
+    await deleteStoredObjects(linked.detachedImageKeys).catch(() => undefined);
+  }
+  return {
+    outcome: written.outcome,
+    attachedMedia: written.links.map((linked) => linked.imageId),
+  };
+}
+
+export async function attachStagedMedia(
+  db: Database,
+  grant: AttachmentGrant,
+  actor: ActorContext,
+  input: StagedAttachment,
+): Promise<ImageShortcode> {
+  const { attachedMedia } = await attachStagedMediaBatch(
     db,
-    bound,
-    linked.reused ? "unused" : "attached",
+    grant,
+    actor,
+    [input],
+    async () => undefined,
   );
-  // SILENT: a replaced cover's object is swept by the pending cull; the
-  // attachment itself already committed.
-  await deleteStoredObjects(linked.detachedImageKeys).catch(() => undefined);
-  return linked.imageId;
+  return attachedMedia[0]!;
 }

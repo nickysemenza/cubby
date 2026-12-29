@@ -5,7 +5,7 @@ import type {
   MessageIntakeReceiptView,
   MessageIntakeTimeline,
 } from "@cubby/schemas/message-intake";
-import { desc, eq, gte, lt, sql } from "drizzle-orm";
+import { and, desc, eq, gte, lt, ne, sql } from "drizzle-orm";
 
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
@@ -19,19 +19,23 @@ export async function claimReceipt(
   db: Database,
   values: ReceiptInsert,
 ): Promise<{ row: MessageIntakeReceiptRow; created: boolean }> {
-  const [inserted] = await getDb(db)
-    .insert(messageIntakeReceipt)
-    .values(values)
-    .onConflictDoNothing({ target: messageIntakeReceipt.externalKey })
-    .returning();
-  if (inserted) return { row: inserted, created: true };
-  const [existing] = await getDb(db)
-    .select()
-    .from(messageIntakeReceipt)
-    .where(eq(messageIntakeReceipt.externalKey, values.externalKey))
-    .limit(1);
-  if (!existing) throw new Error("Message intake receipt was not retained.");
-  return { row: existing, created: false };
+  // A retention sweep can delete the conflicting row after the INSERT
+  // observes it. In that case, try to claim the now-unoccupied key again.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const [inserted] = await getDb(db)
+      .insert(messageIntakeReceipt)
+      .values(values)
+      .onConflictDoNothing({ target: messageIntakeReceipt.externalKey })
+      .returning();
+    if (inserted) return { row: inserted, created: true };
+    const [existing] = await getDb(db)
+      .select()
+      .from(messageIntakeReceipt)
+      .where(eq(messageIntakeReceipt.externalKey, values.externalKey))
+      .limit(1);
+    if (existing) return { row: existing, created: false };
+  }
+  throw new Error("Message intake receipt was not retained.");
 }
 
 export async function readReceipt(db: Database, id: string) {
@@ -40,6 +44,21 @@ export async function readReceipt(db: Database, id: string) {
     .from(messageIntakeReceipt)
     .where(eq(messageIntakeReceipt.id, id))
     .limit(1);
+  return row ?? null;
+}
+
+/** Claim a queued row for the lifetime of the caller's transaction. */
+export async function lockQueuedReceipt(db: Database, id: string) {
+  const [row] = await getDb(db)
+    .select()
+    .from(messageIntakeReceipt)
+    .where(
+      and(
+        eq(messageIntakeReceipt.id, id),
+        eq(messageIntakeReceipt.status, "queued"),
+      ),
+    )
+    .for("update", { skipLocked: true });
   return row ?? null;
 }
 
@@ -60,11 +79,19 @@ export async function updateReceipt(
       | "completedAt"
     >
   >,
+  expectedStatus?: MessageIntakeReceiptRow["status"],
 ) {
   const [row] = await getDb(db)
     .update(messageIntakeReceipt)
     .set(values)
-    .where(eq(messageIntakeReceipt.id, id))
+    .where(
+      and(
+        eq(messageIntakeReceipt.id, id),
+        expectedStatus === undefined
+          ? undefined
+          : eq(messageIntakeReceipt.status, expectedStatus),
+      ),
+    )
     .returning();
   return row ?? null;
 }
@@ -85,14 +112,19 @@ export async function receiptsReferencing(
     .limit(limit);
 }
 
-/** Deletes receipts created before `cutoff`; returns how many went. */
+/** Prune old, settled receipts. Queued work still needs its original text. */
 export async function pruneReceiptsBefore(
   db: Database,
   cutoff: Date,
 ): Promise<number> {
   const deleted = await getDb(db)
     .delete(messageIntakeReceipt)
-    .where(lt(messageIntakeReceipt.createdAt, cutoff))
+    .where(
+      and(
+        lt(messageIntakeReceipt.createdAt, cutoff),
+        ne(messageIntakeReceipt.status, "queued"),
+      ),
+    )
     .returning({ id: messageIntakeReceipt.id });
   return deleted.length;
 }

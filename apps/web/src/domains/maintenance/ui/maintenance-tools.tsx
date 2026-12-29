@@ -466,8 +466,9 @@ function PruneAliasesAction() {
         <Stack gap="sm">
           <p className="max-w-prose text-xs text-muted-foreground">
             Showing {dryRun.data.sample.length} of {dryRun.data.ingredients}{" "}
-            affected Ingredients. Only the listed unused aliases are removed;
-            the Ingredients remain. Eligibility is checked again when applying.
+            affected Ingredients. Applying removes all eligible unused aliases,
+            including aliases outside this sample. Cubby checks eligibility
+            again when applying.
           </p>
           <StaticTable
             rows={dryRun.data.sample}

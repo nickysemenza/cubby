@@ -181,7 +181,9 @@ function useMealShopping(meal: MealDetail, enabled: boolean) {
       cost: computeDualCost(shoppingCostInputs(toBuy)),
     };
   }, [data, meal.id, others, have]);
-  return { query, others, matrix, have, setHave };
+  const unexpanded =
+    data?.unexpanded.filter(({ mealId }) => mealId === meal.id) ?? [];
+  return { query, others, matrix, unexpanded, have, setHave };
 }
 
 function RecipeScales({
@@ -276,7 +278,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
       : "dishes";
 
   const edits = useMealRecipeEdits(meal);
-  const { query, others, matrix, have, setHave } = useMealShopping(
+  const { query, others, matrix, unexpanded, have, setHave } = useMealShopping(
     meal,
     canShop && view !== "dishes",
   );
@@ -358,6 +360,7 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
     shopping: () => (
       <>
         <RecipeScales meal={meal} edits={edits} />
+        <ShoppingOmissionNote unexpanded={unexpanded} omittedMeals={[]} />
         {matrix ? (
           <>
             <Row align="center" justify="between" gap="sm" wrap>
@@ -388,10 +391,6 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
               </Row>
             </Row>
             <Stack gap="sm" className="sm:hidden print:hidden">
-              <ShoppingOmissionNote
-                unexpanded={matrix.unexpanded}
-                omittedMeals={[]}
-              />
               {matrix.rows.map((row) => (
                 <ShoppingCard
                   key={row.key}
@@ -423,9 +422,10 @@ export const MealComposition: DetailSlotComponent<"meal"> = ({
         ) : query.isPending ? (
           <LoadingLine label="Loading shopping…" />
         ) : (
-          (failed ?? (
+          (failed ??
+          (unexpanded.length === 0 && (
             <EmptyState size="inline">Nothing to buy for this meal.</EmptyState>
-          ))
+          )))
         )}
       </>
     ),

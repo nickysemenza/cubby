@@ -1,5 +1,13 @@
 import { cn } from "cn";
-import { type FC, type KeyboardEvent, useEffect, useId, useState } from "react";
+import {
+  type FC,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { wasm } from "~/lib/wasm";
 import { Input } from "~/ui/primitives/input";
@@ -9,6 +17,8 @@ interface QuantityInputProps {
   value: number | null;
   /** Called on blur/Enter with the parsed number, or null when cleared. */
   onChange: (value: number | null) => void;
+  /** For callers that submit outside a native form. */
+  onDraftErrorChange?: (message: string | null) => void;
   /** Fired after a successful commit when Enter is pressed (e.g. append a row). */
   onEnter?: () => void;
   className?: string;
@@ -27,6 +37,17 @@ interface QuantityInputProps {
 
 const PARSE_HINT = "Enter a number or fraction like 1.5 or 1/2";
 
+function parseDraft(text: string): number | null | undefined {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  try {
+    return wasm.parse_quantity(trimmed);
+  } catch {
+    // SILENT: the input shows the correction hint and preserves the draft.
+    return undefined;
+  }
+}
+
 /**
  * A text quantity field that displays fractions and parses them back. The stored
  * value is a plain `number` (e.g. `0.333…`); this renders it as an editable ASCII
@@ -36,11 +57,12 @@ const PARSE_HINT = "Enter a number or fraction like 1.5 or 1/2";
  *
  * Intentionally not coupled to react-hook-form: wrap it in a `Controller` (the
  * recipe editor) or drive it with `useState` (the design gallery). WASM is touched
- * only on mount + commit, never per keystroke — typing edits local string state.
+ * when validating the draft and committing a value.
  */
 export const QuantityInput: FC<QuantityInputProps> = ({
   value,
   onChange,
+  onDraftErrorChange,
   onEnter,
   className,
   id,
@@ -58,6 +80,16 @@ export const QuantityInput: FC<QuantityInputProps> = ({
   );
   const [focused, setFocused] = useState(false);
   const [invalid, setInvalid] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const draftError = invalid && !disabled && !readOnly ? PARSE_HINT : null;
+  const errorListener = useRef(onDraftErrorChange);
+  useLayoutEffect(() => {
+    errorListener.current = onDraftErrorChange;
+  }, [onDraftErrorChange]);
+  useLayoutEffect(() => {
+    inputRef.current?.setCustomValidity(draftError ?? "");
+    errorListener.current?.(draftError);
+  }, [draftError]);
 
   // Resync from the external value when not actively editing and the last commit
   // parsed cleanly — so a re-parse that rewrites the form value reflows in, while a
@@ -69,43 +101,34 @@ export const QuantityInput: FC<QuantityInputProps> = ({
   }, [value, focused, invalid]);
 
   const commit = () => {
-    const trimmed = text.trim();
-    if (trimmed === "") {
-      setInvalid(false);
-      onChange(null);
-      return;
-    }
-    try {
-      const parsed = wasm.parse_quantity(trimmed);
-      setInvalid(false);
-      setText(wasm.format_quantity(parsed)); // normalize "0.5" → "1/2"
-      onChange(parsed);
-    } catch {
-      // SILENT: the invalid state is the surfaced error; the typed text stays for correction.
-      setInvalid(true);
-    }
+    const parsed = parseDraft(text);
+    setInvalid(parsed === undefined);
+    if (parsed === undefined) return false;
+    setText(parsed === null ? "" : wasm.format_quantity(parsed));
+    onChange(parsed);
+    return true;
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && !readOnly) {
+    if (e.key === "Enter" && !readOnly && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      commit();
-      onEnter?.();
+      if (commit()) onEnter?.();
     }
   };
 
   const describedBy =
-    [ariaDescribedBy, invalid ? hintId : null].filter(Boolean).join(" ") ||
+    [ariaDescribedBy, draftError ? hintId : null].filter(Boolean).join(" ") ||
     undefined;
 
   return (
     <>
       <Input
+        ref={inputRef}
         type="text"
         inputMode="text"
         id={id}
         aria-label={ariaLabel}
-        aria-invalid={invalid || ariaInvalid || undefined}
+        aria-invalid={Boolean(draftError) || ariaInvalid || undefined}
         aria-describedby={describedBy}
         placeholder={placeholder}
         disabled={disabled}
@@ -114,8 +137,9 @@ export const QuantityInput: FC<QuantityInputProps> = ({
         value={text}
         onFocus={() => setFocused(true)}
         onChange={(e) => {
-          setInvalid(false);
-          setText(e.target.value);
+          const next = e.currentTarget.value;
+          setText(next);
+          setInvalid(parseDraft(next) === undefined);
         }}
         onBlur={() => {
           setFocused(false);
@@ -124,13 +148,13 @@ export const QuantityInput: FC<QuantityInputProps> = ({
         }}
         onKeyDown={handleKeyDown}
       />
-      {invalid ? (
+      {draftError ? (
         // A full row of its own in the grid and flex rows QuantityInput sits in.
         <p
           id={hintId}
           className="col-span-full basis-full text-xs text-destructive"
         >
-          {PARSE_HINT}
+          {draftError}
         </p>
       ) : null}
     </>

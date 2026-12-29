@@ -4,11 +4,22 @@ import { runShortcode } from "@cubby/schemas/identifiers";
 import {
   photoRunProcessor,
   runPushKind,
+  storedPhotoRunInput,
   type PhotoInventoryRunInput,
   type PhotoRunProcessor,
 } from "@cubby/schemas/photo-import-run";
 import type { runStatus } from "@cubby/schemas/purchase-import";
-import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  ne,
+  or,
+  sql,
+} from "drizzle-orm";
 import type { z } from "zod";
 
 import {
@@ -18,14 +29,24 @@ import {
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import {
   assertPhotoRunReviewer,
+  loadProposalRows,
   readPhotoRunReview,
 } from "~/domains/photo-import/server/repo/run/proposals";
-import { loadPhotoRun } from "~/domains/photo-import/server/repo/run/run-state";
+import {
+  loadPhotoRun,
+  loadRunImages,
+} from "~/domains/photo-import/server/repo/run/run-state";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type { Database } from "~/server/db";
-import { getDb, withTransaction } from "~/server/db/helpers/core";
 import {
+  getDb,
+  withTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import {
+  image,
   photoGroupProposal,
   photoRunImage,
   run as runTable,
@@ -171,10 +192,16 @@ async function updatePhotoRunInput<T>(
     const changed = await change({ ...run, input: read });
     if (changed.input === read && !changed.set && !changed.after)
       return changed.result;
+    const validated = storedPhotoRunInput.safeParse(changed.input);
+    if (!validated.success)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Photo run ${publicId} cannot store this change. A Run accepts at most 500 upload batches. Start a new photo import for additional batches.`,
+      );
     const swapped = await withTransaction(db, async (tx) => {
       const [won] = await tx
         .update(runTable)
-        .set({ input: changed.input, updatedAt: new Date(), ...changed.set })
+        .set({ ...changed.set, input: validated.data, updatedAt: new Date() })
         .where(
           // The decision read status and retirement too: a status change or
           // a coordinator retirement between read and write makes it retry.
@@ -431,46 +458,81 @@ export async function excludeFailedPhotoRunImages(
   db: Database,
   input: { runId: string; imageIds: readonly ImageShortcode[] },
 ) {
-  const { run, review, roster } = await readPhotoRunReview(db, input.runId);
-  const targets = input.imageIds.map((id) => {
-    const image = roster.byCode.get(id);
-    if (!image) throw new Error(`Photo ${id} is not in run ${input.runId}`);
-    if (
-      image.state !== "pending" ||
-      image.descriptionReady ||
-      image.cloudDescribe === null ||
-      !DESCRIPTION_MISSING.has(image.cloudDescribe)
-    )
-      throw new Error(
-        `Photo ${id} has no failed description to continue without`,
+  await withTransactionDatabase(db, async (txDb) => {
+    const run = await loadPhotoRun(txDb, input.runId);
+    const tx = getDb(txDb);
+    const [locked] = await tx
+      .select({ status: runTable.status })
+      .from(runTable)
+      .where(and(eq(runTable.id, run.id), notDeleted(runTable)))
+      .for("no key update");
+    if (locked?.status !== "running")
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "The photo Run is no longer running",
       );
-    return image.imageId;
+
+    // Match proposal and approval ordering (Run first). Finalize can
+    // already hold an Image while waiting for this Run, so do not wait on
+    // an Image lock here. Description completion also holds the Image.
+    const codes = [...new Set(input.imageIds)];
+    const lockedImages = await tx
+      .select({ id: image.id })
+      .from(image)
+      .where(and(inArray(image.shortcode, codes), notDeleted(image)))
+      .orderBy(asc(image.id))
+      .for("no key update", { skipLocked: true });
+    if (lockedImages.length !== codes.length)
+      throw createAppError(
+        "RUN_CONTROL_REFUSED",
+        "A selected photo is unavailable or is being updated. Reload the Run and try again.",
+      );
+
+    const [roster, proposals] = await Promise.all([
+      loadRunImages(txDb, run.id),
+      loadProposalRows(txDb, run.id),
+    ]);
+    const targets = input.imageIds.map((id) => {
+      const target = roster.byCode.get(id);
+      if (!target || target.imageDeletedAt)
+        throw new Error(`Photo ${id} is not in run ${input.runId}`);
+      if (
+        target.state !== "pending" ||
+        target.descriptionReady ||
+        target.cloudDescribe === null ||
+        !DESCRIPTION_MISSING.has(target.cloudDescribe)
+      )
+        throw new Error(
+          `Photo ${id} has no failed description to continue without`,
+        );
+      return target.imageId;
+    });
+    const held = new Set(targets);
+    for (const group of proposals) {
+      if (group.state !== "proposed") continue;
+      const member = [...group.images, ...group.skip].find(({ imageId }) =>
+        held.has(imageId),
+      );
+      if (member)
+        throw new Error(
+          `Photo ${roster.byId.get(member.imageId)?.shortcode} is in proposed group ${group.groupKey}; remove it from the group first`,
+        );
+    }
+    await tx
+      .update(photoRunImage)
+      .set({
+        state: "skipped",
+        skipReason: EXCLUDED_FAILED_DESCRIPTION_REASON,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(photoRunImage.runId, run.id),
+          eq(photoRunImage.state, "pending"),
+          inArray(photoRunImage.imageId, targets),
+        ),
+      );
   });
-  const held = new Set<string>(input.imageIds);
-  for (const group of review.proposals) {
-    if (group.state !== "proposed") continue;
-    const member = [...group.images, ...group.skip].find((entry) =>
-      held.has(entry.id),
-    );
-    if (member)
-      throw new Error(
-        `Photo ${member.id} is in proposed group ${group.groupKey}; remove it from the group first`,
-      );
-  }
-  await getDb(db)
-    .update(photoRunImage)
-    .set({
-      state: "skipped",
-      skipReason: EXCLUDED_FAILED_DESCRIPTION_REASON,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(photoRunImage.runId, run.id),
-        eq(photoRunImage.state, "pending"),
-        inArray(photoRunImage.imageId, targets),
-      ),
-    );
   return advancePhotoRun(db, input.runId);
 }
 
@@ -487,6 +549,7 @@ export async function advanceWaitingPhotoRuns(db: Database, limit = 10) {
     .where(
       and(
         eq(runTable.purpose, "photo_inventory"),
+        notDeleted(runTable),
         or(
           and(
             eq(runTable.status, "running"),
@@ -504,6 +567,12 @@ export async function advanceWaitingPhotoRuns(db: Database, limit = 10) {
           ),
         ),
       ),
+    )
+    // Vary the priority each minute so the same waiting Runs do not keep
+    // displacing ready Runs and Activities that still need their last push.
+    .orderBy(
+      sql`hashtext(${runTable.id}::text || date_trunc('minute', now())::text)`,
+      asc(runTable.id),
     )
     .limit(limit);
   for (const row of rows)

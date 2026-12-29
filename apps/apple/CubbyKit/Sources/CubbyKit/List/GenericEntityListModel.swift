@@ -320,11 +320,11 @@ public final class GenericEntityListModel {
         let filters = filters
         let resultMembership = resultMembership
         do {
-            let result = try await client.list(
-                descriptor, page: 1, pageSize: 100, sort: sort, filters: filters,
+            let items = try await Self.foldedMembers(
+                client: client, descriptor: descriptor, sort: sort, filters: filters,
                 resultMembership: resultMembership, foldGroupLeaderId: leaderID)
             guard generation == foldedGroupGeneration else { return }
-            foldedGroupMembers[leaderID] = .loaded(result.items)
+            foldedGroupMembers[leaderID] = .loaded(items)
         } catch is CancellationError {
             // Clear stuck `.loading` when cancelled under the same generation so the group can load again.
             if generation == foldedGroupGeneration, foldedGroupMembers[leaderID] == .loading {
@@ -335,6 +335,20 @@ public final class GenericEntityListModel {
             guard generation == foldedGroupGeneration else { return }
             foldedGroupMembers[leaderID] = .failed(error.userMessage)
         }
+    }
+
+    private static func foldedMembers(
+        client: CubbyClient, descriptor: EntityDescriptor, sort: String?, filters: EntityFilterState,
+        resultMembership: ListResultMembership, foldGroupLeaderId: String
+    ) async throws -> [EntityRow] {
+        let pages = try await ListPage<EntityRow>.range(from: 1, through: .max) { page in
+            try Task.checkCancellation()
+            return try await client.list(
+                descriptor, page: page, pageSize: 100, sort: sort, filters: filters,
+                resultMembership: resultMembership, foldGroupLeaderId: foldGroupLeaderId)
+        }
+        try Task.checkCancellation()
+        return pages.uniqueRows
     }
 
     private func reloadExpandedFoldedGroups() async {
@@ -354,10 +368,10 @@ public final class GenericEntityListModel {
             for leaderID in leaders {
                 group.addTask {
                     do {
-                        let result = try await client.list(
-                            descriptor, page: 1, pageSize: 100, sort: sort, filters: filters,
+                        let items = try await Self.foldedMembers(
+                            client: client, descriptor: descriptor, sort: sort, filters: filters,
                             resultMembership: resultMembership, foldGroupLeaderId: leaderID)
-                        return (leaderID, .success(result.items))
+                        return (leaderID, .success(items))
                     } catch {
                         return (leaderID, .failure(error))
                     }
@@ -717,7 +731,7 @@ public final class GenericEntityListModel {
     public func apply(filters newFilters: EntityFilterState) async {
         guard newFilters != filters else { return }
         filters = newFilters
-        await refreshQuery()
+        await refreshQuery(discardingScope: true)
     }
 
     /// Ends a visit to a list the host keeps: one that opens on Mine goes back to it, so Everyone
@@ -757,7 +771,7 @@ public final class GenericEntityListModel {
             newMembership == .known || newMembership == .unresolved
         else { return }
         resultMembership = newMembership
-        await refreshQuery()
+        await refreshQuery(discardingScope: true)
     }
 
     /// Apply filters, ordering and grouping together so a saved view never sends an
@@ -768,16 +782,15 @@ public final class GenericEntityListModel {
         let newSort = savedView.sortParameter
         let newDimensions =
             savedView.groupBy.isEmpty ? Self.defaultGroupDimensions(descriptor) : savedView.groupBy
-        // The view mode is not part of active-view matching (`activeSavedView`): switching it
-        // never changes the query, so it must not depend on whether the query changed.
-        if let newView = savedView.listView(in: descriptor) { await select(view: newView) }
-        guard
-            filters != newFilters || sort != newSort || groupDimensions != newDimensions
-        else { return }
+        let queryChanged = filters != newFilters || sort != newSort || groupDimensions != newDimensions
+        let scopeChanged = filters != newFilters
+        let previouslyFolded = listFoldsProductGroups
         filters = newFilters
         sort = newSort
         groupDimensions = newDimensions
-        await refreshQuery()
+        await select(
+            view: savedView.listView(in: descriptor) ?? view,
+            queryChanged: queryChanged, scopeChanged: scopeChanged, previouslyFolded: previouslyFolded)
     }
 
     /// The most dimensions one grouping stacks (`listGroupByDimensionsSchema`).
@@ -924,16 +937,31 @@ public final class GenericEntityListModel {
         await refreshQuery()
     }
 
-    private func refreshQuery() async {
+    private func refreshQuery(discardingScope: Bool = false) async {
         baseChanges.reset()
         resetFoldedGroups()
+        if discardingScope {
+            cancelRequest()
+            coreRows = []
+            memberships = []
+            rootBatches = []
+            expandedNodes = []
+            treeGeneration += 1
+            branches = [:]
+            hasLoaded = false
+        }
+        timelineGeneration += 1
+        timeline = nil
+        timelineError = nil
+        isLoadingTimeline = false
         meta = nil
         coreRows = rows
         if source == nil {
             searchModel?.setLoader(
                 Self.searchLoader(
                     descriptor: descriptor, client: client, filters: filters,
-                    pageSize: pageSize, sort: sort, resultMembership: resultMembership))
+                    pageSize: pageSize, sort: sort, resultMembership: resultMembership),
+                discardingRows: discardingScope)
         }
         await refresh()
     }
@@ -950,11 +978,20 @@ public final class GenericEntityListModel {
 
     /// Switches the declared view; the timeline loads on first selection and after filter changes.
     public func select(view newView: ListView) async {
+        await select(
+            view: newView, queryChanged: false, scopeChanged: false,
+            previouslyFolded: listFoldsProductGroups)
+    }
+
+    private func select(
+        view newView: ListView, queryChanged: Bool, scopeChanged: Bool, previouslyFolded: Bool
+    ) async {
         let resetsMembership = resultMembership != .known && newView != .table && newView != .shelf
         view = newView
-        if resetsMembership {
-            resultMembership = .known
-            await refreshQuery()
+        if resetsMembership { resultMembership = .known }
+        let changesFolding = previouslyFolded != listFoldsProductGroups
+        if queryChanged || resetsMembership || changesFolding {
+            await refreshQuery(discardingScope: scopeChanged || resetsMembership || changesFolding)
             return
         }
         if source == nil {
@@ -1049,8 +1086,11 @@ public final class GenericEntityListModel {
         let task = Task {
             do {
                 try Task.checkCancellation()
-                let pages = try await ListPage.range(
-                    from: requestedPage, through: lastPage, fetch: loadPage)
+                let pages = try await ListPage.range(from: requestedPage, through: lastPage) { page in
+                    try Task.checkCancellation()
+                    return try await loadPage(page)
+                }
+                try Task.checkCancellation()
                 guard generation == requestGeneration, let first = pages.first, let last = pages.last
                 else { return }
                 let replacing = requestedActivity != .loadingNextPage

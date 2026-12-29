@@ -57,6 +57,7 @@ export function projectAiModelPricing(providers: ProviderMap) {
 export type AiModelPricing = Readonly<ReturnType<typeof projectAiModelPricing>>;
 
 const AI_MODEL_PRICING_SNAPSHOT_VERSION = 1 as const;
+const LEGACY_CONTEXT_THRESHOLD = 200_000;
 /**
  * How long a projected out-of-band snapshot stays usable across cold Worker
  * isolates (spans overnight quiet hours and transient catalog hiccups while
@@ -255,12 +256,14 @@ function decisionQuoteRates(
     )
   )
     return null;
+  const legacyRate =
+    tiers.length === 0 && inputWindow >= LEGACY_CONTEXT_THRESHOLD
+      ? cost.context_over_200k
+      : undefined;
   const rates = [
     cost,
     ...tiers.filter((rate) => rate.tier.size <= inputWindow),
-    ...(inputWindow >= 200_000 && cost.context_over_200k
-      ? [cost.context_over_200k]
-      : []),
+    ...(legacyRate ? [legacyRate] : []),
   ];
   const rateValues = rates.flatMap((rate) =>
     [
@@ -395,6 +398,15 @@ export function estimateAiUsageCost(
   model: string,
   usage: AiTokenUsage,
 ): number | null {
+  return calculateAiUsagePrice(pricing, provider, model, usage)?.amount ?? null;
+}
+
+function calculateAiUsagePrice(
+  pricing: AiModelPricing | null,
+  provider: string,
+  model: string,
+  usage: AiTokenUsage,
+) {
   const price =
     pricing && Object.hasOwn(pricing, model)
       ? // SAFETY: a projection holds exactly the declared model ids, so an
@@ -409,26 +421,35 @@ export function estimateAiUsageCost(
   const cacheRead = tokenCount(usage.cacheReadTokens);
   const cacheWrite = tokenCount(usage.cacheWriteTokens);
   const prompt = input + cacheRead + cacheWrite;
-  const tier = (price.cost.tiers ?? [])
-    .filter(
-      (candidate) =>
-        candidate.tier.type === "context" && prompt > candidate.tier.size,
-    )
-    .reduce<CostTier | undefined>(
-      (widest, candidate) =>
-        widest && widest.tier.size >= candidate.tier.size ? widest : candidate,
-      undefined,
-    );
-  const rates = tier ?? price.cost;
+  const tiers = (price.cost.tiers ?? []).filter(
+    (candidate) => candidate.tier.type === "context",
+  );
+  const tier = tiers.reduce<CostTier | undefined>((widest, candidate) => {
+    const size = candidate.tier.size;
+    return prompt > size && (!widest || size > widest.tier.size)
+      ? candidate
+      : widest;
+  }, undefined);
+  // The legacy slot can repeat an explicit rate with a different threshold.
+  const rates =
+    tier ??
+    (tiers.length === 0 && prompt > LEGACY_CONTEXT_THRESHOLD
+      ? price.cost.context_over_200k
+      : undefined) ??
+    price.cost;
   if (cacheRead > 0 && rates.cache_read === undefined) return null;
   if (cacheWrite > 0 && rates.cache_write === undefined) return null;
-  return (
+  const amount =
     (input * rates.input +
       output * rates.output +
       cacheRead * (rates.cache_read ?? 0) +
       cacheWrite * (rates.cache_write ?? 0)) /
-    1_000_000
-  );
+    1_000_000;
+  return {
+    amount,
+    rates,
+    pricingSource: price.fallback ?? ("models.dev" as const),
+  };
 }
 
 /** Out-of-band storage for projected `<5 KB` pricing snapshots shared across cold isolates. */
@@ -478,7 +499,7 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
   const snapshotStore = options.snapshotStore;
   const now = options.now ?? Date.now;
   let cached: { pricing: AiModelPricing | null; until: number } | undefined;
-  let inFlight: Promise<AiModelPricing | null> | undefined;
+  let inFlightLoad: ReturnType<typeof load> | undefined;
   let inFlightRefresh: Promise<AiModelPricing | null> | undefined;
 
   const toError = (error: unknown) =>
@@ -529,7 +550,7 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     return pricing;
   }
 
-  async function load(): Promise<AiModelPricing | null> {
+  async function load() {
     try {
       const stored = await readStoredSnapshot();
       if (stored) {
@@ -541,15 +562,15 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
           pricing: stored.snapshot.pricing,
           until: now() + remainingMs,
         };
-        return stored.snapshot.pricing;
+        return { pricing: stored.snapshot.pricing, fetched: false };
       }
-      return await fetchAndStore(timeoutMs);
+      return { pricing: await fetchAndStore(timeoutMs), fetched: true };
     } catch (error) {
       options.onError(toError(error));
       cached = { pricing: null, until: now() + failureBackoffMs };
-      return null;
+      return { pricing: null, fetched: false };
     } finally {
-      inFlight = undefined;
+      inFlightLoad = undefined;
     }
   }
 
@@ -558,6 +579,13 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
     minAgeMs?: number;
   }): Promise<AiModelPricing | null> {
     try {
+      // Let a concurrent cold load finish before reading or updating the cache.
+      // A live fetch satisfies the refresh. A store hit or load failure still
+      // leaves the refresh's own age and timeout options in effect.
+      if (inFlightLoad) {
+        const loaded = await inFlightLoad;
+        if (loaded.fetched) return loaded.pricing;
+      }
       const minAgeMs = refreshOptions?.minAgeMs ?? 0;
       if (minAgeMs > 0) {
         const stored = await readStoredSnapshot();
@@ -588,10 +616,14 @@ export function createAiModelPricing(options: AiModelPricingOptions) {
   return {
     /** The current projection, or `null` while the catalog is unavailable. */
     current(): Promise<AiModelPricing | null> {
-      if (cached && now() < cached.until)
+      if (
+        cached &&
+        now() < cached.until &&
+        (cached.pricing !== null || !inFlightRefresh)
+      )
         return Promise.resolve(cached.pricing);
       if (inFlightRefresh) return inFlightRefresh;
-      return (inFlight ??= load());
+      return (inFlightLoad ??= load()).then((loaded) => loaded.pricing);
     },
     /**
      * Out-of-band catalog refresh: fetches models.dev, updates the stored
@@ -726,35 +758,14 @@ export function priceAiUsage(
   model: string,
   usage: AiTokenUsage,
 ) {
-  const amount = estimateAiUsageCost(pricing, provider, model, usage);
-  // SAFETY: pricing is projected over declared model ids; an own key is AiModelId.
-  const price =
-    pricing && Object.hasOwn(pricing, model)
-      ? pricing[model as AiModelId]
-      : undefined;
-  if (amount === null || !price?.cost) return { amount: null, evidence: null };
-  const prompt =
-    tokenCount(usage.inputTokens) +
-    tokenCount(usage.cacheReadTokens) +
-    tokenCount(usage.cacheWriteTokens);
-  const rates =
-    (price.cost.tiers ?? [])
-      .filter(
-        (candidate) =>
-          candidate.tier.type === "context" && prompt > candidate.tier.size,
-      )
-      .reduce<CostTier | undefined>(
-        (widest, candidate) =>
-          widest && widest.tier.size >= candidate.tier.size
-            ? widest
-            : candidate,
-        undefined,
-      ) ?? price.cost;
+  const calculated = calculateAiUsagePrice(pricing, provider, model, usage);
+  if (!calculated) return { amount: null, evidence: null };
+  const { amount, rates, pricingSource } = calculated;
   return {
     amount,
     evidence: {
       source: "estimate" as const,
-      pricingSource: price.fallback ?? ("models.dev" as const),
+      pricingSource,
       pricingSnapshot: {
         provider,
         model,

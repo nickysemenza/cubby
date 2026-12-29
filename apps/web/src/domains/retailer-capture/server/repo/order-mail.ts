@@ -1097,9 +1097,13 @@ export async function citedOrderMail(
     externalKey: `${entry.provider}:${entry.mailboxId}:${entry.messageId}`,
   }));
   const [primaryMail, ...extraMails] = mailRecords;
+  const evidencePages = orderedCited.map(({ entry, page }) => ({
+    entry,
+    page: entry.pdfText ? mailPage(entry, entry.pdfText) : page,
+  }));
   const page = multiMail
-    ? combinedMailPage(orderedCited)
-    : withAttachedPdf(orderedCited[0]!.page, orderedCited[0]!.entry.pdfText);
+    ? combinedMailPage(evidencePages)
+    : evidencePages[0]!.page;
   const sourceExternalKey = multiMail
     ? `multi:${digestValue(mailRecords.map((m) => m.externalKey).toSorted())}`
     : primaryMail!.externalKey;
@@ -1129,16 +1133,9 @@ export async function citedOrderMail(
   };
 }
 
-function withAttachedPdf(
-  page: BrowserCommandObservation,
-  pdfText: string | undefined,
-): BrowserCommandObservation {
-  if (!pdfText) return page;
-  const text = `${page.text}\n\nAttached PDF:\n${pdfText}`;
-  return text.length <= MAIL_READ_TEXT_MAX_BYTES
-    ? { ...page, text, truncated: false }
-    : page;
-}
+const encoder = new TextEncoder();
+const exceedsMailBudget = (text: string) =>
+  encoder.encode(text).length > MAIL_READ_TEXT_MAX_BYTES;
 
 /** Combine multiple chronological emails of the same order into one deterministic observation. */
 function combinedMailPage(
@@ -1149,10 +1146,9 @@ function combinedMailPage(
 ): BrowserCommandObservation {
   const total = entries.length;
   const parts = entries.map(({ entry, page }, index) => {
-    const withPdf = withAttachedPdf(page, entry.pdfText);
     const day = page.observedAt.slice(0, 10);
     const subject = entry.subject?.trim() || "(no subject)";
-    return `--- Email ${index + 1} of ${total} (${entry.shortcode} · ${day} · Subject: ${subject}) ---\n${withPdf.text}`;
+    return `--- Email ${index + 1} of ${total} (${entry.shortcode} · ${day} · Subject: ${subject}) ---\n${page.text}`;
   });
   const text = parts.join("\n\n");
   const address = `email:${entries.map(({ entry }) => entry.shortcode).join("+")}`;
@@ -1170,16 +1166,22 @@ function combinedMailPage(
     links: [],
     images: [],
     challenge: { detected: false },
-    truncated:
-      anyTruncated || !text.trim() || text.length > MAIL_READ_TEXT_MAX_BYTES,
+    truncated: anyTruncated || !text.trim() || exceedsMailBudget(text),
     observedAt: entries[0]!.page.observedAt,
   };
 }
 
 /** A mail in a page's shape. Its links are left out: Cubby follows none. Its
  * text is whole, so it may be as long as what one read shows Pi. */
-function mailPage(mail: LoadedMail): BrowserCommandObservation {
-  const { text, truncated } = readCompleteMail(mail.content);
+function mailPage(
+  mail: LoadedMail,
+  pdfText?: string,
+): BrowserCommandObservation {
+  const { text: body, truncated } = readCompleteMail(mail.content);
+  const withPdf = pdfText?.trim()
+    ? `${body}\n\nAttached PDF:\n${pdfText}`
+    : body;
+  const text = exceedsMailBudget(withPdf) ? body : withPdf;
   const address = `email:${mail.shortcode}`;
   const received = mailReceivedOn(mail.receivedAt ?? mail.createdAt);
   return {
@@ -1195,8 +1197,7 @@ function mailPage(mail: LoadedMail): BrowserCommandObservation {
     links: [],
     images: [],
     challenge: { detected: false },
-    truncated:
-      truncated || !text.trim() || text.length > MAIL_READ_TEXT_MAX_BYTES,
+    truncated: truncated || !text.trim() || exceedsMailBudget(text),
     observedAt: `${received}T00:00:00.000Z`,
   };
 }

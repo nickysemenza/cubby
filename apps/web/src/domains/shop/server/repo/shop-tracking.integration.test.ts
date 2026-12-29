@@ -160,12 +160,27 @@ describe("Shop order tracking evidence filters", () => {
       .set({ linkedPurchaseId: ownPurchase.id })
       .where(eq(shopOrder.id, sameBuyer.id));
 
+    const unassigned = await retain(
+      { id: "synthetic-unassigned-parcel", ...parcel(12) },
+      true,
+    );
+    expect(await shopOrderShipments(ctx.db, [unassigned.id])).toHaveLength(1);
+    await q
+      .update(shopOrder)
+      .set({ linkedPurchaseId: ownPurchase.id })
+      .where(eq(shopOrder.id, unassigned.id));
+
     const tracked = [
       unresolved.shortcode,
       crossMember.shortcode,
       sameBuyer.shortcode,
     ];
-    const orders = [uncovered.shortcode, mixed.shortcode, nested.shortcode];
+    const orders = [
+      uncovered.shortcode,
+      mixed.shortcode,
+      nested.shortcode,
+      unassigned.shortcode,
+    ];
     await expectList("has", [
       ...tracked,
       partial.shortcode,

@@ -1,6 +1,6 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { VendorAttributionDefaultsOut } from "@cubby/schemas/inventory-ownership";
-import { and, desc, eq, exists } from "drizzle-orm";
+import { and, desc, eq, exists, isNotNull, isNull, or, sql } from "drizzle-orm";
 
 import { type Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -44,16 +44,31 @@ export async function loadVendorAttributionDefaults(
           client
             .select({ one: expenseAttribution.id })
             .from(expenseAttribution)
+            .leftJoin(
+              ledgerParty,
+              and(
+                eq(ledgerParty.id, expenseAttribution.ledgerPartyId),
+                notDeleted(ledgerParty),
+              ),
+            )
             .where(
               and(
                 eq(expenseAttribution.expenseId, expense.id),
                 notDeleted(expenseAttribution),
+                or(
+                  isNull(expenseAttribution.ledgerPartyId),
+                  isNotNull(ledgerParty.id),
+                ),
               ),
             ),
         ),
       ),
     )
-    .orderBy(desc(expense.date), desc(expense.createdAt))
+    .orderBy(
+      sql`${expense.date} DESC NULLS LAST`,
+      desc(expense.createdAt),
+      desc(expense.id),
+    )
     .limit(1);
   if (!latest) return empty;
 

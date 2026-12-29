@@ -266,7 +266,11 @@ export async function orderLineCoverBindingChanged(
     (row) =>
       row.observationId === key.observationId && row.lineKey === key.lineKey,
   );
-  if (!line) return true;
+  if (
+    !line ||
+    orderLineCoverUrl(line.sourceKind, line.imageUrl) !== claim.sourceUrl
+  )
+    return true;
   const { plans } = planOrderLineCovers(bindings);
   const plan = plans.find((row) => row.productId === claim.productId);
   return !plan || plan.sourceUrl !== claim.sourceUrl;

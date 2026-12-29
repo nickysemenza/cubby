@@ -15,7 +15,10 @@ final class HealthSyncCoordinator {
     private var lastReport: Date = .distantPast
     private var lastPhase: HealthSyncRunPhase?
     private var progressReport: Task<Void, Never>?
-    private var pendingProgress: (token: UUID, progress: HealthProgress, client: CubbyClient)?
+    private var pendingProgress:
+        (
+            isCurrent: @MainActor @Sendable () -> Bool, progress: HealthProgress, client: CubbyClient
+        )?
 
     // Health delivery can launch the app without presenting a SwiftUI scene.
     func prepareBackgroundLaunch(_ model: AppModel) {
@@ -36,12 +39,16 @@ final class HealthSyncCoordinator {
     }
 
     static func identity(_ model: AppModel) -> String {
-        "\(model.baseURL)|\(model.phase)|\(model.registeredDevice?.deviceInstallId ?? "")"
+        "\(model.sessionGeneration)|\(model.phase)|\(model.registeredDevice?.deviceInstallId ?? "")"
     }
 
     func resumeIfNeeded(_ model: AppModel) async {
         let status = await engine.currentStatus()
-        if !status.isRunning || status.pausedReason != nil { await restore(model) }
+        if !status.isRunning || status.pausedReason != nil
+            || status.scope?.origin != model.baseURL.absoluteString
+        {
+            await restore(model)
+        }
     }
 
     func restore(_ model: AppModel) async {
@@ -55,11 +62,14 @@ final class HealthSyncCoordinator {
         guard scope.origin == model.baseURL.absoluteString else { await stop(); return }
         guard let install = model.registeredDevice?.deviceInstallId else { return }
         let client = model.client
+        let session = model.sessionGeneration
         let token = UUID()
         attempt = token
         do {
             let status = try await client.healthStatus(.init())
-            guard token == attempt, !Task.isCancelled, model.client === client else { return }
+            guard token == attempt, !Task.isCancelled, model.client === client,
+                session == model.sessionGeneration, model.phase == .signedIn
+            else { return }
             guard status.owner, status.member == scope.loginID, status.generation == scope.generation,
                 scope.installationID == install
             else { await stop(); return }
@@ -68,13 +78,14 @@ final class HealthSyncCoordinator {
             if types.count < status.types.count {
                 let accepted = try await client.connectHealth(
                     .init(types: types, shareWithHousehold: true, generation: scope.generation))
-                guard accepted.accepted, token == attempt, !Task.isCancelled, model.client === client
+                guard accepted.accepted, token == attempt, !Task.isCancelled, model.client === client,
+                    session == model.sessionGeneration, model.phase == .signedIn
                 else { return }
             }
-            await start(scope, types, client)
+            await start(scope, types, client, model: model)
         } catch let error as CubbyAPIError where error.status == 403 {
             // A refused login (401) ends the whole session, which stops Health with it.
-            if token == attempt { await stop() }
+            if token == attempt, session == model.sessionGeneration { await stop() }
         } catch {
             // Preserve consent and anchors through offline launches. Retry on foreground.
         }
@@ -87,6 +98,7 @@ final class HealthSyncCoordinator {
         let token = UUID()
         attempt = token
         let client = model.client
+        let session = model.sessionGeneration
         let scope = HealthSyncScope(
             origin: model.baseURL.absoluteString, loginID: member,
             installationID: install, generation: UUID().uuidString.lowercased())
@@ -95,26 +107,33 @@ final class HealthSyncCoordinator {
         try Task.checkCancellation()
         guard attempt == token, model.client === client, model.phase == .signedIn,
             try await client.healthStatus(.init()).member == member,
-            attempt == token, model.client === client
+            attempt == token, model.client === client, model.sessionGeneration == session
         else { throw HealthSyncControlError.scopeSuperseded }
         let accepted = try await client.connectHealth(
             .init(types: types, shareWithHousehold: true, generation: scope.generation))
-        guard accepted.accepted, attempt == token, model.client === client, model.phase == .signedIn else {
+        guard accepted.accepted, attempt == token, model.client === client, model.phase == .signedIn,
+            model.sessionGeneration == session
+        else {
             throw HealthSyncControlError.scopeSuperseded
         }
         UserDefaults.standard.set(try JSONEncoder().encode(scope), forKey: key)
-        await start(scope, types, client)
+        await start(scope, types, client, model: model)
     }
 
     private func start(
-        _ scope: HealthSyncScope, _ types: [String], _ client: CubbyClient
+        _ scope: HealthSyncScope, _ types: [String], _ client: CubbyClient, model: AppModel
     ) async {
         let token = UUID()
         active = token
+        let session = model.sessionGeneration
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak model] in
+            guard let model else { return false }
+            return token == self.active && model.sessionGeneration == session && model.phase == .signedIn
+        }
         await engine.start(
             scope: scope, selectedIdentifiers: types,
             uploader: { batch in
-                guard await self.active == token else { throw HealthSyncControlError.scopeSuperseded }
+                guard await isCurrent() else { throw HealthSyncControlError.scopeSuperseded }
                 do {
                     try await HealthUpload.send(
                         try Self.envelope(batch, scope.generation),
@@ -123,7 +142,7 @@ final class HealthSyncCoordinator {
                     switch error.status {
                     case 401: throw HealthSyncControlError.unauthorized
                     case 403:
-                        if await self.active == token { await self.stop() }
+                        if await isCurrent() { await self.stop() }
                         throw HealthSyncControlError.consentRevoked
                     case 429, 503:
                         throw HealthSyncControlError.temporarilyUnavailable(retryAfterSeconds: nil)
@@ -136,7 +155,7 @@ final class HealthSyncCoordinator {
                     snapshot.types.contains(where: { $0.lastAttemptAt != nil })
                 else { return }
                 Task { @MainActor in
-                    guard token == self.active else { return }
+                    guard isCurrent() else { return }
                     HealthActivitySource.shared.update(snapshot)
                     // Report phase changes and run ends at once; otherwise every 10 s so the
                     // web view's rate, ETA and freshness stay current.
@@ -157,11 +176,14 @@ final class HealthSyncCoordinator {
                     }
                     let progress = HealthProgress(
                         generation: scope.generation, checks: checks, run: .value(HealthRun(snapshot.run)))
-                    self.queueProgress(progress, token: token, client: client)
+                    self.queueProgress(progress, client: client, isCurrent: isCurrent)
                 }
             }), runInitialSync: false)
-        guard token == active else { return }
-        Task { await engine.syncNow() }
+        guard isCurrent() else { return }
+        Task {
+            guard isCurrent() else { return }
+            await engine.syncNow()
+        }
     }
 
     private nonisolated static func envelope(_ batch: HealthSyncBatch, _ generation: String) throws
@@ -184,18 +206,21 @@ final class HealthSyncCoordinator {
 
     /// One report in flight and only the newest waiting, so a slow older report cannot land last
     /// and a stalled network cannot build a backlog. Reports for a stopped scope are dropped.
-    private func queueProgress(_ progress: HealthProgress, token: UUID, client: CubbyClient) {
-        pendingProgress = (token, progress, client)
+    private func queueProgress(
+        _ progress: HealthProgress, client: CubbyClient,
+        isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) {
+        pendingProgress = (isCurrent, progress, client)
         guard progressReport == nil else { return }
         progressReport = Task {
             while let next = pendingProgress {
                 pendingProgress = nil
-                guard next.token == active else { continue }
+                guard next.isCurrent() else { continue }
                 do {
                     _ = try await next.client.reportHealthProgress(next.progress)
                 } catch let error as CubbyAPIError where error.status == 403 {
                     // The server ended this connection, so an idle phone must stop and offer Connect.
-                    if next.token == active { await stop() }
+                    if next.isCurrent() { await stop() }
                 } catch {
                     // The next report replaces this one.
                 }
@@ -210,7 +235,6 @@ final class HealthSyncCoordinator {
         pendingProgress = nil
         HealthActivitySource.shared.clear()
         UserDefaults.standard.removeObject(forKey: key)
-        await engine.stop(disableBackgroundDelivery: true)
         await engine.clearAllLocalState()
     }
 }

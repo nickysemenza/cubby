@@ -32,6 +32,7 @@ import {
   mealRecipeId,
   mealShortcode,
   recipeShortcode,
+  sha256HexSchema,
 } from "./identifiers";
 import { ledgerPartyPersonSummary } from "./ledger-party-fields";
 import { mealKindSchema } from "./meal-classification";
@@ -182,6 +183,7 @@ export type GetMealPreparationsInput = z.infer<typeof getMealPreparationsInput>;
 
 export const saveMealRecipePreparationInput = z.object({
   mealRecipeId,
+  expectedRevision: sha256HexSchema.optional(),
   estimatedYieldGrams: mealYieldGrams.nullable().optional(),
   actualYieldGrams: mealYieldGrams.nullable().optional(),
   yieldDetails: mealRecipeYieldDetails
@@ -270,6 +272,7 @@ const preparedHereMatchesSourceSummary = [
 
 const mealRecipePreparationFields = {
   mealRecipeId,
+  revision: sha256HexSchema.optional(),
   preparedHere: z.boolean(),
   sourceMeal: mealPreparationSourceMealOut,
   recipe: recipeRefOut,
@@ -426,6 +429,7 @@ export const shoppingListDecisionNode = z.object({
   mealRecipeId,
   recipeId: recipeShortcode,
   recipeName: z.string(),
+  scale: mealScale.optional(),
   linePath: z.string(),
   lineId: z.string(),
   via: z.array(needViaOut),
@@ -455,6 +459,7 @@ const unexpandedSubRecipeOut = z.object({
   mealId: mealShortcode,
   mealName: z.string(),
   date: mealDate,
+  mealRecipeId: mealRecipeId.optional(),
   parentRecipeId: recipeShortcode,
   parentRecipeName: z.string(),
   lineIndex: z.number().int().nonnegative(),

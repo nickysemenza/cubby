@@ -1144,6 +1144,25 @@ function RelationshipMarginalsTable({
   );
 }
 
+function findRelationshipPairIndex(
+  pairs: readonly RelationshipPair[] | undefined,
+  selectedKey: string | null,
+  pairKey: (pair: RelationshipPair) => string,
+) {
+  if (selectedKey === null) return null;
+  const index = pairs?.findIndex((pair) => pairKey(pair) === selectedKey) ?? -1;
+  return index < 0 ? null : index;
+}
+
+function relationshipOptions(state: PlotRelationshipState) {
+  const lag = Math.max(-MAX_LAG, Math.min(MAX_LAG, Math.trunc(state.lag ?? 0)));
+  const transform: RelationshipTransform = state.transform ?? "levels";
+  const showFit = state.showFit ?? false;
+  const excludePartial = state.excludePartial ?? true;
+  const viewMode: PlotRelationshipViewMode = state.view ?? "scatter";
+  return { lag, transform, showFit, excludePartial, viewMode };
+}
+
 /**
  * Full Relationship mode for two explicit series: joint alignment by bucket,
  * lag with plain-language direction, Levels vs Change vs change, exact Pearson r,
@@ -1163,16 +1182,14 @@ export function PlotRelationshipView({
   onInspectSeries,
 }: PlotRelationshipViewProps) {
   const [internal, setInternal] = useState<PlotRelationshipState>({});
-  const [selectedPairIndex, setSelectedPairIndex] = useState<number | null>(
-    null,
-  );
+  const [selectedPairKey, setSelectedPairKey] = useState<string | null>(null);
 
   const state: PlotRelationshipState = value ?? internal;
   const updateState = (patch: Partial<PlotRelationshipState>) => {
     const next = { ...state, ...patch };
     if (onChange) onChange(next);
     else setInternal(next);
-    setSelectedPairIndex(null);
+    setSelectedPairKey(null);
   };
 
   const { xSeries, ySeries } = useMemo(
@@ -1186,11 +1203,8 @@ export function PlotRelationshipView({
     [context, plotted, state.xSeriesId, state.ySeriesId],
   );
 
-  const lag = Math.max(-MAX_LAG, Math.min(MAX_LAG, Math.trunc(state.lag ?? 0)));
-  const transform: RelationshipTransform = state.transform ?? "levels";
-  const showFit = state.showFit ?? false;
-  const excludePartial = state.excludePartial ?? true;
-  const viewMode: PlotRelationshipViewMode = state.view ?? "scatter";
+  const { lag, transform, showFit, excludePartial, viewMode } =
+    relationshipOptions(state);
 
   const scope = useMemo(() => {
     if (!xSeries || !ySeries) return null;
@@ -1229,6 +1243,38 @@ export function PlotRelationshipView({
     xSeries,
     ySeries,
   ]);
+
+  const selectionScope = JSON.stringify([
+    xSeries?.id,
+    ySeries?.id,
+    xSeries?.metric,
+    ySeries?.metric,
+    xSeries?.drill,
+    ySeries?.drill,
+    scope?.xMember,
+    scope?.yMember,
+    data.granularity,
+    lag,
+    transform,
+  ]);
+  const pairKey = (pair: RelationshipPair) =>
+    JSON.stringify([
+      selectionScope,
+      pair.xBucket.start,
+      pair.xBucket.end,
+      pair.yBucket.start,
+      pair.yBucket.end,
+    ]);
+  const selectedPairIndex = findRelationshipPairIndex(
+    analysis?.pairs,
+    selectedPairKey,
+    pairKey,
+  );
+  const selectPair = (index: number | null) => {
+    const pair = index === null ? undefined : analysis?.pairs[index];
+    const next = pair ? pairKey(pair) : null;
+    setSelectedPairKey((current) => (current === next ? null : next));
+  };
 
   const xColor =
     (xSeries ? styles.get(xSeries.id)?.color : undefined) ?? tokens.foreground;
@@ -1323,10 +1369,7 @@ export function PlotRelationshipView({
       isSeriesObservationPartial(xSeries, b, idx, partialWindow) ||
       isSeriesObservationPartial(ySeries, b, idx, partialWindow),
   );
-  const selectedPair =
-    selectedPairIndex !== null
-      ? (analysis.pairs[selectedPairIndex] ?? null)
-      : null;
+  const selectedPair = analysis.pairs[selectedPairIndex ?? -1] ?? null;
   const canShowFit = scope.ok && analysis.ols !== null;
   const dateBasis = scope.dateBasisLabel;
   const handleScatterClick = (event: EChartClickEvent) => {
@@ -1337,7 +1380,7 @@ export function PlotRelationshipView({
     const idx =
       typeof datum?.pairIndex === "number" ? datum.pairIndex : event.dataIndex;
     if (typeof idx !== "number" || !analysis.pairs[idx]) return;
-    setSelectedPairIndex((prev) => (prev === idx ? null : idx));
+    selectPair(idx);
   };
 
   const handlePairedLaneClick = (event: EChartClickEvent) => {
@@ -1352,7 +1395,7 @@ export function PlotRelationshipView({
           ? (pairedLaneSpine?.[event.dataIndex]?.pairIndex ?? null)
           : null;
     if (typeof idx !== "number" || !analysis.pairs[idx]) return;
-    setSelectedPairIndex((prev) => (prev === idx ? null : idx));
+    selectPair(idx);
   };
 
   const inspectSelectedPair = (pair: RelationshipPair) => {
@@ -1641,7 +1684,7 @@ export function PlotRelationshipView({
                   : undefined
               }
               onInspectSeries={onInspectSeries}
-              onClear={() => setSelectedPairIndex(null)}
+              onClear={() => setSelectedPairKey(null)}
             />
           ) : null}
 
@@ -1652,7 +1695,7 @@ export function PlotRelationshipView({
             ySeries={ySeries}
             transform={transform}
             selectedPairIndex={selectedPairIndex}
-            onSelectPair={setSelectedPairIndex}
+            onSelectPair={selectPair}
           />
 
           {/* Methodological cautions (no significance badges or causal claims) */}

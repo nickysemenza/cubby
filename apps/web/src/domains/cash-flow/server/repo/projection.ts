@@ -249,8 +249,8 @@ export async function cashFlowProjection(
     from: `${windowMonths[0]}-01`,
     to: shiftPlainDate(`${currentMonth}-01`, -1),
   };
-  if (input.categoryIds?.length)
-    await assertRootCategories(db, input.categoryIds);
+  const categoryIds = input.categoryIds?.length ? input.categoryIds : null;
+  if (categoryIds) await assertRootCategories(db, categoryIds);
 
   const [shares, committedRows, tree, rateEstimated] = await Promise.all([
     loadBaselineShares(db, baselineWindow),
@@ -266,16 +266,14 @@ export async function cashFlowProjection(
     suggestedCents?: number;
   };
   const buckets = new Map<string, BaselineBucket>();
-  const narrowed = input.categoryIds
-    ? new Set<string>(input.categoryIds)
-    : null;
+  const narrowed = categoryIds ? new Set<string>(categoryIds) : null;
   const householdLedgerFilter = {
     future: "false",
     project: `${FILTER_NONE},${HOUSEHOLD_PROJECT_SHORTCODE}`,
     includeSubProjects: "false",
-    ...(input.categoryIds?.length
+    ...(categoryIds
       ? {
-          spendingCategory: input.categoryIds.join(","),
+          spendingCategory: categoryIds.join(","),
           includeSubSpendingCategories: "true",
         }
       : {}),

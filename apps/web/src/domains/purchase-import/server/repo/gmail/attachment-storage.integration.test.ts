@@ -1,3 +1,4 @@
+import { mailboxCoverage } from "@cubby/schemas/mailbox-research";
 /**
  * Gmail ingestion stores one message at a time and streams each attachment
  * straight to object storage; Postgres keeps only the key.
@@ -16,11 +17,12 @@
  *
  * Gmail, model verdicts and object storage are synthetic; retention writers are real.
  */
-import { mailboxCoverage } from "@cubby/schemas/mailbox-research";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
+import { productionOrderMailContentStorage } from "~/domains/mail/server/repo/order-mail-content-storage";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -42,6 +44,8 @@ import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
 import {
   checkpointMailboxCoverage,
+  clearUnrelatedOriginal,
+  disposeUnrelatedOriginalsPage,
   loadGmailCursor,
   persistGmailEvents,
   readEmail,
@@ -523,6 +527,164 @@ describe("Gmail ingestion and attachment storage", () => {
       expect.arrayContaining(originals),
     );
   });
+
+  it("adopts only the same-named MIME part whose bytes match", async () => {
+    const party = await seedParty();
+    const { objects, storage } = memoryStorage();
+    const id = "synthetic-duplicate-attachments";
+    const mailboxId = "synthetic-google-subject";
+    const original = message(id, 2);
+    original.payload!.parts![1]!.filename = "invoice-1.pdf";
+    const mail = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: party.id,
+      messageId: id,
+      mailboxId,
+      rawChecksum: await originalChecksum(
+        normalizeMessage(mailboxId, original),
+      ),
+    });
+    const secondBytes = Buffer.from("%PDF-1.4 synthetic second invoice");
+    const [legacy] = await getDb(ctx.db)
+      .insert(orderMailAttachment)
+      .values({
+        orderMailId: mail.id,
+        providerAttachmentId: "synthetic-legacy-part",
+        filename: "invoice-1.pdf",
+        mimeType: "application/pdf",
+        checksum: await sha256Hex(secondBytes),
+        pendingObjectKey: "order-mail-attachment/legacy",
+      })
+      .returning({ id: orderMailAttachment.id });
+    await ingestGmailMessages(
+      ctx.db,
+      provider({
+        getMessage: async () => original,
+        getAttachment: async (_message, attachment) => ({
+          data: (attachment === original.payload!.parts![1]!.body!.attachmentId
+            ? secondBytes
+            : PDF_BYTES
+          ).toString("base64url"),
+        }),
+      }),
+      {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageIds: [id],
+        storage,
+      },
+    );
+    const retained = await attachments();
+    expect(retained).toHaveLength(2);
+    expect(retained).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: legacy?.id,
+          key: "order-mail-attachment/legacy",
+          providerAttachmentId: `gmail:${mailboxId}:${id}:attachment:2`,
+        }),
+        expect.objectContaining({
+          key: expect.any(String),
+          providerAttachmentId: `gmail:${mailboxId}:${id}:attachment:1`,
+        }),
+      ]),
+    );
+    const first = retained.find((row) =>
+      row.providerAttachmentId.endsWith(":1"),
+    );
+    expect(objects.get(first!.key!)?.bytes).toEqual(new Uint8Array(PDF_BYTES));
+  });
+
+  it("preserves an original after a member correction supersedes disposal", async () => {
+    const party = await seedParty();
+    const { storage } = memoryStorage();
+    const mailboxId = "synthetic-google-subject";
+    const messageId = "synthetic-disposal-guard";
+    const rawChecksum = "a".repeat(64);
+    const { id } = await syntheticRetainedMail(ctx.db, {
+      ledgerPartyId: party.id,
+      mailboxId,
+      messageId,
+      rawChecksum,
+    });
+    await getDb(ctx.db)
+      .update(orderMail)
+      .set({
+        contentObjectKey: "synthetic-retained-original",
+        hasRetainedBody: true,
+      })
+      .where(eq(orderMail.id, id));
+    await getDb(ctx.db)
+      .update(emailTable)
+      .set({ status: "completed", classification: "related" })
+      .where(eq(emailTable.orderMailId, id));
+    await clearUnrelatedOriginal(
+      ctx.db,
+      {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId,
+        expectedOriginal: { orderMailId: id, checksum: rawChecksum },
+      },
+      storage,
+    );
+    expect(
+      await getDb(ctx.db)
+        .select({
+          contentObjectKey: orderMail.contentObjectKey,
+        })
+        .from(orderMail)
+        .where(eq(orderMail.id, id)),
+    ).toEqual([{ contentObjectKey: "synthetic-retained-original" }]);
+  });
+
+  it.each([false, true])(
+    "continues a retired-body disposal pass after a row failure: %s",
+    async (firstFails) => {
+      const party = await seedParty();
+      const { storage } = memoryStorage();
+      const drop = vi
+        .spyOn(productionOrderMailContentStorage, "delete")
+        .mockResolvedValue(undefined);
+      try {
+        const retiredKeys = ["retired-body-1", "retired-body-2"];
+        await getDb(ctx.db)
+          .insert(orderMail)
+          .values(
+            retiredKeys.map((key, index) => ({
+              ledgerPartyId: party.id,
+              rawChecksum: String(index).repeat(64),
+              createdAt: new Date(`2026-01-0${index + 1}T00:00:00Z`),
+              pendingDeleteKeys: [key],
+            })),
+          );
+        if (firstFails)
+          drop.mockRejectedValueOnce(new Error("Synthetic delete failure"));
+        const first = await disposeUnrelatedOriginalsPage(ctx.db, storage, {
+          limit: 1,
+          continueOnError: true,
+        });
+        expect(first.failures?.length ?? 0).toBe(firstFails ? 1 : 0);
+        expect(first).toMatchObject({ more: true, nextAfterId: null });
+        expect(first.nextRetiredAfter).toBeTruthy();
+        const second = await disposeUnrelatedOriginalsPage(ctx.db, storage, {
+          limit: 1,
+          retiredAfter: first.nextRetiredAfter,
+        });
+        expect(second).toMatchObject({ more: false, nextRetiredAfter: null });
+        expect(drop.mock.calls).toEqual(retiredKeys.map((key) => [key]));
+        expect(
+          (
+            await getDb(ctx.db)
+              .select()
+              .from(orderMail)
+              .orderBy(orderMail.createdAt)
+          ).map(({ pendingDeleteKeys }) => pendingDeleteKeys),
+        ).toEqual(firstFails ? [[retiredKeys[0]], []] : [[], []]);
+      } finally {
+        drop.mockRestore();
+      }
+    },
+  );
 
   it("bounds transient attachment payloads across consecutive messages", async () => {
     const party = await seedParty();

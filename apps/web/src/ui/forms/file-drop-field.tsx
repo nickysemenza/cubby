@@ -1,7 +1,7 @@
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { cn } from "cn";
 import { useCallback, useState } from "react";
-import { type Accept, type FileRejection, useDropzone } from "react-dropzone";
+import { type FileRejection, useDropzone } from "react-dropzone";
 
 import { roundTo } from "~/lib/round-to";
 import { FileImportIcon } from "~/ui/icons/file-import.gen";
@@ -21,17 +21,19 @@ interface FileDropFieldProps {
   onFilesAdded: (files: File[]) => void;
 }
 
-function acceptedTypes(accept: string): Accept | undefined {
-  if (!accept || accept === "*") return undefined;
+const BINARY_MIME = "application/octet-stream";
 
-  const types: Accept = {};
+function acceptedTypes(entries: readonly string[]) {
+  if (!entries.length || entries.includes("*")) return undefined;
+
+  const types: Record<string, string[]> = {};
   const extensions: string[] = [];
-  for (const entry of accept.split(",").map((value) => value.trim())) {
+  for (const entry of entries) {
     if (!entry) continue;
     if (entry.startsWith(".")) extensions.push(entry);
     else types[entry] = [];
   }
-  if (extensions.length > 0) types["application/octet-stream"] = extensions;
+  if (extensions.length > 0) types[BINARY_MIME] = extensions;
   return types;
 }
 
@@ -91,12 +93,38 @@ export function FileDropField({
     },
     [maxFiles, maxSize, multiple, onFilesAdded],
   );
+  const entries = accept
+    .toLowerCase()
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const types = acceptedTypes(entries);
   const { getInputProps, getRootProps, isDragActive, isDragReject, open } =
     useDropzone({
       maxFiles,
       maxSize,
       multiple,
-      accept: acceptedTypes(accept),
+      accept: types,
+      // Dropzone requires a MIME key to carry extensions, but the synthetic
+      // key also matches generic binaries. Require the extension on drop.
+      validator: (file) => {
+        if (
+          file.type.toLowerCase() !== BINARY_MIME ||
+          !file.name ||
+          !types?.[BINARY_MIME]?.length ||
+          entries.includes(BINARY_MIME) ||
+          entries.includes("application/*") ||
+          types[BINARY_MIME].some((extension) =>
+            file.name.toLowerCase().endsWith(extension),
+          )
+        )
+          return null;
+
+        return {
+          code: "file-invalid-type",
+          message: "File type is not accepted.",
+        };
+      },
       disabled,
       noClick: mode === "compact",
       noKeyboard: mode === "compact",
@@ -113,6 +141,7 @@ export function FileDropField({
     <input
       {...getInputProps({
         "aria-label": label,
+        accept: types ? accept : undefined,
         className: "sr-only",
         disabled,
       })}

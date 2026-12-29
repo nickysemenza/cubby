@@ -69,6 +69,24 @@ const recorded = {
   state,
 };
 
+it("preserves the recorded count constraint when duplicate lines share a total", () => {
+  const line = order.lines[0]!;
+  const receipt = { lines: [line, { ...line, quantity: 2 }], charges: [] };
+  const recordedLine = {
+    title: line.title,
+    amount: line.amount,
+    lineKind: "principal" as const,
+  };
+  const rows = [
+    { ...recordedLine, quantity: null },
+    { ...recordedLine, quantity: 1 },
+  ];
+  expect(printsSameLines(receipt, rows)).toBe(true);
+  expect(
+    printsSameLines({ ...receipt, lines: [...receipt.lines].reverse() }, rows),
+  ).toBe(true);
+});
+
 describe("what holds a verified order", () => {
   const clean = { conservation: null, corroborated: true, open: [] };
   type Facts = Parameters<typeof savedOrderDoubts>[1];

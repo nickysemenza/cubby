@@ -15,7 +15,11 @@ import { useAllEntityRecords } from "~/entity/hooks/use-all-entity-records";
 import { useLocationTree } from "~/entity/hooks/use-location-tree";
 import { LocationIcon } from "~/entity/presentation/location-icons";
 import { inventory } from "~/integrations/tanstack-query/generated/domains/inventory.gen";
-import { formatCount, formatCurrency } from "~/lib/number-format";
+import {
+  formatCount,
+  formatCurrency,
+  formatDecimal,
+} from "~/lib/number-format";
 import { CurrencyValue } from "~/ui/data-ink/currency-value";
 import { heatBucket } from "~/ui/data-ink/heat-scale";
 import { formatCompactMatrixCurrency } from "~/ui/data-ink/matrix/matrix-export";
@@ -45,11 +49,21 @@ import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
 import {
+  type LocationCategoryMetric,
   rollupLocationCategoryMatrix,
   UNCATEGORIZED_ITEM_KEY,
 } from "./location-category-matrix-rollup";
 
 type MetricMode = "entries" | "valuation";
+
+function exportMetric(
+  metric: LocationCategoryMetric,
+  mode: MetricMode,
+): string {
+  return mode === "valuation"
+    ? formatDecimal(metric.valuationCents / 100, 2).replace("−", "-")
+    : String(metric.entries);
+}
 
 interface FlatLocationNode {
   node: LocationTreeNode;
@@ -407,6 +421,16 @@ export function LocationCategoryMatrix() {
         key: "totals",
         label:
           metricMode === "valuation" ? "Total valuation ($)" : "Total entries",
+        exportPinnedCell: (pinnedKey) =>
+          pinnedKey === "total"
+            ? exportMetric(rollup.grandTotal, metricMode)
+            : undefined,
+        exportCell: (columnKey) => {
+          const metric = rollup.columnTotals.get(columnKey);
+          return !metric || metric.entries === 0
+            ? ""
+            : exportMetric(metric, metricMode);
+        },
         pinnedCell: (pinnedKey) =>
           pinnedKey === "total"
             ? metricMode === "valuation"
@@ -521,9 +545,7 @@ export function LocationCategoryMatrix() {
                   exportValue: (row) => {
                     const metric = rollup.locationTotals.get(row.id);
                     if (!metric || metric.entries === 0) return "";
-                    return metricMode === "valuation"
-                      ? formatCurrency(metric.valuationCents / 100, 0)
-                      : formatCount(metric.entries);
+                    return exportMetric(metric, metricMode);
                   },
                   cell: (row) => {
                     const metric = rollup.locationTotals.get(row.id);
@@ -561,18 +583,20 @@ export function LocationCategoryMatrix() {
                   ?.get(col.key);
                 if (!metric || metric.entries === 0) return null;
                 const isUnvaluedOnly =
-                  metricMode === "valuation" && metric.valuationCents <= 0;
+                  metricMode === "valuation" &&
+                  metric.unvalued === metric.entries;
                 const label =
                   metricMode === "valuation"
                     ? isUnvaluedOnly
                       ? "—"
                       : formatCompactMatrixCurrency(metric.valuationCents / 100)
                     : formatCount(metric.entries);
-                const exportText =
+                const valueLabel =
                   metricMode === "valuation"
                     ? isUnvaluedOnly
                       ? `${formatCount(metric.entries)} unvalued`
-                      : formatCurrency(metric.valuationCents / 100, 0)
+                      : // oxlint-disable-next-line cubby/no-repeated-matrix-currency -- The accessible label needs its own currency unit.
+                        formatCurrency(metric.valuationCents / 100, 0)
                     : formatCount(metric.entries);
                 const numericValue =
                   metricMode === "valuation"
@@ -589,7 +613,9 @@ export function LocationCategoryMatrix() {
                       : heatBucket(metric.entries, rollup.maxEntries);
                 return {
                   content: label,
-                  exportText,
+                  exportText: isUnvaluedOnly
+                    ? valueLabel
+                    : exportMetric(metric, metricMode),
                   numericValue,
                   tone: col.data.isUncategorized
                     ? "warning"
@@ -598,7 +624,7 @@ export function LocationCategoryMatrix() {
                       : undefined,
                   heatBucket: bucket,
                   title: `${row.data.name} × ${col.data.name}: ${formatCount(metric.entries)} entries · ${formatCurrency(metric.valuationCents / 100, 2, { fixedCents: true })}${metric.unvalued > 0 ? ` (${formatCount(metric.unvalued)} unvalued)` : ""}`,
-                  ariaLabel: `${row.data.name} in ${col.data.name}: ${exportText}`,
+                  ariaLabel: `${row.data.name} in ${col.data.name}: ${valueLabel}`,
                 };
               }}
               selection={selection}

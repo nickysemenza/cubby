@@ -7,6 +7,7 @@ import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { trackedItemName } from "~/lib/parse-drift";
 import { wasm } from "~/lib/wasm";
 
+import { buildImportRecipeParseReport } from "../parse-report";
 import {
   importRecipeToFormPatch,
   recipeFormValuesToCreateInput,
@@ -367,6 +368,41 @@ describe("parsedIngredientToFormItem", () => {
       recipeFormValuesToUpdateInput(initialForm, existing, {}, false),
     ).toBeNull();
 
+    const otherSectionId = "44444444-4444-4444-8444-444444444444";
+    const otherSection = {
+      ...existing.sections[0]!,
+      id: otherSectionId,
+      name: null,
+      ingredients: [],
+      instructions: [],
+    };
+    const twoSections = {
+      ...existing,
+      sections: [...existing.sections, otherSection],
+    };
+    const reordered = {
+      ...initialForm,
+      sections: [otherSection, initialForm.sections[0]!],
+    };
+    expect(
+      recipeFormValuesToUpdateInput(reordered, twoSections, {}, false)?.data
+        .sections,
+    ).toEqual([{ id: otherSectionId }, { id: sectionId }]);
+    expect(
+      recipeFormValuesToUpdateInput(initialForm, twoSections, {}, false)?.data
+        .sections,
+    ).toEqual([{ id: sectionId }]);
+    const cleared = {
+      ...initialForm,
+      sections: [
+        { ...initialForm.sections[0]!, ingredients: [], instructions: [] },
+      ],
+    };
+    expect(
+      recipeFormValuesToUpdateInput(cleared, existing, {}, false)?.data
+        .sections,
+    ).toEqual([{ id: sectionId, ingredients: [], instructions: [] }]);
+
     const editedForm: RecipeFormValues = {
       ...initialForm,
       sections: [
@@ -505,7 +541,49 @@ describe("compound ingredient split", () => {
   });
 });
 
+it("copies the preview's stored cookbook reading and preserves its range", () => {
+  const recipe: ImportRecipe = {
+    url: "https://example.test/stew",
+    servings: 2,
+    meta: { title: "Synthetic Stew" },
+    sections: [
+      { name: "Base", ingredients: ["1 cup stock"], instructions: [] },
+    ],
+  };
+  const report = buildImportRecipeParseReport(recipe, [
+    [
+      {
+        raw: "1 cup stock",
+        parsed: {
+          name: "stored vegetable stock",
+          amounts: [{ unit: "cup", value: 2, upper_value: 3 }],
+          modifier: "stored preparation",
+        },
+      },
+    ],
+  ]);
+  expect(report).toContain("name:     stored vegetable stock");
+  expect(report).toContain("modifier: stored preparation");
+  const amountLine = report
+    .split("\n")
+    .find((line) => line.startsWith("amounts:"));
+  expect(JSON.parse(amountLine!.slice("amounts:".length))).toEqual([
+    { unit: "cup", value: 2, upperValue: 3 },
+  ]);
+});
+
 describe("extractCanonicalUrlFromHtml", () => {
+  it("uses exact attribute and rel tokens", () => {
+    expect(
+      extractCanonicalUrlFromHtml(
+        `<link rel="non-canonical" href="https://example.test/other">
+       <link data-rel="canonical" rel="alternate" href="https://example.test/alternate">
+       <link rel="stylesheet canonical" data-href="https://example.test/wrong"
+             title='href="https://example.test/quoted"' href="https://example.test/right">`,
+      ),
+    ).toBe("https://example.test/right");
+  });
+
   it("extracts canonical link regardless of attribute order and decodes &amp;", () => {
     expect(
       extractCanonicalUrlFromHtml(

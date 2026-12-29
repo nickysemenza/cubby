@@ -163,13 +163,11 @@ function boundedImages(
       if (
         DECORATIVE_IMAGE.test(alt) ||
         TRACKING_IMAGE_SRC.test(src) ||
-        !remaining.delete(src)
+        (alt.trim() === "" &&
+          encoder.encode(src).length > MAIL_READ_LINK_HREF_MAX_BYTES)
       )
         return false;
-      return !(
-        alt.trim() === "" &&
-        encoder.encode(src).length > MAIL_READ_LINK_HREF_MAX_BYTES
-      );
+      return remaining.delete(src);
     })
     .map(({ src, alt, row_text }) => ({
       src,

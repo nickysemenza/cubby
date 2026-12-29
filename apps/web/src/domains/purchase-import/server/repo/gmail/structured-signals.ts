@@ -230,26 +230,58 @@ export function jsonLdSignals(html: string) {
 function microdataSignals(html: string) {
   const parcels: EmailStructuredParcel[] = [];
   const orders: EmailStructuredOrder[] = [];
-  const scope =
-    /\bitemtype\s*=\s*["']https?:\/\/schema\.org\/(ParcelDelivery|Order|Invoice)["']/iu.exec(
-      html,
-    );
-  if (!scope) return { parcels, orders };
+  // Ignore comments and raw-text elements, where tag-like text is not markup.
+  const tags =
+    /<!--[\s\S]*?-->|<(script|style|textarea|title)\b[^>]*>[\s\S]*?<\/\1\s*>|<(\/?)([a-z][a-z0-9:-]*)\b((?:"[^"]*"|'[^']*'|[^"'<>])*)>([^<]*)/giu;
+  const voidElement =
+    /^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/u;
+  const stack: string[] = [];
   const props: JsonObject = {};
-  const region = html.slice(scope.index, scope.index + 100_000);
-  for (const match of region.matchAll(
-    /<[a-z][a-z0-9]*\b([^>]*\bitemprop\s*=\s*["']([A-Za-z]+)["'][^>]*)>([^<]*)/giu,
-  )) {
-    const [, attributes = "", prop = "", inner = ""] = match;
-    if (prop in props) continue;
+  let kind: string | undefined;
+  let start = 0;
+  for (const match of html.matchAll(tags)) {
+    const [, ignored, closing, rawTag, attributes = "", inner = ""] = match;
+    if (ignored || !rawTag) continue;
+    const tag = rawTag.toLowerCase();
+    const attrs = new Map(
+      [
+        ...attributes.matchAll(
+          /(?:^|\s)([^\s="'<>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+)))?/gu,
+        ),
+      ].map(([, name, double, single, unquoted]) => [
+        name!.toLowerCase(),
+        double ?? single ?? unquoted ?? "",
+      ]),
+    );
+    if (!kind) {
+      if (closing || voidElement.test(tag)) continue;
+      kind = /^https?:\/\/schema\.org\/(ParcelDelivery|Order|Invoice)$/u.exec(
+        attrs.get("itemtype") ?? "",
+      )?.[1];
+      if (kind) {
+        start = match.index;
+        stack.push(tag);
+      }
+      continue;
+    }
+    if (match.index - start > 100_000) return { parcels, orders };
+    if (closing) {
+      if (stack.pop() !== tag) return { parcels, orders };
+      if (!stack.length) break;
+      continue;
+    }
+    if (!voidElement.test(tag)) stack.push(tag);
+    const prop = attrs.get("itemprop");
+    if (!prop || !/^[A-Za-z]+$/u.test(prop) || prop in props) continue;
     const content =
-      /\b(?:content|href|datetime)\s*=\s*["']([^"']*)["']/iu.exec(
-        attributes,
-      )?.[1] ?? inner;
+      attrs.get("content") ??
+      attrs.get("href") ??
+      attrs.get("datetime") ??
+      inner;
     const value = decodeEntities(content).trim();
     if (value) props[prop] = value;
   }
-  const kind = scope[1]!;
+  if (!kind || stack.length) return { parcels, orders };
   if (kind === "ParcelDelivery")
     parcels.push(
       parcelFrom(

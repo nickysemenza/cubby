@@ -20,9 +20,22 @@ const CONTINUOUS_QUANTITY_TOLERANCE = 0.05;
 const GRAMS_PER_OUNCE = 28.349_523_125;
 const ML_PER_FLUID_OUNCE = 29.573_529_562_5;
 
-const NUMBER = String.raw`(\d+(?:\.\d+)?|\.\d+)`;
+const INTEGER = String.raw`(?:\d{1,3}(?:,\d{3})+|\d+)`;
+const UNICODE_FRACTIONS: Readonly<Record<string, number>> = {
+  "¼": 0.25,
+  "½": 0.5,
+  "¾": 0.75,
+  "⅓": 1 / 3,
+  "⅔": 2 / 3,
+  "⅛": 0.125,
+  "⅜": 0.375,
+  "⅝": 0.625,
+  "⅞": 0.875,
+};
+const FRACTION_GLYPH = `[${Object.keys(UNICODE_FRACTIONS).join("")}]`;
+const NUMBER = String.raw`((?:\d+\s+)?\d+[/⁄]\d+|(?:\d+\s*)?${FRACTION_GLYPH}|${INTEGER}(?:\.\d+)?|\.\d+)`;
 /** Quantities must start at a number boundary so model codes like `B12` do not parse. */
-const NUMBER_START = String.raw`(?<![a-z\d.])`;
+const NUMBER_START = String.raw`(?<![a-z\d.]|\d[,/⁄])`;
 /** Units end at a word boundary that also excludes digits (`W32 L30` is not 32 liters). */
 const UNIT_END = String.raw`(?![a-z\d])`;
 
@@ -135,44 +148,40 @@ const CONTAINER_NOUN_PATTERN = Object.keys(CONTAINER_COUNT_NOUNS)
   .join("|");
 
 const MULTIPACK_RE = new RegExp(
-  String.raw`${NUMBER_START}(\d+)\s*[x×]\s*${NUMBER}\s*-?\s*(${CONTINUOUS_UNIT_PATTERN})${UNIT_END}`,
-  "g",
+  String.raw`${NUMBER_START}(${INTEGER})\s*[x×]\s*${NUMBER}\s*-?\s*(${CONTINUOUS_UNIT_PATTERN})${UNIT_END}`,
+  "gi",
 );
 const TRAILING_MULTIPACK_RE = new RegExp(
-  String.raw`${NUMBER_START}${NUMBER}\s*-?\s*(${CONTINUOUS_UNIT_PATTERN})${UNIT_END}\s*[x×]\s*(\d+)(?![\d.])(?!\s*-?\s*(?:${CONTINUOUS_UNIT_PATTERN})${UNIT_END})`,
-  "g",
+  String.raw`${NUMBER_START}${NUMBER}\s*-?\s*(${CONTINUOUS_UNIT_PATTERN})${UNIT_END}\s*[x×]\s*(${INTEGER})(?![\d.])(?!\s*-?\s*(?:${CONTINUOUS_UNIT_PATTERN})${UNIT_END})`,
+  "gi",
 );
 const PACK_OF_RE = new RegExp(
-  String.raw`\b(?:pack|box|case|set|bag|carton|bundle)\s+of\s+(\d+)${UNIT_END}`,
-  "g",
+  String.raw`\b(?:pack|box|case|set|bag|carton|bundle)\s+of\s+(${INTEGER})${UNIT_END}`,
+  "gi",
 );
 const CONTINUOUS_RE = new RegExp(
   String.raw`${NUMBER_START}${NUMBER}\s*-?\s*(${CONTINUOUS_UNIT_PATTERN})${UNIT_END}`,
-  "g",
+  "gi",
 );
 const PACK_COUNT_RE = new RegExp(
-  String.raw`${NUMBER_START}(\d+)\s*-?\s*(?:${PACK_COUNT_NOUNS})${UNIT_END}`,
-  "g",
+  String.raw`${NUMBER_START}(${INTEGER})\s*-?\s*(?:${PACK_COUNT_NOUNS})${UNIT_END}`,
+  "gi",
 );
 const CONTAINER_COUNT_RE = new RegExp(
-  String.raw`${NUMBER_START}(\d+)\s*-?\s*(${CONTAINER_NOUN_PATTERN})${UNIT_END}`,
-  "g",
+  String.raw`${NUMBER_START}(${INTEGER})\s*-?\s*(${CONTAINER_NOUN_PATTERN})${UNIT_END}`,
+  "gi",
 );
 
-function prepareQuantityText(text: string): string {
-  return text
-    .toLowerCase()
-    .replaceAll("½", ".5")
-    .replaceAll("¼", ".25")
-    .replaceAll("¾", ".75")
-    .replace(/(\d+)\s+1\/2\b/g, "$1.5")
-    .replace(/(\d+)\s+1\/4\b/g, "$1.25")
-    .replace(/(\d+)\s+3\/4\b/g, "$1.75")
-    .replace(/(\d),(\d{3})(?!\d)/g, "$1$2");
+function parseQuantityAmount(amount: string): number {
+  const ascii = /^(?:(\d+)\s+)?(\d+)[/⁄](\d+)$/.exec(amount);
+  if (ascii) return Number(ascii[1] ?? 0) + Number(ascii[2]) / Number(ascii[3]);
+  const glyph = UNICODE_FRACTIONS[amount.at(-1) ?? ""];
+  if (glyph !== undefined) return Number(amount.slice(0, -1)) + glyph;
+  return Number(amount.replaceAll(",", ""));
 }
 
 function resolveContinuousUnit(rawUnit: string): ContinuousUnit | null {
-  const normalized = rawUnit.trim();
+  const normalized = rawUnit.trim().toLowerCase();
   return (
     CONTINUOUS_UNITS.find((unit) =>
       new RegExp(`^(?:${unit.pattern})$`).test(normalized),
@@ -206,7 +215,7 @@ class QuantityCollector {
   addContinuous(amount: string, rawUnit: string) {
     const unit = resolveContinuousUnit(rawUnit);
     if (!unit) return;
-    const quantity = Number(amount);
+    const quantity = parseQuantityAmount(amount);
     this.add(unit.dimension, quantity * unit.factor);
     if (unit.ambiguousOunce) this.add("volume", quantity * ML_PER_FLUID_OUNCE);
   }
@@ -222,6 +231,39 @@ function consume(
   return text.replace(pattern, " ");
 }
 
+function consumeNetQuantities(
+  raw: string,
+  collector?: QuantityCollector,
+): string {
+  let text = consume(raw, MULTIPACK_RE, (match) => {
+    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
+    collector?.addContinuous(match[2] ?? "", match[3] ?? "");
+  });
+  text = consume(text, TRAILING_MULTIPACK_RE, (match) => {
+    collector?.addContinuous(match[1] ?? "", match[2] ?? "");
+    collector?.add("count:pack", parseQuantityAmount(match[3] ?? ""));
+  });
+  text = consume(text, PACK_OF_RE, (match) => {
+    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
+  });
+  text = consume(text, CONTINUOUS_RE, (match) => {
+    collector?.addContinuous(match[1] ?? "", match[2] ?? "");
+  });
+  text = consume(text, PACK_COUNT_RE, (match) => {
+    collector?.add("count:pack", parseQuantityAmount(match[1] ?? ""));
+  });
+  return consume(text, CONTAINER_COUNT_RE, (match) => {
+    const noun = CONTAINER_COUNT_NOUNS[match[2]?.toLowerCase() ?? ""];
+    if (noun)
+      collector?.add(`count:${noun}`, parseQuantityAmount(match[1] ?? ""));
+  });
+}
+
+/** Remove complete quantity declarations before tokenizing a title for model evidence. */
+export function stripNetQuantityText(text: string): string {
+  return consumeNetQuantities(text);
+}
+
 /**
  * Extract declared net quantities (mass in grams, volume in milliliters,
  * counts by noun) from Product titles and a structured size value. A bare
@@ -232,29 +274,7 @@ export function extractNetQuantities(
 ): NetQuantities {
   const collector = new QuantityCollector();
   for (const raw of texts) {
-    if (!raw?.trim()) continue;
-    let text = prepareQuantityText(raw);
-    text = consume(text, MULTIPACK_RE, (match) => {
-      collector.add("count:pack", Number(match[1]));
-      collector.addContinuous(match[2] ?? "", match[3] ?? "");
-    });
-    text = consume(text, TRAILING_MULTIPACK_RE, (match) => {
-      collector.addContinuous(match[1] ?? "", match[2] ?? "");
-      collector.add("count:pack", Number(match[3]));
-    });
-    text = consume(text, PACK_OF_RE, (match) => {
-      collector.add("count:pack", Number(match[1]));
-    });
-    text = consume(text, CONTINUOUS_RE, (match) => {
-      collector.addContinuous(match[1] ?? "", match[2] ?? "");
-    });
-    text = consume(text, PACK_COUNT_RE, (match) => {
-      collector.add("count:pack", Number(match[1]));
-    });
-    consume(text, CONTAINER_COUNT_RE, (match) => {
-      const noun = CONTAINER_COUNT_NOUNS[match[2] ?? ""];
-      if (noun) collector.add(`count:${noun}`, Number(match[1]));
-    });
+    if (raw?.trim()) consumeNetQuantities(raw, collector);
   }
   return collector.values;
 }

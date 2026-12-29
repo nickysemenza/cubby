@@ -221,7 +221,7 @@ export async function ensureReceiptLineProducts(
   type CreatedProductRecord = {
     id: ProductId;
     nameLower: string;
-    strongKeys: ReadonlySet<string>;
+    strongKeys: Set<string>;
     variants: {
       size: string | null;
       sizeSystem: string | null;
@@ -315,6 +315,8 @@ export async function ensureReceiptLineProducts(
         earlier!.variants.color ??= lineVariants.color;
         earlier!.variants.fit ??= lineVariants.fit;
         earlier!.variants.model ??= lineVariants.model;
+        for (const key of keys) createdByIdentity.set(key, earlier!);
+        for (const key of strongKeys) earlier!.strongKeys.add(key);
         created.set(line.lineIndex, earlier!.id);
       }
       continue;

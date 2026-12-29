@@ -209,12 +209,12 @@ describe("caller-driven purchase import", () => {
         .from(auditLog)
         .where(eq(auditLog.entityId, order!.id));
       expect(
-        noteAudits.filter((entry) =>
-          Object.hasOwn(entry.changes ?? {}, "notes"),
-        ).length,
-      ).toBeGreaterThanOrEqual(
-        printed === null && existing === null && expected !== null ? 1 : 0,
-      );
+        noteAudits.some((entry) =>
+          JSON.stringify(entry.changes?.notes ?? null).includes(
+            "email receipt time",
+          ),
+        ),
+      ).toBe(printed === null && existing === null && expected !== null);
       expect((await memberImport(ctx.db, ctx.actor, input)).committed).toEqual(
         result.committed,
       );
@@ -3301,13 +3301,12 @@ describe("shared purchase-import prepare and commit", () => {
 
     const result = await commitPurchaseImport(ctx.db, commitInput, ctx.actor);
     expect(result.status).toBe("completed");
-    expect(result.items[0]?.purchaseId).not.toBeNull();
-
     const [written] = await getDb(ctx.db)
-      .select({ id: purchase.id })
+      .select({ id: purchase.id, shortcode: purchase.shortcode })
       .from(purchase)
       .where(eq(purchase.orderId, "ADJUSTMENTS-ORDER-1"));
     if (!written) throw new Error("Purchase was not written");
+    expect(result.items[0]?.purchaseId).toBe(written.shortcode);
     const writtenExpenses = await getDb(ctx.db)
       .select({ lineKind: expense.lineKind, productId: expense.productId })
       .from(expense)
@@ -3637,17 +3636,43 @@ describe("shared purchase-import prepare and commit", () => {
           { notes: "Changed after preview" },
           eq(expense.id, manualExpense.id),
         );
-      const input = {
+      let input = {
         id: finding.id,
         action: "apply" as const,
         reviewedFingerprint: review.reviewedFingerprint,
       };
-      const outcome = await reviewImportEvidence(ctx.db, input, ctx.actor).then(
-        () => "applied",
-        (error) => (error instanceof Error ? error.message : String(error)),
-      );
-      expect(outcome).toMatch(
-        editSpendAfterPreview ? /spend changed|again/i : /^applied$/,
+      const assertStaleNotes = async () => {
+        await expect(
+          reviewImportEvidence(ctx.db, input, ctx.actor),
+        ).rejects.toThrow("Review the replacement again");
+      };
+      if (editNotesAfterPreview) {
+        await assertStaleNotes();
+        const refreshed = await prepareSourceOrderReconciliation(
+          ctx.db,
+          { id: finding.id, resolution: review.resolution },
+          ctx.actor,
+        );
+        input = {
+          ...input,
+          reviewedFingerprint: refreshed.reviewedFingerprint,
+        };
+      }
+      const [applied] = await Promise.allSettled([
+        reviewImportEvidence(ctx.db, input, ctx.actor),
+      ]);
+      const changedSpend = {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining(
+            "The recorded spend changed after review",
+          ),
+        }),
+      };
+      expect(applied).toMatchObject(
+        editSpendAfterPreview
+          ? changedSpend
+          : { status: "fulfilled", value: { status: "applied" } },
       );
       expect(await getDb(ctx.db).select().from(inventoryEntry)).toEqual(stock);
       expect(

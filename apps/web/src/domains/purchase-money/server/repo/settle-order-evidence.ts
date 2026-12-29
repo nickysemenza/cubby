@@ -128,19 +128,27 @@ function outcomesFromResult(
       };
       break;
     case "noop":
-      if (result.reason === ITEMIZATION_UNDONE) {
+      if (
+        result.reason === ITEMIZATION_UNDONE ||
+        result.reason === BROWSER_REVIEW_HOLD
+      ) {
         primary = {
           scope,
           observationId: order.id,
           purchaseId: order.purchaseId ?? null,
           status: "waiting",
           gaps: [],
-          error: ITEMIZATION_UNDONE,
+          error: result.reason,
           result,
         };
         break;
       }
-      if (result.reason === CANCELLED_ORDER_WITHOUT_PURCHASE) {
+      if (
+        result.reason === CANCELLED_ORDER_WITHOUT_PURCHASE ||
+        result.reason === "awaiting_shipment_invoice_order"
+      ) {
+        const shipmentInvoice =
+          result.reason === "awaiting_shipment_invoice_order";
         const orderId = order.extraction.candidate?.orderId?.trim() || null;
         primary = {
           scope,
@@ -150,13 +158,17 @@ function outcomesFromResult(
           gaps: [
             {
               kind: "evidence",
-              input: orderId
-                ? `Waiting for the Purchase for order ${orderId} before applying its cancellation or refund.`
-                : "Waiting for the order's Purchase before applying its cancellation or refund.",
+              input: shipmentInvoice
+                ? orderId
+                  ? `Waiting for the Purchase for order ${orderId} before linking its shipment invoice.`
+                  : "Waiting for the order's Purchase before linking its shipment invoice."
+                : orderId
+                  ? `Waiting for the Purchase for order ${orderId} before applying its cancellation or refund.`
+                  : "Waiting for the order's Purchase before applying its cancellation or refund.",
               actor: "system",
               workClass: "evidence_wait",
               holdKind: null,
-              cause: "purchaseEvent.order.cancelled_order_without_purchase",
+              cause: `purchaseEvent.order.${result.reason}`,
               roster: "missing_evidence",
               since: new Date().toISOString(),
               until: null,
@@ -185,23 +197,25 @@ function outcomesFromResult(
   return [primary, ...related];
 }
 
-/** Outcomes whose line bindings are worth reading for Product enrichment. */
-const ENRICHABLE_RESULTS = new Set<ReconcilePurchaseOrderResult["kind"]>([
-  "created_from_order",
-  "enriched_bank_purchase",
-  "merged_duplicate",
-  "allocated_existing",
-  "created_from_transaction",
-  "noop",
-]);
+type OrderSettlementDependencies = {
+  withMoneyLock: typeof withMoneyLock;
+  reconcilePurchaseOrder: typeof reconcilePurchaseOrder;
+  requestOrderLineEnrichment: typeof requestOrderLineEnrichment;
+};
+
+const orderSettlementDependencies: OrderSettlementDependencies = {
+  withMoneyLock,
+  reconcilePurchaseOrder,
+  requestOrderLineEnrichment,
+};
 
 /**
  * Directly reconciles each `SourceOrderObservation` via `reconcilePurchaseOrder`
  * under `withMoneyLock` (ADR 0036). Every caller (import commit, background
  * convergence, receipt intake, review and relink) records the order's
  * binding-safe Product enrichment requests in that same money transaction, so
- * a request exists exactly when its line binding does. Nothing is fetched
- * here, and a failed request cannot roll back the settlement.
+ * a request exists exactly when its line binding does. Product enrichment
+ * itself runs separately from settlement.
  */
 export async function settleOrderEvidence(
   db: Database,
@@ -214,6 +228,7 @@ export async function settleOrderEvidence(
     /** By observation: the Purchases its reviewer named as other orders. */
     distinctFrom?: ReadonlyMap<string, readonly PurchaseId[]>;
   },
+  dependencies = orderSettlementDependencies,
 ): Promise<SettleOrderOutcome[]> {
   if (!orders.length) return [];
   const outcomes: SettleOrderOutcome[] = [];
@@ -221,46 +236,39 @@ export async function settleOrderEvidence(
     // A held Browser Companion clip waits for its member: no reconcile and
     // no Product enrichment request until it is released.
     if (isBrowserReviewHeld(order.extraction)) {
-      outcomes.push({
-        scope: { kind: "purchaseEvent", key: orderEventKey(order) },
-        observationId: order.id,
-        purchaseId: order.purchaseId ?? null,
-        status: "waiting",
-        gaps: [],
-        error: BROWSER_REVIEW_HOLD,
-        result: { kind: "noop", reason: BROWSER_REVIEW_HOLD },
-      });
+      outcomes.push(
+        ...outcomesFromResult(order, {
+          kind: "noop",
+          reason: BROWSER_REVIEW_HOLD,
+        }),
+      );
       continue;
     }
-    const result = await withMoneyLock(db, async (tx) => {
-      const reconciled = await reconcilePurchaseOrder(
-        tx,
-        { kind: "order", observationId: order.id },
-        {
-          actor: options?.actor,
-          placeholderId:
-            orders.length === 1 ? options?.placeholderId : undefined,
-          askedPurchaseId:
-            orders.length === 1 ? options?.askedPurchaseId : undefined,
-          distinctFrom: options?.distinctFrom?.get(order.id),
-          recordLumpReplacement: recordExplicitLumpReplacement,
-        },
-      );
-      if (
-        ENRICHABLE_RESULTS.has(reconciled.kind) &&
-        !(
-          reconciled.kind === "noop" &&
-          (reconciled.reason === BROWSER_REVIEW_HOLD ||
-            reconciled.reason === ITEMIZATION_UNDONE ||
-            reconciled.reason === CANCELLED_ORDER_WITHOUT_PURCHASE)
-        )
-      )
-        await requestOrderLineEnrichment(tx, {
-          observationIds: [order.id],
-        });
-      return reconciled;
-    });
-    outcomes.push(...outcomesFromResult(order, result));
+    const reconciledOutcomes = await dependencies.withMoneyLock(
+      db,
+      async (tx) => {
+        const reconciled = await dependencies.reconcilePurchaseOrder(
+          tx,
+          { kind: "order", observationId: order.id },
+          {
+            actor: options?.actor,
+            placeholderId:
+              orders.length === 1 ? options?.placeholderId : undefined,
+            askedPurchaseId:
+              orders.length === 1 ? options?.askedPurchaseId : undefined,
+            distinctFrom: options?.distinctFrom?.get(order.id),
+            recordLumpReplacement: recordExplicitLumpReplacement,
+          },
+        );
+        const mapped = outcomesFromResult(order, reconciled);
+        if (mapped[0]?.status === "settled")
+          await dependencies.requestOrderLineEnrichment(tx, {
+            observationIds: [order.id],
+          });
+        return mapped;
+      },
+    );
+    outcomes.push(...reconciledOutcomes);
   }
   return outcomes;
 }

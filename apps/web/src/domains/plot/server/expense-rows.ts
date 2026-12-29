@@ -360,6 +360,8 @@ function buildOrderBy(
     asc(col("spendingCategoryShortcode")),
     asc(col("projectShortcode")),
     asc(col("basis")),
+    asc(col("costType")),
+    asc(col("trade")),
   ];
 }
 

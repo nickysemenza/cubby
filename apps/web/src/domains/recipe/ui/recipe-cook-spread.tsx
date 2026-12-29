@@ -31,6 +31,7 @@ import { TimeIcon } from "~/ui/icons/time.gen";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { tryFormatAmount } from "~/ui/primitives/format-amount";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -50,7 +51,25 @@ type RecipeOut = DetailRecordOf<"recipe">;
 // ── Timers ──────────────────────────────────────────────────────────────────
 
 const DURATION_PATTERN =
-  /(\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*(\d+(?:\.\d+)?))?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi;
+  /(?<![\d./])((?:\d+\s+)?\d+\s*\/\s*\d+|\d*(?:¼|½|¾)|\d+(?:\.\d+)?)(?:\s*(?:-|–|to)\s*((?:\d+\s+)?\d+\s*\/\s*\d+|\d*(?:¼|½|¾)|\d+(?:\.\d+)?))?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b/gi;
+
+const vulgarFractions: Record<string, number> = {
+  "¼": 0.25,
+  "½": 0.5,
+  "¾": 0.75,
+};
+const durationValue = (text: string) => {
+  const fraction = text.match(/^(?:(\d+)\s+)?(\d+)\s*\/\s*(\d+)$/);
+  if (fraction) {
+    const [, whole, numerator, denominator] = fraction;
+    return Number(whole ?? 0) + Number(numerator) / Number(denominator);
+  }
+  const suffix = text.at(-1);
+  if (suffix && vulgarFractions[suffix] !== undefined) {
+    return Number(text.slice(0, -1)) + vulgarFractions[suffix];
+  }
+  return Number(text);
+};
 
 const UNIT_SECONDS = (unit: string): number => {
   const u = unit.toLowerCase();
@@ -60,7 +79,7 @@ const UNIT_SECONDS = (unit: string): number => {
 };
 
 /** Durations quoted in a step ("simmer 20 min", "rest 5–10 minutes"). */
-const parseStepDurations = (
+export const parseStepDurations = (
   text: string,
 ): { label: string; seconds: number }[] => {
   const out: { label: string; seconds: number }[] = [];
@@ -68,9 +87,10 @@ const parseStepDurations = (
     const [label, lower, upper, unit] = match;
     if (!lower || !unit) continue;
     // A range counts down to its upper bound; check early, stop late.
-    const value = Number(upper ?? lower);
+    const value = durationValue(upper ?? lower);
     const seconds = Math.round(value * UNIT_SECONDS(unit));
-    if (seconds > 0) out.push({ label: label.trim(), seconds });
+    if (Number.isFinite(seconds) && seconds > 0)
+      out.push({ label: label.trim(), seconds });
   }
   return out;
 };
@@ -91,7 +111,8 @@ type ManagedTimer = {
   stepNumber: number;
   totalSeconds: number;
   remaining: number;
-  running: boolean;
+  deadlineAtMs: number | null;
+  pausedMs: number;
 };
 
 function TimerChip({
@@ -109,7 +130,7 @@ function TimerChip({
   onToggle: () => void;
 }) {
   const remaining = timer?.remaining ?? seconds;
-  const running = timer?.running ?? false;
+  const running = timer?.deadlineAtMs != null;
   const done = remaining === 0;
   const spoken = step ? `${step}, ${label}` : label;
   const pristine = !timer || (remaining === seconds && !running);
@@ -157,22 +178,23 @@ const amountLabel = (
 ): string | null => {
   const authored = line.row.resolved.amounts[0];
   const grams = line.grams;
-  if ((preference === "metric" || preference === "us") && grams != null) {
-    return resolveQuantityDisplay(
-      grams,
+  const displayMass = (value: number) =>
+    resolveQuantityDisplay(
+      value,
       "g",
-      buildWeightPresentation(grams),
+      buildWeightPresentation(value),
       preference,
     ).primary;
+  const massLabel =
+    grams == null
+      ? null
+      : line.gramsUpper != null && line.gramsUpper > grams
+        ? `${displayMass(grams)}–${displayMass(line.gramsUpper)}`
+        : displayMass(grams);
+  if ((preference === "metric" || preference === "us") && grams != null) {
+    return massLabel;
   }
-  if (authored) {
-    const value = formatCount(authored.value, authored.value < 10 ? 2 : 0);
-    const unit = authored.unit === "whole" ? "" : ` ${authored.unit}`;
-    return `${value}${unit}`;
-  }
-  return grams != null
-    ? resolveQuantityDisplay(grams, "g", buildWeightPresentation(grams)).primary
-    : null;
+  return authored ? tryFormatAmount(authored) : massLabel;
 };
 
 /** One line of prose for a made sub-recipe's parts ("12 g coriander, 8 g cumin…"). */
@@ -666,26 +688,31 @@ export function RecipeCookSpread({
   );
   const hasRunningTimers = useMemo(() => {
     for (const timer of timers.values()) {
-      if (timer.running) return true;
+      if (timer.deadlineAtMs != null) return true;
     }
     return false;
   }, [timers]);
   useEffect(() => {
     if (!hasRunningTimers) return;
     const id = window.setInterval(() => {
+      const now = performance.now();
       setTimers((prev) => {
         const next = new Map(prev);
         for (const [key, timer] of next) {
-          if (!timer.running) continue;
-          if (timer.remaining <= 1) {
-            next.set(key, { ...timer, remaining: 0, running: false });
-          } else {
-            next.set(key, { ...timer, remaining: timer.remaining - 1 });
-          }
+          if (timer.deadlineAtMs == null) continue;
+          const remaining = Math.max(
+            0,
+            Math.ceil((timer.deadlineAtMs - now) / 1000),
+          );
+          next.set(key, {
+            ...timer,
+            remaining,
+            deadlineAtMs: remaining === 0 ? null : timer.deadlineAtMs,
+          });
         }
         return next;
       });
-    }, 1000);
+    }, 250);
     return () => window.clearInterval(id);
   }, [hasRunningTimers]);
 
@@ -695,6 +722,7 @@ export function RecipeCookSpread({
     stepNumber: number,
     seconds: number,
   ) => {
+    const now = performance.now();
     setTimers((prev) => {
       const next = new Map(prev);
       const existing = next.get(id);
@@ -705,12 +733,21 @@ export function RecipeCookSpread({
           stepNumber,
           totalSeconds: seconds,
           remaining: seconds,
-          running: true,
+          deadlineAtMs: now + seconds * 1000,
+          pausedMs: seconds * 1000,
+        });
+      } else if (existing.deadlineAtMs != null) {
+        const pausedMs = Math.max(0, existing.deadlineAtMs - now);
+        next.set(id, {
+          ...existing,
+          deadlineAtMs: null,
+          pausedMs,
+          remaining: Math.ceil(pausedMs / 1000),
         });
       } else if (existing.remaining === 0) {
         next.delete(id);
       } else {
-        next.set(id, { ...existing, running: !existing.running });
+        next.set(id, { ...existing, deadlineAtMs: now + existing.pausedMs });
       }
       return next;
     });
@@ -719,7 +756,7 @@ export function RecipeCookSpread({
   const activeTimers = useMemo(
     () =>
       [...timers.values()].filter(
-        (t) => t.running || t.remaining < t.totalSeconds,
+        (t) => t.deadlineAtMs != null || t.remaining < t.totalSeconds,
       ),
     [timers],
   );

@@ -240,16 +240,10 @@ const loadLines = async (
     .where(
       and(inArray(expense.purchaseId, [...purchaseIds]), notDeleted(expense)),
     );
-  // Claim dates only date refund lines, which are always negative.
-  const negativeIds = rows
-    .filter(
-      (row) =>
-        (row.cost !== null && row.cost < 0) ||
-        (row.sourceCostMinor !== null && row.sourceCostMinor < 0),
-    )
-    .map((row) => row.uuid);
+  // Refund-side fees and discount reversals can have either sign.
+  const lineIds = rows.map((row) => row.uuid);
   const claims =
-    negativeIds.length === 0
+    lineIds.length === 0
       ? []
       : await client
           .select({
@@ -259,7 +253,7 @@ const loadLines = async (
           .from(ledgerSourceClaim)
           .where(
             and(
-              inArray(ledgerSourceClaim.expenseId, negativeIds),
+              inArray(ledgerSourceClaim.expenseId, lineIds),
               notDeleted(ledgerSourceClaim),
               isNotNull(claimOccurredOnSql),
             ),

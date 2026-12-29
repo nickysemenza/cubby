@@ -14,6 +14,7 @@ import {
   type IngestRetailerCaptureInput,
 } from "@cubby/schemas/retailer-capture";
 import { browserOrderKey } from "@cubby/schemas/values/browser-order";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
 
 import { normalizeExtractedDate } from "~/lib/printed-date";
 import type {
@@ -79,23 +80,32 @@ const text = (value: unknown): string | null => {
   return null;
 };
 
-/** A JSON-LD money value as dollars, refusing anything not whole cents. */
-const dollars = (value: unknown): number | null => {
+function decimalValue(value: unknown): number | null {
   const raw = isObject(value) ? (value.price ?? value.value) : value;
   const parsed =
     typeof raw === "number"
       ? raw
-      : typeof raw === "string" && /^-?\d+(\.\d{1,2})?$/u.test(raw.trim())
+      : typeof raw === "string" && /^-?\d+(\.\d+)?$/u.test(raw.trim())
         ? Number(raw.trim())
         : null;
   return parsed !== null && Number.isFinite(parsed) ? parsed : null;
-};
+}
 
-const isoDay = (value: unknown): string | null => {
-  const raw = text(value);
-  const day = raw?.slice(0, 10) ?? null;
-  return day && /^\d{4}-\d{2}-\d{2}$/u.test(day) ? day : null;
-};
+/** A JSON-LD money value as dollars, refusing anything beyond whole cents. */
+function dollars(value: unknown): number | null {
+  const parsed = decimalValue(value);
+  if (parsed === null) return null;
+  try {
+    wholeCentToMinor(parsed);
+    return parsed;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return null;
+  }
+}
+
+const isoDay = (value: unknown): string | null =>
+  normalizeExtractedDate(text(value))?.slice(0, 10) ?? null;
 
 /**
  * The plain single tenders a page's `paymentMethod` may name, normalized
@@ -240,7 +250,7 @@ export function orderFromJsonLd(
       .map((item) => {
         const offered = [item.itemOffered, item.orderedItem].find(isObject);
         const quantity =
-          dollars(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
+          decimalValue(item.orderQuantity ?? item.eligibleQuantity) ?? 1;
         const price = dollars(item.price ?? item.priceSpecification);
         return {
           title: text(offered?.name) ?? text(item.name) ?? "Item",
@@ -843,7 +853,9 @@ export function bookedLineTitle(line: {
   return `${baseTitle}${measured}`.trim().slice(0, 500);
 }
 
-function receiptMassUnit(unit: string | null): ProductQuantityUnit | undefined {
+export function receiptMassUnit(
+  unit: string | null,
+): ProductQuantityUnit | undefined {
   const printed = unit?.trim().toLowerCase().replace(/\.$/u, "") ?? "";
   if (/^(?:g|grams?)$/u.test(printed)) return productQuantityUnits.gram;
   if (/^(?:kg|kilograms?)$/u.test(printed))

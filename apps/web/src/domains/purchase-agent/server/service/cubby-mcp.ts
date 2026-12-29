@@ -983,18 +983,22 @@ function publishCommit(
 }
 
 /** A stale preparation replays under its own ID, so its repeat needs another. */
-function withFreshPreparation(
+async function withFreshPreparation(
   result: ToolExecutionResult,
   prepareOperationId: string,
-): ToolExecutionResult {
+): Promise<ToolExecutionResult> {
   if (
     !result.diagnostics?.some(
       ({ code }) => code === "cubby:PURCHASE_IMPORT_PREPARATION_STALE",
     )
   )
     return result;
+  const readableId = `again:${prepareOperationId}`;
   const again = JSON.stringify({
-    operationId: `again:${prepareOperationId}`.slice(0, 200),
+    operationId:
+      readableId.length <= 200
+        ? readableId
+        : `again:sha256:${await sha256Hex(prepareOperationId)}`,
   });
   const text = `Nothing was written. Send the same prepare call again with "_runExecution":${again}, then commit the new preparation. This spends no extraction attempt.`;
   return {

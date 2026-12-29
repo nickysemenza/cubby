@@ -104,8 +104,10 @@ struct RootView: View {
             #endif
             .hostedRecordWarmup()
             .id(ObjectIdentifier(model.client))
-            .task(id: model.host) {
-                await model.spotlight.refreshIfNeeded(client: model.client, host: model.host)
+            .task(id: model.sessionGeneration) {
+                guard model.phase == .signedIn else { return }
+                await model.spotlight.refreshIfNeeded(
+                    client: model.client, host: model.host, session: model.sessionGeneration)
             }
             #if os(iOS)
                 .task { applyStashedLaunchLinkIfNeeded() }

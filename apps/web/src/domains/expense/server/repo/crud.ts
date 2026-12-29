@@ -24,8 +24,8 @@ import {
   nullableWholeCentToMinor,
 } from "@cubby/schemas/values/money";
 import { rawExpenseOut } from "@cubby/schemas/work-raw-read";
-import { and, eq, inArray, sql } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import { and, eq, inArray, or, sql } from "drizzle-orm";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
 import {
@@ -645,6 +645,85 @@ const nestedExpenseAuditFields: (keyof ReturnType<
   typeof expenseAuditChildren
 >)[] = ["beneficiaries", "funders", "sourceClaims"];
 
+/** Called under the money lock before changing the owner of a ledger line. */
+export async function assertExpensePurchaseMoves(
+  tx: DrizzleTransaction,
+  requested: readonly {
+    id: ExpenseId;
+    purchaseId: PurchaseId | null;
+    nextPurchaseId: PurchaseId | null | undefined;
+  }[],
+) {
+  const moves = requested.filter(
+    (row) =>
+      row.nextPurchaseId !== undefined && row.nextPurchaseId !== row.purchaseId,
+  );
+  if (!moves.length) return;
+  const destinations = new Map(
+    moves.map((row) => [row.id, row.nextPurchaseId ?? null]),
+  );
+  const ids = [...destinations.keys()];
+  const purchases = uniq(
+    moves.flatMap((row) =>
+      [row.purchaseId, row.nextPurchaseId].filter((id) => id != null),
+    ),
+  );
+  const [cancelled] = await tx
+    .select({ id: purchase.id })
+    .from(purchase)
+    .where(
+      and(
+        inArray(purchase.id, purchases),
+        eq(purchase.lifecycleDisposition, "cancelled"),
+        notDeleted(purchase),
+      ),
+    )
+    .limit(1);
+  if (cancelled)
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Undo the cancellation before moving expenses into or out of a cancelled purchase.",
+    );
+
+  const reversal = alias(expense, "movingReversal");
+  const original = alias(expense, "movingOriginal");
+  const pairs = await tx
+    .select({
+      reversalId: reversal.id,
+      reversalPurchaseId: reversal.purchaseId,
+      originalId: original.id,
+      originalPurchaseId: original.purchaseId,
+    })
+    .from(reversal)
+    .innerJoin(original, eq(reversal.offsetsExpenseId, original.id))
+    .where(
+      and(
+        notDeleted(reversal),
+        notDeleted(original),
+        or(inArray(reversal.id, ids), inArray(original.id, ids)),
+      ),
+    );
+  const destination = (id: ExpenseId, current: PurchaseId | null) =>
+    destinations.has(id) ? destinations.get(id)! : current;
+  if (
+    pairs.some((pair) => {
+      const reversalOwner = destination(
+        pair.reversalId,
+        pair.reversalPurchaseId,
+      );
+      const originalOwner = destination(
+        pair.originalId,
+        pair.originalPurchaseId,
+      );
+      return reversalOwner === null || reversalOwner !== originalOwner;
+    })
+  )
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Keep both expenses in a cancellation pair under the same purchase.",
+    );
+}
+
 export const updateExpense = defineMutationWriter({
   entity: "expense",
   read: async (
@@ -939,6 +1018,13 @@ export const updateExpense = defineMutationWriter({
             );
           })()
         : explicitPurchaseId;
+      await assertExpensePurchaseMoves(tx, [
+        {
+          id: state.id,
+          purchaseId: state.before.purchaseId,
+          nextPurchaseId,
+        },
+      ]);
 
       await applyNestedChanges(tx, state, effectiveScopes);
 
@@ -1263,6 +1349,15 @@ async function writeExpenseSet(
       touch: expenseQualityCanChange(data),
     };
   });
+
+  await assertExpensePurchaseMoves(
+    tx,
+    rows.map(({ id, before, nextPurchase }) => ({
+      id,
+      purchaseId: before.purchaseId,
+      nextPurchaseId: nextPurchase,
+    })),
+  );
 
   // Price candidates sharing a Product or kit path must observe each edit
   // in sequence, including intermediate price changes for recipe costing.

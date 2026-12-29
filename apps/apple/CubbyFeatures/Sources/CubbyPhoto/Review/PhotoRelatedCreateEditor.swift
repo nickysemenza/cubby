@@ -94,7 +94,7 @@ struct PhotoRelatedCreateEditor: View {
     /// fallback `createSelf` route when none is filled; `nil` disables Continue.
     private func chosenTargetOption(in model: GenericEntityEditModel) -> PhotoDestinationOption? {
         guard case .createTarget(_, _, let fallback) = mode else { return nil }
-        for (field, option) in referenceFields where model.draft[field]?.stringValue?.isEmpty == false {
+        for (field, option) in referenceFields where referenceID(model.draft[field]) != nil {
             return option
         }
         return fallback
@@ -112,14 +112,19 @@ struct PhotoRelatedCreateEditor: View {
         for option: PhotoDestinationOption, model: GenericEntityEditModel
     ) -> EntityRow? {
         guard let field = referenceFields.first(where: { $0.option.id == option.id })?.field,
-            let id = model.draft[field]?.stringValue, !id.isEmpty
+            let id = referenceID(model.draft[field])
         else { return nil }
         return EntityRow(
             id: id,
             title: pickedTitles[id] ?? appModel.referenceTitles.name(for: option.route.source, id: id)
                 ?? EntityCatalog[option.route.source].linkedRecordLabel,
             subtitle: nil, imageURL: nil,
-            raw: .object([field: .string(id)]))
+            raw: .object([field: model.draft[field] ?? .string(id)]))
+    }
+
+    private func referenceID(_ value: JSONValue?) -> String? {
+        if let id = value?.stringValue, !id.isEmpty { return id }
+        return value?.arrayValue?.compactMap(\.stringValue).first { !$0.isEmpty }
     }
 
     var body: some View {

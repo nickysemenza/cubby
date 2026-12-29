@@ -54,20 +54,34 @@ const rawDescriptionPayload = z.object({
     .catch(undefined),
 });
 
-/**
- * Fall back to provider payload description fields or merchant when
- * `rawDescription` is null/blank so statement observations and derived bank
- * transactions preserve any description the provider supplied.
- */
-export function resolveRawDescription({
-  rawDescription,
-  merchant,
-  providerData,
-}: {
+type RawDescriptionEvidence = {
   rawDescription: string | null | undefined;
   merchant?: string | null;
   providerData?: unknown;
-}): string {
+};
+
+/** Keep the bank's descriptor separate from a display merchant. */
+export function resolveRawDescription({
+  rawDescription,
+  providerData,
+}: RawDescriptionEvidence): string {
+  if (nonEmptyText(rawDescription)) return rawDescription!;
+  const { data: payload } = rawDescriptionPayload.safeParse(providerData);
+  return (
+    nonEmptyText(payload?.original_description) ??
+    nonEmptyText(payload?.transaction?.original_description) ??
+    nonEmptyText(payload?.originalStatement) ??
+    nonEmptyText(payload?.transaction?.originalStatement) ??
+    ""
+  );
+}
+
+/** The pre-normalization compatibility value used only to replay immutable batches. */
+export function legacyRawDescription({
+  rawDescription,
+  merchant,
+  providerData,
+}: RawDescriptionEvidence): string {
   if (nonEmptyText(rawDescription)) return rawDescription!;
   const parsed = rawDescriptionPayload.safeParse(providerData);
   const payload = parsed.success ? parsed.data : null;
@@ -1115,12 +1129,12 @@ export function planSourceIntake(
       row.owner.currentObservationId &&
       row.observation?.id !== row.owner.currentObservationId,
   );
-  const refreshed = chosen.filter(
-    (row) =>
-      explicitlyObserved &&
+  const refreshed = rowOutcomes.filter(
+    ({ row, change }) =>
+      change &&
       row.owner &&
       row.observation?.id === row.owner.currentObservationId &&
-      row.owner.lastObservedAt < observedAt,
+      change.lastObservedAt > row.owner.lastObservedAt,
   );
   const conflicts = planConflicts(
     rowOutcomes,
@@ -1226,7 +1240,6 @@ export function planSourceIntake(
           values: {
             ...incoming.row,
             source,
-            rawDescription: resolveRawDescription(incoming.row),
             factFingerprint: incoming.factFingerprint,
             providerTransactionId: incoming.row.providerTransactionId ?? null,
             providerAccountId: incoming.row.providerAccountId ?? null,

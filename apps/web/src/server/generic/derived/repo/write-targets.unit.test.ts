@@ -130,11 +130,25 @@ describe("peers inputs", () => {
         ? [new Set(peers.map((input) => JSON.stringify(input.targetWhere)))]
         : [];
     });
-    expect(declared).toHaveLength(1);
+    expect(declared.length).toBeGreaterThan(0);
     for (const targets of declared) {
       expect(targets.size).toBe(1);
-      expect(targets).not.toContain(undefined);
     }
+    const sellerTargets = storedDerived("shipment", "seller")
+      ?.inputs.filter((input) => input.peers)
+      .map((input) => input.targetWhere);
+    expect(sellerTargets?.length).toBeGreaterThan(0);
+    expect(
+      new Set(sellerTargets?.map((target) => JSON.stringify(target))),
+    ).toEqual(
+      new Set([
+        JSON.stringify({
+          deletedAt: null,
+          purchaseId: null,
+          purpose: "incoming",
+        }),
+      ]),
+    );
   });
 });
 

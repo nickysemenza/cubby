@@ -108,7 +108,7 @@ function sumCompareAt(
   return sum;
 }
 
-function sumTotals(
+export function sumTotals(
   series: readonly PlotSeriesOut[],
   pick: (s: PlotSeriesOut) => number | null,
   allowPartialNull = false,
@@ -123,6 +123,35 @@ function sumTotals(
     sum = (sum ?? 0) + value;
   }
   return sum;
+}
+
+/** Find additive siblings that describe one population and use the same aggregation. */
+export function summablePlotSeries(
+  plotted: readonly PlotSeriesOut[],
+  negativeKeys?: ReadonlySet<string>,
+): readonly PlotSeriesOut[] | null {
+  const first = plotted[0];
+  if (
+    !first ||
+    !plotted.every(
+      (series) =>
+        series.requestId === first.requestId && series.unit === first.unit,
+    )
+  )
+    return null;
+
+  const included = plotted.filter(
+    (series) =>
+      !(series.breakdownKey !== null && negativeKeys?.has(series.breakdownKey)),
+  );
+  const aggregation = included[0]?.aggregation;
+  return (aggregation === "sum" ||
+    (aggregation === "avg" && negativeKeys?.size)) &&
+    included.every(
+      (series) => series.additive && series.aggregation === aggregation,
+    )
+    ? included
+    : null;
 }
 
 /**
@@ -155,31 +184,15 @@ export function resolvePlotReadout({
       compareValues: data.compare === "none" ? null : rollup.compareValues,
     };
   }
-  const summed = plotted.filter(
-    (s) => !(s.breakdownKey !== null && negativeKeys?.has(s.breakdownKey)),
-  );
-  const summable =
-    plotted.length > 1 &&
-    summed.length > 0 &&
-    summed.every(
-      (s) =>
-        s.additive &&
-        (s.aggregation === "sum" || (hasNegated && s.aggregation === "avg")) &&
-        s.unit === first.unit,
-    );
-  if (summable) {
-    const firstAggregation = summed[0]?.aggregation;
-    const sharedAggregation =
-      firstAggregation &&
-      summed.every((s) => s.aggregation === firstAggregation)
-        ? firstAggregation
-        : undefined;
+  const summed =
+    plotted.length > 1 ? summablePlotSeries(plotted, negativeKeys) : null;
+  if (summed) {
     const hasCompare =
       data.compare !== "none" &&
       summed.some((s) => s.compareValues?.length === data.buckets.length);
     return {
       kind: "sum",
-      aggregation: sharedAggregation,
+      aggregation: summed[0]?.aggregation,
       unit: first.unit,
       series: null,
       total: sumTotals(summed, (s) => s.total, hasNegated),

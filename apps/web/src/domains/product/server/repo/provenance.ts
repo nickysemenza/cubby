@@ -8,17 +8,23 @@ import {
   type ProvenanceRoleAttribution,
 } from "@cubby/schemas/field-explanation";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { and, desc, eq, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 
 import { loadAttributionsForExpenses } from "~/domains/expense/server/repo/provenance";
 import { loadStoredInventoryOwnershipTraces } from "~/domains/inventory/server/repo/ownership";
 import { loadProductOwnershipTimelines } from "~/domains/product/server/repo/ownership";
+import { PRICING_OWN_PREDICATES } from "~/domains/product/server/repo/pricing";
 import {
   loadAuthorizedObservationsForPurchases,
   loadPurchasersForPurchaseIds,
   loadSettlementsForPurchases,
 } from "~/domains/purchase/server/repo/provenance-evidence";
-import { expensePackCount } from "~/server/db/computed/expense-aggregate-sql";
+import {
+  actualExpense,
+  expensePackCount,
+} from "~/server/db/computed/expense-aggregate-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -35,6 +41,7 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import {
   type DecisionRow,
   type EntityProvenanceContribution,
+  type PurchaserResolution,
   type SettlementSummary,
   buildBeneficiaryRole,
   buildFunderRole,
@@ -59,6 +66,11 @@ export async function loadProductProvenance(
   const productUuid = parseEntityId("product", internalId);
   const canonicalShortcode = subject.entityId;
   const facts: ProvenanceFactRow[] = [];
+  const actualLine = alias(expense, "kpe"); // Product pricing's acquisition alias.
+  const packCount = expensePackCount("kpe");
+  const expenseDate = sql<
+    string | null
+  >`coalesce(${purchase.date}, ${actualLine.date})`;
 
   const [productRow] = await client
     .select({
@@ -125,28 +137,39 @@ export async function loadProductProvenance(
           eq(inventoryEntry.productId, productUuid),
           notDeleted(inventoryEntry),
         ),
-      )
-      .limit(25),
+      ),
     client
       .select({
-        id: expense.id,
-        shortcode: expense.shortcode,
-        name: expense.name,
-        cost: expense.cost,
-        productQuantity: expensePackCount(),
-        quantityKnown: sql<boolean>`${expense.productQuantity} IS NOT NULL`,
-        date: expense.date,
-        purchaseId: expense.purchaseId,
+        id: actualLine.id,
+        shortcode: actualLine.shortcode,
+        name: actualLine.name,
+        cost: actualLine.cost,
+        unitPriceMinor: sql<
+          string | null
+        >`CASE WHEN ${sql.raw(PRICING_OWN_PREDICATES)}
+          THEN round(${actualLine.cost}::numeric / nullif(abs(${packCount})::numeric, 0))::text END`,
+        date: expenseDate,
+        purchaseId: purchase.id,
         purchaseShortcode: purchase.shortcode,
       })
-      .from(expense)
+      .from(actualLine)
       .leftJoin(
         purchase,
-        and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
+        and(eq(purchase.id, actualLine.purchaseId), notDeleted(purchase)),
       )
-      .where(and(eq(expense.productId, productUuid), notDeleted(expense)))
-      .orderBy(desc(expense.date), desc(expense.createdAt))
-      .limit(25),
+      .where(
+        and(
+          eq(actualLine.productId, productUuid),
+          notDeleted(actualLine),
+          actualExpense(actualLine.future),
+          sql`${purchase.lifecycleDisposition} IS DISTINCT FROM ${purchaseLifecycleDisposition.enum.cancelled}`,
+        ),
+      )
+      .orderBy(
+        sql`${expenseDate} DESC NULLS LAST`,
+        desc(actualLine.createdAt),
+        desc(actualLine.id),
+      ),
     loadProductOwnershipTimelines(client, [productUuid]),
   ]);
 
@@ -188,11 +211,10 @@ export async function loadProductProvenance(
         productRow,
         latestDecisionByField,
       ),
-      buildProductApparelFact(
+      ...buildProductApparelFacts(
         canonicalShortcode,
         subject,
         productRow,
-        latestOrderRef,
         latestDecisionByField,
       ),
       buildProductCareFact(
@@ -223,46 +245,12 @@ export async function loadProductProvenance(
     );
   }
 
-  const purchaserEntries = [...purchasers.values()].filter(
-    (entry) => entry.purchaserShortcode && entry.purchaserName,
+  const purchaserRole = buildProductPurchaserRole(purchaseIds, purchasers);
+  const expenseCodes = new Map(
+    expenseRows.map((row) => [row.id, row.shortcode]),
   );
-  const uniquePurchasers = new Map(
-    purchaserEntries.map((entry) => [entry.purchaserShortcode!, entry]),
-  );
-  const purchaserList = [...uniquePurchasers.values()];
-  const purchaserRole: ProvenanceRoleAttribution =
-    purchaserList.length === 1
-      ? buildPurchaserRole(
-          purchaserList[0],
-          purchaseIds.length === 1 ? "purchaserId" : null,
-        )
-      : {
-          role: "purchaser",
-          label: "Purchaser",
-          summary:
-            purchaserList.length === 0
-              ? "Unrecorded"
-              : purchaserList.map((entry) => entry.purchaserName!).join(" · "),
-          state: purchaserList.length === 0 ? "unset" : "mixed",
-          tier: "primary_evidence",
-          layerKey: "order",
-          sourceLabel: purchaserList[0]?.sourceLabel ?? null,
-          sourceRef: purchaserList[0]?.sourceRef ?? null,
-          whyField: null,
-          shares: purchaserList.map((entry) => ({
-            partyRef: {
-              entityKind: "ledgerParty",
-              entityId: entry.purchaserShortcode!,
-            },
-            partyName: entry.purchaserName!,
-            sharePercent: Math.round((100 / purchaserList.length) * 10) / 10,
-            amountMinor: null,
-          })),
-        };
-
-  const funderShares = buildPartyShares(
-    attributions.filter((row) => row.role === "funder"),
-  );
+  const funders = attributions.filter((row) => row.role === "funder");
+  const funderShares = buildPartyShares(funders);
   const settlementCards = [...settlements.values()].flatMap((summary) =>
     summary.transactions.filter(
       (tx) => tx.cardholderShortcode && tx.cardholderName,
@@ -272,22 +260,22 @@ export async function loadProductProvenance(
   const funderRole = buildFunderRole({
     funderShares,
     cardShares,
-    fallbackAccount: settlementCards[0] ?? null,
-    explicitSourceRef: expenseRows[0]
-      ? { entityKind: "expense", entityId: expenseRows[0].shortcode }
-      : null,
+    fallbackAccount:
+      new Set(settlementCards.map((tx) => tx.accountShortcode)).size === 1
+        ? settlementCards[0]!
+        : null,
+    explicitSourceRef: productAttributionSource(funders, expenseCodes),
     whyField: null,
   });
 
-  const beneficiaryShares = buildPartyShares(
-    attributions.filter((row) => row.role === "beneficiary"),
+  const beneficiaries = attributions.filter(
+    (row) => row.role === "beneficiary",
   );
+  const beneficiaryShares = buildPartyShares(beneficiaries);
   const beneficiaryRole = buildBeneficiaryRole({
     shares: beneficiaryShares,
     sourceLabel: "ExpenseAttribution (beneficiary)",
-    sourceRef: expenseRows[0]
-      ? { entityKind: "expense", entityId: expenseRows[0].shortcode }
-      : null,
+    sourceRef: productAttributionSource(beneficiaries, expenseCodes),
     whyField: null,
   });
 
@@ -320,9 +308,7 @@ export async function loadProductProvenance(
           sourceLabel: "Beneficiary split",
           value: summarizeShares(beneficiaryShares),
           status: splitCandidates.length === 0 ? "won" : "overridden",
-          entityRef: expenseRows[0]
-            ? { entityKind: "expense", entityId: expenseRows[0].shortcode }
-            : null,
+          entityRef: beneficiaryRole.sourceRef,
         }),
       );
     }
@@ -342,6 +328,45 @@ export async function loadProductProvenance(
     roles: [purchaserRole, funderRole, beneficiaryRole, ownerResult.role],
     redactedSources: observations.redactedCount,
   };
+}
+
+export function buildProductPurchaserRole(
+  purchaseIds: readonly string[],
+  purchasers: ReadonlyMap<string, PurchaserResolution>,
+): ProvenanceRoleAttribution {
+  if (purchaseIds.length === 1) {
+    return buildPurchaserRole(purchasers.get(purchaseIds[0]!), "purchaserId");
+  }
+  const names = new Map<string, string>();
+  for (const entry of purchasers.values()) {
+    if (entry.purchaserShortcode && entry.purchaserName) {
+      names.set(entry.purchaserShortcode, entry.purchaserName);
+    }
+  }
+  return {
+    role: "purchaser",
+    label: "Purchaser",
+    summary: [...names.values()].join(" · ") || "Unrecorded",
+    state: names.size === 0 ? "unset" : names.size === 1 ? "resolved" : "mixed",
+    tier: "primary_evidence",
+    layerKey: "order",
+    sourceLabel: null,
+    sourceRef: null,
+    whyField: null,
+    shares: [],
+  };
+}
+
+export function productAttributionSource(
+  rows: readonly { expenseId: string; weight: number }[],
+  expenseCodes: ReadonlyMap<string, string>,
+): EntityRef | null {
+  const expenses = new Set(
+    rows.filter((row) => row.weight > 0).map((row) => row.expenseId),
+  );
+  if (expenses.size !== 1) return null;
+  const code = expenseCodes.get(expenses.values().next().value!);
+  return code ? { entityKind: "expense", entityId: code } : null;
 }
 
 function buildProductBrandFact(
@@ -412,7 +437,7 @@ function buildProductBrandFact(
   });
 }
 
-function buildProductApparelFact(
+export function buildProductApparelFacts(
   code: string,
   subject: EntityRef,
   productRow: {
@@ -421,18 +446,43 @@ function buildProductApparelFact(
     color: string | null;
     fit: string | null;
   },
-  latestOrderRef: EntityRef | null,
   latestDecisionByField: ReadonlyMap<string, DecisionRow>,
-): ProvenanceFactRow {
-  const parts = [
-    productRow.sizeSystem && productRow.size
-      ? `${productRow.sizeSystem} ${productRow.size}`
-      : productRow.size,
-    productRow.color,
-    productRow.fit,
-  ].filter((part): part is string => Boolean(part?.trim()));
-  if (parts.length === 0) {
-    return makeFactRow({
+): ProvenanceFactRow[] {
+  const fields = [
+    { key: "size", label: "Size" },
+    { key: "sizeSystem", label: "Size system" },
+    { key: "color", label: "Color" },
+    { key: "fit", label: "Fit" },
+  ] as const;
+  const facts: ProvenanceFactRow[] = [];
+  for (const { key, label } of fields) {
+    const value = productRow[key]?.trim();
+    if (!value) continue;
+    const decision = latestDecisionByField.get(key);
+    const manual = decision?.actorKind === "member";
+    facts.push(
+      makeFactRow({
+        id: facts.length === 0 ? "apparel-variant" : `apparel-variant:${key}`,
+        label,
+        effectiveValue: value,
+        whyField: key,
+        candidates: [
+          makeCandidate({
+            idSeed: `${code}:apparel:${key}`,
+            layerKey: manual ? "manual" : "policy",
+            sourceLabel: manual ? "Member value" : "Stored product field",
+            value,
+            status: "won",
+            entityRef: subject,
+            evidenceRef: decision ? opaqueRef("dec", decision.id) : null,
+          }),
+        ],
+      }),
+    );
+  }
+  if (facts.length > 0) return facts;
+  return [
+    makeFactRow({
       id: "apparel-variant",
       label: "Size & color",
       effectiveValue: null,
@@ -440,44 +490,14 @@ function buildProductApparelFact(
       candidates: [
         makeCandidate({
           idSeed: `${code}:apparel:unset`,
-          layerKey: "photo",
+          layerKey: "policy",
           sourceLabel: "Apparel specs",
           value: "No structured size, color, or fit recorded",
           status: "unset",
         }),
       ],
-    });
-  }
-  const sizeDecision =
-    latestDecisionByField.get("size") ?? latestDecisionByField.get("color");
-  const layerKey: ProvenanceLayerKey =
-    sizeDecision?.actorKind === "member"
-      ? "manual"
-      : latestOrderRef
-        ? "order"
-        : "photo";
-  return makeFactRow({
-    id: "apparel-variant",
-    label: "Size & color",
-    effectiveValue: parts.join(" · "),
-    whyField: "size",
-    candidates: [
-      makeCandidate({
-        idSeed: `${code}:apparel:primary`,
-        layerKey,
-        sourceLabel:
-          layerKey === "manual"
-            ? "Member apparel spec"
-            : latestOrderRef
-              ? `Order ${latestOrderRef.entityId}`
-              : "Photo / tag record",
-        value: parts.join(" · "),
-        status: "won",
-        entityRef: latestOrderRef ?? subject,
-        evidenceRef: sizeDecision ? opaqueRef("dec", sizeDecision.id) : null,
-      }),
-    ],
-  });
+    }),
+  ];
 }
 
 function buildProductCareFact(
@@ -580,44 +600,33 @@ function buildProductPriceFact(
   expenseRows: ReadonlyArray<{
     shortcode: string;
     cost: bigint | null;
-    productQuantity: number | null;
-    quantityKnown: boolean;
+    unitPriceMinor: string | null;
     date: string | null;
     purchaseShortcode: string | null;
   }>,
   settlements: ReadonlyMap<string, SettlementSummary>,
 ): ProvenanceFactRow {
-  const netSpendMinor = expenseRows.reduce(
-    (sum, row) => sum + (row.cost ?? 0n),
-    0n,
-  );
+  const knownCosts = expenseRows.flatMap((row) => row.cost ?? []);
+  const netSpendMinor = knownCosts.reduce((sum, cost) => sum + cost, 0n);
+  const netSpend =
+    knownCosts.length === 0
+      ? null
+      : `${formatMinorDollars(netSpendMinor)} ${knownCosts.length < expenseRows.length ? "known net" : "net"}`;
   const candidates: ProvenanceFactCandidate[] = [];
-  if (expenseRows.length > 0) {
-    const latestExpense = expenseRows[0]!;
-    const qty =
-      latestExpense.productQuantity && latestExpense.productQuantity > 0
-        ? latestExpense.productQuantity
-        : latestExpense.productQuantity === null && latestExpense.quantityKnown
-          ? null
-          : 1;
-    const unitMinor =
-      latestExpense.cost !== null && qty !== null
-        ? BigInt(Math.round(Number(latestExpense.cost) / qty))
-        : null;
+  const pricedExpense = expenseRows.find((row) => row.unitPriceMinor !== null);
+  if (pricedExpense?.unitPriceMinor != null) {
+    const unitPrice = `${formatMinorDollars(BigInt(pricedExpense.unitPriceMinor))}/ea`;
     candidates.push(
       makeCandidate({
-        idSeed: `${code}:price:expense:${latestExpense.shortcode}`,
+        idSeed: `${code}:price:expense:${pricedExpense.shortcode}`,
         layerKey: "order",
-        sourceLabel: latestExpense.purchaseShortcode
-          ? `Purchase ${latestExpense.purchaseShortcode}`
-          : `Expense ${latestExpense.shortcode}`,
-        value:
-          unitMinor !== null
-            ? `${formatMinorDollars(unitMinor)}/ea (${formatMinorDollars(netSpendMinor)} net)`
-            : formatMinorDollars(netSpendMinor),
-        status: "won",
-        entityRef: { entityKind: "expense", entityId: latestExpense.shortcode },
-        observedAt: latestExpense.date ?? null,
+        sourceLabel: pricedExpense.purchaseShortcode
+          ? `Purchase ${pricedExpense.purchaseShortcode}`
+          : `Expense ${pricedExpense.shortcode}`,
+        value: netSpend ? `${unitPrice} (${netSpend})` : unitPrice,
+        status: catalogPrice === null ? "won" : "overridden",
+        entityRef: { entityKind: "expense", entityId: pricedExpense.shortcode },
+        observedAt: pricedExpense.date ?? null,
       }),
     );
   }
@@ -628,12 +637,20 @@ function buildProductPriceFact(
         layerKey: "manual",
         sourceLabel: "Catalog reference price",
         value: formatDecimalDollars(catalogPrice),
-        status: candidates.length === 0 ? "won" : "overridden",
-        reason:
-          candidates.length > 0
-            ? "Overridden by settled purchase expense"
-            : "Manual catalog price",
+        status: "won",
+        reason: "Manual valuation price",
         entityRef: subject,
+      }),
+    );
+  }
+  if (!pricedExpense && netSpend) {
+    candidates.push(
+      makeCandidate({
+        idSeed: `${code}:price:net`,
+        layerKey: "order",
+        sourceLabel: "Actual expenses",
+        value: netSpend,
+        status: candidates.length === 0 ? "won" : "overridden",
       }),
     );
   }
@@ -645,8 +662,8 @@ function buildProductPriceFact(
           layerKey: "bank",
           sourceLabel: `Bank ${tx.txShortcode} (${tx.accountName})`,
           value: `${formatMinorDollars(tx.amountMinor)} settled`,
-          status: candidates.length === 0 ? "won" : "overridden",
-          reason: "Bank statement settlement",
+          status: "overridden",
+          reason: "Purchase-level settlement",
           entityRef: {
             entityKind: "financialTransaction",
             entityId: tx.txShortcode,
@@ -749,12 +766,13 @@ function buildProductStockFact(
   });
 }
 
-function buildProductOwnerRoleAndFact(
+export function buildProductOwnerRoleAndFact(
   code: string,
   inventoryRows: ReadonlyArray<{
     id: string;
     shortcode: string;
     amountValue: number;
+    amountUnit: string;
     ownershipMode: string;
     ownerLedgerPartyId: string | null;
     ownerShortcode: string | null;
@@ -776,7 +794,7 @@ function buildProductOwnerRoleAndFact(
     { ref: EntityRef | null; name: string; count: number }
   >();
   let hasExplicit = false;
-  let hasHousehold = false;
+  let hasKnownOwner = false;
 
   for (const entry of inventoryRows) {
     const trace = ownershipTraces.get(entry.id);
@@ -787,13 +805,14 @@ function buildProductOwnerRoleAndFact(
         ? { id: entry.ownerShortcode, name: entry.ownerName }
         : null);
     if (explicit) hasExplicit = true;
-    if (explicit && !entry.ownerLedgerPartyId) hasHousehold = true;
+    const household = explicit && !entry.ownerLedgerPartyId;
     const ownerLabel = effectiveOwner
       ? effectiveOwner.name
-      : explicit
+      : household
         ? "Household"
         : "Unknown";
-    const ownerKey = effectiveOwner?.id ?? (explicit ? "household" : "unknown");
+    const ownerKey =
+      effectiveOwner?.id ?? (household ? "household" : "unknown");
     const existing = sharesMap.get(ownerKey) ?? {
       ref: effectiveOwner
         ? { entityKind: "ledgerParty" as const, entityId: effectiveOwner.id }
@@ -801,7 +820,7 @@ function buildProductOwnerRoleAndFact(
       name: ownerLabel,
       count: 0,
     };
-    existing.count += Math.max(1, entry.amountValue);
+    existing.count += entry.amountValue;
     sharesMap.set(ownerKey, existing);
     candidates.push(
       makeCandidate({
@@ -809,39 +828,47 @@ function buildProductOwnerRoleAndFact(
         layerKey: explicit ? "manual" : "photo",
         sourceLabel: `Inventory ${entry.shortcode}`,
         value: ownerLabel,
-        status: candidates.length === 0 ? "won" : "fallback",
+        status:
+          ownerKey === "unknown" ? "unset" : hasKnownOwner ? "fallback" : "won",
         reason: explicit
           ? "Explicit inventory ownership"
           : `Inherited (${trace?.ownership.source ?? "unknown"})`,
         entityRef: { entityKind: "inventory", entityId: entry.shortcode },
       }),
     );
+    if (ownerKey !== "unknown") hasKnownOwner = true;
   }
 
-  const total = [...sharesMap.values()].reduce((sum, i) => sum + i.count, 0);
+  const owners = [...sharesMap.values()];
+  const total = owners.reduce((sum, owner) => sum + owner.count, 0);
+  const comparable =
+    new Set(inventoryRows.map((entry) => entry.amountUnit)).size === 1;
   const shares: ProvenancePartyShare[] =
-    total > 0
-      ? [...sharesMap.values()].map((item) => ({
+    hasKnownOwner && comparable && total > 0
+      ? owners.map((item) => ({
           partyRef: item.ref,
           partyName: item.name,
           sharePercent: Math.round((item.count / total) * 1000) / 10,
           amountMinor: null,
         }))
       : [];
+  const summary =
+    shares.length > 0
+      ? summarizeShares(shares)
+      : owners.map((item) => item.name).join(" · ") || "Unrecorded";
 
   return {
     role: {
       role: "physical_owner",
       label: "Physical Owner",
-      summary: summarizeShares(shares),
-      state:
-        shares.length === 0
-          ? "unset"
-          : hasHousehold && shares.length === 1
-            ? "household"
-            : shares.length === 1
-              ? "resolved"
-              : "mixed",
+      summary,
+      state: !hasKnownOwner
+        ? "unset"
+        : sharesMap.has("household") && owners.length === 1
+          ? "household"
+          : owners.length === 1
+            ? "resolved"
+            : "mixed",
       tier: hasExplicit ? "member_override" : "primary_evidence",
       layerKey: hasExplicit ? "manual" : "photo",
       sourceLabel: inventoryRows[0]
@@ -856,7 +883,7 @@ function buildProductOwnerRoleAndFact(
     fact: makeFactRow({
       id: "owner",
       label: "Owner / Wearer",
-      effectiveValue: shares.length > 0 ? summarizeShares(shares) : null,
+      effectiveValue: hasKnownOwner ? summary : null,
       whyField: "owners",
       candidates:
         candidates.length > 0

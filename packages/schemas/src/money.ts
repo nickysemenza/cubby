@@ -1,11 +1,15 @@
 import { z } from "zod";
-import { moneyToMinor } from "@cubby/schemas/values/money";
+import { moneyToMinor, wholeCentToMinor } from "@cubby/schemas/values/money";
 
-const CENT_EPSILON = 1e-7;
-
-const isWholeCentAmount = (value: number): boolean =>
-  Number.isFinite(value) &&
-  Math.abs(value * 100 - Math.round(value * 100)) <= CENT_EPSILON;
+const isWholeCentAmount = (value: number): boolean => {
+  try {
+    wholeCentToMinor(value);
+    return true;
+  } catch (error) {
+    if (error instanceof RangeError) return false;
+    throw error;
+  }
+};
 
 export const wholeCentAmount = z
   .number()

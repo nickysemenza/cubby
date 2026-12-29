@@ -8,17 +8,20 @@ import {
   storedIngredientQuantitySchema,
   storedParseQualitySchema,
 } from "@cubby/schemas/recipe-shared";
+import { isEqual } from "es-toolkit";
 import type { z } from "zod";
 
 import { findExactIngredientCandidatesBatch } from "~/domains/ingredient/server/repo/search";
 import { resolveIngredientLinesBatch } from "~/domains/ingredient/server/service/ingredient-resolver.service";
 import { parseIngredientLinesHybrid } from "~/domains/recipe/server/service/hybrid-ingredient-parser";
-import { computeParseDrift } from "~/lib/parse-drift";
+import { computeParseDrift, trackedItemName } from "~/lib/parse-drift";
 import { aiCallOwner } from "~/server/ai/policy/call-owner";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
-import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
+import { executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
 import { wasm } from "~/server/wasm";
+
+import { locateRecipeLine, writeRecipeLine } from "./recipe-line-patch";
 
 type LineInput = z.infer<typeof recipeIngredientInput>;
 
@@ -71,29 +74,6 @@ function normalizeDriftAmounts(
   }));
 }
 
-function hasReparseDelta(params: {
-  rawChanged: boolean;
-  changedCount: number;
-  lineVersion: string | null | undefined;
-  freshVersion: string;
-  prevOptions: RecipeLineOptionInput[];
-  nextOptions: RecipeLineOptionInput[];
-  prevQuantity: unknown;
-  freshQuantity: unknown;
-  prevRelation: string | null | undefined;
-  freshRelation: string;
-}): boolean {
-  if (params.rawChanged || params.changedCount > 0) return true;
-  if (params.lineVersion !== params.freshVersion) return true;
-  if ((params.prevRelation ?? null) !== params.freshRelation) return true;
-  if (JSON.stringify(params.nextOptions) !== JSON.stringify(params.prevOptions))
-    return true;
-  return (
-    JSON.stringify(params.freshQuantity) !==
-    JSON.stringify(params.prevQuantity ?? null)
-  );
-}
-
 /**
  * Re-parse one stored recipe line with the current v2 parser and persist all
  * updated fields (amounts, modifier, ingredient/sub-recipe link, `parserVersion`,
@@ -111,17 +91,9 @@ export async function reparseRecipeLine(
     id: input.recipeId,
     missing: "error",
   });
-  const located = detail.item?.sections.flatMap((section) =>
-    section.ingredients
-      .filter((candidate) => candidate.id === input.lineId)
-      .map((line) => ({ section, line })),
-  )[0];
-  if (!located || !detail.item)
-    throw createAppError(
-      "RECIPE_NOT_FOUND",
-      `Line ${input.lineId} is not in recipe ${input.recipeId}`,
-    );
-  const { section, line } = located;
+  if (!detail.item)
+    throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+  const { line } = locateRecipeLine(detail.item, input.lineId);
   if (!line.rawLine)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
@@ -146,9 +118,6 @@ export async function reparseRecipeLine(
       "CONSTRAINT_VIOLATION",
       "Could not re-parse this ingredient line",
     );
-  const primaryItem = fresh.items[0];
-  const primaryName = primaryItem?.name ?? "";
-
   const isSubRecipeLine = line.type === "recipe" && line.recipe !== null;
   const knownNames = isSubRecipeLine
     ? [line.recipe.name]
@@ -156,6 +125,26 @@ export async function reparseRecipeLine(
   const knownCanonical = new Set(
     knownNames.map((n) => wasm.canonicalize_ingredient_name(n).toLowerCase()),
   );
+  const matchesKnownName = (item: (typeof fresh.items)[number]) =>
+    knownCanonical.has(
+      (
+        item.canonical_name || wasm.canonicalize_ingredient_name(item.name)
+      ).toLowerCase(),
+    );
+  const trackedName = trackedItemName(fresh, knownNames);
+  const primaryItem =
+    fresh.items_relation === "compound"
+      ? (fresh.items.find(
+          (item) => item.name === trackedName && matchesKnownName(item),
+        ) ?? fresh.items.find(matchesKnownName))
+      : fresh.items[0];
+  if (!primaryItem) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Could not match the saved ingredient to an item in the re-parsed line",
+    );
+  }
+  const primaryName = primaryItem.name;
   const freshCanonical = (
     primaryItem?.canonical_name ||
     wasm.canonicalize_ingredient_name(primaryName)
@@ -189,7 +178,10 @@ export async function reparseRecipeLine(
   let nextSubRecipeId: RecipeShortcode | null = isSubRecipeLine
     ? line.recipe.id
     : null;
-  let nextOptions: RecipeLineOptionInput[] = baseInput.options ?? [];
+  let nextOptions: RecipeLineOptionInput[] =
+    isSubRecipeLine || fresh.items_relation === "alternate"
+      ? (baseInput.options ?? [])
+      : [];
 
   if (isSubRecipeLine) {
     const lookupKeys = [
@@ -224,8 +216,6 @@ export async function reparseRecipeLine(
         nextOptions = resolved.options;
       }
     }
-  } else if (fresh.items_relation !== "alternate") {
-    nextOptions = [];
   }
 
   const freshQuantity = storedIngredientQuantitySchema.parse(fresh.quantity);
@@ -234,23 +224,6 @@ export async function reparseRecipeLine(
     ...(drift.modifier !== null ? (["modifier"] as const) : []),
     ...(effectiveNameDrift !== null ? (["name"] as const) : []),
   ];
-  if (
-    !hasReparseDelta({
-      rawChanged: fresh.raw !== line.rawLine,
-      changedCount: changed.length,
-      lineVersion: line.parserVersion,
-      freshVersion: fresh.parser_version,
-      prevOptions: baseInput.options ?? [],
-      nextOptions,
-      prevQuantity: line.quantity,
-      freshQuantity,
-      prevRelation: line.itemsRelation,
-      freshRelation: fresh.items_relation,
-    })
-  ) {
-    return { recipeId: input.recipeId, status: "unchanged" as const, changed };
-  }
-
   const sharedV2 = {
     id: baseInput.id,
     amounts: nextAmounts ?? baseInput.amounts,
@@ -267,6 +240,7 @@ export async function reparseRecipeLine(
     itemsRelation: fresh.items_relation,
     quantity: freshQuantity,
     parseQuality: storedParseQualitySchema.parse(fresh.parse_notes),
+    retainedFraction: baseInput.retainedFraction,
   };
   const updatedLine: LineInput = nextSubRecipeId
     ? {
@@ -282,20 +256,33 @@ export async function reparseRecipeLine(
         recipeId: null,
       };
 
-  const ingredients = section.ingredients.map((candidate) =>
-    candidate.id === input.lineId ? updatedLine : recipeLineAsInput(candidate),
-  );
-  const sections = detail.item.sections.map((candidate) =>
-    candidate.id === section.id
-      ? { id: candidate.id, ingredients }
-      : { id: candidate.id },
-  );
+  const comparable = (input: LineInput) => ({
+    ...input,
+    modifier: input.modifier ?? null,
+    options: input.options ?? [],
+    optional: input.optional ?? false,
+    parserVersion: input.parserVersion ?? null,
+    usage: input.usage ?? null,
+    form: input.form ?? null,
+    densityQualifier: input.densityQualifier ?? null,
+    itemsRelation: input.itemsRelation ?? null,
+    quantity: input.quantity ?? null,
+    parseQuality: input.parseQuality ?? null,
+  });
+  if (isEqual(comparable(baseInput), comparable(updatedLine))) {
+    return { recipeId: input.recipeId, status: "unchanged" as const, changed };
+  }
 
-  await executeEntity(context, {
-    action: "update",
-    entity: "recipe",
-    id: input.recipeId,
-    data: { sections },
+  await writeRecipeLine(context, input, (current) => {
+    if (
+      !isEqual(comparable(recipeLineAsInput(current)), comparable(baseInput))
+    ) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This recipe line changed during re-parsing. Re-open it and try again.",
+      );
+    }
+    return updatedLine;
   });
   return { recipeId: input.recipeId, status: "updated" as const, changed };
 }

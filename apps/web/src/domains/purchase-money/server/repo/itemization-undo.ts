@@ -10,6 +10,7 @@ import { distinctWebsiteDomain } from "~/lib/vendor/domains";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { decisionCurrentState, vendor } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
@@ -271,19 +272,42 @@ export async function releaseUndoneOrder(
       !purchaseIds || purchaseIds.includes(undoneOrder.parse(value).purchaseId),
   );
   if (!found.length) return;
-  await repositoryQueries(tx)
-    .insert(decision)
-    .values(
-      found.map(({ subject, slot }) => ({
-        channel: "assignment" as const,
-        kind: "release" as const,
-        subject,
-        slot,
-        field: SUBJECT,
-        value: null,
-        ...decisionActor(actor),
-      })),
+  const receipts = requestedRows(
+    found.map(({ value }) => undoneOrder.parse(value)),
+    { receiptRef: "text", purchaseId: "text" },
+    "undone_receipts",
+  );
+  const q = repositoryQueries(tx);
+  const currentTokens = await q
+    .select({
+      subject: decisionCurrentState.subject,
+      slot: decisionCurrentState.slot,
+    })
+    .from(decisionCurrentState)
+    .where(
+      and(
+        eq(decisionCurrentState.channel, decisionChannel.enum.assignment),
+        eq(decisionCurrentState.kind, decisionKind.enum.set),
+        eq(decisionCurrentState.subjectType, SUBJECT),
+        sql`EXISTS (
+          SELECT 1 FROM ${receipts.from}
+          WHERE ${receipts.col("receiptRef")} = ${decisionCurrentState.value}->>'receiptRef'
+            AND ${receipts.col("purchaseId")} = ${decisionCurrentState.value}->>'purchaseId'
+        )`,
+      ),
     );
+  if (!currentTokens.length) return;
+  await q.insert(decision).values(
+    currentTokens.map(({ subject, slot }) => ({
+      channel: "assignment" as const,
+      kind: "release" as const,
+      subject,
+      slot,
+      field: SUBJECT,
+      value: null,
+      ...decisionActor(actor),
+    })),
+  );
 }
 
 /** Names the receipt of a grouped fold, or of a charge that joined its order. */

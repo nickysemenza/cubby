@@ -124,8 +124,8 @@ function ShoppingList({
         summary="Shopping list"
         meta={
           totalCost != null
-            ? `full batch · ${formatCurrencyRange(totalCost, totalCostUpper ?? undefined)}`
-            : "full batch"
+            ? `one batch per component · ${formatCurrencyRange(totalCost, totalCostUpper ?? undefined)}`
+            : "one batch per component"
         }
       >
         <div className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">

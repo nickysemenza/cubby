@@ -17,6 +17,8 @@ import { retryAfterMs } from "~/lib/retry";
 import { aiBudgetWindow } from "~/server/ai/budget-window";
 import {
   classifyFundingRefusal,
+  fundingRefusalStatus,
+  readFundingErrorBody,
   type FundingRefusal,
 } from "~/server/ai/funding-refusal";
 import {
@@ -29,9 +31,11 @@ import {
 import { aiGatewayId, CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import {
   creditRefusedResponse,
+  isGatewayEventStream,
   subscriberCreditSource,
   paidRefusedResponse,
   runProviderGateway,
+  terminalStreamError,
   workersAiModel,
   workersAiRunRequest,
 } from "~/server/ai/gateway-request";
@@ -66,8 +70,6 @@ const CREDIT_BUCKETS = mapRecord(CREDIT_SOURCE_IDS, (id) =>
 const REFUSAL_BUCKETS = { ...CREDIT_BUCKETS, paid: PAID_BUCKET };
 const isCreditBucket = (bucket: string) =>
   Object.values(CREDIT_BUCKETS).includes(bucket);
-// Paid gateway refusals arrive as small JSON errors on these statuses.
-const PAID_REFUSAL_STATUSES = [400, 402, 403];
 // Enough of a stream's end to hold its terminal error frame.
 const STREAM_TAIL_CHARS = 16_384;
 // Store integer micro-neurons (`1 neuron = 1_000_000`) so small embedding and
@@ -83,60 +85,6 @@ const windowStart = (now: number) =>
  */
 const refusalUntil = (refusal: FundingRefusal, now: number) =>
   refusal.until ?? aiBudgetWindow(new Date(now)).end.getTime();
-
-/**
- * The terminal error frame of a streamed answer, if it ended in one: a
- * provider funding refusal can arrive after 2xx headers. Only an `error` or
- * `response.failed` frame classifies, so model output never does. Undefined
- * when the last frame cannot be read (cut off by the tail, or not JSON), so
- * the hold stays as it was.
- */
-function terminalStreamError(tail: string): string | null | undefined {
-  let last: string | null | undefined = null;
-  for (const frame of tail.split(/\r?\n\r?\n/u)) {
-    const lines = frame.split(/\r?\n/u);
-    const event = lines
-      .find((line) => line.startsWith("event:"))
-      ?.slice(6)
-      .trim();
-    const data = lines
-      .filter((line) => line.startsWith("data:"))
-      .map((line) => line.slice(5).trim())
-      .join("\n");
-    if (!data) continue;
-    // Chat Completions ends a clean stream with a non-JSON sentinel.
-    if (data === "[DONE]") {
-      last = null;
-      continue;
-    }
-    let type: unknown;
-    let hasError: boolean;
-    try {
-      const parsed: unknown = JSON.parse(data);
-      type =
-        parsed && typeof parsed === "object" && "type" in parsed
-          ? parsed.type
-          : undefined;
-      hasError =
-        !!parsed &&
-        typeof parsed === "object" &&
-        "error" in parsed &&
-        parsed.error != null;
-    } catch {
-      // SILENT: unreadable; a later frame still decides.
-      last = undefined;
-      continue;
-    }
-    last =
-      event === "error" ||
-      type === "error" ||
-      type === "response.failed" ||
-      hasError
-        ? data
-        : null;
-  }
-  return last;
-}
 
 /** One identity per gateway; subscription requests never enter this object. */
 export class AiGatewayEgressDurableObject extends SqlDurableObject {
@@ -554,14 +502,16 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       }
     };
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    let downstream: ReadableStreamDefaultController<Uint8Array> | undefined;
     controller.signal.addEventListener(
       "abort",
       () => {
-        this.ctx.waitUntil(
-          Promise.allSettled([reader?.cancel(controller.signal.reason)]).then(
-            () => finish(0, null),
-          ),
-        );
+        const reason = controller.signal.reason;
+        downstream?.error(reason);
+        void reader?.cancel(reason).catch(() => {
+          // SILENT: the downstream already has the abort reason.
+        });
+        this.ctx.waitUntil(finish(0, null));
       },
       { once: true },
     );
@@ -613,29 +563,26 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
             });
       if (!(response instanceof Response))
         throw new Error("AI Gateway returned no raw Response");
+      controller.signal.throwIfAborted();
       // A stream can still end in a funding refusal after 2xx headers, so its
       // hold settles when it ends; any other 2xx is a complete answer.
       const streamed =
         response.ok &&
         source !== undefined &&
-        !!response.body &&
-        !!response.headers.get("content-type")?.includes("text/event-stream");
+        isGatewayEventStream(response, query.stream === true);
       if (source && response.ok && !streamed)
         await settleFunding(response.status);
       if (
         source &&
-        (credit ? [400, 402, 429] : PAID_REFUSAL_STATUSES).includes(
+        !response.ok &&
+        fundingRefusalStatus(
           response.status,
+          AI_FUNDING_SOURCES[source].funding,
         )
       ) {
-        const text = await response.text();
+        const text = await readFundingErrorBody(response);
+        controller.signal.throwIfAborted();
         await settleFunding(response.status, text);
-        await finish(response.status, response.headers.get("retry-after"));
-        return new Response(text, {
-          status: response.status,
-          statusText: response.statusText,
-          headers: response.headers,
-        });
       }
       if (response.status === 429 || !response.body) {
         await finish(response.status, response.headers.get("retry-after"));
@@ -645,12 +592,13 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
       reader = upstreamReader;
       const decoder = new TextDecoder();
       let tail = "";
+      let truncated = false;
       // Only a stream that ends settles its hold; an abort or read failure
       // leaves it as it was.
       const settleStream = async () => {
         // A cancelled read can resolve as done; it is not a clean end.
         if (!streamed || controller.signal.aborted) return;
-        const error = terminalStreamError(tail + decoder.decode());
+        const error = terminalStreamError(tail + decoder.decode(), truncated);
         if (error === undefined) return;
         try {
           await settleFunding(error === null ? 200 : undefined, error ?? "");
@@ -662,32 +610,35 @@ export class AiGatewayEgressDurableObject extends SqlDurableObject {
         }
       };
       const body = new ReadableStream<Uint8Array>({
+        start(stream) {
+          downstream = stream;
+        },
         async pull(stream) {
           try {
             const next = await upstreamReader.read();
+            controller.signal.throwIfAborted();
             if (next.done) {
               await settleStream();
+              controller.signal.throwIfAborted();
               await finish(response.status, null);
               stream.close();
             } else {
-              if (streamed)
-                tail = (
-                  tail + decoder.decode(next.value, { stream: true })
-                ).slice(-STREAM_TAIL_CHARS);
+              if (streamed) {
+                const text =
+                  tail + decoder.decode(next.value, { stream: true });
+                truncated ||= text.length > STREAM_TAIL_CHARS;
+                tail = text.slice(-STREAM_TAIL_CHARS);
+              }
               stream.enqueue(next.value);
             }
           } catch (error) {
-            await finish(response.status, null);
+            await finish(0, null);
             stream.error(error);
           }
         },
-        async cancel(reason) {
+        cancel(reason) {
           controller.abort(reason);
-          try {
-            await upstreamReader.cancel(reason);
-          } finally {
-            await finish(response.status, null);
-          }
+          return finish(0, null);
         },
       });
       return new Response(body, {

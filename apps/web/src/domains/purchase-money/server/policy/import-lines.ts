@@ -6,7 +6,10 @@ import type {
 } from "@cubby/schemas/purchase-import";
 import { cents } from "@cubby/schemas/values/money";
 
-import { completePaymentMatches } from "~/domains/purchase-money/server/policy/payment-match";
+import {
+  completeAssignment,
+  completePaymentMatches,
+} from "~/domains/purchase-money/server/policy/payment-match";
 import { normalizeEvidenceText } from "~/lib/evidence-text";
 
 /** Payment descriptions and timestamp spelling do not change exact settlement facts. */
@@ -174,15 +177,14 @@ export const decideLineWrite = (
         ),
       )
   ) {
-    const unused = [...extracted];
-    for (const row of existing) {
-      const match = unused.findIndex((line) =>
-        importedLineMatchesExpense(row, line, valuation),
-      );
-      if (match < 0) return { kind: "conflict", reason: "duplicate_lines" };
-      unused.splice(match, 1);
-    }
-    return { kind: "no_op" };
+    const eligible = existing.map((row) =>
+      extracted.flatMap((line, index) =>
+        importedLineMatchesExpense(row, line, valuation) ? [index] : [],
+      ),
+    );
+    return completeAssignment(eligible)
+      ? { kind: "no_op" }
+      : { kind: "conflict", reason: "duplicate_lines" };
   }
 
   const [aggregate] = existing;

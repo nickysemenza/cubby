@@ -23,8 +23,10 @@ export interface PanelDrillEntry {
   onNext?: () => void;
 }
 
+type PanelDrillLevel = PanelDrillEntry & { levelKey: string };
+
 export interface PanelDrillController {
-  readonly stack: readonly PanelDrillEntry[];
+  readonly stack: readonly PanelDrillLevel[];
   readonly current: PanelDrillEntry | null;
   push: (entry: PanelDrillEntry) => void;
   /** One level back. */
@@ -43,14 +45,16 @@ export function usePanelDrill(): PanelDrillController | null {
 
 /** The levels a surface stacks above its root. */
 export function usePanelDrillState(): PanelDrillController {
-  const [stack, setStack] = useState<PanelDrillEntry[]>([]);
+  const [stack, setStack] = useState<PanelDrillLevel[]>([]);
   const push = useCallback((entry: PanelDrillEntry) => {
     setStack((previous) => {
       const top = previous.at(-1);
       if (top?.key === entry.key) {
-        return [...previous.slice(0, -1), entry];
+        return [...previous.slice(0, -1), { ...entry, levelKey: top.levelKey }];
       }
-      return [...previous, entry];
+      // The same record can appear at multiple levels when drilling a cycle.
+      const levelKey = (top?.levelKey ?? "") + JSON.stringify(entry.key);
+      return [...previous, { ...entry, levelKey }];
     });
   }, []);
   const pop = useCallback(() => {

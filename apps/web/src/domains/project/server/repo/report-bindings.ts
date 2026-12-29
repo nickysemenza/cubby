@@ -15,6 +15,7 @@ import {
   projectAnalytics,
   projectRateEstimatedSpend,
   projectSpend,
+  projectUnpricedShareIds,
 } from "~/domains/project/server/repo/report-project-dependencies";
 import type { Database } from "~/server/db";
 import { reportDependency } from "~/server/generic/entity-report/repo/dependency";
@@ -52,6 +53,9 @@ export const reportBindings = {
         analytics.summary,
         analytics.byProject,
         rateEstimated,
+        analytics.summary.unpricedCount > 0
+          ? await execution.read(projectUnpricedShareIds)
+          : undefined,
       ),
     );
   }),

@@ -5,11 +5,13 @@ import {
   runStatus,
   STEP_RUN_PURPOSES,
 } from "@cubby/schemas/run-fields";
+import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import {
   and,
   count,
   eq,
   inArray,
+  isNotNull,
   isNull,
   lt,
   notExists,
@@ -29,9 +31,11 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { run } from "~/server/db/schema";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
-  enqueueBackgroundJob,
+  enqueueBackgroundJobs,
+  type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 
 export {
@@ -101,15 +105,15 @@ export async function pendingFundingResumeAt(
   return epoch === null || epoch === undefined ? null : new Date(Number(epoch));
 }
 
-/** Release funded discovery through its existing Pass and mailbox admission. */
-const fundingPausedDiscovery = (db: Database, now: Date) => {
+const log = createLogger("funding-discovery");
+const fundingReleasedAt = sql`${run.progress}->>'fundingReleasedAt'`;
+
+const fundingPausedDiscovery = (db: Database) => {
   const successor = alias(run, "funding_successor");
   return and(
     eq(run.purpose, "mail_discovery"),
     eq(run.status, "paused_auth"),
     eq(run.failureCode, "execution_limit"),
-    isNull(sql`${run.progress}->>'fundingReleasedAt'`),
-    lt(run.updatedAt, now),
     notDeleted(run),
     isNull(run.retiredAt),
     notExists(
@@ -121,14 +125,73 @@ const fundingPausedDiscovery = (db: Database, now: Date) => {
   );
 };
 
+const unreleasedFundingDiscovery = (db: Database, now: Date) =>
+  and(
+    fundingPausedDiscovery(db),
+    isNull(fundingReleasedAt),
+    lt(run.updatedAt, now),
+  );
+
 export async function countFundingPausedDiscovery(db: Database, now: Date) {
   const [row] = await unwrapDb(db)
     .select({ n: count() })
     .from(run)
-    .where(fundingPausedDiscovery(db, now));
+    .where(unreleasedFundingDiscovery(db, now));
   return row?.n ?? 0;
 }
 
+async function sendFundingBatch(messages: BackgroundJobMessage[]) {
+  try {
+    return await enqueueBackgroundJobs(messages);
+  } catch (error) {
+    log.warn("Funding release enqueue failed", {
+      runs: messages.length,
+      error: getErrorMessage(error),
+    });
+    return null;
+  }
+}
+
+async function enqueueReleasedFundingDiscovery(rows: { id: string }[]) {
+  let accepted = 0;
+  for (let offset = 0; offset < rows.length; offset += 100) {
+    const messages = rows
+      .slice(offset, offset + 100)
+      .map(({ id }): BackgroundJobMessage => ({
+        version: BACKGROUND_JOB_MESSAGE_VERSION,
+        kind: "run_step",
+        runId: id,
+        purpose: "mail_discovery",
+        reason: "funding_ready",
+      }));
+    const sent = await sendFundingBatch(messages);
+    if (sent === false) {
+      log.warn("Funding release queue unavailable", { runs: rows.length });
+      break;
+    }
+    if (sent) {
+      accepted += messages.length;
+    } else if (messages.length > 1) {
+      // A rejected send may have reached the queue. Redelivery is fenced by
+      // discovery admission; continue past the failing Run to send its peers.
+      for (const message of messages) {
+        if (await sendFundingBatch([message])) accepted++;
+      }
+    }
+  }
+  return accepted;
+}
+
+/** Retry committed releases until the Run leaves its funding pause. */
+export async function retryReleasedFundingDiscovery(db: Database) {
+  const rows = await unwrapDb(db)
+    .select({ id: run.id })
+    .from(run)
+    .where(and(fundingPausedDiscovery(db), isNotNull(fundingReleasedAt)));
+  return enqueueReleasedFundingDiscovery(rows);
+}
+
+/** Release funded discovery through its existing Pass and mailbox admission. */
 export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
   const released = await unwrapDb(db)
     .update(run)
@@ -136,23 +199,13 @@ export async function releaseFundingPausedDiscovery(db: Database, now: Date) {
       progress: sql`coalesce(${run.progress}, '{}'::jsonb) || jsonb_build_object('fundingReleasedAt', ${now.toISOString()}::text)`,
       updatedAt: now,
     })
-    .where(fundingPausedDiscovery(db, now))
+    .where(unreleasedFundingDiscovery(db, now))
     .returning({
       id: run.id,
     });
   if (released.length > 0) {
     await runAfterCommit(db, async () => {
-      await Promise.allSettled(
-        released.map((row) =>
-          enqueueBackgroundJob({
-            version: BACKGROUND_JOB_MESSAGE_VERSION,
-            kind: "run_step",
-            runId: row.id,
-            purpose: "mail_discovery",
-            reason: "funding_ready",
-          }),
-        ),
-      );
+      await enqueueReleasedFundingDiscovery(released);
     });
   }
   return released.length;

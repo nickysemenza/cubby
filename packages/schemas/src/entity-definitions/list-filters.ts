@@ -662,6 +662,11 @@ export function encodeFilters(
   for (const spec of canonical) {
     if (folded.has(filterUrlKey(spec))) continue;
     const raw = get(spec.columnId);
+    if (spec.kind === "text") {
+      const value = single(raw);
+      params[filterUrlKey(spec)] = value ? joinFilterList([value]) : undefined;
+      continue;
+    }
     const all = Array.isArray(raw) ? raw : raw ? [raw] : [];
     const subtree = includesSubtree(all, spec.subtreeDefault !== false);
     const { included, excluded } = splitExcluded(

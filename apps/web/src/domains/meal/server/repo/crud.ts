@@ -47,7 +47,6 @@ import {
   associateUploadedImages,
   galleryBinding,
   insertAndReturn,
-  updateAndReturn,
   updateLiveAndReturn,
 } from "~/server/db/helpers/crud";
 import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-totals";
@@ -377,7 +376,12 @@ export const getUpcomingMealSummary = async (
           and(gte(meal.date, from), lte(meal.date, to), notDeleted(meal)),
         ),
     },
-    orderBy: (m, { asc }) => [asc(m.date), asc(m.sortOrder), asc(m.createdAt)],
+    orderBy: (m, { asc }) => [
+      asc(m.date),
+      asc(m.sortOrder),
+      asc(m.createdAt),
+      asc(m.id),
+    ],
     limit,
     columns: {
       shortcode: true,
@@ -678,32 +682,29 @@ const updateMealRecipe = async (
           ? null
           : data.cookNote;
     }
-    if (data.decisions !== undefined) {
-      if (data.expectedBatch || hasRecipeProductChoices(data.decisions)) {
-        const [current] = await tx
-          .select({
-            recipeId: mealRecipe.recipeId,
-            scale: mealRecipe.scale,
-            decisions: mealRecipe.decisions,
-          })
-          .from(mealRecipe)
-          .where(and(eq(mealRecipe.id, id), notDeleted(mealRecipe)))
-          .for("update");
-        if (!current)
-          throw createAppError(
-            "MEAL_RECIPE_NOT_FOUND",
-            "Meal recipe not found",
-          );
-        if (
-          data.expectedBatch &&
-          (current.scale !== data.expectedBatch.scale ||
-            !isEqual(current.decisions ?? {}, data.expectedBatch.decisions))
-        ) {
-          throw createAppError(
-            "CONSTRAINT_VIOLATION",
-            "This batch changed. Reopen it to review the latest choices before saving.",
-          );
-        }
+    if (data.expectedBatch || hasRecipeProductChoices(data.decisions)) {
+      const [current] = await tx
+        .select({
+          recipeId: mealRecipe.recipeId,
+          scale: mealRecipe.scale,
+          decisions: mealRecipe.decisions,
+        })
+        .from(mealRecipe)
+        .where(and(eq(mealRecipe.id, id), notDeleted(mealRecipe)))
+        .for("update");
+      if (!current)
+        throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
+      if (
+        data.expectedBatch &&
+        (current.scale !== data.expectedBatch.scale ||
+          !isEqual(current.decisions ?? {}, data.expectedBatch.decisions))
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This batch changed. Reopen it to review the latest choices before saving.",
+        );
+      }
+      if (data.decisions !== undefined) {
         await validateRecipeProductChoices(tx, [
           {
             recipeId: current.recipeId,
@@ -712,11 +713,26 @@ const updateMealRecipe = async (
           },
         ]);
       }
+    }
+    if (data.decisions !== undefined) {
       // Stored totals are unscaled, so only a decisions change invalidates them.
       recipePatch.decisions = data.decisions;
       Object.assign(recipePatch, decisionTotalsColumnsFor(data.decisions));
     }
-    await updateAndReturn(tx, mealRecipe, recipePatch, eq(mealRecipe.id, id));
+    const liveOccurrence = and(eq(mealRecipe.id, id), notDeleted(mealRecipe));
+    const [updated] = Object.keys(recipePatch).length
+      ? await tx
+          .update(mealRecipe)
+          .set(recipePatch)
+          .where(liveOccurrence)
+          .returning({ id: mealRecipe.id })
+      : await tx
+          .select({ id: mealRecipe.id })
+          .from(mealRecipe)
+          .where(liveOccurrence)
+          .for("update");
+    if (!updated)
+      throw createAppError("MEAL_RECIPE_NOT_FOUND", "Meal recipe not found");
     if (decisionTotalsNeedDrain(data.decisions))
       await requestDerivedCatchUp(tx);
     await logAuditEntry(tx, actor, {

@@ -21,6 +21,7 @@ import { entityMutation } from "~/integrations/tanstack-query/generated/domains/
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { PersonAvatar } from "~/ui/domain/person-avatar";
 import { CheckIcon } from "~/ui/icons/check.gen";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Spinner } from "~/ui/primitives/spinner";
 import { Row } from "~/ui/surfaces/row";
 
@@ -41,13 +42,6 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
     useState<LedgerPartyShortcode | null>(null);
   const productCode = parseShortcodeFor("product", productId);
 
-  const itemsQuery = useQuery(
-    entityListFor("wishlistItem").queryOptions({
-      filters: { productId: [productCode] },
-      pagination: { pageIndex: 0, pageSize: 20 },
-    }),
-  );
-
   const partiesQuery = useQuery(
     entityListFor("ledgerParty").queryOptions({
       filters: {},
@@ -55,10 +49,33 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
     }),
   );
 
+  const parties: PartyOption[] = (partiesQuery.data?.items ?? [])
+    .filter((party) => party.kind === "member" || party.kind === "household")
+    .sort((a, b) => {
+      if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    })
+    .map((party) => ({
+      id: party.id,
+      name: party.name,
+      kind: party.kind,
+    }));
+
+  const itemsQuery = useQuery({
+    ...entityListFor("wishlistItem").queryOptions({
+      filters: {
+        productId: [productCode],
+        ledgerPartyId: parties.map((party) => party.id),
+      },
+      pagination: { pageIndex: 0, pageSize: 50 },
+    }),
+    enabled: parties.length > 0,
+  });
+
   const mutate = useMutation({
     ...entityMutation.mutate.forEntity("wishlistItem").mutationOptions(),
     onSuccess: () => {
-      void invalidateOperationTags(queryClient, rippleFor(["wishlistItem"]));
+      return invalidateOperationTags(queryClient, rippleFor(["wishlistItem"]));
     },
   });
 
@@ -73,20 +90,9 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
     });
   }
 
-  const parties: PartyOption[] = (partiesQuery.data?.items ?? [])
-    .filter((party) => party.kind === "member" || party.kind === "household")
-    .sort((a, b) => {
-      if (a.kind !== b.kind) return a.kind === "member" ? -1 : 1;
-      return a.name.localeCompare(b.name);
-    })
-    .map((party) => ({
-      id: party.id,
-      name: party.name,
-      kind: party.kind,
-    }));
-
   const toggleParty = async (party: PartyOption) => {
-    if (pendingPartyId) return;
+    if (pendingPartyId || !itemsQuery.isSuccess || itemsQuery.isFetching)
+      return;
     setPendingPartyId(party.id);
     const existing = savedByParty.get(party.id);
     try {
@@ -131,7 +137,12 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
           View all
         </Link>
       </div>
-      {partiesQuery.isLoading ? (
+      {itemsQuery.isError ? (
+        <QueryError query={itemsQuery} title="Wishlist memberships" />
+      ) : partiesQuery.isError ? (
+        <QueryError query={partiesQuery} title="Wishlist members" />
+      ) : (parties.length > 0 && itemsQuery.isPending) ||
+        partiesQuery.isPending ? (
         <div className="flex items-center justify-center py-2 text-xs text-muted-foreground">
           <Spinner className="size-3.5" />
         </div>
@@ -148,7 +159,7 @@ export function ProductWishlistToggle({ productId }: { productId: string }) {
               <button
                 key={party.id}
                 type="button"
-                disabled={pendingPartyId !== null}
+                disabled={pendingPartyId !== null || itemsQuery.isFetching}
                 onClick={() => {
                   void toggleParty(party);
                 }}

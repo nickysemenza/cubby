@@ -276,10 +276,8 @@ describe("PortionSheet", () => {
       });
       fireEvent.click(screen.getByRole("button", { name: "Save portions" }));
       await waitFor(() => expect(requests).toHaveLength(1));
-      expect(requests[0]).toMatchObject({
+      expect(requests[0]).toEqual({
         mealRecipeId: source.mealRecipeId,
-        estimatedYieldGrams: 600,
-        actualYieldGrams: 500,
         changes: [],
       });
     } finally {
@@ -307,8 +305,6 @@ describe("PortionSheet", () => {
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
         mealRecipeId: source.mealRecipeId,
-        estimatedYieldGrams: 600,
-        actualYieldGrams: 500,
         changes: [
           {
             action: "remove",
@@ -318,6 +314,52 @@ describe("PortionSheet", () => {
         ],
       }),
     );
+  });
+
+  it("keeps portions and yield added while the editor was open", () => {
+    const onSave = vi.fn();
+    const makeSheet = (batch: typeof source) => (
+      <PortionSheet
+        source={batch}
+        currentMealId={source.sourceMeal.id}
+        targetMeals={targetMeals}
+        eaters={eaters}
+        open
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+      />
+    );
+    const view = render(makeSheet(source));
+    const existing = source.portions[0]!;
+    view.rerender(
+      makeSheet({
+        ...source,
+        estimatedYieldGrams: 800,
+        actualYieldGrams: 700,
+        portions: [
+          ...source.portions,
+          {
+            ...existing,
+            eater: {
+              ...existing.eater,
+              id: testShortcode("ledgerParty", "LPY-9Z6M"),
+            },
+          },
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Remove person 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save portions" }));
+    expect(onSave).toHaveBeenCalledWith({
+      mealRecipeId: source.mealRecipeId,
+      changes: [
+        {
+          action: "remove",
+          mealId: existing.targetMeal.id,
+          ledgerPartyId: existing.eater.id,
+        },
+      ],
+    });
   });
 
   it("saves only an edited portion and records it directly", () => {

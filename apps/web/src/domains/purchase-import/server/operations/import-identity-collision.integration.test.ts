@@ -310,12 +310,14 @@ describe("purchase import identifier collisions", () => {
     const lock = vi
       .spyOn(identifierParents, "lockProductIdentifierParents")
       .mockImplementation(async (...args) => {
-        await lockParents(...args);
+        const locked = await lockParents(...args);
         if (!importOwnsIdentity) {
           importOwnsIdentity = true;
           await releaseImport.promise;
         }
+        return locked;
       });
+    let outcomes: PromiseSettledResult<unknown>[];
     try {
       imported = second.commit();
       imported.catch(() => undefined);
@@ -357,12 +359,13 @@ describe("purchase import identifier collisions", () => {
     } finally {
       releaseImport.resolve();
       try {
-        if (imported) await imported;
-        if (changed) await changed;
+        outcomes = await Promise.allSettled([imported, changed]);
       } finally {
         lock.mockRestore();
       }
     }
+    for (const outcome of outcomes)
+      if (outcome.status === "rejected") throw outcome.reason;
     expect(
       await getDb(ctx.db).select(dollarExpenseColumns()).from(expense),
     ).toEqual(beforeExpenses);
@@ -559,8 +562,10 @@ describe("purchase import identifier collisions", () => {
       .where(eq(vendorTable.id, globex.id));
     expect(learned?.aliases).toEqual([]);
     const [booked] = await getDb(ctx.db)
-      .select({ vendorId: purchase.vendorId })
-      .from(purchase);
+      .select({ vendorId: purchase.vendorId, vendor: vendorTable.name })
+      .from(purchase)
+      .innerJoin(vendorTable, eq(vendorTable.id, purchase.vendorId));
+    expect(booked?.vendor).toBe(seller.name);
     expect(booked?.vendorId).not.toBe(globex.id);
 
     const acme = await insertWithShortcode(ctx.db, "vendor", {

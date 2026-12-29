@@ -19,11 +19,19 @@ export function isoPublicationDate(
   fdcId: number,
 ): string | null {
   if (value === "") return null;
-  if (/^\d{4}-\d{2}-\d{2}$/u.test(value)) return value;
   const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/u.exec(value);
-  if (us) {
-    const [, month = "", day = "", year = ""] = us;
-    return `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`;
+  const [, month = "", day = "", year = ""] = us ?? [];
+  const iso = us
+    ? `${year}-${month.padStart(2, "0")}-${day.padStart(2, "0")}`
+    : value;
+  if (/^\d{4}-\d{2}-\d{2}$/u.test(iso)) {
+    const date = new Date(`${iso}T00:00:00Z`);
+    if (
+      Number.isFinite(date.getTime()) &&
+      date.toISOString().slice(0, 10) === iso
+    ) {
+      return iso;
+    }
   }
   throw new Error(`fdc_id ${fdcId}: unreadable publication_date "${value}"`);
 }

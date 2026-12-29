@@ -7,6 +7,8 @@ import { useEffect, useEffectEvent, useRef } from "react";
 import { toast } from "sonner";
 
 import { meal as mealOperations } from "~/integrations/tanstack-query/generated/domains/meal.gen";
+import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -47,11 +49,11 @@ export function RecipeFoodDialog({
           (preparation) => preparation.mealRecipeId,
         ) ?? [],
       );
-      const added = updated.recipes.find(
+      const added = updated.recipes.filter(
         (recipe) =>
           recipe.recipeId === variables.recipeId && !existingIds.has(recipe.id),
       );
-      if (!added) {
+      if (added.length !== 1 || !added[0]) {
         toast.error(
           "The recipe was added, but its portion editor could not open.",
         );
@@ -60,7 +62,7 @@ export function RecipeFoodDialog({
         return;
       }
       await controller.refetchPreparations();
-      controller.openCurrentPreparation(added.id);
+      controller.openCurrentPreparation(added[0].id);
       invalidate();
     },
     onError: (error) => {
@@ -68,7 +70,7 @@ export function RecipeFoodDialog({
       onClose();
     },
   });
-  const preparationsReady = controller.view != null;
+  const preparationsReady = controller.view != null && !controller.loadError;
   const beginRecipe = useEffectEvent((selectedRecipeId: RecipeShortcode) => {
     if (!preparationsReady || attemptedRecipe.current === selectedRecipeId)
       return;
@@ -103,7 +105,19 @@ export function RecipeFoodDialog({
         title="Add recipe portions"
         description="Adding the recipe to this meal before recording who had how much."
       >
-        <LoadingLine align="center" label="Preparing portion editor…" />
+        {controller.loadError ||
+        (!addRecipe.isPending && controller.openMealRecipeId != null) ? (
+          <>
+            <Description role="alert">
+              Could not open the portion editor.
+            </Description>
+            <Button onClick={() => void controller.refetchPreparations()}>
+              Retry
+            </Button>
+          </>
+        ) : (
+          <LoadingLine align="center" label="Preparing portion editor…" />
+        )}
       </Overlay>
       {controller.selectedPreparation ? (
         <PortionSheet

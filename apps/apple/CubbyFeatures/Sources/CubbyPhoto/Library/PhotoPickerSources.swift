@@ -29,6 +29,7 @@ package final class CameraPhotoPreparation {
     ) async throws -> PhotoSelectionItem {
         pendingData = data
         let selection = try await prepare(data)
+        try Task.checkCancellation()
         pendingData = nil
         return selection
     }

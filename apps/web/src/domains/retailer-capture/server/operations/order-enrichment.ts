@@ -5,6 +5,7 @@ import {
   type ProductId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import { wholeCentToMinor } from "@cubby/schemas/values/money";
 import { and, eq, inArray, isNull } from "drizzle-orm";
 
 import type { BrowserExtractedOrder } from "~/server/ai/policy/prompts/browser-clip";
@@ -24,7 +25,15 @@ import { listingSkuConflict } from "../repo/product-evidence";
 import { recordedPayments } from "../repo/recorded-payments";
 import { titlesMatch, type ClipPurchase } from "./clip-handler";
 
-const centsOf = (value: number) => BigInt(Math.round(value * 100));
+function matchesPrintedAmount(amount: number, cost: bigint | null) {
+  try {
+    const cents = wholeCentToMinor(amount);
+    return cost === null || cents === cost;
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return false;
+  }
+}
 
 type PrintedRow = Pick<BrowserLineEvidence, "title" | "amount">;
 type BookedLine = { name: string; cost: bigint | null };
@@ -32,9 +41,7 @@ type BookedLine = { name: string; cost: bigint | null };
 /** Whether a row prints this line's title, and its amount when both have one. */
 export const isPrintedAs = (row: PrintedRow, line: BookedLine) =>
   titlesMatch(row.title, line.name) &&
-  (row.amount === undefined ||
-    line.cost === null ||
-    centsOf(row.amount) === line.cost);
+  (row.amount === undefined || matchesPrintedAmount(row.amount, line.cost));
 
 /**
  * Pair submitted rows with the Purchase's existing item lines one to one: a
@@ -85,7 +92,6 @@ export async function isRecordedInFull(
     db,
     parseEntityId("purchase", purchase.id),
   );
-  const total = centsOf(order.total ?? 0);
   const card = order.payments[0]?.cardLastFour;
   return (
     order.lines.every((line) => line.amount !== null) &&
@@ -94,8 +100,9 @@ export async function isRecordedInFull(
     pairLines(rows, lines).pairs.size === lines.length &&
     more.length === 0 &&
     paid?.status === "posted" &&
-    paid.amountMinor === total &&
-    paid.chargeMinor === total &&
+    paid.amountMinor !== null &&
+    paid.chargeMinor === paid.amountMinor &&
+    matchesPrintedAmount(order.total ?? 0, paid.amountMinor) &&
     (!card || !paid.known.length || paid.known.includes(card))
   );
 }

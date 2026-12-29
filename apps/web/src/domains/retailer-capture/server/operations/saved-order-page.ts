@@ -5,6 +5,7 @@ import type {
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
 import {
   BROWSER_COMMAND_MAX_IMAGES,
+  BROWSER_COMMAND_MAX_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
 import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
@@ -92,7 +93,8 @@ function boundedTables(tables: NonNullable<BrowserClipInput["tables"]>) {
   const isWhole =
     tables.length <= MAX_TABLES &&
     tables.every(
-      ({ rows }) =>
+      ({ caption, rows }) =>
+        (caption === undefined || caption.length <= 200) &&
         rows.length <= MAX_ROWS &&
         rows.every((row) => row.every((cell) => cell.length <= MAX_CELL)),
     );
@@ -113,13 +115,24 @@ export async function savedOrderPage(
   const { hostname, origin } = new URL(input.pageUrl);
   const store = runSite(hostname) ?? hostname;
   const blocks = input.evidenceDoc?.blocks ?? [];
-  const shown = wordsOf(input.compactText ?? "");
-  const isShown = (block: { text: string }) =>
-    shown.includes(wordsOf(block.text));
   const seen = blocks.filter((block) => !block.collapsed);
-  // Rows the text does not hold follow it, so nothing the page shows is lost.
-  const missing = seen.filter((block) => !isShown(block));
-  const visible = [...seen.filter(isShown), ...missing];
+  const compact = input.compactText ?? "";
+  const located = placesOf(compact, seen);
+  // A row visible only as the middle of another line has no reliable place.
+  // For rows with real places, count occurrences rather than reusing one.
+  const shown = wordsOf(compact);
+  const foundText = new Set(
+    seen
+      .filter((block) => located.has(block.id))
+      .map((block) => wordsOf(block.text)),
+  );
+  const missing = seen.filter((block) => {
+    if (located.has(block.id)) return false;
+    const words = wordsOf(block.text);
+    return !shown.includes(words) || foundText.has(words);
+  });
+  const omitted = new Set(missing.map(({ id }) => id));
+  const visible = [...seen.filter(({ id }) => !omitted.has(id)), ...missing];
   const full = [input.compactText, ...missing.map(({ text }) => text)]
     .filter(Boolean)
     .join(`\n${BREAK}\n`);
@@ -128,7 +141,7 @@ export async function savedOrderPage(
     ? full
     : full.slice(
         0,
-        full.lastIndexOf("\n", BROWSER_COMMAND_MAX_TEXT_CHARS) + 1 ||
+        full.lastIndexOf("\n", BROWSER_COMMAND_MAX_TEXT_CHARS - 1) + 1 ||
           BROWSER_COMMAND_MAX_TEXT_CHARS,
       );
   const tables = boundedTables(input.tables ?? []);
@@ -144,7 +157,7 @@ export async function savedOrderPage(
         ? [{ id: link.id, link, href: url.href }]
         : [];
     })
-    .slice(0, 80);
+    .slice(0, BROWSER_COMMAND_MAX_LINKS);
   // An upload the clip attaches itself is not the Run's.
   const attached = new Set<string>(input.stagedMediaKeys ?? []);
   const images = byRow(input.evidenceDoc?.images ?? [])

@@ -1,3 +1,4 @@
+import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
@@ -30,6 +31,7 @@ struct DiaryEntryReviewSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var manualDraft: DiaryEntryReviewManualDraft
+    @State private var refreshedManualFood: MealNutritionFoodManual?
     @State private var relinkDraft = DiaryEntryReviewRelinkDraft()
     @State private var keeperID: String?
     @State private var review: Review?
@@ -86,7 +88,8 @@ struct DiaryEntryReviewSheet: View {
     @ViewBuilder private var editorSections: some View {
         switch mode {
         case .edit:
-            if let entry = entries.first, case .manual(let food) = entry.food {
+            if let entry = entries.first, case .manual(let original) = entry.food {
+                let food = refreshedManualFood ?? original
                 Section("Selected entry") {
                     entryLabel(entry)
                     DiaryEntryReviewEvidence(evidence: food.evidence.valueIfPresent ?? nil)
@@ -174,8 +177,8 @@ struct DiaryEntryReviewSheet: View {
     @ViewBuilder private func reviewSections(_ review: Review) -> some View {
         switch review {
         case .edit(let input):
-            if let entry = entries.first, case .manual(let food) = entry.food {
-                DiaryEntryReviewManualSummary(original: food, edited: input)
+            if let entry = entries.first, case .manual(let original) = entry.food {
+                DiaryEntryReviewManualSummary(original: refreshedManualFood ?? original, edited: input)
             }
             Section {
                 Button("Save this entry") { startApply(review) }
@@ -266,7 +269,7 @@ struct DiaryEntryReviewSheet: View {
     }
 
     private func startApply(_ review: Review) {
-        guard !isWorking, !model.isMutating else { return }
+        guard !isWorking, !model.isMutating, !manualNeedsRefresh else { return }
         if case .entryChange(_, let preview) = review, !DiaryEntryReviewPreview.canApply(preview) { return }
         message = nil
         isWorking = true
@@ -299,12 +302,37 @@ struct DiaryEntryReviewSheet: View {
                 if let apiError = error as? CubbyAPIError,
                     apiError.status == 409 || apiError.detail?.code == "RECORD_WORK_STALE"
                 {
-                    message = "The diary or catalog changed after review. Preview again before confirming."
+                    if case .edit = review {
+                        await refreshManualEdit()
+                    } else {
+                        message = "The diary or catalog changed. Preview again before confirming."
+                    }
                 } else {
                     message = error.userMessage
                 }
             }
         }
+    }
+
+    private func refreshManualEdit() async {
+        manualNeedsRefresh = true
+        message = "This entry changed. Reopen it from the diary to edit the latest values."
+        await model.load()
+        guard model.summaryLoad.failure == nil,
+            let entry = entries.first, case .manual(let original) = entry.food,
+            let food = model.summary?.people.first(where: { $0.id == entry.personID })?.foods.first(
+                where: { $0.foodEntryID == original.id }),
+            case .manual(let current) = food
+        else { return }
+        let base = refreshedManualFood ?? original
+        // Keep the draft only when the refreshed entry still has the values it was edited against.
+        guard current.revision != nil, current.revision != base.revision, current.meal.id == base.meal.id,
+            current.name == base.name, current.amount == base.amount, current.nutrients == base.nutrients,
+            current.isEstimate == base.isEstimate, current.usda == base.usda
+        else { return }
+        refreshedManualFood = current
+        manualNeedsRefresh = false
+        message = "The diary was refreshed. Review your edits again before saving."
     }
 
 }

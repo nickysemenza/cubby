@@ -190,33 +190,42 @@ package final class PhotoCommitCoordinator {
         let handOff = HandOff(
             manifest: manifest, photoIDs: photoIDs, pendingLocalIDs: pendingLocalIDs, onReturned: onReturned,
             onConfirmed: onConfirmed)
-        guard let appModel, !photoIDs.isEmpty else {
-            returnPhotos(photoIDs, of: handOff)
+        guard let appModel, appModel.canContinuePhotoImports, !photoIDs.isEmpty else {
+            removePendingLocalPhotos(photoIDs, of: handOff)
             return
         }
+        let session = appModel.sessionGeneration
         uploads.append(Upload(id: uploadID, title: title, photoIDs: Array(photoIDs), progress: nil))
         let client = appModel.client
         let sink: @MainActor (PhotoImportTransactionProgress) -> Void = { [weak self] progress in
             self?.report(progress, for: uploadID)
         }
         let task = Task { [weak self] in
+            var acquired = false
             do {
                 let pending = try await manifest.makePendingCommit(photoIDs: photoIDs, client: client) {
                     progress in
                     Task { @MainActor in sink(progress) }
                 }
+                acquired = true
                 try Task.checkCancellation()
-                guard let self else { return }
-                self.finishStaging(uploadID)
-                let jobID = self.queue.enqueue(work(pending.payload), title: title, files: pending.files)
+                guard let self, self.appModel?.sessionGeneration == session,
+                    self.staging[uploadID] != nil
+                else { throw CancellationError() }
+                let jobID = try self.queue.enqueuePersisted(
+                    work(pending.payload), title: title, files: pending.files)
                 self.handOffs[jobID] = handOff
-            } catch {
-                guard let self else { return }
                 self.finishStaging(uploadID)
-                // `makePendingCommit` already unlocked the photos in the manifest on failure; a
-                // cancellation after it returned leaves them handed off, so unlock either way.
-                self.returnPhotos(photoIDs, of: handOff)
-                guard !(error is CancellationError) else { return }
+            } catch {
+                if acquired { manifest.restoreHandedOff(photoIDs) }
+                guard let self, self.appModel?.sessionGeneration == session,
+                    self.staging[uploadID] != nil
+                else { return }
+                self.finishStaging(uploadID)
+                self.removePendingLocalPhotos(photoIDs, of: handOff)
+                let returned = photoIDs.intersection(manifest.pendingPhotoIDs)
+                if !returned.isEmpty { handOff.onReturned?(returned) }
+                guard !error.isCancellation else { return }
                 self.failure = Failure(title: title, message: error.userMessage)
                 Diagnostics.report(error, context: "photos.commit.handOff")
             }
@@ -233,10 +242,14 @@ package final class PhotoCommitCoordinator {
     private func returnPhotos(_ photoIDs: Set<String>, of handOff: HandOff) {
         guard !photoIDs.isEmpty else { return }
         handOff.manifest?.restoreHandedOff(photoIDs)
+        removePendingLocalPhotos(photoIDs, of: handOff)
+        handOff.onReturned?(photoIDs)
+    }
+
+    private func removePendingLocalPhotos(_ photoIDs: Set<String>, of handOff: HandOff) {
         for id in photoIDs {
             if let local = handOff.pendingLocalIDs[id] { appModel?.removePendingLocalPhoto(id: local) }
         }
-        handOff.onReturned?(photoIDs)
     }
 
     private func report(_ progress: PhotoImportTransactionProgress, for id: UUID) {

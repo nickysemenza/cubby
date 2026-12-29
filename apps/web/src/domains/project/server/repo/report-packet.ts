@@ -243,13 +243,22 @@ export async function projectReportPacket(
     jsonSchema(projectReportEstimate),
     "```",
   ];
-  const assemble = (itemizeFrom: number) =>
-    [...before, ...expenseSections(cells, itemizeFrom), ...after].join("\n\n");
-  const fitting = ITEMIZE_FROM.find(
-    (itemizeFrom) => assemble(itemizeFrom).length <= PACKET_LIMIT,
-  );
+  const instructions = after.join("\n\n");
+  let evidence = "";
+  for (const threshold of ITEMIZE_FROM) {
+    evidence = [...before, ...expenseSections(cells, threshold)].join("\n\n");
+    if (evidence.length + 2 + instructions.length <= PACKET_LIMIT)
+      return {
+        projectId: projectCode,
+        markdown: `${evidence}\n\n${instructions}`,
+      };
+  }
+  const notice =
+    "\n\nSome project evidence was omitted to fit the packet limit. Read the underlying records for the remaining evidence.";
+  const budget = PACKET_LIMIT - instructions.length - notice.length - 2;
+  const end = evidence.lastIndexOf("\n", budget);
   return {
     projectId: projectCode,
-    markdown: assemble(fitting ?? ITEMIZE_FROM[ITEMIZE_FROM.length - 1]!),
+    markdown: `${evidence.slice(0, end > 0 ? end : budget)}${notice}\n\n${instructions}`,
   };
 }

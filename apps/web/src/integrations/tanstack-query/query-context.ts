@@ -98,18 +98,24 @@ export const registeredInvalidations: RootMutationSuccessRuntime["registeredInva
 const productionMutationSuccessRuntime: RootMutationSuccessRuntime = {
   registeredInvalidations,
   afterSuccess: async ({ queryClient, result, invalidations }) => {
-    // Retire reads begun before the receipt before publishing confirmed values.
-    await cancelQueriesByTags(queryClient, invalidations);
     try {
+      // Retire reads begun before the receipt before publishing confirmed values.
+      await cancelQueriesByTags(queryClient, invalidations);
       const { mutationReceipt, reconcileMutationReceipt } =
         await loadReceiptReconciliation();
       await reconcileMutationReceipt(queryClient, mutationReceipt(result));
-    } catch {
-      // SILENT: A chunk-load failure must not turn a committed save into a failed
-      // mutation; fall back to invalidating affected reads below.
+    } catch (error) {
+      // SILENT: The write committed. Invalidate affected reads below.
+      console.error(
+        "Could not reconcile the saved mutation with cached data",
+        error,
+      );
     }
     void invalidateOperationTags(queryClient, invalidations, {
       removeInactive: true,
+    }).catch((error: unknown) => {
+      // SILENT: Background refresh cannot change the committed write outcome.
+      console.error("Could not refresh reads after the saved mutation", error);
     });
   },
 };
@@ -236,6 +242,12 @@ export function getContext(
             invalidations,
           });
           completedInvalidations = invalidations;
+        } catch (error) {
+          // SILENT: The mutation has committed. Let the change notification refresh reads.
+          console.error(
+            "Could not update cached reads after the saved mutation",
+            error,
+          );
         } finally {
           finish?.(completedInvalidations ?? EMPTY_INVALIDATION_TAG_SET);
         }

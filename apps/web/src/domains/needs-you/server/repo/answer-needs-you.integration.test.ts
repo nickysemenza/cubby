@@ -1,5 +1,5 @@
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -101,6 +101,72 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     const obs = rows.find((r) => r.id === owner.currentObservationId)!;
     return { account, obs };
   }
+
+  it("refuses a lost close without writing the classification decision", async () => {
+    const q = getDb(ctx.db);
+    const { obs } = await seedAccountAndObs({
+      fingerprint: "syn-ny-close-race",
+      providerTransactionId: "mon-ny-close-race",
+      providerAmount: -20,
+      merchant: "Synthetic Fee",
+      rawDescription: "SYN FEE",
+    });
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `triage:bank:${obs.id}`,
+      kind: "triage_decision",
+      clusterKey: "triage:syn-close-race",
+      prompt: "What kind of transaction is this?",
+      primaryEntity: "sourceTransactionRecord",
+      primaryEntityId: obs.id,
+      primaryShortcode: obs.shortcode,
+      actions: [
+        {
+          id: "kind:fee",
+          label: "Fee",
+          kind: "classify_kind",
+          payload: { kind: "fee" },
+        },
+      ],
+    });
+
+    // Suppress the conditional update so RETURNING is empty, like a dismissal
+    // winning between the read and write.
+    await q.execute(sql`
+      CREATE FUNCTION suppress_synthetic_needs_you_answer() RETURNS trigger
+      LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END; $$;
+    `);
+    await q.execute(sql`
+      CREATE TRIGGER suppress_synthetic_needs_you_answer
+      BEFORE UPDATE ON ${needsYouQuestion}
+      FOR EACH ROW WHEN (NEW.status = 'answered')
+      EXECUTE FUNCTION suppress_synthetic_needs_you_answer();
+    `);
+    try {
+      await expect(
+        answerNeedsYouQuestion(ctx.db, ctx.actor, {
+          questionId: question!.id,
+          actionId: "kind:fee",
+        }),
+      ).rejects.toMatchObject({ reason: "JOB_NOT_FOUND" });
+      expect(
+        await q
+          .select()
+          .from(decision)
+          .where(eq(decision.subject, `bank:${obs.eventId}`)),
+      ).toHaveLength(0);
+    } finally {
+      await q.execute(
+        sql`DROP TRIGGER suppress_synthetic_needs_you_answer ON ${needsYouQuestion}`,
+      );
+      await q.execute(sql`DROP FUNCTION suppress_synthetic_needs_you_answer()`);
+    }
+    await expect(
+      answerNeedsYouQuestion(ctx.db, ctx.actor, {
+        questionId: question!.id,
+        actionId: "kind:fee",
+      }),
+    ).resolves.toMatchObject({ notice: "Classified as fee." });
+  });
 
   it("refuses contradictory-sign classify_kind answers before writing any Decision and keeps the question open", async () => {
     const q = getDb(ctx.db);
@@ -495,11 +561,26 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     ).toHaveLength(0);
 
     // Purchase matches positive effective amount (+120000n) -> accepted and booked positive.
-    const answer = await answerNeedsYouQuestion(ctx.db, ctx.actor, {
-      questionId: question!.id,
-      actionId: "kind:purchase",
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Mortgage Reviewer",
+      kind: "member",
     });
-    expect(answer.notice).toBe("Classified as purchase.");
+    const answer = await answerNeedsYouCluster(
+      ctx.db,
+      ctx.actor,
+      { memberPartyId: member.entityId },
+      {
+        clusterKey: "triage:syn-loan-escrow",
+        questionIds: [question!.id],
+        actionId: "kind:purchase",
+        saveAsStandingRule: true,
+      },
+    );
+    expect(answer).toMatchObject({ applied: 1, skipped: 0 });
+    const [savedRule] = await q
+      .select({ match: standingRule.match })
+      .from(standingRule);
+    expect(savedRule?.match).toMatchObject({ direction: "outflow" });
     // The import books the newer version, using the kind just chosen.
     const [event] = await q
       .select({ currentId: sourceTransactionRecord.currentObservationId })
@@ -516,6 +597,72 @@ describe("answerNeedsYouQuestion and bank triage sign guards", () => {
     expect(bookedLoanTx).toMatchObject({
       kind: "purchase",
       amount: 120_000n,
+    });
+  });
+
+  it("keeps the card and decision pending when a standing rule cannot be saved", async () => {
+    const q = getDb(ctx.db);
+    const { obs } = await seedAccountAndObs({
+      fingerprint: "syn-ny-unusable-rule",
+      providerTransactionId: "mon-ny-unusable-rule",
+      providerAmount: -20,
+      merchant: "123",
+      rawDescription: "123!",
+    });
+    const member = await createRepoEntity(ctx, "ledgerParty", {
+      name: "Synthetic Rule Reviewer",
+      kind: "member",
+    });
+    const question = await upsertNeedsYouQuestion(ctx.db, {
+      dedupeKey: `triage:bank:${obs.id}`,
+      kind: "triage_decision",
+      clusterKey: "triage:syn-unusable-rule",
+      prompt: "What kind of transaction is this?",
+      primaryEntity: "sourceTransactionRecord",
+      primaryEntityId: obs.id,
+      primaryShortcode: obs.shortcode,
+      actions: [
+        {
+          id: "kind:fee",
+          label: "Fee",
+          kind: "classify_kind",
+          payload: { kind: "fee" },
+        },
+      ],
+    });
+    const answer = (saveAsStandingRule: boolean) =>
+      answerNeedsYouCluster(
+        ctx.db,
+        ctx.actor,
+        { memberPartyId: member.entityId },
+        {
+          clusterKey: "triage:syn-unusable-rule",
+          questionIds: [question!.id],
+          actionId: "kind:fee",
+          saveAsStandingRule,
+        },
+      );
+    await expect(answer(true)).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+      message: expect.stringMatching(
+        /usable merchant or statement description/i,
+      ),
+    });
+    const [stored] = await q
+      .select()
+      .from(needsYouQuestion)
+      .where(eq(needsYouQuestion.id, question!.id));
+    expect(stored?.status).toBe("open");
+    expect(await q.select().from(standingRule)).toHaveLength(0);
+    expect(
+      await q
+        .select()
+        .from(decision)
+        .where(eq(decision.subject, `bank:${obs.eventId}`)),
+    ).toHaveLength(0);
+    await expect(answer(false)).resolves.toMatchObject({
+      applied: 1,
+      ruleShortcode: null,
     });
   });
 

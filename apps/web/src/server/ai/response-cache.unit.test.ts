@@ -244,6 +244,24 @@ describe("AI response cache", () => {
     expect(compute).toHaveBeenCalledOnce();
   });
 
+  it("settles waiters for an earlier lease without clearing the new owner", async () => {
+    const batch = new AiResponseCacheBatch(2);
+    const key = "synthetic-cache-key";
+    const firstDone = batch.own(key, "first");
+    const firstWaiter = vi.fn();
+    void batch.waitForOwned(key)?.then(firstWaiter);
+    const secondDone = batch.own(key, "second");
+    const secondOwner = batch.waitForOwned(key);
+
+    firstDone();
+    await Promise.resolve();
+    expect(firstWaiter).toHaveBeenCalledOnce();
+    expect(batch.waitForOwned(key)).toBe(secondOwner);
+
+    secondDone();
+    expect(batch.waitForOwned(key)).toBeUndefined();
+  });
+
   it("batches 240 cache lookups and reuses hits while handling misses", async () => {
     const { getAiResponseCacheNamespace } = await import("~/server/cf-env");
     const namespace = getAiResponseCacheNamespace();

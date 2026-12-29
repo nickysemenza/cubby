@@ -313,14 +313,18 @@ struct CatalogFoodNutrition {
 
 extension NutritionDiaryModel {
     func catalogNutrition(for subject: DiaryHistorySubjectInput) async -> CatalogFoodNutrition? {
+        try? await loadCatalogNutrition(for: subject)
+    }
+
+    func loadCatalogNutrition(for subject: DiaryHistorySubjectInput) async throws -> CatalogFoodNutrition? {
         let reference: RecordSelection
         switch subject {
         case .product(let food): reference = .init(key: .product, id: food.productId.rawValue)
         case .ingredient(let food): reference = .init(key: .ingredient, id: food.ingredientId)
         case .recipe, .unrecognized: return nil
         }
-        guard let row = try? await client.row(EntityCatalog[reference.key], id: reference.id) else {
-            return nil
+        guard let row = try await client.row(EntityCatalog[reference.key], id: reference.id) else {
+            throw IntentContext.Failure.notFound("food catalog record")
         }
         return FoodIdentityPresentation.catalogNutrition(row.raw, reference: reference)
     }

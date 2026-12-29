@@ -51,7 +51,12 @@ nonisolated struct CubbyEntityQuery: EntityStringQuery {
         let client = try await IntentContext.client()
         var out: [CubbyEntity] = []
         for id in identifiers {
-            if let entity = try? await IntentContext.entity(id: id, client: client) { out.append(entity) }
+            try Task.checkCancellation()
+            do {
+                out.append(try await IntentContext.entity(id: id, client: client))
+            } catch IntentContext.Failure.notFound {
+                continue
+            }
         }
         return out
     }

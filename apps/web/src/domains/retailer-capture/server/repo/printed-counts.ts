@@ -20,6 +20,8 @@ import { withWholePayment } from "../policy/ai-receipt-extraction";
 /** What the second reader of an order page answered, kept with its Run. */
 export const ORDER_READING = "browser.order_reading";
 const orderReading = z.object({ order: storedOrderReadingSchema });
+const countTitle = (title: string) =>
+  title.slice(0, 200).normalize("NFC").trim().replace(/\s+/gu, " ");
 
 /**
  * How many of each item its order printed, for lines without a Product that a
@@ -94,8 +96,10 @@ export async function printedCounts(
         const { data } = orderReading.safeParse(reading.result);
         return reading.runId === runId && data
           ? withWholePayment(data.order).lines.flatMap(
-              ({ amount, quantity, unit }) =>
-                costs(amount) && own.includes(quantity ?? 1)
+              ({ title, amount, quantity, unit }) =>
+                countTitle(title) === countTitle(name) &&
+                costs(amount) &&
+                own.includes(quantity ?? 1)
                   ? [unit?.trim() ? null : quantity]
                   : [],
             )

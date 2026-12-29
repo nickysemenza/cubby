@@ -100,6 +100,7 @@ public final class RecountSession {
     private var consecutiveStale = 0
     private var unknownLocation: LocationCode?
     private var lastLocalMatch: (raw: String, at: Date)?
+    private var restoredStaging: [String: SavedDecision] = [:]
 
     // One refetch loop at a time. A request while a fetch is in flight sets `refetchWanted` and
     // the loop runs once more; staged decisions are snapshotted only after each fetch lands, so
@@ -125,6 +126,9 @@ public final class RecountSession {
     // MARK: Scope and pass
 
     public func loadTree() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         phase = .loading
         do {
             tree = try await service.locationTree()
@@ -142,6 +146,9 @@ public final class RecountSession {
     }
 
     public func start(scope id: LocationCode) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         guard let tree, let node = tree[id] else {
             phase = .failed("\(id.rawValue) is not in the location tree.")
             return
@@ -165,7 +172,9 @@ public final class RecountSession {
     /// deliberately never persisted: a newly fetched token guards the eventual commit.
     @discardableResult
     public func resumePending(scope requestedScope: LocationCode? = nil) async -> Bool {
-        guard let tree else { return false }
+        guard !busy, let tree else { return false }
+        busy = true
+        defer { busy = false }
         let pending = progressRecords()
         let candidate =
             requestedScope.flatMap { pending[$0.rawValue] }
@@ -194,19 +203,17 @@ public final class RecountSession {
             binIndex = next
         }
         phase = .bin
-        await loadBin()
-        for (rawID, decision) in candidate.staged {
-            guard let rowIndex = rows.firstIndex(where: { $0.id.rawValue == rawID }),
-                let resolution = decision.resolution(tree: tree)
-            else { continue }
-            rows[rowIndex].resolution = resolution
-        }
+        let staging = bins[binIndex].id.rawValue == activeID ? candidate.staged : [:]
+        await loadBin(restoring: staging)
         saveProgress()
         return true
     }
 
     /// Walks only the bins that were skipped, in their original order.
     public func revisitSkipped() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
         bins = bins.filter { skipped.contains($0.id) }
         skipped = []
         summary.binsSkipped = 0
@@ -221,6 +228,7 @@ public final class RecountSession {
     }
 
     public func restart() {
+        guard !busy else { return }
         clearProgress()
         phase = tree == nil ? .loading : .choosingScope
         scope = nil
@@ -235,7 +243,7 @@ public final class RecountSession {
     /// Accepts a raw scanner or keyboard value at the current bin.
     public func submit(_ raw: String, at date: Date = .now) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let bin = currentBin, !trimmed.isEmpty else { return }
+        guard let bin = currentBin, !trimmed.isEmpty, !busy else { return }
 
         if let label = CubbyLabel(trimmed), label.key == .location, let tree {
             switch BinPlan.plan(scanned: LocationCode(label.code), anchor: bin.id, in: tree) {
@@ -273,45 +281,59 @@ public final class RecountSession {
     // MARK: Staging
 
     public func stage(_ resolution: RecountResolution, for id: InventoryEntryCode) {
-        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        guard !busy, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        storeResolution(resolution, at: index)
+    }
+
+    private func storeResolution(_ resolution: RecountResolution?, at index: Int) {
         rows[index].resolution = resolution
         saveProgress()
         report()
     }
 
     public func clearResolution(for id: InventoryEntryCode) {
-        guard let index = rows.firstIndex(where: { $0.id == id }) else { return }
-        rows[index].resolution = nil
-        saveProgress()
-        report()
+        guard !busy, let index = rows.firstIndex(where: { $0.id == id }) else { return }
+        storeResolution(nil, at: index)
     }
 
     /// Stages a relocation to the global Unknown bin, creating it on first use.
     public func relocateToUnknown(_ id: InventoryEntryCode) async {
+        guard !busy, currentBin != nil, rows.contains(where: { $0.id == id }) else { return }
+        busy = true
+        defer { busy = false }
         do {
             if unknownLocation == nil { unknownLocation = try await service.ensureGlobalUnknown() }
-            if let unknownLocation { stage(.relocate(unknownLocation, name: "Unknown"), for: id) }
+            if let unknownLocation, let index = rows.firstIndex(where: { $0.id == id }) {
+                storeResolution(.relocate(unknownLocation, name: "Unknown"), at: index)
+            }
         } catch {
             lastError = error.userMessage
         }
     }
 
     public func dismissAdoption(_ id: LocationCode) {
+        guard !busy else { return }
         adoptions.removeAll { $0.id == id }
     }
 
     public func dismissStray(_ productID: ProductCode) {
+        guard !busy else { return }
         strayQueue.dismiss(productID)
     }
 
     /// Moves every queued stray into the current bin, then refetches the bin: the moved rows
     /// are now expected here, and the snapshot has moved with them.
     public func resolveStrays() async throws -> ResolveScanStraysOut? {
-        guard let bin = currentBin, !strays.isEmpty else { return nil }
+        guard let bin = currentBin, !busy, !strays.isEmpty else { return nil }
         let moving = strays
+        busy = true
+        defer { busy = false }
+        await idle()
+        try Task.checkCancellation()
         let resolution = try await service.resolveStrays(to: bin.id, moves: StrayQueue.moves(for: moving))
         guard currentBin?.id == bin.id else { return resolution }
         strayQueue.remove(moving)
+        snapshotToken = nil
         // Out of date until the refetch lands; a rescan meanwhile must not offer the same move.
         for stray in moving { elsewhere[stray.productID] = nil }
         await refetchRows(keepingResolutions: true)
@@ -327,8 +349,10 @@ public final class RecountSession {
         busy = true
         defer { busy = false }
         lastError = nil
+        await idle()
+        guard !Task.isCancelled else { return }
 
-        guard let snapshotToken else {
+        guard let token = snapshotToken else {
             lastError = "This bin needs a fresh inventory snapshot before it can be counted."
             return
         }
@@ -336,18 +360,19 @@ public final class RecountSession {
         let body = ReconcileSessionPayload(
             locationId: bin.id,
             expectedInventoryEntryIds: rows.map(\.id),
-            snapshotToken: snapshotToken,
+            snapshotToken: token,
             resolutions: resolutions.map { $0.1.resolution(for: $0.0) }
         )
         do {
             _ = try await service.reconcile(body)
         } catch let error as CubbyAPIError where error.isStaleInventory {
+            snapshotToken = nil
             consecutiveStale += 1
             if consecutiveStale >= 2 {
                 stale = .needsReload
             } else {
-                stale = .refetched
                 await refetchRows(keepingResolutions: true)
+                stale = snapshotToken == nil ? .needsReload : .refetched
             }
             return
         } catch {
@@ -358,23 +383,29 @@ public final class RecountSession {
         consecutiveStale = 0
         stale = nil
         summary.tally(resolutions.map(\.1))
+        var adoptionWarning: String?
         if !adoptions.isEmpty {
             // Adoption is a second write after the reconcile; it is not atomic with it. A
             // failure here leaves the count committed and the bins where they were, and says so.
             do {
                 summary.adopted += try await service.adopt(adoptions.map(\.id), into: bin.id)
             } catch {
-                lastError = "Counted, but the bins were not adopted: \(error.userMessage)"
+                adoptionWarning = "Counted, but the bins were not adopted: \(error.userMessage)"
             }
         }
         completed.insert(bin.id)
         summary.binsDone += 1
         saveProgress()
         await advance()
+        if let adoptionWarning {
+            lastError = [adoptionWarning, lastError].compactMap { $0 }.joined(separator: "\n")
+        }
     }
 
     public func skipBin() async {
-        guard let bin = currentBin, !busy else { return }
+        guard let bin = currentBin, !busy, restoredStaging.isEmpty else { return }
+        busy = true
+        defer { busy = false }
         skipped.insert(bin.id)
         summary.binsSkipped += 1
         saveProgress()
@@ -383,6 +414,9 @@ public final class RecountSession {
 
     /// After `.needsReload`: a fresh read of the bin, dropping staged decisions.
     public func reload() async {
+        guard !busy, currentBin != nil else { return }
+        busy = true
+        defer { busy = false }
         consecutiveStale = 0
         stale = nil
         await refetchRows(keepingResolutions: false)
@@ -390,12 +424,11 @@ public final class RecountSession {
 
     // MARK: Internals
 
-    private func loadBin() async {
+    private func loadBin(restoring staging: [String: SavedDecision] = [:]) async {
         guard let bin = currentBin else { return }
-        busy = true
-        defer { busy = false }
         drain.anchor = bin.id
         clearBinState()
+        restoredStaging = staging
         await refetchRows(keepingResolutions: false)
     }
 
@@ -449,6 +482,12 @@ public final class RecountSession {
             if keepingResolutions {
                 for state in rows { staged[state.id] = state.resolution }
             }
+            let restoresDraft = !restoredStaging.isEmpty
+            if let tree {
+                for (id, decision) in restoredStaging {
+                    staged[InventoryEntryCode(id)] = decision.resolution(tree: tree)
+                }
+            }
             rows = fresh.rows.map { row in
                 RowState(
                     row: row,
@@ -458,6 +497,8 @@ public final class RecountSession {
             snapshotToken = fresh.token
             elsewhere = fresh.elsewhere
             pendingVerify.subtract(fresh.rows.map(\.product.id))
+            restoredStaging = [:]
+            if restoresDraft { saveProgress() }
             report()
         } catch {
             lastError = error.userMessage
@@ -492,6 +533,7 @@ public final class RecountSession {
         lastLocalMatch = nil
         lastError = nil
         pendingVerify = []
+        restoredStaging = [:]
         snapshotToken = nil
     }
 
@@ -540,6 +582,7 @@ public final class RecountSession {
                 // The server wrote to this bin (a new row, or a verified stamp), so the expected
                 // set and its snapshot moved. Refetch so the commit matches what is there now.
                 if case .added = result.outcome { summary.added += 1 }
+                snapshotToken = nil
                 pendingVerify.insert(result.product.id)
                 requestRefetch(keepingResolutions: true)
             case .queued, .unrecognized: break
@@ -639,7 +682,7 @@ public final class RecountSession {
     }
 
     private func saveProgress() {
-        guard let progressKey, let scope else { return }
+        guard let progressKey, let scope, restoredStaging.isEmpty else { return }
         var records = progressRecords()
         records[scope.id.rawValue] = SavedProgress(
             scope: scope.id.rawValue,

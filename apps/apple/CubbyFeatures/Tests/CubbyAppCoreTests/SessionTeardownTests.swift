@@ -14,14 +14,43 @@ import Testing
 @MainActor
 @Suite("Session teardown", .serialized, .timeLimit(.minutes(1)))
 struct SessionTeardownTests {
+    @TaskLocal private static var gateHealthStop = false
+
+    @Test func sessionWritesStayInTheModelsDefaultsSuite() async throws {
+        let server = try StubServer()
+        defer { server.cleanUp() }
+        let other = try StubServer()
+        defer { other.cleanUp() }
+        let pending = "cubby.photoMatchingPending"
+        let baseURL = "cubby.baseURL"
+        other.defaults.set(false, forKey: server.photoImportOwnersKey)
+        other.defaults.set(server.url.absoluteString, forKey: baseURL)
+        other.defaults.set(true, forKey: pending)
+
+        let model = server.model()
+        await model.signIn(email: "a", password: "synthetic")
+        #expect(server.defaults.bool(forKey: server.photoImportOwnersKey))
+        server.defaults.set(true, forKey: pending)
+        await model.signOut()
+        #expect(server.defaults.object(forKey: pending) as? Bool == false)
+        model.baseURL = other.url
+        await model.restoreSession()
+        #expect(server.defaults.string(forKey: baseURL) == other.url.absoluteString)
+
+        #expect(other.defaults.bool(forKey: server.photoImportOwnersKey) == false)
+        #expect(other.defaults.string(forKey: baseURL) == server.url.absoluteString)
+        #expect(other.defaults.bool(forKey: pending))
+    }
+
     @Test func aLate401AfterANewSignInLeavesTheNewLoginAlone() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         let model = server.model()
         await model.signIn(email: "a", password: "synthetic")
         #expect(model.credential == .bearer("token-a-1"))
 
         let held = server.hold("location.makeTree", token: "token-a-1")
+        defer { held.open() }
         let client = model.client
         let late = Task { try await client.locationTree() }
         await held.arrivals()
@@ -43,14 +72,14 @@ struct SessionTeardownTests {
     }
 
     @Test func thePersonWhoseSessionExpiredGetsTheirUnsentWorkBack() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         let model = server.model()
         await model.signIn(email: "a", password: "synthetic")
         model.keepJob("job-1")
         let run = try server.keepImportRun(model)
         let draft = "cubby.photo-pass.v1.\(model.workOwner.draftNamespace).house"
-        UserDefaults.standard.set(Data("synthetic".utf8), forKey: draft)
+        server.defaults.set(Data("synthetic".utf8), forKey: draft)
         let savesLate = model.sessionDraftNamespace
 
         await server.expire(model)
@@ -64,12 +93,12 @@ struct SessionTeardownTests {
         #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
         #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
         #expect(draft == "cubby.photo-pass.v1.\(model.workOwner.draftNamespace).house")
-        #expect(UserDefaults.standard.data(forKey: draft) != nil)
+        #expect(server.defaults.data(forKey: draft) != nil)
         #expect(savesLate() == nil)
     }
 
     @Test func anotherPersonNeverSeesOrSendsThem() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         let model = server.model()
         await model.signIn(email: "a", password: "synthetic")
@@ -92,23 +121,39 @@ struct SessionTeardownTests {
     }
 
     @Test func aServerChangeDuringTeardownOpensOnlyTheNewServer() async throws {
-        let old = StubServer()
-        let new = StubServer()
-        defer { old.cleanUp(); new.cleanUp() }
-        let model = old.model()
+        let old = try StubServer()
+        defer { old.cleanUp() }
+        let new = try StubServer()
+        defer { new.cleanUp() }
+        // The model's expiration observer inherits the gate scope when it starts.
+        let model = Self.$gateHealthStop.withValue(true) { old.model() }
         await model.signIn(email: "a", password: "synthetic")
         model.keepJob("job-1")
         let owner = model.workOwner
         try old.store.save(.bearer(new.issue("b")), for: CubbyBaseURL.host(of: new.url))
 
         let stopping = Gate()
-        AppHooks.stopHealth = { await stopping.hold() }
-        defer { AppHooks.stopHealth = {} }
+        let previousStopHealth = AppHooks.stopHealth
+        AppHooks.stopHealth = {
+            if Self.gateHealthStop {
+                await stopping.hold()
+            } else {
+                await previousStopHealth()
+            }
+        }
+        defer {
+            AppHooks.stopHealth = previousStopHealth
+            stopping.open()
+        }
         await old.expire(model)
         await stopping.arrivals()
         model.baseURL = new.url
         stopping.open()
         await observe { model.accountID != nil && model.phase == .signedIn }
+        if Task.isCancelled {
+            // A cancelled observation may return while the released teardown is still finishing.
+            await model.restoreSession()
+        }
 
         #expect(model.credential == .bearer("token-b-1"))
         #expect(model.pendingPhotoCommits.jobs.isEmpty)
@@ -117,38 +162,65 @@ struct SessionTeardownTests {
         #expect(model.photoCommitStore(owner: owner).loadAll().map(\.id) == ["job-1"])
     }
 
-    @Test func aServerChangeDuringSignOutSparesTheNewServersLogin() async throws {
-        let old = StubServer()
-        let new = StubServer()
-        defer { old.cleanUp(); new.cleanUp() }
+    @Test func aServerChangeDuringSignOutRecoversTheNewServersWork() async throws {
+        let old = try StubServer()
+        defer { old.cleanUp() }
+        let new = try StubServer()
+        defer { new.cleanUp() }
         let model = old.model()
         await model.signIn(email: "a", password: "synthetic")
-        try old.store.save(.bearer(new.issue("b")), for: CubbyBaseURL.host(of: new.url))
+        let login = CubbyAuthState(credential: .bearer(new.issue("b")), accountID: "b")
+        try old.store.saveState(login, for: CubbyBaseURL.host(of: new.url))
+        let owner = WorkOwner(server: new.url, accountID: "b")
+        let queue = PendingPhotoCommitQueue(
+            store: model.photoCommitStore(owner: owner), undoWindow: .seconds(600)
+        ) { _, _, _ in throw URLError(.cancelled) }
+        try queue.enqueuePersisted(.group(.synthetic("job-b")), title: "Synthetic", id: "job-b")
+        queue.suspend()
+        await queue.waitUntilStopped()
+        let run = try new.seedImportRun(for: owner)
+        let oldClient = model.client
 
         let held = old.hold("sign-out", token: "token-a-1")
         let signOut = Task { await model.signOut() }
         await held.arrivals()
+        guard held.arrived == 1 else {
+            held.open()
+            signOut.cancel()
+            await signOut.value
+            Issue.record("The old server did not receive sign-out")
+            return
+        }
         model.baseURL = new.url
-        await observe { model.accountID != nil && model.phase == .signedIn }
+        await observe { model.accountID == "b" && model.phase == .signedIn }
+        #expect(old.signOuts.isEmpty)
+        #expect(model.pendingPhotoCommits.job("job-b")?.phase == .interrupted)
+        #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
+        old.refuse("token-a-1")
+        let refusal = await #expect(throws: CubbyAPIError.self) { try await oldClient.duplicateProductIDs() }
+        #expect(refusal?.isUnauthorized == true)
         held.open()
         await signOut.value
 
         #expect(model.phase == .signedIn)
         #expect(model.credential == .bearer("token-b-1"))
+        #expect(model.activeError?.diagnostic.context != AppModel.expiredContext)
+        #expect(model.pendingPhotoCommits.job("job-b")?.phase == .interrupted)
+        #expect(model.photoImportFlows.map(\.liveActivityBatchID) == [run])
         #expect(try old.store.load(for: CubbyBaseURL.host(of: new.url)) == .bearer("token-b-1"))
         #expect(try old.store.load(for: CubbyBaseURL.host(of: old.url)) == nil)
         #expect(old.signOuts == ["token-a-1"] && new.signOuts == [])
     }
 
     @Test func signingOutRevokesThisLoginAndDeletesItsUnsentPhotos() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         let model = server.model()
         await model.signIn(email: "a", password: "synthetic")
         model.keepJob("job-1")
         let owner = model.workOwner
         let draft = "cubby.photo-pass.v1.\(owner.draftNamespace).house"
-        UserDefaults.standard.set(Data("synthetic".utf8), forKey: draft)
+        server.defaults.set(Data("synthetic".utf8), forKey: draft)
 
         await model.signOut()
         #expect(model.phase == .signedOut)
@@ -157,7 +229,7 @@ struct SessionTeardownTests {
         #expect(server.signOuts == ["token-a-1"])
         #expect(try server.store.load(for: CubbyBaseURL.host(of: server.url)) == nil)
         #expect(model.photoCommitStore(owner: owner).loadAll().isEmpty)
-        #expect(UserDefaults.standard.data(forKey: draft) == nil)
+        #expect(server.defaults.data(forKey: draft) == nil)
 
         await model.signIn(email: "a", password: "synthetic")
         #expect(model.pendingPhotoCommits.jobs.isEmpty)
@@ -165,7 +237,7 @@ struct SessionTeardownTests {
 
     /// An install from before accounts were recorded: its journals sit under the session token.
     @Test func workKeptUnderTheCredentialMovesToTheAccountOnceNamed() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         try server.store.save(.bearer(server.issue("a")), for: CubbyBaseURL.host(of: server.url))
         let earlier = WorkOwner(server: server.url, credential: .bearer("token-a-1"))
@@ -177,6 +249,7 @@ struct SessionTeardownTests {
         queue.suspend()
 
         let naming = server.hold("get-session", token: "token-a-1")
+        defer { naming.open() }
         await model.restoreSession()
         #expect(model.phase == .signedIn && model.accountID == nil)
         #expect(model.pendingPhotoCommits.job("job-1")?.phase == .interrupted)
@@ -189,7 +262,7 @@ struct SessionTeardownTests {
     }
 
     @Test func anUploadLinks401IsShownWithoutEndingTheSession() async throws {
-        let server = StubServer()
+        let server = try StubServer()
         defer { server.cleanUp() }
         let model = server.model()
         await model.signIn(email: "a", password: "synthetic")
@@ -241,10 +314,15 @@ private nonisolated final class StubServer: Sendable {
     private let state = Mutex(State())
     private static let all = Mutex<[String: StubServer]>([:])
     private typealias Stub = StubURLProtocol<SessionTeardownTests>
+    private let suiteName: String
+    @MainActor let defaults: UserDefaults
 
-    init() {
+    @MainActor init() throws {
         let host = "\(UUID().uuidString.lowercased()).invalid"
         url = URL(string: "https://\(host)")!
+        let suiteName = "SessionTeardownTests.\(host)"
+        self.suiteName = suiteName
+        defaults = try #require(UserDefaults(suiteName: suiteName))
         Self.all.withLock { $0[host] = self }
         Stub.answer { request in
             guard let server = Self.all.withLock({ $0[request.url?.host() ?? ""] }) else {
@@ -257,7 +335,8 @@ private nonisolated final class StubServer: Sendable {
     var signOuts: [String] { state.withLock { $0.signOuts } }
 
     @MainActor func model() -> AppModel {
-        AppModel.preview(signedIn: false, baseURL: url, store: store, protocolClass: Stub.self)
+        AppModel.preview(
+            signedIn: false, baseURL: url, store: store, protocolClass: Stub.self, defaults: defaults)
     }
 
     func issue(_ account: String) -> String {
@@ -282,34 +361,48 @@ private nonisolated final class StubServer: Sendable {
             Issue.record("Nothing to expire")
             return
         }
-        state.withLock { _ = $0.refused.insert(token) }
+        refuse(token)
         _ = try? await model.client.duplicateProductIDs()
         await observe { model.phase == .signedOut }
     }
 
+    func refuse(_ token: String) {
+        state.withLock { _ = $0.refused.insert(token) }
+    }
+
     /// Leaves an unreadable run behind, which recovery lists for whoever owns it.
     @MainActor func keepImportRun(_ model: AppModel) throws -> String {
-        let id = model.makePhotoImportFlow().liveActivityBatchID
-        try Data("{}".utf8).write(to: photoDirectory.appendingPathComponent("\(id).json"))
+        let id = try model.makePhotoImportFlow().liveActivityBatchID
+        try writeImportCheckpoint(id: id)
         return id
     }
 
-    private var photoDirectory: URL {
-        URL.applicationSupportDirectory.appendingPathComponent("Cubby/photo-imports", isDirectory: true)
-            .appendingPathComponent(Data(url.absoluteString.utf8).sha256Hex, isDirectory: true)
+    @MainActor func seedImportRun(for owner: WorkOwner) throws -> String {
+        let id = UUID().uuidString
+        try PhotoImportOwners(directory: photoDirectory).record(owner.photoKey, for: id)
+        try writeImportCheckpoint(id: id)
+        return id
     }
 
-    func cleanUp() {
+    private func writeImportCheckpoint(id: String) throws {
+        try Data("{}".utf8).write(to: photoDirectory.appendingPathComponent("\(id).json"))
+    }
+
+    private var serverDigest: String { Data(url.absoluteString.utf8).sha256Hex }
+    var photoImportOwnersKey: String { "cubby.photo-import-owners.v1.\(serverDigest)" }
+
+    private var photoDirectory: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("Cubby/photo-imports", isDirectory: true)
+            .appendingPathComponent(serverDigest, isDirectory: true)
+    }
+
+    @MainActor func cleanUp() {
+        Self.all.withLock { _ = $0.removeValue(forKey: url.host()!) }
         try? FileManager.default.removeItem(at: photoDirectory)
         try? FileManager.default.removeItem(
             at: .applicationSupportDirectory.appendingPathComponent(
                 "Cubby/ImageProcessing/\(url.host()!.replacingOccurrences(of: ".", with: "_"))"))
-        for key in UserDefaults.standard.dictionaryRepresentation().keys
-        where key.contains(url.host()!) || key.hasPrefix("cubby.photo-import-owners.")
-            || key == "cubby.baseURL"
-        {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
+        defaults.removePersistentDomain(forName: suiteName)
     }
 
     func answer(_ request: URLRequest) async -> StubResponse {
@@ -326,8 +419,9 @@ private nonisolated final class StubServer: Sendable {
             await gate.hold()
         }
         let account = state.withLock { state -> String? in
-            guard let token, !state.refused.contains(token) else { return nil }
+            guard let token else { return nil }
             if name == "sign-out" { state.signOuts.append(token) }
+            guard !state.refused.contains(token) else { return nil }
             return state.issued[token]
         }
         switch (name, account) {

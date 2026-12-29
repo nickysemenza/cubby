@@ -27,7 +27,11 @@ import {
 } from "../identifier-fields.js";
 import { imageOut } from "./field-primitives.js";
 import { labelField } from "./label-field.js";
-import { recipeSectionsInput, recipeSectionsOut } from "../recipe-fields.js";
+import {
+  recipeSectionsInput,
+  recipeSectionsOut,
+  recipeSectionsUpdateInput,
+} from "../recipe-fields.js";
 import {
   recipeMeta,
   recipeNotes,
@@ -664,7 +668,7 @@ const { definition, readSchemas } = defineEntityModel(
           validation: {
             read: recipeSectionsOut,
             create: recipeSectionsInput,
-            update: recipeSectionsInput.optional(),
+            update: recipeSectionsUpdateInput.optional(),
           },
         },
         ...galleryWriteFields({ pickers: true }),

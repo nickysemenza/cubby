@@ -205,8 +205,12 @@ export async function openCookbookBundle(file: Blob, signal?: AbortSignal) {
       }
       if (length !== entry.size || crc32(bytes) !== entry.crc)
         throw new Error(`ZIP entry size or checksum differs: ${path}`);
+    } catch (error) {
+      // A failed stream can reject cancel with its own error. Preserve the
+      // archive entry failure and release the lock on either path.
+      await reader.cancel().catch(() => undefined);
+      throw error;
     } finally {
-      await reader.cancel();
       reader.releaseLock();
     }
     return bytes;

@@ -8,6 +8,7 @@ import {
 import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { readResponseWithLimit } from "~/server/external-fetch";
 import { ExternalFetchError } from "~/server/external-fetch";
 
 import type { StagedUploadRow } from "./image";
@@ -105,6 +106,7 @@ class MemoryImageStorage {
     consumed: boolean;
   } | null = null;
   existingAttachment: {
+    id: string;
     shortcode: string;
     key: string;
     filename: string;
@@ -148,6 +150,7 @@ class MemoryImageStorage {
           if (refusal) return { ok: false as const, error: refusal };
           this.attachments.push(params);
           const row = this.existingAttachment ?? {
+            id: params.pendingImageId ?? attachmentPendingImageId,
             shortcode: "IMG-9999",
             key: params.key,
             filename: params.filename,
@@ -194,8 +197,14 @@ class MemoryImageStorage {
           deletedKeys: ["cubby/images/staged.png"],
         };
       },
-      discardStagedUploads: async (_database, imageIds) => {
-        this.deletedImageIds.push(...imageIds);
+      discardStagedUploads: async (_database, uploads, deleteObject) => {
+        const removed = new Set<typeof stagedImageId>();
+        for (const { id, key } of uploads) {
+          if (!(await deleteObject(key))) continue;
+          removed.add(id);
+          this.deletedImageIds.push(id);
+        }
+        return removed;
       },
       findAttachmentsByIdempotencyKeys: async (_database, lookups) => {
         this.repositoryCalls.push("findAttachmentsByIdempotencyKeys");
@@ -269,8 +278,7 @@ class MemoryImageStorage {
         if (this.fetchedResponse instanceof Error) throw this.fetchedResponse;
         return this.fetchedResponse.clone();
       },
-      readResponseWithLimit: async (response) =>
-        new Uint8Array(await response.arrayBuffer()),
+      readResponseWithLimit,
       sanitizeUrl: (url) => new URL(url).toString(),
       validateUrl: (url) => new URL(url),
     },
@@ -349,26 +357,29 @@ describe("image storage ports", () => {
     );
   });
 
-  it("allocates a readable document key and dedupes collisions", async () => {
+  it("reserves distinct readable document keys for concurrent uploads", async () => {
     const { service, storage } = setup();
-    storage.imageByKey = {
-      shortcode: "IMG-OLD1",
-      key: "cubby/documents/P-0123/blender-manual.pdf",
-      url: "https://images.example/old",
-    };
-
-    const result = await service.initiateDocumentUpload(database, {
+    const input = {
       filename: "blender-manual.pdf",
       contentType: "application/pdf",
       size: 1024,
       entityKind: "PRODUCT",
       folder: "P-0123",
-    });
+    } as const;
+    const results = await Promise.all([
+      service.initiateDocumentUpload(database, input),
+      service.initiateDocumentUpload(database, input),
+    ]);
 
-    expect(result.key).toMatch(
-      /^cubby\/documents\/P-0123\/blender-manual-\d+\.pdf$/,
-    );
-    expect(storage.createdPending).toHaveLength(1);
+    for (const result of results)
+      expect(result.key).toMatch(
+        /^cubby\/documents\/P-0123\/blender-manual-[0-9a-f-]+\.pdf$/,
+      );
+    expect(new Set(results.map(({ key }) => key)).size).toBe(2);
+    expect(storage.createdPending.map(({ filename }) => filename)).toEqual([
+      input.filename,
+      input.filename,
+    ]);
   });
 });
 
@@ -378,6 +389,25 @@ describe("attachFileToEntity", () => {
 
   beforeEach(() => {
     ({ service, storage } = setup());
+  });
+
+  it("refuses URL bodies larger than the size admitted to the wave", async () => {
+    const bytes = Buffer.from(PNG_BASE64, "base64");
+    storage.ports.externalFetch.fetchResponse = async () =>
+      new Response(bytes, {
+        headers: {
+          "content-type": "image/png",
+          "content-length": String(bytes.length - 1),
+        },
+      });
+    await expect(
+      service.attachFileToEntity(database, {
+        ...attachmentTarget,
+        url: "https://images.example/bounded.png",
+      }),
+    ).rejects.toThrow(/External response exceeds \d+ bytes/);
+    expect(storage.createdPending).toEqual([]);
+    expect(storage.uploaded).toEqual([]);
   });
 
   it("attaches an AVIF catalog URL with verified dimensions and original bytes", async () => {
@@ -562,6 +592,7 @@ describe("attachFileToEntity", () => {
 
   it("reuses an idempotency winner before writing an object", async () => {
     storage.existingAttachment = {
+      id: testEntityId("image", "existing-attachment"),
       shortcode: "IMG-7QRS",
       key: "cubby/images/winner.png",
       filename: "winner.png",
@@ -856,6 +887,25 @@ describe("attachFilesToEntities", () => {
     expect(storage.publishedMetadataExtractions).toEqual([]);
   });
 
+  it("returns committed attachments and retires staging when metadata publishing fails", async () => {
+    storage.ports.backgroundTasks.publishImageMetadataExtractions =
+      async () => {
+        throw new Error("queue unavailable");
+      };
+
+    const [outcome] = await service.attachFilesToEntities(database, [
+      { ...attachmentTarget, uploadId: stagedUploadCode },
+    ]);
+
+    expect(outcome).toMatchObject({
+      ok: true,
+      response: {
+        cleanupWarning: expect.stringContaining("metadata extraction"),
+      },
+    });
+    expect(storage.deletedImageIds).toContain(stagedImageId);
+  });
+
   it("reads every staged upload in one lookup and retires them together", async () => {
     const secondUpload = testShortcode("image", "IMG-5555");
     storage.resolvedCodes.set(
@@ -884,6 +934,7 @@ describe("attachFilesToEntities", () => {
 
   it("returns a replayed key's winner without uploading it", async () => {
     storage.existingAttachment = {
+      id: testEntityId("image", "existing-attachment"),
       shortcode: "IMG-7QRS",
       key: "cubby/images/winner.png",
       filename: "winner.png",

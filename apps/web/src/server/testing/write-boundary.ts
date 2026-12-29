@@ -595,6 +595,7 @@ function readModule(file: string, source: string) {
     calls,
     calleeName,
     calleeNames,
+    imported: (node: Node) => only(bare(node))?.imported,
     functions,
     leaves,
     literals,
@@ -649,14 +650,17 @@ export function callOrder(file: string, source: string, fn: string): string[] {
 /**
  * The UPDATEs and DELETEs in a function that skip the shared guarded write.
  * One counts as guarded inside a `writeRowsWithIdentityGuard` call that loads
- * the shipment guards, when its own `.where()` is the one that call supplies.
+ * the shipment guards, when its own `.where()` keeps the supplied predicate.
  */
 export function unguardedRowWrites(
   file: string,
   source: string,
   fn: string,
 ): string[] {
-  const { calls, calleeName, functions, text } = readModule(file, source);
+  const { calls, calleeName, functions, imported, text } = readModule(
+    file,
+    source,
+  );
   const owner = functions.find(({ name }) => name === fn)?.node;
   const own = calls.filter(({ node }) => owner && within(node, owner));
   const shared = own.flatMap(({ node }) => {
@@ -688,11 +692,20 @@ export function unguardedRowWrites(
   for (const { node } of own) {
     const inside = shared.find(({ write }) => within(node, write));
     const [filter] = node.arguments;
+    if (!inside || calleeKey(node) !== "where" || !filter) continue;
+    const supplied = (arg: Argument) =>
+      arg.type === "Identifier" && arg.name === inside.where;
+    const conjunction =
+      filter.type === "CallExpression" && imported(filter.callee);
     if (
-      !inside ||
-      calleeKey(node) !== "where" ||
-      filter?.type !== "Identifier" ||
-      filter.name !== inside.where
+      !supplied(filter) &&
+      !(
+        filter.type === "CallExpression" &&
+        conjunction &&
+        conjunction.source === "drizzle-orm" &&
+        conjunction.name === "and" &&
+        filter.arguments.some(supplied)
+      )
     )
       continue;
     // Walk back along the chain to the call that began the statement.

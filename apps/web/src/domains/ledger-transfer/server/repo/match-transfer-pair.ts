@@ -17,6 +17,10 @@ import {
 } from "drizzle-orm";
 
 import {
+  insertMoneyAssignments,
+  moneyPatchSql,
+} from "~/domains/financial-transaction/server/repo/money-patches";
+import {
   isTransferPairKind,
   TRANSFER_WINDOW_DAYS,
 } from "~/domains/ledger-transfer/server/policy/transfer-kind";
@@ -26,6 +30,7 @@ import {
 } from "~/domains/ledger-transfer/server/repo/transfer-evidence-leg";
 import {
   dismissNeedsYouByDedupeKey,
+  dismissNeedsYouByDedupeKeys,
   dismissNeedsYouForRecord,
 } from "~/domains/needs-you/server/repo/needs-you";
 import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
@@ -49,11 +54,82 @@ import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-id
 import { createAppError } from "~/server/errors/app-error";
 import {
   computeChanges,
+  logAuditEntries,
   logAuditEntry,
 } from "~/server/generic/audit-log/repo/audit-log";
 
 /** Automated proof tiers a matched opposite leg firms up to `proven`. */
 const PROMOTABLE_PROOF_TIERS = ["inferred", "assumed"] as const;
+
+/** Records explicit transfer classification for legs admitted under the money gate. */
+export async function classifyTransferLegs(
+  tx: Database,
+  legs: readonly (typeof financialTransaction.$inferSelect)[],
+  actor: ActorContext,
+) {
+  const unclassified = legs.filter((leg) => !isTransferPairKind(leg.kind));
+  if (!unclassified.length) return legs;
+  const actorKind =
+    actor.channel === "system" || actor.runId ? "system" : "member";
+  const updatedAt = new Date();
+  const replacements = new Map(
+    unclassified.map((leg) => {
+      const proofTier =
+        leg.proofTier === "assumed" && actorKind === "member"
+          ? ("member_pinned" as const)
+          : leg.proofTier;
+      return [
+        leg.id,
+        { ...leg, kind: "account_transfer" as const, proofTier, updatedAt },
+      ];
+    }),
+  );
+  await insertMoneyAssignments(
+    tx,
+    unclassified.map((leg) => ({
+      channel: "assignment",
+      kind: "set",
+      subject: `financialTransaction:${leg.id}`,
+      slot: "kind",
+      field: "kind",
+      value: "account_transfer",
+      actorKind,
+      actorId: actor.userId,
+    })),
+  );
+  await repositoryQueries(tx).execute(
+    moneyPatchSql(
+      financialTransaction,
+      [...replacements.values()].map(({ id, kind, proofTier }) => ({
+        id,
+        values: { kind, proofTier, updatedAt },
+      })),
+    ),
+  );
+  await logAuditEntries(
+    tx,
+    actor,
+    unclassified.map((leg) => ({
+      entityKind: "financialTransaction",
+      entityId: leg.id,
+      action: "update",
+      changes: computeChanges(leg, replacements.get(leg.id)!, [
+        "kind",
+        "proofTier",
+      ]),
+    })),
+  );
+  const pinned = unclassified.flatMap((leg) =>
+    leg.proofTier === replacements.get(leg.id)!.proofTier
+      ? []
+      : [
+          `anomaly:large_assumed_charge:${leg.id}`,
+          `missing-fact:row:${leg.id}`,
+        ],
+  );
+  if (pinned.length) await dismissNeedsYouByDedupeKeys(tx, pinned);
+  return legs.map((leg) => replacements.get(leg.id) ?? leg);
+}
 
 /**
  * Links two legs to `transferId` and promotes any `inferred` or `assumed`
@@ -309,9 +385,13 @@ async function completeOneSidedTransfer(
     return latest?.kind === "distinct";
   };
 
-  const eligiblePairs = oneLegPairs.filter(({ existingLeg }) => {
+  const eligiblePairs = oneLegPairs.filter(({ transfer, existingLeg }) => {
     const existingAccount = existingAccountById.get(existingLeg.accountId);
-    if (!existingAccount) return false;
+    const expectedPartyId = isOutflow
+      ? transfer.toPartyId
+      : transfer.fromPartyId;
+    if (!existingAccount || existingAccount.ledgerPartyId !== expectedPartyId)
+      return false;
     const outflow = isOutflow ? anchor : existingLeg;
     const inflow = isOutflow ? existingLeg : anchor;
     if (isDistinctPair(outflow.id, inflow.id)) return false;
@@ -912,10 +992,12 @@ export async function linkConfirmedTransferPair(
     }),
   );
 
-  const legChanges = await linkTransferLegs(tx, created.id, [
-    outflow.bank,
-    inflow.bank,
-  ]);
+  const classified = await classifyTransferLegs(
+    tx,
+    [outflow.bank, inflow.bank],
+    actor,
+  );
+  const legChanges = await linkTransferLegs(tx, created.id, classified);
 
   const pairKey = [outflow.bank.id, inflow.bank.id].sort().join("|");
   await Promise.all([

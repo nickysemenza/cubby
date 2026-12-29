@@ -215,13 +215,23 @@ export function parseInferredZeroNutrientsFromFootnote(
       /\bnot\s+(?:a\s+)?significant\s+source\s+of\s+([^.!?;\r\n]+)/gi,
     ),
   ].map((match) => match[1] ?? "");
-  if (clauses.length === 0) return [];
+  const names = new Set(
+    clauses.flatMap((clause) =>
+      clause
+        .toLowerCase()
+        .split(/,|\band\b/)
+        .map((name) => name.trim().replace(/\s+/g, " ")),
+    ),
+  );
   return candidates.filter((key) => {
     const name = TIER1_NUTRIENTS[key].displayName.toLowerCase();
-    const named = name.endsWith("s") ? `${name.slice(0, -1)}s?` : name;
-    return clauses.some((clause) =>
-      new RegExp(`\\b${named}\\b`, "i").test(clause),
-    );
+    if (names.has(name)) return true;
+    if (key === "fiber") return names.has("dietary fiber");
+    if (key === "carbs")
+      return ["carbohydrate", "total carbohydrate", "total carbohydrates"].some(
+        (alias) => names.has(alias),
+      );
+    return false;
   });
 }
 

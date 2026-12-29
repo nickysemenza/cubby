@@ -33,7 +33,7 @@ export async function importedMailJudgment(
     .select({ name: expense.name, cost: expenseCostDollarsSql() })
     .from(expense)
     .where(and(inArray(expense.purchaseId, purchaseIds), notDeleted(expense)))
-    .orderBy(expense.id);
+    .orderBy(expense.name, expenseCostDollarsSql());
   return mailImportOutcome.parse({
     kind: "imported",
     lines,
@@ -62,7 +62,7 @@ export async function linkedMailJudgment(
         .where(
           and(inArray(purchase.id, input.purchaseIds), notDeleted(purchase)),
         )
-        .orderBy(purchase.id)
+        .orderBy(vendor.name, purchase.orderId)
     : [];
   return mailImportOutcome.parse({
     kind: "linked",

@@ -90,7 +90,7 @@ import {
   recordEmailClassificationApplication,
 } from "../../repo/gmail/observations";
 import {
-  attachmentHasRetainedBytes,
+  retainedAttachmentParts,
   clearUnrelatedOriginal,
   dateFromInternalDate,
   readEmail,
@@ -117,6 +117,7 @@ import { isRetainedMoneyMail, mailRelevanceRule } from "./mail-relevance-rules";
 import { interpretMailRelevance, type MailRelevance } from "./relevance";
 import {
   gmailOriginalComplete,
+  gmailHasDroppedBodyParts,
   routeGmailMessage,
   type MailTriage,
 } from "./triage";
@@ -559,16 +560,15 @@ async function stageGmailAttachments(
   });
   const contentKey =
     preparedContent.kind === "uploaded" ? preparedContent.key : null;
+  let keys: ReadonlyMap<string, string> = new Map();
   try {
+    const retainedParts = await retainedAttachmentParts(
+      db,
+      orderMailId,
+      normalized.attachments,
+    );
     for (const attachment of normalized.attachments) {
-      if (
-        orderMailId &&
-        (await attachmentHasRetainedBytes(db, {
-          orderMailId: orderMailId,
-          attachment,
-        }))
-      )
-        continue;
+      if (retainedParts.has(attachment.sourceKey)) continue;
       const inline =
         attachment.dataBase64Url ??
         transientAttachments.get(attachment.sourceKey);
@@ -583,53 +583,47 @@ async function stageGmailAttachments(
       if (payload.data)
         transientAttachments.set(attachment.sourceKey, payload.data);
     }
-    const keys = await reserveGmailAttachmentUploads(db, {
+    keys = await reserveGmailAttachmentUploads(db, {
       orderMailId,
       attachments: normalized.attachments,
       payloads: transientAttachments,
+      retainedParts,
     });
     const prepared = new Map<string, PreparedOrderMailAttachment>();
-    try {
-      for (const attachment of normalized.attachments)
-        prepared.set(
-          attachment.sourceKey,
-          await prepareOrderMailAttachment(db, {
-            attachment,
-            payload:
-              attachment.dataBase64Url ??
-              transientAttachments.get(attachment.sourceKey),
-            uploadKey: keys.get(attachment.sourceKey),
-            storage,
-          }),
-        );
-      return {
-        prepared,
-        preparedContent,
-        keys: new Set(keys.values()),
-        contentKey,
-      };
-    } catch (error) {
-      const failures = await discardPreparedGmailKeys(
-        db,
-        new Set(keys.values()),
-        storage,
-        contentKey,
-        contentStorage,
+    for (const attachment of normalized.attachments)
+      prepared.set(
+        attachment.sourceKey,
+        retainedParts.has(attachment.sourceKey)
+          ? { kind: "retained" }
+          : await prepareOrderMailAttachment(db, {
+              attachment,
+              payload:
+                attachment.dataBase64Url ??
+                transientAttachments.get(attachment.sourceKey),
+              uploadKey: keys.get(attachment.sourceKey),
+              storage,
+            }),
       );
-      if (failures.length)
-        throw new AggregateError(
-          [error, ...failures],
-          "Attachment preparation and cleanup failed",
-          { cause: error },
-        );
-      throw error;
-    }
+    return {
+      prepared,
+      preparedContent,
+      keys: new Set(keys.values()),
+      contentKey,
+    };
   } catch (error) {
-    if (contentKey) {
-      await discardMailContentUpload(db, contentKey, contentStorage).catch(
-        () => undefined,
+    const failures = await discardPreparedGmailKeys(
+      db,
+      new Set(keys.values()),
+      storage,
+      contentKey,
+      contentStorage,
+    );
+    if (failures.length)
+      throw new AggregateError(
+        [error, ...failures],
+        "Gmail Original preparation and cleanup failed",
+        { cause: error },
       );
-    }
     throw error;
   }
 }
@@ -1115,7 +1109,8 @@ async function acquireEligible(
                   provider,
                   normalized,
                   ports.relevance,
-                  gmailOriginalComplete(message, normalized),
+                  gmailOriginalComplete(message, normalized) &&
+                    !gmailHasDroppedBodyParts(message),
                   (sourceKey, encoded) =>
                     transientAttachments.set(sourceKey, encoded),
                 ),
@@ -1127,6 +1122,7 @@ async function acquireEligible(
       ? mailRelevanceRule(
           normalized.mail,
           gmailOriginalComplete(message, normalized) &&
+            !gmailHasDroppedBodyParts(message) &&
             normalized.attachments.length === 0,
         )
       : null;
@@ -1527,6 +1523,7 @@ async function ingestHistoryAcquisitionBatches(
       const acquisitionRule = mailRelevanceRule(
         normalized.mail,
         gmailOriginalComplete(message, normalized) &&
+          !gmailHasDroppedBodyParts(message) &&
           normalized.attachments.length === 0,
       );
       const classification: "unrelated" | "uncertain" =
@@ -1792,15 +1789,16 @@ export async function ingestGmailMessages(
         ? "excluded"
         : null;
     if (removed) {
-      if (
+      const excludedBeforeDiscovery =
+        !beforeFetch && isSentOrDraftGmailLabel(message?.labelIds);
+      const ignoreRemoval =
         input.sessionClassification ||
         input.historyAcquisition ||
-        input.historyFallback
-      )
-        return;
-      // Never persist brand-new Email rows for SENT/DRAFT messages.
-      if (!beforeFetch && isSentOrDraftGmailLabel(message?.labelIds)) {
-        outcome.excluded.push(messageId);
+        input.historyFallback;
+      if (ignoreRemoval || excludedBeforeDiscovery) {
+        if (!ignoreRemoval) outcome.excluded.push(messageId);
+        handled += 1;
+        await reportAcquisitionProgress(input, handled);
         return;
       }
       const published = await serialize(() =>

@@ -830,44 +830,56 @@ describe("useAutoFieldSuggestion", () => {
     await waitFor(() => expect(form.getValues("trade")).toBe("cabinetry"));
   });
 
-  // Regression: an auto-fill is the answer to the basis it was asked about.
-  // When the next settled basis yields no suggestion (the model declined),
-  // the untouched field must not keep the stale value — with no hint, it
-  // would read as a deliberate pick.
-  it("retracts a stale auto-fill when the current basis yields no suggestion", async () => {
-    let form!: UseFormReturn<FieldValues>;
-    const operations = operationsReturning((input) => ({
-      suggestions: {
-        trade: input.basis.name?.includes("cabinets") ? tradeSuggestion : null,
+  it.each([
+    ["no suggestion", null],
+    [
+      "a different low-confidence suggestion",
+      {
+        ...tradeSuggestion,
+        value: "plumbing",
+        label: "Plumbing",
+        probability: 0.55,
       },
-    }));
-    render(
-      <Harness
-        autoField="trade"
-        entity="task"
-        mode="create"
-        fieldKeys={["trade"]}
-        textFields={["name"]}
-        operations={operations}
-        onReady={(f) => {
-          form = f;
-        }}
-      />,
-      { wrapper: harness.wrapper },
-    );
+    ],
+  ] as const)(
+    "retracts a stale auto-fill when the current basis yields %s",
+    async (_case, nextGuess) => {
+      let form!: UseFormReturn<FieldValues>;
+      const operations = operationsReturning((input) => ({
+        suggestions: {
+          trade: input.basis.name?.includes("cabinets")
+            ? tradeSuggestion
+            : nextGuess,
+        },
+      }));
+      render(
+        <Harness
+          autoField="trade"
+          entity="task"
+          mode="create"
+          fieldKeys={["trade"]}
+          textFields={["name"]}
+          operations={operations}
+          onReady={(f) => {
+            form = f;
+          }}
+        />,
+        { wrapper: harness.wrapper },
+      );
 
-    fireEvent.change(screen.getByLabelText("name"), {
-      target: { value: "hang upper cabinets" },
-    });
-    await waitFor(() => expect(form.getValues("trade")).toBe("cabinetry"));
+      fireEvent.change(screen.getByLabelText("name"), {
+        target: { value: "hang upper cabinets" },
+      });
+      await waitFor(() => expect(form.getValues("trade")).toBe("cabinetry"));
 
-    fireEvent.change(screen.getByLabelText("name"), {
-      target: { value: "pay the invoice" },
-    });
-    await waitFor(() => expect(calls).toHaveLength(2));
-    await waitFor(() => expect(form.getValues("trade")).toBe(""));
-    expect(isDirtyText("trade")).toBe("false");
-  });
+      fireEvent.change(screen.getByLabelText("name"), {
+        target: { value: "pay the invoice" },
+      });
+      await waitFor(() => expect(calls).toHaveLength(2));
+      await waitFor(() => expect(form.getValues("trade")).toBe(""));
+      expect(isDirtyText("trade")).toBe("false");
+    },
+  );
 
   it("never overwrites a manual pick, even after the basis changes again", async () => {
     let form!: UseFormReturn<FieldValues>;

@@ -155,6 +155,7 @@ function CatalogSpecForm({
           setTableKey(value);
           setGroupColumn("");
           setFilterColumn("");
+          setFilterMode("any");
           setError(null);
         }}
       />
@@ -196,7 +197,13 @@ function CatalogSpecForm({
               <Input
                 id={valueId}
                 name="value"
-                defaultValue={filter?.value ?? ""}
+                defaultValue={
+                  filter &&
+                  tableKey ===
+                    catalogTableKey(filter.categoryId, filter.tableTitle)
+                    ? (filter.value ?? "")
+                    : ""
+                }
               />
             </div>
           ) : null}

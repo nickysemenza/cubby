@@ -88,7 +88,7 @@ const stripUndefined = <T>(value: T): T => {
 export class CookbookExtractionWorker {
   private readonly worker: CookbookWorkerPort;
   private sequence = 0;
-  private closed = false;
+  private closedError: Error | undefined;
   private activeExtractCallbacks: CookbookExtractCallbacks | undefined;
   private readonly pending = new Map<
     number,
@@ -181,7 +181,7 @@ export class CookbookExtractionWorker {
   }
 
   private post(message: CookbookWorkerInboundMessage) {
-    if (this.closed) return;
+    if (this.closedError) return;
     this.worker.postMessage(message);
   }
 
@@ -189,9 +189,7 @@ export class CookbookExtractionWorker {
     op: K,
     payload: CommandPayloadMap[K],
   ): Promise<CookbookWorkerCommandResultMap[K]> {
-    if (this.closed) {
-      return Promise.reject(new Error("Cookbook worker is closed"));
-    }
+    if (this.closedError) return Promise.reject(this.closedError);
     const id = ++this.sequence;
     return new Promise<CookbookWorkerCommandResultMap[K]>((resolve, reject) => {
       this.pending.set(id, {
@@ -247,8 +245,8 @@ export class CookbookExtractionWorker {
   }
 
   close(error = new Error("Cookbook worker closed")) {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.closedError) return;
+    this.closedError = error;
     this.activeExtractCallbacks = undefined;
     this.worker.terminate();
     for (const pending of this.pending.values()) pending.reject(error);

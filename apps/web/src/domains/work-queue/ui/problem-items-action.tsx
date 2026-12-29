@@ -1,12 +1,14 @@
 import type { ProblemItem, ProblemKey } from "@cubby/schemas/problems";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+import { z } from "zod";
 
 import {
   WorkActionDialogTrigger,
   type WorkActionProps,
 } from "~/entity/work-queue/work-actions";
 import { problems } from "~/integrations/tanstack-query/generated/domains/problems.gen";
+import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
 import { ErrorDisplay } from "~/ui/primitives/error-display";
 import { Overlay } from "~/ui/surfaces/overlay";
@@ -67,25 +69,38 @@ function ProblemItems<K extends ProblemKey>({
   close: () => void;
   children: (item: ProblemItem<K>, close: () => void) => ReactNode;
 }) {
-  const report = useQuery(
-    problems.report.queryOptions({
-      type: problemKey,
-      countsOnly: false,
-      pageSize: 100,
-    }),
+  const report = useInfiniteQuery(
+    problems.report.infiniteQueryOptions(
+      { type: problemKey, countsOnly: false, pageSize: 100 },
+      {
+        pageParamSchema: z.number().int().nonnegative(),
+        initialPageParam: 0,
+        page: (input, pageIndex) => ({ ...input, pageIndex }),
+        getNextPageParam: (last) =>
+          "meta" in last && last.meta?.hasNextPage
+            ? last.meta.pageIndex + 1
+            : undefined,
+      },
+    ),
   );
-  if (report.isError)
-    return <ErrorDisplay error={report.error} title={problemKey} />;
+  if (report.isError && !report.data)
+    return (
+      <ErrorDisplay
+        error={report.error}
+        title={problemKey}
+        onRetry={() => void report.refetch()}
+      />
+    );
   if (!report.data) return <p className="text-sm">Loading…</p>;
   // SAFETY: a typed report returns that detector's public items.
-  const items = (
-    "items" in report.data ? report.data.items : []
+  const items = report.data.pages.flatMap((page) =>
+    "items" in page ? page.items : [],
   ) as ProblemItem<K>[];
   const shown =
     recordId && matches
       ? items.filter((item) => matches(item, recordId))
       : items;
-  if (shown.length === 0)
+  if (shown.length === 0 && !report.hasNextPage && !report.isError)
     return <Description>Nothing left to fix.</Description>;
   return (
     <Stack gap="lg">
@@ -93,6 +108,19 @@ function ProblemItems<K extends ProblemKey>({
         // Detector items share no id field; their content identifies them.
         <div key={JSON.stringify(item)}>{children(item, close)}</div>
       ))}
+      {report.isError && (
+        <ErrorDisplay error={report.error} title={problemKey} />
+      )}
+      {report.hasNextPage && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={report.isFetching}
+          onClick={() => void report.fetchNextPage()}
+        >
+          {report.isFetchingNextPage ? "Loading…" : "Load more checks"}
+        </Button>
+      )}
     </Stack>
   );
 }

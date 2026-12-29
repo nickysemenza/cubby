@@ -75,6 +75,26 @@ struct ScanDrainTests {
         #expect(gate.arrived == 1)
     }
 
+    @Test func resetAtSameAnchorDiscardsInFlightOutcome() async {
+        let gate = Gate()
+        let drain = ScanDrain<String>(anchor: shelf) { read in
+            try? await gate.pass()
+            return read.raw
+        }
+        var settled: [String] = []
+        drain.onSettle = { _, value in settled.append(value) }
+        drain.submit("old")
+        await gate.arrivals(1)
+        drain.reset()
+        drain.submit("new")
+        gate.release()
+        await gate.arrivals(2)
+        gate.release()
+        await drain.idle()
+        #expect(settled == ["new"])
+        #expect(drain.pendingCount == 0)
+    }
+
     @Test func debounceIgnoresARepeatInsideTheWindow() async throws {
         let drain = ScanDrain<String>(anchor: shelf, debounceInterval: 1.5) { $0.raw }
         let t0 = Date()

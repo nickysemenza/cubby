@@ -29,13 +29,19 @@ struct RecordWindow: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var creating: NewRecordRequest?
+    @State private var path: [Route] = []
+
+    private var commandTarget: CommandTarget? {
+        guard let top = path.last else { return .record(record) }
+        return CommandTarget(route: top)
+    }
     /// The detail's refresh controls join this window's View › Refresh (⌘R), as in the main window.
     @State private var refresh = SceneRefresh()
 
     var body: some View {
         Group {
             if model.phase == .signedIn {
-                NavigationStack {
+                NavigationStack(path: $path) {
                     RouteDestinationView(route: .entityDetail(record.key, id: record.id))
                         .navigationDestination(for: Route.self) { RouteDestinationView(route: $0) }
                 }
@@ -51,7 +57,7 @@ struct RecordWindow: View {
                 .focusedSceneValue(
                     \.sceneCommands,
                     SceneCommandActions(
-                        target: .record(record), create: { creating = NewRecordRequest(key: $0) })
+                        target: commandTarget, create: { creating = NewRecordRequest(key: $0) })
                 )
                 .sheet(item: $creating) { request in
                     EntityEditorSheet(key: request.key, mode: .create(prefill: [:])) { id in

@@ -159,8 +159,21 @@ async function dispatchWithUncertainAckRecovery(options: {
 }): Promise<OperationWireValue> {
   const { dispatchOnce, attempt, canRetry, isSameActor, retryDelayMs, signal } =
     options;
+  const trackAttempt = (
+    transition:
+      | "clear"
+      | "confirm"
+      | "markUncertain"
+      | "noteRetry"
+      | "pauseForRetry",
+  ) =>
+    attempt?.[transition]().catch((error: unknown) => {
+      // SILENT: Preserve the dispatch outcome. Any replay still uses the key
+      // persisted before the first dispatch.
+      console.error(`Could not ${transition} the mutation attempt`, error);
+    });
   if (!isSameActor()) {
-    await attempt?.clear();
+    await trackAttempt("clear");
     throw new OperationError({
       code: "FORBIDDEN",
       reason: "RUN_OPERATION_ACTOR_MISMATCH",
@@ -170,52 +183,52 @@ async function dispatchWithUncertainAckRecovery(options: {
   }
   try {
     const value = await dispatchOnce();
-    await attempt?.confirm();
+    await trackAttempt("confirm");
     return value;
   } catch (error) {
     if (isAbortError(error) || signal?.aborted) {
-      await attempt?.markUncertain();
+      await trackAttempt("markUncertain");
       throw error;
     }
     if (!isUncertainOperationError(error)) {
       if (isReplayConflictError(error)) {
-        await attempt?.confirm();
+        await trackAttempt("confirm");
       } else {
-        await attempt?.clear();
+        await trackAttempt("clear");
       }
       throw error;
     }
     if (!canRetry || !isSameActor()) {
-      await attempt?.markUncertain();
+      await trackAttempt("markUncertain");
       throw error;
     }
-    await attempt?.pauseForRetry();
+    await trackAttempt("pauseForRetry");
     try {
       await sleepAbortable(retryDelayMs, signal);
     } catch (abortError) {
-      await attempt?.markUncertain();
+      await trackAttempt("markUncertain");
       throw abortError;
     }
     if (!isSameActor()) {
-      await attempt?.markUncertain();
+      await trackAttempt("markUncertain");
       throw error;
     }
-    await attempt?.noteRetry();
+    await trackAttempt("noteRetry");
     if (!isSameActor()) {
-      await attempt?.markUncertain();
+      await trackAttempt("markUncertain");
       throw error;
     }
     try {
       const replayed = await dispatchOnce();
-      await attempt?.confirm();
+      await trackAttempt("confirm");
       return replayed;
     } catch (replayError) {
       // Once the first dispatch's outcome is uncertain, only RUN_OPERATION_REPLAY_CONFLICT
       // proves the key cannot replay this request; retain "uncertain" on 401/403/426/5xx/network.
       if (isReplayConflictError(replayError)) {
-        await attempt?.confirm();
+        await trackAttempt("confirm");
       } else {
-        await attempt?.markUncertain();
+        await trackAttempt("markUncertain");
       }
       throw replayError;
     }

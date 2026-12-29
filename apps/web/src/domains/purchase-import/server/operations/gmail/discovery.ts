@@ -706,14 +706,13 @@ async function trySkipZeroWorkNewMail(
     }
     // Always checkpoint after a real empty Gmail poll so `lastPolledAt`
     // distinguishes a quiet successful check from a rate-limited skip.
-    await transaction((tx) =>
+    return await transaction((tx) =>
       checkpointMailboxCoverage(tx, {
         ...identity,
         from: precheck,
         to: page.nextCoverage,
       }),
     );
-    return true;
   } catch (error) {
     if (
       (error instanceof WorkDeferredError && error.reason === "rate_limit") ||
@@ -1447,7 +1446,7 @@ export async function saveMailDiscoveryBatch(
         phase: "page_saved",
         detail: page.broadListing
           ? `Processed Gmail page ${index + 1}; ${page.broadListing.listed - page.messageIds.length} already known, ${page.messageIds.length} selected for fetch${page.broadListing.estimate === undefined ? "" : `; Gmail estimated results: ${page.broadListing.estimate}`}`
-          : `Processed Gmail page ${index + 1}; ${ingested.saved.length} sources retained, ${ingested.unrelated.length} unrelated messages`,
+          : `Processed Gmail page ${index + 1}; ${retained.length} retained originals, ${unrelatedCount} unrelated messages`,
       });
       return { kind: "done" as const };
     });

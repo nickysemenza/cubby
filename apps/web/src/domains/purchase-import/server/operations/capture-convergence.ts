@@ -350,7 +350,7 @@ export async function readCaptureConvergenceReceipt(
           q
             .select({
               purchaseId: financialTransactionAllocation.purchaseId,
-              refunded: sql<boolean>`bool_and(${financialTransaction.status} = ${financialTransactionStatus.enum.posted}) AND bool_or(${financialTransactionAllocation.amountMinor} > 0) AND bool_or(${financialTransactionAllocation.amountMinor} < 0 AND ${financialTransaction.kind} = ${financialTransactionKind.enum.refund})`,
+              refunded: sql<boolean>`bool_or(${financialTransactionAllocation.amountMinor} > 0) AND bool_or(${financialTransactionAllocation.amountMinor} < 0 AND ${financialTransaction.kind} = ${financialTransactionKind.enum.refund})`,
               settledMinor: sql<string>`coalesce(sum(${financialTransactionAllocation.amountMinor}), 0)::text`,
             })
             .from(financialTransactionAllocation)
@@ -360,6 +360,10 @@ export async function readCaptureConvergenceReceipt(
                 eq(
                   financialTransaction.id,
                   financialTransactionAllocation.transactionId,
+                ),
+                eq(
+                  financialTransaction.status,
+                  financialTransactionStatus.enum.posted,
                 ),
                 notDeleted(financialTransaction),
               ),

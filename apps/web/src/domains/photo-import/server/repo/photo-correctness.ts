@@ -667,7 +667,17 @@ function structuredColorCheck(
 ): PhotoFieldCrossCheck {
   const text = printedEvidence.join("\n");
   // A retailer colorway ("Midnight") agrees when the label prints it.
-  const colorway = comparisonKey(text).includes(comparisonKey(color));
+  const phraseKey = (value: string) =>
+    value
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim();
+  const phrase = phraseKey(color);
+  const colorway =
+    phrase.length > 0 &&
+    printedEvidence.some((entry) =>
+      ` ${phraseKey(entry)} `.includes(` ${phrase} `),
+    );
   const saved = normalizeColorValue(color).tokens;
   const comparable = [...saved].some((token) => colors.has(token));
   const printed = colorway

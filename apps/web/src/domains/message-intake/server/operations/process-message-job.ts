@@ -13,6 +13,7 @@ import {
   type ToastReceiptDeps,
 } from "~/domains/message-intake/server/operations/toast-receipt-handler";
 import {
+  lockQueuedReceipt,
   readReceipt,
   updateReceipt,
   type MessageIntakeReceiptRow,
@@ -20,29 +21,30 @@ import {
 import {
   classifyMessage,
   hasDeliveryCue,
+  isVerificationCodeText,
 } from "~/domains/message-intake/server/repo/safety-filter";
 import { parseSmsShipment } from "~/domains/message-intake/server/repo/sms-shipment-parser";
-import {
-  extractSmsShipmentWithLlm,
-  type MessageIntakeExtractors,
-} from "~/domains/message-intake/server/service/llm-extractors";
+import { extractSmsShipmentWithLlm } from "~/domains/message-intake/server/service/llm-extractors";
 import {
   recordSmsShipment,
   type HandlerOutcome,
-  type ShipmentHandlerDeps,
 } from "~/domains/message-intake/server/service/shipment-handler";
 import type { Database } from "~/server/db";
+import {
+  runAfterCommit,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
+import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
 const log = createLogger("message-intake");
 
-export type MessageIntakeDeps = ShipmentHandlerDeps &
-  ToastReceiptDeps & {
-    extractors?: MessageIntakeExtractors;
-    now?: () => Date;
-  };
+export type MessageIntakeDeps = ToastReceiptDeps & {
+  enqueue?: typeof enqueueBackgroundJob;
+  now?: () => Date;
+};
 
 /**
  * Settle a receipt with its outcome. The body is cleared from
@@ -90,8 +92,6 @@ async function shipmentByModel(
   deps: MessageIntakeDeps,
   now: Date,
 ): Promise<HandlerOutcome> {
-  if (!hasDeliveryCue(content))
-    return { status: "ignored", summary: "No delivery wording to read." };
   // SAFETY: the receipt row stores the authenticated member's user id, written by imports.ingestMessage.
   const actor = buildActorContext(receipt.userId as UserId, "system");
   const reading = await extractSmsShipmentWithLlm(
@@ -118,7 +118,6 @@ async function shipmentByModel(
       content,
     },
     reading.parse,
-    deps,
     now,
   );
 }
@@ -133,70 +132,86 @@ export async function processMessageIntakeJob(
   receiptId: string,
   deps: MessageIntakeDeps = {},
 ): Promise<MessageIntakeReceiptRow | null> {
-  const receipt = await readReceipt(db, receiptId);
-  if (!receipt || receipt.status !== "queued" || !receipt.pendingContent)
-    return receipt;
-  const content = receipt.pendingContent;
+  return withTransactionDatabase(db, async (tx) => {
+    const receipt = await lockQueuedReceipt(tx, receiptId);
+    if (!receipt?.pendingContent) return readReceipt(tx, receiptId);
+    return processClaimedReceipt(tx, receipt, receipt.pendingContent, deps);
+  });
+}
+
+async function processClaimedReceipt(
+  db: Database,
+  receipt: MessageIntakeReceiptRow,
+  content: string,
+  deps: MessageIntakeDeps,
+) {
   const now = deps.now?.() ?? new Date();
-  const kind = classifyMessage(content).kind;
+  const kind = isVerificationCodeText(content)
+    ? "verification_code"
+    : (receipt.domain ?? classifyMessage(content).kind);
   const prepareSettlement = async (): Promise<
     [Parameters<typeof settleReceipt>[3], Parameters<typeof settleReceipt>[4]]
   > => {
     try {
-      if (kind === "receipt") {
-        const outcome = await importToastReceipt(
-          db,
-          {
-            userId: receipt.userId,
-            ledgerPartyId: receipt.ledgerPartyId,
-            externalKey: receipt.externalKey,
-            sender: receipt.sender,
-            receivedAt: receipt.receivedAt.toISOString(),
+      return await withTransactionDatabase(db, async (handlerDb) => {
+        if (kind === "receipt") {
+          const outcome = await importToastReceipt(
+            handlerDb,
+            {
+              userId: receipt.userId,
+              ledgerPartyId: receipt.ledgerPartyId,
+              externalKey: receipt.externalKey,
+              sender: receipt.sender,
+              receivedAt: receipt.receivedAt.toISOString(),
+              content,
+            },
+            deps,
+          );
+          return [
+            outcome,
+            { domain: "receipt", parserStage: outcome.parserStage },
+          ];
+        }
+        if (kind === "shipment") {
+          const parse = parseSmsShipment({
             content,
-            existingRefs: receipt.entityRefsJson,
-          },
-          deps,
-        );
+            receivedAt: receipt.receivedAt.toISOString(),
+          });
+          if (!parse && !hasDeliveryCue(content))
+            return [
+              { status: "ignored", summary: "No delivery wording to read." },
+              { domain: null, parserStage: null },
+            ];
+          const outcome = parse
+            ? await recordSmsShipment(
+                handlerDb,
+                {
+                  userId: receipt.userId,
+                  externalKey: receipt.externalKey,
+                  sender: receipt.sender,
+                  receivedAt: receipt.receivedAt.toISOString(),
+                  content,
+                },
+                parse,
+                now,
+              )
+            : await shipmentByModel(handlerDb, receipt, content, deps, now);
+          return [
+            outcome,
+            {
+              domain: outcome.status === "ignored" ? null : "shipment",
+              parserStage: parse ? "deterministic" : "llm",
+            },
+          ];
+        }
         return [
-          outcome,
-          { domain: "receipt", parserStage: outcome.parserStage },
+          { status: "ignored", summary: "No delivery or receipt cue." },
+          { domain: null, parserStage: null },
         ];
-      }
-      if (kind === "shipment") {
-        const parse = parseSmsShipment({
-          content,
-          receivedAt: receipt.receivedAt.toISOString(),
-        });
-        const outcome = parse
-          ? await recordSmsShipment(
-              db,
-              {
-                userId: receipt.userId,
-                externalKey: receipt.externalKey,
-                sender: receipt.sender,
-                receivedAt: receipt.receivedAt.toISOString(),
-                content,
-              },
-              parse,
-              deps,
-              now,
-            )
-          : await shipmentByModel(db, receipt, content, deps, now);
-        return [
-          outcome,
-          {
-            domain: outcome.status === "ignored" ? null : "shipment",
-            parserStage: parse ? "deterministic" : "llm",
-          },
-        ];
-      }
-      return [
-        { status: "ignored", summary: "No delivery or receipt cue." },
-        { domain: null, parserStage: null },
-      ];
+      });
     } catch (error) {
       log.warn("message intake failed", {
-        receiptId,
+        receiptId: receipt.id,
         error: getErrorMessage(error),
       });
       return [
@@ -214,7 +229,45 @@ export async function processMessageIntakeJob(
   };
 
   const [outcome, stage] = await prepareSettlement();
-  return settleReceipt(db, receipt, content, outcome, stage, now);
+  const settled = await settleReceipt(
+    db,
+    receipt,
+    content,
+    outcome,
+    stage,
+    now,
+  );
+  if (outcome.status === "recorded" && outcome.registerWithParcel && settled) {
+    const shipmentCodes = outcome.entityRefs
+      .filter((ref) => ref.entity === "shipment")
+      .map((ref) => ref.id);
+    await runAfterCommit(db, async (committedDb) => {
+      try {
+        const ids = await resolveAllOrThrow(
+          committedDb,
+          "shipment",
+          shipmentCodes,
+        );
+        const enqueue = deps.enqueue ?? enqueueBackgroundJob;
+        for (const shipmentId of ids)
+          await enqueue({
+            version: 4,
+            kind: "parcel_register_shipment",
+            shipmentId,
+          });
+      } catch (error) {
+        // Regular Parcel sync discovers eligible unregistered Shipments.
+        log.warn(
+          "shipment recorded before Parcel registration could be queued",
+          {
+            shipmentCodes,
+            error: getErrorMessage(error),
+          },
+        );
+      }
+    });
+  }
+  return settled;
 }
 
 /** Hand a queued receipt to the worker; without a queue (local dev) it runs now. */
@@ -223,15 +276,25 @@ export async function dispatchMessageIntake(
   receiptId: string,
   deps: MessageIntakeDeps = {},
 ) {
-  const queued = await (deps.enqueue ?? enqueueBackgroundJob)({
-    version: 4,
-    kind: "message_intake_process",
-    receiptId,
-  });
+  let queued: boolean;
+  try {
+    queued = await (deps.enqueue ?? enqueueBackgroundJob)({
+      version: 4,
+      kind: "message_intake_process",
+      receiptId,
+    });
+  } catch (error) {
+    // A send can be accepted before the caller sees an error. Leave the
+    // original body claimable by either that delivery or an explicit retry.
+    throw new Error(
+      `Could not queue message intake receipt ${receiptId}. Retry this receipt. ${getErrorMessage(error)}`,
+      { cause: error },
+    );
+  }
   return queued ? null : processMessageIntakeJob(db, receiptId, deps);
 }
 
-/** Re-queue a failed or unmatched receipt from its retained text. */
+/** Retry an unsettled queue handoff or re-queue a receipt from retained text. */
 export async function retryMessageIntake(
   db: Database,
   receiptId: string,
@@ -243,21 +306,36 @@ export async function retryMessageIntake(
       "CONSTRAINT_VIOLATION",
       "No such message intake receipt.",
     );
-  if (
-    (receipt.status !== "failed" && receipt.status !== "unmatched") ||
-    !receipt.retainedSnippet
-  )
-    throw createAppError(
-      "CONSTRAINT_VIOLATION",
-      "Only a failed or unmatched receipt with its retained text can be retried.",
+  if (receipt.status !== "queued" || !receipt.pendingContent) {
+    if (
+      (receipt.status !== "failed" && receipt.status !== "unmatched") ||
+      !receipt.retainedSnippet
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Only a queued, failed or unmatched receipt with its text can be retried.",
+      );
+    const requeued = await updateReceipt(
+      db,
+      receipt.id,
+      {
+        status: "queued",
+        pendingContent: receipt.retainedSnippet,
+        retainedSnippet: null,
+        error: null,
+        completedAt: null,
+      },
+      receipt.status,
     );
-  await updateReceipt(db, receipt.id, {
-    status: "queued",
-    pendingContent: receipt.retainedSnippet,
-    retainedSnippet: null,
-    error: null,
-    completedAt: null,
-  });
+    if (!requeued) {
+      const current = await readReceipt(db, receipt.id);
+      if (current) return { receiptId: current.id, status: current.status };
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "No such message intake receipt.",
+      );
+    }
+  }
   const settled = await dispatchMessageIntake(db, receipt.id, deps);
   return { receiptId: receipt.id, status: settled?.status ?? "queued" };
 }

@@ -36,6 +36,7 @@ import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   image,
   purchase,
@@ -43,6 +44,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
+import { openCharges } from "../repo/open-charges";
 import {
   findRepairWrites,
   readRunRepairWrites,
@@ -460,6 +462,29 @@ describe("itemizing a repair Run's purchase from a stored page", () => {
       expect(await stateOf()).toEqual(before);
       expect(await fill()).toMatchObject({ status: "applied" });
     });
+
+    it.each(["void", "deleted"] as const)(
+      "does not offer an allocation when its charge is %s",
+      async (state) => {
+        const target = await bankPurchase(await household());
+        const scoped = () => openCharges(ctx.db, eq(purchase.id, target.id));
+        expect(await scoped()).toHaveLength(1);
+        const [allocation] = await q()
+          .select({
+            transactionId: financialTransactionAllocation.transactionId,
+          })
+          .from(financialTransactionAllocation)
+          .where(eq(financialTransactionAllocation.purchaseId, target.id));
+        expect(allocation).toBeDefined();
+        await q()
+          .update(financialTransaction)
+          .set(
+            state === "void" ? { status: "void" } : { deletedAt: new Date() },
+          )
+          .where(eq(financialTransaction.id, allocation!.transactionId));
+        expect(await scoped()).toEqual([]);
+      },
+    );
 
     it("checks the charge again after the second reading", async () => {
       const home = await household();

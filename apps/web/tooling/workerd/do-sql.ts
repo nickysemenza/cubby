@@ -235,6 +235,8 @@ async function main() {
     console.log(JSON.stringify(await discover(binding.data)));
     return;
   }
+  if (values.name !== undefined && values.id !== undefined)
+    throw new Error("Provide only one of --name or --id.");
   const target = durableSqlTarget.safeParse(
     values.name !== undefined
       ? { binding: binding.data, name: values.name }

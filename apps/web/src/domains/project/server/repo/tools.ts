@@ -1012,6 +1012,9 @@ export async function repointProjectUses(
     const movable = rows.filter((row) => row.productId === fromProductId);
     if (movable.length === 0) return { repointed: 0, alreadyPresent: 0 };
 
+    const fromBefore = await liveProjectCodes(tx, fromProductId);
+    const toBefore = await liveProjectCodes(tx, toProductId);
+
     // `foldAssociation`, not a bare `UPDATE ... SET productId`: the partial
     // unique index `(projectId, productId)` means a project that already
     // records the destination would abort the transaction. This is the same
@@ -1037,7 +1040,7 @@ export async function repointProjectUses(
         action: "update",
         changes: {
           usedOnProjectIds: {
-            from: await liveProjectCodes(tx, entityId, rows),
+            from: entityId === fromProductId ? fromBefore : toBefore,
             to: await liveProjectCodes(tx, entityId),
           },
         },
@@ -1051,19 +1054,7 @@ export async function repointProjectUses(
 async function liveProjectCodes(
   tx: DrizzleClient,
   productId: ProductId,
-  before?: ReadonlyArray<{ productId: ProductId; projectId: ProjectId }>,
 ): Promise<string[]> {
-  if (before) {
-    const projectIds = before
-      .filter((row) => row.productId === productId)
-      .map((row) => row.projectId);
-    if (projectIds.length === 0) return [];
-    const rows = await tx
-      .select({ shortcode: project.shortcode })
-      .from(project)
-      .where(inArray(project.id, projectIds));
-    return rows.map((row) => row.shortcode).sort();
-  }
   const rows = await tx
     .select({ shortcode: project.shortcode })
     .from(entityLink)

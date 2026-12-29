@@ -116,6 +116,6 @@ export const waitingForChromeFor = (
   FROM ${lostRepairsSql(purchaseId)} tried
   JOIN ${purchase} ON ${outer(purchase.id)}::text = tried."purchaseId"
     ${purchaseId ? sql`AND ${outer(purchase.id)} = ${purchaseId}::uuid` : sql``}
-  WHERE tried.waits AND NOT ${purchaseListsItemsSql("Purchase")})`;
+  WHERE tried.waits AND ${notDeleted(purchase)} AND NOT ${purchaseListsItemsSql("Purchase")})`;
 
 export const waitingForChrome = waitingForChromeFor();

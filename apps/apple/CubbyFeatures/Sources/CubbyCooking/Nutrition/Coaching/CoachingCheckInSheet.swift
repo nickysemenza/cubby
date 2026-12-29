@@ -21,7 +21,9 @@ package struct CoachingCheckInSheet: View {
 
     @State private var preview: CoachingCheckInPreviewOut?
     @State private var windowDays: [CoachingDayStatusOut] = []
-    @State private var isLoading = true
+    @State private var hasWindowDays = false
+    @State private var windowDaysError: String?
+    @State private var isLoading = false
     @State private var loadError: String?
     @State private var showAllWindowDays = false
 
@@ -40,7 +42,14 @@ package struct CoachingCheckInSheet: View {
     @State private var showAcceptNote = false
     @State private var isDeciding = false
     @State private var decisionError: String?
+    @State private var decisionNeedsReview = false
     @State private var didSeedDecisionFields = false
+
+    private var canMutate: Bool {
+        isOwner && preview != nil && loadError == nil && !isLoading && savingDayDate == nil && !isDeciding
+    }
+
+    private var canReviewDays: Bool { canMutate && hasWindowDays }
 
     package init(
         memberId: LedgerPartyShortcode,
@@ -65,7 +74,7 @@ package struct CoachingCheckInSheet: View {
             Group {
                 if let recordedCheckIn {
                     checkInForm(proposal: recordedCheckIn.proposal, existing: recordedCheckIn)
-                } else if isLoading, preview == nil {
+                } else if preview == nil, loadError == nil {
                     LoadingIndicator.screen(label: "Loading check-in")
                 } else if let loadError, preview == nil {
                     LoadFailureView(title: "Couldn’t load check-in", message: loadError) {
@@ -73,7 +82,9 @@ package struct CoachingCheckInSheet: View {
                     }
                 } else if let preview {
                     let decision = recordedDecision(in: preview)
-                    checkInForm(proposal: decision?.proposal ?? preview.liveProposal, existing: decision)
+                    checkInForm(
+                        proposal: decision?.proposal ?? preview.liveProposal, existing: decision,
+                        previewFingerprint: preview.previewFingerprint)
                 }
             }
             .navigationTitle("Weekly check-in")
@@ -84,22 +95,29 @@ package struct CoachingCheckInSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
-                        .disabled(isDeciding)
+                        .disabled(isDeciding || savingDayDate != nil)
                 }
             }
             .task {
                 if recordedCheckIn == nil { await loadPreview() }
             }
         }
+        .interactiveDismissDisabled(isDeciding || savingDayDate != nil)
         .nativeSheet(.editor)
     }
 
     // MARK: - Main Form
 
     private func checkInForm(
-        proposal: CheckInProposalSnapshot, existing: CoachingCheckInOut?
+        proposal: CheckInProposalSnapshot, existing: CoachingCheckInOut?, previewFingerprint: String? = nil
     ) -> some View {
         Form {
+            if let loadError {
+                Section {
+                    InlineLoadFailure(message: loadError, isRetrying: isLoading) { await loadPreview() }
+                }
+            }
+
             if !isOwner {
                 Section {
                     Label(
@@ -120,9 +138,9 @@ package struct CoachingCheckInSheet: View {
                         }
                     }
                 }
-                if !windowDays.isEmpty {
+                if !windowDays.isEmpty || windowDaysError != nil {
                     Section("Day completeness") {
-                        windowDaysDisclosure
+                        windowDayContent
                     }
                 }
             } else {
@@ -132,7 +150,7 @@ package struct CoachingCheckInSheet: View {
             explanationSection(proposal)
 
             if isOwner, existing == nil {
-                ownerDecisionSection(proposal, checkInDate: proposal.checkInDate)
+                ownerDecisionSection(proposal, previewFingerprint: previewFingerprint)
             }
 
             Section {
@@ -190,9 +208,7 @@ package struct CoachingCheckInSheet: View {
                 }
             }
 
-            if !windowDays.isEmpty {
-                windowDaysDisclosure
-            }
+            windowDayContent
         } header: {
             Text(
                 proposal.uncertainDays.isEmpty
@@ -206,13 +222,18 @@ package struct CoachingCheckInSheet: View {
         }
     }
 
-    private var windowDaysDisclosure: some View {
-        DisclosureGroup(
-            "Inspect all \(windowDays.count) days in window",
-            isExpanded: $showAllWindowDays
-        ) {
-            ForEach(windowDays, id: \.date.rawValue) { day in
-                windowDayRow(day)
+    @ViewBuilder private var windowDayContent: some View {
+        if let windowDaysError {
+            InlineLoadFailure(message: windowDaysError, isRetrying: isLoading) { await loadPreview() }
+                .disabled(savingDayDate != nil || isDeciding)
+        } else if !windowDays.isEmpty {
+            DisclosureGroup(
+                "Inspect all \(windowDays.count) days in window",
+                isExpanded: $showAllWindowDays
+            ) {
+                ForEach(windowDays, id: \.date.rawValue) { day in
+                    windowDayRow(day)
+                }
             }
         }
     }
@@ -221,7 +242,7 @@ package struct CoachingCheckInSheet: View {
         let key = day.date.rawValue
         let isBusy = savingDayDate == key
         let noteOpen = expandedNoteDates.contains(key)
-        let currentNote = dayNotes[key] ?? ""
+        let currentNote = dayNotes[key] ?? savedNote(for: day.date) ?? ""
         let summaryFacts: String = {
             var parts: [String] = [
                 day.reason.map(CoachingFormat.dayReviewReasonLabel) ?? "Needs classification",
@@ -257,7 +278,10 @@ package struct CoachingCheckInSheet: View {
                 WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
                     ForEach(DayCompletenessReview.allCases, id: \.self) { option in
                         Button {
-                            Task { await saveDayReview(date: day.date, completeness: option) }
+                            Task {
+                                await saveDayReview(
+                                    date: day.date, completeness: option, editedNote: dayNotes[key])
+                            }
                         } label: {
                             Text(CoachingFormat.reviewOptionLabel(option))
                                 .font(.caption.weight(option == .complete ? .semibold : .medium))
@@ -281,7 +305,7 @@ package struct CoachingCheckInSheet: View {
                                 )
                         }
                         .buttonStyle(.plain)
-                        .disabled(isBusy)
+                        .disabled(!canReviewDays)
                         .accessibilityLabel(
                             "Mark \(CoachingFormat.weekdayDay(day.date)) as \(CoachingFormat.reviewOptionLabel(option))"
                         )
@@ -307,7 +331,7 @@ package struct CoachingCheckInSheet: View {
                         .frame(minHeight: CubbyTokens.hitTarget)
                     }
                     .buttonStyle(.plain)
-                    .disabled(isBusy)
+                    .disabled(!canReviewDays)
                 }
                 .padding(.top, CubbyTokens.Space.xs)
 
@@ -315,12 +339,12 @@ package struct CoachingCheckInSheet: View {
                     TextField(
                         "Optional note (e.g., ate out, intentional fast)",
                         text: Binding(
-                            get: { dayNotes[key] ?? "" },
+                            get: { dayNotes[key] ?? savedNote(for: day.date) ?? "" },
                             set: { dayNotes[key] = $0 }
                         )
                     )
                     .font(.caption)
-                    .disabled(isBusy)
+                    .disabled(!canReviewDays)
                 }
                 if isBusy {
                     LoadingIndicator(label: "Updating day and recomputing")
@@ -331,9 +355,7 @@ package struct CoachingCheckInSheet: View {
     }
 
     private func windowDayRow(_ day: CoachingDayStatusOut) -> some View {
-        let key = day.date.rawValue
-        let isBusy = savingDayDate == key
-        return VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(alignment: .firstTextBaseline) {
                 Text(CoachingFormat.weekdayDay(day.date))
                     .font(.subheadline.weight(.medium))
@@ -371,7 +393,7 @@ package struct CoachingCheckInSheet: View {
                         }
                     }
                     .font(.caption)
-                    .disabled(isBusy)
+                    .disabled(!canReviewDays)
 
                     if day.review != nil {
                         Button("Revert to inferred") {
@@ -379,7 +401,7 @@ package struct CoachingCheckInSheet: View {
                         }
                         .font(.caption)
                         .foregroundStyle(CubbyTokens.interaction)
-                        .disabled(isBusy)
+                        .disabled(!canReviewDays)
                     }
                 }
             }
@@ -556,18 +578,24 @@ package struct CoachingCheckInSheet: View {
     // MARK: - Step 3: Owner Decision
 
     private func ownerDecisionSection(
-        _ proposal: CheckInProposalSnapshot,
-        checkInDate: PlainDate
+        _ proposal: CheckInProposalSnapshot, previewFingerprint: String?
     ) -> some View {
-        Section {
+        let canSubmit = canMutate && previewFingerprint != nil && decisionValidationError == nil
+        return Section {
             if let decisionError {
                 ActionFailureNotice(
                     title: "Couldn’t record decision",
                     message: decisionError,
-                    canRetry: !isDeciding && decisionValidationError == nil
+                    canRetry: canSubmit && !decisionNeedsReview
                 ) {
-                    Task { await submitDecision(checkInDate: checkInDate) }
+                    Task { await submitDecision(proposal: proposal, previewFingerprint: previewFingerprint) }
                 }
+            }
+            if previewFingerprint == nil {
+                InlineLoadFailure(
+                    message: "Couldn’t verify this proposal. Refresh the check-in before deciding.",
+                    isRetrying: isLoading
+                ) { await loadPreview() }
             }
 
             ChoiceStrip(
@@ -625,7 +653,7 @@ package struct CoachingCheckInSheet: View {
             }
 
             Button {
-                Task { await submitDecision(checkInDate: checkInDate) }
+                Task { await submitDecision(proposal: proposal, previewFingerprint: previewFingerprint) }
             } label: {
                 HStack {
                     Spacer()
@@ -638,7 +666,7 @@ package struct CoachingCheckInSheet: View {
                 }
             }
             .buttonStyle(.cubby(.primary, fullWidth: true))
-            .disabled(isDeciding || decisionValidationError != nil)
+            .disabled(!canSubmit)
         } header: {
             Text("Your decision")
         } footer: {
@@ -703,13 +731,18 @@ package struct CoachingCheckInSheet: View {
 
     // MARK: - API Operations
 
-    private func loadPreview() async {
+    private func loadPreview(afterDecisionConflict: Bool = false) async {
+        guard !isLoading, !isDeciding || afterDecisionConflict else { return }
         isLoading = true
         loadError = nil
+        hasWindowDays = false
+        windowDays = []
+        windowDaysError = nil
         defer { isLoading = false }
         do {
             let result = try await appModel.client.previewCoachingCheckIn(
-                PreviewCoachingCheckInInput(memberId: memberId, checkInDate: checkInDate)
+                PreviewCoachingCheckInInput(
+                    memberId: memberId, checkInDate: preview?.checkInDate ?? checkInDate)
             )
             guard !Task.isCancelled else { return }
             preview = result
@@ -718,15 +751,19 @@ package struct CoachingCheckInSheet: View {
                 seedDecisionFieldsIfNeeded(from: result)
             }
             let proposal = existing?.proposal ?? result.liveProposal
-            let reviewList = try? await appModel.client.coachingDayReviews(
-                ListCoachingDayReviewsInput(
-                    memberId: memberId,
-                    from: proposal.windowFrom,
-                    to: proposal.windowTo
+            do {
+                let reviewList = try await appModel.client.coachingDayReviews(
+                    ListCoachingDayReviewsInput(
+                        memberId: memberId,
+                        from: proposal.windowFrom,
+                        to: proposal.windowTo
+                    )
                 )
-            )
-            if !Task.isCancelled, let reviewList {
+                guard !Task.isCancelled else { return }
                 windowDays = reviewList.days.reversed()
+                hasWindowDays = true
+            } catch {
+                if !Task.isCancelled { windowDaysError = error.userMessage }
             }
         } catch {
             if !Task.isCancelled {
@@ -754,33 +791,47 @@ package struct CoachingCheckInSheet: View {
         }
     }
 
-    private func saveDayReview(date: PlainDate, completeness: DayCompletenessReview) async {
-        guard isOwner, savingDayDate == nil else { return }
+    private func savedNote(for date: PlainDate) -> String? {
+        windowDays.first { $0.date == date }?.review?.note
+    }
+
+    private func saveDayReview(
+        date: PlainDate, completeness: DayCompletenessReview, editedNote: String? = nil
+    ) async {
+        guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
         let key = date.rawValue
         savingDayDate = key
         dayReviewError = nil
         defer { savingDayDate = nil }
-        let trimmedNote = (dayNotes[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedEdit = editedNote?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let note: NativeField<String?> =
+            if let trimmedEdit {
+                .value(trimmedEdit.isEmpty ? nil : trimmedEdit)
+            } else {
+                .absent
+            }
         do {
             _ = try await appModel.client.saveCoachingDayReview(
                 SaveCoachingDayReviewInput(
                     memberId: memberId,
                     date: date,
                     completeness: completeness,
-                    note: .value(trimmedNote.isEmpty ? nil : trimmedNote)
+                    note: note
                 )
             )
+            if editedNote != nil { dayNotes[key] = nil }
             await loadPreview()
             await onChanged()
         } catch {
             if !Task.isCancelled {
                 dayReviewError = error.userMessage
+                await loadPreview()
             }
         }
     }
 
     private func clearDayReview(date: PlainDate) async {
-        guard isOwner, savingDayDate == nil else { return }
+        guard canReviewDays, windowDays.contains(where: { $0.date == date }) else { return }
         let key = date.rawValue
         savingDayDate = key
         dayReviewError = nil
@@ -789,19 +840,25 @@ package struct CoachingCheckInSheet: View {
             _ = try await appModel.client.clearCoachingDayReview(
                 ClearCoachingDayReviewInput(memberId: memberId, date: date)
             )
+            dayNotes[key] = nil
             await loadPreview()
             await onChanged()
         } catch {
             if !Task.isCancelled {
                 dayReviewError = error.userMessage
+                await loadPreview()
             }
         }
     }
 
-    private func submitDecision(checkInDate: PlainDate) async {
-        guard isOwner, !isDeciding, decisionValidationError == nil else { return }
+    private func submitDecision(proposal: CheckInProposalSnapshot, previewFingerprint: String?) async {
+        guard canMutate, let preview, recordedDecision(in: preview) == nil,
+            let previewFingerprint, preview.previewFingerprint == previewFingerprint,
+            preview.liveProposal == proposal, decisionValidationError == nil
+        else { return }
         isDeciding = true
         decisionError = nil
+        decisionNeedsReview = false
         defer { isDeciding = false }
 
         let trimmedReason = decisionReason.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -810,7 +867,8 @@ package struct CoachingCheckInSheet: View {
 
         let input = DecideCoachingCheckInInput(
             memberId: memberId,
-            checkInDate: checkInDate,
+            checkInDate: proposal.checkInDate,
+            expectedPreviewFingerprint: previewFingerprint,
             decision: decision,
             editedTargetKcal: editedKcal,
             editedProteinG: decision == .edit && useCustomProtein ? editedProteinGrams : nil,
@@ -825,6 +883,13 @@ package struct CoachingCheckInSheet: View {
         } catch {
             if !Task.isCancelled {
                 decisionError = error.userMessage
+                if let apiError = error as? CubbyAPIError,
+                    apiError.detail?.code == "RECORD_WORK_STALE"
+                        || apiError.detail?.code == "CONSTRAINT_VIOLATION"
+                {
+                    decisionNeedsReview = true
+                    await loadPreview(afterDecisionConflict: true)
+                }
             }
         }
     }

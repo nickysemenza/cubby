@@ -148,6 +148,44 @@ const capture = (
 
 describe("Shipment retained evidence", () => {
   const ctx = withTestDb();
+
+  it("retains only one original for concurrent conflicting SMS captures", async () => {
+    const submit = (number: string) =>
+      recordShipmentEvidence(
+        ctx.db,
+        {
+          source: {
+            kind: "sms_message",
+            sender: "10001",
+            externalKey: "one-synthetic-message",
+            sentAt: { kind: "instant", value: "2026-06-03T09:05:00Z" },
+            capturedAt: "2026-06-06T09:00:00Z",
+            content: `Synthetic carrier tracking ${number}`,
+          },
+          purchaseId: null,
+          shipments: [packet(number)],
+        },
+        ctx.actor,
+      );
+    const outcomes = await Promise.allSettled([
+      submit("1Z0000000000000011"),
+      submit("1Z0000000000000022"),
+    ]);
+    expect(
+      outcomes.filter((result) => result.status === "fulfilled"),
+    ).toHaveLength(1);
+    expect(
+      outcomes.find((result) => result.status === "rejected"),
+    ).toMatchObject({
+      reason: {
+        message: expect.stringContaining("SMS message source changed"),
+      },
+    });
+    expect(
+      await getDb(ctx.db).select().from(shipmentSourceCapture),
+    ).toHaveLength(1);
+    expect(await getDb(ctx.db).select().from(shipment)).toHaveLength(1);
+  });
   it.each([
     ["primary", "TEST-1001", true],
     ["handoff", "LAST-2001", true],
@@ -236,7 +274,7 @@ describe("Shipment retained evidence", () => {
       const html = markup
         ? `<script type="application/ld+json">${JSON.stringify({ "@type": "ParcelDelivery", trackingNumber: printed, expectedArrivalUntil: today })}</script><p>Package</p>`
         : model
-          ? `<p>Package ${scenario === "model unseen" ? "word ".repeat(3450) : ""}${printed} arrived ${day} at the front door. This shipment has reached its final destination.</p>${shared ? `<p>TEST-9000 in transit ${day}</p>` : ""}`
+          ? `<p>Package ${scenario === "model unseen" ? "word ".repeat(3450) : ""}${printed} delivered on ${day} at the front door. This shipment has reached its final destination.</p>${shared ? `<p>TEST-9000 in transit on ${day}</p>` : ""}`
           : `<h1>Delivered</h1><p>Delivered on ${day}</p><p>Tracking ${printed}</p>`;
       const result = await fetchShipmentTrackingLinks(
         ctx.db,
@@ -276,7 +314,7 @@ describe("Shipment retained evidence", () => {
                     ? "TEST-1001"
                     : printed.replaceAll(" ", ""),
                 status: "delivered",
-                statusText: "arrived",
+                statusText: "delivered",
                 eventDate: today,
                 carrierName: null,
                 expectedFrom: null,

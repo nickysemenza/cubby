@@ -3,7 +3,7 @@ import {
   sourceMajorToMinor,
   sourceMinorToMajor,
 } from "@cubby/schemas/values/money";
-import { useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 
 import { NumberInput } from "~/ui/forms/number-input";
 
@@ -64,6 +64,7 @@ export function ForeignAmountInput({
   currency,
   minorValue,
   onMinorChange,
+  onDraftErrorChange,
   onBlur,
   disabled,
   placeholder,
@@ -78,6 +79,8 @@ export function ForeignAmountInput({
   currency: string | null | undefined;
   minorValue: number | null | undefined;
   onMinorChange: (nextMinor: number | null) => void;
+  /** For callers that submit outside a native form. */
+  onDraftErrorChange?: (message: string | null) => void;
   onBlur?: () => void;
   disabled?: boolean;
   placeholder?: string;
@@ -96,52 +99,113 @@ export function ForeignAmountInput({
   const majorFromProp =
     code && minorValue != null ? sourceMinorToMajor(minorValue, code) : null;
 
-  const [draftMajor, setDraftMajor] = useState<number | null>(majorFromProp);
-  // A new value from the owner replaces the draft during render.
-  const [syncedMajor, setSyncedMajor] = useState(majorFromProp);
-  if (!Object.is(syncedMajor, majorFromProp)) {
-    setSyncedMajor(majorFromProp);
-    setDraftMajor(majorFromProp);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const unparsedInput = useRef<Event | null>(null);
+  const draftErrorId = useId();
+  const [draftError, setDraftError] = useState<string | null>(null);
+  const [owner, setOwner] = useState({ code, major: majorFromProp });
+
+  if (owner.code !== code || !Object.is(owner.major, majorFromProp)) {
+    setOwner({ code, major: majorFromProp });
+    setDraftError(null);
   }
 
+  const activeError = disabled || !code ? null : draftError;
+  const errorListener = useRef(onDraftErrorChange);
+  useLayoutEffect(() => {
+    errorListener.current = onDraftErrorChange;
+  }, [onDraftErrorChange]);
+  useLayoutEffect(() => {
+    inputRef.current?.setCustomValidity(activeError ?? "");
+    errorListener.current?.(activeError);
+  }, [activeError, code]);
+
+  const describedBy =
+    [ariaDescribedByAttr ?? ariaDescribedBy, activeError ? draftErrorId : null]
+      .filter(Boolean)
+      .join(" ") || undefined;
+
   return (
-    <NumberInput
-      id={id}
-      name={name}
-      startAdornment={prefix}
-      value={draftMajor}
-      disabled={disabled || !code}
-      step={step}
-      format={{
-        minimumFractionDigits: digits,
-        maximumFractionDigits: digits,
-      }}
-      placeholder={
-        placeholder ??
-        (!code
-          ? "Select currency first"
-          : digits === 0
-            ? "0"
-            : digits === 3
-              ? "0.000"
-              : "0.00")
-      }
-      onBlur={onBlur}
-      onValueChange={(nextMajor) => {
-        setDraftMajor(nextMajor);
-        if (nextMajor == null || !code) {
-          onMinorChange(null);
-          return;
+    <>
+      <NumberInput
+        key={code}
+        ref={inputRef}
+        id={id}
+        name={name}
+        startAdornment={prefix}
+        value={majorFromProp}
+        disabled={disabled || !code}
+        step={step}
+        format={{
+          minimumFractionDigits: digits,
+          // Keep input precision through NumberField's rounding. The minor-unit
+          // conversion below decides which amounts are valid.
+          maximumFractionDigits: 20,
+        }}
+        placeholder={
+          placeholder ??
+          (!code
+            ? "Select currency first"
+            : digits === 0
+              ? "0"
+              : digits === 3
+                ? "0.000"
+                : "0.00")
         }
-        try {
-          onMinorChange(sourceMajorToMinor(nextMajor, code));
-        } catch {
-          // SILENT: keep draft editable while the user types intermediate decimal precision.
-        }
-      }}
-      aria-label={ariaLabel}
-      aria-invalid={ariaInvalidAttr ?? ariaInvalid}
-      aria-describedby={ariaDescribedByAttr ?? ariaDescribedBy}
-    />
+        onBlur={onBlur}
+        onChangeCapture={(event) => {
+          // NumberField keeps partial text (such as a sign on its own) without
+          // emitting a value change. Check after its synchronous input handler.
+          const input = event.currentTarget;
+          const text = input.value;
+          const change = event.nativeEvent;
+          unparsedInput.current = change;
+          queueMicrotask(() => {
+            if (unparsedInput.current !== change) return;
+            unparsedInput.current = null;
+            if (
+              inputRef.current === input &&
+              input.value === text &&
+              text.trim()
+            ) {
+              setDraftError("Enter a complete amount.");
+            }
+          });
+        }}
+        onValueChange={(nextMajor, details) => {
+          unparsedInput.current = null;
+          if (details.reason === "input-blur" && draftError) {
+            // Formatting on blur can round the invalid draft to a new amount.
+            // Keep the text and wait for an explicit correction.
+            details.cancel();
+            return;
+          }
+          let nextMinor = null;
+          try {
+            if (nextMajor != null && code) {
+              nextMinor = sourceMajorToMinor(nextMajor, code);
+            }
+          } catch (error) {
+            details.cancel();
+            setDraftError(
+              error instanceof RangeError
+                ? error.message
+                : "Enter a valid amount.",
+            );
+            return;
+          }
+          setDraftError(null);
+          onMinorChange(nextMinor);
+        }}
+        aria-label={ariaLabel}
+        aria-invalid={activeError ? true : (ariaInvalidAttr ?? ariaInvalid)}
+        aria-describedby={describedBy}
+      />
+      {activeError ? (
+        <p id={draftErrorId} role="alert" className="text-xs text-destructive">
+          {activeError}
+        </p>
+      ) : null}
+    </>
   );
 }

@@ -2,7 +2,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 import {
   manifestKey,
   releaseManifest,
@@ -10,6 +17,7 @@ import {
   shardKey,
   type ReleaseShardLine,
 } from "../../src/domains/usda-release/release";
+import { isoPublicationDate } from "./assemble";
 import { buildRelease } from "./build-release";
 
 // Synthetic FDC-shaped fixtures. Real failure modes this guards:
@@ -118,7 +126,7 @@ const FIXTURE = {
   ),
   "branded_food.csv": csv(BRANDED_HEADER, [
     branded("200", "12345678905", { brand_name: "OLD NAME" }),
-    branded("201", "012345678905", {
+    branded("201", " 012345678905 ", {
       brand_name: "SYNTH",
       ingredients: 'WHEAT FLOUR, SALT, "SYNTH" OIL\nAND MORE',
       serving_size: "30.0",
@@ -156,7 +164,7 @@ const FIXTURE = {
       "percent_daily_value",
     ],
     [
-      ["50", "201", "1008", "420.0", "", "", "", "", "", "", "", "", ""],
+      ["50", "201", "1008", " 4.2e2 ", "", "", "", "", "", "", "", "", ""],
       ["51", "201", "1003", "9.5", "", "", "", "", "", "", "", "", ""],
       ["12", "100", "2000", "1.2", "", "", "", "", "", "", "", "", ""],
       ["10", "100", "1003", "13.5", "", "", "", "", "", "", "", "", ""],
@@ -221,7 +229,9 @@ const byFdcId = (lines: readonly ReleaseShardLine[], fdcId: number) => {
 };
 
 beforeEach(() => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "usda-release-build-"));
+  root = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), "usda-release-build-")),
+  );
   csvDir = path.join(root, "csv");
   outDir = path.join(root, "out");
 });
@@ -370,6 +380,225 @@ describe("buildRelease", () => {
       "shard-00002.ndjson.gz",
     ]);
     expect(manifest.shardCount).toBe(3);
+  });
+
+  it.each([false, true])(
+    "preserves the previous release on promotion failure (restore also fails: %s)",
+    async (restoreFails) => {
+      writeFixture(FIXTURE);
+      const options = { csvDir, release: "2026-04", outDir } as const;
+      await buildRelease({ ...options, foodsPerShard: 2 });
+      const target = path.join(outDir, options.release);
+      const previous = new Map(
+        fs
+          .readdirSync(target)
+          .map((file) => [file, fs.readFileSync(path.join(target, file))]),
+      );
+      const rename = fs.renameSync;
+      const promotionError = new Error("synthetic promotion EACCES");
+      const restoreError = new Error("synthetic restoration EACCES");
+      let backup: string | undefined;
+      const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => {
+        if (from === target) backup = String(to);
+        if (to === target) {
+          if (from !== backup) throw promotionError;
+          if (restoreFails) throw restoreError;
+        }
+        rename(from, to);
+      });
+      try {
+        const rebuild = buildRelease({ ...options, foodsPerShard: 5 });
+        const recoveryError = expect.objectContaining({
+          message: expect.stringContaining("Previous release is at "),
+          errors: [promotionError, restoreError],
+        });
+        await expect(rebuild).rejects.toEqual(
+          restoreFails ? recoveryError : promotionError,
+        );
+      } finally {
+        spy.mockRestore();
+      }
+      const preserved = restoreFails ? backup : target;
+      if (preserved === undefined)
+        throw new Error("No release backup was created");
+      expect(fs.readdirSync(preserved).sort()).toEqual(
+        [...previous.keys()].sort(),
+      );
+      for (const [file, bytes] of previous) {
+        expect(fs.readFileSync(path.join(preserved, file))).toEqual(bytes);
+      }
+      expect(fs.readdirSync(outDir)).toEqual([
+        restoreFails ? path.basename(preserved) : options.release,
+      ]);
+    },
+  );
+
+  it("recovers an interrupted replacement before concurrent rebuilds stage input", async () => {
+    writeFixture(FIXTURE);
+    const options = { csvDir, release: "2026-04", outDir } as const;
+    const previous = await buildRelease({ ...options, foodsPerShard: 2 });
+    const target = path.join(outDir, options.release);
+    fs.renameSync(target, path.join(outDir, `.${options.release}-previous`));
+    const staleLock = `${target}.lock`;
+    const expired = new Date(Date.now() - 60_000);
+    fs.mkdirSync(staleLock);
+    fs.utimesSync(staleLock, expired, expired);
+    writeFixture({ "food_nutrient.csv": "" });
+    const attempts = await Promise.allSettled([
+      buildRelease(options),
+      buildRelease(options),
+    ]);
+    for (const attempt of attempts) {
+      expect(attempt).toMatchObject({
+        status: "rejected",
+        reason: { message: expect.stringContaining("missing header") },
+      });
+    }
+    expect(fs.readdirSync(outDir)).toEqual([options.release]);
+    expect(
+      readShards(options.release, previous.manifest.shardCount),
+    ).toHaveLength(previous.lineCount);
+
+    writeFixture(FIXTURE);
+    const results = await Promise.all([
+      buildRelease({ ...options, foodsPerShard: 5 }),
+      buildRelease({ ...options, foodsPerShard: 8 }),
+    ]);
+    const published = releaseManifest.parse(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(outDir, manifestKey(options.release)),
+          "utf8",
+        ),
+      ),
+    );
+    expect(results.map(({ manifest }) => manifest)).toContainEqual(published);
+    expect(fs.readdirSync(target)).toHaveLength(published.shardCount + 1);
+    expect(readShards(options.release, published.shardCount)).toHaveLength(
+      previous.lineCount,
+    );
+    expect(fs.readdirSync(outDir)).toEqual([options.release]);
+  });
+
+  it("preserves the prior release when scratch cleanup fails before promotion", async () => {
+    writeFixture(FIXTURE);
+    const scratchDir = path.join(root, "scratch");
+    fs.mkdirSync(scratchDir);
+    const options = { csvDir, release: "2026-04", outDir, scratchDir } as const;
+    const previous = await buildRelease({ ...options, foodsPerShard: 2 });
+    const remove = fs.rmSync;
+    const spy = vi.spyOn(fs, "rmSync").mockImplementation((file, opts) => {
+      if (path.dirname(String(file)) === scratchDir) {
+        spy.mockRestore();
+        throw new Error("synthetic scratch cleanup EACCES");
+      }
+      remove(file, opts);
+    });
+    try {
+      await expect(
+        buildRelease({ ...options, foodsPerShard: 5 }),
+      ).rejects.toThrow("synthetic scratch cleanup EACCES");
+      const published = JSON.parse(
+        fs.readFileSync(
+          path.join(outDir, manifestKey(options.release)),
+          "utf8",
+        ),
+      );
+      expect(published).toEqual(previous.manifest);
+      expect(fs.readdirSync(outDir)).toEqual([options.release]);
+      expect(fs.readdirSync(scratchDir)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("keeps the committed result successful when staging cleanup fails", async () => {
+    writeFixture(FIXTURE);
+    const options = { csvDir, release: "2026-04", outDir } as const;
+    await buildRelease({ ...options, foodsPerShard: 2 });
+    const remove = fs.rmSync;
+    const spy = vi.spyOn(fs, "rmSync").mockImplementation((file, opts) => {
+      if (String(file).startsWith(path.join(outDir, ".2026-04-building-"))) {
+        throw new Error("synthetic staging cleanup EACCES");
+      }
+      remove(file, opts);
+    });
+    const warning = vi
+      .spyOn(process, "emitWarning")
+      .mockImplementation(() => {});
+    try {
+      const result = await buildRelease({ ...options, foodsPerShard: 5 });
+      expect(result.manifest.shardCount).toBe(3);
+      expect(readShards(options.release, 3)).toHaveLength(result.lineCount);
+      expect(warning).toHaveBeenCalledWith(
+        expect.stringContaining("synthetic staging cleanup EACCES"),
+      );
+    } finally {
+      warning.mockRestore();
+      spy.mockRestore();
+    }
+  });
+
+  it.each(["", "\n \t\r\n"])(
+    "rejects a nutrient CSV with no header (%j)",
+    async (content) => {
+      writeFixture({ ...FIXTURE, "food_nutrient.csv": content });
+      await expect(
+        buildRelease({ csvDir, release: "2026-04", outDir }),
+      ).rejects.toThrow(/food_nutrient\.csv: missing header/u);
+    },
+  );
+
+  it("accepts a nutrient CSV with a header and no rows", async () => {
+    writeFixture({
+      ...FIXTURE,
+      "food_nutrient.csv": csv(["id", "fdc_id", "nutrient_id", "amount"], []),
+    });
+    const result = await buildRelease({ csvDir, release: "2026-04", outDir });
+    for (const line of readShards("2026-04", result.manifest.shardCount)) {
+      expect(line.food.nutritionInfo.nutrientSummary).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["100x", "1008", "2.8", "fdc_id"],
+    ["100.0", "1008", "2.8", "fdc_id"],
+    ["100", "9007199254740993", "2.8", "nutrient_id"],
+    ["100", "1008", "2.8kg", "amount"],
+    ["100", "1008", "1e999", "amount"],
+  ])(
+    "rejects malformed nutrient rows (%s, %s, %s)",
+    async (fdcId, nutrientId, amount, column) => {
+      writeFixture({
+        ...FIXTURE,
+        "food_nutrient.csv": csv(
+          ["id", "fdc_id", "nutrient_id", "amount"],
+          [["1", fdcId, nutrientId, amount]],
+        ),
+      });
+      await expect(
+        buildRelease({ csvDir, release: "2026-04", outDir }),
+      ).rejects.toThrow(`food_nutrient.csv: invalid ${column}`);
+    },
+  );
+
+  it.each(["2024-99-99", "2/30/2024", "2023-02-29"])(
+    "rejects an impossible revision date (%s) with its food ID",
+    async (date) => {
+      writeFixture({
+        ...FIXTURE,
+        "food.csv": FIXTURE["food.csv"].replace("2023-06-15", date),
+      });
+      await expect(
+        buildRelease({ csvDir, release: "2026-04", outDir }),
+      ).rejects.toThrow(`fdc_id 201: unreadable publication_date "${date}"`);
+    },
+  );
+
+  it("normalizes leap days and preserves absent publication dates", () => {
+    expect(isoPublicationDate("2/29/2024", 201)).toBe("2024-02-29");
+    expect(isoPublicationDate("2024-02-29", 201)).toBe("2024-02-29");
+    expect(isoPublicationDate("", 201)).toBeNull();
   });
 
   it("fails with the fdc_id of a food that does not fit the shard line", async () => {

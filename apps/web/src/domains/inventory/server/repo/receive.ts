@@ -9,12 +9,13 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
-import { expense, inventoryEntry, product } from "~/server/db/schema";
+import { expense, inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
   addInventoryEntries,
+  fillStockAcquisition,
   type ResolvedInventoryBulkAddPayload,
 } from "./bulk";
 import { updateInventoryEntry } from "./crud";
@@ -45,16 +46,22 @@ export async function assertReceivable(
       "PRODUCT_NOT_FOUND",
       "The receiving Product was deleted.",
     );
-  const stocked = await tx
-    .select()
-    .from(inventoryEntry)
-    .where(
-      and(
-        eq(inventoryEntry.productId, productId),
-        eq(inventoryEntry.placement, "stock"),
-        notDeleted(inventoryEntry),
-      ),
-    );
+  const stocked = (
+    await tx
+      .select({ entry: inventoryEntry })
+      .from(inventoryEntry)
+      .innerJoin(location, eq(location.id, inventoryEntry.locationId))
+      .where(
+        and(
+          eq(inventoryEntry.productId, productId),
+          eq(inventoryEntry.placement, "stock"),
+          notDeleted(inventoryEntry),
+          notDeleted(location),
+        ),
+      )
+      .orderBy(inventoryEntry.id)
+      .for("update", { of: inventoryEntry })
+  ).map(({ entry }) => entry);
   const existing =
     action.kind === "create"
       ? undefined
@@ -92,7 +99,7 @@ export async function assertReceivable(
   if (local)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `This Product is already stocked here in ${local.shortcode}; add to that entry or mark it counted.`,
+      "This Product is already stocked here. Choose a specific stock entry or mark it counted.",
     );
   return existing;
 }
@@ -142,7 +149,8 @@ export const receiveExpenseInventory = async (
         "The Expense Product changed; review receiving again before stocking it.",
       );
     const action = input.action;
-    const existing = await assertReceivable(boundTransaction(transactionDb)!, {
+    const tx = boundTransaction(transactionDb)!;
+    const existing = await assertReceivable(tx, {
       productId: good.id,
       locationId,
       action,
@@ -154,10 +162,10 @@ export const receiveExpenseInventory = async (
         existing.id,
         {
           locationId,
-          ...(!existing.sourceExpenseId ? { sourceExpenseId: expenseId } : {}),
-          ...(!existing.sourcePurchaseId && line.purchaseId
-            ? { sourcePurchaseId: line.purchaseId }
-            : {}),
+          ...(await fillStockAcquisition(tx, existing, {
+            sourceExpenseId: expenseId,
+            sourcePurchaseId: line.purchaseId,
+          })),
         },
         actor,
       );
@@ -182,10 +190,10 @@ export const receiveExpenseInventory = async (
       );
       item = added.items[0];
     }
-    if (!item)
+    if (!item || (action.kind === "add" && item.id !== action.entryId))
       throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "Receiving produced no inventory entry.",
+        "INVENTORY_STALE",
+        "The selected stock changed while receiving. Review the stock and try again.",
       );
     return { item, resolvedArrivedFindings: 0 };
   });

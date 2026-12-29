@@ -13,7 +13,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import { uniq } from "es-toolkit";
+import { groupBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -490,46 +490,34 @@ export const artistMergeEdgeHandlers = (context: ArtistMergeEdgeContext) => {
     },
     moveExternalIds: async () => {
       if (loserIds.length === 0) return;
-      const survivorRows = await tx
-        .select({
-          source: entityExternalId.source,
-          kind: entityExternalId.kind,
-        })
-        .from(entityExternalId)
-        .where(
-          and(
-            eq(entityExternalId.entityKind, "artist"),
-            eq(entityExternalId.entityId, keepId),
-            notDeleted(entityExternalId),
-          ),
-        );
-      const takenSlots = new Set(
-        survivorRows.map((r) => `${r.source}:${r.kind}`),
-      );
-      const loserRows = await tx
+      const rows = await tx
         .select()
         .from(entityExternalId)
         .where(
           and(
             eq(entityExternalId.entityKind, "artist"),
-            inArray(entityExternalId.entityId, loserIds),
+            inArray(entityExternalId.entityId, [keepId, ...loserIds]),
             notDeleted(entityExternalId),
           ),
+        )
+        .orderBy(entityExternalId.id)
+        .for("update");
+      const primarySlots = groupBy(
+        rows.filter((row) => row.isPrimary),
+        (row) => JSON.stringify([row.source, row.kind]),
+      );
+      if (Object.values(primarySlots).some((slot) => slot.length > 1)) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "Resolve conflicting primary external identifiers before merging artists.",
         );
-      for (const row of loserRows) {
-        const slot = `${row.source}:${row.kind}`;
-        if (takenSlots.has(slot)) {
-          await tx
-            .update(entityExternalId)
-            .set({ deletedAt: now, updatedAt: now })
-            .where(eq(entityExternalId.id, row.id));
-        } else {
-          await tx
-            .update(entityExternalId)
-            .set({ entityId: keepId, updatedAt: now })
-            .where(eq(entityExternalId.id, row.id));
-          takenSlots.add(slot);
-        }
+      }
+      for (const row of rows) {
+        if (row.entityId === keepId) continue;
+        await tx
+          .update(entityExternalId)
+          .set({ entityId: keepId, updatedAt: now })
+          .where(eq(entityExternalId.id, row.id));
       }
     },
     moveMemberLinks: async () => {
@@ -579,7 +567,7 @@ export async function mergeArtists(
     const rows = await tx
       .select()
       .from(artist)
-      .where(inArray(artist.id, [keepId, ...loserIds]))
+      .where(and(inArray(artist.id, [keepId, ...loserIds]), notDeleted(artist)))
       .orderBy(artist.id)
       .for("update");
     const keepRow = rows.find((r) => r.id === keepId);
@@ -590,6 +578,12 @@ export async function mergeArtists(
       );
     }
     const loserRows = rows.filter((r) => r.id !== keepId);
+    if (loserRows.length !== loserIds.length) {
+      throw createAppError(
+        "ARTIST_NOT_FOUND",
+        "An artist selected for merge no longer exists.",
+      );
+    }
     const mergedAliases = uniq([
       ...keepRow.aliases,
       ...loserRows.flatMap((r) => [r.name, ...r.aliases]),

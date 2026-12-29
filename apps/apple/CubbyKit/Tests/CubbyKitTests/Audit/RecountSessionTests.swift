@@ -27,6 +27,9 @@ final class StubRecountService: RecountService, Sendable {
         var scanResults: [String: ScanAtLocationOut] = [:]
         /// Holds `stockSnapshot` until released, so a test can overlap a refetch with later scans.
         var rowsGate: Gate?
+        var failRows = false
+        var scanGate: Gate?
+        var resolveGate: Gate?
         var calls: [Call] = []
         var lastReconcile: ReconcileSessionPayload?
     }
@@ -53,6 +56,7 @@ final class StubRecountService: RecountService, Sendable {
     func stockSnapshot(at location: LocationCode) async throws -> RecountSnapshot {
         record(.rows(location))
         if let gate = state.withLock({ $0.rowsGate }) { try await gate.pass() }
+        if state.withLock({ $0.failRows }) { throw URLError(.notConnectedToInternet) }
         return RecountSnapshot(
             rows: state.withLock { $0.rows[location] ?? [] },
             token: "snapshot-\(location.rawValue)",
@@ -88,11 +92,18 @@ final class StubRecountService: RecountService, Sendable {
 
     func scan(raw: String, at location: LocationCode) async throws -> ScanAtLocationOut {
         record(.scan(raw, location))
+        if let gate = state.withLock({ $0.scanGate }) { try await gate.pass() }
         return state.withLock { $0.scanResults[raw] ?? $0.scanResult }
     }
 
     func resolveStrays(to target: LocationCode, moves: [StrayMove]) async throws -> ResolveScanStraysOut {
         record(.resolve(target))
+        let gate = state.withLock { state in
+            let gate = state.resolveGate
+            state.resolveGate = nil
+            return gate
+        }
+        if let gate { try await gate.pass() }
         return StubScanService.resolved(moved: moves.count)
     }
 }
@@ -177,6 +188,30 @@ struct RecountSessionTests {
         let empty = RecountSession(service: service, persistenceNamespace: { namespace })
         await empty.loadTree()
         #expect(!(await empty.resumePending(scope: shelf)))
+    }
+
+    @Test func offlineResumePreservesTheStagedDecisionForTheNextLaunch() async throws {
+        let (_, service) = try await makeSession()
+        let namespace = UUID().uuidString
+        defer { UserDefaults.standard.removeObject(forKey: RecountSession.progressKeyPrefix + namespace) }
+        let first = RecountSession(service: service, persistenceNamespace: { namespace })
+        await first.loadTree()
+        await first.start(scope: shelf)
+        let entry = InventoryEntryCode("INV-2345")
+        first.stage(.remove, for: entry)
+
+        service.state.withLock { $0.failRows = true }
+        let offline = RecountSession(service: service, persistenceNamespace: { namespace })
+        await offline.loadTree()
+        #expect(await offline.resumePending(scope: shelf))
+        #expect(offline.lastError != nil)
+        #expect(offline.rows.isEmpty)
+
+        service.state.withLock { $0.failRows = false }
+        let resumed = RecountSession(service: service, persistenceNamespace: { namespace })
+        await resumed.loadTree()
+        #expect(await resumed.resumePending(scope: shelf))
+        #expect(resumed.rows.first { $0.id == entry }?.resolution == .remove)
     }
 
     @Test func startsOnTheFirstStockedBinWithItsRows() async throws {
@@ -456,6 +491,34 @@ struct RecountSessionTests {
         #expect(service.calls.contains(.resolve(bin1)))
     }
 
+    @Test func movingStraysOwnsTheBinUntilTheSnapshotRefreshes() async throws {
+        let (session, service) = try await makeSession()
+        let gate = Gate()
+        service.state.withLock {
+            $0.resolveGate = gate
+            $0.scanResult = StubScanService.result(
+                .queued, id: "PRD-9999", name: "Unexpected",
+                strays: [StubScanService.stray("INV-9999", locationID: "LOC-89AB", locationName: "Bin 9")])
+        }
+        session.submit("4006381333931")
+        await session.idle()
+
+        let move = Task { try await session.resolveStrays() }
+        await gate.arrivals()
+        defer { gate.open() }
+        let duplicate = try await session.resolveStrays()
+        #expect(duplicate == nil)
+        await session.commitBin()
+        await session.skipBin()
+        await session.reload()
+        #expect(session.currentBin?.id == bin1)
+        #expect(service.calls.filter { $0 == .resolve(bin1) }.count == 1)
+        #expect(!service.calls.contains { if case .reconcile = $0 { true } else { false } })
+        gate.open()
+        _ = try await move.value
+        #expect(session.strays.isEmpty)
+    }
+
     /// An expected item still offers to move the copy recorded in another room, with no request,
     /// and a dismissal holds until the walk leaves the bin.
     @Test func expectedItemQueuesItsStockElsewhereUntilDismissed() async throws {
@@ -489,7 +552,9 @@ struct RecountSessionTests {
 
     @Test func staleAnchorScanIsDroppedAfterAdvancing() async throws {
         let (session, service) = try await makeSession()
+        let gate = Gate()
         service.state.withLock {
+            $0.scanGate = gate
             $0.scanResult = StubScanService.result(
                 .queued, id: "PRD-9999", name: "Late",
                 strays: [
@@ -497,8 +562,12 @@ struct RecountSessionTests {
                 ])
         }
         session.submit("4006381333931")
+        await gate.arrivals()
+        defer { gate.open() }
+        #expect(service.calls.contains(.scan("4006381333931", bin1)))
         // Skip before the scan settles: its stray must not land in Bin 2.
         await session.skipBin()
+        gate.open()
         await session.idle()
         #expect(session.currentBin?.id == bin2)
         #expect(session.strays.isEmpty)

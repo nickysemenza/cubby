@@ -1413,8 +1413,10 @@ function ExistingProductChanges({
                     const next = { ...changes };
                     const tags = product.fields.tags.current.assignment;
                     const brand = product.fields.brandId.current.assignment;
-                    if (!checked) delete next[field];
-                    else if (field === "tags")
+                    if (!checked) {
+                      delete next[field];
+                      if (field === "brandId") delete next.brandCreate;
+                    } else if (field === "tags")
                       next.tags = tags?.kind === "value" ? tags.value : [];
                     else if (field === "brandId")
                       next.brandId =
@@ -4199,7 +4201,10 @@ function StaleReviewNotice({
   const hasUnsavedDrafts = conflict.groupKeys.some((key) =>
     session.hasDraftsForGroup(key),
   );
-  const reload = () => void query.refetch().then(onSettled);
+  const reload = () =>
+    void query.refetch().then((result) => {
+      if (result.isSuccess) onSettled();
+    });
   return (
     <Panel tone="warning" role="alert" className="space-y-2 text-xs">
       <p className="font-medium text-foreground">

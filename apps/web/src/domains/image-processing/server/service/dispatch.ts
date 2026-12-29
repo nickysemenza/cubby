@@ -111,6 +111,7 @@ export async function dispatchImageProcessingWakeup(
   const claimed = await claimImageProcessingJob(db, {
     jobId,
     kinds: CLOUD_IMAGE_KINDS,
+    cloudOrder: "oldest",
     leaseMs: CLOUD_IMAGE_LEASE_MS,
     attemptId: options.attemptId,
   });

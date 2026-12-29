@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { decisionKind } from "@cubby/schemas/field-provenance";
 import {
   financialAmountRevisionInput,
   financialAmountRevisionPreview,
@@ -19,7 +20,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import { importExtractionOutcome } from "@cubby/schemas/purchase-import";
 import { minorToMoney, moneyToMinor } from "@cubby/schemas/values/money";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, exists, inArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { deleteExpenses } from "~/domains/expense/server/repo/crud";
@@ -39,16 +40,22 @@ import { updateSourceObservationJudgments } from "~/domains/transaction-import/s
 import type { Database } from "~/server/db";
 import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { withMoneyLock } from "~/server/db/money-lock";
+import { ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   expense,
+  expenseAttribution,
   financialTransaction,
   financialTransactionAllocation,
   purchase,
   sourceTransactionRecord,
   vendor,
 } from "~/server/db/schema";
-import { decision } from "~/server/db/tables/field-provenance";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { constraintViolation } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -63,6 +70,18 @@ const TIP_ELIGIBLE_PROFILES: ReadonlySet<string> = new Set([
 /** The revision ledger: newest row per transaction is the live state (set) or its Undo (none). */
 const REVISION_FIELD = "amountRevision";
 const revisionSubject = (id: FinancialTransactionId) => `amountRevision:${id}`;
+
+const sourceDecisionValue = z.object({
+  kind: decisionKind,
+  value: z.string().nullable(),
+});
+const sourceDecisionChange = z.object({
+  subject: z.string(),
+  slot: z.string(),
+  writtenId: z.string(),
+  previous: sourceDecisionValue.nullable(),
+});
+type SourceDecisionChange = z.infer<typeof sourceDecisionChange>;
 
 const revisionReceipt = z.object({
   revisionId: z.string(),
@@ -82,6 +101,7 @@ const revisionReceipt = z.object({
   }),
   /** Digest of every dependency the Undo restores; any drift refuses the Undo. */
   after: z.string(),
+  sourceDecisionsV2: z.array(sourceDecisionChange).optional(),
   result: financialAmountRevisionResult,
 });
 type RevisionReceipt = z.infer<typeof revisionReceipt>;
@@ -115,6 +135,146 @@ async function latestRevision(db: Database, id: FinancialTransactionId) {
     .orderBy(desc(decision.at), desc(decision.id))
     .limit(1);
   return row;
+}
+
+type SourceDecisionSlot = Pick<SourceDecisionChange, "subject" | "slot">;
+
+function revisionSourceSlots(
+  occurrence: string,
+  pending: string,
+  posted: string,
+) {
+  return {
+    head: { subject: `bank:${occurrence}`, slot: "currentObservationId" },
+    review: { subject: `bank:${occurrence}`, slot: "reviewState" },
+    occurrenceReplacement: {
+      subject: `bank:${occurrence}`,
+      slot: "supersededByRowId",
+    },
+    pendingReplacement: {
+      subject: `sourceObservation:${pending}`,
+      slot: "supersededByObservationId",
+    },
+    postedReplacement: {
+      subject: `sourceObservation:${posted}`,
+      slot: "supersededByObservationId",
+    },
+  };
+}
+
+const sourceSlotKey = ({ subject, slot }: SourceDecisionSlot) =>
+  `${subject}/${slot}`;
+
+function sourceSlotsWhere(
+  table: typeof decision | typeof decisionCurrentState,
+  slots: readonly SourceDecisionSlot[],
+) {
+  const wanted = requestedRows(
+    slots,
+    { subject: "text", slot: "text" },
+    "source_slots",
+  );
+  return and(
+    eq(table.channel, "assignment"),
+    sql`EXISTS (
+      SELECT 1 FROM ${wanted.from}
+      WHERE ${wanted.col("subject")} = ${table.subject}
+        AND ${wanted.col("slot")} = ${table.slot}
+    )`,
+  );
+}
+
+async function currentSourceDecisions(
+  db: Database,
+  slots: SourceDecisionSlot[],
+) {
+  const rows = await getDb(db)
+    .select({
+      subject: decisionCurrentState.subject,
+      slot: decisionCurrentState.slot,
+      id: decisionCurrentState.decisionId,
+      kind: decisionCurrentState.kind,
+      value: decisionCurrentState.value,
+    })
+    .from(decisionCurrentState)
+    .where(sourceSlotsWhere(decisionCurrentState, slots));
+  return new Map(rows.map((row) => [sourceSlotKey(row), row]));
+}
+
+const sourceChanged = () =>
+  constraintViolation(
+    "The source observation decisions changed after the revision. Review those decisions before undoing.",
+  );
+
+// Older receipts share the transaction timestamp with the assignments they
+// wrote. Recover those exact writes and the preceding assignments from the
+// log. An ambiguous history cannot prove a safe inverse.
+async function legacySourceDecisionChanges(
+  db: Database,
+  receipt: RevisionReceipt,
+  revisionDecisionId: string,
+): Promise<SourceDecisionChange[]> {
+  if (
+    receipt.before.reviewState === "ready" &&
+    receipt.before.currentObservationId === receipt.postedObservationUuid
+  )
+    return [];
+  const slots = revisionSourceSlots(
+    receipt.occurrenceUuid,
+    receipt.pendingObservationUuid,
+    receipt.postedObservationUuid,
+  );
+  const slotFilter = sourceSlotsWhere(decision, Object.values(slots));
+  const revisionTime = sql`(SELECT "at" FROM "Decision" WHERE id = ${revisionDecisionId})`;
+  const q = getDb(db);
+  const [written, preceding] = await Promise.all([
+    q
+      .select()
+      .from(decision)
+      .where(and(slotFilter, sql`${decision.at} = ${revisionTime}`)),
+    q
+      .selectDistinctOn([decision.subject, decision.slot])
+      .from(decision)
+      .where(and(slotFilter, sql`${decision.at} < ${revisionTime}`))
+      .orderBy(
+        decision.subject,
+        decision.slot,
+        desc(decision.at),
+        desc(decision.id),
+      ),
+  ]);
+  const previous = new Map(preceding.map((row) => [sourceSlotKey(row), row]));
+  const expected = [
+    { ...slots.head, kind: "set", value: receipt.postedObservationUuid },
+    { ...slots.occurrenceReplacement, kind: "set", value: null },
+    {
+      ...slots.pendingReplacement,
+      kind: "set",
+      value: receipt.postedObservationUuid,
+    },
+  ];
+  if (receipt.before.reviewState === "revision_order_unknown")
+    expected.push({ ...slots.review, kind: "set", value: "ready" });
+  if (previous.get(sourceSlotKey(slots.postedReplacement))?.kind === "set")
+    expected.push({ ...slots.postedReplacement, kind: "none", value: null });
+  if (written.length !== expected.length) return sourceChanged();
+  return expected.map((slot) => {
+    const key = sourceSlotKey(slot);
+    const row = written.find(
+      (row) =>
+        sourceSlotKey(row) === key &&
+        row.kind === slot.kind &&
+        row.value === slot.value,
+    );
+    if (!row) return sourceChanged();
+    const before = previous.get(key);
+    return sourceDecisionChange.parse({
+      subject: slot.subject,
+      slot: slot.slot,
+      writtenId: row.id,
+      previous: before ? sourceDecisionValue.parse(before) : null,
+    });
+  });
 }
 
 async function readLiveTransaction(db: Database, id: FinancialTransactionId) {
@@ -470,6 +630,7 @@ export async function commitFinancialAmountRevision(
     const fingerprintCurrent =
       tx.bookingExpenseFingerprint !== null &&
       tx.bookingExpenseFingerprint === digestValue(lineageBefore);
+    const sourceDecisionsV2: SourceDecisionChange[] = [];
 
     let tipExpenseId: FinancialAmountRevisionResult["tipExpenseId"] = null;
     if (reviewed.tipLine === "create") {
@@ -508,12 +669,29 @@ export async function commitFinancialAmountRevision(
       const drizzleTx = boundTransaction(database);
       if (!drizzleTx)
         throw new Error("A money-locked revision must run in a transaction.");
+      const slots = Object.values(
+        revisionSourceSlots(owner.id, pending.id, posted.id),
+      );
+      const before = await currentSourceDecisions(database, slots);
       await updateSourceObservationJudgments(
         drizzleTx,
         [pending.id],
         { supersededByRowId: posted.id },
         actor,
       );
+      const after = await currentSourceDecisions(database, slots);
+      for (const [key, row] of after) {
+        const prior = before.get(key);
+        if (prior?.id !== row.id)
+          sourceDecisionsV2.push(
+            sourceDecisionChange.parse({
+              subject: row.subject,
+              slot: row.slot,
+              writtenId: row.id,
+              previous: prior ? sourceDecisionValue.parse(prior) : null,
+            }),
+          );
+      }
     }
     if (fingerprintCurrent)
       await getDb(database)
@@ -554,6 +732,7 @@ export async function commitFinancialAmountRevision(
         purchase: plan.purchase.id,
         occurrence: owner.id,
       }),
+      sourceDecisionsV2,
       result,
     };
     await getDb(database)
@@ -612,6 +791,77 @@ export async function undoFinancialAmountRevision(
       return constraintViolation(
         "The charge, its Purchase or its source occurrence changed after the revision. Review those changes instead of undoing.",
       );
+    const tipCode = receipt.result.tipExpenseId;
+    if (tipCode) {
+      // The revision creates an Expense without explicit shares or claims.
+      // That invariant also holds for receipts made before sourceDecisionsV2.
+      const q = getDb(database);
+      const [tipWithDependencies] = await q
+        .select({ id: expense.id })
+        .from(expense)
+        .where(
+          and(
+            eq(expense.shortcode, tipCode),
+            eq(expense.purchaseId, ids.purchase),
+            notDeleted(expense),
+            or(
+              exists(
+                q
+                  .select({ id: expenseAttribution.id })
+                  .from(expenseAttribution)
+                  .where(
+                    and(
+                      eq(expenseAttribution.expenseId, expense.id),
+                      notDeleted(expenseAttribution),
+                    ),
+                  ),
+              ),
+              exists(
+                q
+                  .select({ id: ledgerSourceClaim.id })
+                  .from(ledgerSourceClaim)
+                  .where(
+                    and(
+                      eq(ledgerSourceClaim.expenseId, expense.id),
+                      notDeleted(ledgerSourceClaim),
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        );
+      if (tipWithDependencies)
+        return constraintViolation(
+          "The generated tip has attributions or source claims added after the revision. Review them before undoing.",
+        );
+    }
+    const sourceChanges =
+      receipt.sourceDecisionsV2 ??
+      (await legacySourceDecisionChanges(database, receipt, latest.id));
+    if (sourceChanges.length) {
+      const current = await currentSourceDecisions(database, sourceChanges);
+      if (
+        sourceChanges.some(
+          (change) =>
+            current.get(sourceSlotKey(change))?.id !== change.writtenId,
+        )
+      )
+        return sourceChanged();
+      const liveObservations = await getDb(database)
+        .select({ id: sourceTransactionRecord.id })
+        .from(sourceTransactionRecord)
+        .where(
+          and(
+            eq(sourceTransactionRecord.eventId, ids.occurrence),
+            inArray(sourceTransactionRecord.id, [
+              receipt.pendingObservationUuid as SourceTransactionRecordId,
+              receipt.postedObservationUuid as SourceTransactionRecordId,
+            ]),
+            notDeleted(sourceTransactionRecord),
+          ),
+        );
+      if (liveObservations.length !== 2) return sourceChanged();
+    }
     const tx = (await readLiveTransaction(database, transactionUuid))!;
     const restoredAmount = minorToMoney(BigInt(receipt.originalMinor));
     await updateFinancialTransaction(
@@ -632,12 +882,25 @@ export async function undoFinancialAmountRevision(
       },
       actor,
     );
-    const retiredExpenseIds = receipt.result.tipExpenseId
-      ? [receipt.result.tipExpenseId]
-      : [];
+    const retiredExpenseIds = tipCode ? [tipCode] : [];
     if (retiredExpenseIds.length)
       await deleteExpenses(database, retiredExpenseIds, actor);
 
+    if (sourceChanges.length)
+      await getDb(database)
+        .insert(decision)
+        .values(
+          sourceChanges.map((change) => ({
+            channel: "assignment" as const,
+            kind: change.previous?.kind ?? "none",
+            subject: change.subject,
+            slot: change.slot,
+            field: change.slot,
+            value: change.previous?.value ?? null,
+            other: null,
+            ...actorColumns(actor),
+          })),
+        );
     const [owner] = await getDb(database)
       .select()
       .from(sourceTransactionRecord)
@@ -648,42 +911,7 @@ export async function undoFinancialAmountRevision(
       (owner.reviewState !== receipt.before.reviewState ||
         owner.currentObservationId !== receipt.before.currentObservationId)
     ) {
-      const actorFields = actorColumns(actor);
       const restoredHead = receipt.before.currentObservationId;
-      await getDb(database)
-        .insert(decision)
-        .values([
-          {
-            channel: "assignment",
-            kind: restoredHead === null ? "none" : "set",
-            subject: `bank:${owner.id}`,
-            slot: "currentObservationId",
-            field: "currentObservationId",
-            value: restoredHead,
-            other: null,
-            ...actorFields,
-          },
-          {
-            channel: "assignment",
-            kind: "set",
-            subject: `bank:${owner.id}`,
-            slot: "reviewState",
-            field: "reviewState",
-            value: receipt.before.reviewState,
-            other: null,
-            ...actorFields,
-          },
-          {
-            channel: "assignment",
-            kind: "none",
-            subject: `sourceObservation:${receipt.pendingObservationUuid}`,
-            slot: "supersededByObservationId",
-            field: "supersededByObservationId",
-            value: null,
-            other: null,
-            ...actorFields,
-          },
-        ]);
       await getDb(database)
         .update(sourceTransactionRecord)
         .set({

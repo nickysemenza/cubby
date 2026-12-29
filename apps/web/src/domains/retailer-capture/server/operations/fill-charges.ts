@@ -27,6 +27,8 @@ import type { ActiveGrant } from "./capture-endpoint";
 import type { PhaseLog } from "./phase-log";
 
 const MONTHS_NAMED = 12;
+// Saved browser observations and billing row references allow tables 0–11.
+const MAX_BILLING_TABLES = 12;
 const STOPPED: Record<BillingStop, string> = {
   no_button: "Cubby found no button to the next page.",
   no_rows: "The next page took too long to load.",
@@ -58,6 +60,10 @@ export async function fillCharges(
   if (!lists.length)
     throw refuse(
       "This page has no list of charges Cubby can read. Open the store’s billing history, then try again.",
+    );
+  if (lists.length > MAX_BILLING_TABLES)
+    throw refuse(
+      "This billing history has too many tables to verify together. Open a shorter date range or start from a later page and try again.",
     );
   const { member } = grant;
   const { hostname, origin } = new URL(url);
@@ -110,7 +116,7 @@ export async function fillCharges(
   const held = hasNext ? listed.filter((charge) => endsWith(page, charge)) : [];
   const isMissing = absent.length + held.length > 0;
   // A Run keeps no more tables than this.
-  const hasRoom = lists.length + lists.length / pages <= 12;
+  const hasRoom = lists.length + lists.length / pages <= MAX_BILLING_TABLES;
   if (hasNext && isMissing && hasRoom && pages < BILLING_PAGES && !stopped)
     return {
       ok: true,

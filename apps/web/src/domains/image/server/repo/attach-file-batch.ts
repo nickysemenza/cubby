@@ -15,6 +15,11 @@ import { AppError, createAppError } from "~/server/errors/app-error";
 import type { BatchManyContext, BatchManyOutcome } from "~/server/mcp/batch";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
+import {
+  repeatedSingularAttachmentError,
+  repeatedSingularAttachmentTargets,
+} from "./image";
+
 export type AttachFileBatchContext = BatchManyContext & {
   /** The tool call's own headers, beside the principal's. */
   headers: Headers | undefined;
@@ -102,6 +107,29 @@ export async function runAttachFileBatch(
   items: readonly unknown[],
   context: AttachFileBatchContext,
 ): Promise<ReadonlyArray<BatchManyOutcome | undefined> | null> {
+  // Validate the batch before falling back to per-item receipts. Publishing a
+  // later cover or logo would invalidate the earlier success in this response.
+  const requested = items.map((item) => {
+    if (!item || typeof item !== "object" || !("entityId" in item)) return null;
+    if (typeof item.entityId !== "string") return null;
+    const code = parseShortcode(item.entityId);
+    const entity = attachableImageEntity.safeParse(code?.type);
+    return code && entity.success
+      ? { id: code.shortcode, entity: entity.data }
+      : null;
+  });
+  const repeated = repeatedSingularAttachmentTargets(
+    requested.flatMap((ref) => (ref ? [ref] : [])),
+  );
+  if (repeated.size > 0) {
+    const presets = requested.map((ref): BatchManyOutcome | undefined =>
+      ref && repeated.has(ref.id)
+        ? { ok: false, error: repeatedSingularAttachmentError() }
+        : undefined,
+    );
+    // Preserve per-item order and receipts for every unrelated target.
+    return presets;
+  }
   if (hasReceiptKey(context)) return null;
   // Bytes must move before any write transaction opens.
   if (boundTransaction(context.principal.context.db)) return null;

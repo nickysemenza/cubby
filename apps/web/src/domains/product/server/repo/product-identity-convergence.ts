@@ -38,6 +38,7 @@ import {
   normalizeSizeSystem,
   normalizeSizeValue,
   stripBrandFromText,
+  verifiedIdentifierBucketKeys,
   type ProvenIdentityFields,
   type VariantRelation,
   type VerifiedProductIdentifiers,
@@ -411,7 +412,7 @@ function evaluateVariantRelation(
   a: NormalizedProductIdentity,
   b: NormalizedProductIdentity,
   external: ProductVariantComparison | null | undefined,
-  exactIdentifierMatch: boolean,
+  verifiedBarcodeMatch: boolean,
 ) {
   const deterministicColor = compareNormalizedColor(
     { color: a.color, tokens: a.colorTokens },
@@ -439,21 +440,19 @@ function evaluateVariantRelation(
     a.hasApparelSignals || b.hasApparelSignals
       ? "unknown"
       : compareVariantQualifiers(a.variantQualifiers, b.variantQualifiers);
-  // Title-derived quantity/flavor readings yield to a shared exact identifier
-  // (GTIN/ASIN already encode pack size and flavor); every other signal —
-  // title similarity, model tokens, visual similarity — is blocked.
-  const textVariantConflict =
-    !exactIdentifierMatch &&
-    (quantityRelation === "different" || flavorRelation === "different");
+  // Verified GTIN/ASIN proof already checked stated variants. Inferred title
+  // details and an advisory comparison cannot override that check.
   return {
     colorRelation,
     sizeRelation,
     quantityRelation,
     flavorRelation,
     hasVariantConflict:
-      colorRelation === "different" ||
-      sizeRelation === "different" ||
-      textVariantConflict,
+      !verifiedBarcodeMatch &&
+      (colorRelation === "different" ||
+        sizeRelation === "different" ||
+        quantityRelation === "different" ||
+        flavorRelation === "different"),
   };
 }
 
@@ -708,7 +707,9 @@ export function evaluateProductIdentityConvergence(
     a,
     b,
     options.externalVariantComparison,
-    exactIdentifierMatch,
+    proven.proven &&
+      (proven.basis === "gtin" ||
+        proven.matchedIdentifier?.startsWith("asin:") === true),
   );
   // An injected basis skips `evaluateProvenIdentityMatch`'s own guards, so
   // only its verdict on these inputs (not an absent proof) may veto.
@@ -1104,12 +1105,8 @@ export function findDuplicatePairsFromCatalog(
     }
     const structuredKey = provenStructuredKey(item);
     if (structuredKey) addBucket(buckets, `proven:${structuredKey}`, idx);
-    const verified = item.verifiedIdentifiers;
-    for (const gtin of verified?.gtins ?? []) {
-      addBucket(buckets, `gtin:${gtin}`, idx);
-    }
-    for (const asin of verified?.asins ?? []) {
-      addBucket(buckets, `asin:${asin.toUpperCase()}`, idx);
+    for (const key of verifiedIdentifierBucketKeys(item.verifiedIdentifiers)) {
+      addBucket(buckets, key, idx);
     }
     for (const externalId of profile.externalIds) {
       addBucket(buckets, `ext:${externalId}`, idx);

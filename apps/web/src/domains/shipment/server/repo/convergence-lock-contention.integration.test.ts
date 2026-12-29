@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -558,7 +558,7 @@ describe("shipment convergence lock contention & revalidation", () => {
       .where(
         and(
           eq(shipment.purchaseId, order2.id),
-          eq(shipmentObservation.sourceEventKey, `${mail2.id}:delivered`),
+          sql`${shipmentObservation.event}->>'timeBasis' = ${"notification_received"}`,
         ),
       );
     expect(obs2).toHaveLength(0);

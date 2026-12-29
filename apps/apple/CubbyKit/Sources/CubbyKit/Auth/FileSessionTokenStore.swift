@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// A `SessionTokenStore` backed by one JSON file with owner-only permissions.
@@ -24,18 +25,22 @@ public final class FileSessionTokenStore: SessionTokenStore, Sendable {
     }
 
     public func saveState(_ state: CubbyAuthState, for host: String) throws {
-        var all = try read() ?? [:]
-        all[host] = state
-        try write(all)
+        try withWriteLock {
+            var all = try read() ?? [:]
+            all[host] = state
+            try write(all)
+        }
     }
 
     public func clear(for host: String) throws {
-        guard var all = try read() else {
-            try FileManager.default.removeItem(at: fileURL)
-            return
+        try withWriteLock {
+            guard var all = try read() else {
+                try FileManager.default.removeItem(at: fileURL)
+                return
+            }
+            guard all.removeValue(forKey: host) != nil else { return }
+            try write(all)
         }
-        all.removeValue(forKey: host)
-        try write(all)
     }
 
     /// `nil` when the file exists but holds no current-format entry: not a JSON object, or the
@@ -44,18 +49,34 @@ public final class FileSessionTokenStore: SessionTokenStore, Sendable {
     /// rather than making every load, save, and clear throw. Otherwise each host decodes on its
     /// own and only a malformed entry is dropped, so one bad host never signs out the others.
     private func read() throws -> [String: CubbyAuthState]? {
-        guard FileManager.default.fileExists(atPath: fileURL.path(percentEncoded: false)) else { return [:] }
-        let data = try Data(contentsOf: fileURL)
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return [:]
+        }
         guard let entries = try? JSONDecoder().decode([String: StoredEntry].self, from: data),
             entries.values.contains(where: \.hasVersion)
         else { return nil }
         return entries.compactMapValues(\.state)
     }
 
-    private func write(_ all: [String: CubbyAuthState]) throws {
+    private func withWriteLock(_ mutate: () throws -> Void) throws {
         let directory = fileURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        // The data file is atomically replaced. Lock a stable sibling across the full mutation.
+        let lockPath = fileURL.appendingPathExtension("lock").path(percentEncoded: false)
+        let handle = open(lockPath, O_CREAT | O_WRONLY | O_CLOEXEC, mode_t(0o600))
+        guard handle >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { _ = close(handle) }
+        while flock(handle, LOCK_EX) != 0 {
+            guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        try mutate()
+    }
+
+    private func write(_ all: [String: CubbyAuthState]) throws {
         let data = try JSONEncoder().encode(all)
         try data.write(to: fileURL, options: .atomic)
         try FileManager.default.setAttributes(

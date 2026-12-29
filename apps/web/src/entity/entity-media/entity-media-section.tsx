@@ -628,6 +628,8 @@ export function SingularMediaTile({
   entity,
   recordId,
   image,
+  coverImageId,
+  coverMode,
   explainImageChain,
 }: {
   entity: Entity;
@@ -638,6 +640,8 @@ export function SingularMediaTile({
     filename: string;
     representations?: DisplayImageSummary["representations"];
   };
+  coverImageId: string | null;
+  coverMode?: EntityImageCoverMode;
   explainImageChain?: ImageChainQueryOptions;
 }) {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
@@ -687,7 +691,8 @@ export function SingularMediaTile({
         })}
         entity={entity}
         recordId={recordId}
-        coverImageId={image.id}
+        coverImageId={coverImageId}
+        coverMode={coverMode}
         explainImageChain={explainImageChain}
       />
     </div>

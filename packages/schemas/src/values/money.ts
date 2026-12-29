@@ -11,18 +11,26 @@ export const round2 = (value: number): number => Math.round(value * 100) / 100;
  * minor units, then convert only at a checked wire/display boundary. */
 const MAX_MONEY_MINOR = 100_000_000_000_000n;
 
-export const moneyToMinor = (value: number): bigint => {
-  if (!Number.isFinite(value)) throw new RangeError("Money must be finite.");
+const exactDecimalMinor = (
+  value: number,
+  minorDigits: number,
+): bigint | null => {
   const [coefficient, exponentText = "0"] = String(value)
     .toLowerCase()
     .split("e");
   const [whole, fraction = ""] = coefficient!.split(".");
   const digits = BigInt(`${whole}${fraction}`);
-  const scale = Number(exponentText) - fraction.length + 2;
-  const divisor = scale < 0 ? 10n ** BigInt(-scale) : 1n;
-  if (digits % divisor !== 0n)
+  const scale = Number(exponentText) - fraction.length + minorDigits;
+  if (scale >= 0) return digits * 10n ** BigInt(scale);
+  const divisor = 10n ** BigInt(-scale);
+  return digits % divisor === 0n ? digits / divisor : null;
+};
+
+export const moneyToMinor = (value: number): bigint => {
+  if (!Number.isFinite(value)) throw new RangeError("Money must be finite.");
+  const minor = exactDecimalMinor(value, 2);
+  if (minor === null)
     throw new RangeError("Settled money must resolve to an exact whole cent.");
-  const minor = scale < 0 ? digits / divisor : digits * 10n ** BigInt(scale);
   if (minor < -MAX_MONEY_MINOR || minor > MAX_MONEY_MINOR)
     throw new RangeError(
       "Money exceeds the supported dollar-number wire range.",
@@ -46,13 +54,38 @@ export const minorToMoney = (minor: bigint): number => {
 export const nullableMinorToMoney = (minor: bigint | null): number | null =>
   minor === null ? null : minorToMoney(minor);
 
+const MINOR_NOISE_TOLERANCE = 1e-7;
+
+const wholeMinorWithNoise = (
+  value: number,
+  minorDigits: number,
+): number | null => {
+  if (!Number.isFinite(value)) return null;
+  const exact = exactDecimalMinor(value, minorDigits);
+  if (exact !== null) {
+    const minor = Number(exact);
+    return Number.isSafeInteger(minor) ? minor : null;
+  }
+
+  const factor = 10 ** minorDigits;
+  const scaled = value * factor;
+  const minor = Math.round(scaled);
+  // Multiplication alone can erase a fractional minor unit at large magnitudes.
+  if (
+    !Number.isSafeInteger(minor) ||
+    Math.abs(scaled - minor) >= MINOR_NOISE_TOLERANCE ||
+    Math.abs(value - minor / factor) >= MINOR_NOISE_TOLERANCE / factor
+  )
+    return null;
+  return minor === 0 ? 0 : minor;
+};
+
 /** Whole-cent dollars, tolerating binary float noise as the retired
  * whole-cent check did, to exact minor units; anything else is refused. */
 export const wholeCentToMinor = (value: number): bigint => {
-  const scaled = value * 100;
-  const minor = Math.round(scaled);
-  if (!Number.isFinite(scaled) || Math.abs(scaled - minor) >= 1e-7)
-    throw new RangeError("Money must resolve to a whole cent.");
+  const minor = wholeMinorWithNoise(value, 2);
+  if (minor === null)
+    throw new RangeError("Money must resolve to a safe whole cent.");
   return BigInt(minor);
 };
 
@@ -108,16 +141,13 @@ const assertSourceMinor = (minor: number): void => {
 
 /** A source-currency major amount (`563.5` EUR, `1000` JPY) to exact minor units. */
 export const sourceMajorToMinor = (major: number, currency: string): number => {
-  const scaled = major * 10 ** currencyMinorDigits(currency);
-  const minor = Math.round(scaled);
-  if (!Number.isFinite(scaled) || Math.abs(scaled - minor) >= 1e-7)
+  const minor = wholeMinorWithNoise(major, currencyMinorDigits(currency));
+  if (minor === null)
     throw new RangeError(
       `Source money must resolve to a whole ${currency} minor unit.`,
     );
-  // Normalize -0 so a zero amount always stores and compares as 0.
-  const normalized = minor === 0 ? 0 : minor;
-  assertSourceMinor(normalized);
-  return normalized;
+  assertSourceMinor(minor);
+  return minor;
 };
 
 /** Source-currency minor units back to a major amount. */

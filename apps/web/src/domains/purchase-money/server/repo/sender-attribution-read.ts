@@ -71,10 +71,23 @@ export function buildSenderAttributions(
     ?.map(validSenderAddress)
     .filter((value): value is string => value !== null);
   if (requested && requested.length === 0) return [];
-  const policies = vendors.map((row) => ({
-    ...row,
-    policies: vendorEmailSenderPolicies.parse(row.policies),
-  }));
+  const policies = vendors.map((row) => {
+    const normalized = new Map<string, "learned" | "confirmed" | "excluded">();
+    for (const [rawAddress, policy] of Object.entries(
+      vendorEmailSenderPolicies.parse(row.policies),
+    )) {
+      const address = validSenderAddress(rawAddress);
+      if (!address) continue;
+      const existing = normalized.get(address);
+      if (
+        !existing ||
+        policy === "excluded" ||
+        (policy === "confirmed" && existing === "learned")
+      )
+        normalized.set(address, policy);
+    }
+    return { ...row, policies: normalized };
+  });
   const ownersBySender = new Map<string, typeof policies>();
   const evidenceBySender = new Map<
     string,
@@ -86,7 +99,7 @@ export function buildSenderAttributions(
   >();
   const excludedSenders = new Set<string>();
   for (const row of policies) {
-    for (const [address, policy] of Object.entries(row.policies))
+    for (const [address, policy] of row.policies)
       if (policy === "excluded") excludedSenders.add(address);
     for (const address of new Set(
       row.senders
@@ -145,11 +158,12 @@ export function buildSenderAttributions(
     ]);
     const excluded = excludedSenders.has(sender);
     const owner = owners.length === 1 ? owners[0] : undefined;
+    const ownerPolicy = owner?.policies.get(sender);
     const state = broadcastSender(sender)
       ? "shared"
       : owners.length > 0 &&
           (sellerIds.size > 1 ||
-            (owner?.policies[sender] === "learned" && evidenceCount === 0))
+            (ownerPolicy === "learned" && evidenceCount === 0))
         ? "disputed"
         : owners.length === 0 && sellerIds.size > 1
           ? "shared"
@@ -161,11 +175,7 @@ export function buildSenderAttributions(
     return {
       sender,
       state,
-      origin: owner
-        ? owner.policies[sender] === "learned"
-          ? "learned"
-          : "member"
-        : null,
+      origin: owner ? (ownerPolicy === "learned" ? "learned" : "member") : null,
       vendorId:
         state === "verified" && owner
           ? parseShortcodeFor("vendor", owner.code)
@@ -401,15 +411,18 @@ export async function readSenderAttributionContext(
     .where(
       and(
         notDeleted(vendor),
-        // Only Vendors naming a requested address can own, dispute or exclude
-        // it; GIN-backed, so a SERIALIZABLE caller reads index pages rather
-        // than the whole Vendor table.
+        // Historical policy keys can have uppercase letters. Include those
+        // rules even when neither the exact policy key nor sender list matches.
         requested
           ? requested.length === 0
             ? sql`false`
             : or(
                 arrayOverlaps(vendor.orderEmailSenders, [...requested]),
                 sql`${vendor.orderEmailSenderPolicies} ?| ${textArrayParam(requested)}`,
+                sql`EXISTS (
+                  SELECT 1 FROM jsonb_object_keys(${vendor.orderEmailSenderPolicies}) AS policy(address)
+                  WHERE lower(policy.address) = ANY(${textArrayParam(requested)})
+                )`,
               )
           : undefined,
       ),

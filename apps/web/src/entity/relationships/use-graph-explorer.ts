@@ -4,7 +4,7 @@ import type {
   EntityGraphOutput,
 } from "@cubby/schemas/entity-graph";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
 import { useHydratedLoading } from "~/lib/hooks/use-hydrated";
@@ -32,7 +32,7 @@ export type GraphExplorerOperations = Pick<
   Partial<Pick<typeof entityGraph, "graphPaths" | "connections">>;
 
 interface ExplorerSession {
-  cached?: EntityGraphOutput;
+  expansionPages?: EntityGraphOutput[];
   counts: Map<string, number>;
   expanded: Set<string>;
   history: { trail: string[]; cursor: number };
@@ -54,30 +54,24 @@ export function useGraphExplorer(
   const [restored] = useState(() =>
     queryClient.getQueryData<ExplorerSession>(["graph-workspace", rootKey]),
   );
-  const [cached, setCached] = useState(restored?.cached);
-  const initialData = useRef(initial.data);
-  initialData.current = initial.data;
+  const [expansionPages, setExpansionPages] = useState(
+    restored?.expansionPages,
+  );
   const [counts, setCounts] = useState(
     restored?.counts ?? new Map<string, number>(),
   );
-  const [pathEdges, setPathEdges] = useState(new Set<string>());
+  const [pathPage, setPathPage] = useState<EntityGraphOutput>();
+  const pathEdges = useMemo(
+    () => new Set(pathPage?.edges.map((edge) => edge.id)),
+    [pathPage],
+  );
   const [showSiblings, setShowSiblings] = useState(
     restored?.showSiblings ?? false,
   );
   const [extraRoots, setExtraRoots] = useState<EntityRef[]>(
     restored?.extraRoots ?? [],
   );
-  const applyPath = useCallback((page?: EntityGraphOutput) => {
-    if (page)
-      setCached((old) =>
-        mergeGraphPages([
-          ...(initialData.current ? [initialData.current] : []),
-          ...(old ? [old] : []),
-          page,
-        ]),
-      );
-    setPathEdges(new Set(page?.edges.map((edge) => edge.id)));
-  }, []);
+  const applyPath = setPathPage;
   const [expanded, setExpanded] = useState(
     restored?.expanded ?? new Set<string>(),
   );
@@ -90,10 +84,11 @@ export function useGraphExplorer(
   const [busy, setBusy] = useState(new Set<string>());
   const [errors, setErrors] = useState(new Map<string, unknown>());
   const pending = useRef(new Set<string>());
+  const branchIntent = useRef(new Map<string, number>());
   const generation = useRef(0);
   useEffect(() => {
     const snapshot: ExplorerSession = {
-      cached,
+      expansionPages,
       counts,
       expanded,
       history,
@@ -102,13 +97,10 @@ export function useGraphExplorer(
       extraRoots,
     };
     queryClient.setQueryData(["graph-workspace", rootKey], snapshot);
-    return () => {
-      queryClient.setQueryData(["graph-workspace", rootKey], snapshot);
-    };
   }, [
     queryClient,
     rootKey,
-    cached,
+    expansionPages,
     counts,
     expanded,
     history,
@@ -116,14 +108,23 @@ export function useGraphExplorer(
     showSiblings,
     extraRoots,
   ]);
-  const data = useMemo(
-    () =>
-      mergeGraphPages([
-        ...(initial.data ? [initial.data] : []),
-        ...(cached ? [cached] : []),
-      ]),
-    [initial.data, cached],
-  );
+  const data = useMemo(() => {
+    const merged = mergeGraphPages([
+      ...(initial.data ? [initial.data] : []),
+      ...(expansionPages ?? []),
+      ...(pathPage ? [pathPage] : []),
+    ]);
+    // Retain the newest primary record fields if an expansion or path also
+    // returned the record. Merge pages in display order for branch pagination.
+    if (!initial.data) return merged;
+    const primary = new Map(
+      initial.data.nodes.map((node) => [graphRefKey(node), node]),
+    );
+    return {
+      ...merged,
+      nodes: merged.nodes.map((node) => primary.get(graphRefKey(node)) ?? node),
+    };
+  }, [initial.data, expansionPages, pathPage]);
   const map = useMemo(
     () =>
       projectGraphMap(data, root, counts, pathEdges, showSiblings, extraRoots),
@@ -167,13 +168,7 @@ export function useGraphExplorer(
     try {
       const result = await read();
       if (version !== generation.current) return undefined;
-      setCached((old) =>
-        mergeGraphPages([
-          ...(initialData.current ? [initialData.current] : []),
-          ...(old ? [old] : []),
-          result,
-        ]),
-      );
+      setExpansionPages((old) => [...(old ?? []), result]);
       return result;
     } catch (error) {
       if (version === generation.current)
@@ -262,6 +257,7 @@ export function useGraphExplorer(
   const more = async (branch: EntityGraphBranch) => {
     const version = generation.current;
     const key = graphBranchKey(branch.root, branch.relationshipKey);
+    const intent = branchIntent.current.get(key);
     const count = graphBranchCount(branch, counts, root, showSiblings);
     const desired = Math.min(branch.totalCount, count + GRAPH_BRANCH_PAGE_SIZE);
     if (branch.items.length >= desired || branch.nextOffset === null) {
@@ -279,14 +275,17 @@ export function useGraphExplorer(
         }),
       ),
     );
-    if (page && version === generation.current)
+    if (
+      page &&
+      version === generation.current &&
+      intent === branchIntent.current.get(key)
+    )
       setCounts((old) => new Map(old).set(key, desired));
   };
   const collapse = (branch: EntityGraphBranch) => {
-    const next = new Map(counts).set(
-      graphBranchKey(branch.root, branch.relationshipKey),
-      0,
-    );
+    const key = graphBranchKey(branch.root, branch.relationshipKey);
+    branchIntent.current.set(key, (branchIntent.current.get(key) ?? 0) + 1);
+    const next = new Map(counts).set(key, 0);
     const projection = projectGraphMap(
       data,
       root,
@@ -304,9 +303,10 @@ export function useGraphExplorer(
     setExtraRoots([]);
     generation.current++;
     pending.current.clear();
-    setCached(undefined);
+    branchIntent.current.clear();
+    setExpansionPages(undefined);
     setCounts(new Map());
-    setPathEdges(new Set());
+    setPathPage(undefined);
     setExpanded(new Set());
     setHistory({ trail: [rootKey], cursor: 0 });
     setSelected(rootKey);
@@ -316,6 +316,7 @@ export function useGraphExplorer(
   const collapseAll = () => {
     generation.current++;
     pending.current.clear();
+    branchIntent.current.clear();
     setBusy(new Set());
     setErrors(new Map());
     setShowSiblings(false);
@@ -327,7 +328,7 @@ export function useGraphExplorer(
         ]),
       ),
     );
-    setPathEdges(new Set());
+    setPathPage(undefined);
     select(rootKey);
   };
   const toggleSiblings = () => {
@@ -350,7 +351,7 @@ export function useGraphExplorer(
       select(rootKey);
   };
   const clearPath = () => {
-    setPathEdges(new Set());
+    setPathPage(undefined);
     if (
       !projectGraphMap(
         data,

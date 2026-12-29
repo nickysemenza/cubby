@@ -1,4 +1,5 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
+import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
@@ -66,6 +67,7 @@ type UnifiedCategoryNodeData =
     }
   | {
       kind: "unmapped-bucket";
+      categoryIds: ProductCategoryShortcode[];
       name: string;
       products: number;
       expenses: number;
@@ -210,30 +212,19 @@ function UnifiedCategoryTreeSheet() {
     }
 
     if (unmappedCats.length > 0) {
-      const unmappedTop = unmappedCats.filter(
-        (cat) =>
-          !cat.parentId ||
-          Boolean(
-            productById.get(cat.parentId)?.spendingCategoryMapping?.category
-              ?.id,
-          ),
-      );
-      const bucketProducts = unmappedTop.reduce(
-        (sum, cat) => sum + (fieldValueOf(cat.fields.productCount) ?? 0),
-        0,
-      );
-      const bucketExpenses = unmappedTop.reduce(
-        (sum, cat) => sum + (productSubtreeMetrics.get(cat.id)?.count ?? 0),
-        0,
-      );
-      const bucketNetCents = unmappedTop.reduce(
-        (sum, cat) => sum + (productSubtreeMetrics.get(cat.id)?.netCents ?? 0),
-        0,
-      );
-      const bucketUnpriced = unmappedTop.reduce(
-        (sum, cat) =>
-          sum + (productSubtreeMetrics.get(cat.id)?.unpricedCount ?? 0),
-        0,
+      const bucket = unmappedCats.reduce(
+        (totals, cat) => {
+          const metrics = workspace.directProductMetrics.get(cat.id);
+          return {
+            products:
+              totals.products +
+              (workspace.directProductCounts.get(cat.id) ?? 0),
+            expenses: totals.expenses + (metrics?.count ?? 0),
+            netCents: totals.netCents + (metrics?.netCents ?? 0),
+            unpricedCount: totals.unpricedCount + (metrics?.unpricedCount ?? 0),
+          };
+        },
+        { products: 0, expenses: 0, netCents: 0, unpricedCount: 0 },
       );
 
       result.push({
@@ -242,10 +233,8 @@ function UnifiedCategoryTreeSheet() {
         data: {
           kind: "unmapped-bucket",
           name: "Unmapped or blocked item categories",
-          products: bucketProducts,
-          expenses: bucketExpenses,
-          netCents: bucketNetCents,
-          unpricedCount: bucketUnpriced,
+          categoryIds: unmappedCats.map((cat) => cat.id),
+          ...bucket,
         },
       });
 
@@ -287,11 +276,16 @@ function UnifiedCategoryTreeSheet() {
         if (node.data.products === 0 && node.data.expenses === 0) empty += 1;
       } else if (node.data.kind === "spending") {
         if (node.data.hasGap) gaps += 1;
-        if (node.data.products === 0 && node.data.expenses === 0) empty += 1;
+        if (
+          workspace.spendingRollupReady &&
+          node.data.products === 0 &&
+          node.data.expenses === 0
+        )
+          empty += 1;
       }
     }
     return { overrides, gaps, empty };
-  }, [nodes]);
+  }, [nodes, workspace.spendingRollupReady]);
 
   const tree = useMatrixTreeState(nodes);
 
@@ -325,6 +319,8 @@ function UnifiedCategoryTreeSheet() {
               if (filter === "empty") {
                 return (
                   node.data.kind !== "unmapped-bucket" &&
+                  (node.data.kind !== "spending" ||
+                    workspace.spendingRollupReady) &&
                   node.data.products === 0 &&
                   node.data.expenses === 0
                 );
@@ -351,7 +347,14 @@ function UnifiedCategoryTreeSheet() {
           return aName.localeCompare(bName);
         },
       }),
-    [nodes, tree.expandedIds, hasActiveFilter, queryTerm, filter],
+    [
+      nodes,
+      tree.expandedIds,
+      hasActiveFilter,
+      queryTerm,
+      filter,
+      workspace.spendingRollupReady,
+    ],
   );
 
   const openDrawer = (rowId: string, tab: LinkedRecordsTab) => {
@@ -451,6 +454,8 @@ function UnifiedCategoryTreeSheet() {
         header: "Expenses",
         align: "right",
         cell: (row) => {
+          if (row.data.kind === "spending" && !workspace.spendingRollupReady)
+            return "—";
           const active = drawer?.rowId === row.id && drawer.tab === "expenses";
           return (
             <Button
@@ -476,15 +481,18 @@ function UnifiedCategoryTreeSheet() {
         id: "net",
         header: "Subtree net",
         align: "right",
-        cell: (row) => (
-          <span className="font-mono tabular-nums">
-            <CurrencyValue value={row.data.netCents / 100} />
-            {row.data.kind === "spending" &&
-              row.data.suggestedCents !== undefined && (
-                <SuggestedSpendNote amount={row.data.suggestedCents / 100} />
-              )}
-          </span>
-        ),
+        cell: (row) =>
+          row.data.kind === "spending" && !workspace.spendingRollupReady ? (
+            "—"
+          ) : (
+            <span className="font-mono tabular-nums">
+              <CurrencyValue value={row.data.netCents / 100} />
+              {row.data.kind === "spending" &&
+                row.data.suggestedCents !== undefined && (
+                  <SuggestedSpendNote amount={row.data.suggestedCents / 100} />
+                )}
+            </span>
+          ),
       },
       ...(nodes.some((node) => node.data.unpricedCount > 0)
         ? [
@@ -503,7 +511,7 @@ function UnifiedCategoryTreeSheet() {
           ]
         : []),
     ],
-    [axis, drawer, nodes],
+    [axis, drawer, nodes, workspace.spendingRollupReady],
   );
 
   return (
@@ -592,8 +600,13 @@ function UnifiedCategoryTreeSheet() {
 
       {workspace.matrixTooLarge && (
         <Description>
-          Cross-category spend breakdown exceeded the report limit. Totals from
-          the Spending category rollup remain shown.
+          Cross-category spend breakdown exceeded the report limit.
+        </Description>
+      )}
+
+      {workspace.spendingRollupTooLarge && (
+        <Description>
+          Spending category totals exceeded the report limit.
         </Description>
       )}
 
@@ -691,10 +704,11 @@ function UnifiedCategoryTreeSheet() {
                     </Button>
                   </div>
                   <CategoryLinkedRecords
-                    key={`${row.id}:${drawer.tab}`}
-                    target={{ uncategorizedSpending: true }}
+                    key={row.id}
+                    target={{ exactProductCategoryIds: row.data.categoryIds }}
                     workspace={workspace}
-                    initialTab={drawer.tab}
+                    activeTab={drawer.tab}
+                    onTabChange={(tab) => setDrawer({ rowId: row.id, tab })}
                   />
                 </Stack>
               );
@@ -730,14 +744,15 @@ function UnifiedCategoryTreeSheet() {
                   </Button>
                 </div>
                 <CategoryLinkedRecords
-                  key={`${row.id}:${drawer.tab}`}
+                  key={row.id}
                   target={
                     row.data.kind === "product"
                       ? { productCategoryId: row.data.record.id }
                       : { spendingCategoryId: row.data.record.id }
                   }
                   workspace={workspace}
-                  initialTab={drawer.tab}
+                  activeTab={drawer.tab}
+                  onTabChange={(tab) => setDrawer({ rowId: row.id, tab })}
                 />
               </Stack>
             );

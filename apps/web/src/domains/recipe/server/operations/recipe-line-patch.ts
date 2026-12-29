@@ -8,12 +8,20 @@ import {
   type RecipeLineOptionInput,
   recipeLineAsInput,
 } from "@cubby/schemas/recipe";
+import { and, eq } from "drizzle-orm";
 import type { z } from "zod";
 
 import type { recipeLinePatchFields } from "~/domains/recipe/recipe.contract";
+import {
+  databaseForTransaction,
+  withTransaction,
+} from "~/server/db/helpers/core";
+import { notDeleted } from "~/server/db/helpers/predicates";
+import { recipe } from "~/server/db/schema";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { createAppError } from "~/server/errors/app-error";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 
 type RecipeDetail = z.infer<typeof recipeOut>;
 type LineInput = z.infer<typeof recipeIngredientInput>;
@@ -48,7 +56,7 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
     form: line.form,
     densityQualifier: line.densityQualifier,
     itemsRelation: line.itemsRelation,
-    quantity: line.quantity,
+    quantity: patch.amounts === undefined ? line.quantity : null,
     parseQuality: line.parseQuality,
     retainedFraction:
       patch.retainedFraction !== undefined
@@ -66,13 +74,17 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
         `Option index ${patch.promoteOptionIndex} is out of range`,
       );
     }
-    const remaining = sourceOptions.filter((_, idx) => idx !== targetIdx);
-    const nextOptions: RecipeLineOptionInput[] = [
-      linePrimaryAsOption(line),
-      ...remaining,
-    ];
+    const nextOptions = sourceOptions.map((option, idx) =>
+      idx === targetIdx ? linePrimaryAsOption(line) : option,
+    );
     const promotedHasAmounts = (promoted.amounts?.length ?? 0) > 0;
     const promotedHasQty = promoted.quantity?.kind === "measured";
+    if (promotedHasQty && !promotedHasAmounts && patch.amounts === undefined) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This option has a structured measurement. Supply amounts to promote it.",
+      );
+    }
     const nextAmounts =
       patch.amounts ?? (promotedHasAmounts ? promoted.amounts! : line.amounts);
     const nextQuantity =
@@ -138,71 +150,72 @@ const applyPatch = (line: LineInput, patch: RecipeLinePatch): LineInput => {
       };
 };
 
-interface RecipeLinePatchUpdate {
-  sections: SectionsUpdate;
-  line: LineInput;
+type StoredLine = RecipeDetail["sections"][number]["ingredients"][number];
+
+export function locateRecipeLine(recipe: RecipeDetail, lineId: string) {
+  for (const section of recipe.sections) {
+    const line = section.ingredients.find(
+      (candidate) => candidate.id === lineId,
+    );
+    if (line) return { section, line };
+  }
+  throw createAppError(
+    "RECIPE_NOT_FOUND",
+    `Line ${lineId} is not in recipe ${recipe.id}`,
+  );
 }
 
-/**
- * The smallest `sections` update that changes one line. Every section is
- * named by id (an update that omits a section id replaces all sections, and
- * one that omits a named section deletes it); only the line's own section
- * resends its lines, each with its id so the others update in place with
- * their current values. Instructions are left out, so they are untouched.
- */
-function buildRecipeLinePatch(
-  recipe: Pick<RecipeDetail, "id" | "sections">,
-  lineId: string,
-  patch: RecipeLinePatch,
-): RecipeLinePatchUpdate {
-  const located = recipe.sections.flatMap((section) =>
-    section.ingredients
-      .filter((line) => line.id === lineId)
-      .map((line) => ({ section, line })),
-  )[0];
-  if (!located)
-    throw createAppError(
-      "RECIPE_NOT_FOUND",
-      `Line ${lineId} is not in recipe ${recipe.id}`,
+/** Rebuild the section update from the locked, live recipe and replace one line. */
+export function writeRecipeLine(
+  context: EntityKernelContext,
+  input: { recipeId: RecipeShortcode; lineId: string },
+  edit: (line: StoredLine) => LineInput,
+) {
+  return withTransaction(context.db, async (tx) => {
+    await enterRemovalGate(tx);
+    const db = databaseForTransaction(tx);
+    const [locked] = await tx
+      .select({ id: recipe.id })
+      .from(recipe)
+      .where(and(eq(recipe.shortcode, input.recipeId), notDeleted(recipe)))
+      .for("update");
+    if (!locked) throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+
+    const txContext = { ...context, db };
+    const detail = await executeEntityAs(txContext, "get", {
+      entity: "recipe",
+      id: input.recipeId,
+      missing: "error",
+    });
+    if (!detail.item)
+      throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
+    const { section, line } = locateRecipeLine(detail.item, input.lineId);
+    const patched = edit(line);
+    const ingredients = section.ingredients.map((candidate) =>
+      candidate.id === line.id ? patched : recipeLineAsInput(candidate),
     );
-  const { section, line: target } = located;
-  const patched = applyPatch(recipeLineAsInput(target), patch);
-  const ingredients = section.ingredients.map((line) =>
-    line.id === lineId ? patched : recipeLineAsInput(line),
-  );
-  return {
-    sections: recipe.sections.map((candidate) =>
+    const sections: SectionsUpdate = detail.item.sections.map((candidate) =>
       candidate.id === section.id
         ? { id: candidate.id, ingredients }
         : { id: candidate.id },
-    ),
-    line: patched,
-  };
+    );
+    await executeEntity(txContext, {
+      action: "update",
+      entity: "recipe",
+      id: input.recipeId,
+      data: { sections },
+    });
+    return patched;
+  });
 }
 
-/** Read the recipe, write the one-line `sections` update, and report the patched line. */
 export async function patchRecipeLine(
   context: EntityKernelContext,
   input: { recipeId: RecipeShortcode; lineId: string; patch: RecipeLinePatch },
 ) {
-  const detail = await executeEntityAs(context, "get", {
-    entity: "recipe",
-    id: input.recipeId,
-    missing: "error",
-  });
-  if (!detail.item)
-    throw createAppError("RECIPE_NOT_FOUND", "Recipe not found");
-  const { sections, line } = buildRecipeLinePatch(
-    detail.item,
-    input.lineId,
-    input.patch,
+  const line = await writeRecipeLine(context, input, (current) =>
+    applyPatch(recipeLineAsInput(current), input.patch),
   );
-  await executeEntity(context, {
-    action: "update",
-    entity: "recipe",
-    id: input.recipeId,
-    data: { sections },
-  });
   return {
     recipeId: input.recipeId,
     line: {

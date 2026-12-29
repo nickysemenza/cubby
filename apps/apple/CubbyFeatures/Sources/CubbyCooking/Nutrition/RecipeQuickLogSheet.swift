@@ -40,9 +40,18 @@ struct RecipeQuickLogSheet: View {
         init(preparationID: String?) {
             self = preparationID.map(Self.existing) ?? .new
         }
+
+        static func retaining(
+            _ chosen: Self?, firstAvailableID: String?, lookupIncomplete: Bool
+        ) -> Self? {
+            if let chosen { return chosen }
+            if firstAvailableID == nil, lookupIncomplete { return nil }
+            return Self(preparationID: firstAvailableID)
+        }
     }
 
     @State private var batchChoice: BatchChoice?
+    @State private var newBatchConfirmed = false
     @State private var preparations: [Preparation] = []
     /// A new batch at 1×; nil until the recipe loads.
     @State private var recipeNutrition: BatchNutrition?
@@ -52,6 +61,9 @@ struct RecipeQuickLogSheet: View {
     @State private var editedPortions: Set<String> = []
     @State private var historyPeople: [NutritionPersonOption]?
     @State private var preparationError: String?
+    @State private var recipeError: String?
+    @State private var usualFailure: FoodPortionHistoryRequest?
+    @State private var usualRetry = 0
     @State private var editingYield = false
     @State private var isLoading = true
     @State private var isSaving = false
@@ -106,7 +118,7 @@ struct RecipeQuickLogSheet: View {
     }
 
     private var choice: BatchChoice {
-        batchChoice ?? BatchChoice(preparationID: preparations.first?.id)
+        batchChoice ?? .new
     }
 
     private var preparation: Preparation? {
@@ -149,7 +161,7 @@ struct RecipeQuickLogSheet: View {
                         NutritionWarningLine(message: "The selected cook is no longer available.")
                     }
                 } else if let batch = preparations.first {
-                    Picker("Use", selection: Binding(get: { choice }, set: { batchChoice = $0 })) {
+                    Picker("Use", selection: Binding(get: { choice }, set: chooseBatch)) {
                         Text("Leftovers").tag(BatchChoice.existing(batch.id))
                         if choice != .new, preparation == nil {
                             Text("Selected cook is unavailable").tag(choice)
@@ -167,14 +179,25 @@ struct RecipeQuickLogSheet: View {
                 }
                 if let preparationError {
                     Text(preparationError).foregroundStyle(.secondary).font(.footnote)
-                    Button("Retry leftovers lookup") { retry += 1 }
-                    if preparations.isEmpty, choice == .new {
+                    Button("Retry leftovers lookup", action: retryPreparation)
+                    if choice == .new {
                         Toggle(
                             "Use a new batch",
                             isOn: Binding(
-                                get: { batchChoice == .new }, set: { batchChoice = $0 ? .new : nil }
+                                get: { newBatchConfirmed },
+                                set: { confirmed in
+                                    if confirmed {
+                                        chooseBatch(.new)
+                                    } else {
+                                        newBatchConfirmed = false
+                                    }
+                                }
                             ))
                     }
+                }
+                if let recipeError {
+                    NutritionWarningLine(message: recipeError)
+                    Button("Retry recipe lookup", action: retryPreparation)
                 }
                 ForEach(choice == .new ? recipeWarnings : preparation?.warnings ?? [], id: \.self) {
                     NutritionWarningLine(message: $0)
@@ -182,6 +205,18 @@ struct RecipeQuickLogSheet: View {
                 if !isLoading, let batchNutrition, batchNutrition.totals.calories.bounds == nil {
                     NutritionWarningLine(
                         message: "This recipe has no calorie total yet. You can still log the portions.")
+                }
+            }
+            if usualFailure == usualRequest {
+                Section {
+                    NutritionWarningLine(
+                        message:
+                            "Could not load usual portions for this meal. Check the amounts before logging.")
+                    Button("Retry usual portions") {
+                        loadedUsualRequest = nil
+                        usualFailure = nil
+                        usualRetry += 1
+                    }
                 }
             }
             ForEach(diners) { diner in
@@ -196,12 +231,11 @@ struct RecipeQuickLogSheet: View {
             }
             Section {
                 Button(isSaving ? "Logging…" : "Log portions") {
-                    guard !isSaving, let input else { return }
+                    guard canLog, let input else { return }
                     isSaving = true
                     Task { await save(input) }
                 }
-                .disabled(
-                    input == nil || isLoading || isSaving || (preparationError != nil && batchChoice != .new))
+                .disabled(!canLog)
             }
         }
         .disabled(isSaving)
@@ -219,10 +253,10 @@ struct RecipeQuickLogSheet: View {
             FoodIdentityEditorSheet(
                 reference: .init(key: .recipe, id: recipe.id),
                 subject: .recipe(.init(recipeId: recipe.id)), initialField: "yield"
-            ) { retry += 1 }
+            ) { retryPreparation() }
         }
         .task(id: retry) { await loadPreparation() }
-        .task(id: usualRequest) {
+        .task(id: UsualLoad(request: usualRequest, retry: usualRetry)) {
             await loadUsualAmounts(usualRequest)
         }
         .task {
@@ -234,9 +268,14 @@ struct RecipeQuickLogSheet: View {
         }
     }
 
+    private func chooseBatch(_ selection: BatchChoice) {
+        batchChoice = selection
+        newBatchConfirmed = selection == .new
+    }
+
     private func batchButton(_ title: String, selection: BatchChoice) -> some View {
         Button {
-            batchChoice = selection
+            chooseBatch(selection)
         } label: {
             HStack {
                 Text(title)
@@ -255,16 +294,20 @@ struct RecipeQuickLogSheet: View {
     }
 
     private func portionFields(for id: String) -> some View {
-        let portion = portions[id] ?? Portion()
+        let portion =
+            loadedUsualRequest == usualRequest || editedPortions.contains(id)
+            ? portions[id] ?? Portion() : Portion()
         let units = ["serving", "g", "oz", "batch"]
         return Group {
             TextField(
                 "Amount",
                 text: Binding(
-                    get: { portions[id]?.quantity ?? portion.quantity },
+                    get: { portion.quantity },
                     set: {
                         editedPortions.insert(id)
-                        portions[id, default: portion].quantity = $0
+                        var next = portion
+                        next.quantity = $0
+                        portions[id] = next
                     }
                 )
             )
@@ -274,10 +317,21 @@ struct RecipeQuickLogSheet: View {
             Picker(
                 "Unit",
                 selection: Binding(
-                    get: { portions[id]?.unit ?? portion.unit },
+                    get: { portion.unit },
                     set: {
+                        guard $0 != portion.unit else { return }
                         editedPortions.insert(id)
-                        portions[id, default: portion].unit = $0
+                        if let amount = portion.amount {
+                            let old = DiaryAmount(value: amount.value, unit: amount.unit)
+                            if let converted = batchNutrition?.convert(old, to: $0) ?? old.converted(to: $0) {
+                                portions[id] = Portion(amount: converted)
+                                return
+                            }
+                        }
+                        var next = portion
+                        next.unit = $0
+                        next.quantity = ""
+                        portions[id] = next
                     }
                 )
             ) {
@@ -317,6 +371,14 @@ struct RecipeQuickLogSheet: View {
         .accessibilityLabel("This portion: \(preview.spokenSummary())")
     }
 
+    private var canLog: Bool {
+        guard input != nil, !isLoading, !isSaving else { return false }
+        if choice == .new {
+            return recipeNutrition != nil && (preparationError == nil || newBatchConfirmed)
+        }
+        return preparation != nil
+    }
+
     private var input: DiaryLogRecipeInput? {
         guard loadedUsualRequest == usualRequest, let wireType = effectiveSlot.wireMealType, !diners.isEmpty
         else { return nil }
@@ -341,6 +403,11 @@ struct RecipeQuickLogSheet: View {
                 recipeId: recipe.id))
     }
 
+    private struct UsualLoad: Equatable {
+        let request: FoodPortionHistoryRequest
+        let retry: Int
+    }
+
     private var usualRequest: FoodPortionHistoryRequest {
         .init(
             subject: .recipe(.init(recipeId: recipe.id)), personIDs: availablePeople.map(\.id),
@@ -351,17 +418,24 @@ struct RecipeQuickLogSheet: View {
         guard !request.personIDs.isEmpty else { return }
         let defaults = await request.fetch(using: appModel.client)
         guard !Task.isCancelled, request == usualRequest else { return }
-        if let defaults {
-            for personID in request.personIDs where !editedPortions.contains(personID) {
-                portions[personID] = Portion(amount: defaults[personID])
-            }
+        for personID in request.personIDs where !editedPortions.contains(personID) {
+            portions[personID] = Portion(amount: defaults?[personID])
         }
+        usualFailure = defaults == nil ? request : nil
         loadedUsualRequest = request
+    }
+
+    private func retryPreparation() {
+        isLoading = true
+        retry += 1
     }
 
     private func loadPreparation() async {
         isLoading = true
         preparationError = nil
+        recipeNutrition = nil
+        recipeWarnings = []
+        recipeError = nil
         defer { if !Task.isCancelled { isLoading = false } }
         let client = appModel.client
         var suggestion = recipe.suggestion
@@ -372,18 +446,28 @@ struct RecipeQuickLogSheet: View {
                     date: PlainDate(rawValue: day), limit: 12))
             suggestion = suggestions?.recipeSuggestions.first { $0.recipeId == recipe.id } ?? suggestion
         }
-        async let recipeRow = try? client.row(EntityCatalog[.recipe], id: recipe.id)
+        async let recipeRow = client.row(EntityCatalog[.recipe], id: recipe.id)
         do {
             let next = try await loadOpenCooks(using: client, suggestion: suggestion)
             guard !Task.isCancelled else { return }
-            preparations = next
-        } catch  where !Task.isCancelled {
+            preparations = next.preparations
+            batchChoice = BatchChoice.retaining(
+                batchChoice, firstAvailableID: preparations.first?.id,
+                lookupIncomplete: !next.failures.isEmpty)
+            if !next.failures.isEmpty {
+                preparationError = next.failures.joined(separator: "\n")
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            preparations = []
             preparationError = error.userMessage
-        } catch { return }
+        }
 
-        let row = await recipeRow
-        guard !Task.isCancelled else { return }
-        if let row {
+        do {
+            guard let row = try await recipeRow else {
+                throw IntentContext.Failure.notFound("recipe")
+            }
+            guard !Task.isCancelled else { return }
             recipeNutrition = BatchNutrition(
                 totals: MacroRollup(json: row.raw["totals"]),
                 yieldGrams: RecipeSummaryModel.yieldGrams(in: row.raw)
@@ -396,11 +480,14 @@ struct RecipeQuickLogSheet: View {
                     },
                 yields: RecipeSummaryModel.yieldAmounts(in: row.raw))
             recipeWarnings = RecipeSummaryModel.warningMessages(in: row.raw)
+        } catch {
+            guard !Task.isCancelled else { return }
+            recipeError = error.userMessage
         }
     }
 
     private func loadOpenCooks(using client: CubbyClient, suggestion: DiaryRecipeSuggestion?) async throws
-        -> [Preparation]
+        -> (preparations: [Preparation], failures: [String])
     {
         let suggested = suggestion?.openCooks ?? []
         let hasCompleteList = suggestion?.recentPreparations != nil
@@ -418,8 +505,21 @@ struct RecipeQuickLogSheet: View {
 
         var seenMeals: Set<String> = []
         var loaded: [Preparation] = []
+        var failures: [String] = []
         for mealID in mealIDs where seenMeals.insert(mealID).inserted {
-            let result = try await client.mealPreparations(mealID: mealID)
+            let result: GetMealPreparationsOut
+            do {
+                result = try await client.mealPreparations(mealID: mealID)
+            } catch {
+                try Task.checkCancellation()
+                let date =
+                    suggested.first(where: { $0.mealId == mealID })?.cookedOn.rawValue
+                    ?? candidates.first(where: { $0.sourceMealID == mealID })?.sourceMealDate
+                let label =
+                    date.map { "the cook from " + FoodIdentityPresentation.day($0) } ?? "a previous cook"
+                failures.append("Could not load " + label + ": " + error.userMessage)
+                continue
+            }
             for batch in result.preparations
             where batch.recipe.id == recipe.id && batch.preparedHere
                 && (batch.closedAt.valueIfPresent ?? nil) == nil
@@ -433,8 +533,10 @@ struct RecipeQuickLogSheet: View {
         }
         let byID = Dictionary(loaded.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let suggestedIDs = Set(suggested.map(\.mealRecipeId))
-        return suggested.compactMap { byID[$0.mealRecipeId] }
+        let sorted =
+            suggested.compactMap { byID[$0.mealRecipeId] }
             + loaded.filter { !suggestedIDs.contains($0.id) }
+        return (sorted, failures)
     }
 
     private static func leftovers(

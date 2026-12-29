@@ -3,8 +3,8 @@ import type {
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { useId, useRef, useState } from "react";
+import { useInfiniteQuery, useMutation } from "@tanstack/react-query";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { ai } from "~/integrations/tanstack-query/generated/domains/ai.gen";
 import { ranking } from "~/integrations/tanstack-query/generated/domains/ranking.gen";
@@ -33,7 +33,10 @@ import {
   ExperiencePhotoField,
   useExperiencePhoto,
 } from "./experience-photo";
-import { useRemoveExperience } from "./product-experience-queries";
+import {
+  experiencePages,
+  useRemoveExperience,
+} from "./product-experience-queries";
 import {
   experienceContext,
   experiencePhoto,
@@ -62,9 +65,14 @@ function SameOccasionNotice({
   scope: ProductScope;
   onReopen: (experienceId: string) => void;
 }) {
-  const latest = useQuery(
-    ranking.experiences.queryOptions({ productId, limit: 1 }),
-  ).data?.items.at(0);
+  const history = useInfiniteQuery(experiencePages({ productId }));
+  const latest = history.data?.pages
+    .flatMap((page) => page.items)
+    .find((item) => item.product.id === productId);
+  const { fetchNextPage, hasNextPage, isFetching, isError } = history;
+  useEffect(() => {
+    if (!latest && hasNextPage && !isFetching && !isError) void fetchNextPage();
+  }, [latest, hasNextPage, isFetching, isError, fetchNextPage]);
   if (!latest) return null;
   return (
     <Alert variant="info">

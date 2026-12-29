@@ -83,7 +83,6 @@ import { createLogger } from "~/server/observability/log";
 const log = createLogger("photo-proposal-convergence");
 
 const OPEN_RUN_STATUSES = ["running", "needs_review"] as const;
-const RUN_PAGE_SIZE = 20;
 const DEFAULT_BATCH_SIZE = 100;
 
 type ProposalRow = typeof photoGroupProposal.$inferSelect;
@@ -592,7 +591,9 @@ async function findProvenPhotoBinding(
   const productId = parseShortcodeFor("product", winner.shortcode);
   const keepPrevious =
     input.previous?.productId === productId &&
-    input.previous.basis === winner.basis;
+    input.previous.basis === winner.basis &&
+    input.previous.matchedIdentifier ===
+      (winner.matchedIdentifier?.slice(0, 200) ?? null);
   return {
     winner,
     observedIdentity: input.observed,
@@ -717,6 +718,10 @@ export async function reproveBoundPhotoGroup(
   review.provenMatch = null;
   review.observedIdentity = undefined;
   review.productChanges = undefined;
+  review.fieldSuggestions = undefined;
+  review.fieldDecisionRevisions = undefined;
+  review.brandCreateInputFingerprint = undefined;
+  review.confirmation = null;
   if (group.inventory) group.inventory = withoutStockChoice(group.inventory);
   return false;
 }
@@ -909,7 +914,8 @@ async function prepareBindingReview(
       canonicalJson(previous?.productChanges ?? null) &&
     (row.productCreateBrandId ?? null) === binding.changeBrandId &&
     suggestionKey(stored) === suggestionKey(previous) &&
-    previous?.provenMatch?.basis === binding.provenMatch.basis;
+    canonicalJson(previous?.provenMatch ?? null) ===
+      canonicalJson(binding.provenMatch);
   return { stored, changed: !unchanged };
 }
 
@@ -1027,10 +1033,29 @@ async function convergeRow(
       .from(photoGroupProposal)
       .where(eq(photoGroupProposal.id, rowId));
     if (!row) return "skipped";
-    // Reload vetoes inside the locked transaction so a concurrent member veto
-    // recorded after the read-only pre-plan cannot be bypassed.
+    // The Run lock fences proposal replacements and member vetoes. Recheck
+    // the live attachments as well, while preserving historical veto lineage.
+    if (!row.images.length) return "skipped";
+    const live = await getDb(txDb)
+      .select({ id: image.id, shortcode: image.shortcode })
+      .from(photoRunImage)
+      .innerJoin(
+        image,
+        and(eq(image.id, photoRunImage.imageId), notDeleted(image)),
+      )
+      .where(
+        and(
+          eq(photoRunImage.runId, ctx.run.id),
+          inArray(
+            photoRunImage.imageId,
+            row.images.map(({ imageId }) => imageId),
+          ),
+        ),
+      );
+    if (!live.length) return "skipped";
     const freshCtx: RunContext = {
       ...ctx,
+      imageCodeById: new Map(live.map(({ id, shortcode }) => [id, shortcode])),
       vetoes: await loadPhotoProductVetoes(txDb, ctx.run.id),
     };
     const plan = await planRow(txDb, row, freshCtx);
@@ -1061,6 +1086,7 @@ async function loadRunContexts(
       runId: photoRunImage.runId,
       imageId: photoRunImage.imageId,
       shortcode: image.shortcode,
+      deletedAt: image.deletedAt,
     })
     .from(photoRunImage)
     .innerJoin(image, eq(image.id, photoRunImage.imageId))
@@ -1081,7 +1107,8 @@ async function loadRunContexts(
   for (const row of rows) {
     const ctx = out.get(row.runId);
     if (!ctx) continue;
-    ctx.imageCodeById.set(row.imageId, row.shortcode);
+    if (row.deletedAt === null)
+      ctx.imageCodeById.set(row.imageId, row.shortcode);
     ctx.imageIdByCode.set(row.shortcode, row.imageId);
   }
   return out;
@@ -1148,7 +1175,8 @@ export async function convergeOpenPhotoProposalsForProducts(
     productIds?: readonly ProductId[];
     runIds?: readonly RunId[];
     dryRun?: boolean;
-    batchSize?: number;
+    /** Null drains the selected snapshot without rescanning changed proposals. */
+    batchSize?: number | null;
   } = {},
 ): Promise<ConvergeOpenPhotoProposalsResult> {
   const result: ConvergeOpenPhotoProposalsResult = {
@@ -1160,10 +1188,10 @@ export async function convergeOpenPhotoProposalsForProducts(
   };
   if (options.productIds && options.productIds.length === 0) return result;
   if (options.runIds && options.runIds.length === 0) return result;
-  const batchSize = Math.max(
-    1,
-    Math.min(options.batchSize ?? DEFAULT_BATCH_SIZE, 500),
-  );
+  const batchSize =
+    options.batchSize === null
+      ? Infinity
+      : Math.max(1, Math.min(options.batchSize ?? DEFAULT_BATCH_SIZE, 500));
   const productIds = options.productIds
     ? [...new Set(options.productIds)]
     : null;
@@ -1277,6 +1305,7 @@ export async function convergeOpenPhotoProposalsForProductsAfterCommit(
     flush: async (db, ids) => {
       await convergeOpenPhotoProposalsForProducts(db, {
         productIds: [...new Set(ids)],
+        batchSize: null,
       }).catch((error) =>
         log.warn("Open photo proposal convergence failed", {
           error: String(error),
@@ -1287,14 +1316,15 @@ export async function convergeOpenPhotoProposalsForProductsAfterCommit(
 }
 
 /**
- * One bounded page of open `photo_inventory` Runs (by id) for catch-up.
- * Returns the cursor for the next page, or null when this was the last.
+ * Drain one open Run before advancing catch-up's Run cursor. A Run has at
+ * most one live proposed group per photo, so processing one roster keeps
+ * work bounded and never re-plans earlier groups to reach the tail.
  */
 export async function convergeOpenPhotoProposalsPage(
   db: Database,
   after?: RunId | null,
 ): Promise<RunId | null> {
-  const runs = await getDb(db)
+  const [current, next] = await getDb(db)
     .select({ id: runTable.id })
     .from(runTable)
     .where(
@@ -1306,15 +1336,11 @@ export async function convergeOpenPhotoProposalsPage(
       ),
     )
     .orderBy(asc(runTable.id))
-    .limit(RUN_PAGE_SIZE);
-  if (!runs.length) return null;
-  const runIds = runs.map((run) => run.id);
-  for (let pass = 0; pass < 4; pass += 1) {
-    const res = await convergeOpenPhotoProposalsForProducts(db, {
-      runIds,
-      batchSize: 500,
-    });
-    if (res.remaining === 0 || res.preBound + res.restaged === 0) break;
-  }
-  return runs.length === RUN_PAGE_SIZE ? runs.at(-1)!.id : null;
+    .limit(2);
+  if (!current) return null;
+  await convergeOpenPhotoProposalsForProducts(db, {
+    runIds: [current.id],
+    batchSize: null,
+  });
+  return next ? current.id : null;
 }

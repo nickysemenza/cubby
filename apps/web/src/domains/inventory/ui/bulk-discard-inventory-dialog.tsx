@@ -26,7 +26,7 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
  */
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation } from "@tanstack/react-query";
-import { type FC, useEffect, useMemo, useRef, useState } from "react";
+import { type FC, useEffect, useRef, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -53,6 +53,7 @@ interface BulkDiscardInventoryDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   items: InventoryDialogItem[];
+  operation?: typeof inventory.bulkDiscard;
   /** Called after a successful discard — the caller clears its row selection. */
   onSuccess?: () => void;
 }
@@ -78,8 +79,27 @@ const amountLabel = (value: number, unit: string) =>
 
 export const BulkDiscardInventoryDialog: FC<
   BulkDiscardInventoryDialogProps
-> = ({ open, onOpenChange, items, onSuccess }) => {
+> = ({
+  open,
+  onOpenChange,
+  items,
+  onSuccess,
+  operation = inventory.bulkDiscard,
+}) => {
   const [error, setError] = useState<string | null>(null);
+  const [draftErrors, setDraftErrors] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const currentDraftErrors = useRef(draftErrors);
+  const setDraftError = (id: string, message: string | null) => {
+    const current = currentDraftErrors.current;
+    if (current.has(id) === Boolean(message)) return;
+    const next = new Set(current);
+    if (message) next.add(id);
+    else next.delete(id);
+    currentDraftErrors.current = next;
+    setDraftErrors(next);
+  };
   const form = useForm<DiscardValues>({
     resolver: zodResolver(formSchema),
     defaultValues: {
@@ -104,9 +124,20 @@ export const BulkDiscardInventoryDialog: FC<
     wasOpen.current = open;
     if (!open) return;
     setError(null);
+    const remaining = new Set(
+      opening
+        ? []
+        : items
+            .map(({ id }) => id)
+            .filter((id) => currentDraftErrors.current.has(id)),
+    );
+    if (remaining.size !== currentDraftErrors.current.size) {
+      currentDraftErrors.current = remaining;
+      setDraftErrors(remaining);
+    }
     form.reset({
       date: opening ? householdLocalDate() : form.getValues("date"),
-      reason: form.getValues("reason"),
+      reason: opening ? "" : form.getValues("reason"),
       quantities: defaultQuantities(items),
     });
     // oxlint-disable-next-line react/exhaustive-deps -- keyed on selectionKey, not the array identity
@@ -115,20 +146,9 @@ export const BulkDiscardInventoryDialog: FC<
   const quantities = useWatch({ control: form.control, name: "quantities" });
 
   const discard = useMutation(
-    inventory.bulkDiscard.mutationOptions({
+    operation.mutationOptions({
       onError: (err) => setError(getErrorMessage(err)),
     }),
-  );
-
-  const lines = useMemo(
-    () =>
-      items.flatMap((item) => {
-        const quantity = quantities[item.id] ?? null;
-        return quantity !== null && quantity > 0
-          ? [{ inventoryEntryId: item.id, quantity }]
-          : [];
-      }),
-    [items, quantities],
   );
 
   const close = (next: boolean) => {
@@ -137,13 +157,22 @@ export const BulkDiscardInventoryDialog: FC<
   };
 
   const handleSubmit = async () => {
+    const hasDraftError = () =>
+      items.some(({ id }) => currentDraftErrors.current.has(id));
+    if (hasDraftError()) return;
+    setError(null);
+    if (!(await form.trigger()) || hasDraftError()) return;
+    const values = form.getValues();
+    const lines = items.flatMap((item) => {
+      const quantity = values.quantities[item.id] ?? null;
+      return quantity !== null && quantity > 0
+        ? [{ inventoryEntryId: item.id, quantity }]
+        : [];
+    });
     if (lines.length === 0) {
       setError("Enter how much to discard on at least one row.");
       return;
     }
-    setError(null);
-    if (!(await form.trigger())) return;
-    const values = form.getValues();
     let result: Awaited<ReturnType<typeof discard.mutateAsync>>;
     try {
       result = await discard.mutateAsync({
@@ -192,6 +221,9 @@ export const BulkDiscardInventoryDialog: FC<
                 aria-label={`Units of ${item.product.name} to discard from ${item.location.name}`}
                 value={field.value ?? null}
                 onChange={field.onChange}
+                onDraftErrorChange={(message) =>
+                  setDraftError(item.id, message)
+                }
               />
             )}
           />
@@ -208,6 +240,13 @@ export const BulkDiscardInventoryDialog: FC<
         const held = item.amount.value;
         const unit = item.amount.unit;
         const quantity = quantities[item.id] ?? null;
+        if (draftErrors.has(item.id)) {
+          return {
+            from: amountLabel(held, unit),
+            to: amountLabel(held, unit),
+            blocked: "Correct the quantity",
+          };
+        }
         if (quantity === null || quantity <= 0) {
           return {
             from: amountLabel(held, unit),

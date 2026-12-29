@@ -79,7 +79,7 @@ export const resolveScaleFactor = (
     )
     .exhaustive();
 
-const scaleAmountList = (amounts: readonly Amount[], factor: number) =>
+export const scaleAmountList = (amounts: readonly Amount[], factor: number) =>
   amounts.map((a) => ({
     ...a,
     // Multiplying `value` here would resize the pan: a "(9-inch)" crust, a

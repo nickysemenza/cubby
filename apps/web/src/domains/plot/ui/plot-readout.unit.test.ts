@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { TEST_CHART_TOKENS } from "~/ui/data-ink/chart-tokens.fixtures";
 
-import { baseSeriesId, isAuxSeriesId } from "./plot-layout";
+import { baseSeriesId, isAuxSeriesId, resolveCardTotal } from "./plot-layout";
 import {
   buildPlotMainOption,
   importHorizonIndex,
@@ -93,6 +93,34 @@ describe("plot readout", () => {
     expect(source).toMatchObject({ kind: "sum", total: 7, compareTotal: 3 });
     // A bucket with no reading in any series stays empty, never zero.
     expect(source?.values).toEqual([3, null, 4]);
+  });
+
+  it("keeps independent or differently aggregated populations out of the total", () => {
+    const net = series({ total: 100 });
+    for (const other of [
+      series({
+        requestId: "gross",
+        metric: "expense.spending_gross",
+        total: 100,
+      }),
+      series({ aggregation: "avg", total: 100 }),
+    ]) {
+      const plotted = [net, other];
+      expect.soft(resolveCardTotal(null, plotted, true)).toBeNull();
+      expect
+        .soft(
+          resolvePlotReadout({ data: data(plotted), plotted, rollup: null }),
+        )
+        .toMatchObject({ kind: "series", total: 100 });
+    }
+  });
+
+  it("keeps missing totals distinct from an observed zero in Rows", () => {
+    const missing = series({ total: null });
+    const zero = series({ total: 0 });
+    expect.soft(resolveCardTotal(null, [missing], true)).toBeNull();
+    expect.soft(resolveCardTotal(null, [zero, missing], true)).toBeNull();
+    expect(resolveCardTotal(null, [zero], true)).toBe(0);
   });
 
   it("reads the first series when a sum would be meaningless", () => {

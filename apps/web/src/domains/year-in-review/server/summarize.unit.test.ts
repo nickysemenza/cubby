@@ -65,6 +65,26 @@ describe("year in review", () => {
     });
   });
 
+  it("keeps same-day, same-name set ratings distinct", () => {
+    const { shows } = summarizeAttendance(
+      {
+        visits: [festival],
+        sets: [
+          { ...festivalSet("one", "2024-01-02"), rating: 9 },
+          { ...festivalSet("two", "2024-01-02"), rating: 6 },
+        ],
+      },
+      { from: "2024-01-01", to: "2024-01-04" },
+    );
+    const ratings = shows.sections.find(
+      (section) => section.label === "Recorded set ratings",
+    );
+    expect(ratings?.rows.map(({ key, value }) => [key, value])).toEqual([
+      ["one", 9],
+      ["two", 6],
+    ]);
+  });
+
   it("counts confirmed festival dates once and keeps an uncovered reading missing", () => {
     const range = { from: "2024-01-01", to: "2024-01-04" };
     const { attendedDates, shows } = summarizeAttendance(

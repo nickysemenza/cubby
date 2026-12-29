@@ -386,8 +386,8 @@ money, but most nonzero gaps are benign. Check these causes:
   right; raw SQL against the two totals does not. A fully-cancelled order
   (`statedTotal $0.00` with real legs) still false-positives — read
   `reconciliation`.
-- **eBay: split by sign before judging it.** Sales have no vendor order total
-  (null `statedTotal` is correct) and settle through payouts, not card charges.
+- **eBay: split by sign before judging it.** For a sale, set `statedTotal` to
+  the verified negative order earnings and settle through payouts, not card charges.
 - **Apple: not a matching problem.** If no Apple charge exists in the statement
   ledger at all, the fix is a statement import.
 

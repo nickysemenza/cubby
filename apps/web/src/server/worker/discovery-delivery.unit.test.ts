@@ -23,7 +23,10 @@ const { discoverPurchases } = vi.hoisted(() => ({
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock("~/domains/fx/server/repo/fx-snap", () => ({
-  snapUnsettledForeignPurchasesFx: vi.fn(async () => {}),
+  snapUnsettledForeignPurchasesFxPage: vi.fn(async () => ({
+    changed: 0,
+    next: null,
+  })),
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock(

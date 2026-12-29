@@ -99,6 +99,8 @@ export type BundleReadMode = "probe" | "context" | "evidence" | "investigation";
 
 export type PageBundle = {
   pageUrl: string;
+  /** Local billing navigation guard when scripting supplies no document ID. */
+  documentTimeOrigin?: number;
   canonicalUrl?: string;
   title: string;
   kind: BundleKind;
@@ -175,6 +177,8 @@ type BundleLimits = {
   /** Site that may hold the listings of one order. Absent for passive captures. */
   listingDomain?: string;
   sharedHistory?: string;
+  /** Local billing read guard. Never included in the returned evidence. */
+  expectedDocumentUrl?: string;
   text: number;
   recipeHtml: number;
   mode?: BundleReadMode;
@@ -194,6 +198,11 @@ export function compactPageBundle(limits: BundleLimits): PageBundle;
 export function compactPageBundle(
   limits?: BundleLimits,
 ): PageBundle | PageProbe {
+  if (
+    limits?.expectedDocumentUrl &&
+    location.href !== limits.expectedDocumentUrl
+  )
+    throw new Error("The billing page changed before it was read.");
   const detectChallenge = (): ChallengeReason | null => {
     const path = location.pathname;
     const title = document.title.trim();
@@ -535,9 +544,7 @@ export function compactPageBundle(
     for (const key of keys) yield* ldRecords(record[key], keys, remaining - 1);
   }
   const collectTypes = (record: Record<string, unknown>) => {
-    const type = record["@type"];
-    for (const value of Array.isArray(type) ? type : [type])
-      if (typeof value === "string") types.add(value.toLowerCase());
+    for (const type of ldTypes(record)) types.add(type);
     for (const key of [
       "gtin",
       "gtin12",
@@ -984,7 +991,7 @@ export function compactPageBundle(
       | undefined;
     const flush = () => {
       const line = clean(current);
-      const bounded = line.slice(0, Math.max(0, limits.text - length));
+      const bounded = sliceSafe(line, Math.max(0, limits.text - length));
       textCut ||= bounded !== line;
       if (bounded) {
         lines.push(bounded);
@@ -1375,9 +1382,10 @@ export function compactPageBundle(
   const referencedLabel = (anchor: HTMLAnchorElement) => {
     const ids = anchor.getAttribute("aria-labelledby")?.trim();
     if (!ids) return "";
+    const root = anchor.getRootNode() as Document | ShadowRoot;
     const parts = [];
     for (const id of ids.split(/\s+/u)) {
-      const node = document.getElementById(id);
+      const node = root.getElementById?.(id);
       if (!node || !visible(node)) return "";
       parts.push(visibleRowText(node));
     }
@@ -1561,7 +1569,9 @@ export function compactPageBundle(
     };
     const limit = limits.linkLimit ?? 200;
     for (const href of content.keys()) site.delete(href);
-    const kept = bounded(content, limit - 30).map(({ link }) => link);
+    const kept = bounded(content, limit - Math.min(30, site.size)).map(
+      ({ link }) => link,
+    );
     const rest = bounded(site, limit - kept.length).map(({ link }) => link);
     const ranked = [...kept, ...rest].slice(0, limit);
     for (const [anchor, link] of selectedAnchors)
@@ -2106,15 +2116,11 @@ export function compactPageBundle(
 
   // Keep the label on the same DOM image, even when several share a URL.
   const lineImage = (row: Element) => {
-    const image = [...row.querySelectorAll("img")].find(
-      (candidate) =>
-        readableImage(candidate) &&
-        Boolean(candidate.currentSrc || candidate.src) &&
-        thumbnailSize(candidate),
-    );
-    if (!image) return;
-    const imageSrc = thumbnailUrl(image);
-    if (imageSrc) return { imageSrc, alt: sliceSafe(clean(image.alt), 300) };
+    for (const image of row.querySelectorAll("img")) {
+      if (!readableImage(image) || !thumbnailSize(image)) continue;
+      const imageSrc = thumbnailUrl(image);
+      if (imageSrc) return { imageSrc, alt: sliceSafe(clean(image.alt), 300) };
+    }
   };
 
   const RECOMMENDATION_HEADING =
@@ -2728,6 +2734,7 @@ export function compactPageBundle(
       anchor: HTMLAnchorElement,
       groupId: string | undefined,
       readable: (el: Element) => boolean,
+      hasRoom: boolean,
     ): string | null => {
       const cleaned = cleanEvidenceLink(anchor, readable);
       if (!cleaned) return null;
@@ -2743,7 +2750,7 @@ export function compactPageBundle(
         if (!existing.text && cleaned.label) existing.text = cleaned.label;
         return existing.id;
       }
-      if (linkByKey.size >= MAX_LINKS) return null;
+      if (!hasRoom || linkByKey.size >= MAX_LINKS) return null;
       const entry: BundleEvidenceLink = {
         id: `L${linkByKey.size + 1}`,
         href: cleaned.href,
@@ -2792,14 +2799,15 @@ export function compactPageBundle(
       const linkIds: string[] = [];
       const imageIds: string[] = [];
       for (const anchor of anchorsIn(el)) {
-        const id = registerLink(anchor, groupId, readable);
-        if (id && !linkIds.includes(id) && linkIds.length < 16)
+        // Check collisions even for links beyond this block's cap.
+        const id = registerLink(anchor, groupId, readable, linkIds.length < 16);
+        if (id && linkIds.length < 16 && !linkIds.includes(id))
           linkIds.push(id);
       }
       for (const img of el.querySelectorAll("img")) {
+        if (imageIds.length >= 8) break;
         const id = registerImage(img, groupId, readable);
-        if (id && !imageIds.includes(id) && imageIds.length < 8)
-          imageIds.push(id);
+        if (id && !imageIds.includes(id)) imageIds.push(id);
       }
       blocks.push({
         id: blockId,
@@ -3283,14 +3291,13 @@ export function compactPageBundle(
         )
           break;
         const entry = orderCards.get(row) ?? { orderId, links: [] };
-        if (!entry.links.some((link) => link.href === url.href))
-          entry.links.push({
-            href: url.href,
-            strong:
-              label.toUpperCase().includes(orderId.toUpperCase()) ||
-              /\b(?:order|receipt)\b/iu.test(label) ||
-              isDetailPath,
-          });
+        const strong =
+          label.toUpperCase().includes(orderId.toUpperCase()) ||
+          /\b(?:order|receipt)\b/iu.test(label) ||
+          isDetailPath;
+        const sameLink = entry.links.find((link) => link.href === url.href);
+        if (sameLink) sameLink.strong ||= strong;
+        else entry.links.push({ href: url.href, strong });
         orderCards.set(row, entry);
         matched = true;
         break;
@@ -3482,11 +3489,11 @@ export function compactPageBundle(
       )
         continue;
       const label =
-        control instanceof HTMLInputElement
-          ? clean(control.value || control.getAttribute("aria-label") || "")
-          : clean(
-              control.textContent || control.getAttribute("aria-label") || "",
-            );
+        clean(
+          control instanceof HTMLInputElement
+            ? control.value
+            : control.textContent,
+        ) || clean(control.getAttribute("aria-label"));
       if (label.length > 60 || !PRODUCT_ACTION_LABEL.test(label)) continue;
       if (belongsToForeignProductCard(control)) continue;
       if (/\bbuy now\b/iu.test(label)) {
@@ -3673,8 +3680,9 @@ export function compactPageBundle(
     const linkCount = primaryRoot?.querySelectorAll("a[href]").length ?? 0;
     const pending = '[aria-busy="true"], [role="progressbar"]';
     const busy = Boolean(
-      primaryRoot?.matches(pending) ||
-      (primaryRoot ?? document).querySelector(pending),
+      primaryRoot?.matches('[aria-busy="true"]') ||
+      (primaryRoot?.matches(pending) && rendered(primaryRoot)) ||
+      [...(primaryRoot ?? document).querySelectorAll(pending)].some(rendered),
     );
     const status = (reason: string) => ({
       ready: reason === "ready",
@@ -3725,6 +3733,9 @@ export function compactPageBundle(
   };
   return {
     pageUrl,
+    ...(limits.expectedDocumentUrl && {
+      documentTimeOrigin: performance.timeOrigin,
+    }),
     ...(canonicalUrl ? { canonicalUrl } : {}),
     title,
     kind: pageKind,
@@ -3811,6 +3822,22 @@ export function waitForStableDom(options: {
         visibilityProperty: true,
       });
     const pending = '[aria-busy="true"], [role="progressbar"]';
+    const shownIndicator = (element: Element) => {
+      // A display:contents indicator can be active without a box of its own.
+      let node: Element | null = element;
+      while (node) {
+        const style = getComputedStyle(node);
+        if (style.display !== "contents") return shown(node);
+        if (
+          style.visibility !== "visible" ||
+          style.contentVisibility === "hidden" ||
+          Number(style.opacity) === 0
+        )
+          return false;
+        node = node.parentElement;
+      }
+      return false;
+    };
     const primary = "main, [role=main], article";
     const primaryStats = () => {
       const root = document.querySelector(primary) ?? document.body;
@@ -3842,7 +3869,9 @@ export function waitForStableDom(options: {
         document.querySelector('script[type="application/ld+json"]'),
       );
       const busy = Boolean(
-        root?.matches(pending) || (root ?? document).querySelector(pending),
+        root?.matches('[aria-busy="true"]') ||
+        (root?.matches(pending) && shownIndicator(root)) ||
+        [...(root ?? document).querySelectorAll(pending)].some(shownIndicator),
       );
       const isOrderHistory =
         /\/(?:orders?|order-history|purchases|purchase-history)\/?$/iu.test(

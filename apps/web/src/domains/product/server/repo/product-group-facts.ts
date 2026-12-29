@@ -431,9 +431,12 @@ export function readProductGroupFacts(
     Object.entries(specs ?? {}).find(([label]) =>
       labels.includes(plain(label)),
     )?.[1];
-  const physicalSpec = (...labels: string[]) => {
-    const value = spec(...labels);
-    return value && !isCountOnlyMeasure(value) ? value : undefined;
+  const verifiedPhysicalSpec = (...labels: string[]) => {
+    for (const [label, value] of Object.entries(specs ?? {})) {
+      if (!labels.includes(plain(label)) || isCountOnlyMeasure(value)) continue;
+      const verified = verifyProductValue(member, value);
+      if (verified) return verified;
+    }
   };
   const stored = member.facts;
   const proposed = Object.fromEntries(
@@ -498,23 +501,29 @@ export function readProductGroupFacts(
   }
   const amounts = texts.flatMap((text) => measureText(text, AMOUNT_TEXT));
   const genericSize = spec("size");
-  const sizeText =
-    physicalSpec("dimensions", "length", "capacity") ??
+  const itemSize =
+    verifiedPhysicalSpec("dimensions", "length", "capacity") ??
     (genericSize && !isMassOrCountMeasure(genericSize)
-      ? genericSize
+      ? infer(genericSize)
       : undefined) ??
-    texts.flatMap((text) => measureText(text, DIMENSION_TEXT))[0] ??
-    inferSingleLength(member.size) ??
-    inferSingleLength(member.name) ??
+    texts
+      .flatMap((text) => measureText(text, DIMENSION_TEXT))
+      .map(infer)
+      .find(Boolean) ??
+    infer(inferSingleLength(member.size)) ??
+    infer(inferSingleLength(member.name)) ??
     (capacity
-      ? amounts.find((value) => extractNetQuantities([value]).has("volume"))
+      ? amounts
+          .filter((value) => extractNetQuantities([value]).has("volume"))
+          .map(infer)
+          .find(Boolean)
       : undefined);
-  const itemSize = infer(sizeText);
   if (itemSize) facts.size ??= itemSize;
   if (!facts.amount && !capacity) {
-    const amount = infer(
-      physicalSpec("net weight", "net volume", "amount", "mass") ??
-        amounts.find((value) => {
+    const amount =
+      verifiedPhysicalSpec("net weight", "net volume", "amount", "mass") ??
+      amounts
+        .filter((value) => {
           const weights = declaredSize({
             name: value,
             size: null,
@@ -524,8 +533,9 @@ export function readProductGroupFacts(
             const matches = declared.weights.filter(([key]) => key === dim);
             return matches.length === 1 && matches[0]![1] === quantity;
           });
-        }),
-    );
+        })
+        .map(infer)
+        .find(Boolean);
     if (amount) facts.amount = amount;
   }
   const flavor = infer(/\bflavou?r\s*:\s*([^,;()]+)/iu.exec(member.name)?.[1]);

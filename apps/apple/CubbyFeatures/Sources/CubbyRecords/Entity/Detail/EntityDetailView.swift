@@ -197,7 +197,7 @@ package struct EntityDetailView: View {
             #if os(iOS)
                 // A compact screen has no floating Capture button: the camera is one tap here and
                 // Share stays in More. Regular widths keep Share beside More.
-                if compactPhone {
+                if compactPhone && key.acceptsImageAttach {
                     ToolbarItem {
                         Button {
                             addPhoto(row)
@@ -206,7 +206,7 @@ package struct EntityDetailView: View {
                         }
                         .accessibilityIdentifier("detail.\(key.rawValue).camera")
                     }
-                } else {
+                } else if !compactPhone {
                     ToolbarItem {
                         ShareLink(item: appModel.webHandoff.url(.record(key: key, id: row.id))) {
                             Label("Share", icon: .share)
@@ -486,6 +486,7 @@ package struct EntityDetailView: View {
     /// Cubby's picker in attach mode. The upload continues in the background with Undo, and the
     /// photos show on this record right away while they upload.
     private func addPhoto(_ row: EntityRow) {
+        guard key.acceptsImageAttach, model?.row?.id == row.id else { return }
         attachingPhotos = PhotoPickerRequest(mode: .attach(descriptor: descriptor, row: row))
     }
 

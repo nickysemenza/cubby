@@ -12,10 +12,13 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { expenseCreateInput } from "@cubby/schemas/project";
 import { cents, round2 } from "@cubby/schemas/values/money";
-import { and, eq, isNull, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { unpricedForeignExpenseSql } from "~/domains/purchase-money/server/repo/writer-policy";
-import { purchaseListsItemsSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
+import {
+  purchaseAcceptedReceiptCtes,
+  purchaseListsItemsSql,
+} from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { PurchaseFinancialAggregate } from "~/domains/purchase/server/repo/purchase-financial-aggregates";
 import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { minorToDollarsSql } from "~/server/db/computed/money";
@@ -76,18 +79,21 @@ const incurredExpenses = (purchaseId: SQL) =>
 export const settleableExpenseTotal = (purchaseId: SQL) =>
   incurredExpenses(purchaseId).sum((e) => vendorExpenseCost(e.cost));
 
+const blocksSettlementPricing = (
+  line: Parameters<typeof unpricedForeignExpenseSql>[0],
+  acceptedLines?: SQL,
+) =>
+  sql`${line.cost} IS NULL AND NOT ${unpricedForeignExpenseSql(line, acceptedLines)}`;
+
 export const settleableUnpricedExpenseCount = (purchaseId: SQL) =>
   incurredExpenses(purchaseId)
     .where((e) =>
-      and(
-        isNull(e.cost),
-        sql`NOT ${unpricedForeignExpenseSql({
-          id: sql`${e.id}`,
-          purchaseId: sql`${e.purchaseId}`,
-          lineKind: sql`${e.lineKind}`,
-          cost: sql`${e.cost}`,
-        })}`,
-      ),
+      blocksSettlementPricing({
+        id: sql`${e.id}`,
+        purchaseId: sql`${e.purchaseId}`,
+        lineKind: sql`${e.lineKind}`,
+        cost: sql`${e.cost}`,
+      }),
     )
     .count();
 
@@ -249,9 +255,8 @@ export const vendorExpenseAggregate = (
     SELECT ${grouped ? sql`lines."purchaseId",` : sql.empty()}
       count(*)::int AS "expenseCount",
       count(*) FILTER (
-        WHERE lines."costMinor" IS NULL
-          AND ${incurred}
-          AND NOT ${unpricedForeignExpenseSql({
+        WHERE ${incurred}
+          AND ${blocksSettlementPricing({
             id: sql`lines.id`,
             purchaseId: sql`lines."purchaseId"`,
             lineKind: sql`lines."lineKind"`,
@@ -347,7 +352,7 @@ export const partialSettlementProofTotalSql = (
  * Read expenses once, in minor units. A single broken allocation forces
  * mismatch, so its amount and proof cannot affect the partial verdict.
  */
-const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
+const purchaseFinancialMismatchRaw = (purchaseId: SQL, acceptedLines?: SQL) => {
   return sql`
     coalesce((
       SELECT costs.priced AND (amounts.broken OR (
@@ -359,7 +364,17 @@ const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
         ), false)
       ))
       FROM (
-        SELECT count(*) = count(e."costMinor") AS priced,
+        SELECT count(*) FILTER (
+                 WHERE ${blocksSettlementPricing(
+                   {
+                     id: sql`e.id`,
+                     purchaseId: sql`e."purchaseId"`,
+                     lineKind: sql`e."lineKind"`,
+                     cost: sql`e."costMinor"`,
+                   },
+                   acceptedLines,
+                 )}
+               ) = 0 AS priced,
                coalesce(sum(e."costMinor"),0) AS incurred
         FROM "Expense" e
         WHERE e."purchaseId" = ${purchaseId} AND ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
@@ -385,8 +400,11 @@ const purchaseFinancialMismatchRaw = (purchaseId: SQL) => {
  * `settlement_mismatch` waiver. Detail reconciliation must not wait for a
  * quality refresh.
  */
-export const purchaseFinancialMismatch = (purchaseId: SQL) => sql`
-  (${purchaseFinancialMismatchRaw(purchaseId)})
+export const purchaseFinancialMismatch = (
+  purchaseId: SQL,
+  acceptedLines?: SQL,
+) => sql`
+  (${purchaseFinancialMismatchRaw(purchaseId, acceptedLines)})
   AND NOT EXISTS (
     SELECT 1 FROM "DataException" exception
     WHERE exception."entityId" = ${purchaseId}
@@ -405,7 +423,7 @@ export const purchaseFinancialMismatch = (purchaseId: SQL) => sql`
  * purchase's lines. Otherwise the charge is itemized only when every allocated
  * Purchase lists its goods (`purchaseListsItemsSql`: item lines, or allocation
  * slices with linked Products; unlinked goods are the products axis's gap);
- * one lump Purchase makes it a `lump`. An itemized one is compared through `purchaseFinancialMismatchSql`
+ * one lump Purchase makes it a `lump`. An itemized one is compared through `purchaseFinancialMismatch`
  * so it agrees with the Problems worklist, including accepted exceptions.
  * Money stays `SUM(Expense.cost)`.
  */
@@ -413,16 +431,22 @@ export const financialTransactionItemizationSql = (
   transactionIdRef: string,
 ): SQL<FinancialTransactionItemization> => {
   const verdict = financialTransactionItemization.enum;
-  return sql<FinancialTransactionItemization>`(SELECT CASE
-      WHEN count(*) = 0 THEN ${verdict.bare}
-      WHEN bool_or(iz.shared) THEN ${verdict.shared}
-      WHEN NOT bool_and(iz.itemized) THEN ${verdict.lump}
-      WHEN bool_or(iz.mismatch) THEN ${verdict.itemized_mismatch}
-      ELSE ${verdict.itemized_match}
+  const purchaseId = sql`iz_p.id`;
+  const accepted = purchaseAcceptedReceiptCtes(
+    (id) => sql`${id} = ${purchaseId}`,
+  );
+  // Both receipt itemization and unpriced settlement checks resolve the same
+  // accepted observation and line choices for this Purchase.
+  return sql<FinancialTransactionItemization>`(SELECT CASE min(iz.priority)
+      WHEN 1 THEN ${verdict.shared}
+      WHEN 2 THEN ${verdict.lump}
+      WHEN 3 THEN ${verdict.itemized_mismatch}
+      WHEN 4 THEN ${verdict.itemized_match}
+      ELSE ${verdict.bare}
     END::text
     FROM (
-      SELECT
-        EXISTS (
+      SELECT CASE
+        WHEN EXISTS (
           SELECT 1 FROM "FinancialTransactionAllocation" iz_o
           JOIN "FinancialTransaction" iz_ft ON iz_ft."id" = iz_o."transactionId"
           WHERE iz_o."purchaseId" = iz_p."id"
@@ -431,9 +455,16 @@ export const financialTransactionItemizationSql = (
             AND ${notDeleted("iz_ft")}
             AND iz_ft."kind" IN (${sql.raw(purchaseSettlementKinds.map((kind) => `'${kind}'`).join(", "))})
             AND iz_ft."status" <> ${financialTransactionStatus.enum.void}
-        ) AS shared,
-        ${purchaseListsItemsSql("iz_p")} AS itemized,
-        COALESCE(${purchaseFinancialMismatch(sql`iz_p."id"`)}, false) AS mismatch
+        ) THEN 1
+        ELSE (
+          WITH ${accepted.ctes}
+          SELECT CASE
+            WHEN NOT ${purchaseListsItemsSql("iz_p", accepted)} THEN 2
+            WHEN ${purchaseFinancialMismatch(purchaseId, accepted.lines)} THEN 3
+            ELSE 4
+          END
+        )
+      END AS priority
       FROM "FinancialTransactionAllocation" iz_a
       JOIN "Purchase" iz_p ON iz_p."id" = iz_a."purchaseId" AND ${notDeleted("iz_p")}
       WHERE iz_a."transactionId" = ${sql.raw(transactionIdRef)}

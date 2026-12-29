@@ -16,8 +16,10 @@ import {
   count,
   desc,
   eq,
+  exists,
   gt,
   inArray,
+  isNotNull,
   isNull,
   like,
   ne,
@@ -26,6 +28,7 @@ import {
   sum,
 } from "drizzle-orm";
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
 import {
   identitySubjectPairKey,
@@ -38,7 +41,9 @@ import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/
 import { nothingDueSql } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
 import type { Database } from "~/server/db/database";
+import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -53,8 +58,9 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 
-/** Candidate rows one sweep reads per pass, ordered so a cut splits one group. */
+/** Purchase candidate rows per discovery pass. */
 const CANDIDATE_ROW_LIMIT = 2_000;
+const uuidSchema = z.uuid();
 
 /**
  * Pairs a member's latest identity decision keeps apart, as
@@ -97,13 +103,52 @@ export async function loadDistinctFinancePairs(
   }>(sql`
     SELECT 'purchase:' || a."purchaseId" AS holder, d.slot AS other
     FROM "DecisionCurrentState" d
+    LEFT JOIN "Entity" merged ON merged.id::text = d."subjectKey"
     JOIN "FinancialTransactionAllocation" a ON ${notDeleted("a")}
-      AND d."subjectKey" = a."transactionId"::text
+      AND coalesce(merged."mergedIntoId"::text, d."subjectKey") = a."transactionId"::text
     WHERE d."subjectType" = ${entitySchema.enum.financialTransaction}
       AND d.channel = ${decisionChannel.enum.identity}
       AND d.kind = ${decisionKind.enum.distinct} AND d.slot LIKE 'purchase:%'`);
   for (const { holder, other } of holders)
     distinct.add(identitySubjectPairKey(holder, other));
+
+  // A folded record's distinct decision still constrains its surviving keeper.
+  const subjects = [...distinct].flatMap((key) => key.split("|"));
+  const ids = [
+    ...new Set(
+      subjects.flatMap((subject) => {
+        const [, id] = subject.split(":");
+        return id && uuidSchema.safeParse(id).success ? [id] : [];
+      }),
+    ),
+  ];
+  if (!ids.length) return distinct;
+  const redirects = await repositoryQueries(db)
+    .select({ id: entityIdentity.id, keeperId: entityIdentity.mergedIntoId })
+    .from(entityIdentity)
+    .where(
+      and(
+        inArray(entityIdentity.id, ids),
+        isNotNull(entityIdentity.mergedIntoId),
+      ),
+    );
+  const keeperById = new Map<string, string>(
+    redirects.map(({ id, keeperId }) => [id, keeperId!]),
+  );
+  const redirected = (subject: string) => {
+    const [type, id] = subject.split(":");
+    const keeper = id ? keeperById.get(id) : undefined;
+    return keeper ? `${type}:${keeper}` : subject;
+  };
+  const redirectedPairs: string[] = [];
+  for (const key of distinct) {
+    const [subject, other] = key.split("|");
+    if (subject && other)
+      redirectedPairs.push(
+        identitySubjectPairKey(redirected(subject), redirected(other)),
+      );
+  }
+  for (const key of redirectedPairs) distinct.add(key);
   return distinct;
 }
 
@@ -161,11 +206,23 @@ export function loadChargeSources(db: Database, ids: FinancialTransactionId[]) {
  */
 export async function loadTwinTransactionCandidates(
   db: Database,
-): Promise<TwinTransactionCandidate[]> {
+  scope?: {
+    accountId: string;
+    amount: string;
+    position: "after" | "from" | "exact";
+  },
+): Promise<{
+  candidates: TwinTransactionCandidate[];
+  nextGroup: { accountId: string; amount: bigint } | null;
+}> {
   const q = repositoryQueries(db);
   const twin = alias(financialTransaction, "twin");
-  const paired = q
-    .selectDistinct({ id: financialTransaction.id })
+  const groupPageSize = 32;
+  const pairedGroups = q
+    .selectDistinct({
+      accountId: financialTransaction.accountId,
+      amount: financialTransaction.amount,
+    })
     .from(financialTransaction)
     .innerJoin(
       twin,
@@ -176,7 +233,35 @@ export async function loadTwinTransactionCandidates(
         sql`abs(${effectiveDate(twin)} - ${effectiveDate(financialTransaction)}) <= 1`,
       ),
     )
-    .where(and(twinEligible(financialTransaction), twinEligible(twin)));
+    .where(
+      and(
+        twinEligible(financialTransaction),
+        twinEligible(twin),
+        scope
+          ? sql`(${financialTransaction.accountId}, ${financialTransaction.amount})
+            ${scope.position === "exact" ? sql`=` : scope.position === "after" ? sql`>` : sql`>=`}
+            (${scope.accountId}::uuid, ${scope.amount}::bigint)`
+          : undefined,
+      ),
+    )
+    .orderBy(
+      asc(financialTransaction.accountId),
+      asc(financialTransaction.amount),
+    )
+    .limit(groupPageSize + 1);
+  const groups = await pairedGroups;
+  const more = groups.length > groupPageSize;
+  if (more) groups.pop();
+  const nextGroup = more ? groups.at(-1)! : null;
+  if (!groups.length) return { candidates: [], nextGroup };
+  const wanted = requestedRows(
+    groups.map(({ accountId, amount }) => ({
+      accountId,
+      amount: String(amount),
+    })),
+    { accountId: "uuid", amount: "numeric" },
+    "twin_groups",
+  );
   const rows = await q
     .select({
       id: financialTransaction.id,
@@ -191,15 +276,37 @@ export async function loadTwinTransactionCandidates(
       createdAt: financialTransaction.createdAt,
     })
     .from(financialTransaction)
-    .where(inArray(financialTransaction.id, paired))
+    .where(
+      and(
+        twinEligible(financialTransaction),
+        sql`EXISTS (
+          SELECT 1 FROM ${wanted.from}
+          WHERE ${wanted.col("accountId")} = ${financialTransaction.accountId}
+            AND ${wanted.col("amount")}::bigint = ${financialTransaction.amount}
+        )`,
+        exists(
+          q
+            .select({ id: twin.id })
+            .from(twin)
+            .where(
+              and(
+                eq(twin.accountId, financialTransaction.accountId),
+                eq(twin.amount, financialTransaction.amount),
+                ne(twin.id, financialTransaction.id),
+                sql`abs(${effectiveDate(twin)} - ${effectiveDate(financialTransaction)}) <= 1`,
+                twinEligible(twin),
+              ),
+            ),
+        ),
+      ),
+    )
     .orderBy(
       asc(financialTransaction.accountId),
       asc(financialTransaction.amount),
       asc(effectiveDate(financialTransaction)),
       asc(financialTransaction.id),
-    )
-    .limit(CANDIDATE_ROW_LIMIT);
-  if (rows.length === 0) return [];
+    );
+  if (rows.length === 0) return { candidates: [], nextGroup };
   const ids = rows.map((row) => row.id);
 
   const [records, allocations] = await Promise.all([
@@ -256,7 +363,7 @@ export async function loadTwinTransactionCandidates(
     sums.map((row) => [row.purchaseId, BigInt(row.total ?? "0")]),
   );
 
-  return rows.map((row) => ({
+  const candidates = rows.map((row) => ({
     ...row,
     proofTier: row.proofTier satisfies ProofTier,
     sourceRecords: records.filter((record) => record.transactionId === row.id),
@@ -268,6 +375,7 @@ export async function loadTwinTransactionCandidates(
         purchaseAllocationSum: sumByPurchase.get(allocation.purchaseId) ?? 0n,
       })),
   }));
+  return { candidates, nextGroup };
 }
 
 /**
@@ -279,6 +387,7 @@ export async function loadTwinTransactionCandidates(
  */
 export async function loadDuplicatePurchaseCandidates(
   db: Database,
+  scope?: { total: bigint; from: string; to: string },
 ): Promise<PurchaseDuplicateCandidate[]> {
   const q = repositoryQueries(db);
   const activeDisposition = sqlEnumConstant(
@@ -325,8 +434,9 @@ export async function loadDuplicatePurchaseCandidates(
      AND abs(b.date - a.date) <= 2
      AND a.has_alloc <> b.has_alloc
     WHERE a.effective_total_minor > 0
+      ${scope ? sql`AND a.effective_total_minor = ${scope.total} AND a.date BETWEEN ${scope.from}::date AND ${scope.to}::date` : sql.empty()}
     ORDER BY a.date DESC, a.effective_total_minor DESC, a.id
-    LIMIT ${CANDIDATE_ROW_LIMIT}
+    ${scope ? sql.empty() : sql`LIMIT ${CANDIDATE_ROW_LIMIT}`}
   `);
   if (paired.rows.length === 0) return [];
   const effectiveTotalById = new Map(

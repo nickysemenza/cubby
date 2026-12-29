@@ -911,12 +911,21 @@ export async function retainSourceCapture(
           : sms.sentAt.kind === "date" || sms.sentAt.kind === "local"
             ? sms.sentAt.value.slice(0, 10)
             : null;
+      const lockKey = `shipment-sms-source:${sourceKey}`;
+      await getDb(db).execute(
+        sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+      );
       const prior = await getDb(db)
         .select({ checksum: shipmentSourceCapture.checksum })
         .from(shipmentSourceCapture)
-        .where(eq(shipmentSourceCapture.sourceKey, sourceKey))
+        .where(
+          and(
+            eq(shipmentSourceCapture.sourceKey, sourceKey),
+            ne(shipmentSourceCapture.checksum, checksum),
+          ),
+        )
         .limit(1);
-      if (prior[0] && prior[0].checksum !== checksum)
+      if (prior.length)
         return constraintViolation(
           source.kind === "sms_export"
             ? "The exported SMS source changed; review its original instead of replacing it."
@@ -1116,7 +1125,9 @@ async function retainedPackageShipment(
   // A tracking API names an Amazon box by Parcel's exact `amazon:<order>:<shipment>`
   // key, with no link to retain: that key alone proves the same parcel.
   const sameParcel = (row: (typeof bound)[number]) =>
-    providerKeys.has(row.packageKey.toLowerCase()) ||
+    (row.source.kind === "carrier_api" &&
+      row.source.provider === "parcel" &&
+      providerKeys.has(row.packageKey.toLowerCase())) ||
     (!input.providerKeyOnly &&
       sourcePackageSpelling(row.packageKey) === spelling &&
       [...retainedPackages(row, row.packageKey).keys()].some((key) =>
@@ -1319,6 +1330,7 @@ export async function resolveObservationIdentities(
         history.some(
           (version) =>
             version.occurrenceKey === `event:${observation.sourceEventKey}` &&
+            supported.has(version.id) &&
             version.event.timeBasis === "estimate" &&
             !version.supersededById &&
             !version.event.estimateBounds,
@@ -1955,7 +1967,10 @@ async function prepareShipmentPacket(
   let supported = new Set<string>();
   if (
     history.some(
-      (version) => version.sourceEventKey === null && !version.memberReviewed,
+      (version) =>
+        !version.memberReviewed &&
+        (version.sourceEventKey === null ||
+          version.event.timeBasis === "estimate"),
     )
   ) {
     const ids = requested(

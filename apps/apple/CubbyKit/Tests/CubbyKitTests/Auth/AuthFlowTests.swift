@@ -342,6 +342,32 @@ struct AuthFlowTests {
         #expect(await credentials.current() == nil)
     }
 
+    @Test func signOutClearsTheSameLoginAfterItsBearerRotates() async throws {
+        let host = "cubby.example"
+        let url = try #require(URL(string: "https://cubby.example"))
+        let store = InMemorySessionTokenStore()
+        let credentials = CredentialProvider(host: host, store: store)
+        try await credentials.set(.bearer("first"))
+        let rotation = await credentials.requestState()
+        let gate = Gate()
+        let session = StubURLProtocol<AuthFlowTests>.session { _ in
+            try await gate.pass()
+            return StubResponse(200, Data("{}".utf8))
+        }
+        let flow = AuthFlow(baseURL: url, credentials: credentials, session: session)
+
+        let signOut = Task { try await flow.signOut() }
+        await gate.arrivals()
+        defer { gate.open() }
+        await credentials.processResponse(
+            for: rotation, status: 200, setAuthToken: "rotated", setCookieHeaders: [], responseURL: url)
+        #expect(await credentials.current() == .bearer("rotated"))
+        gate.open()
+        try await signOut.value
+        #expect(await credentials.current() == nil)
+        #expect(try store.loadState(for: host) == nil)
+    }
+
     @Test func signOutClearsTheCredentialEvenOnServerError() async throws {
         defer { resetHandlerAfterTest() }
         AuthStub.handler.withLock { handler in

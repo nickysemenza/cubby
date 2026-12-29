@@ -21,7 +21,7 @@ export function generateLabelCsv(
 ): string {
   const header = "shortcode,name,url";
   const rows = items.map((item) => {
-    const name = item.name.includes(",")
+    const name = /[,"\r\n]/.test(item.name)
       ? `"${item.name.replace(/"/g, '""')}"`
       : item.name;
     return `${item.shortcode},${name},${getShortcodeUrl(item.shortcode)}`;

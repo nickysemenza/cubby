@@ -22,6 +22,7 @@ import SwiftUI
         @Environment(AppModel.self) private var model
         @Environment(\.dismiss) private var dismiss
         @State private var manualEntry = ""
+        @State private var acceptingReads = true
         @State private var codes = CodeLookupSession(context: "scanLookup")
 
         var body: some View {
@@ -31,10 +32,12 @@ import SwiftUI
                     .navigationTitle("Scan a code")
                     .toolbar {
                         ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { dismiss() }
+                            Button("Cancel", action: dismissLookup)
                         }
                     }
             }
+            .onAppear { acceptingReads = true }
+            .onDisappear { stopReading() }
         }
 
         private var content: some View {
@@ -110,13 +113,15 @@ import SwiftUI
             case .unknownCode(let code, let catalog):
                 UnknownCodePanel(code: code, catalog: catalog, creating: codes.creatingProduct) {
                     Task {
-                        if let id = await codes.createProduct(code: code, client: model.client) {
+                        if let id = await codes.createProduct(code: code, client: model.client),
+                            acceptingReads
+                        {
                             openProduct(id)
                         }
                     }
                 } onStock: {
                     model.navigator.pendingCaptureCode = code
-                    dismiss()
+                    dismissLookup()
                     model.navigator.open(.capture(location: nil))
                 }
             case .link, .text:
@@ -127,15 +132,16 @@ import SwiftUI
         }
 
         private func handleRead(_ raw: String) {
-            codes.read(raw, client: model.client) { outcome in
+            guard acceptingReads else { return }
+            codes.read(raw, service: model.client) { outcome in
                 switch outcome {
                 case .link(let link):
-                    dismiss()
+                    dismissLookup()
                     model.navigator.openInPlace(link)
                 case .products(let rows, _) where rows.count == 1:
                     openProduct(rows[0].id)
                 case .text(let value):
-                    dismiss()
+                    dismissLookup()
                     onTextResolved(value)
                 case .products, .unknownCode:
                     return false
@@ -144,9 +150,19 @@ import SwiftUI
             }
         }
 
+        private func stopReading() {
+            acceptingReads = false
+            codes.cancelLookup()
+        }
+
+        private func dismissLookup() {
+            stopReading()
+            dismiss()
+        }
+
         private func openProduct(_ id: String) {
             RecentEntities.record(id)
-            dismiss()
+            dismissLookup()
             model.navigator.openInPlace(.entity(.product, id: id))
         }
     }

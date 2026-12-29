@@ -462,6 +462,13 @@ function checkHighlightCompatibility(
         `Highlight "${highlight.label}" is a rolled-up or unresolved ${dimLabel.toLowerCase()} group and cannot match records in ${title}.`,
       );
     } else if (
+      dim === "ledgerPartyId" &&
+      (state.id === "sleep-after-concerts" || state.id === "festival-activity")
+    ) {
+      reasons.push(
+        `${title} cannot verify that its outings match the highlighted member.`,
+      );
+    } else if (
       dim !== "ledgerPartyId" &&
       !(
         (dim === "project" || dim === "spendingCategory") &&

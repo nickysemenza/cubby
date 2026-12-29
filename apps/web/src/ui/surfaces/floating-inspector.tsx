@@ -403,7 +403,7 @@ export function InspectorStack({
       ? [
           { key: "\u0000root", label: rootCrumb, onSelect: drill.clear },
           ...drill.stack.map((entry, index) => ({
-            key: entry.key,
+            key: entry.levelKey,
             label: entry.title,
             onSelect: () => drill.popTo(index + 1),
           })),
@@ -445,7 +445,7 @@ export function InspectorStack({
         </InspectorLevelContext>
         {drill.stack.map((entry, index) => (
           <InspectorLevelContext
-            key={entry.key}
+            key={entry.levelKey}
             value={levels[index + 1] ?? null}
           >
             <div

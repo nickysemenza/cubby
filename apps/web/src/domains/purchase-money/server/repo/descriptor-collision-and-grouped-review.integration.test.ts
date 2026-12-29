@@ -7,7 +7,7 @@ import {
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import type { ExtractedOrderCandidate } from "@cubby/schemas/purchase-import";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, inArray, like } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -827,7 +827,12 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const liveLumps = await db
       .select()
       .from(purchase)
-      .where(and(eq(purchase.id, delayedA.id), notDeleted(purchase)));
+      .where(
+        and(
+          inArray(purchase.id, [delayedA.id, delayedB.id]),
+          notDeleted(purchase),
+        ),
+      );
     expect(liveLumps).toHaveLength(0);
     expect(await findUnsettledOrdersWithBankDuplicates(ctx.db)).toEqual([]);
   });
@@ -1463,19 +1468,24 @@ describe("descriptor collision checks and grouped duplicate-settlement review", 
     const splitLegA = { shortcode: splitOutcomeA.purchaseShortcode };
     const splitLegB = { shortcode: splitOutcomeB.purchaseShortcode };
 
-    // Also run convergeFinanceDuplicatesPage to verify catch-up idempotency.
-    await convergeFinanceDuplicatesPage(ctx.db);
+    const orderCards = async () =>
+      (
+        await readNeedsYouQuestions(ctx.db, {
+          memberPartyId: member.id,
+        })
+      ).items.filter(
+        (item) =>
+          item.primaryRef.entity === "purchase" &&
+          item.clusterKey.startsWith("settlement:order-duplicates:"),
+      );
 
-    // Card is visible through ordinary Work read (`readNeedsYouQuestions`).
-    const workList = await readNeedsYouQuestions(ctx.db, {
-      memberPartyId: member.id,
-    });
-    const orderCard = workList.items.find(
-      (item) =>
-        item.primaryRef.entity === "purchase" &&
-        item.clusterKey.startsWith("settlement:order-duplicates:"),
-    );
+    const cardsBeforeCatchUp = await orderCards();
+    const [orderCard] = cardsBeforeCatchUp;
     expect(orderCard).toBeDefined();
+    await convergeFinanceDuplicatesPage(ctx.db);
+    expect((await orderCards()).map(({ id }) => id).sort()).toEqual(
+      cardsBeforeCatchUp.map(({ id }) => id).sort(),
+    );
 
     // Per-group keep distinct rejects only plusOneLump and refreshes card with exactLump remaining.
     const perGroupDistinct = orderCard!.actions.find(

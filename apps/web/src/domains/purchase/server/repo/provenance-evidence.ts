@@ -167,7 +167,10 @@ export async function loadSettlementsForPurchases(
         notDeleted(financialTransactionAllocation),
       ),
     )
-    .limit(50);
+    .orderBy(
+      desc(financialTransaction.transactionDate),
+      desc(financialTransactionAllocation.id),
+    );
 
   for (const row of rows) {
     const existing = result.get(row.purchaseId) ?? {
@@ -195,15 +198,19 @@ export async function loadAuthorizedObservationsForPurchases(
   db: EntityKernelContext["db"],
   actorUserId: string,
   purchaseIds: readonly ReturnType<typeof parseEntityId<"purchase">>[],
-): Promise<ObservationVisibility> {
-  if (purchaseIds.length === 0) return { authorized: [], redactedCount: 0 };
+): Promise<ObservationVisibility & { authorizedCount: number }> {
+  if (purchaseIds.length === 0)
+    return { authorized: [], authorizedCount: 0, redactedCount: 0 };
   const client = unwrapDb(db);
-  const rows = await client
+  const observations = client
     .select({
       id: sourceOrderObservation.id,
       sourceKind: sourceOrderObservation.sourceKind,
       createdAt: sourceOrderObservation.createdAt,
-      visible: sql<boolean>`coalesce((${sourceOrderObservation.ledgerPartyId} IS NULL OR (SELECT owner."userId" FROM "LedgerParty" owner WHERE owner.id=${sourceOrderObservation.ledgerPartyId} AND ${notDeleted("owner")}) = ${actorUserId}), false)`,
+      visible:
+        sql<boolean>`coalesce((${sourceOrderObservation.ledgerPartyId} IS NULL OR (SELECT owner."userId" FROM "LedgerParty" owner WHERE owner.id=${sourceOrderObservation.ledgerPartyId} AND ${notDeleted("owner")}) = ${actorUserId}), false)`.as(
+          "visible",
+        ),
       purchaseShortcode: purchase.shortcode,
     })
     .from(sourceOrderObservation)
@@ -215,16 +222,42 @@ export async function loadAuthorizedObservationsForPurchases(
       ),
     )
     .where(inArray(sourceOrderObservation.purchaseId, [...purchaseIds]))
-    .orderBy(desc(sourceOrderObservation.createdAt))
-    .limit(25);
+    .as("observations");
+  const ranked = client
+    .select({
+      id: observations.id,
+      sourceKind: observations.sourceKind,
+      createdAt: observations.createdAt,
+      visible: observations.visible,
+      purchaseShortcode: observations.purchaseShortcode,
+      count:
+        sql<number>`count(*) OVER (PARTITION BY ${observations.visible})::int`.as(
+          "visibilityCount",
+        ),
+      rank: sql<number>`row_number() OVER (PARTITION BY ${observations.visible}
+        ORDER BY ${observations.createdAt} DESC, ${observations.id} DESC)`.as(
+        "visibilityRank",
+      ),
+    })
+    .from(observations)
+    .as("ranked");
+  const rows = await client
+    .select()
+    .from(ranked)
+    .where(
+      sql`${ranked.rank} <= CASE WHEN ${ranked.visible} THEN 25 ELSE 1 END`,
+    )
+    .orderBy(desc(ranked.createdAt), desc(ranked.id));
 
   const authorized: ObservationVisibility["authorized"] = [];
+  let authorizedCount = 0;
   let redactedCount = 0;
   for (const row of rows) {
     if (!row.visible) {
-      redactedCount += 1;
+      redactedCount = row.count;
       continue;
     }
+    authorizedCount = row.count;
     authorized.push({
       evidenceRef: opaqueRef("obs", row.id),
       sourceKind: row.sourceKind,
@@ -232,5 +265,5 @@ export async function loadAuthorizedObservationsForPurchases(
       purchaseShortcode: row.purchaseShortcode ?? null,
     });
   }
-  return { authorized, redactedCount };
+  return { authorized, authorizedCount, redactedCount };
 }

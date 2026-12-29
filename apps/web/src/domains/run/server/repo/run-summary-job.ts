@@ -13,13 +13,16 @@ import {
 export async function queueRunSummary(
   db: Database,
   runId: string,
+  options?: { requireDelivery?: boolean },
 ): Promise<void> {
   await runAfterCommit(db, async () => {
-    await enqueueBackgroundJob({
+    const sent = await enqueueBackgroundJob({
       version: BACKGROUND_JOB_MESSAGE_VERSION,
       kind: "record_analysis",
       entity: "run",
       recordId: runId,
     });
+    if (!sent && options?.requireDelivery)
+      throw new Error("Could not enqueue the ended Run summary.");
   });
 }

@@ -217,7 +217,14 @@ struct IngestMessageIntent: AppIntent {
             guard PendingMessageIntakeStore.disposition(for: error) == .retryLater else {
                 return .result(value: "rejected")
             }
-            try await PendingMessageIntakeStore.shared?.enqueue(
+            guard let store = PendingMessageIntakeStore.shared else {
+                throw CocoaError(
+                    .fileWriteUnknown,
+                    userInfo: [
+                        NSLocalizedDescriptionKey: "Couldn’t queue the message. Local storage is unavailable."
+                    ])
+            }
+            try await store.enqueue(
                 PendingMessageIntake(
                     sender: senderValue, content: message, receivedAt: receivedAt, enqueuedAt: receivedAt))
             return .result(value: "queued")

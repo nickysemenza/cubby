@@ -197,15 +197,6 @@ export async function completeMemberSessionAssignment(
     return assignment;
   };
   const current = await requireAssignment(db);
-  const target = z
-    .object({ entityId: z.uuid(), entityKind: z.string() })
-    .parse(current.result);
-  const remaining = await work(db, record);
-  if (remaining)
-    throw createAppError(
-      "MACHINERY_DECISION_NOT_OFFERED",
-      "Completion requires no remaining Agent work on this record.",
-    );
   return withTransactionDatabase(db, async (tx) => {
     const q = getDb(tx);
     // Serialize completion with Pi writes and other assignments finishing
@@ -216,6 +207,14 @@ export async function completeMemberSessionAssignment(
       .where(eq(run.id, current.runId))
       .for("update");
     const assignment = await requireAssignment(tx);
+    if (await work(tx, record))
+      throw createAppError(
+        "MACHINERY_DECISION_NOT_OFFERED",
+        "Completion requires no remaining Agent work on this record.",
+      );
+    const target = z
+      .object({ entityId: z.uuid(), entityKind: z.string() })
+      .parse(assignment.result);
     const research = workQueueGapViews.find(
       (view) => view.family === "research" && view.entity === target.entityKind,
     );

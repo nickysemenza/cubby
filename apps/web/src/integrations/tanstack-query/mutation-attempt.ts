@@ -457,6 +457,7 @@ export function createMutationAttemptStore(
     options.settleAfterWrite ?? (() => Promise.resolve());
   const memoryFallback = createMemoryStorage();
   const activeAttempts = new Map<string, SharedAttemptState>();
+  const deferredConfirmations = new Map<string, string>();
 
   const candidateStorages = (): MutationAttemptStorage[] => {
     if (options.storage) return [options.storage, memoryFallback];
@@ -512,16 +513,36 @@ export function createMutationAttemptStore(
     storage: MutationAttemptStorage;
     record: MutationAttemptRecord;
   } | null => {
+    let found: {
+      storage: MutationAttemptStorage;
+      record: MutationAttemptRecord;
+    } | null = null;
     for (const storage of candidateStorages()) {
       try {
         const record = readRecord(storage, storageKey, timestamp);
-        if (record) return { storage, record };
+        if (!record) continue;
+        if (!found) {
+          found = { storage, record };
+          continue;
+        }
+        // Tier priority still chooses the owner if another attempt replaced it.
+        // A failed in-place write can leave several revisions of that owner.
+        if (record.attemptId !== found.record.attemptId) continue;
+        const previous = found.record;
+        // Keep the primary tier as the write target so it can catch up when
+        // writable again. Other tabs may not have access to the fallback.
+        found.record = {
+          ...previous,
+          updatedAt: Math.max(previous.updatedAt, record.updatedAt),
+          dispatchCount: Math.max(previous.dispatchCount, record.dispatchCount),
+          status: record.status === "uncertain" ? "uncertain" : previous.status,
+        };
       } catch {
         // SILENT: inaccessible storage falls through to the next tier (sessionStorage -> memory).
         continue;
       }
     }
-    return null;
+    return found;
   };
 
   const findRecord = (
@@ -611,39 +632,44 @@ export function createMutationAttemptStore(
   };
 
   /**
-   * Cross-tab compare-and-swap update: re-read storage and write `nextRecord`
+   * Cross-tab compare-and-swap update: derive the transition from storage
    * ONLY if our `attemptId` still owns `storageKey`. If another tab confirmed
    * (removed) it or superseded it with a newer `attemptId`, leave storage alone.
    */
   const updateOwnedRecord = (
     storageKey: string,
     expectedAttemptId: string,
-    nextRecord: MutationAttemptRecord,
     timestamp: number,
-  ): boolean => {
+    transition: (live: MutationAttemptRecord) => MutationAttemptRecord,
+  ): void => {
     const found = findRecordWithStorage(storageKey, timestamp);
     if (!found || found.record.attemptId !== expectedAttemptId) {
-      return false;
+      return;
     }
-    writeRecord(storageKey, nextRecord, timestamp, found.storage);
-    return true;
+    writeRecord(storageKey, transition(found.record), timestamp, found.storage);
   };
 
   const removeIfAttemptMatches = (
     storageKey: string,
     attemptId: string,
-  ): void => {
+  ): { error: unknown } | undefined => {
+    let removalFailure: { error: unknown } | undefined;
     for (const storage of candidateStorages()) {
+      let record: MutationAttemptRecord | null;
       try {
-        const record = parseRecord(storage.getItem(storageKey));
-        if (record && record.attemptId === attemptId) {
-          storage.removeItem(storageKey);
-        }
+        record = parseRecord(storage.getItem(storageKey));
       } catch {
-        // SILENT: inaccessible storage is skipped while cleaning remaining fallback tiers.
+        // SILENT: skip inaccessible storage and keep cleaning fallback tiers.
         continue;
       }
+      if (record?.attemptId !== attemptId) continue;
+      try {
+        storage.removeItem(storageKey);
+      } catch (error) {
+        removalFailure ??= { error };
+      }
     }
+    return removalFailure;
   };
 
   const decrementInFlight = (attemptId: string): number => {
@@ -667,6 +693,12 @@ export function createMutationAttemptStore(
     }
     const payloadHash = mutationPayloadHash(operation, input);
     const storageKey = storageKeyFor(actorScope, operation, payloadHash);
+    const confirmed = deferredConfirmations.get(storageKey);
+    if (confirmed) {
+      const failure = removeIfAttemptMatches(storageKey, confirmed);
+      if (failure) throw failure.error;
+      deferredConfirmations.delete(storageKey);
+    }
     const timestamp = now();
     const existingEntry = findRecordWithStorage(storageKey, timestamp);
     const existing = existingEntry?.record ?? null;
@@ -677,11 +709,11 @@ export function createMutationAttemptStore(
       existing !== null && !activeAttempts.has(existing.attemptId);
     const initiallyUnresolved =
       existing?.status === "uncertain" || resumedFromOutsideTab;
-    let current: MutationAttemptRecord = existing
+    const current: MutationAttemptRecord = existing
       ? {
           ...existing,
           status: initiallyUnresolved ? "uncertain" : "pending",
-          updatedAt: timestamp,
+          updatedAt: Math.max(timestamp, existing.updatedAt),
           dispatchCount: existing.dispatchCount + 1,
         }
       : {
@@ -710,16 +742,16 @@ export function createMutationAttemptStore(
     const persistUncertainLocked = () => {
       if (sharedState.settled) return;
       const uncertainTime = now();
-      const next: MutationAttemptRecord = {
-        ...current,
-        status: "uncertain",
-        updatedAt: uncertainTime,
-      };
-      if (
-        updateOwnedRecord(storageKey, current.attemptId, next, uncertainTime)
-      ) {
-        current = next;
-      }
+      updateOwnedRecord(
+        storageKey,
+        current.attemptId,
+        uncertainTime,
+        (live) => ({
+          ...live,
+          status: "uncertain",
+          updatedAt: Math.max(uncertainTime, live.updatedAt),
+        }),
+      );
     };
 
     return {
@@ -740,26 +772,17 @@ export function createMutationAttemptStore(
         await withStorageLock(() => {
           if (sharedState.settled) return;
           const retryTime = now();
-          const live = findRecord(storageKey, retryTime);
-          // Never downgrade `"uncertain"` back to `"pending"` once uncertainty is recorded.
-          const nextStatus: MutationAttemptRecord["status"] =
-            sharedState.uncertain ||
-            current.status === "uncertain" ||
-            (live?.attemptId === current.attemptId &&
-              live.status === "uncertain")
-              ? "uncertain"
-              : "pending";
-          const next: MutationAttemptRecord = {
-            ...current,
-            status: nextStatus,
-            updatedAt: retryTime,
-            dispatchCount: current.dispatchCount + 1,
-          };
-          if (
-            updateOwnedRecord(storageKey, current.attemptId, next, retryTime)
-          ) {
-            current = next;
-          }
+          updateOwnedRecord(
+            storageKey,
+            current.attemptId,
+            retryTime,
+            (live) => ({
+              ...live,
+              status: sharedState.uncertain ? "uncertain" : live.status,
+              updatedAt: Math.max(retryTime, live.updatedAt),
+              dispatchCount: live.dispatchCount + 1,
+            }),
+          );
         });
       },
       async markUncertain() {
@@ -780,8 +803,16 @@ export function createMutationAttemptStore(
         sharedState.settled = true;
         try {
           await withStorageLock(() => {
-            removeIfAttemptMatches(storageKey, current.attemptId);
+            const failure = removeIfAttemptMatches(
+              storageKey,
+              current.attemptId,
+            );
+            if (failure) throw failure.error;
           });
+        } catch (error) {
+          // Retry the guarded removal before reusing this storage slot.
+          deferredConfirmations.set(storageKey, current.attemptId);
+          throw error;
         } finally {
           decrementInFlight(current.attemptId);
         }
@@ -880,6 +911,7 @@ export function createMutationAttemptStore(
 
     reset() {
       activeAttempts.clear();
+      deferredConfirmations.clear();
       for (const storage of candidateStorages()) {
         try {
           for (const key of listPrefixedKeys(storage)) {

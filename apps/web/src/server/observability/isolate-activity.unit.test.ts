@@ -24,18 +24,19 @@ it("separates concurrent invocation logs and releases bytes even after a failed 
       withModelActivity(1024, () =>
         withModelActivity(32, async () => {
           expect(isolateActivity()).toMatchObject({
-            activeQueues: 1,
-            activeAgents: 1,
-            activeModelTurns: 2,
-            activeModelRequestBytes: 1056,
+            activeQueues: before.activeQueues + 1,
+            activeAgents: before.activeAgents + 1,
+            activeModelTurns: before.activeModelTurns + 2,
+            activeModelRequestBytes: before.activeModelRequestBytes + 1056,
           });
           throw new Error("provider stopped");
         }),
       ),
     ).rejects.toThrow("provider stopped");
     return fields;
+  }).finally(() => {
+    gate.resolve();
   });
-  gate.resolve();
   const previous = await first;
   expect(previous?.isolateId).toBeTruthy();
   expect(second?.isolateId).toEqual(previous?.isolateId);

@@ -1,5 +1,4 @@
 import type {
-  LedgerPartyShortcode,
   ProductCategoryShortcode,
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
@@ -204,9 +203,11 @@ function ProductHistory({
           <EntityRefLink entity="product" id={productId} />
           <LogLink scope={scope} productId={productId} variant="outline" />
         </Row>
-        <EmptyState size="inline">
-          No {labels.experiences} of this {labels.product.toLowerCase()} yet.
-        </EmptyState>
+        {!history.hasNextPage && !history.isError && (
+          <EmptyState size="inline">
+            No {labels.experiences} of this {labels.product.toLowerCase()} yet.
+          </EmptyState>
+        )}
         {items.length > 0 ? (
           <ExperienceList
             aria-label={`${sentenceCase(labels.experiences)} that share its rank`}
@@ -216,6 +217,7 @@ function ProductHistory({
             onOpen={onOpen}
           />
         ) : null}
+        <MoreButton query={history} />
       </Stack>
     );
   const { product } = own;
@@ -286,12 +288,10 @@ function ProductHistory({
 function ReopenedExperience({
   experienceId,
   scope,
-  me,
   onClose,
 }: {
   experienceId: string;
   scope: ProductScope;
-  me: LedgerPartyShortcode | null;
   onClose: () => void;
 }) {
   const { labels } = scope.profile;
@@ -319,7 +319,7 @@ function ReopenedExperience({
         <ExperienceCard
           experience={experience}
           scope={scope}
-          me={me}
+          me={read.data?.ledgerPartyId ?? null}
           onRemoved={onClose}
         />
       ) : read.isError ? (
@@ -400,8 +400,8 @@ function CategoryRankings({
   const [openId, setOpenId] = useState<string | null>(null);
   const session = useInfiniteQuery(
     experiencePages({ categoryId: scope.categoryId }),
-  ).data?.pages[0];
-  const me = session?.ledgerPartyId ?? null;
+  );
+  const me = session.data?.pages[0]?.ledgerPartyId ?? null;
   const logLink = <LogLink scope={scope} variant="outline" />;
   const closeLog = () => onSearchChange({ ...search, create: undefined });
   return (
@@ -498,11 +498,19 @@ function CategoryRankings({
           key={openId}
           experienceId={openId}
           scope={scope}
-          me={me}
           onClose={() => setOpenId(null)}
         />
       ) : null}
-      {search.create && session ? (
+      {search.create && !session.data && session.isError ? (
+        <QueryError query={session} title={`the ${labels.experience} form`} />
+      ) : null}
+      {search.create && session.isPending ? (
+        <ListLoadingSkeleton
+          count={1}
+          label={`Loading the ${labels.experience} form…`}
+        />
+      ) : null}
+      {search.create && session.data ? (
         <ExperienceLogDialog
           scope={scope}
           me={me}
@@ -532,7 +540,8 @@ function ResolvedCategory({
   const scope = query.data?.scopes[0];
   if (query.isPending)
     return <ListLoadingSkeleton count={4} label="Loading category…" />;
-  if (query.isError) return <QueryError query={query} title="this category" />;
+  if (query.isError && !scope)
+    return <QueryError query={query} title="this category" />;
   if (!scope) return <CategoryChooser />;
   return (
     <CategoryRankings

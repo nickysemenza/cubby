@@ -139,6 +139,50 @@ const order: BrowserExtractedOrder = {
 };
 
 describe("an order clip as a stored page", () => {
+  it("retains two visible occurrences even when compact text contains only one", async () => {
+    const row = "Synthetic mug $10.00";
+    const observation = await savedOrderPage(
+      clip({
+        compactText: row,
+        evidenceDoc: {
+          ...evidenceDoc,
+          blocks: evidenceDoc.blocks
+            .slice(1, 3)
+            .map((block) => ({ ...block, text: row })),
+        },
+      }),
+    );
+    expect(observation.text.match(/Synthetic mug/g)).toHaveLength(2);
+    expect(observation.positions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ ref: "L1.g1", offset: 0 }),
+        expect.objectContaining({
+          ref: "L2.g2",
+          offset: observation.text.lastIndexOf(row),
+        }),
+      ]),
+    );
+  });
+
+  it("marks a clipped caption and keeps a boundary newline within the schema", async () => {
+    const observation = await savedOrderPage(
+      clip({
+        evidenceDoc: undefined,
+        compactText: `${"a".repeat(BROWSER_COMMAND_MAX_TEXT_CHARS)}\na`,
+        tables: [{ caption: "a".repeat(201), rows: [["Synthetic"]] }],
+      }),
+    );
+    expect(observation.truncated).toBe(true);
+    expect(observation.text).toHaveLength(BROWSER_COMMAND_MAX_TEXT_CHARS);
+    expect(browserCommandObservation.safeParse(observation).success).toBe(true);
+    const captionOnly = await savedOrderPage(
+      clip({
+        tables: [{ caption: "a".repeat(201), rows: [["Synthetic"]] }],
+      }),
+    );
+    expect(captionOnly.truncated).toBe(true);
+  });
+
   it("keeps the item totals of neighboring legacy rows", async () => {
     const first = "Crew tee Navy SKU-1\nTotal $10.00";
     const second = "Crew tee Red SKU-2\nTotal $20.00";

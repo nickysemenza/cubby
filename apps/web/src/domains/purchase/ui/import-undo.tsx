@@ -13,7 +13,7 @@ import { financialTransaction } from "~/integrations/tanstack-query/generated/do
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { formatCurrency } from "~/lib/number-format";
 import { Button } from "~/ui/primitives/button";
-import { ErrorDisplay } from "~/ui/primitives/error-display";
+import { ErrorDisplay, QueryError } from "~/ui/primitives/error-display";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
@@ -35,6 +35,9 @@ export function ImportUndo({ id }: { id: string }) {
       ],
     },
   });
+  if (preview.isError)
+    return <QueryError query={preview} title="import undo" />;
+
   const {
     receiptImport,
     repairWrites = [],

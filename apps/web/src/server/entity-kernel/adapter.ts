@@ -45,6 +45,8 @@ export interface EntityKernelContext {
   };
   /** Internal protocol metadata for a transactional CalDAV stale-write check. */
   caldavHooks?: { meal?: MealMutationHooks; task?: TaskMutationHooks };
+  /** Ingredient candidate acceptance can fill or replay a link. */
+  productIngredientLinkOnly?: boolean;
 }
 
 /**

@@ -231,7 +231,8 @@ fn fit_steps(input: &WPortionPlanInput, steps: f64) -> Result<Vec<f64>, WPortion
         .filter(|kcal| *kcal > 0.0)
         .ok_or(WPortionPlanBlock::CaloriesUnknown)?;
     let available = supply.available();
-    if whole_steps(available, steps) == 0.0 {
+    let available_steps = whole_steps(available, steps);
+    if available_steps == 0.0 {
         return Err(WPortionPlanBlock::NothingLeft);
     }
     let per_kcal = supply.batch.0 / kcal;
@@ -242,7 +243,18 @@ fn fit_steps(input: &WPortionPlanInput, steps: f64) -> Result<Vec<f64>, WPortion
         1.0
     };
     let portion = |headroom: &f64, scale: f64| whole_steps(headroom * per_kcal * scale, steps);
-    let amounts: Vec<f64> = headrooms.iter().map(|room| portion(room, scale)).collect();
+    let mut amounts: Vec<f64> = headrooms.iter().map(|room| portion(room, scale)).collect();
+    let mut excess = amounts.iter().sum::<f64>() - available_steps;
+    if excess > 0.0 {
+        // Retract tolerance-only steps in reverse diner order when they do
+        // not fit the batch. Ordinary round-down shares fit by construction.
+        for (amount, room) in amounts.iter_mut().zip(&headrooms).rev() {
+            let floor = (room * per_kcal * scale * steps).floor();
+            let retract = (*amount - floor).max(0.0).min(excess);
+            *amount -= retract;
+            excess -= retract;
+        }
+    }
     if amounts.iter().all(|amount| *amount == 0.0) {
         // Someone had room for a portion, so the batch is what ran short.
         return Err(if headrooms.iter().any(|room| portion(room, 1.0) > 0.0) {
@@ -405,6 +417,15 @@ mod tests {
     }
 
     use WPortionIntent::{DivideByBudget, DivideByShare, FitBudgets};
+
+    #[test]
+    fn rounding_tolerance_cannot_spend_the_same_step_three_times() {
+        let mut input = request(WPortionIntent::FitBudgets, &[Some(1.0); 3]);
+        input.batch = point(2.9999976);
+        input.batch_kcal = point(3.0);
+        let (amounts, _) = planned(input);
+        assert_eq!(amounts, [1.0, 1.0, 0.0]);
+    }
 
     #[test]
     fn fitting_leaves_what_the_budgets_cannot_take() {

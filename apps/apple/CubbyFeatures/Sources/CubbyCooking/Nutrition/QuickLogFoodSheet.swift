@@ -2,6 +2,7 @@ import CubbyAppCore
 import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
+import Foundation
 import SwiftUI
 
 /// Shared live budget impact preview rendered across Quick Log, Barcode, Photo/Voice,
@@ -112,7 +113,9 @@ struct QuickLogFoodSheet: View {
     // Search & selection state
     @State private var query = ""
     @State private var searchHits: [NutritionDiaryModel.FoodSearchHit] = []
-    @State private var isSearching = false
+    @State private var completedSearch: String?
+    @State private var searchError: String?
+    @State private var searchRetry = 0
     @State private var selectedHit: NutritionDiaryModel.FoodSearchHit?
     @State private var selectedRecent: RecentFrequentFood?
     @State private var selectedRecipe: RecipeQuickLogSheet.Recipe?
@@ -143,7 +146,7 @@ struct QuickLogFoodSheet: View {
     @State private var errorMessage: String?
 
     @State private var resolvedUsualRequest: FoodPortionHistoryRequest?
-    @State private var resolvedCatalogRequest: CatalogRequest?
+    @State private var catalogFailure: (request: CatalogRequest, message: String)?
 
     private var usesMemberDrafts: Bool {
         editing == nil && mode == .search && (catalogSubject != nil || selectedFdcID != nil)
@@ -162,6 +165,8 @@ struct QuickLogFoodSheet: View {
         }
         return MemberAmountDraft(history ?? portionContext.defaultAmount)
     }
+
+    private var isCatalogReady: Bool { catalogSubject == nil || catalogNutrition != nil }
 
     private var portionContext: FoodPortionContext {
         if let unit = selectedUsdaUnit {
@@ -319,12 +324,24 @@ struct QuickLogFoodSheet: View {
 
     private var quickMacrosNutrients: [String: Double] {
         var out: [String: Double] = [:]
-        if let v = Double(caloriesText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["kcal"] = v }
-        if let v = Double(proteinText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["protein"] = v }
-        if let v = Double(carbsText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["carbs"] = v }
-        if let v = Double(fatText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["fat"] = v }
-        if let v = Double(fiberText.trimmingCharacters(in: .whitespaces)), v >= 0 { out["fiber"] = v }
+        if let v = nonnegativeFoodNumber(caloriesText) { out["kcal"] = v }
+        if let v = nonnegativeFoodNumber(proteinText) { out["protein"] = v }
+        if let v = nonnegativeFoodNumber(carbsText) { out["carbs"] = v }
+        if let v = nonnegativeFoodNumber(fatText) { out["fat"] = v }
+        if let v = nonnegativeFoodNumber(fiberText) { out["fiber"] = v }
         return out
+    }
+
+    private var hasInvalidMacroNumbers: Bool {
+        [caloriesText, proteinText, carbsText, fatText, fiberText].contains(where: isInvalidFoodNumber)
+    }
+
+    private var derivedCalories: Double? {
+        let nutrients = quickMacrosNutrients
+        guard let protein = nutrients["protein"], let carbs = nutrients["carbs"], let fat = nutrients["fat"]
+        else { return nil }
+        let calories = protein * 4 + carbs * 4 + fat * 9
+        return calories.isFinite ? calories : nil
     }
 
     private var previewImpacts: [BudgetImpactPreview] {
@@ -344,6 +361,7 @@ struct QuickLogFoodSheet: View {
         }
         let portion: MacroRollup?
         if mode == .quickMacros {
+            guard !hasInvalidMacroNumbers else { return [] }
             let nutrients = quickMacrosNutrients
             portion = nutrients.isEmpty ? nil : MacroRollup(manual: nutrients)
         } else if case .usdaFood(_, let unit, let kcal, let protein, let carbs, let fat) = selectedHit?.kind,
@@ -455,10 +473,15 @@ struct QuickLogFoodSheet: View {
             .task(id: catalogRequest) {
                 let request = catalogRequest
                 guard let subject = request.subject else { return }
-                let value = await model.catalogNutrition(for: subject)
-                guard !Task.isCancelled, request == catalogRequest else { return }
-                if let value { loadedCatalogNutrition = (request, value) }
-                resolvedCatalogRequest = request
+                do {
+                    let value = try await model.loadCatalogNutrition(for: subject)
+                    guard !Task.isCancelled, request == catalogRequest else { return }
+                    if let value { loadedCatalogNutrition = (request, value) }
+                    catalogFailure = nil
+                } catch {
+                    guard !Task.isCancelled, request == catalogRequest else { return }
+                    catalogFailure = (request, error.userMessage)
+                }
             }
             .task(id: selectedFdcID) {
                 guard let id = selectedFdcID,
@@ -471,8 +494,8 @@ struct QuickLogFoodSheet: View {
             .task(id: usualAmountRequest) {
                 await applyUsualAmounts()
             }
-            .task(id: query) {
-                await runSearch()
+            .task(id: SearchRequest(query: normalizedQuery, retry: searchRetry)) {
+                await runSearch(normalizedQuery)
             }
             .task(id: "\(selectedSlot.rawValue)|\(selectedPersonID)") {
                 guard editing == nil, !selectedPersonID.isEmpty else { return }
@@ -522,7 +545,9 @@ struct QuickLogFoodSheet: View {
                     FoodPortionFields(
                         amountLabel: "\(other.name)'s amount", unitLabel: "\(other.name)'s unit",
                         draft: { memberDraft(for: other.id) },
-                        setDraft: { memberDrafts[other.id] = $0 }, portionContext: portionContext)
+                        setDraft: { memberDrafts[other.id] = $0 }, portionContext: portionContext
+                    )
+                    .disabled(!isCatalogReady)
                 } else if logForBoth {
                     Picker("\(other.name)'s portion", selection: $secondPersonScale) {
                         Text("Same (1×)").tag(1.0)
@@ -569,10 +594,16 @@ struct QuickLogFoodSheet: View {
                         .accessibilityLabel("Clear search")
                     }
                 }
-                if isSearching {
-                    LoadingIndicator(label: "Searching foods")
-                } else if !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                    if searchHits.isEmpty {
+                if !normalizedQuery.isEmpty {
+                    if completedSearch != normalizedQuery {
+                        LoadingIndicator(label: "Searching foods")
+                    } else if let searchError {
+                        Text(searchError).font(.callout).foregroundStyle(CubbyTokens.destructive)
+                        Button("Retry food search") {
+                            completedSearch = nil
+                            searchRetry += 1
+                        }
+                    } else if searchHits.isEmpty {
                         Text("No matches found. Switch to Quick Macros to enter directly.")
                             .font(.callout)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -604,11 +635,11 @@ struct QuickLogFoodSheet: View {
                 }
             }
 
-            if query.trimmingCharacters(in: .whitespaces).isEmpty {
+            if normalizedQuery.isEmpty {
                 suggestionsContent
             }
 
-            if query.trimmingCharacters(in: .whitespaces).isEmpty, !model.recentFoods.isEmpty,
+            if normalizedQuery.isEmpty, !model.recentFoods.isEmpty,
                 !hasSuggestions
             {
                 Section("Recent & frequent") {
@@ -683,7 +714,9 @@ struct QuickLogFoodSheet: View {
 
             FoodPortionFields(
                 amountLabel: "Amount", unitLabel: "Unit",
-                draft: { primaryAmountDraft }, setDraft: setPrimaryAmount, portionContext: portionContext)
+                draft: { primaryAmountDraft }, setDraft: setPrimaryAmount, portionContext: portionContext
+            )
+            .disabled(!isCatalogReady)
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: CubbyTokens.Space.xs) {
@@ -705,6 +738,7 @@ struct QuickLogFoodSheet: View {
                     }
                 }
             }
+            .disabled(!isCatalogReady)
 
             let source =
                 catalogNutrition?.ingredientComparison == nil
@@ -723,6 +757,12 @@ struct QuickLogFoodSheet: View {
             if let description = savedPortionDescription, let amount = parsedAmount {
                 LabeledContent(
                     description, value: ValueFormat.amount(unit: amount.unit, value: amount.value))
+            }
+            if let catalogFailure, catalogFailure.request == catalogRequest {
+                Text(catalogFailure.message).font(.footnote).foregroundStyle(CubbyTokens.destructive)
+                Button("Retry nutrition lookup") { catalogRevision += 1 }
+            } else if !isCatalogReady {
+                LoadingIndicator(label: "Loading food nutrition")
             }
             nutritionMappingNotice
             Toggle("Rough estimate", isOn: $isEstimate)
@@ -777,7 +817,7 @@ struct QuickLogFoodSheet: View {
     }
 
     private var catalogNutrition: CatalogFoodNutrition? {
-        guard let loadedCatalogNutrition, loadedCatalogNutrition.request.subject == catalogSubject else {
+        guard let loadedCatalogNutrition, loadedCatalogNutrition.request == catalogRequest else {
             return nil
         }
         return loadedCatalogNutrition.nutrition
@@ -1040,13 +1080,15 @@ struct QuickLogFoodSheet: View {
             macroField(.fat, title: "Fat (g)", text: $fatText)
             macroField(.fiber, title: "Fiber (g, optional)", text: $fiberText)
 
+            if hasInvalidMacroNumbers {
+                NutritionWarningLine(
+                    message: "Enter finite, nonnegative nutrient values or leave the fields blank.")
+            }
             LabeledContent("Nutrition source", value: "Manual")
-            if caloriesText.isEmpty,
-                let p = Double(proteinText), let c = Double(carbsText), let f = Double(fatText)
-            {
-                let computed = p * 4 + c * 4 + f * 9
+            if caloriesText.isEmpty, let computed = derivedCalories {
                 Button("Fill calories from macros (\(NutritionFormat.kcal(computed)) kcal)") {
-                    caloriesText = NutritionFormat.kcal(computed).replacingOccurrences(of: ",", with: "")
+                    caloriesText = String(
+                        format: "%.0f", locale: Locale(identifier: "en_US_POSIX"), computed.rounded())
                 }
                 .font(.caption.weight(.medium))
             }
@@ -1086,12 +1128,11 @@ struct QuickLogFoodSheet: View {
     private var canSave: Bool {
         guard !selectedPersonID.isEmpty else { return false }
         if mode == .quickMacros {
-            return !quickMacrosNutrients.isEmpty
+            return !hasInvalidMacroNumbers && !quickMacrosNutrients.isEmpty
         }
         if selectedHit != nil || selectedRecent != nil {
-            if usesMemberDrafts, catalogSubject != nil,
-                (resolvedUsualRequest != usualAmountRequest || resolvedCatalogRequest != catalogRequest)
-            {
+            if !isCatalogReady { return false }
+            if usesMemberDrafts, catalogSubject != nil, resolvedUsualRequest != usualAmountRequest {
                 return false
             }
             if logForBoth, usesMemberDrafts, otherPerson != nil, secondAmount == nil { return false }
@@ -1102,26 +1143,29 @@ struct QuickLogFoodSheet: View {
         return false
     }
 
-    private func runSearch() async {
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            searchHits = []
-            isSearching = false
-            return
-        }
-        isSearching = true
-        try? await Task.sleep(for: .milliseconds(220))
-        guard !Task.isCancelled else { return }
+    private struct SearchRequest: Equatable {
+        let query: String
+        let retry: Int
+    }
+
+    private var normalizedQuery: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    private func runSearch(_ requestedQuery: String) async {
+        guard requestedQuery == normalizedQuery else { return }
+        completedSearch = nil
+        searchHits = []
+        searchError = nil
+        guard !requestedQuery.isEmpty else { return }
         do {
-            let hits = try await model.searchFoods(trimmed)
-            guard !Task.isCancelled else { return }
+            try await Task.sleep(for: .milliseconds(220))
+            let hits = try await model.searchFoods(requestedQuery)
+            guard !Task.isCancelled, requestedQuery == normalizedQuery else { return }
             searchHits = hits
         } catch {
-            if !Task.isCancelled {
-                errorMessage = error.userMessage
-            }
+            guard !Task.isCancelled, requestedQuery == normalizedQuery else { return }
+            searchError = error.userMessage
         }
-        isSearching = false
+        completedSearch = requestedQuery
     }
 
     private func pickSearchHit(_ hit: NutritionDiaryModel.FoodSearchHit) {

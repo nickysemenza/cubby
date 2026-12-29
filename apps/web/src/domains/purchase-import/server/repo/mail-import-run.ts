@@ -190,12 +190,12 @@ async function limitPassPageTransaction(
   statementTimeoutMs: number,
   transactionTimeoutMs?: number,
 ): Promise<void> {
-  const idleTimeout =
+  const transactionTimeout =
     transactionTimeoutMs === undefined
       ? sql``
-      : sql`, set_config('idle_in_transaction_session_timeout', ${String(transactionTimeoutMs)}, true)`;
+      : sql`, set_config('transaction_timeout', ${String(transactionTimeoutMs)}, true)`;
   await getDb(tx).execute(
-    sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)${idleTimeout}`,
+    sql`SELECT set_config('statement_timeout', ${String(statementTimeoutMs)}, true)${transactionTimeout}`,
   );
 }
 
@@ -212,7 +212,7 @@ function withPassPageTransaction<T>(
     await limitPassPageTransaction(
       txDb,
       statementTimeoutMs,
-      transactionTimeoutMs,
+      boundTransaction(db) ? undefined : transactionTimeoutMs,
     );
     return work(txDb);
   });
@@ -227,6 +227,7 @@ const passPageLimit = (size: number) => size;
 import { mailReadContent } from "./gmail/read-content";
 import { releaseNonPendingMailAttempts } from "./mail-attempts";
 import {
+  needsAmazonOrderKeyRefresh,
   readEmailMailKeys,
   readEmailMailKeysForMails,
 } from "./mail-rule-evidence";
@@ -1056,10 +1057,18 @@ async function freeOrderWaitRunIds(
   return slots.filter((id) => !occupied.some((row) => row.id === id));
 }
 
-async function limitRetainedAdmission(tx: Database, claim?: PassDeadline) {
+async function limitRetainedAdmission(
+  tx: Database,
+  callerOwnsTransaction: boolean,
+  claim?: PassDeadline,
+) {
   if (!claim) return;
   checkPassPageTime(claim);
-  await limitPassPageTransaction(tx, RETAINED_STATEMENT_MS);
+  await limitPassPageTransaction(
+    tx,
+    RETAINED_STATEMENT_MS,
+    callerOwnsTransaction ? undefined : RETAINED_PAGE_TRANSACTION_MS,
+  );
 }
 
 async function admitStandingPurchaserWait(
@@ -1383,6 +1392,8 @@ async function preloadStaleFirstAutomaticSources(
   const stored = await getDb(db)
     .select({
       orderMailId: emailTable.orderMailId,
+      sender: emailTable.sender,
+      subject: emailTable.subject,
       orderKeys: emailTable.orderKeys,
       trackingKeys: emailTable.trackingKeys,
       structuredSignals: emailTable.structuredSignals,
@@ -1401,7 +1412,11 @@ async function preloadStaleFirstAutomaticSources(
       if (!row.orderMailId || !row.orderKeys || !row.trackingKeys) return true;
       if (row.mailKeysChecksum !== row.checksum) return true;
       const signals = emailStructuredSignals.safeParse(row.structuredSignals);
-      return !signals.success || signals.data.trackingIndexVersion !== 2;
+      return (
+        !signals.success ||
+        signals.data.trackingIndexVersion !== 2 ||
+        needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
+      );
     })
     .flatMap((row) => (row.orderMailId ? [row.orderMailId] : []));
   if (!staleIds.length) return;
@@ -1533,10 +1548,15 @@ export async function admitMailImport(
     await preloadStaleFirstAutomaticSources(db, input, partyId, preloadedById);
   }
 
+  let overflow = false;
   const admit = (writeDb: Database) =>
     withTransaction(writeDb, async (tx) => {
       await tx.execute(sql`SELECT set_config('lock_timeout', '2000', true)`);
-      await limitRetainedAdmission(databaseForTransaction(tx), discoveryClaim);
+      await limitRetainedAdmission(
+        databaseForTransaction(tx),
+        inCallerTx,
+        discoveryClaim,
+      );
       const [parent] = input.parentRunId
         ? await tx
             .select({
@@ -1714,6 +1734,15 @@ export async function admitMailImport(
           refuseAutomaticHolders(memberSelected, [replayed]);
           return [{ created: false, row: replayed }];
         }
+        if (
+          input.automatic &&
+          !controlled &&
+          !input.memberRequested &&
+          !(await hasMailImportRunCapacity(databaseForTransaction(tx)))
+        ) {
+          overflow = true;
+          return [];
+        }
         const startedAt = new Date();
         const id = oldOrder
           ? (await freeOrderWaitRunIds(tx, startedAt))[0]
@@ -1831,11 +1860,14 @@ export async function admitMailImport(
           if (memberSelected)
             await releaseNonPendingMailAttempts(
               databaseForTransaction(tx),
-              freshSources.map(({ ledgerPartyId, messageId, rawChecksum }) => ({
-                ledgerPartyId,
-                messageId,
-                checksum: rawChecksum,
-              })),
+              freshSources.map(
+                ({ ledgerPartyId, mailboxId, messageId, rawChecksum }) => ({
+                  ledgerPartyId,
+                  mailboxId,
+                  messageId,
+                  checksum: rawChecksum,
+                }),
+              ),
             );
         }
         await recordChange(tx, { kind: "source", categories: ["email"] });
@@ -1864,9 +1896,13 @@ export async function admitMailImport(
       }
       return admitted;
     });
-  return needsEvidenceWrite
-    ? withEmailEvidenceWrite(db, (writeDb) => admit(writeDb))
-    : admit(db);
+  const admitted = needsEvidenceWrite
+    ? await withEmailEvidenceWrite(db, (writeDb) => admit(writeDb))
+    : await admit(db);
+  // Preserve admitted Runs and let the discovery Pass revisit the untouched suffix.
+  if (overflow && discoveryClaim && !inCallerTx)
+    throw new MailImportCapacityReachedError();
+  return admitted;
 }
 
 /** Admission and its dispatch intent commit together. */
@@ -2300,6 +2336,10 @@ async function orderKeyAdmission<
     checksum: string;
     orderKeys: readonly string[] | null;
     keysChecksum: string | null;
+    trackingKeys: typeof emailTable.$inferSelect.trackingKeys;
+    sender: string | null;
+    subject: string | null;
+    structuredSignals: unknown;
   },
 >(
   db: Database,
@@ -2310,9 +2350,18 @@ async function orderKeyAdmission<
   claim: PassDeadline | undefined,
 ) {
   const partyId = parseEntityId("ledgerParty", ledgerPartyId);
-  const stale = pending.filter(
-    (row) => !row.orderKeys || row.keysChecksum !== row.checksum,
-  );
+  const stale = pending.filter((row) => {
+    const signals = emailStructuredSignals.safeParse(row.structuredSignals);
+    return (
+      !row.orderKeys ||
+      !row.trackingKeys ||
+      row.keysChecksum !== row.checksum ||
+      !signals.success ||
+      signals.data.trackingIndexVersion !== 2 ||
+      needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
+    );
+  });
+  const staleIds = new Set(stale.map((row) => row.id));
   const derived = new Map<string, readonly string[]>();
   const unreadable = new Set<string>();
   if (stale.length) {
@@ -2338,8 +2387,7 @@ async function orderKeyAdmission<
       derived.set(id, keys.orderKeys);
   }
   const keysOf = (row: Row) =>
-    derived.get(row.id) ??
-    (row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : []);
+    derived.get(row.id) ?? (staleIds.has(row.id) ? [] : (row.orderKeys ?? []));
   const printed = [...new Set(pending.flatMap(keysOf))];
   checkPassPageTime(claim);
   const held = printed.length
@@ -2430,6 +2478,8 @@ async function withoutHeldOrders(
       await tx
         .select({
           orderMailId: emailTable.orderMailId,
+          sender: emailTable.sender,
+          subject: emailTable.subject,
           orderKeys: emailTable.orderKeys,
           trackingKeys: emailTable.trackingKeys,
           structuredSignals: emailTable.structuredSignals,
@@ -2454,7 +2504,8 @@ async function withoutHeldOrders(
       row.trackingKeys &&
       signals.success &&
       signals.data.trackingIndexVersion === 2 &&
-      row.checksum === source.rawChecksum
+      row.checksum === source.rawChecksum &&
+      !needsAmazonOrderKeyRefresh({ ...row, structuredSignals: signals.data })
     ) {
       keysById.set(source.id, row.orderKeys);
     } else {
@@ -2703,6 +2754,10 @@ async function admitNewestPendingEmails(
           emailId: emailTable.id,
           checksum: orderMail.rawChecksum,
           orderKeys: emailTable.orderKeys,
+          trackingKeys: emailTable.trackingKeys,
+          sender: emailTable.sender,
+          subject: emailTable.subject,
+          structuredSignals: emailTable.structuredSignals,
           keysChecksum: emailTable.mailKeysChecksum,
           ledgerPartyId: emailTable.ledgerPartyId,
           mailboxId: emailTable.mailboxId,
@@ -2767,6 +2822,7 @@ async function admitNewestPendingEmails(
             claim,
           );
         } catch (error) {
+          if (error instanceof MailImportCapacityReachedError) throw error;
           rethrowPassPageControl(error);
           if (items.length === 1) {
             errors.push(error);
@@ -3067,6 +3123,10 @@ export async function importPendingEmails(
               id: orderMail.id,
               checksum: orderMail.rawChecksum,
               orderKeys: emailTable.orderKeys,
+              trackingKeys: emailTable.trackingKeys,
+              sender: emailTable.sender,
+              subject: emailTable.subject,
+              structuredSignals: emailTable.structuredSignals,
               keysChecksum: emailTable.mailKeysChecksum,
             })
             .from(emailTable)

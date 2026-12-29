@@ -13,6 +13,8 @@ import {
   enqueueBackgroundJob,
 } from "~/server/worker/background-jobs";
 
+const MAX_CATALOG_LOOKUP_ATTEMPTS = 5;
+
 export async function requestCatalogLookup(
   db: Database,
   productId: ProductId,
@@ -60,9 +62,10 @@ export async function claimCatalogLookups(db: Database, limit: number) {
     .set({
       outcome: { status: "failed", reason: "attempt_interrupted" },
       nextAttemptAt: null,
+      requestId: sql`gen_random_uuid()`,
     })
     .where(
-      sql`${productCatalogLookup.attempts} >= 5 AND ${productCatalogLookup.nextAttemptAt} <= now()`,
+      sql`${productCatalogLookup.attempts} >= ${MAX_CATALOG_LOOKUP_ATTEMPTS} AND ${productCatalogLookup.nextAttemptAt} <= now()`,
     );
   const result = await repositoryQueries(db).execute<{
     published: boolean;
@@ -71,7 +74,8 @@ export async function claimCatalogLookups(db: Database, limit: number) {
     attempts: number;
   }>(sql`
     WITH due AS (SELECT "productId" FROM "ProductCatalogLookup"
-    WHERE "nextAttemptAt" <= now() ORDER BY "nextAttemptAt","productId" LIMIT ${limit} FOR UPDATE SKIP LOCKED)
+    WHERE "nextAttemptAt" <= now() AND attempts < ${MAX_CATALOG_LOOKUP_ATTEMPTS}
+    ORDER BY "nextAttemptAt","productId" LIMIT ${limit} FOR UPDATE SKIP LOCKED)
     UPDATE "ProductCatalogLookup" lookup SET "attemptedAt"=now(), attempts=attempts+1,
       "requestId"=gen_random_uuid(),"nextAttemptAt"=now()+interval '15 minutes'
     FROM due WHERE due."productId"=lookup."productId"
@@ -90,7 +94,7 @@ export async function finishCatalogLookup(
 ) {
   const retry =
     ["failed", "awaiting_quality"].includes(outcome.status) &&
-    claim.attempts < 5;
+    claim.attempts < MAX_CATALOG_LOOKUP_ATTEMPTS;
   await repositoryQueries(db)
     .update(productCatalogLookup)
     .set({

@@ -122,6 +122,7 @@ export function DatePickerInput({
   const generatedId = useId();
   const errorId = `${id ?? generatedId}-error`;
   const rootRef = useRef<HTMLDivElement>(null);
+  const calendarPopupRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const previousValueRef = useRef(value);
   const [open, setOpen] = useState(false);
@@ -202,7 +203,7 @@ export function DatePickerInput({
     Boolean(
       element &&
       (rootRef.current?.contains(element) ||
-        element.closest('[data-slot="popover-content"]')),
+        calendarPopupRef.current?.contains(element)),
     );
 
   const handleCompositeBlur = (event: FocusEvent<HTMLDivElement>) => {
@@ -297,7 +298,11 @@ export function DatePickerInput({
           </p>
         )}
       </div>
-      <PopoverContent align="start" className="w-auto p-0">
+      <PopoverContent
+        ref={calendarPopupRef}
+        align="start"
+        className="w-auto p-0"
+      >
         <Suspense
           fallback={
             <div className="p-4 text-xs text-muted-foreground">Loading…</div>

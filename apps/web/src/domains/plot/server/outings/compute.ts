@@ -56,6 +56,7 @@ import {
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
 import { roundStars, starsFromTheta } from "~/domains/ranking/lib/scale";
 import { buildShowTargets } from "~/domains/ranking/server/repo/show-targets";
+import { householdLocalDate } from "~/lib/household-date";
 import { createAppError } from "~/server/errors/app-error";
 
 export const PERSONAL_OUTING_REPORTS: ReadonlySet<OutingReportId> = new Set([
@@ -1292,7 +1293,10 @@ function computeFestivalRecap(args: OutingsContext): FestivalRecapReport {
     const discoveryArtistIds: ArtistShortcode[] = [];
     for (const artistId of credits.keys()) {
       const firstDate = firstSeenDateByArtist.get(artistId);
-      if (firstDate && firstDate === s.date) {
+      if (
+        firstDate === s.date &&
+        args.memberConfirmedSetAttendance(s, args.selectedPartyId)
+      ) {
         const ref = args.artistRef(artistId);
         if (ref) {
           discoveryArtistIds.push(ref.id);
@@ -1511,14 +1515,10 @@ function computeArtistHistory(args: OutingsContext): ArtistHistoryReport {
         a.name.localeCompare(b.name),
     );
 
-  const selectedRaw =
-    (args.input.artistId
-      ? args.artistByShortcode.get(args.input.artistId)
-      : null) ??
-    (availableArtists[0]
-      ? args.artistByShortcode.get(availableArtists[0].id)
-      : null) ??
-    null;
+  const artistId = args.input.artistId ?? availableArtists[0]?.id;
+  const selectedRaw = artistId
+    ? args.artistByShortcode.get(artistId)
+    : undefined;
 
   if (!selectedRaw) {
     return {
@@ -1589,7 +1589,7 @@ function computeArtistHistory(args: OutingsContext): ArtistHistoryReport {
       .map((sa) => {
         const member = args.memberRef(sa.ledgerPartyId);
         if (!member) return null;
-        if (sa.rating !== null) allDirectRatings.push(sa.rating);
+
         return {
           member,
           directRating: sa.rating,
@@ -1601,8 +1601,14 @@ function computeArtistHistory(args: OutingsContext): ArtistHistoryReport {
       .sort((a, b) => a.member.name.localeCompare(b.member.name));
 
     const rowRatings = ratings
+      .filter(
+        (rating) =>
+          !args.selectedMember ||
+          rating.member.id === args.selectedMember.shortcode,
+      )
       .map((r) => r.directRating)
       .filter((r): r is number => r !== null);
+    allDirectRatings.push(...rowRatings);
 
     appearances.push({
       setKey: args.setKey(s.id),
@@ -1703,7 +1709,6 @@ function computeOurTaste(args: OutingsContext): OurTasteReport {
       ? args.currentMember
       : null) ??
     sortedMembers.find((m) => m.id !== requestedB?.id) ??
-    sortedMembers[0] ??
     null;
   const memberB =
     requestedB ?? sortedMembers.find((m) => m.id !== memberA?.id) ?? null;
@@ -2357,7 +2362,7 @@ function computeTasteOverTime(args: OutingsContext): TasteOverTimeReport {
     const setA = isEligibleShowSetForMember(c.outingSetAId, c.ledgerPartyId);
     const setB = isEligibleShowSetForMember(c.outingSetBId, c.ledgerPartyId);
     if (!setA || !setB) continue;
-    const voteDateStr = c.createdAt.toISOString().slice(0, 10);
+    const voteDateStr = householdLocalDate(c.createdAt);
     if (!inDateRange(voteDateStr, input.dateFrom, input.dateTo)) continue;
     const period = voteDateStr.slice(0, 7);
     const bucket = voteBuckets.get(period) ?? {

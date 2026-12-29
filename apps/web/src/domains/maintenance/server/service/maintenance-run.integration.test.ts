@@ -569,6 +569,57 @@ describe("maintenance Run", () => {
     expect(await readRun(id)).toMatchObject({ status: "completed" });
   });
 
+  it("keeps failed EXIF refs after the first publication hits a busy write gate", async () => {
+    const first = await seedImage("busy-retry-first");
+    const second = await seedImage("busy-retry-second");
+    const objects = new Map<string, Uint8Array | null>([
+      [first.key, null],
+      [second.key, null],
+    ]);
+    const { ports } = storage(objects);
+    const id = await startPass();
+    const drivers = only("exif", { metadata: ports });
+    await drive(id, drivers);
+    objects.clear();
+
+    let refused = false;
+    const busy = only("exif", {
+      metadata: {
+        ...ports,
+        apply: async () => {
+          refused = true;
+          const error = new Error("Synthetic busy write gate");
+          error.name = "QueuedHouseholdGateBusyError";
+          throw error;
+        },
+      },
+    });
+    await retryRunStep(ctx.db, id, "exif");
+    await drive(id, busy);
+    expect(refused).toBe(true);
+    const [step] = await readRunSteps(ctx.db, id);
+    expect(step?.failed).toBe(0);
+    expect(new Set(step?.meta?.retryRefs)).toEqual(
+      new Set([first, second].map(({ id }) => `image:${id}`)),
+    );
+    await getDb(ctx.db).execute(sql`
+      UPDATE "RunStep" SET meta = meta - 'capacityUntil'
+      WHERE "runId" = ${id} AND key = ${runStepDeclaration("maintenance", "exif")!.key}
+    `);
+    await drive(id, drivers);
+    for (const entry of [first, second]) {
+      expect(await imageRow(entry.id)).toMatchObject({
+        metadataOutcome: null,
+        metadataRevision: expect.any(Number),
+      });
+    }
+    expect((await readRunSteps(ctx.db, id))[0]).toMatchObject({
+      state: "done",
+      done: 2,
+      failed: 0,
+    });
+  });
+
   // A repeated cron invocation carries the same household date. It must not end the
   // pass it just launched, and it must not start a second full pass after that one.
   it("admits one nightly pass per household date, whatever became of it", async () => {

@@ -230,6 +230,7 @@ type PlacedChip = {
 
 type MonthTotal = {
   label: string;
+  name: string;
   figure: string;
   planned: string | null;
   spoken: string;
@@ -245,7 +246,7 @@ type RowLayout = {
   overflow: number[];
   /** Columns whose hidden records include something overdue. */
   overflowLate: boolean[];
-  month: MonthTotal | null;
+  months: MonthTotal[];
 };
 
 /** How one single-day record reads as a line in the grid. */
@@ -445,6 +446,7 @@ function longPeriodLayout({
     to: run.to,
     priority: base - (order.get(run.id) ?? 0),
   });
+  const monthTotals = monthTotalsOf(placement, summaries, shade, today);
   const staged = Array.from({ length: placement.rows }, (_, row) => {
     const cells = placement.cells.slice(row * cols, (row + 1) * cols);
     const blocked = cells.map((cell) => cell.out);
@@ -468,8 +470,24 @@ function longPeriodLayout({
         runCap,
         stackRow(stackRuns, chips, cols, UNBOUNDED, { blocked }).used,
       );
+    const months = cells.flatMap((cell) => {
+      if (cell.out || cell.day === null || civilOfEpochDay(cell.day).day !== 1)
+        return [];
+      const total = monthTotals.get(plainDateOfEpochDay(cell.day).slice(0, 7));
+      return total ? [total] : [];
+    });
+    const gutterLines = months.reduce(
+      (lines, total) => lines + (total.planned ? 3 : 2),
+      0,
+    );
+    const fixed =
+      months.length > 1
+        ? Math.max(ROW_FIXED_PX, 4 + gutterLines * LANE_PX - LANE_PX)
+        : ROW_FIXED_PX;
     return {
       cells,
+      months,
+      fixed,
       blocked,
       rowSeasons,
       seasonStack,
@@ -486,7 +504,7 @@ function longPeriodLayout({
     // An empty row still stands a lane tall, so its month total has room.
     staged.map((row) => ({
       lanes: Math.max(1, row.need),
-      fixed: ROW_FIXED_PX,
+      fixed: row.fixed,
     })),
     {
       height: Math.max(0, height - HEADER_PX),
@@ -495,7 +513,6 @@ function longPeriodLayout({
     },
   );
 
-  const monthTotals = monthTotalsOf(placement, summaries, shade, today);
   const rows = staged.map((row, index): RowLayout => {
     const rowHeight = fitted.heights[index] ?? ROW_FIXED_PX + LANE_PX;
     const lanes = Math.max(
@@ -630,10 +647,6 @@ function longPeriodLayout({
           ]
         : [];
     });
-    const monthStart = row.cells.find(
-      (cell) =>
-        !cell.out && cell.day !== null && civilOfEpochDay(cell.day).day === 1,
-    );
     return {
       index,
       height: rowHeight,
@@ -642,11 +655,7 @@ function longPeriodLayout({
       chips: placedChips,
       overflow,
       overflowLate,
-      month:
-        monthStart?.day != null
-          ? (monthTotals.get(plainDateOfEpochDay(monthStart.day).slice(0, 7)) ??
-            null)
-          : null,
+      months: row.months,
     };
   });
   return { placement, rows };
@@ -691,6 +700,7 @@ function monthTotalsOf(
       );
       totals.set(month, {
         label,
+        name,
         figure: spec.format(count),
         planned: planned ? `+${spec.format(planned)}` : null,
         spoken: `${name}: ${spec.spoken(count)}${planned ? `, ${spec.spoken(planned)} planned` : ""}`,
@@ -704,6 +714,7 @@ function monthTotalsOf(
       : null;
     totals.set(month, {
       label,
+      name,
       figure,
       planned: planned && total.plannedSpend > 0 ? `+${planned}` : planned,
       spoken: `${name}: ${CALENDAR_HEAT.spend.spoken(total.actualSpend)}${planned ? `, ${formatCurrency(total.plannedSpend)} planned` : ""}`,
@@ -1148,27 +1159,31 @@ function LongPeriodFrame({
           </div>
           <div
             role="rowheader"
-            aria-label={row.month?.spoken}
+            aria-label={
+              row.months
+                .map((month) => (busy ? month.name : month.spoken))
+                .join(". ") || undefined
+            }
             className="flex flex-none flex-col items-end overflow-hidden border-s bg-well px-2 pt-0.5 leading-4"
             style={{ width: GUTTER_PX }}
           >
-            {row.month && (
-              <>
+            {row.months.map((month) => (
+              <div key={month.name} className="flex flex-col items-end">
                 <span className="text-xs font-semibold text-foreground">
-                  {row.month.label}
+                  {month.label}
                 </span>
                 {!busy && (
                   <span className="font-mono text-foreground-secondary tabular-nums">
-                    {row.month.figure}
+                    {month.figure}
                   </span>
                 )}
-                {!busy && row.month.planned && row.height >= 52 && (
+                {!busy && month.planned && row.height >= 52 && (
                   <span className="font-mono text-warning-ink tabular-nums">
-                    {row.month.planned}
+                    {month.planned}
                   </span>
                 )}
-              </>
-            )}
+              </div>
+            ))}
           </div>
         </div>
       ))}

@@ -78,32 +78,47 @@ export function useBulkStream<Item = unknown, Result = unknown>() {
       const signal = handlers.signal
         ? AbortSignal.any([controller.signal, handlers.signal])
         : controller.signal;
+      const stopShowingProgress = () => {
+        if (runIdRef.current === runId && !controller.signal.aborted)
+          setState((s) => ({ ...s, running: false }));
+      };
+      handlers.signal?.addEventListener("abort", stopShowingProgress, {
+        once: true,
+      });
       try {
-        const result = await collectBulkStream(await open(signal), (event) => {
-          if (runIdRef.current !== runId) return; // superseded by a newer run/reset
+        signal.throwIfAborted();
+        const stream = await open(signal);
+        signal.throwIfAborted();
+        const result = await collectBulkStream(stream, (event) => {
+          signal.throwIfAborted();
           setState((s) => ({
             ...s,
             progress: { done: event.done, total: event.total },
           }));
           handlers.onProgress?.(event.done, event.total);
-          if (event.item !== undefined) handlers.onItem?.(event.item);
+          if (!signal.aborted && event.item !== undefined)
+            handlers.onItem?.(event.item);
         });
-        if (runIdRef.current !== runId) return;
-        if (abortRef.current === controller) abortRef.current = null;
+        signal.throwIfAborted();
         setState((s) => ({ ...s, running: false, result }));
         handlers.onDone?.(result);
+        if (signal.aborted) return;
         const msg = handlers.successToast?.(result);
-        if (msg) toast.success(msg);
+        if (msg && !signal.aborted && runIdRef.current === runId)
+          toast.success(msg);
       } catch (error) {
         if (controller.signal.aborted || runIdRef.current !== runId) return;
         if (handlers.signal?.aborted) {
-          setState((s) => ({ ...s, running: false }));
+          stopShowingProgress();
           return;
         }
         const customMessage = handlers.errorToast?.(error);
         const message = customMessage ?? getErrorMessage(error);
         setState((s) => ({ ...s, running: false, error: message }));
         showErrorToast(error, customMessage);
+      } finally {
+        handlers.signal?.removeEventListener("abort", stopShowingProgress);
+        if (abortRef.current === controller) abortRef.current = null;
       }
     },
     [],

@@ -4,7 +4,7 @@ import {
   recordSourceTransactionRecordsInput,
   type SourceTransactionRecordInput,
 } from "@cubby/schemas/source-transaction-record";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,9 +12,11 @@ import { describe, expect, it } from "vite-plus/test";
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import { updateSeedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { updateSourceObservationJudgments } from "~/domains/transaction-import/server/repo/source-occurrence";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransaction } from "~/server/db/helpers/core";
+import { ledgerSourceClaim } from "~/server/db/retained-tables";
 import {
   expense,
   financialTransaction,
@@ -22,6 +24,10 @@ import {
   sourceOrderObservation,
   sourceTransactionRecord,
 } from "~/server/db/schema";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 import {
@@ -40,7 +46,7 @@ describe("pending→posted tip revision", () => {
     posted: number;
     profile?: "restaurant" | "single_category" | "mixed_retail";
     lines: { cost: number; lineKind: "principal" | "tip" }[];
-    receipt?: { total: number; tip: number };
+    receipt?: { total: number; tip: number; extraUnpricedTip?: boolean };
     postedDescription?: string;
   }) {
     sequence += 1;
@@ -183,6 +189,15 @@ describe("pending→posted tip revision", () => {
                   amount: options.receipt.tip,
                   lineKind: "tip",
                 },
+                ...(options.receipt.extraUnpricedTip
+                  ? [
+                      {
+                        title: "Unpriced tip",
+                        amount: null,
+                        lineKind: "tip" as const,
+                      },
+                    ]
+                  : []),
               ],
               payments: [{ amount: options.receipt.total, tender: "unknown" }],
             },
@@ -221,7 +236,143 @@ describe("pending→posted tip revision", () => {
     return { code: tx.output.id, purchase, read };
   }
 
-  it("revises an itemized tip, replays, and undoes back to review", async () => {
+  it.each(["legacy", "current"])(
+    "revises and undoes a %s receipt",
+    async (format) => {
+      const { code, read } = await fixture({
+        pending: 40,
+        posted: 48,
+        lines: [
+          { cost: 40, lineKind: "principal" },
+          { cost: 8, lineKind: "tip" },
+        ],
+      });
+      const before = await read();
+      expect(before.occurrence.reviewState).toBe("revision_order_unknown");
+
+      const preview = await previewFinancialAmountRevision(ctx.db, {
+        transactionId: code,
+      });
+      expect(preview).toMatchObject({
+        originalAmount: 40,
+        revisedAmount: 48,
+        delta: 8,
+        tipLine: "existing",
+        evidence: { kind: "tip_lines", tipAmount: 8 },
+      });
+      const [pendingId, postedId] = await Promise.all([
+        resolveOrThrow(
+          ctx.db,
+          "sourceTransactionRecord",
+          preview.pendingObservationId,
+        ),
+        resolveOrThrow(
+          ctx.db,
+          "sourceTransactionRecord",
+          preview.postedObservationId,
+        ),
+      ]);
+      const replacementSubject = `sourceObservation:${pendingId}`;
+      const replacementSlot = "supersededByObservationId";
+      await getDb(ctx.db).insert(decision).values({
+        channel: "assignment",
+        kind: "set",
+        subject: replacementSubject,
+        slot: replacementSlot,
+        field: replacementSlot,
+        value: postedId,
+        actorKind: "member",
+        actorId: ctx.actor.userId,
+      });
+
+      const revised = await commitFinancialAmountRevision(
+        ctx.db,
+        preview,
+        ctx.actor,
+      );
+      expect(revised).toMatchObject({
+        revisedAmount: 48,
+        tipExpenseId: null,
+        replayed: false,
+      });
+      if (format === "legacy") {
+        const db = getDb(ctx.db);
+        const [receipt] = await db
+          .select()
+          .from(decision)
+          .where(
+            and(
+              eq(decision.subject, `amountRevision:${before.charge.id}`),
+              eq(decision.slot, "amountRevision"),
+            ),
+          );
+        const { id, value, at: _at, ...fields } = receipt!;
+        // Keep the original database timestamp for legacy source-decision lookup,
+        // and sort this append after the original receipt at that timestamp.
+        await db.insert(decision).values({
+          ...fields,
+          id: "ffffffff-ffff-4fff-bfff-ffffffffffff",
+          at: sql`(SELECT "at" FROM "Decision" WHERE "id" = ${id})`,
+          value: sql`${JSON.stringify(value)}::jsonb - 'sourceDecisionsV2'`,
+        });
+      }
+      const after = await read();
+      expect(after.charge.amount).toBe(4800n);
+      expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
+      expect(after.lines).toHaveLength(2);
+      expect(after.occurrence).toMatchObject({ reviewState: "ready" });
+      expect(after.occurrence.currentObservationId).not.toBeNull();
+
+      await expect(
+        commitFinancialAmountRevision(ctx.db, preview, ctx.actor),
+      ).resolves.toMatchObject({
+        revision: revised.revision,
+        replayed: true,
+      });
+
+      const undone = await undoFinancialAmountRevision(
+        ctx.db,
+        { transactionId: code, revision: revised.revision },
+        ctx.actor,
+      );
+      expect(undone).toMatchObject({
+        restoredAmount: 40,
+        retiredExpenseIds: [],
+        replayed: false,
+      });
+      const restored = await read();
+      expect(restored.charge.amount).toBe(4000n);
+      expect(restored.charge.status).toBe(before.charge.status);
+      expect(restored.allocations).toEqual([{ amountMinor: 4000n }]);
+      expect(restored.occurrence).toMatchObject({
+        reviewState: "revision_order_unknown",
+        currentObservationId: before.occurrence.currentObservationId,
+      });
+      const [restoredDecision] = await getDb(ctx.db)
+        .select({
+          kind: decisionCurrentState.kind,
+          value: decisionCurrentState.value,
+        })
+        .from(decisionCurrentState)
+        .where(
+          and(
+            eq(decisionCurrentState.subject, replacementSubject),
+            eq(decisionCurrentState.channel, "assignment"),
+            eq(decisionCurrentState.slot, replacementSlot),
+          ),
+        );
+      expect(restoredDecision).toEqual({ kind: "set", value: postedId });
+      await expect(
+        undoFinancialAmountRevision(
+          ctx.db,
+          { transactionId: code, revision: revised.revision },
+          ctx.actor,
+        ),
+      ).resolves.toMatchObject({ replayed: true });
+    },
+  );
+
+  it("preserves a later explicit choice of the same posted observation", async () => {
     const { code, read } = await fixture({
       pending: 40,
       posted: 48,
@@ -230,69 +381,58 @@ describe("pending→posted tip revision", () => {
         { cost: 8, lineKind: "tip" },
       ],
     });
-    const before = await read();
-    expect(before.occurrence.reviewState).toBe("revision_order_unknown");
-
     const preview = await previewFinancialAmountRevision(ctx.db, {
       transactionId: code,
     });
-    expect(preview).toMatchObject({
-      originalAmount: 40,
-      revisedAmount: 48,
-      delta: 8,
-      tipLine: "existing",
-      evidence: { kind: "tip_lines", tipAmount: 8 },
-    });
-
-    const revised = await commitFinancialAmountRevision(
+    const revision = await commitFinancialAmountRevision(
       ctx.db,
       preview,
       ctx.actor,
     );
-    expect(revised).toMatchObject({
-      revisedAmount: 48,
-      tipExpenseId: null,
-      replayed: false,
-    });
-    const after = await read();
-    expect(after.charge.amount).toBe(4800n);
-    expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
-    expect(after.lines).toHaveLength(2);
-    expect(after.occurrence).toMatchObject({ reviewState: "ready" });
-    expect(after.occurrence.currentObservationId).not.toBeNull();
-
-    await expect(
-      commitFinancialAmountRevision(ctx.db, preview, ctx.actor),
-    ).resolves.toMatchObject({
-      revision: revised.revision,
-      replayed: true,
-    });
-
-    const undone = await undoFinancialAmountRevision(
-      ctx.db,
-      { transactionId: code, revision: revised.revision },
-      ctx.actor,
+    const [pending, posted] = await Promise.all([
+      resolveOrThrow(
+        ctx.db,
+        "sourceTransactionRecord",
+        preview.pendingObservationId,
+      ),
+      resolveOrThrow(
+        ctx.db,
+        "sourceTransactionRecord",
+        preview.postedObservationId,
+      ),
+    ]);
+    await withTransaction(ctx.db, (tx) =>
+      updateSourceObservationJudgments(
+        tx,
+        [pending],
+        { supersededByRowId: posted },
+        ctx.actor,
+      ),
     );
-    expect(undone).toMatchObject({
-      restoredAmount: 40,
-      retiredExpenseIds: [],
-      replayed: false,
-    });
-    const restored = await read();
-    expect(restored.charge.amount).toBe(4000n);
-    expect(restored.charge.status).toBe(before.charge.status);
-    expect(restored.allocations).toEqual([{ amountMinor: 4000n }]);
-    expect(restored.occurrence).toMatchObject({
-      reviewState: "revision_order_unknown",
-      currentObservationId: before.occurrence.currentObservationId,
-    });
     await expect(
       undoFinancialAmountRevision(
         ctx.db,
-        { transactionId: code, revision: revised.revision },
+        { transactionId: code, revision: revision.revision },
         ctx.actor,
       ),
-    ).resolves.toMatchObject({ replayed: true });
+    ).rejects.toThrow(/source observation decisions changed/);
+    const after = await read();
+    expect(after.charge.amount).toBe(4800n);
+    expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
+    expect(after.occurrence.currentObservationId).toBe(posted);
+  });
+
+  it("refuses receipt proof when a second tip has no amount", async () => {
+    const { code, read } = await fixture({
+      pending: 40,
+      posted: 48,
+      lines: [{ cost: 40, lineKind: "principal" }],
+      receipt: { total: 48, tip: 8, extraUnpricedTip: true },
+    });
+    await expect(
+      previewFinancialAmountRevision(ctx.db, { transactionId: code }),
+    ).rejects.toThrow(/No ready retained receipt prints this tip/);
+    expect((await read()).allocations).toEqual([{ amountMinor: 4000n }]);
   });
 
   it("adds a receipt's tip to a single-category ride", async () => {
@@ -309,6 +449,7 @@ describe("pending→posted tip revision", () => {
     await commitFinancialAmountRevision(ctx.db, preview, ctx.actor);
     const after = await read();
     expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
+    expect(after.lines).toHaveLength(2);
     expect(
       after.lines.map(({ lineKind, cost }) => ({ lineKind, cost })),
     ).toEqual(
@@ -367,6 +508,71 @@ describe("pending→posted tip revision", () => {
       (await read()).lines.find((row) => row.lineKind === "tip")?.shortcode,
     ).toBe(tip.shortcode);
   });
+
+  it.each(["attribution", "source claim"])(
+    "keeps the generated tip after a later %s",
+    async (kind) => {
+      const { code, read } = await fixture({
+        pending: 40,
+        posted: 48,
+        lines: [{ cost: 40, lineKind: "principal" }],
+        receipt: { total: 48, tip: 8 },
+      });
+      const preview = await previewFinancialAmountRevision(ctx.db, {
+        transactionId: code,
+      });
+      const revised = await commitFinancialAmountRevision(
+        ctx.db,
+        preview,
+        ctx.actor,
+      );
+      const [tip] = (await read()).lines.filter(
+        ({ lineKind }) => lineKind === "tip",
+      );
+      expect(tip?.shortcode).toBe(revised.tipExpenseId);
+      if (kind === "attribution") {
+        await createPurchaseEventRecord(
+          ctx.db,
+          "ExpenseAttribution",
+          {
+            expenseId: tip!.id,
+            role: "beneficiary",
+            ledgerPartyId: null,
+            weight: 1,
+          },
+          ctx.actor,
+        );
+      } else {
+        await getDb(ctx.db)
+          .insert(ledgerSourceClaim)
+          .values({
+            expenseId: tip!.id,
+            source: "monarch",
+            sourceKey: "synthetic-tip-claim",
+            sourceKeyVersion: 1,
+            targetAmountMinor: 800n,
+            reconciliationDecision: "amounts_match",
+            normalizedEvidence: {
+              amount: 8,
+              occurredOn: "2026-01-15",
+              description: "Synthetic tip proof",
+              context: null,
+              disambiguator: null,
+            },
+          });
+      }
+      await expect(
+        undoFinancialAmountRevision(
+          ctx.db,
+          { transactionId: code, revision: revised.revision },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(/attributions or source claims added/);
+      const after = await read();
+      expect(after.allocations).toEqual([{ amountMinor: 4800n }]);
+      expect(after.lines).toContainEqual(tip);
+    },
+  );
 
   it("adds the receipt's tip line and retires it on Undo", async () => {
     const { code, read } = await fixture({

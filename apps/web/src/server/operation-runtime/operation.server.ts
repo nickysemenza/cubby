@@ -1061,15 +1061,6 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
               );
             })()
           : await runQuery();
-        throwIfOperationAborted(options.request.signal);
-
-        state.stage = "output";
-        const data = parseValidatedOutput(
-          outputSchema,
-          rawOutput,
-          isSessionWrite,
-        );
-        throwIfOperationAborted(options.request.signal);
         if (
           state.mutationStarted &&
           !replayedReceipt &&
@@ -1085,6 +1076,15 @@ export function createOperationExecutor(runtime: OperationExecutorRuntime) {
             );
           });
         }
+        throwIfOperationAborted(options.request.signal);
+
+        state.stage = "output";
+        const data = parseValidatedOutput(
+          outputSchema,
+          rawOutput,
+          isSessionWrite,
+        );
+        throwIfOperationAborted(options.request.signal);
         const result: OperationResult<z.output<OutputSchema>> = {
           ok: true,
           data,

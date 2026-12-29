@@ -7,7 +7,7 @@ import { contributionGapLabels } from "@cubby/schemas/household-contribution-lab
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { z } from "zod";
 
 import type { entityRecordSchema } from "~/contracts/entity-records.schema";
@@ -282,6 +282,7 @@ export function ContributionGapsTable({
   }, [table, grouping.groupBy]);
 
   const inspection = useEntityPreview(undefined, { responsiveInspector: true });
+  const [inspectedGap, setInspectedGap] = useState<string | null>(null);
   const previewOf = (row: GapRow) => {
     const target = targetOf(row);
     return target
@@ -302,14 +303,14 @@ export function ContributionGapsTable({
       additionalToolbarContent={grouping.control}
       error={records.error}
       currentRowId={
-        inspection.preview
-          ? rows.find((row) => row.targetIds[0] === inspection.preview?.rowKey)
-              ?.key
-          : undefined
+        inspection.preview ? (inspectedGap ?? undefined) : undefined
       }
       onRowClick={(row) => {
         const preview = previewOf(row.original);
-        if (preview) inspection.inspectRow(preview);
+        if (preview) {
+          setInspectedGap(row.original.key);
+          inspection.inspectRow(preview);
+        }
       }}
       inspector={{
         content: inspection.floatingInspector,

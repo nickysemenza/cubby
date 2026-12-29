@@ -347,15 +347,20 @@ export const recipeFormValuesToUpdateInput = (
   const normalized = normalizeRecipeFormBasics(values);
   const basicUpdates = buildUpdateObject(
     {
-      ...recipe,
+      name: recipe.name,
+      meta: recipe.meta,
+      yield: recipe.yield,
+      notes: recipe.notes,
       servings:
         recipe.fields.servings.current.assignment?.kind === "value"
           ? recipe.fields.servings.current.assignment.value
           : null,
-      tags: fieldValueOf(recipe.fields.tags),
+      tags: fieldValueOf(recipe.fields.tags) ?? [],
     },
     {
-      ...values,
+      name: values.name,
+      servings: values.servings,
+      tags: values.tags ?? [],
       yield: normalized.yield,
       meta: normalized.meta,
       notes: normalized.notes,
@@ -381,8 +386,16 @@ export const recipeFormValuesToUpdateInput = (
       ? {}
       : { defaultSubstituteIngredientId: nextDefaultSubstituteId };
 
-  const sectionUpdates = values.sections.map((section, idx) => {
-    const originalSection = recipe.sections[idx];
+  const originalsById = new Map(
+    recipe.sections.map((section) => [section.id, section]),
+  );
+  const sectionRosterChanged =
+    values.sections.length !== recipe.sections.length ||
+    values.sections.some(
+      (section, index) => section.id !== recipe.sections[index]?.id,
+    );
+  const sectionUpdates = values.sections.map((section) => {
+    const originalSection = section.id && originalsById.get(section.id);
     if (!originalSection || !section.id) return mapSectionToApiFormat(section);
 
     const sectionUpdate: z.infer<typeof recipeSectionInput> = {
@@ -417,11 +430,14 @@ export const recipeFormValuesToUpdateInput = (
     return sectionUpdate;
   });
 
+  const hasSectionChanges =
+    sectionRosterChanged ||
+    sectionUpdates.some((section) => Object.keys(section).length > 1);
   const hasFieldChanges =
     Object.keys(basicUpdates).length > 0 ||
     Object.keys(cookbookUpdate).length > 0 ||
     Object.keys(defaultSubstituteUpdate).length > 0 ||
-    sectionUpdates.some((section) => Object.keys(section).length > 1);
+    hasSectionChanges;
 
   if (!hasFieldChanges && !hasImageChanges) return null;
 
@@ -431,7 +447,7 @@ export const recipeFormValuesToUpdateInput = (
       ...basicUpdates,
       ...cookbookUpdate,
       ...defaultSubstituteUpdate,
-      sections: sectionUpdates,
+      ...(hasSectionChanges ? { sections: sectionUpdates } : {}),
       ...imageChanges,
     },
   };

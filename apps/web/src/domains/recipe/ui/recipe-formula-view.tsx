@@ -58,7 +58,11 @@ import {
   formatScalingPct,
   pickDefaultBaseRowId,
 } from "./recipe-scaling-pct";
-import type { RecipeTreeNode, RecipeTreeRow } from "./recipe-tree";
+import {
+  type RecipeTreeNode,
+  type RecipeTreeRow,
+  weighOutGrams,
+} from "./recipe-tree";
 import {
   type RecipeWorkflowModel,
   type SummaryLine,
@@ -137,36 +141,6 @@ const linesOf = (node: RecipeTreeNode): SummaryLine[] =>
   node.sections.flatMap((section) =>
     section.rows.map((row) => summaryLineFor(node, row)),
   );
-
-/**
- * Grams you actually put on the scale. A made sub-recipe weighs out at least
- * one full batch of its parts; an already-made one weighs its as-used share
- * from the jar.
- */
-const weighOutGrams = (
-  node: RecipeTreeNode,
-): { lower: number; upper: number } => {
-  let lower = 0;
-  let upper = 0;
-  for (const section of node.sections) {
-    for (const row of section.rows) {
-      if (row.resolved.excluded) continue;
-      if (row.kind === "subrecipe") {
-        const child = row.child;
-        const batchFactor =
-          Math.max(1, child.cumulativeFactor) / (child.cumulativeFactor || 1);
-        const batch = weighOutGrams(child);
-        lower += batch.lower * batchFactor;
-        upper += batch.upper * batchFactor;
-        continue;
-      }
-      const line = summaryLineFor(node, row);
-      lower += line.grams ?? 0;
-      upper += line.gramsUpper ?? line.grams ?? 0;
-    }
-  }
-  return { lower, upper };
-};
 
 function SpecFigure({
   label,
@@ -468,11 +442,10 @@ function SubRecipeDecisionStrip({
   const subRecipeId = row.resolved.targetId;
   const isOnHand = row.resolved.subRecipeMode === "on_hand";
   const child = row.kind === "subrecipe" ? row.child : null;
-  const batchGrams = child ? weighOutGrams(child) : null;
-  const batchFactor = child?.cumulativeFactor || 1;
+  const batchGrams = child ? weighOutGrams(child, 1) : null;
   const batchWeight =
     batchGrams && batchGrams.lower > 0
-      ? ` (${formatRecipeBounds(batchGrams.lower / batchFactor, batchGrams.upper / batchFactor)} g)`
+      ? ` (${formatRecipeBounds(batchGrams.lower, batchGrams.upper)} g)`
       : "";
   const usedWeight =
     line.grams == null

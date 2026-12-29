@@ -157,16 +157,14 @@ export async function fillCatalogGtin(
     db,
     [`product:${input.productId}`],
     async (tx) => {
-      await repositoryTransaction(tx, (locked) =>
-        lockProductIdentifierParents(locked, [
-          { entityId: input.productId, entityKind: "product" },
-        ]),
+      const live = await repositoryTransaction(tx, (locked) =>
+        lockProductIdentifierParents(
+          locked,
+          [{ entityId: input.productId, entityKind: "product" }],
+          { allowMissing: true },
+        ),
       );
-      const { rows } = await repositoryQueries(tx).execute<{ id: string }>(
-        sql`SELECT item.id FROM "Product" item WHERE item.id = ${input.productId} AND ${notDeleted("item")}`,
-      );
-      if (rows.length === 0)
-        return { status: "unchanged", reason: "product_deleted" };
+      if (!live) return { status: "unchanged", reason: "product_deleted" };
       const held = (await loadPrimaryGtins(tx, [input.productId])).get(
         input.productId,
       );

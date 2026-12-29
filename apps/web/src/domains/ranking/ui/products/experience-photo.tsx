@@ -201,6 +201,7 @@ export function ExperiencePhotoField({
               type="button"
               variant="outline"
               size="xs"
+              disabled={disabled || isUploading}
               onClick={photo.retry}
             >
               Retry

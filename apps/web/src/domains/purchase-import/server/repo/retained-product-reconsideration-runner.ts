@@ -37,7 +37,11 @@ import { orderScopeSubjectsOfObservationSql } from "~/domains/purchase-money/ser
 import { lineIdentifierRequests } from "~/domains/purchase-money/server/repo/writer-decisions";
 import { expenseProductExpectedSql } from "~/domains/purchase/server/repo/purchase-evidence-policy";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import { runAfterCommit, unwrapDb } from "~/server/db/helpers/core";
+import {
+  runAfterCommit,
+  unwrapDb,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
@@ -497,22 +501,24 @@ async function sweepUnboundLines(
       const newlyBound: ProductId[] = [];
       for (const { line, winner } of confirmed) {
         try {
-          await commit(
-            database,
-            {
-              sourceOrderId: line.sourceOrderId,
-              resolution: {
-                kind: "attach_only",
-                lines: [
-                  {
-                    lineIndex: line.lineIndex,
-                    expenseId: parseShortcodeFor("expense", line.expenseCode),
-                    productId: parseShortcodeFor("product", winner.shortcode),
-                  },
-                ],
+          await withTransactionDatabase(database, (candidateDb) =>
+            commit(
+              candidateDb,
+              {
+                sourceOrderId: line.sourceOrderId,
+                resolution: {
+                  kind: "attach_only",
+                  lines: [
+                    {
+                      lineIndex: line.lineIndex,
+                      expenseId: parseShortcodeFor("expense", line.expenseCode),
+                      productId: parseShortcodeFor("product", winner.shortcode),
+                    },
+                  ],
+                },
               },
-            },
-            commitActor,
+              commitActor,
+            ),
           );
           boundInPage += 1;
           newlyBound.push(winner.productId);
@@ -732,22 +738,24 @@ async function reconsiderRetainedImportProducts(
       const query = orderLineProvenQuery(line.retainedLine, identity);
       if (!evaluateProvenIdentityMatch(query, targetProfile).proven) continue;
       try {
-        await commitAcceptedSourceOrderReconciliation(
-          database,
-          {
-            sourceOrderId: line.sourceOrderId,
-            resolution: {
-              kind: "attach_only",
-              lines: [
-                {
-                  lineIndex: line.lineIndex,
-                  expenseId: parseShortcodeFor("expense", line.expenseCode),
-                  productId: parseShortcodeFor("product", line.productCode),
-                },
-              ],
+        await withTransactionDatabase(database, (candidateDb) =>
+          commitAcceptedSourceOrderReconciliation(
+            candidateDb,
+            {
+              sourceOrderId: line.sourceOrderId,
+              resolution: {
+                kind: "attach_only",
+                lines: [
+                  {
+                    lineIndex: line.lineIndex,
+                    expenseId: parseShortcodeFor("expense", line.expenseCode),
+                    productId: parseShortcodeFor("product", line.productCode),
+                  },
+                ],
+              },
             },
-          },
-          { ...actor, channel: "system" },
+            { ...actor, channel: "system" },
+          ),
         );
         newlyBoundProducts.push(line.productId);
       } catch (error) {

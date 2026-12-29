@@ -195,6 +195,7 @@ export async function commitOrderEvidence(
     );
     if (
       !observation ||
+      outcome.scope.key !== orderEventKey(observation) ||
       // Its one Expense is the total, never the single item it may print.
       isOpenTotal(observation.extraction) ||
       !created.length ||
@@ -246,7 +247,7 @@ export async function commitOrderEvidence(
             purchaseId: string;
             vendorAccountId: string;
           }>(sql`
-            SELECT DISTINCT p.id AS "purchaseId", account.id AS "vendorAccountId"
+            SELECT p.id AS "purchaseId", min(account.id::text) AS "vendorAccountId"
             FROM jsonb_to_recordset(${JSON.stringify(capturedAccountInputs)}::jsonb) AS settled("observationId" uuid, "purchaseId" uuid)
             JOIN "SourceOrderObservation" observation ON observation.id = settled."observationId"
             JOIN "Purchase" p ON p.id = settled."purchaseId"
@@ -257,7 +258,9 @@ export async function commitOrderEvidence(
             JOIN "VendorAccount" account ON account.id = capture."vendorAccountId"
               AND account."vendorId" = p."vendorId"
               AND account."ledgerPartyId" = observation."ledgerPartyId"
-              AND ${notDeleted("account")}`)
+              AND ${notDeleted("account")}
+            GROUP BY p.id
+            HAVING count(DISTINCT account.id) = 1`)
         : Promise.resolve({ rows: [] }),
       applyDefaultTrade && settledPurchaseIds.length > 0
         ? getDb(database)

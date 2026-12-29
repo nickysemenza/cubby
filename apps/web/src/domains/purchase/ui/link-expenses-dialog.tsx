@@ -44,6 +44,7 @@ import { FieldRecordValue } from "~/ui/machinery/record-value";
 import { ActionGlyph } from "~/ui/primitives/badge";
 import { Description } from "~/ui/primitives/description";
 import { EmptyState } from "~/ui/primitives/empty-state";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Input } from "~/ui/primitives/input";
 import { NoneValue } from "~/ui/primitives/none-value";
 import { StatusText } from "~/ui/primitives/status-text";
@@ -171,27 +172,33 @@ export function LinkExpensesDialog({
   // next loads), so attaching asks again for exactly the selection as it is now, and sends only
   // what that answer returns. Expenses that would move off another purchase wait for a second,
   // explicit tap.
+  const [attaching, setAttaching] = useState(false);
   const attach = async () => {
-    const latest = await queryClient.fetchQuery({
-      ...purchaseOperations.checkLinkExpenses.queryOptions({
+    setAttaching(true);
+    try {
+      const latest = await queryClient.fetchQuery({
+        ...purchaseOperations.checkLinkExpenses.queryOptions({
+          purchaseId: purchase.id,
+          expenseIds: selected,
+        }),
+        staleTime: 0,
+      });
+      if (!latest.expenseIds) {
+        setAttachError(latest.reason ?? "These expenses cannot be attached.");
+        return;
+      }
+      setAttachError(null);
+      if (latest.confirm && confirmation !== latest.confirm) {
+        setShown({ key: selectionKey, text: latest.confirm });
+        return;
+      }
+      await linkMutation.mutateAsync({
         purchaseId: purchase.id,
-        expenseIds: selected,
-      }),
-      staleTime: 0,
-    });
-    if (!latest.expenseIds) {
-      setAttachError(latest.reason ?? "These expenses cannot be attached.");
-      return;
+        expenseIds: latest.expenseIds,
+      });
+    } finally {
+      setAttaching(false);
     }
-    setAttachError(null);
-    if (latest.confirm && confirmation !== latest.confirm) {
-      setShown({ key: selectionKey, text: latest.confirm });
-      return;
-    }
-    linkMutation.mutate({
-      purchaseId: purchase.id,
-      expenseIds: latest.expenseIds,
-    });
   };
 
   const rowSelection = useMemo<RowSelectionState>(
@@ -355,50 +362,63 @@ export function LinkExpensesDialog({
         pending: linkMutation.isPending,
         disabled:
           selected.length === 0 ||
+          !check.isSuccess ||
           check.isPlaceholderData ||
           !check.data?.expenseIds,
         onClick: attach,
       }}
     >
-      <Row align="center" gap="sm">
-        <Input
-          value={searchInput}
-          onChange={(event) => setSearchInput(event.target.value)}
-          placeholder="Search expense names…"
-          className="flex-1"
-        />
-        <Picker
-          mode="choose"
-          label="Expense scope"
-          options={candidatesQuery.data?.scopes ?? NO_SCOPES}
-          value={scope}
-          onValueChange={(next) => {
-            const chosen = candidatesQuery.data?.scopes.find(
-              (option) => option.value === next,
-            );
-            if (chosen) setScope(chosen.value);
-          }}
-          className="w-56 shrink-0"
-        />
-      </Row>
-      <div className="max-h-72 overflow-y-auto">
-        <ListWorkbench
-          model={workbench}
-          mode="embedded"
-          ariaLabel="Expenses available to attach"
-          emptyState={
-            <EmptyState
-              size="page"
-              description={
-                candidatesQuery.data?.message ?? "Nothing to attach."
+      {check.isError && selected.length > 0 ? (
+        <QueryError query={check} title="expense attachment check" />
+      ) : null}
+      <div className="space-y-3" inert={attaching}>
+        <Row align="center" gap="sm">
+          <Input
+            value={searchInput}
+            onChange={(event) => setSearchInput(event.target.value)}
+            placeholder="Search expense names…"
+            className="flex-1"
+          />
+          <Picker
+            mode="choose"
+            label="Expense scope"
+            options={candidatesQuery.data?.scopes ?? NO_SCOPES}
+            value={scope}
+            onValueChange={(next) => {
+              const chosen = candidatesQuery.data?.scopes.find(
+                (option) => option.value === next,
+              );
+              if (chosen) setScope(chosen.value);
+            }}
+            className="w-56 shrink-0"
+          />
+        </Row>
+        {candidatesQuery.isError ? (
+          <QueryError
+            query={candidatesQuery}
+            title="expenses available to attach"
+          />
+        ) : (
+          <div className="max-h-72 overflow-y-auto">
+            <ListWorkbench
+              model={workbench}
+              mode="embedded"
+              ariaLabel="Expenses available to attach"
+              emptyState={
+                <EmptyState
+                  size="page"
+                  description={
+                    candidatesQuery.data?.message ?? "Nothing to attach."
+                  }
+                >
+                  No expenses to attach
+                </EmptyState>
               }
-            >
-              No expenses to attach
-            </EmptyState>
-          }
-        />
+            />
+          </div>
+        )}
+        <Description size="xs">{candidatesQuery.data?.caution}</Description>
       </div>
-      <Description size="xs">{candidatesQuery.data?.caution}</Description>
     </Overlay>
   );
 }

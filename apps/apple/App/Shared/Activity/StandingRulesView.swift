@@ -12,11 +12,21 @@ import SwiftUI
 final class StandingRulesModel {
     private let client: CubbyClient
 
+    struct Filter: Equatable {
+        let domain: StandingRuleDomain?
+        let status: StandingRuleStatus?
+    }
+
     var domain: StandingRuleDomain?
     var status: StandingRuleStatus?
     private(set) var rules: [StandingRuleRecord] = []
-    private(set) var hasLoaded = false
-    private(set) var loadError: String?
+    private var loadedFilter: Filter?
+    private var failedFilter: Filter?
+    private var listError: String?
+
+    var filter: Filter { Filter(domain: domain, status: status) }
+    var hasLoaded: Bool { loadedFilter == filter }
+    var loadError: String? { failedFilter == filter ? listError : nil }
     private(set) var actionError: String?
     /// Rule ids with a change in flight.
     private(set) var pending: Set<String> = []
@@ -27,18 +37,21 @@ final class StandingRulesModel {
     func load() async {
         loadGeneration += 1
         let generation = loadGeneration
+        let requested = filter
         do {
-            let page = try await client.standingRules(domain: domain, status: status)
+            let page = try await client.standingRules(domain: requested.domain, status: requested.status)
             // A filter change while this read was in flight started a newer one; keep that.
-            guard generation == loadGeneration else { return }
+            guard !Task.isCancelled, generation == loadGeneration, requested == filter else { return }
             rules = page.items
-            loadError = nil
-            hasLoaded = true
+            failedFilter = nil
+            listError = nil
+            loadedFilter = requested
         } catch is CancellationError {
             return
         } catch {
-            guard generation == loadGeneration else { return }
-            loadError = error.userMessage
+            guard !error.isCancellation, generation == loadGeneration, requested == filter else { return }
+            failedFilter = requested
+            listError = error.userMessage
             Diagnostics.report(error, context: "standingRules.list")
         }
     }
@@ -57,13 +70,16 @@ final class StandingRulesModel {
     }
 
     func delete(_ rule: StandingRuleRecord) async {
-        guard !pending.contains(rule.id) else { return }
+        guard hasLoaded, rules.contains(where: { $0.id == rule.id }), !pending.contains(rule.id) else {
+            return
+        }
         pending.insert(rule.id)
         defer { pending.remove(rule.id) }
         do {
             _ = try await client.deleteStandingRule(id: rule.shortcode)
             rules.removeAll { $0.id == rule.id }
             actionError = nil
+            await load()
         } catch is CancellationError {
             return
         } catch {
@@ -76,20 +92,23 @@ final class StandingRulesModel {
         _ rule: StandingRuleRecord, context: String,
         _ change: (CubbyClient) async throws -> StandingRuleRecord
     ) async {
-        guard !pending.contains(rule.id) else { return }
+        guard hasLoaded, rules.contains(where: { $0.id == rule.id }), !pending.contains(rule.id) else {
+            return
+        }
         pending.insert(rule.id)
         defer { pending.remove(rule.id) }
         do {
             let updated = try await change(client)
             if let index = rules.firstIndex(where: { $0.id == rule.id }) {
                 // Drop a rule that no longer matches the status filter.
-                if let status, updated.status != status {
+                if let status = loadedFilter?.status, updated.status != status {
                     rules.remove(at: index)
                 } else {
                     rules[index] = updated
                 }
             }
             actionError = nil
+            await load()
         } catch is CancellationError {
             return
         } catch {
@@ -153,7 +172,7 @@ struct StandingRulesView: View {
                 }
             }
             .refreshable { await model.load() }
-            .task(id: FilterKey(domain: model.domain, status: model.status)) { await model.load() }
+            .task(id: model.filter) { await model.load() }
             .confirmationDialog(
                 "Delete “\(deleting?.label ?? "")”?",
                 isPresented: Binding(
@@ -177,10 +196,11 @@ struct StandingRulesView: View {
     }
 
     @ViewBuilder private var rulesContent: some View {
-        if let error = model.loadError, !model.hasLoaded {
+        if let error = model.loadError {
             InlineLoadFailure(message: error) { await model.load() }
-        } else if !model.hasLoaded {
-            LoadingIndicator(label: "Loading standing rules")
+        }
+        if !model.hasLoaded {
+            if model.loadError == nil { LoadingIndicator(label: "Loading standing rules") }
         } else if model.rules.isEmpty {
             Text("No standing rules match these filters.")
                 .font(.callout)
@@ -195,11 +215,6 @@ struct StandingRulesView: View {
                     onDelete: { deleting = rule })
             }
         }
-    }
-
-    private struct FilterKey: Equatable {
-        let domain: StandingRuleDomain?
-        let status: StandingRuleStatus?
     }
 }
 

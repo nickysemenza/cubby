@@ -59,7 +59,9 @@ final class RowChangeRereader {
                     self.settle()
                 }
             }
-            guard self.isReady(), let change = self.pending else { return }
+            guard self.runID == id, !Task.isCancelled, self.isReady(), let change = self.pending else {
+                return
+            }
             self.pending = nil
             guard change.matches(self.rows()) else { return }
             await self.reload()

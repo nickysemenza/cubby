@@ -50,6 +50,9 @@ struct CalendarPeriodGoldenTests {
         }
         #expect(CalendarDays.plainDate(0) == "1970-01-01")
         #expect(CalendarDays.weekday(0) == 4)
+        #expect(CalendarDays.epochDay("2026--02-31") == nil)
+        #expect(CalendarDays.epochDay("2026-13-01") == nil)
+        #expect(CalendarDays.epochDay("2026-02-31") == nil)
         #expect(CalendarDays.epochDay(year: 2026, month: 13, day: 1) == CalendarDays.epochDay("2027-01-01"))
         #expect(CalendarDays.epochDay(year: 2026, month: 0, day: 1) == CalendarDays.epochDay("2025-12-01"))
     }

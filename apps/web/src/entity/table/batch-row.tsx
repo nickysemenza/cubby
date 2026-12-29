@@ -1,4 +1,5 @@
 import type { Entity } from "@cubby/schemas/entity";
+import { LIST_BATCH_COMMAND_LIMIT } from "@cubby/schemas/pagination";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RowData } from "@tanstack/react-table";
 import { cn } from "cn";
@@ -68,6 +69,7 @@ export function BatchRow<TItem extends RowData>({
       : null;
   const finished = batch.phases.finished ?? 0;
   const active = batch.phases.active ?? 0;
+  const oversized = active > LIST_BATCH_COMMAND_LIMIT;
   const expanded = row.getIsExpanded();
   const lines = rowLineClasses("single");
   const activityColumn = row
@@ -131,6 +133,11 @@ export function BatchRow<TItem extends RowData>({
             {states ? (
               <span className="text-muted-foreground"> · {states}</span>
             ) : null}
+            {oversized && offered.length > 0 ? (
+              <span className="text-muted-foreground">
+                {" · "}Open the member list to act on {active} active records
+              </span>
+            ) : null}
           </span>
         </span>
       );
@@ -165,7 +172,7 @@ export function BatchRow<TItem extends RowData>({
       );
     // One menu like a record row's: an icon per command overflowed the
     // actions column under the activity cell.
-    if (meta?.entityColumnRole === "action" && offered.length > 0)
+    if (meta?.entityColumnRole === "action" && offered.length > 0 && !oversized)
       return (
         <span className="flex justify-end">
           <LazyMoreMenu

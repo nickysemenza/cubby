@@ -293,11 +293,15 @@ struct ReportChoiceAnswersTests {
         answers.choose(batch.rowChoices[0], optionID: "new")
         let afterOne = answers.operationID
         #expect(afterOne != start)
+        answers.choose(batch.rowChoices[0], optionID: "new")
         _ = answers.commitInput(for: form)
         _ = answers.remaining(in: batch.rowChoices)
         #expect(answers.operationID == afterOne)
         answers.write(batch.rowChoices[0], text: "x")
         #expect(answers.operationID != afterOne)
+        let afterWrite = answers.operationID
+        answers.write(batch.rowChoices[0], text: "x \n")
+        #expect(answers.operationID == afterWrite)
     }
 
     @Test("The remaining count is worded the way web words it")

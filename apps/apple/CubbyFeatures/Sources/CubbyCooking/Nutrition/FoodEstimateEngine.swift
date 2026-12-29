@@ -6,6 +6,17 @@ import ImageIO
 import Observation
 import Speech
 
+func nonnegativeFoodNumber(_ text: String) -> Double? {
+    guard let value = Double(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+        value.isFinite, value >= 0
+    else { return nil }
+    return value
+}
+
+func isInvalidFoodNumber(_ text: String) -> Bool {
+    !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && nonnegativeFoodNumber(text) == nil
+}
+
 /// One editable food item produced by on-device photo or voice/text estimation.
 struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
     let id: UUID
@@ -46,14 +57,14 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
         self.included = included
     }
 
-    var calories: Double? { Double(caloriesText.trimmingCharacters(in: .whitespaces)) }
-    var protein: Double? { Double(proteinText.trimmingCharacters(in: .whitespaces)) }
-    var carbs: Double? { Double(carbsText.trimmingCharacters(in: .whitespaces)) }
-    var fat: Double? { Double(fatText.trimmingCharacters(in: .whitespaces)) }
-    var fiber: Double? { Double(fiberText.trimmingCharacters(in: .whitespaces)) }
+    var calories: Double? { nonnegativeFoodNumber(caloriesText) }
+    var protein: Double? { nonnegativeFoodNumber(proteinText) }
+    var carbs: Double? { nonnegativeFoodNumber(carbsText) }
+    var fat: Double? { nonnegativeFoodNumber(fatText) }
+    var fiber: Double? { nonnegativeFoodNumber(fiberText) }
 
     var parsedAmount: (value: Double, unit: String)? {
-        guard let value = Double(amountValueText.trimmingCharacters(in: .whitespaces)), value > 0 else {
+        guard let value = nonnegativeFoodNumber(amountValueText), value > 0 else {
             return nil
         }
         let unit = amountUnit.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,12 +74,19 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
 
     var nutrientsDictionary: [String: Double] {
         var out: [String: Double] = [:]
-        if let calories, calories >= 0 { out["kcal"] = calories }
-        if let protein, protein >= 0 { out["protein"] = protein }
-        if let carbs, carbs >= 0 { out["carbs"] = carbs }
-        if let fat, fat >= 0 { out["fat"] = fat }
-        if let fiber, fiber >= 0 { out["fiber"] = fiber }
+        if let calories { out["kcal"] = calories }
+        if let protein { out["protein"] = protein }
+        if let carbs { out["carbs"] = carbs }
+        if let fat { out["fat"] = fat }
+        if let fiber { out["fiber"] = fiber }
         return out
+    }
+
+    var hasInvalidNumbers: Bool {
+        let nutrients = [caloriesText, proteinText, carbsText, fatText, fiberText]
+        return nutrients.contains(where: isInvalidFoodNumber)
+            || (!amountValueText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && parsedAmount == nil)
     }
 
     var isValid: Bool {
@@ -76,16 +94,19 @@ struct EditableFoodEstimateItem: Identifiable, Hashable, Sendable {
     }
 
     private static func formatWhole(_ value: Double) -> String {
-        "\(Int(max(0, value).rounded()))"
+        guard value.isFinite else { return "" }
+        return plainNumber(max(0, value).rounded())
     }
 
     private static func formatNumber(_ value: Double) -> String {
+        guard value.isFinite else { return "" }
         let clamped = max(0, value)
-        let rounded = (clamped * 10).rounded() / 10
-        if abs(rounded.rounded() - rounded) < 0.05 {
-            return "\(Int(rounded.rounded()))"
-        }
-        return "\(rounded)"
+        let rounded = clamped < Double(Int.max) ? (clamped * 10).rounded() / 10 : clamped
+        return plainNumber(rounded)
+    }
+
+    private static func plainNumber(_ value: Double) -> String {
+        Int(exactly: value).map(String.init) ?? String(value)
     }
 }
 
@@ -273,6 +294,7 @@ enum FoodEstimateEngine {
             let protein = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*protein|protein|p)\b"#)
             let carbs = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*carbs?|carbs?|c)\b"#)
             let fat = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*fat|fat|f)\b"#)
+            let fiber = extractNumber(in: chunk, pattern: #"(\d+(?:\.\d+)?)\s*(?:g\s*)?fiber\b"#)
             let quantity = extractQuantity(in: chunk)
             let cleanedName = stripNumericTokens(from: chunk)
             // Energy follows from the macros only when all three were stated; a missing one is not zero.
@@ -288,6 +310,7 @@ enum FoodEstimateEngine {
                 protein: protein,
                 carbs: carbs,
                 fat: fat,
+                fiber: fiber,
                 note: resolvedKcal == nil ? "Fill in rough macros" : "Parsed from note")
         }
 
@@ -333,6 +356,7 @@ enum FoodEstimateEngine {
             #"\b\d+(?:\.\d+)?\s*(?:g\s*protein|protein|p)\b"#,
             #"\b\d+(?:\.\d+)?\s*(?:g\s*carbs?|carbs?|c)\b"#,
             #"\b\d+(?:\.\d+)?\s*(?:g\s*fat|fat|f)\b"#,
+            #"\b\d+(?:\.\d+)?\s*(?:g\s*)?fiber\b"#,
         ]
         var working = text
         for pattern in patterns {
@@ -381,8 +405,13 @@ final class VoiceDictationController {
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
 
+    private var recordingID: UUID?
+    #if os(iOS)
+        private var activatedAudioSession = false
+    #endif
+
     func toggleRecording() async {
-        if isRecording {
+        if recordingID != nil {
             stop()
         } else {
             await start()
@@ -396,11 +425,20 @@ final class VoiceDictationController {
             return
         }
 
+        stop()
+        statusMessage = nil
+        let id = UUID()
+        recordingID = id
+        defer {
+            if recordingID == id, !isRecording { stop() }
+        }
+
         let speechStatus = await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { status in
                 continuation.resume(returning: status)
             }
         }
+        guard recordingID == id, !Task.isCancelled else { return }
         guard speechStatus == .authorized else {
             statusMessage =
                 "Speech recognition is not authorized. Enable it in Settings or type/dictate directly below."
@@ -409,6 +447,7 @@ final class VoiceDictationController {
 
         #if os(iOS)
             let micGranted = await AVAudioApplication.requestRecordPermission()
+            guard recordingID == id, !Task.isCancelled else { return }
             guard micGranted else {
                 statusMessage =
                     "Microphone access is denied. Enable it in Settings or type/dictate directly below."
@@ -421,14 +460,12 @@ final class VoiceDictationController {
             return
         }
 
-        stop()
-        statusMessage = nil
-
         do {
             #if os(iOS)
                 let session = AVAudioSession.sharedInstance()
                 try session.setCategory(.record, mode: .measurement, options: .duckOthers)
-                try session.setActive(true, options: .notifyOthersOnDeactivation)
+                try session.setActive(true)
+                activatedAudioSession = true
             #endif
 
             let request = SFSpeechAudioBufferRecognitionRequest()
@@ -441,11 +478,12 @@ final class VoiceDictationController {
             // MainActor isolation on the realtime CoreAudio thread.
             try Self.installTap(on: inputNode, format: format, request: request)
 
+            audioEngine = engine
+            recognitionRequest = request
             engine.prepare()
             try engine.start()
 
-            audioEngine = engine
-            recognitionRequest = request
+            transcript = ""
             isRecording = true
 
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
@@ -454,7 +492,7 @@ final class VoiceDictationController {
                 // device-error-ok: speech recognition
                 let errMessage = error?.localizedDescription
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.recordingID == id else { return }
                     if let text, !text.isEmpty {
                         self.transcript = text
                     }
@@ -474,6 +512,7 @@ final class VoiceDictationController {
     }
 
     func stop() {
+        recordingID = nil
         audioEngine?.stop()
         audioEngine?.inputNode.removeTap(onBus: 0)
         recognitionRequest?.endAudio()
@@ -482,6 +521,17 @@ final class VoiceDictationController {
         recognitionRequest = nil
         recognitionTask = nil
         isRecording = false
+        #if os(iOS)
+            if activatedAudioSession {
+                activatedAudioSession = false
+                do {
+                    try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                } catch {
+                    // device-error-ok: audio session cleanup
+                    statusMessage = error.localizedDescription
+                }
+            }
+        #endif
     }
 
     private nonisolated static func installTap(

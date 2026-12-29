@@ -1,3 +1,5 @@
+import { readResponseWithLimit } from "~/server/external-fetch";
+
 const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 const MAX_DECODED_PNG_BYTES = 64 * 1024 * 1024;
 
@@ -150,7 +152,10 @@ export async function hasMeaningfulPngTransparency(
   const stream = new Blob([Uint8Array.from(compressed).buffer])
     .stream()
     .pipeThrough(new DecompressionStream("deflate"));
-  const decoded = new Uint8Array(await new Response(stream).arrayBuffer());
+  const decoded = await readResponseWithLimit(
+    new Response(stream),
+    expectedBytes,
+  );
   if (decoded.length !== expectedBytes)
     throw new Error("Transparent derivative PNG data is malformed");
   return scanTransparency(decoded, width, height);

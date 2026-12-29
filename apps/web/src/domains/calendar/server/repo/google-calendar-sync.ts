@@ -8,6 +8,7 @@ import type {
   UpdateGoogleCalendarInput,
 } from "@cubby/schemas/calendar";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
+import { TZDate } from "@date-fns/tz";
 import {
   and,
   eq,
@@ -53,6 +54,7 @@ import {
   type ExpansionWindow,
   expandCalendarEvents,
   materializedHorizon,
+  resolveTimeZone,
 } from "./google-calendar-recurrence";
 
 /**
@@ -97,6 +99,7 @@ export function googleEventRow(
   event: GoogleCalendarApiEvent,
   sourceId: string,
   generation: number,
+  calendarTimeZone?: string | null,
 ): EventRow {
   const start = event.start ?? {};
   const end = event.end ?? {};
@@ -107,6 +110,27 @@ export function googleEventRow(
     if (!value) return null;
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? null : date;
+  };
+  const eventInstant = (value: string | undefined, timeZone?: string) => {
+    const local =
+      value &&
+      /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?$/.exec(
+        value,
+      );
+    if (!local) return toDate(value);
+    const [, year, month, day, hour, minute, second, fraction = ""] = local;
+    return new Date(
+      new TZDate(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        Number(hour),
+        Number(minute),
+        Number(second),
+        Number(fraction.padEnd(3, "0").slice(0, 3)),
+        resolveTimeZone(timeZone, calendarTimeZone),
+      ).getTime(),
+    );
   };
   return {
     sourceId,
@@ -126,14 +150,17 @@ export function googleEventRow(
     allDay,
     startDate: start.date ?? null,
     endDateExclusive: end.date ?? null,
-    startAt: toDate(start.dateTime),
-    endAt: toDate(end.dateTime),
+    startAt: eventInstant(start.dateTime, start.timeZone),
+    endAt: eventInstant(end.dateTime, end.timeZone),
     startTimeZone,
     endTimeZone: end.timeZone ?? null,
     recurrence: event.recurrence?.length ? event.recurrence : null,
     recurringEventId: event.recurringEventId ?? null,
     originalStartDate: event.originalStartTime?.date ?? null,
-    originalStartAt: toDate(event.originalStartTime?.dateTime),
+    originalStartAt: eventInstant(
+      event.originalStartTime?.dateTime,
+      event.originalStartTime?.timeZone,
+    ),
     updatedAt: new Date(),
   };
 }
@@ -318,13 +345,11 @@ async function fencedUpdate(
 
 // --- Per-source sync ----------------------------------------------------------
 
-type SourceSyncOutcome = {
+type SyncProgress = {
   eventsUpserted: number;
   eventsDeleted: number;
   /** Published a new generation or a changed incremental page. */
   changed: boolean;
-  /** Stopped at the time budget with a page token saved. */
-  partial: boolean;
 };
 
 async function fullImport(
@@ -333,7 +358,8 @@ async function fullImport(
   source: Source,
   sync: SyncRow & { leaseId: string },
   options: { deadline: number; horizon: ExpansionWindow },
-): Promise<SourceSyncOutcome> {
+  progress: SyncProgress,
+): Promise<boolean> {
   const { deadline, horizon } = options;
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
   const resuming =
@@ -370,7 +396,6 @@ async function fullImport(
     });
   }
   let pageToken = resuming ? sync.pageToken : null;
-  let upserted = 0;
   let calendarZone = source.timeZone;
   for (;;) {
     const page = await client.listEventsPage(source.remoteCalendarId, {
@@ -378,22 +403,16 @@ async function fullImport(
     });
     calendarZone = page.timeZone ?? calendarZone;
     const rows = page.events.map((event) =>
-      googleEventRow(event, source.id, generation),
+      googleEventRow(event, source.id, generation, calendarZone),
     );
-    upserted += rows.length;
     if (page.nextPageToken) {
       pageToken = page.nextPageToken;
       await withTransactionDatabase(db, async (tx) => {
         await upsertEvents(tx, rows);
         await fencedUpdate(tx, lease, { pageToken });
       });
-      if (Date.now() > deadline)
-        return {
-          eventsUpserted: upserted,
-          eventsDeleted: 0,
-          changed: false,
-          partial: true,
-        };
+      progress.eventsUpserted += rows.length;
+      if (Date.now() > deadline) return true;
       continue;
     }
     // Last page: stage occurrences, then publish the generation atomically.
@@ -442,12 +461,9 @@ async function fullImport(
           .set({ timeZone: calendarZone, updatedAt: now })
           .where(eq(googleCalendarSource.id, source.id));
     });
-    return {
-      eventsUpserted: upserted,
-      eventsDeleted: 0,
-      changed: true,
-      partial: false,
-    };
+    progress.eventsUpserted += rows.length;
+    progress.changed = true;
+    return false;
   }
 }
 
@@ -457,7 +473,8 @@ async function incrementalSync(
   source: Source,
   sync: SyncRow & { leaseId: string; syncToken: string },
   options: { deadline: number; horizon: ExpansionWindow },
-): Promise<SourceSyncOutcome> {
+  progress: SyncProgress,
+): Promise<boolean> {
   const { deadline, horizon } = options;
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
   const generation = sync.activeGeneration;
@@ -478,15 +495,14 @@ async function incrementalSync(
         }
       : null;
   let pageToken = sync.mode === "incremental" ? sync.pageToken : null;
-  let upserted = 0;
-  let deleted = 0;
-  let changed = false;
+  let calendarZone = source.timeZone;
   for (;;) {
     const page = await client.listEventsPage(source.remoteCalendarId, {
       syncToken: sync.syncToken,
       pageToken,
     });
-    const zone = page.timeZone ?? source.timeZone;
+    const zone = page.timeZone ?? calendarZone;
+    const zoneChanged = zone !== calendarZone;
     const keep: EventRow[] = [];
     const drop: string[] = [];
     const masters = new Set<string>();
@@ -495,14 +511,16 @@ async function incrementalSync(
       // A cancelled exception keeps its row: it suppresses its master's slot.
       if (event.status === "cancelled" && !event.recurringEventId)
         drop.push(event.id);
-      else keep.push(googleEventRow(event, source.id, generation));
+      else keep.push(googleEventRow(event, source.id, generation, zone));
     }
-    upserted += keep.length;
-    deleted += drop.length;
-    if (page.events.length) changed = true;
     const last = !page.nextPageToken;
-    const rebuild = last && rematerializeAll;
-    if (rebuild) changed = true;
+    const horizonChanged = last && rematerializeAll;
+    const rebuildHorizon = horizonChanged
+      ? horizon
+      : zoneChanged
+        ? pageHorizon
+        : null;
+    const pageChanged = !!page.events.length || zoneChanged || horizonChanged;
     await withTransactionDatabase(db, async (tx) => {
       await upsertEvents(tx, keep);
       if (drop.length) {
@@ -520,7 +538,7 @@ async function incrementalSync(
             ),
           );
       }
-      if (rebuild) {
+      if (rebuildHorizon) {
         await getDb(tx)
           .delete(googleCalendarOccurrence)
           .where(
@@ -535,7 +553,7 @@ async function incrementalSync(
           generation,
           await readEventRecords(tx, source.id, generation),
           zone,
-          horizon,
+          rebuildHorizon,
         );
       } else if (masters.size && pageHorizon) {
         const ids = [...masters];
@@ -575,13 +593,13 @@ async function incrementalSync(
               syncToken: page.nextSyncToken ?? sync.syncToken,
               pageToken: null,
               mode: "idle",
-              ...(rebuild
+              ...(horizonChanged
                 ? {
                     materializedStartDate: horizon.startDate,
                     materializedEndDateExclusive: horizon.endDateExclusive,
                   }
                 : {}),
-              ...(changed
+              ...(pageChanged
                 ? { revision: sql`${googleCalendarSync.revision} + 1` }
                 : {}),
               lastSuccessAt: now,
@@ -594,27 +612,24 @@ async function incrementalSync(
           : {
               mode: "incremental",
               pageToken: page.nextPageToken,
-              ...(page.events.length
+              ...(pageChanged
                 ? { revision: sql`${googleCalendarSync.revision} + 1` }
                 : {}),
             },
       );
+      if (zoneChanged)
+        await getDb(tx)
+          .update(googleCalendarSource)
+          .set({ timeZone: zone, updatedAt: now })
+          .where(eq(googleCalendarSource.id, source.id));
     });
-    if (last)
-      return {
-        eventsUpserted: upserted,
-        eventsDeleted: deleted,
-        changed,
-        partial: false,
-      };
+    progress.eventsUpserted += keep.length;
+    progress.eventsDeleted += drop.length;
+    progress.changed ||= pageChanged;
+    calendarZone = zone;
+    if (last) return false;
     pageToken = page.nextPageToken;
-    if (Date.now() > deadline)
-      return {
-        eventsUpserted: upserted,
-        eventsDeleted: deleted,
-        changed,
-        partial: true,
-      };
+    if (Date.now() > deadline) return true;
   }
 }
 
@@ -636,9 +651,10 @@ async function syncOneSource(
   source: Source,
   sync: SyncRow & { leaseId: string },
   options: { full: boolean; deadline: number; horizon: ExpansionWindow },
-): Promise<SourceSyncOutcome> {
+  progress: SyncProgress,
+): Promise<boolean> {
   const lease = { sourceId: source.id, leaseId: sync.leaseId };
-  if (options.full && sync.syncToken) {
+  if (options.full && (sync.syncToken || sync.pageToken)) {
     await resetForFullImport(db, lease);
     sync = { ...sync, syncToken: null, pageToken: null, mode: "idle" };
   }
@@ -650,15 +666,22 @@ async function syncOneSource(
         source,
         { ...sync, syncToken: sync.syncToken },
         options,
+        progress,
       );
     } catch (error) {
       if (!(error instanceof GoogleCalendarSyncExpiredError)) throw error;
+      // A previous incremental page may have published a new source timezone.
+      const [current] = await getDb(db)
+        .select({ timeZone: googleCalendarSource.timeZone })
+        .from(googleCalendarSource)
+        .where(eq(googleCalendarSource.id, source.id));
+      if (current) source = { ...source, timeZone: current.timeZone };
       log.info("google_calendar_sync_token_expired", { sourceId: source.id });
       await resetForFullImport(db, lease);
       sync = { ...sync, syncToken: null, pageToken: null, mode: "idle" };
     }
   }
-  return fullImport(db, client, source, sync, options);
+  return fullImport(db, client, source, sync, options, progress);
 }
 
 // --- Sync entry point ---------------------------------------------------------
@@ -853,11 +876,25 @@ export async function syncGoogleCalendars(
       sourceId: source.id,
       trigger: options.trigger,
       status,
-      ...counts,
+      eventsUpserted: counts.eventsUpserted,
+      eventsDeleted: counts.eventsDeleted,
       durationMs: Date.now() - started,
       errorCode: error?.code ?? null,
       errorMessage: error?.message ?? null,
     });
+    const progress: SyncProgress = {
+      eventsUpserted: 0,
+      eventsDeleted: 0,
+      changed: false,
+    };
+    const saveReceipt = (receipt: ReceiptInput) =>
+      writeReceipt(db, receipt).catch((error: unknown) => {
+        log.error("google_calendar_receipt_write_failed", {
+          sourceId: source.id,
+          status: receipt.status,
+          code: safeGoogleCalendarError(error).code,
+        });
+      });
     try {
       const authFailure = authFailures.get(accountId);
       if (authFailure) throw authFailure;
@@ -870,31 +907,34 @@ export async function syncGoogleCalendars(
         clients.set(accountId, clientPromise);
       }
       const client = await clientPromise;
-      const outcome = await syncOneSource(
+      const [current] = await getDb(db)
+        .select()
+        .from(googleCalendarSource)
+        .where(eq(googleCalendarSource.id, source.id));
+      const partial = await syncOneSource(
         db,
         client,
-        source,
+        current ?? source,
         { ...claimed, leaseId: claimed.leaseId },
         { full: options.full === true, deadline, horizon },
+        progress,
       );
       await releaseLease(db, lease);
-      changed ||= outcome.changed;
-      const done = receipt("ok", outcome, null);
-      await writeReceipt(db, done);
+      await saveReceipt(receipt("ok", progress, null));
       results.push({
         sourceId: source.id,
         status: "ok",
-        eventsUpserted: outcome.eventsUpserted,
-        eventsDeleted: outcome.eventsDeleted,
-        errorCode: outcome.partial ? "partial" : null,
+        eventsUpserted: progress.eventsUpserted,
+        eventsDeleted: progress.eventsDeleted,
+        errorCode: partial ? "partial" : null,
         errorMessage: null,
       });
       log.info("google_calendar_source_synced", {
         sourceId: source.id,
         trigger: options.trigger,
-        upserted: outcome.eventsUpserted,
-        deleted: outcome.eventsDeleted,
-        partial: outcome.partial,
+        upserted: progress.eventsUpserted,
+        deleted: progress.eventsDeleted,
+        partial: partial,
       });
     } catch (error) {
       if (error instanceof GoogleCalendarAuthError)
@@ -913,15 +953,12 @@ export async function syncGoogleCalendars(
         });
         return safeGoogleCalendarError(error);
       });
-      await writeReceipt(
-        db,
-        receipt(status, { eventsUpserted: 0, eventsDeleted: 0 }, failure),
-      ).catch(() => undefined);
+      await saveReceipt(receipt(status, progress, failure));
       results.push({
         sourceId: source.id,
         status,
-        eventsUpserted: 0,
-        eventsDeleted: 0,
+        eventsUpserted: progress.eventsUpserted,
+        eventsDeleted: progress.eventsDeleted,
         errorCode: failure.code,
         errorMessage: failure.message,
       });
@@ -931,6 +968,7 @@ export async function syncGoogleCalendars(
         code: failure.code,
       });
     }
+    changed ||= progress.changed;
   }
   return { results, synced, changed };
 }
@@ -1161,7 +1199,8 @@ export async function discoverGoogleCalendars(
               kind: calendar.kind,
               name: calendar.name,
               backgroundColor: sql`coalesce(nullif(${calendar.backgroundColor}, ''), ${googleCalendarSource.backgroundColor})`,
-              timeZone: calendar.timeZone,
+              // Events sync owns the stored timezone once the source exists,
+              // so changing it and rebuilding occurrences happen together.
               accessRole: calendar.accessRole,
               primary: calendar.primary,
               isCubbySubscription: calendar.isCubbySubscription,

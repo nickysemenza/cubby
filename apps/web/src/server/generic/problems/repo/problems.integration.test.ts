@@ -16,6 +16,7 @@ import {
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { financialTransaction, ingredient } from "~/server/db/schema";
+import { pruneUnusedIngredientAliasesBatch } from "~/server/generic/problems/service/problems.service";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { requireActor } from "~/server/http/request-context";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
@@ -188,6 +189,43 @@ describe("Problems maintenance coordinator", () => {
         auth: { userId: ctx.actor.userId },
       }),
     );
+
+  it("prunes exactly the selected duplicate occurrences and is safe to replay", async () => {
+    const name = "Synthetic shallot";
+    const retained = "Pickled shallot";
+    const aliases = [retained, "pickled shallot", retained];
+    const fixture = await createIngredientFixture(ctx.db, { name }, ctx.actor);
+    const query = getDb(ctx.db);
+    await query
+      .update(ingredient)
+      .set({ aliases })
+      .where(eq(ingredient.id, fixture.entityId));
+    const [row] = await query
+      .select({ shortcode: ingredient.shortcode })
+      .from(ingredient)
+      .where(eq(ingredient.id, fixture.entityId));
+    const selection = [
+      {
+        id: parseShortcodeFor("ingredient", row!.shortcode),
+        name,
+        aliases,
+        unusedAliases: ["pickled shallot", retained],
+      },
+    ];
+
+    await expect(
+      pruneUnusedIngredientAliasesBatch(ctx.db, selection),
+    ).resolves.toEqual({ pruned: 2 });
+    await expect(
+      pruneUnusedIngredientAliasesBatch(ctx.db, selection),
+    ).resolves.toEqual({ pruned: 0 });
+    expect(
+      await query
+        .select({ aliases: ingredient.aliases })
+        .from(ingredient)
+        .where(eq(ingredient.id, fixture.entityId)),
+    ).toEqual([{ aliases: [retained] }]);
+  });
 
   it("rolls back the entire prune batch when a later ingredient write fails", async () => {
     for (const name of ["Atomic first", "Atomic second"]) {

@@ -1,0 +1,49 @@
+{
+  "type": "diff",
+  "version": "10",
+  "dialect": "postgres",
+  "id": "8b4e53fd-b70f-44d1-8a06-c5ca309cc065",
+  "prevIds": [
+    "315912d0-28e7-45dd-be26-2cdbcb161ed2"
+  ],
+  "footprints": [
+    {
+      "statementType": "recreate_index",
+      "statementTarget": [
+        "index",
+        "public",
+        "Email",
+        "Email_sender_address_idx"
+      ],
+      "writes": [
+        "s|idx|public.Email_sender_address_idx",
+        "n|idx|public.Email_sender_address_idx",
+        "e|idx|public.Email_sender_address_idx",
+        "n|rel|public.Email_sender_address_idx"
+      ],
+      "reads": [
+        "n|tbl|public.Email",
+        "n|sch|public"
+      ],
+      "sharedWrites": [],
+      "sqlHash": "47b7fd23138eb6b2"
+    }
+  ],
+  "deltas": [
+    {
+      "op": "alter",
+      "key": "indexes\u0000[\"public\",\"Email_sender_address_idx\"]",
+      "set": {
+        "columns": [
+          {
+            "value": "lower(substring(\"sender\" from '^(?:(?:(?:[^<>()\"\\\\,;:@]|\"(?:[^\"\\\\\\r\\n]|\\\\[^\\r\\n])*\"|\\((?:[^()\\\\\\r\\n]|\\\\[^\\r\\n])*\\))*|[ \\t\\r\\n]*<[^ \\t\\r\\n<>()\",;:@]+@[^ \\t\\r\\n<>()\",;:@]+>[ \\t\\r\\n]+)<(?=[^<>]*>[ \\t\\r\\n]*$)|(?=[^<>]*$))[ \\t\\r\\n]*([^ \\t\\r\\n<>()\",;:@]+@[^ \\t\\r\\n<>()\",;:@]+)[ \\t\\r\\n]*>?[ \\t\\r\\n]*$'))",
+            "isExpression": true,
+            "asc": true,
+            "nullsFirst": false,
+            "opclass": null
+          }
+        ]
+      }
+    }
+  ]
+}

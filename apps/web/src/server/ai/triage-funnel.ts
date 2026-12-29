@@ -254,6 +254,8 @@ export async function runAiTriageFunnel<TItem, TResult>(
     concurrency?: number;
     /** Slots shared with sibling funnels; bounds their combined calls. */
     limiter?: TriageCallLimiter;
+    /** One provider stop shared by the funnels warming a page. */
+    funding?: { stop: WorkDeferredError | null };
   },
   ports: TriageFunnelPorts = databasePorts(db, {
     operation: input.operation ?? input.feature.feature,
@@ -290,7 +292,7 @@ export async function runAiTriageFunnel<TItem, TResult>(
       answers.set(key, { result: null, source: "dry_run" });
   } else {
     const reserved = reservationFor(spent);
-    const funding: { stop: WorkDeferredError | null } = { stop: null };
+    const funding = input.funding ?? { stop: null };
     const ask = async ({ key, hash }: { key: string; hash: string }) => {
       if (
         spent.value + reserved.value + ESTIMATED_TRIAGE_CALL_COST_MICROS >
@@ -302,7 +304,20 @@ export async function runAiTriageFunnel<TItem, TResult>(
       reserved.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
       paidCalls += 1;
       try {
-        const called = await ports.call(feature, key);
+        let called;
+        try {
+          called = await ports.call(feature, key);
+        } catch (error) {
+          // A funding refusal pauses the drain without booking a charge.
+          if (error instanceof WorkDeferredError) {
+            funding.stop ??= error;
+            return;
+          }
+          spent.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
+          throw error;
+        } finally {
+          reserved.value -= ESTIMATED_TRIAGE_CALL_COST_MICROS;
+        }
         spent.value += called.costMicros;
         await ports.writeAnswer({
           inputHash: hash,
@@ -316,19 +331,11 @@ export async function runAiTriageFunnel<TItem, TResult>(
         });
         answers.set(key, { result: called.value, source: "model" });
       } catch (error) {
-        // A funding stop pauses the whole drain; one unusable answer holds only its key.
-        if (error instanceof WorkDeferredError) {
-          funding.stop ??= error;
-          return;
-        }
-        spent.value += ESTIMATED_TRIAGE_CALL_COST_MICROS;
         answers.set(key, {
           result: null,
           source: "failed",
           error: getErrorMessage(error),
         });
-      } finally {
-        reserved.value -= ESTIMATED_TRIAGE_CALL_COST_MICROS;
       }
     };
     const concurrency = Math.max(
@@ -338,7 +345,7 @@ export async function runAiTriageFunnel<TItem, TResult>(
     const limiter = input.limiter ?? createTriageCallLimiter(concurrency);
     let next = 0;
     // Each worker queues one key at a time; a key still waiting for its slot
-    // when this funnel's funding stop lands never launches.
+    // when the funding stop lands never launches.
     const worker = async () => {
       while (!funding.stop && next < uncached.length) {
         const entry = uncached[next++]!;
@@ -487,6 +494,7 @@ export async function warmTriageQuestions(
   const limiter = createTriageCallLimiter(
     budget.concurrency ?? DEFAULT_TRIAGE_CONCURRENCY,
   );
+  const funding = { stop: null };
   const settled = await Promise.allSettled(
     questions.map(async ({ feature, subjects }) => {
       if (!subjects.length) return;
@@ -500,6 +508,7 @@ export async function warmTriageQuestions(
           spentCostMicros: budget.spentCostMicros,
           runId: budget.runId,
           limiter,
+          funding,
         },
         ports,
       );

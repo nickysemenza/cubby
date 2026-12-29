@@ -16,7 +16,7 @@ import type {
   purchaseSplitCheckOut,
 } from "@cubby/schemas/purchase";
 import { rawExpenseListItemOut } from "@cubby/schemas/work-raw-read";
-import { and, count, eq, inArray } from "drizzle-orm";
+import { and, count, eq, inArray, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { readExpense } from "~/domains/expense/server/repo/crud";
@@ -136,10 +136,19 @@ export async function listLinkExpenseCandidates(
 ): Promise<CandidatesOut> {
   const target = await readPurchase(db, input.purchaseId);
   if (!target) throw createAppError("PURCHASE_NOT_FOUND", "Purchase not found");
-  const page = await expenseScaffold.read(db, {
+  const targetId = await resolveOrThrow(db, "purchase", input.purchaseId);
+  const request: Parameters<typeof expenseScaffold.read>[1] = {
     filters: expenseFiltersForScope(input.scope, target.vendorId, input.search),
     sorts: [{ orderBy: "date", direction: "desc" }],
     pagination: { pageIndex: 0, pageSize: LINK_CANDIDATE_LIMIT },
+  };
+  const context = await expenseScaffold.context(db, request);
+  const page = await expenseScaffold.read(db, request, {
+    context,
+    where: and(
+      expenseScaffold.plan(request.filters, { context }).where,
+      sql`${expense.purchaseId} IS DISTINCT FROM ${targetId}::uuid`,
+    ),
   });
   const composed = composeLinkExpenseCandidates(
     input.purchaseId,

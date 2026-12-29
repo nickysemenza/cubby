@@ -52,6 +52,9 @@ struct UpdaterState: Codable {
     var latestKnownRelease: String?
     var stagedVersion: String?
     var stagedSource: String?
+    // Optional for state files written by earlier updater versions.
+    var installRevision: UUID?
+    var metadataRevision: UUID?
 }
 
 struct NativeRequest: Codable {
@@ -210,8 +213,13 @@ func statusResponse(_ state: UpdaterState, status: String, message: String? = ni
 
 // MARK: - Core Operations
 
-func fetchAndStageRelease(force: Bool) throws -> NativeResponse {
+func fetchRelease(
+    reset: Bool,
+    downloadRelease: (String, URL) throws -> Void = download
+) throws -> NativeResponse {
     let fm = FileManager.default
+    // Downloads leave the lock free for other checks, local stages and activation.
+    let start = try withUpdateLock { readStateLocked() }
     let tmpBase = UpdaterConfig.supportDir.appendingPathComponent("tmp-\(UUID().uuidString)", isDirectory: true)
     try fm.createDirectory(at: tmpBase, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: tmpBase) }
@@ -220,40 +228,46 @@ func fetchAndStageRelease(force: Bool) throws -> NativeResponse {
     // GitHub can cache a redirect to the previous asset after latest.json is replaced.
     // Refresh the moving pointer only. Archives are addressed by their SHA-256.
     let checkTime = Int(Date().timeIntervalSince1970)
-    try download(url: "\(UpdaterConfig.releaseBaseURL)/latest.json?check=\(checkTime)", to: metaURL)
+    try downloadRelease("\(UpdaterConfig.releaseBaseURL)/latest.json?check=\(checkTime)", metaURL)
     let release = try JSONDecoder().decode(ReleasePayload.self, from: Data(contentsOf: metaURL))
     guard parseChromeVersion(release.version) != nil else {
         throw UpdaterError(message: "Invalid release version: \(release.version)")
     }
 
-    let checkResult: (download: Bool, response: NativeResponse?) = try withUpdateLock {
+    let early: NativeResponse? = try withUpdateLock {
         var state = readStateLocked()
-        state.latestKnownRelease = release.version
+        try requireInstallRevision(start.installRevision, in: state)
+        // A slower check must not lower a release version observed while it was downloading.
+        if state.metadataRevision == start.metadataRevision ||
+            compareVersions(release.version, state.latestKnownRelease ?? "0.0.0.0") > 0
+        {
+            state.latestKnownRelease = release.version
+            state.metadataRevision = UUID()
+            try writeStateLocked(state)
+        }
 
-        if !force {
+        if !reset {
             let floor = state.source == "dev"
                 ? state.releaseFloor
                 : maxVersion([state.installedVersion, state.releaseFloor])
             if floor != "0.0.0.0", compareVersions(release.version, floor) <= 0 {
-                try writeStateLocked(state)
-                return (false, statusResponse(state, status: state.source == "dev" ? "held_local" : "up_to_date"))
+                return statusResponse(state, status: state.source == "dev" ? "held_local" : "up_to_date")
             }
             if state.stagedSource == "release",
-               state.stagedVersion == release.version,
-               (try? validateExtensionDir(UpdaterConfig.stagingDir, expectedVersion: release.version)) != nil
+               let stagedVersion = state.stagedVersion,
+               compareVersions(stagedVersion, release.version) >= 0,
+               (try? validateExtensionDir(UpdaterConfig.stagingDir, expectedVersion: stagedVersion)) != nil
             {
-                try writeStateLocked(state)
-                return (false, statusResponse(state, status: "staged"))
+                return statusResponse(state, status: "staged")
             }
         }
-        try writeStateLocked(state)
-        return (true, nil)
+        return nil
     }
-    if let early = checkResult.response { return early }
+    if let early { return early }
 
     let zipURL = tmpBase.appendingPathComponent(release.assetName)
     let extractDir = tmpBase.appendingPathComponent("extracted", isDirectory: true)
-    try download(url: "\(UpdaterConfig.releaseBaseURL)/\(release.assetName)", to: zipURL)
+    try downloadRelease("\(UpdaterConfig.releaseBaseURL)/\(release.assetName)", zipURL)
 
     let archiveBytes = try Data(contentsOf: zipURL)
     guard archiveBytes.count == release.size, sha256Hex(archiveBytes) == release.sha256 else {
@@ -265,17 +279,60 @@ func fetchAndStageRelease(force: Bool) throws -> NativeResponse {
 
     return try withUpdateLock {
         var state = readStateLocked()
-        try? fm.removeItem(at: UpdaterConfig.stagingDir)
-        try fm.moveItem(at: extractDir, to: UpdaterConfig.stagingDir)
+        try requireInstallRevision(start.installRevision, in: state)
+        state.installRevision = UUID()
+        if reset {
+            state.source = "release"
+            state.installedVersion = version
+            state.releaseFloor = version
+            state.stagedVersion = nil
+            state.stagedSource = nil
+            try replaceDirectoryLocked(UpdaterConfig.extensionDir, with: extractDir, saving: state)
+            try? fm.removeItem(at: UpdaterConfig.stagingDir)
+            return statusResponse(state, status: "activated")
+        }
         state.stagedVersion = version
         state.stagedSource = "release"
-        state.latestKnownRelease = version
-        try writeStateLocked(state)
+        try replaceDirectoryLocked(UpdaterConfig.stagingDir, with: extractDir, saving: state)
         return statusResponse(state, status: "staged")
     }
 }
 
-func activateStagedLocked(force: Bool) throws -> NativeResponse {
+func requireInstallRevision(_ revision: UUID?, in state: UpdaterState) throws {
+    guard state.installRevision == revision else {
+        throw UpdaterError(message: "An update changed while checking for a release. Retry to use the current state.")
+    }
+}
+
+func replaceDirectoryLocked(_ destination: URL, with incoming: URL, saving state: UpdaterState) throws {
+    let fm = FileManager.default
+    let replacing = fm.fileExists(atPath: destination.path)
+    func swapDirectories() throws {
+        let rc = renameatx_np(AT_FDCWD, incoming.path, AT_FDCWD, destination.path, UInt32(RENAME_SWAP))
+        guard rc == 0 else {
+            throw UpdaterError(message: "Atomic directory swap failed (errno \(errno)).")
+        }
+    }
+    if replacing {
+        try swapDirectories()
+    } else {
+        try fm.moveItem(at: incoming, to: destination)
+    }
+    do {
+        try writeStateLocked(state)
+    } catch {
+        // Restore the previous contents if the state file could not be committed.
+        if replacing {
+            try swapDirectories()
+        } else {
+            try fm.moveItem(at: destination, to: incoming)
+        }
+        throw error
+    }
+    if replacing { try? fm.removeItem(at: incoming) }
+}
+
+func activateStagedLocked() throws -> NativeResponse {
     let fm = FileManager.default
     var state = readStateLocked()
     guard let stagedVer = state.stagedVersion,
@@ -289,32 +346,19 @@ func activateStagedLocked(force: Bool) throws -> NativeResponse {
     }
 
     let version = try validateExtensionDir(UpdaterConfig.stagingDir, expectedVersion: stagedVer)
-    if fm.fileExists(atPath: UpdaterConfig.extensionDir.path) {
-        let rc = renameatx_np(
-            AT_FDCWD, UpdaterConfig.stagingDir.path,
-            AT_FDCWD, UpdaterConfig.extensionDir.path,
-            UInt32(RENAME_SWAP)
-        )
-        guard rc == 0 else {
-            throw UpdaterError(message: "Atomic directory swap failed (errno \(errno)).")
-        }
-        try? fm.removeItem(at: UpdaterConfig.stagingDir)
-    } else {
-        try fm.moveItem(at: UpdaterConfig.stagingDir, to: UpdaterConfig.extensionDir)
-    }
-
     state.source = stagedSource
     state.installedVersion = version
     state.releaseFloor = stagedSource == "release"
-        ? (force ? version : maxVersion([state.releaseFloor, version]))
+        ? maxVersion([state.releaseFloor, version])
         : maxVersion([state.releaseFloor, version, state.latestKnownRelease ?? "0.0.0.0"])
     state.stagedVersion = nil
     state.stagedSource = nil
-    try writeStateLocked(state)
+    state.installRevision = UUID()
+    try replaceDirectoryLocked(UpdaterConfig.extensionDir, with: UpdaterConfig.stagingDir, saving: state)
     return statusResponse(state, status: "activated")
 }
 
-func stageLocalDirectory(_ dirPath: String) throws -> NativeResponse {
+func stageLocalDirectory(_ dirPath: String, activate: Bool = false) throws -> NativeResponse {
     let fm = FileManager.default
     let srcURL = URL(fileURLWithPath: dirPath, isDirectory: true)
     let version = try validateExtensionDir(srcURL)
@@ -324,8 +368,6 @@ func stageLocalDirectory(_ dirPath: String) throws -> NativeResponse {
         let tmpCopy = UpdaterConfig.supportDir.appendingPathComponent("tmp-dev-\(UUID().uuidString)", isDirectory: true)
         defer { try? fm.removeItem(at: tmpCopy) }
         try fm.copyItem(at: srcURL, to: tmpCopy)
-        try? fm.removeItem(at: UpdaterConfig.stagingDir)
-        try fm.moveItem(at: tmpCopy, to: UpdaterConfig.stagingDir)
 
         state.releaseFloor = maxVersion([
             state.releaseFloor,
@@ -335,7 +377,9 @@ func stageLocalDirectory(_ dirPath: String) throws -> NativeResponse {
         ])
         state.stagedVersion = version
         state.stagedSource = "dev"
-        try writeStateLocked(state)
+        state.installRevision = UUID()
+        try replaceDirectoryLocked(UpdaterConfig.stagingDir, with: tmpCopy, saving: state)
+        if activate { return try activateStagedLocked() }
         return statusResponse(state, status: "staged")
     }
 }
@@ -346,13 +390,11 @@ func handleCommand(_ cmd: String) -> NativeResponse {
         case "status":
             return try withUpdateLock { statusResponse(readStateLocked(), status: "ok") }
         case "check":
-            return try fetchAndStageRelease(force: false)
+            return try fetchRelease(reset: false)
         case "activate":
-            return try withUpdateLock { try activateStagedLocked(force: false) }
+            return try withUpdateLock { try activateStagedLocked() }
         case "reset_to_release":
-            let staged = try fetchAndStageRelease(force: true)
-            guard staged.ok else { return staged }
-            return try withUpdateLock { try activateStagedLocked(force: true) }
+            return try fetchRelease(reset: true)
         default:
             return NativeResponse(ok: false, message: "Unknown command: \(cmd)")
         }
@@ -417,11 +459,7 @@ if args.contains("--native-host") || args.contains(where: { $0.hasPrefix("chrome
     runNativeMessagingHost()
 } else if let idx = args.firstIndex(of: "--stage-local"), idx + 1 < args.count {
     do {
-        let res = try stageLocalDirectory(args[idx + 1])
-        if args.contains("--activate") {
-            printResponseAndExit(try withUpdateLock { try activateStagedLocked(force: false) })
-        }
-        printResponseAndExit(res)
+        printResponseAndExit(try stageLocalDirectory(args[idx + 1], activate: args.contains("--activate")))
     } catch {
         printResponseAndExit(NativeResponse(ok: false, message: error.localizedDescription))
     }

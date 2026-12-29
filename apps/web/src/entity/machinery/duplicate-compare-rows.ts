@@ -138,6 +138,9 @@ const normText = (value: string | null | undefined): string | null => {
 const normKey = (value: string): string =>
   value.trim().replace(/\s+/gu, " ").toLowerCase();
 
+const stringSetKey = (values: readonly string[]) =>
+  JSON.stringify([...new Set(values.map(normKey))].sort());
+
 function textCell(
   value: string | null | undefined,
   options?: { mono?: boolean },
@@ -399,7 +402,7 @@ export function buildPurchaseCompareRows(
           .map((cat) => cat.name.trim())
           .filter(Boolean);
         if (names.length === 0) return emptyCell();
-        const canonical = [...new Set(names.map(normKey))].sort().join("|");
+        const canonical = stringSetKey(names);
         return {
           cell: { kind: "text", text: names.join(", ") },
           canonical,
@@ -868,9 +871,7 @@ export function buildVendorCompareRows(
       "Aliases",
       map((record) => {
         if (!record.aliases.length) return emptyCell();
-        const canonical = [...new Set(record.aliases.map(normKey))]
-          .sort()
-          .join("|");
+        const canonical = stringSetKey(record.aliases);
         return {
           cell: { kind: "text", text: record.aliases.join(", ") },
           canonical,
@@ -883,7 +884,7 @@ export function buildVendorCompareRows(
       map((record) => {
         const labels = fieldValueOf(record.fields.statementLabels) ?? [];
         if (labels.length === 0) return emptyCell();
-        const canonical = [...new Set(labels.map(normKey))].sort().join("|");
+        const canonical = stringSetKey(labels);
         return {
           cell: { kind: "text", text: labels.join(", ") },
           canonical,

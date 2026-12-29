@@ -408,6 +408,11 @@ export async function numberlessReceiptPurchase(
         eq(purchase.shortcode, code),
         eq(purchase.vendorId, vendorId),
         eq(purchase.date, date),
+        sql`coalesce(${purchase.statedTotal}, (
+          select coalesce(sum(${expense.cost}), 0) from ${expense}
+          where ${expense.purchaseId} = ${purchase.id}
+            and ${expense.future} = false and ${notDeleted(expense)}
+        )) = ${totalMinor}`,
         notDeleted(purchase),
         ownedByReceipt({
           ...repair.member,

@@ -345,29 +345,36 @@ function buildRefundPurchaseEvents<
     for (const line of bookedLines) place(line, match.allocation, match.date);
   }
 
-  // Pass 2: one remaining unplaced line, one remaining allocation, equal signed cents.
+  // Reserve all single-line date matches before using amount-only evidence.
   for (const line of refundLines) {
-    if (placements.has(line)) continue;
-    if (line.cost === null || line.cost >= 0) continue;
+    if (placements.has(line) || line.cost === null || line.cost >= 0) continue;
+    const date = evidence.get(line)?.date;
+    const lineCents = cents(line.cost);
+    const match = unconsumed().find(
+      (candidate) =>
+        candidate.date === date &&
+        cents(candidate.allocation.amount) === lineCents,
+    );
+    if (!match) continue;
+    consumed.add(match.allocation);
+    place(line, match.allocation, match.date);
+  }
+
+  for (const line of refundLines) {
+    if (placements.has(line) || line.cost === null || line.cost >= 0) continue;
     const lineCents = cents(line.cost);
     const candidates = unconsumed().filter(
       ({ allocation }) => cents(allocation.amount) === lineCents,
     );
-    if (candidates.length === 0) continue;
-    const own = evidence.get(line);
-    const onEvidenceDate = own
-      ? candidates.find(({ date }) => date === own.date)
-      : undefined;
-    const singleDate = new Set(candidates.map(({ date }) => date)).size === 1;
-    const pick = onEvidenceDate ?? candidates[0];
+    const pick = candidates[0];
     if (!pick) continue;
+    const singleDate = new Set(candidates.map(({ date }) => date)).size === 1;
     consumed.add(pick.allocation);
-    const resolved = onEvidenceDate !== undefined || singleDate;
     place(
       line,
       pick.allocation,
-      resolved ? pick.date : null,
-      resolved
+      singleDate ? pick.date : null,
+      singleDate
         ? null
         : `Refund line ${line.id} matches ${candidates.length} same-amount refund settlements on different dates`,
     );
@@ -376,7 +383,10 @@ function buildRefundPurchaseEvents<
   // 2. Several lines dated by their own evidence, one allocation that day.
   for (const { allocation, date } of unconsumed()) {
     const sameDay = refundLines.filter(
-      (line) => !placements.has(line) && evidence.get(line)?.date === date,
+      (line) =>
+        !placements.has(line) &&
+        line.cost !== null &&
+        evidence.get(line)?.date === date,
     );
     if (
       sameDay.length > 0 &&
@@ -389,7 +399,9 @@ function buildRefundPurchaseEvents<
   }
 
   // 3. The whole remaining refund equals the whole remaining settlement.
-  const restLines = refundLines.filter((line) => !placements.has(line));
+  const restLines = refundLines.filter(
+    (line) => !placements.has(line) && line.cost !== null,
+  );
   const restAllocations = unconsumed();
   if (
     restLines.length > 0 &&
@@ -442,6 +454,12 @@ function buildRefundPurchaseEvents<
     .map(([date, { lines: placed, settlements }]) => {
       const ledgerCents = sumCents(placed.map(({ line }) => line.cost ?? 0));
       const settlementCents = sumCents(settlements.map((a) => a.amount));
+      const hasPricedLine = placed.some(({ line }) => line.cost !== null);
+      const basis = hasPricedLine
+        ? "expense_lines"
+        : settlements.length
+          ? "settlement"
+          : "unknown";
       const ambiguities = placed.flatMap(({ ambiguity }) =>
         ambiguity === null ? [] : [ambiguity],
       );
@@ -455,11 +473,9 @@ function buildRefundPurchaseEvents<
         purchase,
         occurrence: "refund" as const,
         date,
-        amount: dollars(ledgerCents + settlementCents),
-        basis:
-          placed.length > 0
-            ? ("expense_lines" as const)
-            : ("settlement" as const),
+        amount:
+          basis === "unknown" ? null : dollars(ledgerCents + settlementCents),
+        basis,
         dateBasis: placed[0]?.dateBasis ?? ("settlement" as const),
         ledgerAmount: dollars(ledgerCents),
         lines: placed.map(({ line, dateBasis, settlement }) => ({

@@ -1,4 +1,5 @@
 import CubbyAppCore
+import CubbyAppServices
 import CubbyDesignSystem
 import CubbyKit
 import Foundation
@@ -13,6 +14,8 @@ struct HealthArchiveView: View {
     @State private var showAll = false
     @State private var failed = false
     @State private var refreshFailed = false
+    @State private var disconnectFailure: (erase: Bool, message: String)?
+    @State private var statusGeneration = 0
     @State private var confirmErase = false
     @State private var confirmDisconnect = false
     @State private var busy = false
@@ -60,6 +63,7 @@ struct HealthArchiveView: View {
         .searchable(text: $filter, prompt: "Find a measurement")
         .task(id: member) {
             status = nil
+            disconnectFailure = nil
             filter = ""
             showAll = false
             failed = false
@@ -118,6 +122,20 @@ struct HealthArchiveView: View {
 
     private func archiveList(status: HealthStatus, summary: HealthArchiveSummary) -> some View {
         List {
+            if let failure = disconnectFailure {
+                Section {
+                    ActionFailureNotice(
+                        title: failure.erase ? "Couldn’t erase Health archive" : "Couldn’t disconnect iPhone",
+                        message: failure.message, canRetry: false
+                    )
+                    .sunroomRowOnPhone()
+                    Button("Try again") {
+                        if failure.erase { confirmErase = true } else { confirmDisconnect = true }
+                    }
+                    .disabled(busy)
+                    .sunroomRowOnPhone()
+                }
+            }
             if refreshFailed {
                 Section {
                     InlineLoadFailure(message: "Couldn’t refresh Health status.") {
@@ -333,18 +351,20 @@ struct HealthArchiveView: View {
 
     private func refresh(silent: Bool) async {
         let requested = member
+        statusGeneration += 1
+        let generation = statusGeneration
         if !silent {
             failed = false
             refreshFailed = false
         }
         do {
             let result = try await model.client.healthStatus(.init(member: requested))
-            guard member == requested, !Task.isCancelled else { return }
+            guard member == requested, generation == statusGeneration, !Task.isCancelled else { return }
             status = result
             failed = false
             refreshFailed = false
         } catch {
-            guard !Task.isCancelled, member == requested else { return }
+            guard !error.isCancellation, member == requested, generation == statusGeneration else { return }
             if status == nil {
                 failed = true
             } else if !silent {
@@ -357,15 +377,28 @@ struct HealthArchiveView: View {
         guard status?.owner == true, !busy else { return }
         busy = true
         defer { busy = false }
+        let requested = member
+        let client = model.client
+        disconnectFailure = nil
         do {
-            _ = try await model.client.disconnectHealth(.init(erase: erase))
-            await model.client.invalidatePlotCatalogCache()
+            _ = try await client.disconnectHealth(.init(erase: erase))
+            if erase, member == requested {
+                statusGeneration += 1
+                status = nil
+                sleepStages.reset()
+                bodyComposition.reset()
+            }
+            await client.invalidatePlotCatalogCache()
             #if os(iOS)
                 await HealthSyncCoordinator.shared.stop()
             #endif
             await refresh(silent: false)
         } catch {
-            refreshFailed = true
+            guard !error.isCancellation else { return }
+            Diagnostics.report(error, context: erase ? "health.erase" : "health.disconnect")
+            if member == requested {
+                disconnectFailure = (erase, error.userMessage)
+            }
         }
     }
 }

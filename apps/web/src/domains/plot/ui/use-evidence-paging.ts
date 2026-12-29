@@ -25,14 +25,23 @@ const FOCUS_OUTLINE =
  * keyboard: ↑/↓/j/k rows, Enter open, [/]/PgUp/PgDn page.
  */
 export function useEvidencePaging(sliceKey: string) {
-  const [pageIndex, setPageIndex] = useState(0);
-  const [activeRowIndex, setActiveRowIndex] = useState<number | null>(null);
+  const [paging, setPaging] = useState<{
+    sliceKey: string;
+    pageIndex: number;
+    activeRowIndex: number | null;
+  }>({ sliceKey, pageIndex: 0, activeRowIndex: null });
+  if (paging.sliceKey !== sliceKey) {
+    setPaging({ sliceKey, pageIndex: 0, activeRowIndex: null });
+  }
+  const pageIndex = paging.sliceKey === sliceKey ? paging.pageIndex : 0;
+  const activeRowIndex =
+    paging.sliceKey === sliceKey ? paging.activeRowIndex : null;
   const rowRefs = useRef<Array<HTMLTableRowElement | null>>([]);
   const reset = useCallback(() => {
-    setPageIndex(0);
-    setActiveRowIndex(null);
-  }, []);
-  useEffect(reset, [reset, sliceKey]);
+    setPaging({ sliceKey, pageIndex: 0, activeRowIndex: null });
+  }, [sliceKey]);
+  const setActiveRowIndex = (activeRowIndex: number | null) =>
+    setPaging((previous) => ({ ...previous, activeRowIndex }));
 
   const view = ({
     itemCount,
@@ -62,8 +71,11 @@ export function useEvidencePaging(sliceKey: string) {
     const turn = (step: 1 | -1, activeRow: number | null) => {
       if (step === 1 ? !pageSummary.hasNext : !pageSummary.hasPrev) return;
       if (step === 1 && nextCursor) onNextCursor?.(nextCursor, pageIndex);
-      setPageIndex((current) => Math.max(0, current + step));
-      setActiveRowIndex(activeRow);
+      setPaging((previous) => ({
+        sliceKey,
+        pageIndex: Math.max(0, previous.pageIndex + step),
+        activeRowIndex: activeRow,
+      }));
     };
     const stepRow = (step: 1 | -1) => {
       const next = stepEvidenceRowIndex(activeRowIndex, step, itemCount);

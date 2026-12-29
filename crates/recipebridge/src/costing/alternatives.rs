@@ -89,7 +89,35 @@ fn product_evidence<'a>(product: &'a WProductInput, pairs: &ProductPairs) -> Vec
             EvidenceRank::Usda(pairs.usda_rank)
         }
     }));
-    evidence.extend(collect(&pairs.label, &|_| EvidenceRank::Label));
+    let mut last_mass_label = HashSet::new();
+    let mut label = collect(&pairs.label, &|_| EvidenceRank::Label);
+    // The product graph keeps the last accepted edge on its mass basis.
+    // Superseded readings must also stay out of formulation evidence.
+    label.reverse();
+    label.retain(|fact| {
+        let (left, right) = &fact.pair;
+        let (mass, nutrient) = if left.kind() == MeasureKind::Weight {
+            (left, right)
+        } else if right.kind() == MeasureKind::Weight {
+            (right, left)
+        } else {
+            return true;
+        };
+        if !mass.value().is_finite()
+            || mass.value() <= 0.0
+            || !nutrient.value().is_finite()
+            || nutrient.value() < 0.0
+            || left.value() == 0.0
+            || mass.upper_value().is_some_and(|upper| !upper.is_finite())
+            || nutrient
+                .upper_value()
+                .is_some_and(|upper| !upper.is_finite())
+        {
+            return true;
+        }
+        last_mass_label.insert(fact.unit.clone())
+    });
+    evidence.extend(label.into_iter().rev());
     evidence
 }
 
@@ -99,7 +127,7 @@ fn best_evidence(evidence: Vec<Evidence<'_>>) -> HashMap<String, Evidence<'_>> {
     for candidate in evidence {
         let key = |e: &Evidence<'_>| (e.rank, e.positive, e.richness);
         let replaces = best.get(&candidate.unit).is_none_or(|current| {
-            // A repeated row inside one product is last-write-wins, like the graph.
+            // Same-rank peers prefer a positive, richer reading, then a stable supplier.
             (key(&candidate), Reverse(candidate.product_id))
                 >= (key(current), Reverse(current.product_id))
         });
@@ -136,7 +164,7 @@ impl ProductAlternatives {
             .map(|product| (product, product_non_price_mapping_pairs(product)))
             .collect();
 
-        let mut keys: Vec<&str> = Vec::new();
+        let mut keys = Vec::new();
         let membership: Vec<usize> = sources
             .iter()
             .map(|(product, _)| {

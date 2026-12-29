@@ -19,6 +19,7 @@ import {
   IMAGE_APPLE_DESCRIPTION_PROCESSOR_REVISION,
   IMAGE_DESCRIPTION_PROCESSOR_REVISION,
 } from "~/domains/image-processing/server/repo/processor-policy";
+import { findReusableImagesBySha256 } from "~/domains/photo-import/server/repo/photo-import";
 import { productionPhotoImportCommitPorts } from "~/domains/photo-import/server/repo/photo-import-commit";
 import {
   finalizePhotoRun,
@@ -624,6 +625,74 @@ describe("photo run lifecycle", () => {
     expect(replay.lifecycle.openBatchCount).toBe(1);
   });
 
+  it("prefers a reusable Run image but falls back when its bytes go missing", async () => {
+    const { run, codes } = await seedRun({
+      processor: "external",
+      images: 1,
+      describe: "none",
+    });
+    const sha256 = "e".repeat(64);
+    const integrity = {
+      status: "UPLOADED" as const,
+      sha256,
+      width: 16,
+      height: 16,
+      renderStatus: "verified" as const,
+      storageStatus: "available" as const,
+      verifiedAt: new Date(),
+    };
+    await getDb(ctx.db)
+      .update(image)
+      .set(integrity)
+      .where(eq(image.shortcode, codes[0]!));
+    const alternative = await createImageFixture(
+      ctx.db,
+      "same bytes",
+      integrity,
+    );
+    expect(
+      (await findReusableImagesBySha256(ctx.db, [sha256], run.id)).get(sha256),
+    ).toEqual({ shortcode: codes[0] });
+    await getDb(ctx.db)
+      .update(image)
+      .set({ storageStatus: "missing" })
+      .where(eq(image.shortcode, codes[0]!));
+    expect(
+      (await findReusableImagesBySha256(ctx.db, [sha256], run.id)).get(sha256),
+    ).toEqual({ shortcode: alternative.shortcode });
+  });
+
+  it("refuses a 501st upload batch without losing the admitted replay", async () => {
+    const { run } = await seedRun({ processor: "external", images: 1 });
+    const input = storedPhotoRunInput.parse((await readRun(run.id)).input)!;
+    const batches = Array.from({ length: 500 }, (_, positionOffset) => ({
+      clientBatchId: crypto.randomUUID(),
+      imageCount: 1,
+      positionOffset,
+      state: "sealed" as const,
+    }));
+    await getDb(ctx.db)
+      .update(runTable)
+      .set({ input: { ...input, batches } })
+      .where(eq(runTable.id, run.id));
+    await expect(
+      admitPhotoRunBatch(ctx.db, {
+        runId: run.shortcode,
+        clientBatchId: crypto.randomUUID(),
+        imageCount: 1,
+      }),
+    ).rejects.toThrow("at most 500 upload batches");
+    expect((await readRun(run.id)).input).toEqual({ ...input, batches });
+    const [last] = batches.slice(-1);
+    await expect(
+      admitPhotoRunBatch(ctx.db, {
+        runId: run.shortcode,
+        clientBatchId: last!.clientBatchId,
+        imageCount: last!.imageCount,
+      }),
+    ).resolves.toMatchObject({ positionOffset: 499 });
+  });
+
   // Regression (RUN-6KHAT): a skipped description counted as described, so
   // the coordinator started on photos it had no description for.
   it("holds a skipped description for the member instead of dispatching", async () => {
@@ -642,6 +711,38 @@ describe("photo run lifecycle", () => {
     expect(
       (await readPhotoRunSnapshot(ctx.db, run.shortcode)).lifecycle.phase,
     ).not.toBe("needs_attention");
+  });
+
+  it("leaves a failed target pending when finalize still owns its Image lock", async () => {
+    const { run, codes } = await seedRun({
+      processor: "external",
+      images: 1,
+      describe: "failed",
+    });
+    await withTransactionDatabase(ctx.db, async (holder) => {
+      await getDb(holder)
+        .select({ id: image.id })
+        .from(image)
+        .where(eq(image.shortcode, codes[0]!))
+        .for("update");
+      await expect(
+        excludeFailedPhotoRunImages(ctx.db, {
+          runId: run.shortcode,
+          imageIds: codes,
+        }),
+      ).rejects.toThrow("is unavailable or is being updated");
+    });
+    const [target] = await getDb(ctx.db)
+      .select({ state: photoRunImage.state })
+      .from(photoRunImage)
+      .where(eq(photoRunImage.runId, run.id));
+    expect(target?.state).toBe("pending");
+    await expect(
+      excludeFailedPhotoRunImages(ctx.db, {
+        runId: run.shortcode,
+        imageIds: codes,
+      }),
+    ).resolves.toMatchObject({ skippedImageCount: 1 });
   });
 
   it("holds failed descriptions for the member and keeps excluded photos as reasoned skips", async () => {
@@ -1505,7 +1606,7 @@ describe("photo run lifecycle", () => {
       .select({ state: photoRunImage.state })
       .from(photoRunImage)
       .where(eq(photoRunImage.runId, run.id));
-    expect(targets.every((target) => target.state === "completed")).toBe(true);
+    expect(targets).toEqual(sourceImages.map(() => ({ state: "completed" })));
     expect(
       (await listPhotoGroupProposals(ctx.db, run.shortcode)).proposals.map(
         (group) => group.state,
@@ -1738,7 +1839,10 @@ describe("photo run lifecycle", () => {
       ...productionPhotoImportCommitPorts,
       getObject: async (key: string) => {
         const bytes = new Uint8Array(16);
-        bytes[0] = indexByKey.get(key) ?? 0;
+        const index = indexByKey.get(key);
+        if (index === undefined)
+          throw new Error(`Unexpected staged key ${key}`);
+        bytes[0] = index;
         return new Response(bytes);
       },
       upload: async () => {},
@@ -1779,7 +1883,7 @@ describe("photo run lifecycle", () => {
     ]);
 
     const jobsAfterFirst = await getDb(ctx.db)
-      .select({ id: imageProcessingJob.id, lane: imageProcessingJob.lane })
+      .select({ id: imageProcessingJob.id })
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.runId, run.id));
     expect(jobsAfterFirst).toHaveLength(9);
@@ -1799,7 +1903,9 @@ describe("photo run lifecycle", () => {
       .select({ id: imageProcessingJob.id })
       .from(imageProcessingJob)
       .where(eq(imageProcessingJob.runId, run.id));
-    expect(jobsAfterReplay).toHaveLength(9);
+    expect(new Set(jobsAfterReplay.map(({ id }) => id))).toEqual(
+      new Set(jobsAfterFirst.map(({ id }) => id)),
+    );
 
     // Replaying once cloud jobs are settled emits no redundant wake.
     await getDb(ctx.db)

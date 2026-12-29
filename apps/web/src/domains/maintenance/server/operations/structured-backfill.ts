@@ -404,7 +404,17 @@ export function selectPageBackfills(
     const patch = { ...plan.patch };
     const claimOf = () => {
       const planned = plannedIdentity(current, patch);
-      return planned && JSON.stringify(planned);
+      return (
+        planned &&
+        JSON.stringify([
+          planned.name,
+          planned.brandId,
+          planned.size ?? "",
+          Object.entries(planned.attributes).sort(([a], [b]) =>
+            a < b ? -1 : a > b ? 1 : 0,
+          ),
+        ])
+      );
     };
     const claim = claimOf();
     if (claim && (guards.identityPeers.has(row.id) || claimed.has(claim))) {

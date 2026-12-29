@@ -1,4 +1,4 @@
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { statementDecisionInput } from "@cubby/schemas/statement-decision";
 import { and, eq } from "drizzle-orm";
@@ -10,6 +10,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { deleteExpenses } from "~/domains/expense/server/repo/crud";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
+import * as orderImport from "~/domains/purchase-import/server/operations/import-orders";
 import {
   memberImportWorld,
   memberImport,
@@ -19,6 +20,7 @@ import {
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
+import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
 import { startShopSync } from "~/domains/shop/server/operations/sync";
 import { recordSourceTransactionRecords } from "~/domains/transaction-import/server/repo/source-transaction-record";
@@ -37,6 +39,8 @@ import {
   financialTransactionAllocation,
   run,
   shopOrder,
+  shipment,
+  shipmentItem,
   sourceOrderObservation,
   sourceTransactionRecord,
   entityExternalId,
@@ -70,6 +74,13 @@ import {
 } from "./order-relink";
 
 const ctx = withTestDb();
+
+async function shopBookingFindings(runId: RunId) {
+  return getDb(ctx.db)
+    .select({ kind: importReviewGap.kind, summary: importReviewGap.summary })
+    .from(importReviewGap)
+    .where(eq(importReviewGap.runId, runId));
+}
 
 it("relinks only the requested Shop order when its resolved Purchase agrees", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
@@ -693,7 +704,7 @@ it("looks up a Product's recorded Shopify variant through the public enrichment 
   }
 });
 
-it("targets an existing bank-lump Purchase instead of creating a duplicate", async () => {
+it("holds a conflicting Shop receipt without creating a duplicate of the bank-lump Purchase", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   const account = (
     await createRepoEntity(ctx, "financialAccount", {
@@ -758,6 +769,30 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
     .from(purchase)
     .where(notDeleted(purchase));
   expect(lumpPurchase).toBeTruthy();
+  const readLedger = () =>
+    q
+      .select({
+        id: expense.id,
+        cost: expense.cost,
+        productId: expense.productId,
+        deletedAt: expense.deletedAt,
+      })
+      .from(expense)
+      .where(eq(expense.purchaseId, lumpPurchase!.id))
+      .orderBy(expense.id);
+  const readAllocations = () =>
+    q
+      .select()
+      .from(financialTransactionAllocation)
+      .where(
+        and(
+          notDeleted(financialTransactionAllocation),
+          eq(financialTransactionAllocation.purchaseId, lumpPurchase!.id),
+        ),
+      );
+  const ledgerBefore = await readLedger();
+  const allocationsBefore = await readAllocations();
+  expect(allocationsBefore).toHaveLength(1);
 
   const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   const mapped = await mapShopOrder(shopOrderFixture(1500));
@@ -769,7 +804,13 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
     mapped,
   );
 
-  expect(outcome.purchaseId).toBe(lumpPurchase!.id);
+  expect(outcome.purchaseId).toBeNull();
+  expect(await shopBookingFindings(run)).toContainEqual(
+    expect.objectContaining({ kind: "source_financial_changed" }),
+  );
+  expect(await q.select().from(shopOrder)).toMatchObject([
+    { linkedPurchaseId: null },
+  ]);
   const livePurchases = await q
     .select()
     .from(purchase)
@@ -780,16 +821,8 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
     .from(sourceOrderObservation)
     .where(notDeleted(sourceOrderObservation));
   expect(observations).toHaveLength(1);
-  const allocations = await q
-    .select()
-    .from(financialTransactionAllocation)
-    .where(
-      and(
-        notDeleted(financialTransactionAllocation),
-        eq(financialTransactionAllocation.purchaseId, lumpPurchase!.id),
-      ),
-    );
-  expect(allocations).toHaveLength(1);
+  expect(await readLedger()).toEqual(ledgerBefore);
+  expect(await readAllocations()).toEqual(allocationsBefore);
 });
 
 it("heals an unlinked Shopify variant and retains a late alias on unchanged replay", async () => {
@@ -936,7 +969,7 @@ it("withholds conflicting variant owners from both Shop projections", async () =
   ]);
 });
 
-it.each(["duplicate", "conflict"])(
+it.each(["duplicate", "conflict", "bare identifier"])(
   "holds a %s on unchanged Shop replay",
   async (mode) => {
     const { party } = await memberImportWorld(ctx.db, ctx.actor);
@@ -998,11 +1031,12 @@ it.each(["duplicate", "conflict"])(
         .set({ productId: linked.entityId })
         .where(eq(expense.id, rows[0]!.id));
     } else {
-      await ensureExternalSources(ctx.db, [
-        "synthetic-first",
-        "synthetic-second",
-      ]);
-      for (const source of ["synthetic-first", "synthetic-second"]) {
+      const sources =
+        mode === "conflict"
+          ? ["synthetic-first", "synthetic-second"]
+          : ["synthetic-first"];
+      await ensureExternalSources(ctx.db, sources);
+      for (const source of sources) {
         const owner = await createProductIdentityFixture(
           ctx.db,
           makeProductInput({ name: source }),
@@ -1146,7 +1180,22 @@ it.each(["same", "changed"] as const)(
       run3,
       replayed,
     );
-    expect(restored.purchaseId).toBe(original.id);
+    expect(restored.purchaseId).toBe(
+      checksumMode === "changed" ? null : original.id,
+    );
+    const assertChangedChecksumHeld = async () => {
+      expect(await shopBookingFindings(run3)).toContainEqual(
+        expect.objectContaining({ kind: "source_financial_changed" }),
+      );
+      expect(await q.select().from(shopOrder)).toMatchObject([
+        { linkedPurchaseId: original.id, financialChecksum: null },
+      ]);
+      expect(await q.select().from(expense).where(notDeleted(expense))).toEqual(
+        [],
+      );
+      expect(await livePurchaseAliases()).toEqual([]);
+    };
+    if (checksumMode === "changed") await assertChangedChecksumHeld();
     expect(await q.select().from(purchase)).toHaveLength(1);
   },
 );
@@ -1186,4 +1235,125 @@ it("keeps a partially_fulfilled Shop order ambiguous in resolveOrderShipmentTarg
     candidates: [openShipment.shortcode],
     reason: "partial_order",
   });
+});
+
+it("retains a refused priced upgrade without stamping its checksum or claiming a new alias", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const initial = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder(raw),
+  );
+  expect(initial.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  await q.update(shopOrder).set({ financialChecksum: null });
+  const upgrade = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/synthetic-conflict-alias",
+  });
+  const book = vi
+    .spyOn(orderImport, "bookConnectedOrder")
+    .mockImplementation(async (_db, _actor, _runId, order) => ({
+      stableOrderId: order.stableOrderId,
+      outcome: "conflict",
+      purchaseId: order.targetPurchaseId ?? null,
+      findingCount: 1,
+    }));
+  try {
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await intakeShopOrder(ctx.db, ctx.actor, party.id, run, upgrade),
+      ).toEqual({ purchaseId: null });
+    }
+    expect(book).toHaveBeenCalledTimes(2);
+    expect(book.mock.calls[0]?.[3].targetPurchaseId).toBeDefined();
+    expect(
+      await q
+        .select({
+          purchaseId: shopOrder.linkedPurchaseId,
+          checksum: shopOrder.financialChecksum,
+        })
+        .from(shopOrder),
+    ).toEqual([{ purchaseId: initial.purchaseId, checksum: null }]);
+    expect(
+      await q
+        .select()
+        .from(entityExternalId)
+        .where(eq(entityExternalId.externalId, "synthetic-conflict-alias")),
+    ).toEqual([]);
+  } finally {
+    book.mockRestore();
+  }
+});
+
+it("assigns parcel items after an unpriced Shop order bridges to the parcel's Purchase", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const event = {
+    tracking_number: "1Z999AA10123456784",
+    carrier: "UPS",
+    status: "shipped",
+    occurred_at: "2026-09-02T18:00:00Z",
+  };
+  const booked = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({
+      ...raw,
+      fulfillment: { events: [event] },
+    }),
+  );
+  expect(booked.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  const [parcel] = await q
+    .select()
+    .from(shipment)
+    .where(eq(shipment.purchaseId, booked.purchaseId!));
+  expect(parcel).toBeDefined();
+  const [line] = await q
+    .select()
+    .from(expense)
+    .where(
+      and(
+        eq(expense.purchaseId, booked.purchaseId!),
+        eq(expense.lineKind, "principal"),
+        notDeleted(expense),
+      ),
+    );
+  expect(line?.productId).toBeTruthy();
+  const items = () =>
+    q
+      .select({
+        expenseId: shipmentItem.expenseId,
+        productId: shipmentItem.productId,
+        quantity: shipmentItem.quantity,
+      })
+      .from(shipmentItem)
+      .where(eq(shipmentItem.shipmentId, parcel!.id));
+  expect(await items()).toEqual([]);
+
+  const unpriced = await mapShopOrder({
+    ...raw,
+    id: "synthetic-unpriced-fulfillment",
+    shopify_order_id: "41002",
+    permalink_url: null,
+    totals: [],
+    fulfillment: {
+      events: [{ ...event, line_items: [{ title: line!.name, quantity: 1 }] }],
+    },
+  });
+  expect(unpriced.candidate).toBeNull();
+  expect(
+    await intakeShopOrder(ctx.db, ctx.actor, party.id, run, unpriced),
+  ).toEqual(booked);
+  expect(await items()).toEqual([
+    { expenseId: line!.id, productId: line!.productId, quantity: 1 },
+  ]);
 });

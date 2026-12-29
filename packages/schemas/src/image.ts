@@ -270,7 +270,7 @@ export const attachmentRoleForEntity = (
   return storage === "gallery" ? "attachment" : storage;
 };
 
-export const validateAttachmentRole = (
+const validateAttachmentRole = (
   entityId: string,
   role: z.infer<typeof imageAssociationRole> | undefined,
   ctx: z.RefinementCtx,
@@ -366,6 +366,7 @@ export const attachFileFields = {
     ),
   data: z
     .string()
+    .min(1)
     .optional()
     .describe(
       "Base64-encoded file bytes, optionally a `data:<type>;base64,...` URI. Provide exactly one of `url`, `data`, or `uploadId`. Unusable at photo sizes — stage the file with image.create_file_upload instead.",
@@ -419,37 +420,49 @@ export const attachFileFields = {
   sourceName: generatedImageFieldSchemas.update.sourceName,
 };
 
+export const validateFileAttachmentTarget = (
+  value: Pick<
+    z.infer<z.ZodObject<typeof attachFileFields>>,
+    "entityId" | "role" | "documentKind" | "purpose"
+  > & { entityKind?: AttachableImageEntity | undefined },
+  ctx: z.RefinementCtx,
+) => {
+  validateAttachmentRole(value.entityId, value.role, ctx);
+  const targetKind = parseShortcode(value.entityId)?.type;
+  if (value.entityKind !== undefined && targetKind !== value.entityKind) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["entityKind"],
+      message: "entityKind must match entityId",
+    });
+  }
+  if (targetKind === "purchase" && value.documentKind === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["documentKind"],
+      message: "documentKind is required for Purchase attachments",
+    });
+  }
+  if (value.purpose !== undefined && targetKind !== "product") {
+    ctx.addIssue({
+      code: "custom",
+      path: ["purpose"],
+      message: "purpose is only supported for Product attachments",
+    });
+  }
+};
+
 export const mcpAttachFileInput = z
   .strictObject(attachFileFields)
   .superRefine((value, ctx) => {
-    validateAttachmentRole(value.entityId, value.role, ctx);
-    const targetKind = parseShortcode(value.entityId)?.type;
-    if (targetKind !== value.entityKind) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["entityKind"],
-        message: "entityKind must match entityId",
-      });
-    }
-    const sources = [value.url, value.data, value.uploadId].filter(Boolean);
+    validateFileAttachmentTarget(value, ctx);
+    const sources = [value.url, value.data, value.uploadId].filter(
+      (source) => source !== undefined,
+    );
     if (sources.length !== 1) {
       ctx.addIssue({
         code: "custom",
         message: "Provide exactly one of `url`, `data`, or `uploadId`",
-      });
-    }
-    if (value.entityKind === "purchase" && value.documentKind === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["documentKind"],
-        message: "documentKind is required for Purchase attachments",
-      });
-    }
-    if (value.purpose !== undefined && value.entityKind !== "product") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["purpose"],
-        message: "purpose is only supported for Product attachments",
       });
     }
   });

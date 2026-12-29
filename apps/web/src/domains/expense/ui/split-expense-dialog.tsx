@@ -28,7 +28,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { z } from "zod";
 
 import { fieldEnumOptions } from "~/entity/display/enum-field-display";
@@ -53,6 +53,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
+import { QueryError } from "~/ui/primitives/error-display";
 import { Eyebrow } from "~/ui/primitives/eyebrow";
 import { Input } from "~/ui/primitives/input";
 import { NoneValue } from "~/ui/primitives/none-value";
@@ -181,6 +182,7 @@ function SplitPartCard({
   vendor,
   onChange,
   onKeepProduct,
+  onDraftErrorChange,
   onRemove,
 }: {
   part: SplitPartDraft;
@@ -199,6 +201,7 @@ function SplitPartCard({
   vendor: string | null;
   onChange: (patch: Partial<SplitPartDraft>) => void;
   onKeepProduct: (keep: boolean) => void;
+  onDraftErrorChange: (message: string | null) => void;
   onRemove: () => void;
 }) {
   const queryClient = useQueryClient();
@@ -264,7 +267,10 @@ function SplitPartCard({
         ) : (
           <Stack gap="tight" className="w-36 shrink-0">
             <ForeignAmountInput
+              key={sourceCurrency}
               currency={sourceCurrency}
+              aria-label={`Part ${index + 1} cost`}
+              onDraftErrorChange={onDraftErrorChange}
               minorValue={sourceDraftMinor(part.sourceCost, sourceCurrency)}
               onMinorChange={(minor) =>
                 onChange({
@@ -530,12 +536,16 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
   });
 
   const isCheckCurrent =
-    draftKey === settledKey && !check.isPlaceholderData && !check.isFetching;
+    draftKey === settledKey &&
+    check.isSuccess &&
+    !check.isPlaceholderData &&
+    !check.isFetching;
 
   return {
     start,
     check,
     isCheckCurrent,
+    draftKey,
     parts,
     maxParts,
     attributionPolicy,
@@ -554,6 +564,7 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
         );
       }
     },
+    startCurrency,
     sourceCurrency,
     setSourceCurrency: setChosenCurrency,
     checkInput,
@@ -568,7 +579,9 @@ function useSplitDraft(expense: ExpenseOut, open: boolean) {
       edit((previous) =>
         previous.map((part) => {
           if (part.key !== key) {
-            return keep ? { ...part, keepProduct: false } : part;
+            return keep && part.keepProduct
+              ? { ...part, keepProduct: false, productQuantity: "" }
+              : part;
           }
           return {
             ...part,
@@ -606,6 +619,7 @@ function SplitTotals({
   result,
   originalCost,
   originalSourceCostMinor,
+  originalSourceCurrency,
   unitemized,
   lineBasis,
   partCount,
@@ -613,6 +627,7 @@ function SplitTotals({
   result: z.output<typeof purchaseSplitCheckOut> | undefined;
   originalCost: number | null | undefined;
   originalSourceCostMinor: number | null | undefined;
+  originalSourceCurrency: string | null;
   unitemized: boolean;
   lineBasis: ExpenseLineBasis;
   partCount: number;
@@ -635,8 +650,8 @@ function SplitTotals({
       <Row align="center" justify="between" gap="sm">
         <span className="text-sm text-muted-foreground">Original cost</span>
         <span className="font-mono text-sm tabular-nums">
-          {currency !== null && originalSourceCostMinor != null
-            ? `${formatSourceMoney(originalSourceCostMinor, currency)} · `
+          {originalSourceCurrency !== null && originalSourceCostMinor != null
+            ? `${formatSourceMoney(originalSourceCostMinor, originalSourceCurrency)} · `
             : null}
           {originalCost != null ? formatCurrency(originalCost) : <NoneValue />}
         </span>
@@ -677,12 +692,7 @@ function SplitTotals({
  * again. Each part keeps its OWN trade and cost type, which is the point: a combo kit is one
  * Purchase whose saw half is `tools` and whose blade half is `materials`.
  */
-export function SplitExpenseDialog({
-  open,
-  onOpenChange,
-  expense,
-  purchaseShortcode,
-}: {
+type SplitExpenseDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   expense: ExpenseOut;
@@ -692,18 +702,51 @@ export function SplitExpenseDialog({
    * verb unavailable with its reason). Also the post-split redirect target.
    */
   purchaseShortcode: PurchaseShortcode;
-}) {
+};
+
+export function SplitExpenseDialog(props: SplitExpenseDialogProps) {
+  return <ExpenseSplitReview key={props.expense.id} {...props} />;
+}
+
+function ExpenseSplitReview({
+  open,
+  onOpenChange,
+  expense,
+  purchaseShortcode,
+}: SplitExpenseDialogProps) {
   const effectiveExpenseVendor = fieldValueOf(expense.fields.vendor);
 
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const draft = useSplitDraft(expense, open);
   const { start, check, parts, sourceCurrency } = draft;
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [amountErrors, setAmountErrors] = useState<Record<string, string>>({});
+  const saveRevision = useRef(0);
+  const hasAmountError = parts.some(
+    (part) => amountErrors[part.key] !== undefined,
+  );
+  // Invalidate an outstanding check if the dialog was closed, replaced, or edited.
+  useEffect(() => {
+    return () => {
+      saveRevision.current += 1;
+    };
+  }, [draft.draftKey, open]);
+
+  const updateAmountError = (key: string, message: string | null) => {
+    if (message !== null) saveRevision.current += 1;
+    setAmountErrors((current) => {
+      if (message !== null) return { ...current, [key]: message };
+      if (current[key] === undefined) return current;
+      const next = { ...current };
+      delete next[key];
+      return next;
+    });
+  };
 
   const reset = () => {
     draft.reset();
-    setSaveError(null);
+    setAmountErrors({});
   };
   const splitMutation = useActionMutation({
     mutationFn: purchase.split.mutationOptions,
@@ -717,12 +760,12 @@ export function SplitExpenseDialog({
     },
   });
 
-  const result = check.data;
+  const result =
+    draft.isCheckCurrent && !hasAmountError ? check.data : undefined;
   const blocked = result ? result.split === null : true;
   const productLabel = start.data?.productName ?? "the linked product";
   const remainingUsd =
     sourceCurrency === null &&
-    draft.isCheckCurrent &&
     result &&
     result.delta !== null &&
     result.delta < 0
@@ -740,36 +783,48 @@ export function SplitExpenseDialog({
       size="xl"
       title={start.data?.title ?? `Split "${expense.name}"`}
       description={start.data?.description ?? "Loading…"}
-      error={start.isError ? String(start.error) : saveError}
+      error={start.isError ? String(start.error) : undefined}
       primary={{
         label: `Split into ${parts.length}`,
         pendingLabel: "Splitting...",
         pending: splitMutation.isPending,
-        disabled:
-          blocked || start.data === undefined || check.isPlaceholderData,
+        disabled: blocked || start.data === undefined,
         onClick: async () => {
-          // Ask again with exactly what is typed now: the live check may lag a keystroke.
-          const latest = await queryClient.fetchQuery({
-            ...purchase.checkSplit.queryOptions(draft.checkInput()),
-            staleTime: 0,
-          });
-          if (!latest.split) {
-            setSaveError(latest.reason ?? "These parts cannot be saved.");
-            return;
+          if (!result?.split || hasAmountError) return;
+          const revision = saveRevision.current;
+          setSaving(true);
+          try {
+            const latest = await queryClient.fetchQuery({
+              ...purchase.checkSplit.queryOptions(draft.checkInput()),
+              staleTime: 0,
+            });
+            if (saveRevision.current !== revision) return;
+            if (!latest.split)
+              throw new Error(latest.reason ?? "These parts cannot be saved.");
+            await splitMutation.mutateAsync(latest.split);
+          } finally {
+            setSaving(false);
           }
-          setSaveError(null);
-          splitMutation.mutate(latest.split);
         },
       }}
     >
-      <div className="@container">
+      {check.isError && !hasAmountError && !check.isFetching ? (
+        <QueryError query={check} title="split check" />
+      ) : null}
+      <div className="@container" inert={saving}>
         <div className="grid min-w-0 gap-5 @2xl:grid-cols-[minmax(0,1fr)_minmax(0,1.65fr)]">
           <div className="min-w-0 space-y-3 self-start @2xl:sticky @2xl:top-0">
             <Picker
               mode="search"
               options={COMMON_FOREIGN_CURRENCY_OPTIONS}
               value={sourceCurrency}
-              onValueChange={(next) => draft.setSourceCurrency(next || null)}
+              onValueChange={(next) => {
+                const currency = next || null;
+                if (currency !== sourceCurrency) {
+                  setAmountErrors({});
+                  draft.setSourceCurrency(currency);
+                }
+              }}
               label="Currency the parts are entered in"
               placeholder="USD (default)"
               clearable
@@ -804,6 +859,7 @@ export function SplitExpenseDialog({
                 result={result}
                 originalCost={start.data?.originalCost}
                 originalSourceCostMinor={start.data?.originalSourceCostMinor}
+                originalSourceCurrency={draft.startCurrency}
                 unitemized={draft.unitemized}
                 lineBasis={draft.lineBasis}
                 partCount={parts.length}
@@ -832,7 +888,13 @@ export function SplitExpenseDialog({
                   vendor={effectiveExpenseVendor}
                   onChange={(patch) => draft.updatePart(part.key, patch)}
                   onKeepProduct={(keep) => draft.setProductPart(part.key, keep)}
-                  onRemove={() => draft.removePart(part.key)}
+                  onDraftErrorChange={(message) =>
+                    updateAmountError(part.key, message)
+                  }
+                  onRemove={() => {
+                    updateAmountError(part.key, null);
+                    draft.removePart(part.key);
+                  }}
                 />
               ))}
             </Stack>

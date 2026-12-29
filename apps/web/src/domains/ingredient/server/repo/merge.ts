@@ -11,7 +11,7 @@ import {
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
 import { type MergeSummaryOut } from "@cubby/schemas/ingredient";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import type { Database } from "~/server/db";
@@ -233,6 +233,12 @@ export const mergeIngredients = async (
 
   return await withTransaction(db, async (tx) => {
     await enterRemovalGate(tx);
+    await tx
+      .select({ id: ingredient.id })
+      .from(ingredient)
+      .where(inArray(ingredient.id, [target, ...uniqueAliases]))
+      .orderBy(ingredient.id)
+      .for("update");
     const r = await resolve(tx);
 
     // fold the absorbed names/aliases into the survivor
@@ -250,6 +256,7 @@ export const mergeIngredients = async (
       keepId: target,
       loserIds: uniqueAliases,
       liveOnly: false,
+      order: ["RecipeSectionIngredientOption.ingredientId"],
       overrides: {
         "Ingredient.derivedFromIngredientId": async (mergeTx, loserIds) => {
           // If the survivor itself derived from a loser, clear its derivation
@@ -286,7 +293,7 @@ export const mergeIngredients = async (
           if (dependentRows.length === 0) return;
           if (survivorRow?.derivedFromIngredientId != null) {
             const hasLiveDependent = dependentRows.some(
-              (row) => row.deletedAt === null,
+              (row) => row.deletedAt === null && !loserIds.includes(row.id),
             );
             if (hasLiveDependent) {
               throw createAppError(
@@ -317,68 +324,57 @@ export const mergeIngredients = async (
           loserIds,
         ) => {
           const allMergedIds = [target, ...loserIds];
-          // Lines that already have the survivor (or a loser being repointed to
-          // it) as either the primary line target or an existing live option
-          // cannot keep another live option pointing to the survivor.
-          const [existingOptionLines, primaryTargetLines] = await Promise.all([
-            mergeTx
-              .select({
-                lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
-              })
-              .from(recipeSectionIngredientOption)
-              .where(
-                and(
-                  eq(recipeSectionIngredientOption.ingredientId, target),
-                  notDeleted(recipeSectionIngredientOption),
-                ),
-              ),
-            mergeTx
-              .select({ lineId: recipeSectionIngredient.id })
-              .from(recipeSectionIngredient)
-              .where(
-                and(
-                  inArray(recipeSectionIngredient.ingredientId, allMergedIds),
-                  notDeleted(recipeSectionIngredient),
-                ),
-              ),
-          ]);
-          const occupiedLines = new Set<string>([
-            ...existingOptionLines.map((row) => row.lineId),
-            ...primaryTargetLines.map((row) => row.lineId),
-          ]);
-
-          const liveLoserOptions = await mergeTx
+          const options = await mergeTx
             .select({
-              id: recipeSectionIngredientOption.id,
               lineId: recipeSectionIngredientOption.recipeSectionIngredientId,
+              optionIngredientId: recipeSectionIngredientOption.ingredientId,
+              primaryIngredientId: recipeSectionIngredient.ingredientId,
             })
             .from(recipeSectionIngredientOption)
-            .where(
-              and(
-                inArray(recipeSectionIngredientOption.ingredientId, [
-                  ...loserIds,
-                ]),
-                notDeleted(recipeSectionIngredientOption),
+            .innerJoin(
+              recipeSectionIngredient,
+              eq(
+                recipeSectionIngredient.id,
+                recipeSectionIngredientOption.recipeSectionIngredientId,
               ),
             )
-            .orderBy(
-              asc(recipeSectionIngredientOption.sortOrder),
-              asc(recipeSectionIngredientOption.createdAt),
-              asc(recipeSectionIngredientOption.id),
+            .where(
+              and(
+                inArray(
+                  recipeSectionIngredientOption.ingredientId,
+                  allMergedIds,
+                ),
+                notDeleted(recipeSectionIngredientOption),
+              ),
             );
-
-          const collidingIds: string[] = [];
-          for (const opt of liveLoserOptions) {
-            if (occupiedLines.has(opt.lineId)) {
-              collidingIds.push(opt.id);
-            } else {
-              occupiedLines.add(opt.lineId);
+          const survivorOptions = new Set(
+            options
+              .filter((option) => option.optionIngredientId === target)
+              .map((option) => option.lineId),
+          );
+          for (const {
+            lineId,
+            optionIngredientId,
+            primaryIngredientId,
+          } of options) {
+            const primaryIsAbsorbed =
+              primaryIngredientId != null &&
+              loserIds.includes(primaryIngredientId);
+            const optionIsAbsorbed = optionIngredientId !== target;
+            if (
+              (optionIsAbsorbed &&
+                (primaryIngredientId === target ||
+                  primaryIsAbsorbed ||
+                  survivorOptions.has(lineId))) ||
+              (!optionIsAbsorbed && primaryIsAbsorbed)
+            ) {
+              // Dropping a duplicate would shift saved one-based meal choices.
+              throw createAppError(
+                "CONSTRAINT_VIOLATION",
+                "Cannot merge ingredients that would create duplicate recipe options. Saved meal choices depend on option positions.",
+              );
             }
-          }
-          if (collidingIds.length > 0) {
-            await mergeTx
-              .delete(recipeSectionIngredientOption)
-              .where(inArray(recipeSectionIngredientOption.id, collidingIds));
+            survivorOptions.add(lineId);
           }
 
           await mergeTx

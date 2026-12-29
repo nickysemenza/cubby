@@ -46,10 +46,11 @@ async function runBatchCommand<TRow>({
   run: (rows: readonly TRow[]) => Promise<BulkActionResult>;
   signal: AbortSignal;
 }): Promise<BatchCommandResult> {
-  const members = (await readMembers(batch, signal)).slice(
-    0,
-    LIST_BATCH_COMMAND_LIMIT,
-  );
+  const members = await readMembers(batch, signal);
+  if (members.length > LIST_BATCH_COMMAND_LIMIT)
+    throw new Error(
+      "This batch is too large. Open the batch and run the action from its member list.",
+    );
   let done = 0;
   for (const member of members) {
     if (signal.aborted) break;

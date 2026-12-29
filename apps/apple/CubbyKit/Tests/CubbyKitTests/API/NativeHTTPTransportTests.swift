@@ -67,6 +67,20 @@ struct NativeHTTPTransportTests {
             operationID: "search.find", body: body)
     }
 
+    @Test func numericSuccessFlagIsRejectedByRawAndTypedOperations() async throws {
+        let (credentials, _) = try provider(with: nil)
+        NativeTransportStub.handler.withLock {
+            $0 = { _ in (200, Data(#"{"ok":1,"data":{"items":[]}}"#.utf8), [:]) }
+        }
+        let client = transport(credentials)
+        await #expect(throws: CubbyAPIError.self) {
+            _ = try await client.send(operationID: "search.find")
+        }
+        await #expect(throws: CubbyAPIError.self) {
+            _ = try await client.send(operationID: "search.find", decoding: JSONValue.self)
+        }
+    }
+
     @Test func batchSendsOneRequestAndOrdersSettledResultsByIndex() async throws {
         let (credentials, _) = try provider(with: .bearer("synthetic-token"))
         NativeTransportStub.handler.withLock {
@@ -541,7 +555,7 @@ struct NativeHTTPTransportTests {
         try await credentials.set(.bearer("current"))
         let signOutRequest = await credentials.requestState()
         try await credentials.set(.bearer("new-login"))
-        await credentials.invalidate(for: signOutRequest)
+        try await credentials.invalidate(for: signOutRequest)
 
         #expect(await credentials.current() == .bearer("new-login"))
     }

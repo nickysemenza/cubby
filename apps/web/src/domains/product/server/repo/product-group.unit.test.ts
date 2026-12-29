@@ -59,6 +59,18 @@ describe("product group facts", () => {
     });
   });
 
+  it("uses stated size and amount when specs cannot be verified", () => {
+    expect(
+      readProductGroupFacts(
+        { ...plain, name: "Cord 2 mm, 1 lb", facts: {} },
+        { Dimensions: "3 mm", Size: "4 mm", "Net weight": "2 lb" },
+      ),
+    ).toEqual({
+      size: { value: "2 mm", from: "name" },
+      amount: { value: "1 lb", from: "name" },
+    });
+  });
+
   it("reads own columns before the model", () => {
     expect(
       verifiedFacts(

@@ -34,6 +34,12 @@ const CONVERGENCE_ORDER_WINDOW_DAYS = 14;
 /** Bounds one converge call; the household-wide sweep belongs to the drain. */
 const CONVERGENCE_OBSERVATION_LIMIT = 50;
 
+const fundedPurchase = (
+  id: string,
+) => sql`${sourceOrderObservation.purchaseId} IN (
+  SELECT allocation."purchaseId" FROM "FinancialTransactionAllocation" allocation
+  WHERE allocation."transactionId" = ${id} AND ${notDeleted("allocation")})`;
+
 /**
  * Observations that could settle this transaction: those already bound to a
  * Purchase it funds, plus orders placed within the window whose printed grand
@@ -51,9 +57,6 @@ export function relatedObservationsWhere(
   const orderedAt = safeSqlUtcDate(
     sql`${extraction}->'candidate'->>'orderedAt'`,
   );
-  const fundedPurchase = sql`${sourceOrderObservation.purchaseId} IN (
-    SELECT allocation."purchaseId" FROM "FinancialTransactionAllocation" allocation
-    WHERE allocation."transactionId" = ${id} AND ${notDeleted("allocation")})`;
   const magnitude =
     charge.amountMinor < 0n ? -charge.amountMinor : charge.amountMinor;
   const amountFactKey = paymentAmountKey(magnitude);
@@ -96,7 +99,7 @@ export function relatedObservationsWhere(
   // releases it, however exactly its total matches.
   const notHeld = sql`NOT (${extraction} ? 'browserReviewHold')
     AND coalesce(${extraction}->>'reason', '') <> ${importExtractionReviewReason.enum.browser_review_hold}`;
-  return sql`((${fundedPurchase}${nearbyOrder}) AND ${notHeld})`;
+  return sql`((${fundedPurchase(id)}${nearbyOrder}) AND ${notHeld})`;
 }
 
 async function observationsRelatedTo(
@@ -125,7 +128,11 @@ async function observationsRelatedTo(
         date: ft.transactionDate ?? ft.postedDate,
       }),
     )
-    .orderBy(sourceOrderObservation.createdAt)
+    .orderBy(
+      sql`${fundedPurchase(id)} DESC NULLS LAST`,
+      sourceOrderObservation.createdAt,
+      sourceOrderObservation.id,
+    )
     .limit(CONVERGENCE_OBSERVATION_LIMIT);
 }
 

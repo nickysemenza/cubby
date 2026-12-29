@@ -29,18 +29,37 @@ export function InventoryExpenseActions({
 }: {
   record: DetailRecordOf<"inventory">;
 }) {
+  return (
+    <InventoryExpenseActionsForRecord
+      key={`${record.id}:${record.product.id}`}
+      record={record}
+    />
+  );
+}
+
+function InventoryExpenseActionsForRecord({
+  record,
+}: {
+  record: DetailRecordOf<"inventory">;
+}) {
   const [selected, setSelected] = useState<string | null>(null);
+  const [pageIndex, setPageIndex] = useState(0);
   const inventoryEntryId = inventoryShortcode.parse(record.id);
   const productId = productShortcode.parse(record.product.id);
   const context = useQuery(
     expense.inventoryOwnershipContext.queryOptions({ inventoryEntryId }),
   );
-  const expenses = useQuery(
-    entityListFor("expense").queryOptions({
+  const expenses = useQuery({
+    ...entityListFor("expense").queryOptions({
       filters: { productId },
-      pagination: { pageIndex: 0, pageSize: 100 },
+      pagination: { pageIndex, pageSize: 100 },
     }),
-  );
+    enabled: Boolean(context.data?.effectiveOwnership.effectiveOwner),
+  });
+  const movePage = (offset: number) => {
+    setSelected(null);
+    setPageIndex((current) => current + offset);
+  };
   const confirm = useActionMutation({
     mutationFn: expense.confirmInventoryBeneficiary.mutationOptions,
     success: "Expense beneficiary saved",
@@ -88,9 +107,18 @@ export function InventoryExpenseActions({
           <Button
             size="sm"
             variant="outline"
-            disabled={!selected || confirm.isPending}
+            disabled={
+              !selected ||
+              !expenseItems?.some((item) => item.id === selected) ||
+              expenses.isError ||
+              confirm.isPending
+            }
             onClick={() => {
-              if (!context.data) return;
+              if (
+                !context.data ||
+                !expenseItems?.some((item) => item.id === selected)
+              )
+                return;
               confirm.mutate({
                 inventoryEntryId,
                 expenseId: expenseShortcode.parse(selected),
@@ -102,6 +130,36 @@ export function InventoryExpenseActions({
             Confirm {owner.name} as beneficiary
           </Button>
         </div>
+      ) : null}
+      {owner && (pageIndex > 0 || expenses.data?.meta.hasNextPage) ? (
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={pageIndex === 0 || confirm.isPending}
+            onClick={() => movePage(-1)}
+          >
+            Previous expenses
+          </Button>
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={!expenses.data?.meta.hasNextPage || confirm.isPending}
+            onClick={() => movePage(1)}
+          >
+            Next expenses
+          </Button>
+        </div>
+      ) : null}
+      {owner && expenses.isPending ? (
+        <output className="text-xs text-muted-foreground">
+          Loading existing expenses…
+        </output>
+      ) : null}
+      {expenses.error ? (
+        <QueryError query={expenses} title="existing expenses" />
       ) : null}
       {context.error ? (
         <QueryError query={context} title="ownership evidence" />

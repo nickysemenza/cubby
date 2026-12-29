@@ -35,12 +35,18 @@ export const vendorEmailSenderList = z
   .max(50);
 
 const ADDRESS_PART = String.raw`[^ \t\r\n<>()",;:@]+`;
+const ADDRESS = `${ADDRESS_PART}@${ADDRESS_PART}`;
+const SPACE = String.raw`[ \t\r\n]`;
+const QUOTED_NAME = String.raw`"(?:[^"\\\r\n]|\\[^\r\n])*"`;
+const COMMENT = String.raw`\((?:[^()\\\r\n]|\\[^\r\n])*\)`;
+const DISPLAY_NAME = String.raw`(?:[^<>()"\\,;:@]|${QUOTED_NAME}|${COMMENT})*`;
+// A historical display-name form puts a literal bracketed address before the mailbox.
+const LEGACY_NAME = `${SPACE}*<${ADDRESS}>${SPACE}+`;
 /**
- * The one address a From header names, captured: inside the angle brackets that
- * end it, or the whole header when it has none. A display name, comment or
- * second address never matches. JavaScript and PostgreSQL read it alike.
+ * A bare mailbox or one angle-bracket mailbox after a display name.
+ * Both branches share one capture for PostgreSQL's substring().
  */
-export const SENDER_ADDRESS_PATTERN = String.raw`(?:<(?=[^<>]*>[ \t\r\n]*$)|^(?=[^<>]*$))[ \t\r\n]*(${ADDRESS_PART}@${ADDRESS_PART})[ \t\r\n]*>?[ \t\r\n]*$`;
+export const SENDER_ADDRESS_PATTERN = `^(?:(?:${DISPLAY_NAME}|${LEGACY_NAME})<(?=[^<>]*>${SPACE}*$)|(?=[^<>]*$))${SPACE}*(${ADDRESS})${SPACE}*>?${SPACE}*$`;
 
 /** SQL around the sender column; `Email_sender_address_idx` holds this text. */
 export const SENDER_ADDRESS_SQL = [

@@ -560,9 +560,11 @@ export function ProductIdentifyAction({
 export function ProductManualsField({
   form,
   record,
+  onPendingChange,
 }: {
   form: UseFormReturn<FieldValues>;
   record?: EntityEditRecord;
+  onPendingChange?: (pending: boolean) => void;
 }) {
   // `EntityEditRecord.id` is always a string; no narrowing needed.
   const documentFolder = record?.id;
@@ -586,6 +588,7 @@ export function ProductManualsField({
       entityKind="PRODUCT"
       folder={documentFolder}
       existingDocuments={existingDocuments}
+      onPendingChange={onPendingChange}
       onDocumentsChange={(documents) =>
         mergeOwnedIds(
           form,

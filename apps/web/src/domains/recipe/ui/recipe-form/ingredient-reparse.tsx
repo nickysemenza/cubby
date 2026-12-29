@@ -1,5 +1,5 @@
 import type { Amount } from "@cubby/schemas/codec";
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import { toast } from "sonner";
 
@@ -55,6 +55,32 @@ export function IngredientReparse({
 }) {
   const { resolveNames } = useResolveIngredientNames();
   const [applying, setApplying] = useState(false);
+  const locationVersion = useRef(0);
+  useLayoutEffect(
+    () => () => {
+      locationVersion.current++;
+    },
+    [sectionIndex, ingredientIndex],
+  );
+  const path =
+    `sections.${sectionIndex}.ingredients.${ingredientIndex}` as const;
+  const guardRow = () => {
+    const version = locationVersion.current;
+    const snapshot = JSON.stringify(form.getValues(path));
+    return () => {
+      const row = form.getValues(path);
+      if (
+        !row ||
+        version !== locationVersion.current ||
+        snapshot !== JSON.stringify(row)
+      ) {
+        throw new Error(
+          "The ingredient row moved or changed. Retry on the current row.",
+        );
+      }
+      return row;
+    };
+  };
 
   const rawLine = form.watch(
     `sections.${sectionIndex}.ingredients.${ingredientIndex}.rawLine`,
@@ -121,6 +147,7 @@ export function IngredientReparse({
       : [];
 
   const apply = async () => {
+    const currentRow = guardRow();
     setApplying(true);
     try {
       // Server-side find-or-create, so the row points at a real ingredient id.
@@ -144,9 +171,7 @@ export function IngredientReparse({
           name: altMatch.name,
         }));
 
-      const current = form.getValues(
-        `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
-      );
+      const current = currentRow();
       const reparsed = parsedIngredientToFormItem(
         { raw: rawLine, parsed: fresh },
         resolved,
@@ -156,6 +181,7 @@ export function IngredientReparse({
       onApply({
         ...reparsed,
         id: current.id,
+        retainedFraction: current.retainedFraction,
       });
       toast.success(`Updated to "${resolved.name}"`);
     } catch (error) {
@@ -166,6 +192,7 @@ export function IngredientReparse({
   };
 
   const split = async () => {
+    const currentRow = guardRow();
     setApplying(true);
     try {
       const names = splitItems.map((item) =>
@@ -179,9 +206,7 @@ export function IngredientReparse({
         }
         return parsedIngredientToFormItem(item, resolved);
       });
-      const current = form.getValues(
-        `sections.${sectionIndex}.ingredients.${ingredientIndex}`,
-      );
+      const current = currentRow();
       const [first, ...rest] = rows;
       if (!first) return;
       // The existing row becomes the first child, so its id (and anything that

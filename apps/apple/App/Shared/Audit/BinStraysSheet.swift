@@ -36,13 +36,16 @@ struct BinStraysSheet: View {
             }
             .navigationTitle("Found while scanning")
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .disabled(resolving)
+                }
                 // Strays move as soon as this runs; adoptions wait for the bin's Done, so the
                 // action only exists while there is a stray to move.
                 if !session.strays.isEmpty || resolving {
                     ToolbarItem(placement: .confirmationAction) {
                         Button(resolving ? "Moving…" : moveTitle) { Task { await resolveStrays() } }
-                            .disabled(resolving)
+                            .disabled(resolving || session.busy)
                     }
                 }
             }
@@ -132,6 +135,7 @@ struct BinStraysSheet: View {
     }
 
     private func resolveStrays() async {
+        guard !resolving, !session.busy else { return }
         resolving = true
         defer { resolving = false }
         failure = nil

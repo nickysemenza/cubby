@@ -142,9 +142,11 @@ FROM (
       o."originalOrder"->>'checksum', o."firstPayload"->>'checksum'),
     (${importParityGap.enum.output_fingerprint},
       NOT EXISTS (
-        SELECT FROM "Decision" review
+        SELECT FROM captures capture
+        JOIN "Decision" review ON review.value#>>'{review,proposedFix,observationId}' = capture.id::text
         CROSS JOIN LATERAL (SELECT review.value#>'{review,proposedFix}' AS fix) applied
-        WHERE review.field = 'importReview'
+        WHERE capture."sourceOrderId" = o.id AND review.field = 'importReview'
+          AND review.value->>'status' = ${suggestionStatus.enum.applied}
           AND o."outputFingerprint" = encode(sha256(convert_to(
             '{"observation":' || to_json(applied.fix->>'observationId')::text
             || ',"reviewedFingerprint":' || to_json(applied.fix->>'reviewedFingerprint')::text || '}', 'UTF8')), 'hex')),
@@ -152,11 +154,12 @@ FROM (
     (${importParityGap.enum.purchase_binding},
       o."firstId" IS NOT NULL AND NOT EXISTS (
         SELECT FROM captures capture JOIN bound ON bound.id = capture.id
-        WHERE capture."sourceOrderId" = o.id AND bound."acceptedPurchaseId" IS NOT NULL
+        WHERE capture."sourceOrderId" = o.id AND capture.accepted AND bound."acceptedPurchaseId" IS NOT NULL
           AND bound."boundPurchaseId" IS NOT DISTINCT FROM o."purchaseId"),
       o."purchaseId"::text,
-      (SELECT string_agg(DISTINCT bound."boundPurchaseId"::text, ',')
-        FROM captures capture JOIN bound ON bound.id = capture.id WHERE capture."sourceOrderId" = o.id)),
+      (SELECT string_agg(DISTINCT bound."boundPurchaseId"::text, ',' ORDER BY bound."boundPurchaseId"::text)
+        FROM captures capture JOIN bound ON bound.id = capture.id
+        WHERE capture."sourceOrderId" = o.id AND capture.accepted AND bound."acceptedPurchaseId" IS NOT NULL)),
     (${importParityGap.enum.accepted_at},
       o."firstAt" IS NOT NULL AND o."createdAt" <> o."firstAt", o."createdAt"::text, o."firstAt"::text),
     (${importParityGap.enum.referenced_id},

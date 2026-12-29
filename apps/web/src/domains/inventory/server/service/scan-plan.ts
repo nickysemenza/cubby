@@ -72,6 +72,8 @@ export type ScanPlan =
       entryId: InventoryShortcode;
       strays: readonly ScanStray[];
     }
+  /** Scanning a product cannot select among multiple owners at this shelf. */
+  | { kind: "ambiguous" }
   /** Stocked only elsewhere. Nothing is written now; the strays queue. */
   | {
       kind: "decide";
@@ -91,7 +93,11 @@ export function planScan(
   facts: ScanFacts,
   currentLocationId: LocationShortcode,
 ): ScanPlan {
-  const here = facts.stock.find((row) => row.location.id === currentLocationId);
+  const local = facts.stock.filter(
+    (row) => row.location.id === currentLocationId,
+  );
+  if (local.length > 1) return { kind: "ambiguous" };
+  const [here] = local;
   const strays = facts.stock
     .filter((row) => row.location.id !== currentLocationId)
     .map(strayFromStock);

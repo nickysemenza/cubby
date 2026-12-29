@@ -29,7 +29,8 @@ type GraphSpotlightFlag =
   | "pinned"
   | "hub"
   | "root"
-  | "spend";
+  | "spend"
+  | "priced";
 
 interface ParsedGraphSpotlightQuery {
   raw: string;
@@ -44,22 +45,6 @@ export interface GraphSubgraphAnswer {
   bullets: string[];
   matchingNodeKeys: string[];
 }
-
-const SPEND_KEYS = [
-  "amount",
-  "total",
-  "statedTotal",
-  "stated_total",
-  "price",
-  "cost",
-  "spend",
-  "expenseTotal",
-  "expense_total",
-  "effectivePrice",
-  "effective_price",
-  "totalAmount",
-  "total_amount",
-] as const;
 
 const DUE_DATE_KEYS = ["dueDate", "due_date", "dueAt", "due_at"] as const;
 
@@ -163,43 +148,6 @@ function getFieldValue(
   return undefined;
 }
 
-function parseMoneyValue(raw: unknown, depth = 0): number | undefined {
-  if (depth > 3 || raw === null || raw === undefined) return undefined;
-
-  if (typeof raw === "number") {
-    return Number.isFinite(raw) && raw > 0 ? raw : undefined;
-  }
-
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-    // Strip leading currency prefix such as "$", "USD ", or "US$"
-    const normalized = trimmed
-      .replace(/^(?:US\$|USD|\$)\s*/i, "")
-      .replace(/\s*(?:USD)$/i, "")
-      .trim();
-    // Require a strict positive decimal format (reject dates like 2026-01-01 or codes)
-    if (!/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(normalized)) {
-      return undefined;
-    }
-    const parsed = Number(normalized.replaceAll(",", ""));
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
-  }
-
-  if (isRecord(raw)) {
-    if ("value" in raw) {
-      const fromValue = parseMoneyValue(raw.value, depth + 1);
-      if (fromValue !== undefined) return fromValue;
-    }
-    if ("amount" in raw) {
-      const fromAmount = parseMoneyValue(raw.amount, depth + 1);
-      if (fromAmount !== undefined) return fromAmount;
-    }
-  }
-
-  return undefined;
-}
-
 function parseNonNegativeNumber(raw: unknown, depth = 0): number | undefined {
   if (depth > 2 || raw === null || raw === undefined) return undefined;
   if (typeof raw === "number") {
@@ -265,26 +213,21 @@ function capitalizeWord(word: string): string {
   return word.charAt(0).toUpperCase() + word.slice(1).replaceAll(/[_-]/g, " ");
 }
 
-/**
- * Inspects `node.preview` and `node.metadata` for common money fields and
- * returns a finite positive dollar amount when found.
- */
+/** Graph previews expose the ledger cost in signed dollars. */
 export function extractNodeSpend(node: EntityGraphNode): number | undefined {
-  if (node.preview) {
-    for (const key of SPEND_KEYS) {
-      if (key in node.preview) {
-        const value = parseMoneyValue(node.preview[key]);
-        if (value !== undefined) return value;
-      }
-    }
-  }
-  for (const key of SPEND_KEYS) {
-    if (key in node.metadata) {
-      const value = parseMoneyValue(node.metadata[key]);
-      if (value !== undefined) return value;
-    }
-  }
-  return undefined;
+  const cost = node.preview?.cost;
+  return node.entityKind === "expense" &&
+    typeof cost === "number" &&
+    Number.isFinite(cost)
+    ? cost
+    : undefined;
+}
+
+function getNodePrice(node: EntityGraphNode): number | undefined {
+  const price = parseNonNegativeNumber(
+    getFieldValue(node, ["price", "effectivePrice", "effective_price"]),
+  );
+  return price !== undefined && price > 0 ? price : undefined;
 }
 
 /**
@@ -380,15 +323,15 @@ export function computeSubgraphRollup(
   edges: readonly EntityGraphEdge[],
 ): GraphSubgraphRollup {
   let spendTotal = 0;
-  let spendNodeCount = 0;
+  const expenseIds = new Set<string>();
   let warningCount = 0;
   const kindCounts = new Map<Entity, number>();
 
   for (const node of nodes) {
-    const spend = node.spendAmount ?? extractNodeSpend(node.record);
-    if (spend !== undefined && Number.isFinite(spend) && spend > 0) {
+    const spend = extractNodeSpend(node.record);
+    if (spend !== undefined && !expenseIds.has(node.record.entityId)) {
       spendTotal += spend;
-      spendNodeCount++;
+      expenseIds.add(node.record.entityId);
     }
 
     const healthStatus =
@@ -411,7 +354,7 @@ export function computeSubgraphRollup(
     nodeCount: nodes.length,
     edgeCount: edges.length,
     spendTotal: round2(spendTotal),
-    spendNodeCount,
+    spendNodeCount: expenseIds.size,
     warningCount,
     byEntityKind,
   };
@@ -433,7 +376,7 @@ function parseFlagName(token: string): GraphSpotlightFlag | undefined {
   if (normalized === "pinned" || normalized === "pin") return "pinned";
   if (normalized === "hub" || normalized === "hubs") return "hub";
   if (normalized === "root" || normalized === "focus") return "root";
-  if (normalized === "spend" || normalized === "priced") return "spend";
+  if (normalized === "spend" || normalized === "priced") return normalized;
   return undefined;
 }
 
@@ -641,7 +584,7 @@ export function matchesGraphSpotlight(
     if (!matchesKind) return false;
   }
 
-  const spend = node.spendAmount ?? extractNodeSpend(node.record);
+  const spend = extractNodeSpend(node.record);
   for (const predicate of parsed.spendPredicates) {
     if (!matchesSpendPredicate(spend, predicate)) return false;
   }
@@ -658,7 +601,8 @@ export function matchesGraphSpotlight(
       if (flag === "hub" && node.totalConnections < HUB_CONNECTION_THRESHOLD) {
         return false;
       }
-      if (flag === "spend" && !(spend !== undefined && spend > 0)) {
+      if (flag === "spend" && spend === undefined) return false;
+      if (flag === "priced" && getNodePrice(node.record) === undefined) {
         return false;
       }
       if (
@@ -794,8 +738,8 @@ export function summarizeSubgraphAnswer(
         ? ` totaling ${formatUsd(matchRollup.spendTotal)}`
         : "";
     const sortedMatches = [...matches].sort((a, b) => {
-      const spendA = a.spendAmount ?? extractNodeSpend(a.record) ?? 0;
-      const spendB = b.spendAmount ?? extractNodeSpend(b.record) ?? 0;
+      const spendA = extractNodeSpend(a.record) ?? 0;
+      const spendB = extractNodeSpend(b.record) ?? 0;
       return (
         spendB - spendA ||
         b.totalConnections - a.totalConnections ||
@@ -804,7 +748,7 @@ export function summarizeSubgraphAnswer(
     });
 
     const bullets = sortedMatches.slice(0, 5).map((node) => {
-      const spend = node.spendAmount ?? extractNodeSpend(node.record);
+      const spend = extractNodeSpend(node.record);
       const detail =
         spend !== undefined
           ? formatUsd(spend)
@@ -866,20 +810,39 @@ export function summarizeSubgraphAnswer(
     };
   }
 
+  if (/\bprices?\b/.test(lower) && !/\b(?:spend|spent)\b/.test(lower)) {
+    const priced = nodes.flatMap((node) => {
+      const price = getNodePrice(node.record);
+      return price === undefined ? [] : [{ node, price }];
+    });
+    return {
+      headline: priced.length
+        ? `Prices for ${countLabel(priced.length, "record")}`
+        : "No prices found",
+      bullets: priced
+        .slice(0, 5)
+        .map(
+          ({ node, price }) =>
+            `${node.record.label} (${node.record.entityId}) — ${formatUsd(price)}`,
+        ),
+      matchingNodeKeys: priced.map(({ node }) => node.key),
+    };
+  }
+
   // 3. Spend / totals intent
   if (
-    /\b(spend|spent|cost|costs|total|money|expensive|price|budget|dollar|dollars)\b/.test(
+    /\b(spend|spent|cost|costs|total|money|expensive|budget|dollar|dollars)\b/.test(
       lower,
     )
   ) {
     const spendNodes = nodes
       .map((node) => ({
         node,
-        spend: node.spendAmount ?? extractNodeSpend(node.record),
+        spend: extractNodeSpend(node.record),
       }))
       .filter(
         (entry): entry is { node: GraphNodeViewModel; spend: number } =>
-          entry.spend !== undefined && entry.spend > 0,
+          entry.spend !== undefined,
       )
       .sort(
         (a, b) =>
@@ -982,7 +945,7 @@ export function summarizeSubgraphAnswer(
     return {
       headline: `${countLabel(matches.length, "record")} match "${trimmed}"`,
       bullets: matches.slice(0, 5).map((node) => {
-        const spend = node.spendAmount ?? extractNodeSpend(node.record);
+        const spend = extractNodeSpend(node.record);
         return spend !== undefined
           ? `${node.record.label} (${node.record.entityId}) — ${formatUsd(spend)}`
           : `${node.record.label} (${node.record.entityId})`;

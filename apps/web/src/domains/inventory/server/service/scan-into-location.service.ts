@@ -28,16 +28,16 @@ import {
   getLiveStockRowsByIds,
   getProductStockRows,
   markInventoryEntryVerified,
+  type ProductStockRow,
+  withInventoryReceiveLock,
 } from "~/domains/inventory/server/repo/scan";
+import { isInventorySlotConflict } from "~/domains/inventory/server/repo/slot";
 import { findOrCreateByCode } from "~/domains/product/server/repo/write/product-orchestration";
 import type { UpcLookupPort } from "~/domains/product/server/service/upc-lookup";
 import type { UsdaFoodLookupPort } from "~/server/clients/usda";
 import type { Database } from "~/server/db";
 import { createAppError } from "~/server/errors/app-error";
-import {
-  isUniqueViolation,
-  runWithConflictRecovery,
-} from "~/server/errors/db-errors";
+import { runWithConflictRecovery } from "~/server/errors/db-errors";
 import {
   resolveCreatedOrInvariant,
   resolveOrThrow,
@@ -51,8 +51,11 @@ import { planScan, type ScanFacts } from "./scan-plan";
  */
 const OBSERVED_AMOUNT = { value: 1, unit: "each" } as const;
 
-/** The partial unique index a concurrent create collides with. */
-const SLOT_CONSTRAINT = "InventoryEntry_productId_locationId_key";
+const ambiguousStock = () =>
+  createAppError(
+    "CONSTRAINT_VIOLATION",
+    "Multiple stock entries match this product at this location. Review the stock entries before verifying one.",
+  );
 
 type ResolvedMoveItem = Parameters<
   typeof moveInventoryEntries
@@ -82,94 +85,104 @@ export async function scanAtLocation(
   // naming an absent row.
   const productId = await resolveCreatedOrInvariant(db, "product", product.id);
 
-  const stockRows = await getProductStockRows(db, productId);
-  const facts: ScanFacts = {
-    product: { id: product.id, name: product.name },
-    stock: stockRows.map((row) => ({
-      id: row.id,
-      amount: row.amount,
-      location: { id: row.location.id, name: row.location.name },
-    })),
-  };
-  const plan = planScan(facts, input.locationId);
-
-  const productOut = {
-    id: product.id,
-    name: product.name,
-    created,
-    brandName: product.brandName,
-  };
-  const now = new Date();
-
-  if (plan.kind === "decide") {
-    // Nothing is written mid-sweep. The strays ride back to the client and are
-    // committed together at the end, which is what keeps a sixty-book sweep
-    // down to one decision.
-    return {
-      outcome: "queued",
-      product: productOut,
-      strays: [...plan.strays],
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+  return withInventoryReceiveLock(db, productId, async (transactionDb) => {
+    const stockRows = await getProductStockRows(transactionDb, productId);
+    const facts: ScanFacts = {
+      product: { id: product.id, name: product.name },
+      stock: stockRows.map((row) => ({
+        id: row.id,
+        amount: row.amount,
+        location: { id: row.location.id, name: row.location.name },
+      })),
     };
-  }
+    const plan = planScan(facts, input.locationId);
 
-  if (plan.kind === "confirm") {
-    const entryId = stockRows.find((row) => row.id === plan.entryId)?.entityId;
-    if (!entryId) {
-      throw createAppError(
-        "INVENTORY_NOT_FOUND",
-        `Inventory entry ${plan.entryId} disappeared mid-scan.`,
-      );
-    }
-    await markInventoryEntryVerified(db, entryId, actor);
-
-    return {
-      outcome: "confirmed",
-      product: productOut,
-      strays: [...plan.strays],
-      sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+    const productOut = {
+      id: product.id,
+      name: product.name,
+      created,
+      brandName: product.brandName,
     };
-  }
+    const now = new Date();
 
-  // `add`. The read above and this insert are not one statement, so a second
-  // scan of the same code can land in between. Rather than reserve against
-  // that, let the unique index arbitrate and converge on the winner: the row
-  // exists either way, and confirming it is exactly what the second scan meant.
-  return await runWithConflictRecovery<RawScanAtLocation>(
-    async () => {
-      await insertInventoryEntry(
-        db,
-        {
+    const confirm = async (observed: ProductStockRow | undefined) => {
+      if (
+        !observed ||
+        !(await markInventoryEntryVerified(
+          transactionDb,
+          observed,
           productId,
-          locationId,
-          amount: OBSERVED_AMOUNT,
-          verifiedAt: now,
-        },
-        actor,
-      );
+          actor,
+        ))
+      ) {
+        throw createAppError(
+          "INVENTORY_STALE",
+          "The stock at this location changed during the scan. Rescan to verify it.",
+        );
+      }
+    };
+
+    if (plan.kind === "ambiguous") throw ambiguousStock();
+    if (plan.kind === "decide") {
+      // Nothing is written mid-sweep. The strays ride back to the client and are
+      // committed together at the end, which is what keeps a sixty-book sweep
+      // down to one decision.
+      return {
+        outcome: "queued",
+        product: productOut,
+        strays: [...plan.strays],
+        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+      };
+    }
+
+    if (plan.kind === "confirm") {
+      await confirm(stockRows.find((row) => row.id === plan.entryId));
 
       return {
-        outcome: "added" as const,
+        outcome: "confirmed",
         product: productOut,
         strays: [...plan.strays],
         sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
       };
-    },
-    async () => {
-      const rows = await getProductStockRows(db, productId);
-      const here = rows.find((row) => row.location.id === input.locationId);
-      if (!here)
-        throw createAppError("INVENTORY_NOT_FOUND", "Scan lost a race");
-      await markInventoryEntryVerified(db, here.entityId, actor);
-      return {
-        outcome: "confirmed" as const,
-        product: productOut,
-        strays: [...plan.strays],
-        sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
-      };
-    },
-    (error) => isUniqueViolation(error, SLOT_CONSTRAINT),
-  );
+    }
+
+    // Scan admission shares the Product lock with receiving and stock adds.
+    // A concurrent move can still fill this slot, so re-read on a slot conflict.
+    return await runWithConflictRecovery<RawScanAtLocation>(
+      async () => {
+        await insertInventoryEntry(
+          transactionDb,
+          {
+            productId,
+            locationId,
+            amount: OBSERVED_AMOUNT,
+            verifiedAt: now,
+          },
+          actor,
+        );
+
+        return {
+          outcome: "added" as const,
+          product: productOut,
+          strays: [...plan.strays],
+          sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+        };
+      },
+      async () => {
+        const rows = await getProductStockRows(transactionDb, productId);
+        const here = rows.filter((row) => row.location.id === input.locationId);
+        if (here.length > 1) throw ambiguousStock();
+        await confirm(here[0]);
+        return {
+          outcome: "confirmed" as const,
+          product: productOut,
+          strays: [...plan.strays],
+          sideEffects: EMPTY_MUTATION_SIDE_EFFECTS,
+        };
+      },
+      isInventorySlotConflict,
+    );
+  });
 }
 
 /**

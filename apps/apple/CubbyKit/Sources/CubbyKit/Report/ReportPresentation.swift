@@ -431,6 +431,10 @@ public struct ReportPresentation: Hashable, Sendable {
     /// The report with `page` (the next cursor's read) stacked under it: records blocks with the
     /// same title gain the page's rows, and everything else stays as the first page had it.
     public func appending(_ page: ReportPresentation) -> ReportPresentation {
+        appending(page, usingPageStatus: true)
+    }
+
+    func appending(_ page: ReportPresentation, usingPageStatus: Bool) -> ReportPresentation {
         var merged = blocks
         for case .records(let more) in page.blocks {
             if let index = merged.firstIndex(where: {
@@ -442,7 +446,8 @@ public struct ReportPresentation: Hashable, Sendable {
             }
         }
         return ReportPresentation(
-            blocks: merged, live: page.live, status: page.status, nextCursor: page.nextCursor,
+            blocks: merged, live: usingPageStatus ? page.live : live,
+            status: usingPageStatus ? page.status : status, nextCursor: page.nextCursor,
             digest: digest, glance: glance, operatorSummary: operatorSummary)
     }
 

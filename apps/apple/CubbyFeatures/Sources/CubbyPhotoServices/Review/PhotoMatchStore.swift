@@ -98,7 +98,8 @@ package final class PhotoMatchStore {
     @ObservationIgnored private var entries: [ImageCode: ImageHashEntry] = [:]
     @ObservationIgnored private var queries: [String: HashQuery] = [:]
     @ObservationIgnored private var serverCandidates: [String: [DedupCandidate]] = [:]
-    @ObservationIgnored private var batchCandidates: [String: [DedupCandidate]] = [:]
+    @ObservationIgnored private var batchCandidates:
+        [String: (query: HashQuery, candidates: [DedupCandidate])] = [:]
     @ObservationIgnored private var entriesRevision = 0
     @ObservationIgnored private var repairTask: Task<Void, Never>?
     @ObservationIgnored private var loadingTask: Task<Void, Never>?
@@ -252,16 +253,17 @@ package final class PhotoMatchStore {
 
     /// Ends preparation neutrally: cancellation is neither a failure nor a known no-match.
     package func markCheckCancelled(for id: String) {
-        checkingIDs.remove(id)
+        guard checkingIDs.remove(id) != nil else { return }
+        if pendingQueries[id] == nil, serverCandidates[id] == nil {
+            queries[id] = nil
+            checkedIDs.remove(id)
+        }
         cancelledCheckIDs.insert(id)
         matchErrorsByID[id] = nil
         publishCellState(for: id)
     }
 
-    /// Called by `PhotoLibraryStore` right before it hands a batch to `register`/`registerBatch`,
-    /// so the resulting cell state reads "known: no match" rather than "not checked" as soon as
-    /// that batch's match results publish, instead of lagging behind the library's own `checked`
-    /// set (which updates only after the async match round trip returns).
+    /// Marks a batch ready for matching. Matching still has to publish a result for each ID.
     package func markChecked(_ ids: some Sequence<String>) {
         for id in ids where !checkedIDs.contains(id) {
             checkedIDs.insert(id)
@@ -291,6 +293,34 @@ package final class PhotoMatchStore {
         classifiedRevision += 1
         uncoalescedClassifiedCount = 0
         lastClassifiedRevisionBump = now
+    }
+
+    /// A PhotoKit edit or removal invalidates in-flight and published match evidence.
+    package func invalidateMatches(for ids: some Sequence<String>) {
+        let ids = Array(ids)
+        guard !ids.isEmpty else { return }
+        for id in ids {
+            queries[id] = nil
+            pendingQueries[id] = nil
+            serverCandidates[id] = nil
+            batchCandidates[id] = nil
+            candidates[id] = nil
+            checkedIDs.remove(id)
+            checkingIDs.remove(id)
+            cancelledCheckIDs.remove(id)
+            matchErrorsByID[id] = nil
+        }
+        publishCellStates(for: ids)
+        revision += 1
+    }
+
+    /// Only comparisons against the server image index may be used for durable sightings.
+    package var sightingCandidates: [String: [DedupCandidate]] { serverCandidates }
+
+    package func containsSightingMatch(for id: String, imageID: ImageCode, distance: Int) -> Bool {
+        serverCandidates[id]?.contains {
+            $0.id == imageID && $0.confidence == .strong && $0.distance == distance
+        } == true
     }
 
     private func computeCellState(for id: String) -> PhotoGridCellState {
@@ -433,9 +463,11 @@ package final class PhotoMatchStore {
                 let matched = try await Self.match(entries: items, queries: querySnapshot)
                 guard generation == token, !Task.isCancelled else { return }
                 publishServerMatches(matched, for: querySnapshot, replacing: true)
-                pendingQueries = pendingQueries.filter { queries[$0.key] != $0.value }
+                pendingQueries = pendingQueries.filter { id, query in
+                    queries[id] == query && serverCandidates[id] == nil
+                }
                 if let priorityIDs {
-                    for (id, query) in unknown where !priorityIDs.contains(id) {
+                    for (id, query) in unknown where !priorityIDs.contains(id) && queries[id] == query {
                         pendingQueries[id] = query
                     }
                 }
@@ -481,7 +513,7 @@ package final class PhotoMatchStore {
         if queries[id] != query {
             serverCandidates[id] = nil
             batchCandidates[id] = nil
-            candidates[id] = nil
+            if candidates.removeValue(forKey: id) != nil { revision += 1 }
         }
         queries[id] = query
         pendingQueries[id] = query
@@ -496,11 +528,23 @@ package final class PhotoMatchStore {
     /// was cancelled), so the library scan can persist them.
     @discardableResult
     package func registerBatch(_ additions: [String: HashQuery]) async -> [String: [DedupCandidate]] {
-        guard !additions.isEmpty else { return [:] }
+        await registerBatch(additions, reviewCandidates: [:])
+    }
+
+    private func registerBatch(
+        _ proposed: [String: HashQuery], reviewCandidates: [String: [DedupCandidate]], queued: Bool = false
+    ) async -> [String: [DedupCandidate]] {
+        let additions =
+            queued
+            ? proposed.filter { id, query in pendingQueries[id] == query && queries[id] == query }
+            : proposed
+        guard !additions.isEmpty, !Task.isCancelled else { return [:] }
+        var invalidated = false
         for (id, query) in additions {
             if queries[id] != query {
                 serverCandidates[id] = nil
-                candidates[id] = nil
+                batchCandidates[id] = nil
+                if candidates.removeValue(forKey: id) != nil { invalidated = true }
             }
             queries[id] = query
             checkingIDs.insert(id)
@@ -508,16 +552,26 @@ package final class PhotoMatchStore {
             matchErrorsByID[id] = nil
         }
         publishCellStates(for: additions.keys)
-        guard hasIndex else { return [:] }
-        while !Task.isCancelled {
+        if invalidated { revision += 1 }
+        let account = accountGeneration
+        while accountGeneration == account, !Task.isCancelled {
+            if let loadingTask {
+                await loadingTask.waitUnlessCancelled()
+            }
+            guard accountGeneration == account, !Task.isCancelled, hasIndex else { return [:] }
             let token = generation
             let entryVersion = entriesRevision
             let entrySnapshot = Array(entries.values)
             let querySnapshot = additions.filter { queries[$0.key] == $0.value }
             do {
                 let matched = try await Self.match(entries: entrySnapshot, queries: querySnapshot)
-                guard generation == token, !Task.isCancelled else { return [:] }
-                if entriesRevision != entryVersion { continue }
+                guard accountGeneration == account, !Task.isCancelled else { return [:] }
+                if generation != token || entriesRevision != entryVersion { continue }
+                for (id, query) in querySnapshot where queries[id] == query {
+                    if let review = reviewCandidates[id] {
+                        batchCandidates[id] = (query, review)
+                    }
+                }
                 publishServerMatches(matched, for: querySnapshot, replacing: true)
                 revision += 1
                 return querySnapshot.reduce(into: [:]) { published, element in
@@ -561,7 +615,7 @@ package final class PhotoMatchStore {
     }
 
     private func schedulePendingRegistrations() {
-        guard registrationTask == nil, !pendingQueries.isEmpty else { return }
+        guard loadingTask == nil, registrationTask == nil, !pendingQueries.isEmpty else { return }
         let token = generation
         registrationTask = Task { [weak self] in
             guard let pause = self?.registrationPause else { return }
@@ -573,9 +627,11 @@ package final class PhotoMatchStore {
             guard let self, generation == token, !Task.isCancelled else { return }
             let additions = Dictionary(
                 uniqueKeysWithValues: pendingQueries.prefix(32).map { ($0.key, $0.value) })
-            for id in additions.keys { pendingQueries[id] = nil }
-            await registerBatch(additions)
+            _ = await registerBatch(additions, reviewCandidates: [:], queued: true)
             if generation == token {
+                for (id, query) in additions where pendingQueries[id] == query {
+                    pendingQueries[id] = nil
+                }
                 registrationTask = nil
                 schedulePendingRegistrations()
             }
@@ -599,6 +655,7 @@ package final class PhotoMatchStore {
         }
         var batch: [ImageHashEntry] = []
         var additions: [String: HashQuery] = [:]
+        var reviewCandidates: [String: [DedupCandidate]] = [:]
         for (offset, item) in items.enumerated() {
             status("Checking selected photo \(offset + 1) of \(items.count)…")
             let query: HashQuery
@@ -611,7 +668,7 @@ package final class PhotoMatchStore {
             additions[item.id] = query
             let previous = try await Self.match(entries: batch, queries: [item.id: query])[item.id] ?? []
             guard accountGeneration == account, !Task.isCancelled else { throw CancellationError() }
-            batchCandidates[item.id] = previous
+            reviewCandidates[item.id] = previous
             // Draft codes only live in the review; they resolve to a prior item after its upload.
             batch.append(
                 ImageHashEntry(
@@ -620,8 +677,9 @@ package final class PhotoMatchStore {
                     width: item.preview.width, height: item.preview.height))
         }
         status("Comparing selected photos with Cubby…")
-        await registerBatch(additions)
-        guard accountGeneration == account, !Task.isCancelled else { throw CancellationError() }
+        let published = await registerBatch(additions, reviewCandidates: reviewCandidates)
+        guard accountGeneration == account, !Task.isCancelled, published.count == additions.count
+        else { throw CancellationError() }
     }
 
     /// `rows` are the images the server could not hash itself, with their source URLs.
@@ -697,7 +755,8 @@ package final class PhotoMatchStore {
                 let found = matches[id] ?? []
                 let server = replacing ? found : Self.merged(serverCandidates[id] ?? [], found)
                 serverCandidates[id] = server
-                let batch = batchCandidates[id] ?? []
+                let evidence = batchCandidates[id]
+                let batch = evidence?.query == query ? evidence?.candidates ?? [] : []
                 candidates[id] = batch.isEmpty ? server : Self.merged(server, batch)
                 checkedIDs.insert(id)
                 checkingIDs.remove(id)

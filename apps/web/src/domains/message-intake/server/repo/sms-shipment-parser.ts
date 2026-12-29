@@ -115,6 +115,13 @@ function namedCarrier(text: string): string | null {
   return null;
 }
 
+/** A negative delivery statement cannot support a completed delivery event. */
+export function deniesDelivery(text: string): boolean {
+  return /\b(?:not|never|hasn['’]t|wasn['’]t|weren['’]t|haven['’]t)\s+(?:yet\s+)?(?:been\s+)?delivered\b/iu.test(
+    text,
+  );
+}
+
 type Status = { kind: EventKind; estimate: boolean };
 
 /** Status wording, most specific first. Forecast wording is never a completed delivery. */
@@ -136,7 +143,8 @@ function statusOf(text: string): Status | null {
     return { kind: "delivery_attempt", estimate: false };
   if (/\b(?:returned to sender|return to sender|being returned)\b/u.test(t))
     return { kind: "returned", estimate: false };
-  if (/\bdelivered\b/u.test(t)) return { kind: "delivered", estimate: false };
+  if (/\bdelivered\b/u.test(t) && !deniesDelivery(t))
+    return { kind: "delivered", estimate: false };
   if (/\b(?:delayed|running late|is late|delay)\b/u.test(t))
     return { kind: "delayed", estimate: false };
   if (
@@ -190,7 +198,7 @@ function nearestYear(base: string, month: number, day: number): string | null {
   for (const year of [baseYear, baseYear + 1, baseYear - 1]) {
     const candidate = `${year}-${pad(month)}-${pad(day)}`;
     const shifted = shiftPlainDate(candidate, 0);
-    if (shifted !== candidate) return null;
+    if (shifted !== candidate) continue;
     const days =
       (Date.parse(`${candidate}T00:00:00Z`) - Date.parse(`${base}T00:00:00Z`)) /
       86_400_000;
@@ -330,8 +338,9 @@ export function parseSmsShipment(input: {
   if (!primary && !vendorName && !orderId) return null;
 
   const notificationDay = householdLocalDate(new Date(input.receivedAt));
-  const day = statedDay(text.replace(URL_PATTERN, " "), notificationDay);
-  const clock = statedClock(text);
+  const prose = text.replace(URL_PATTERN, " ");
+  const day = statedDay(prose, notificationDay);
+  const clock = statedClock(prose);
   const rawStatus = rawStatusOf(text);
   const observations: SmsShipmentObservation[] = [];
   const at = (value: string, time: string | null): EventTime =>

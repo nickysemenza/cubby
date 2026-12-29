@@ -272,25 +272,47 @@ extension NeedsYouQuestionWire {
     public func label(for action: NeedsYouAction, naming name: (NeedsYouEntityRef) -> String?) -> String {
         let named = ([primaryRef].compactMap { $0 } + candidateRefs)
             .compactMap { ref in name(ref).map { (id: ref.id, name: $0) } }
-        return named.reduce(action.label) { label, ref in
-            guard label.contains(ref.id) else { return label }
+        let replacements = named.map { ref in
             let shared = named.contains { $0.id != ref.id && $0.name == ref.name }
-            return label.replacingOccurrences(of: ref.id, with: shared ? "\(ref.name) · \(ref.id)" : ref.name)
+            return (ref.id, shared ? "\(ref.name) · \(ref.id)" : ref.name)
         }
+        return replaceRecordTokens(in: action.label, with: replacements)
     }
 
     /// An answer's label for the whole cluster. The sample's label names its own compared record,
     /// but one tap answers every card against that card's own, so the code gives way to the kind
     /// of record: "Different from the compared purchase".
     public func clusterLabel(for action: NeedsYouAction) -> String {
-        candidateRefs.reduce(action.label) { label, ref in
-            guard label.contains(ref.id) else { return label }
+        let replacements = candidateRefs.map { ref in
             let noun =
                 EntityKey(rawValue: ref.entity.rawValue).map { EntityCatalog[$0].singular.lowercased() }
                 ?? "record"
-            return label.replacingOccurrences(of: ref.id, with: "the compared \(noun)")
+            return (ref.id, "the compared \(noun)")
         }
+        return replaceRecordTokens(in: action.label, with: replacements)
     }
+
+    private func replaceRecordTokens(in label: String, with replacements: [(String, String)]) -> String {
+        let entries = replacements.filter { !$0.0.isEmpty }.sorted { $0.0.count > $1.0.count }
+        guard !entries.isEmpty else { return label }
+        let pattern =
+            "(?<![\\p{L}\\p{N}_-])(?:"
+            + entries.map {
+                NSRegularExpression.escapedPattern(for: $0.0)
+            }.joined(separator: "|") + ")(?![\\p{L}\\p{N}_-])"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return label }
+        let source = label as NSString
+        let matches = regex.matches(in: label, range: NSRange(location: 0, length: source.length))
+        let result = NSMutableString(string: label)
+        for match in matches.reversed() {
+            let token = source.substring(with: match.range)
+            if let replacement = entries.first(where: { $0.0 == token })?.1 {
+                result.replaceCharacters(in: match.range, with: replacement)
+            }
+        }
+        return result as String
+    }
+
 }
 
 extension NeedsYouListResponse {

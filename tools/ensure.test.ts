@@ -401,6 +401,10 @@ test("WASM machine cache restores full output directories across checkouts, inva
   const key1 = wasmMachineCacheKey("capture-web", "fp-1", "recipe-v1");
   const entry1 = join(cacheRoot, `capture-web-${key1.slice(0, 32)}`);
   utimesSync(entry1, 1, 1);
+  const unrelated = join(cacheRoot, "personal-files");
+  mkdirSync(unrelated);
+  writeFileSync(join(unrelated, "keep.txt"), "keep");
+  utimesSync(unrelated, 1, 1);
   assert.equal(
     await buildWasmWithMachineCache("capture-web", {
       root: checkoutB,
@@ -416,6 +420,7 @@ test("WASM machine cache restores full output directories across checkouts, inva
   const dirs = readdirSync(cacheRoot).filter(
     (name) => !name.startsWith(".") && !name.endsWith(".lock"),
   );
-  assert.equal(dirs.length, 2);
+  assert.equal(dirs.length, 3);
+  assert.equal(readFileSync(join(unrelated, "keep.txt"), "utf8"), "keep");
   assert.equal(existsSync(entry1), false);
 });

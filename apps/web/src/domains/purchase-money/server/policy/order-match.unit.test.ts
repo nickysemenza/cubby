@@ -872,6 +872,27 @@ describe("matchOrderToExistingPurchases (order-first, order-after-bank, and item
       });
   });
 
+  it("holds an unnumbered document when a numbered Purchase rivals the orderless match", () => {
+    const orderless = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006011",
+      "PUR-ORD01",
+    );
+    const numbered = itemizedOrderCandidate(
+      "00000000-0000-4000-8000-000000006012",
+      "PUR-ORD02",
+      { orderId: "SYNTH-ALT-123" },
+    );
+    expect(decide(baseOrder, [orderless])).toMatchObject({
+      kind: "existing_order",
+      purchase: orderless,
+    });
+    expect(decide(baseOrder, [orderless, numbered])).toMatchObject({
+      kind: "ambiguous",
+      reason: "multiple_itemized_matches",
+      candidates: [orderless, numbered],
+    });
+  });
+
   it("uses an explicitly targeted receipt's Purchase owner for payment without writing ownership", () => {
     const target = itemizedOrderCandidate(
       "00000000-0000-4000-8000-000000006003",
@@ -1806,10 +1827,10 @@ describe("stored_value + card-residual bank-lump matching", () => {
         { accountId: "acct-1", storedValue: false, amountMinor },
       ],
     });
-    const smallUnrelated = Array.from({ length: 13 }, (_, idx) =>
-      makeLump(idx + 1, BigInt((idx + 1) * 100)),
+    // Every subset is divisible by three, so none can total 10,000 cents.
+    const unrelated = Array.from({ length: 15 }, (_, idx) =>
+      makeLump(idx + 1, idx < 7 ? 702n : 705n),
     );
-    const pair40And60 = [makeLump(14, 4_000n), makeLump(15, 6_000n)];
     const orderInput: OrderMatchInput = {
       vendorId: VENDOR_ID,
       canonicalOrderId: "ORD-SUM-CAP-100",
@@ -1828,7 +1849,7 @@ describe("stored_value + card-residual bank-lump matching", () => {
 
     const forward = receiptTarget(
       orderInput,
-      [...smallUnrelated, ...pair40And60],
+      unrelated,
       14,
       ownership,
       false,
@@ -1836,7 +1857,7 @@ describe("stored_value + card-residual bank-lump matching", () => {
     );
     const reversed = receiptTarget(
       orderInput,
-      [...pair40And60, ...smallUnrelated],
+      [...unrelated].reverse(),
       14,
       ownership,
       false,

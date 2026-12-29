@@ -11,7 +11,7 @@ import type {
 import { ENTITY_NOT_FOUND_REASON } from "@cubby/schemas/identifiers";
 import { type MealFoodAmount } from "@cubby/schemas/meal";
 import { and, eq, inArray, sql } from "drizzle-orm";
-import { uniq } from "es-toolkit";
+import { groupBy, uniq } from "es-toolkit";
 
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { applyInventoryOwnershipInTransaction } from "~/domains/inventory/server/repo/ownership-mutations";
@@ -333,6 +333,7 @@ const foldMealRecipePortions = async (
   const partyIds = [keepId, ...loserIds];
   const portions = await tx
     .select({
+      id: mealRecipePortion.id,
       mealRecipeId: mealRecipePortion.mealRecipeId,
       mealId: mealRecipePortion.mealId,
       ledgerPartyId: mealRecipePortion.ledgerPartyId,
@@ -360,6 +361,12 @@ const foldMealRecipePortions = async (
     if (group) group.push(portion);
     else groups.set(key, [portion]);
   }
+  for (const [key, group] of groups) {
+    if (group.every((portion) => portion.ledgerPartyId === keepId))
+      groups.delete(key);
+  }
+  const affected = [...groups.values()].flat();
+  if (!affected.length) return 0;
   const foldedAmounts = new Map<string, MealFoodAmount>();
   for (const [key, group] of groups) {
     if (
@@ -387,13 +394,15 @@ const foldMealRecipePortions = async (
       );
     foldedAmounts.set(key, { value, unit: presentAmounts[0]!.unit });
   }
-  if (portions.length === 0) return 0;
   await tx
     .update(mealRecipePortion)
     .set({ deletedAt: new Date() })
     .where(
       and(
-        inArray(mealRecipePortion.ledgerPartyId, partyIds),
+        inArray(
+          mealRecipePortion.id,
+          affected.map((portion) => portion.id),
+        ),
         notDeleted(mealRecipePortion),
       ),
     );
@@ -560,6 +569,8 @@ export const ledgerPartyMergeEdgeHandlers = (context: {
     foldWeightedAttributions: async () => {
       const shares = await tx
         .select({
+          id: expenseAttribution.id,
+          ledgerPartyId: expenseAttribution.ledgerPartyId,
           expenseId: expenseAttribution.expenseId,
           role: expenseAttribution.role,
           weight: expenseAttribution.weight,
@@ -567,48 +578,45 @@ export const ledgerPartyMergeEdgeHandlers = (context: {
         .from(expenseAttribution)
         .where(
           and(
-            inArray(expenseAttribution.ledgerPartyId, [keepId, ...loserIds]),
+            inArray(expenseAttribution.ledgerPartyId, partyIds),
             notDeleted(expenseAttribution),
           ),
         );
-      const sharesByExpenseRole = new Map<string, typeof shares>();
-      for (const share of shares) {
-        const key = `${share.expenseId}:${share.role}`;
-        sharesByExpenseRole.set(key, [
-          ...(sharesByExpenseRole.get(key) ?? []),
-          share,
-        ]);
-      }
-      for (const group of sharesByExpenseRole.values()) {
-        const foldedWeight = group.reduce(
-          (total, share) => total + share.weight,
-          0,
-        );
-        if (!Number.isSafeInteger(foldedWeight))
+      const groups = groupBy(
+        shares,
+        (share) => `${share.expenseId}:${share.role}`,
+      );
+      const replacedIds: (typeof shares)[number]["id"][] = [];
+      let repointed = 0;
+      const replacements = [];
+      for (const group of Object.values(groups)) {
+        const loserCount = group.filter(
+          (share) => share.ledgerPartyId !== keepId,
+        ).length;
+        if (!loserCount) continue;
+        const first = group[0]!;
+        const weight = group.reduce((total, share) => total + share.weight, 0);
+        if (!Number.isSafeInteger(weight))
           throw createAppError(
             "CONSTRAINT_VIOLATION",
             "Merged attribution weights exceed the safe integer range.",
           );
-      }
-      await tx
-        .update(expenseAttribution)
-        .set({ deletedAt: new Date() })
-        .where(
-          and(
-            inArray(expenseAttribution.ledgerPartyId, [keepId, ...loserIds]),
-            notDeleted(expenseAttribution),
-          ),
-        );
-      for (const [_key, group] of sharesByExpenseRole) {
-        const first = group[0]!;
-        await insertPurchaseEventRows(tx, "ExpenseAttribution", {
+        replacedIds.push(...group.map((share) => share.id));
+        repointed += loserCount;
+        replacements.push({
           expenseId: first.expenseId,
           role: first.role,
           ledgerPartyId: keepId,
-          weight: group.reduce((total, share) => total + share.weight, 0),
+          weight,
         });
       }
-      onAttributions(shares.length);
+      if (!replacedIds.length) return;
+      await tx
+        .update(expenseAttribution)
+        .set({ deletedAt: new Date() })
+        .where(inArray(expenseAttribution.id, replacedIds));
+      await insertPurchaseEventRows(tx, "ExpenseAttribution", replacements);
+      onAttributions(repointed);
     },
     foldPortions: async () => {
       await lockMealRecipePortionReferences(tx, partyIds);

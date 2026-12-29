@@ -31,6 +31,7 @@ import type {
   BrowserExtractedOrder,
   BrowserExtractedProduct,
 } from "~/server/ai/policy/prompts/browser-clip";
+import { createLogger } from "~/server/observability/log";
 
 import {
   bookedLineTitle,
@@ -151,7 +152,9 @@ export type ClipPorts = {
     vendorIds: readonly VendorId[];
     /** Exactly the store's own Vendor: SKU, MPN and variant ids. */
     exactVendorIds: readonly VendorId[];
-  }): Promise<{ shortcode: string; name: string } | null>;
+  }): Promise<
+    { shortcode: string; name: string } | { kind: "ambiguous" } | null
+  >;
   createProduct(input: {
     name: string;
     price: number | null;
@@ -449,6 +452,8 @@ export async function handleClip(
   let destination = resolveDestination(input);
   if (
     input.destination === "auto" &&
+    input.intent !== "itemize" &&
+    input.intent !== "enrich" &&
     pageClass &&
     pageClass.confidence >= 0.72
   ) {
@@ -1144,6 +1149,24 @@ async function attachAll(
   return attached;
 }
 
+const clipLog = createLogger("browser-clip");
+
+async function selectedCoverKeys(
+  ports: ClipPorts,
+  kind: "product" | "recipe",
+  expectedTitle: string,
+  input: BrowserClipInput,
+): Promise<readonly ImageShortcode[]> {
+  const keys = input.stagedMediaKeys ?? [];
+  if (!keys.length || !ports.pickHeroMedia) return keys;
+  const winner = await ports.pickHeroMedia({
+    stagedMediaKeys: keys,
+    expectedTitle,
+    kind,
+  });
+  return winner ? [winner] : [];
+}
+
 async function attachSelectedCover(
   ports: ClipPorts,
   entityKind: "product" | "recipe",
@@ -1151,25 +1174,11 @@ async function attachSelectedCover(
   expectedTitle: string,
   input: BrowserClipInput,
 ): Promise<ImageShortcode[]> {
-  const keys = input.stagedMediaKeys ?? [];
-  if (keys.length === 0) return [];
-  if (ports.pickHeroMedia) {
-    const winner = await ports.pickHeroMedia({
-      stagedMediaKeys: keys,
-      expectedTitle,
-      kind: entityKind === "recipe" ? "recipe" : "product",
-    });
-    if (!winner) return [];
-    return [
-      await ports.attachStaged({
-        entityKind,
-        entityId,
-        uploadId: winner,
-        sourcePageUrl: input.pageUrl,
-      }),
-    ];
-  }
-  return attachAll(ports, entityKind, entityId, input);
+  const keys = await selectedCoverKeys(ports, entityKind, expectedTitle, input);
+  return attachAll(ports, entityKind, entityId, {
+    ...input,
+    stagedMediaKeys: [...keys],
+  });
 }
 
 /**
@@ -1239,6 +1248,35 @@ async function maybeSaveClipToWishlist(
   return `Saved to ${saved.partyName} wishlist`;
 }
 
+async function attachProductClipCovers(
+  ports: ClipPorts,
+  productShortcode: string,
+  coverKeys: readonly ImageShortcode[],
+  sourcePageUrl: string,
+) {
+  const attachedMedia: ImageShortcode[] = [];
+  let coverFailed = false;
+  for (const uploadId of coverKeys) {
+    try {
+      attachedMedia.push(
+        await ports.attachStaged({
+          entityKind: "product",
+          entityId: productShortcode,
+          uploadId,
+          sourcePageUrl,
+        }),
+      );
+    } catch (error) {
+      coverFailed = true;
+      clipLog.warn("Saved Product cover failed", {
+        productShortcode,
+        error,
+      });
+    }
+  }
+  return { attachedMedia, coverFailed };
+}
+
 async function clipProduct(
   { ports }: ClipContext,
   input: BrowserClipInput,
@@ -1299,14 +1337,26 @@ async function clipProduct(
           exactVendorIds:
             store.kind === "resolved" ? [store.vendor.vendorId] : [],
         });
+  if (existing && "kind" in existing)
+    throw new ClipRefusal(
+      "conflict",
+      "Several Products match this page. Pick a Product or explicitly create a new one.",
+    );
   assertAutoProductHasEvidence(input, existing, tier1, extracted, sku);
+  const productName = [name, extracted?.variant]
+    .filter(Boolean)
+    .join(" — ")
+    .slice(0, 300);
+  const coverKeys = await selectedCoverKeys(
+    ports,
+    "product",
+    existing?.name ?? productName,
+    input,
+  );
   const productRef =
     existing ??
     (await ports.createProduct({
-      name: [name, extracted?.variant]
-        .filter(Boolean)
-        .join(" — ")
-        .slice(0, 300),
+      name: productName,
       price: extracted?.price ?? null,
       asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
       sourceUrl: storeListingUrl,
@@ -1325,8 +1375,15 @@ async function clipProduct(
     productRef.shortcode,
     input,
   );
+  const { attachedMedia, coverFailed } = await attachProductClipCovers(
+    ports,
+    productRef.shortcode,
+    coverKeys,
+    input.pageUrl,
+  );
   const summaryParts = [
     summary,
+    coverFailed ? "Product saved, photo could not be attached" : null,
     wishlistNote,
     review ? "Check nutrition in Work" : null,
   ].filter(Boolean);
@@ -1340,14 +1397,8 @@ async function clipProduct(
     preview: {
       summary: summaryParts.join(" · "),
     },
-    attachedMedia: await attachSelectedCover(
-      ports,
-      "product",
-      productRef.shortcode,
-      productRef.name,
-      input,
-    ),
-    reviewReasons: [],
+    attachedMedia,
+    reviewReasons: coverFailed ? ["product_cover_failed"] : [],
   };
 }
 

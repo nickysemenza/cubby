@@ -85,6 +85,7 @@ import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
 import { Checkbox } from "~/ui/primitives/checkbox";
 import { Description } from "~/ui/primitives/description";
+import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { showErrorToast } from "~/ui/primitives/error-toast";
 import { Input } from "~/ui/primitives/input";
 import { Label } from "~/ui/primitives/label";
@@ -666,6 +667,8 @@ function FastLogSheetContent({
           <RecentAndSearchPanel
             recentFoods={recentFoodsQuery.data}
             isLoading={recentFoodsQuery.isLoading}
+            loadError={recentFoodsQuery.error}
+            onRetry={() => void recentFoodsQuery.refetch()}
             eaters={targetBudgets.map(({ eater }) => eater)}
             mealType={suggestionSlot ?? undefined}
             isSubmitting={isSubmitting}
@@ -674,6 +677,16 @@ function FastLogSheetContent({
             suggestions={suggestions.map((query, index) => {
               const member = targetBudgets[index]?.eater;
               if (!member) return null;
+              if (query.isError) {
+                return (
+                  <InlineLoadFailure
+                    key={member.id}
+                    title="Could not load suggestions"
+                    error={query.error}
+                    onRetry={() => void query.refetch()}
+                  />
+                );
+              }
               return (
                 <DiarySuggestions
                   key={`${member.id}:${suggestionSlot}`}
@@ -897,6 +910,8 @@ function FastLogSheetContent({
             date={date}
             recentMeals={recentWindowQuery.data}
             isLoading={recentWindowQuery.isLoading}
+            loadError={recentWindowQuery.error}
+            onRetry={() => void recentWindowQuery.refetch()}
             isSubmitting={isSubmitting}
             onOpenBalancer={(choice) => {
               if (pendingSave.current) return;
@@ -949,6 +964,19 @@ function buildNutrientsFromDraft(draft: ParsedFoodDraft): MealFoodNutrients {
   return out;
 }
 
+function hasDraftNutrients(draft: ParsedFoodDraft): boolean {
+  return Object.keys(buildNutrientsFromDraft(draft)).length > 0;
+}
+
+function isLoggableDraft(draft: ParsedFoodDraft): boolean {
+  return (
+    draft.name.trim().length > 0 &&
+    hasDraftNutrients(draft) &&
+    (draft.amount == null ||
+      (Number.isFinite(draft.amount.value) && draft.amount.value > 0))
+  );
+}
+
 function scaleUsdaFood(
   food: UsdaLogFood,
   ledgerPartyId: LedgerPartyShortcode,
@@ -984,10 +1012,10 @@ async function saveMultipleDrafts(
       items.map((item): DiaryFoodDraft => ({
         ledgerPartyId: eaterId,
         sourceKind: "manual",
-        name: item.name.trim() || "Estimated food",
+        name: item.name.trim(),
         amount: item.amount
           ? {
-              value: Math.round(item.amount.value * scale * 100) / 100,
+              value: item.amount.value * scale,
               unit: item.amount.unit,
             }
           : null,
@@ -1121,12 +1149,14 @@ function CatalogFoodAmounts({
     ),
   );
   const product = productQuery.data;
-  const ingredient = useQuery(
+  const ingredientQuery = useQuery(
     entityDetailFor("ingredient").queryOptions(
       food.kind === "ingredient" ? food.id : "",
       { enabled: food.kind === "ingredient" },
     ),
-  ).data;
+  );
+  const ingredient = ingredientQuery.data;
+  const detailQuery = food.kind === "product" ? productQuery : ingredientQuery;
   const toMappedProduct = (
     record:
       | NonNullable<typeof product>
@@ -1205,7 +1235,16 @@ function CatalogFoodAmounts({
   const allValid =
     eaters.length > 0 && eaters.every(({ id }) => resolvedAmounts.get(id));
 
-  if (usualAmounts.isLoading || productQuery.isLoading) {
+  if (detailQuery.isError) {
+    return (
+      <InlineLoadFailure
+        title="Could not load food details"
+        error={detailQuery.error}
+        onRetry={() => void detailQuery.refetch()}
+      />
+    );
+  }
+  if (usualAmounts.isLoading || detailQuery.isLoading) {
     return <LoadingLine label="Loading portions…" />;
   }
   const portions = eaters.map(({ id, name }) => {
@@ -1287,6 +1326,8 @@ type ManualFoodSource = Extract<
 function RecentAndSearchPanel({
   recentFoods,
   isLoading,
+  loadError,
+  onRetry,
   eaters,
   mealType,
   isSubmitting,
@@ -1303,6 +1344,8 @@ function RecentAndSearchPanel({
     | { recent: DiaryRecentFood[]; frequent: DiaryRecentFood[] }
     | undefined;
   isLoading: boolean;
+  loadError: Error | null;
+  onRetry: () => void;
   eaters: readonly { id: LedgerPartyShortcode; name: string }[];
   mealType?: MealType;
   isSubmitting: boolean;
@@ -1564,7 +1607,13 @@ function RecentAndSearchPanel({
           />
         </div>
 
-        {isLoading ? (
+        {loadError ? (
+          <InlineLoadFailure
+            title="Could not load recent foods"
+            error={loadError}
+            onRetry={onRetry}
+          />
+        ) : isLoading ? (
           <LoadingLine label="Loading recent foods…" />
         ) : filtered.length === 0 ? (
           <Panel tone="muted" flush className="p-3">
@@ -2009,7 +2058,10 @@ function BarcodeLogPanel({
   const streamRef = useRef<MediaStream | null>(null);
   const scanFrameRef = useRef<number | null>(null);
 
+  const cameraRequest = useRef(0);
+  const lookupRequest = useRef(0);
   const stopCamera = useCallback(() => {
+    cameraRequest.current++;
     if (scanFrameRef.current != null) {
       cancelAnimationFrame(scanFrameRef.current);
       scanFrameRef.current = null;
@@ -2021,19 +2073,32 @@ function BarcodeLogPanel({
     setScanning(false);
   }, []);
 
-  useEffect(() => () => stopCamera(), [stopCamera]);
+  useEffect(
+    () => () => {
+      lookupRequest.current++;
+      stopCamera();
+    },
+    [stopCamera],
+  );
 
-  const runLookup = useCallback(async (raw: string) => {
-    const trimmed = raw.trim();
-    if (!trimmed) return;
-    setIsLookingUp(true);
+  const clearLookup = () => {
     setLookupError(null);
     setLookupResult(null);
     setResolvedProductId(null);
     setResolvedProductName(null);
+  };
+
+  const runLookup = async (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const request = ++lookupRequest.current;
+    stopCamera();
+    clearLookup();
+    setIsLookingUp(true);
     try {
       const normalized = barcodeForLookup(trimmed);
       const result = await productOps.lookupUpc.call({ upc: normalized });
+      if (request !== lookupRequest.current) return;
       setLookupResult(result);
       if (result.localProduct) {
         setResolvedProductId(
@@ -2042,32 +2107,40 @@ function BarcodeLogPanel({
         setResolvedProductName(result.localProduct.name);
       }
     } catch (error) {
-      setLookupError(
-        getErrorMessage(error) || "Enter a valid 8–14 digit UPC/EAN barcode.",
-      );
+      if (request === lookupRequest.current) {
+        setLookupError(
+          getErrorMessage(error) || "Enter a valid 8–14 digit UPC/EAN barcode.",
+        );
+      }
     } finally {
-      setIsLookingUp(false);
+      if (request === lookupRequest.current) setIsLookingUp(false);
     }
-  }, []);
+  };
 
   const createByUpc = useMutation(
-    productOps.findOrCreateByUPC.mutationOptions({
-      onSuccess: (created) => {
-        setResolvedProductId(parseShortcodeFor("product", created.product.id));
-        setResolvedProductName(created.product.name);
-        toast.success(
-          created.created
-            ? `Added ${created.product.name} to Cubby products`
-            : `Matched ${created.product.name}`,
-        );
-      },
-      onError: (error) => {
-        showErrorToast(error);
-      },
-    }),
+    productOps.findOrCreateByUPC.mutationOptions(),
   );
 
+  const createLookupProduct = async (upc: string) => {
+    const request = ++lookupRequest.current;
+    try {
+      const created = await createByUpc.mutateAsync({ upc });
+      if (request !== lookupRequest.current) return;
+      setResolvedProductId(parseShortcodeFor("product", created.product.id));
+      setResolvedProductName(created.product.name);
+      toast.success(
+        created.created
+          ? `Added ${created.product.name} to Cubby products`
+          : `Matched ${created.product.name}`,
+      );
+    } catch (error) {
+      if (request === lookupRequest.current) showErrorToast(error);
+    }
+  };
+
   const startCamera = async () => {
+    stopCamera();
+    const request = cameraRequest.current;
     setCameraError(null);
     const Detector = getBarcodeDetectorCtor();
     if (!Detector || !navigator.mediaDevices?.getUserMedia) {
@@ -2080,21 +2153,35 @@ function BarcodeLogPanel({
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { facingMode: { ideal: "environment" } },
       });
+      if (request !== cameraRequest.current) {
+        for (const track of stream.getTracks()) track.stop();
+        return;
+      }
       streamRef.current = stream;
       setScanning(true);
       const detector = new Detector({
         formats: ["upc_a", "upc_e", "ean_13", "ean_8", "code_128"],
       });
       const tick = async () => {
-        if (!streamRef.current) return;
+        if (request !== cameraRequest.current) return;
         const video = videoRef.current;
+        if (video && video.srcObject !== stream) {
+          video.srcObject = stream;
+          void video.play().catch((error: unknown) => {
+            if (request !== cameraRequest.current) return;
+            stopCamera();
+            setCameraError(
+              `Unable to play camera video. Type or paste the barcode instead. ${getErrorMessage(error)}`,
+            );
+          });
+        }
         if (video && video.readyState >= 2) {
           try {
             const hits = await detector.detect(video);
+            if (request !== cameraRequest.current) return;
             const code = hits[0]?.rawValue?.trim();
             if (code) {
               setCodeInput(code);
-              stopCamera();
               void runLookup(code);
               return;
             }
@@ -2102,16 +2189,13 @@ function BarcodeLogPanel({
             // SILENT: frame decode errors are expected while focusing.
           }
         }
-        scanFrameRef.current = requestAnimationFrame(() => void tick());
-      };
-      requestAnimationFrame(() => {
-        if (videoRef.current && streamRef.current) {
-          videoRef.current.srcObject = streamRef.current;
-          void videoRef.current.play();
+        if (request === cameraRequest.current) {
+          scanFrameRef.current = requestAnimationFrame(() => void tick());
         }
-        void tick();
-      });
+      };
+      scanFrameRef.current = requestAnimationFrame(() => void tick());
     } catch (error) {
+      if (request !== cameraRequest.current) return;
       stopCamera();
       setCameraError(getErrorMessage(error) || "Camera permission was denied.");
     }
@@ -2134,7 +2218,13 @@ function BarcodeLogPanel({
               className="flex-1 font-mono tabular-nums"
               placeholder="e.g. 0016000275263"
               value={codeInput}
-              onChange={(event) => setCodeInput(event.target.value)}
+              onChange={(event) => {
+                lookupRequest.current++;
+                clearLookup();
+                stopCamera();
+                setIsLookingUp(false);
+                setCodeInput(event.target.value);
+              }}
             />
             <Button type="submit" disabled={!codeInput.trim() || isLookingUp}>
               <LabelsIcon className="size-3.5" />
@@ -2221,9 +2311,7 @@ function BarcodeLogPanel({
                   <Button
                     type="button"
                     disabled={createByUpc.isPending}
-                    onClick={() =>
-                      createByUpc.mutate({ upc: lookupResult.upc })
-                    }
+                    onClick={() => void createLookupProduct(lookupResult.upc)}
                   >
                     {createByUpc.isPending
                       ? "Creating product…"
@@ -2313,27 +2401,24 @@ function EstimateButton({
       ),
     gcTime: 0,
   });
-  const run = async () => {
-    try {
-      const result = await estimate.mutateAsync();
-      onEstimate([
-        {
-          id: crypto.randomUUID(),
-          name: result.name,
-          kcal: String(result.kcal),
-          protein: String(result.protein),
-          carbs: String(result.carbs),
-          fat: String(result.fat),
-          fiber: "",
-          isEstimate: true,
-          hasParsedMacros: true,
-          amount: { value: 1, unit: "serving" },
-        },
-      ]);
-    } catch {
-      // SILENT: The mutation renders the failure inline and keeps the editable draft.
-    }
-  };
+  const run = () =>
+    estimate.mutate(undefined, {
+      onSuccess: (result) =>
+        onEstimate([
+          {
+            id: crypto.randomUUID(),
+            name: result.name,
+            kcal: String(result.kcal),
+            protein: String(result.protein),
+            carbs: String(result.carbs),
+            fat: String(result.fat),
+            fiber: "",
+            isEstimate: true,
+            hasParsedMacros: true,
+            amount: { value: 1, unit: "serving" },
+          },
+        ]),
+    });
   return (
     <Stack gap="xs">
       <Button
@@ -2341,7 +2426,7 @@ function EstimateButton({
         variant="outline"
         size="sm"
         disabled={estimate.isPending}
-        onClick={() => void run()}
+        onClick={run}
       >
         <AiIcon className="size-3" />
         {estimate.isPending ? "Estimating…" : "Estimate macros"}
@@ -2413,12 +2498,8 @@ function PhotoEstimatePanel({
     [drafts, portionScale],
   );
 
-  const totalDelta = useMemo(() => sumDraftDelta(scaledDrafts), [scaledDrafts]);
-  const canSave = scaledDrafts.some(
-    (d) =>
-      d.name.trim().length > 0 &&
-      Object.keys(buildNutrientsFromDraft(d)).length > 0,
-  );
+  const validDrafts = scaledDrafts.filter(isLoggableDraft);
+  const totalDelta = sumDraftDelta(validDrafts);
 
   return (
     <Stack gap="md">
@@ -2513,8 +2594,8 @@ function PhotoEstimatePanel({
       <Row justify="end">
         <Button
           type="button"
-          disabled={!canSave || isSubmitting}
-          onClick={() => void onSaveItems(scaledDrafts)}
+          disabled={validDrafts.length === 0 || isSubmitting}
+          onClick={() => void onSaveItems(validDrafts)}
         >
           <AddIcon className="size-3.5" />
           {isSubmitting ? "Saving…" : "Save photo estimate"}
@@ -2546,8 +2627,9 @@ function VoiceEstimatePanel({
 
   useEffect(() => {
     return () => {
-      recognitionRef.current?.stop();
+      const recognition = recognitionRef.current;
       recognitionRef.current = null;
+      recognition?.stop();
     };
   }, []);
 
@@ -2557,7 +2639,9 @@ function VoiceEstimatePanel({
 
   const toggleDictation = () => {
     if (listening) {
-      recognitionRef.current?.stop();
+      const recognition = recognitionRef.current;
+      recognitionRef.current = null;
+      recognition?.stop();
       setListening(false);
       return;
     }
@@ -2574,6 +2658,7 @@ function VoiceEstimatePanel({
     recognition.interimResults = true;
     recognition.lang = "en-US";
     recognition.addEventListener("result", (rawEvent) => {
+      if (recognitionRef.current !== recognition) return;
       const event = rawEvent as unknown as BrowserSpeechEvent;
       const parts: string[] = [];
       for (let i = 0; i < event.results.length; i += 1) {
@@ -2585,6 +2670,8 @@ function VoiceEstimatePanel({
       setDrafts(parseVoiceOrTextFoodEstimate(combined));
     });
     recognition.addEventListener("error", (rawEvent) => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
       const event = rawEvent as unknown as { error?: string };
       setSpeechError(
         event.error === "not-allowed"
@@ -2594,19 +2681,24 @@ function VoiceEstimatePanel({
       setListening(false);
     });
     recognition.addEventListener("end", () => {
+      if (recognitionRef.current !== recognition) return;
+      recognitionRef.current = null;
       setListening(false);
     });
     recognitionRef.current = recognition;
     setListening(true);
-    recognition.start();
+    try {
+      recognition.start();
+    } catch (error) {
+      recognitionRef.current = null;
+      setListening(false);
+      setSpeechError(getErrorMessage(error));
+    }
   };
 
-  const totalDelta = useMemo(() => sumDraftDelta(drafts), [drafts]);
-  const validCount = drafts.filter(
-    (d) =>
-      d.name.trim().length > 0 &&
-      Object.keys(buildNutrientsFromDraft(d)).length > 0,
-  ).length;
+  const validDrafts = drafts.filter(isLoggableDraft);
+  const totalDelta = sumDraftDelta(validDrafts);
+  const validCount = validDrafts.length;
 
   return (
     <Stack gap="md">
@@ -2674,7 +2766,7 @@ function VoiceEstimatePanel({
             <span className="text-xs font-semibold text-foreground-strong">
               Parsed items ({drafts.length}) — correct before logging
             </span>
-            {drafts.some((d) => !d.hasParsedMacros) ? (
+            {drafts.some((draft) => !hasDraftNutrients(draft)) ? (
               <Badge variant="warning" size="xs">
                 Enter macros for lines without numbers
               </Badge>
@@ -2697,7 +2789,7 @@ function VoiceEstimatePanel({
             <Button
               type="button"
               disabled={validCount === 0 || isSubmitting}
-              onClick={() => void onSaveItems(drafts)}
+              onClick={() => void onSaveItems(validDrafts)}
             >
               <AddIcon className="size-3.5" />
               {isSubmitting
@@ -2811,9 +2903,7 @@ function DraftEstimateEditorList({
         variant="outline"
         size="xs"
         className="self-start"
-        onClick={() =>
-          onChange([...drafts, blankDraft(`draft-extra-${drafts.length}`)])
-        }
+        onClick={() => onChange([...drafts, blankDraft(crypto.randomUUID())])}
       >
         <AddIcon className="size-3" />
         Add another item
@@ -2828,12 +2918,16 @@ function LeftoversQuickPanel({
   date,
   recentMeals,
   isLoading,
+  loadError,
+  onRetry,
   isSubmitting,
   onOpenBalancer,
 }: {
   date: string;
   recentMeals: ListRowOf<"meal">[] | undefined;
   isLoading: boolean;
+  loadError: Error | null;
+  onRetry: () => void;
   isSubmitting: boolean;
   onOpenBalancer: (choice: {
     sourceMealId: MealShortcode;
@@ -2886,6 +2980,14 @@ function LeftoversQuickPanel({
   const preparationsByMeal = new Map(
     sourceMealIds.map((mealId, index) => [mealId, preparations[index]]),
   );
+  if (loadError)
+    return (
+      <InlineLoadFailure
+        title="Could not load open batches"
+        error={loadError}
+        onRetry={onRetry}
+      />
+    );
   if (isLoading) return <LoadingLine label="Finding open prepared batches…" />;
 
   if (openBatches.length === 0) {

@@ -74,6 +74,8 @@ import {
   countCullablePendingImages,
   cullPendingImages,
   detachImagesFromEntity,
+  discardStagedUploads,
+  publishAttachedImages,
   imageScaffold,
   getImageHashIndex,
   setImagePerceptualHashes,
@@ -147,6 +149,79 @@ describe("image repository", () => {
   });
   afterEach(() => {
     backgroundQueue.restore();
+  });
+
+  it("retires the exact pending key and keeps failed cleanup retryable", async () => {
+    const makeRecord = (name: string) => ({
+      key: `test/${crypto.randomUUID()}/${name}.jpg`,
+      filename: `${name}.jpg`,
+      contentType: "image/jpeg",
+      size: 4,
+    });
+    const pendingRecord = makeRecord("pending");
+    const adoptedRecord = makeRecord("adopted");
+    const pending = await createPendingImageRecord(ctx.db, pendingRecord);
+    const adopted = await createUploadedImageRecord(ctx.db, adoptedRecord);
+    const uploads = [
+      { id: pending.id, key: pendingRecord.key },
+      { id: adopted.id, key: adoptedRecord.key },
+    ];
+    const attempted: string[] = [];
+    const discard = (succeeds: boolean) =>
+      discardStagedUploads(ctx.db, uploads, async (key) => {
+        attempted.push(key);
+        return succeeds;
+      });
+
+    expect(await discard(false)).toEqual(new Set());
+    expect(await discard(true)).toEqual(new Set([pending.id]));
+    expect(attempted).toEqual([pendingRecord.key, pendingRecord.key]);
+    const rows = await getDb(ctx.db)
+      .select({ id: image.id })
+      .from(image)
+      .where(
+        inArray(
+          image.id,
+          uploads.map(({ id }) => id),
+        ),
+      );
+    expect(rows).toEqual([{ id: adopted.id }]);
+  });
+
+  it("publishes the other files if a registered pending key has changed", async () => {
+    const project = await createRepoEntity(ctx, "project", {
+      name: "Synthetic staged keys",
+    });
+    const entity = {
+      entity: "project",
+      id: parseEntityId("project", project.entityId),
+    } as const;
+    const makeRecord = (name: string) => ({
+      key: `test/${crypto.randomUUID()}/${name}.jpg`,
+      filename: `${name}.jpg`,
+      contentType: "image/jpeg",
+      size: 4,
+    });
+    const stale = makeRecord("stale");
+    const good = makeRecord("good");
+    const staleRow = await createPendingImageRecord(ctx.db, stale);
+    const goodRow = await createPendingImageRecord(ctx.db, good);
+    const { outcomes } = await publishAttachedImages(ctx.db, [
+      {
+        entity,
+        params: {
+          ...stale,
+          key: `${stale.key}.old`,
+          pendingImageId: staleRow.id,
+        },
+      },
+      { entity, params: { ...good, pendingImageId: goodRow.id } },
+    ]);
+    expect(outcomes[0]).toMatchObject({ ok: false });
+    expect(outcomes[1]).toMatchObject({
+      ok: true,
+      row: { id: goodRow.id, status: "UPLOADED" },
+    });
   });
 
   it("publishes source decisions only against the selected snapshot and preserves stronger evidence", async () => {

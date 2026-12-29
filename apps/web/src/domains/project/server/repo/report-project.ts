@@ -55,7 +55,7 @@ const unpricedNote = (count: number): ReportBlock => ({
 function subProjectBudgetTable(
   { id, tree }: ProjectReportContext,
   byProject: readonly ExpenseProjectAggregate[],
-  unpricedCount: number,
+  hasUnpricedExpense: (id: ProjectId) => boolean,
 ): Extract<ReportBlock, { kind: "table" }> | null {
   const children = tree.childrenByParent.get(id) ?? [];
   if (children.length === 0) return null;
@@ -71,10 +71,11 @@ function subProjectBudgetTable(
     const child = tree.rowsById.get(childId);
     if (!child) return [];
     const split = { actual: 0, committed: 0, net: 0 };
-    for (const projectId of [
+    const subtree = [
       childId,
       ...collectDescendantIds(tree.childrenByParent, childId),
-    ]) {
+    ];
+    for (const projectId of subtree) {
       const shortcode = tree.shortcodeById.get(projectId);
       const row = shortcode ? spendByShortcode.get(shortcode) : undefined;
       if (!row) continue;
@@ -86,7 +87,7 @@ function subProjectBudgetTable(
     const remaining = projectBudgetBalance(
       scope,
       dollars(split.net),
-      unpricedCount,
+      Number(subtree.some(hasUnpricedExpense)),
     );
     return [
       {
@@ -127,6 +128,7 @@ export async function projectBudgetReport(
   spend: ExpenseAnalyticsOut["summary"],
   byProject?: readonly ExpenseProjectAggregate[],
   rateEstimatedSpend = 0,
+  unpricedProjectIds?: ReadonlySet<ProjectId>,
 ): Promise<ReportBlock[]> {
   const { id, tree } = context;
   const coverage = projectEstimateCoverage(tree, id);
@@ -223,7 +225,13 @@ export async function projectBudgetReport(
     });
   }
   const subProjects =
-    byProject && subProjectBudgetTable(context, byProject, spend.unpricedCount);
+    byProject &&
+    subProjectBudgetTable(
+      context,
+      byProject,
+      (projectId) =>
+        unpricedProjectIds?.has(projectId) ?? spend.unpricedCount > 0,
+    );
   if (subProjects) blocks.push(subProjects);
   return blocks;
 }

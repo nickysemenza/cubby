@@ -1376,6 +1376,11 @@ test("passive pending Pi order clip is not marked known or saved, deduplicates w
     const options = await connect(harness);
     await options.close();
 
+    const resetSession = () =>
+      harness.worker.evaluate(async () => {
+        const session = chrome.storage.session;
+        await session.remove(Object.keys(await session.get(null)));
+      });
     const makeRun = (
       code: string,
       status: BrowserRunStatusOut["status"] = "running",
@@ -1419,11 +1424,18 @@ test("passive pending Pi order clip is not marked known or saved, deduplicates w
     await quiet();
     expect(harness.mock.callsTo("runs/RUN-SYN6A")).toHaveLength(0);
 
-    // Revisit while still running: single pre-read check suppresses duplicate clip.
+    // Losing Chrome session storage must leave the running receipt recoverable.
+    await resetSession();
     await page.reload();
-    await quiet();
+    await expect
+      .poll(() => harness.mock.callsTo("runs/RUN-SYN6A").length)
+      .toBe(1);
     expect(passiveClips(harness)).toHaveLength(1);
-    expect(harness.mock.callsTo("runs/RUN-SYN6A")).toHaveLength(1);
+    expect(
+      await harness.worker.evaluate(() =>
+        chrome.storage.session.get("activeRuns"),
+      ),
+    ).toMatchObject({ activeRuns: [{ runShortcode: "RUN-SYN6A" }] });
     expect(await badgeText(harness, page)).toBe("");
 
     // After failure, revisiting retries passively.
@@ -1456,7 +1468,8 @@ test("passive pending Pi order clip is not marked known or saved, deduplicates w
       Object.keys((passiveSent as Record<string, number>) ?? {}),
     ).toHaveLength(1);
 
-    // Next revisit hits terminal dedup locally with zero extra run-status reads.
+    // The completed fingerprint also survives losing session storage.
+    await resetSession();
     await page.reload();
     await quiet();
     expect(passiveClips(harness)).toHaveLength(3);
@@ -1465,3 +1478,215 @@ test("passive pending Pi order clip is not marked known or saved, deduplicates w
     await harness.cleanup();
   }
 });
+
+for (const failure of [
+  "recoverable Run",
+  "marker only",
+  "failed Run",
+  "missing Run",
+] as const) {
+  test(`passive capture holds and reconciles an unresolved receipt (${failure})`, async () => {
+    const harness = await launch("consented");
+    try {
+      const missingRun = failure === "missing Run";
+      const loseRunReply =
+        failure === "marker only" || failure === "failed Run";
+      const hasSessionRun = failure === "failed Run" || missingRun;
+      const options = await connect(harness);
+      await options.close();
+      const runShortcode = "RUN-SYN6A" as BrowserRunStatusOut["runShortcode"];
+      harness.mock.clipAnswers.push({
+        stage: "captured",
+        entity: null,
+        runShortcode,
+      });
+      harness.mock.runStatuses.set(runShortcode, {
+        runShortcode,
+        status: "running",
+        stage: "Reading order evidence",
+        summary: null,
+        steps: [],
+        pendingIntervention: null,
+        runUrl: `/runs/${runShortcode}`,
+      });
+      await harness.worker.evaluate(
+        ({ loseRunReply, hasSessionRun }) => {
+          const session = chrome.storage.session;
+          const setSession = session.set.bind(session);
+          session.set = async (items) => {
+            if (!hasSessionRun && "activeRuns" in items)
+              throw new Error("Synthetic Run write failure");
+            await setSession(items);
+          };
+          const local = chrome.storage.local;
+          const setLocal = local.set.bind(local);
+          if (loseRunReply) {
+            local.set = async (items) => {
+              if (
+                Object.entries(items).some(
+                  ([key, value]) =>
+                    key.startsWith("passiveClip:") && value !== null,
+                )
+              ) {
+                throw new Error("Synthetic backup write failure");
+              }
+              await setLocal(items);
+            };
+          }
+          Object.assign(globalThis, {
+            restoreRunWrites: () => {
+              session.set = setSession;
+              local.set = setLocal;
+            },
+          });
+        },
+        { loseRunReply, hasSessionRun },
+      );
+      const page = await visit(harness, ORDER_URL);
+      await expect.poll(() => passiveClips(harness).length).toBe(1);
+      await quiet();
+      if (loseRunReply) expect(await badgeText(harness, page)).toBe("!");
+      expect(
+        await harness.worker.evaluate(() =>
+          chrome.storage.session.get(["activeRuns", "passiveSent"]),
+        ),
+      ).toEqual(
+        hasSessionRun
+          ? { activeRuns: [expect.objectContaining({ runShortcode })] }
+          : {},
+      );
+
+      await page.reload();
+      await quiet();
+      expect(passiveClips(harness)).toHaveLength(1);
+
+      if (failure === "marker only") {
+        await expect.poll(() => badgeText(harness, page)).toBe("!");
+        const title = await harness.worker.evaluate(async (url) => {
+          const [tab] = await chrome.tabs.query({ url });
+          const action = chrome.action as typeof chrome.action & {
+            getTitle(options: { tabId: number }): Promise<string>;
+          };
+          return action.getTitle({ tabId: tab!.id! });
+        }, ORDER_URL);
+        expect(title).toContain("Retry unconfirmed Cubby receipt");
+      }
+      await harness.worker.evaluate(() => {
+        const worker = globalThis as typeof globalThis & {
+          restoreRunWrites: () => void;
+        };
+        worker.restoreRunWrites();
+      });
+      const resultingRun = hasSessionRun
+        ? ("RUN-SYN6B" as BrowserRunStatusOut["runShortcode"])
+        : runShortcode;
+      if (loseRunReply || missingRun) {
+        const initialRun = harness.mock.runStatuses.get(runShortcode)!;
+        if (failure === "failed Run") initialRun.status = "failed";
+        if (missingRun) {
+          harness.mock.runStatuses.delete(runShortcode);
+          const previousChecks = harness.mock.callsTo(
+            `runs/${runShortcode}`,
+          ).length;
+          await page.reload();
+          await expect
+            .poll(() => harness.mock.callsTo(`runs/${runShortcode}`).length)
+            .toBe(previousChecks + 1);
+          await expect.poll(() => badgeText(harness, page)).toBe("!");
+          expect(passiveClips(harness)).toHaveLength(1);
+        }
+        if (hasSessionRun)
+          harness.mock.runStatuses.set(resultingRun, {
+            ...initialRun,
+            status: "running",
+            runShortcode: resultingRun,
+            runUrl: `/runs/${resultingRun}`,
+          });
+        harness.mock.clipAnswers.push({
+          stage: "captured",
+          entity: null,
+          runShortcode: resultingRun,
+        });
+        const retry = async () => {
+          const dialog = page.waitForEvent("dialog", { timeout: 10_000 });
+          await harness.worker.evaluate(async (pageUrl) => {
+            const [tab] = await chrome.tabs.query({ url: pageUrl });
+            const { onClicked } = chrome.contextMenus as unknown as {
+              onClicked: { dispatch(info: object, tab: object): void };
+            };
+            onClicked.dispatch(
+              { menuItemId: "cubby-retry-unconfirmed-receipt", pageUrl },
+              tab!,
+            );
+          }, ORDER_URL);
+          return dialog;
+        };
+        if (!hasSessionRun || missingRun) {
+          const dismissed = await retry();
+          expect(dismissed.message()).toContain(
+            "checked Runs and Purchases in Cubby",
+          );
+          await dismissed.dismiss();
+          await expect.poll(() => badgeText(harness, page)).toBe("!");
+          expect(passiveClips(harness)).toHaveLength(1);
+        }
+        if (missingRun) {
+          // Lose the browser session before any confirmed resend can occur.
+          await harness.worker.evaluate(async () => {
+            const session = chrome.storage.session;
+            await session.remove(Object.keys(await session.get(null)));
+          });
+          await page.reload();
+          await expect.poll(() => badgeText(harness, page)).toBe("!");
+          expect(passiveClips(harness)).toHaveLength(1);
+        }
+        const confirmed = await retry();
+        await confirmed.accept();
+        await expect.poll(() => passiveClips(harness).length).toBe(2);
+        expect(passiveClips(harness)[1]).toMatchObject({
+          trigger: "passive",
+          receiptFingerprint: passiveClips(harness)[0]?.receiptFingerprint,
+        });
+        await expect
+          .poll(() =>
+            harness.worker.evaluate(async (runShortcode) => {
+              const stored = await chrome.storage.local.get(null);
+              return Object.entries(stored).some(
+                ([key, value]) =>
+                  key.startsWith("passiveClip:") &&
+                  (value as { runShortcode?: string } | null)?.runShortcode ===
+                    runShortcode,
+              );
+            }, resultingRun),
+          )
+          .toBe(true);
+        await expect.poll(() => badgeText(harness, page)).toBe("");
+        await harness.worker.evaluate(async () => {
+          const session = chrome.storage.session;
+          await session.remove(Object.keys(await session.get(null)));
+        });
+      }
+      await page.reload();
+      await expect
+        .poll(() => harness.mock.callsTo(`runs/${resultingRun}`).length)
+        .toBe(1);
+      expect(passiveClips(harness)).toHaveLength(
+        loseRunReply || missingRun ? 2 : 1,
+      );
+      expect(
+        await harness.worker.evaluate(() =>
+          chrome.storage.session.get("activeRuns"),
+        ),
+      ).toMatchObject({
+        activeRuns: [
+          {
+            runShortcode: resultingRun,
+            passiveFingerprint: expect.any(String),
+          },
+        ],
+      });
+    } finally {
+      await harness.cleanup();
+    }
+  });
+}

@@ -24,18 +24,22 @@ export function namedActionLabel(
   label: string,
   refs: readonly NamedRef[],
 ): string {
-  let named = label;
+  const named = new Map<string, string>();
   for (const ref of refs) {
-    if (!ref.name || !named.includes(ref.id)) continue;
+    if (!ref.name || !label.includes(ref.id)) continue;
     const shared = refs.some(
       (other) => other.id !== ref.id && other.name === ref.name,
     );
-    named = named.replaceAll(
-      ref.id,
-      shared ? `${ref.name} · ${ref.id}` : ref.name,
-    );
+    named.set(ref.id, shared ? `${ref.name} · ${ref.id}` : ref.name);
   }
-  return named;
+  if (!named.size) return label;
+  const codes = [...named.keys()]
+    .sort((a, b) => b.length - a.length)
+    .map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  return label.replace(
+    new RegExp(codes.join("|"), "g"),
+    (id) => named.get(id) ?? id,
+  );
 }
 
 /**
@@ -46,25 +50,35 @@ export function namedActionLabel(
 export function useActionLabels(
   item: NeedsYouQuestionWire | undefined,
 ): (action: NeedsYouActionWire) => string {
-  const mentioned = (
-    item ? [item.primaryRef, ...comparedRefs(item)] : []
-  ).filter((ref) =>
+  const compared = item ? [item.primaryRef, ...comparedRefs(item)] : [];
+  const checkSharedNames = compared.some((ref) =>
     item?.actions.some((action) => action.label.includes(ref.id)),
   );
+  const lookups = checkSharedNames
+    ? compared.flatMap((ref) =>
+        !ref.label && isTitledReferenceEntity(ref.entity)
+          ? [
+              {
+                id: ref.id,
+                query: referenceTitleQueryOptions(ref.entity, ref.id),
+              },
+            ]
+          : [],
+      )
+    : [];
   const names = useQueries({
-    queries: mentioned.map((ref) => ({
-      ...referenceTitleQueryOptions(
-        // SAFETY: `enabled` keeps a non-list entity's query from running.
-        ref.entity as never,
-        ref.id,
+    queries: lookups.map(({ query }) => query),
+    combine: (results) =>
+      new Map(
+        lookups.map(({ id }, index) => [
+          id,
+          results[index]?.data?.title ?? null,
+        ]),
       ),
-      enabled: !ref.label && isTitledReferenceEntity(ref.entity),
-    })),
-    combine: (results) => results.map((result) => result.data?.title ?? null),
   });
-  const refs = mentioned.map((ref, index) => ({
+  const refs = compared.map((ref) => ({
     id: ref.id,
-    name: ref.label ?? names[index] ?? null,
+    name: ref.label ?? names.get(ref.id) ?? null,
   }));
   return (action) => namedActionLabel(action.label, refs);
 }

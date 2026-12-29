@@ -38,13 +38,15 @@ export const normalizeAmounts = (amounts: DraftAmount[]): Amount[] =>
   });
 
 const readHtmlAttribute = (tag: string, attrName: string): string | null => {
-  const pattern = new RegExp(
-    `\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>\`]+))`,
-    "i",
-  );
-  const match = pattern.exec(tag);
-  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
-  return raw ? raw.replace(/&amp;/gi, "&").trim() : null;
+  const attributes = tag.replace(/^<[^\s>]+/, "");
+  for (const [, name, double, single, unquoted] of attributes.matchAll(
+    /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g,
+  )) {
+    if (name?.toLowerCase() !== attrName) continue;
+    const raw = double ?? single ?? unquoted;
+    return raw ? raw.replace(/&amp;/gi, "&").trim() : null;
+  }
+  return null;
 };
 
 const parseHttpUrl = (candidate: string | null): string | null => {
@@ -61,15 +63,19 @@ const parseHttpUrl = (candidate: string | null): string | null => {
  * `<meta property="og:url" content="...">`.
  */
 export const extractCanonicalUrlFromHtml = (html: string): string | null => {
-  for (const match of html.matchAll(/<link\b[^>]*>/gi)) {
+  for (const match of html.matchAll(
+    /<link(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
+  )) {
     const tag = match[0];
     const rel = readHtmlAttribute(tag, "rel");
-    if (rel && /\bcanonical\b/i.test(rel)) {
+    if (rel && rel.toLowerCase().split(/\s+/).includes("canonical")) {
       const url = parseHttpUrl(readHtmlAttribute(tag, "href"));
       if (url) return url;
     }
   }
-  for (const match of html.matchAll(/<meta\b[^>]*>/gi)) {
+  for (const match of html.matchAll(
+    /<meta(?=[\s/>])(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
+  )) {
     const tag = match[0];
     const prop =
       readHtmlAttribute(tag, "property") ?? readHtmlAttribute(tag, "name");

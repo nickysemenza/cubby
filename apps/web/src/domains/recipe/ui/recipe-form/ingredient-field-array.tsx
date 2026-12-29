@@ -33,6 +33,7 @@ interface IngredientFieldArrayProps {
   form: UseFormReturn<RecipeFormValues>;
   sectionIndex: number;
 }
+const markDirty = { shouldDirty: true };
 
 const newRow = (type: IngItem["type"]): IngItem =>
   type === "ingredient"
@@ -545,12 +546,18 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                             ingredientIndex,
                             current.type === "ingredient"
                               ? {
-                                  ...newRow("recipe"),
-                                  amounts: current.amounts,
+                                  ...current,
+                                  type: "recipe",
+                                  recipe: { id: "", name: "" },
+                                  ingredient: null,
+                                  aliases: undefined,
                                 }
                               : {
-                                  ...newRow("ingredient"),
-                                  amounts: current.amounts,
+                                  ...current,
+                                  type: "ingredient",
+                                  ingredient: { id: "", name: "" },
+                                  recipe: null,
+                                  aliases: undefined,
                                 },
                           );
                         }}
@@ -562,10 +569,11 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       <DropdownMenuItem
                         onClick={() => {
                           const current = form.getValues(path);
-                          form.setValue(`${path}.amounts`, [
-                            ...current.amounts,
-                            { value: 1, unit: "" },
-                          ]);
+                          form.setValue(
+                            `${path}.amounts`,
+                            [...current.amounts, { value: 1, unit: "" }],
+                            markDirty,
+                          );
                         }}
                       >
                         Add second amount
@@ -573,16 +581,20 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       <DropdownMenuItem
                         onClick={() => {
                           const current = form.getValues(path);
-                          form.setValue(`${path}.options`, [
-                            ...(current.options ?? []),
-                            {
-                              type: "ingredient",
-                              ingredientId: "",
-                              name: "",
-                              amounts: [{ value: null, unit: "" }],
-                              modifier: null,
-                            },
-                          ]);
+                          form.setValue(
+                            `${path}.options`,
+                            [
+                              ...(current.options ?? []),
+                              {
+                                type: "ingredient",
+                                ingredientId: "",
+                                name: "",
+                                amounts: [{ value: null, unit: "" }],
+                                modifier: null,
+                              },
+                            ],
+                            markDirty,
+                          );
                         }}
                       >
                         Add alternative option
@@ -590,7 +602,11 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       <DropdownMenuItem
                         onClick={() => {
                           const current = form.getValues(path);
-                          form.setValue(`${path}.optional`, !current.optional);
+                          form.setValue(
+                            `${path}.optional`,
+                            !current.optional,
+                            markDirty,
+                          );
                         }}
                       >
                         {row.optional ? "Mark as required" : "Mark as optional"}
@@ -662,6 +678,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                           form.setValue(
                             `${path}.amounts`,
                             current.filter((_, i) => i !== extraIdx + 1),
+                            markDirty,
                           );
                         }}
                       />
@@ -694,13 +711,18 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       }
                       onValueChange={(pct) => {
                         if (pct == null) {
-                          form.setValue(`${path}.retainedFraction`, null);
+                          form.setValue(
+                            `${path}.retainedFraction`,
+                            null,
+                            markDirty,
+                          );
                           return;
                         }
                         if (Number.isFinite(pct) && pct > 0 && pct <= 100) {
                           form.setValue(
                             `${path}.retainedFraction`,
                             Math.round(pct * 100) / 10000,
+                            markDirty,
                           );
                         }
                       }}
@@ -711,7 +733,11 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       variant="ghost"
                       size="xs"
                       onClick={() => {
-                        form.setValue(`${path}.retainedFraction`, null);
+                        form.setValue(
+                          `${path}.retainedFraction`,
+                          null,
+                          markDirty,
+                        );
                         setRevealedRetention((prev) => {
                           const next = new Set(prev);
                           next.delete(field.id);
@@ -730,7 +756,11 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       type="checkbox"
                       checked={Boolean(row.optional)}
                       onChange={(e) =>
-                        form.setValue(`${path}.optional`, e.target.checked)
+                        form.setValue(
+                          `${path}.optional`,
+                          e.target.checked,
+                          markDirty,
+                        )
                       }
                       className="size-3.5 cursor-pointer accent-primary"
                     />
@@ -747,7 +777,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                         ...(form.getValues(`${path}.options`) ?? []),
                       ];
                       currentOpts[optionIndex] = nextOpt;
-                      form.setValue(`${path}.options`, currentOpts);
+                      form.setValue(`${path}.options`, currentOpts, markDirty);
                     }}
                     onMakePrimary={() => {
                       const current = form.getValues(path);
@@ -799,6 +829,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                                 name: chosen.name ?? "",
                               },
                               recipe: null,
+                              aliases: undefined,
                               amounts: nextPrimaryAmounts,
                               quantity: chosenHasAmounts
                                 ? (chosen.quantity ?? null)
@@ -810,6 +841,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                               ...current,
                               type: "recipe",
                               ingredient: null,
+                              aliases: undefined,
                               recipe: {
                                 id: chosen.recipeId,
                                 name: chosen.name ?? "",
@@ -829,6 +861,7 @@ export const IngredientFieldArray: FC<IngredientFieldArrayProps> = ({
                       form.setValue(
                         `${path}.options`,
                         currentOpts.filter((_, i) => i !== optionIndex),
+                        markDirty,
                       );
                     }}
                   />

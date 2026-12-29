@@ -67,6 +67,7 @@ import type {
   OpenedBookInfo,
   WorkerImageData,
 } from "./cookbook-worker";
+import { CookbookRunPill } from "./extract-status";
 import { asStoredExtraction, toBookEstimate } from "./extraction-result";
 import { deriveBookName } from "./import-helpers";
 import { extractOptions } from "./options";
@@ -140,9 +141,10 @@ export function CookbookImport({
   const startCookbookExtractionRun = useMutation(
     recipe.startCookbookExtractionRun.mutationOptions(),
   );
-  const finishCookbookExtractionRun = useMutation(
-    recipe.finishCookbookExtractionRun.mutationOptions(),
-  );
+  const finishCookbookExtractionRun = useMutation({
+    ...recipe.finishCookbookExtractionRun.mutationOptions(),
+    retry: 2,
+  });
   const reportCookbookRunProgress = useMutation(
     recipe.reportCookbookRunProgress.mutationOptions(),
   );
@@ -192,6 +194,7 @@ export function CookbookImport({
   // it, so a late continuation leaves no live worker behind.
   const openGenerationRef = useRef(0);
   const currentOpensRef = useRef(new Map<string, number>());
+  const activeExtractions = useRef(new Map<string, symbol>());
   const beginOpen = useCallback((source: string) => {
     const generation = ++openGenerationRef.current;
     currentOpensRef.current.set(source, generation);
@@ -229,6 +232,7 @@ export function CookbookImport({
 
   const discardBookResources = useCallback((source: string) => {
     currentOpensRef.current.delete(source);
+    activeExtractions.current.delete(source);
     bundleUploadsRef.current.get(source)?.abort();
     bundleUploadsRef.current.delete(source);
     bundleWorkersRef.current.get(source)?.close();
@@ -254,6 +258,7 @@ export function CookbookImport({
   useEffect(
     () => () => {
       currentOpensRef.current.clear();
+      activeExtractions.current.clear();
       for (const abort of bundleUploadsRef.current.values()) abort.abort();
       for (const worker of bundleWorkersRef.current.values()) worker.close();
       bundleWorkersRef.current.clear();
@@ -415,11 +420,12 @@ export function CookbookImport({
       source: string,
       file: File,
       kind: "epub" | "pdf",
+      isCurrent = beginOpen(source),
     ): Promise<{
       worker: CookbookExtractionWorker;
       opened: OpenedBookInfo;
     } | null> => {
-      const isCurrent = beginOpen(source);
+      if (!isCurrent()) return null;
       sourceFilesRef.current.set(source, { file, kind });
       let worker: CookbookExtractionWorker | undefined;
       let opened: OpenedBookInfo;
@@ -532,6 +538,13 @@ export function CookbookImport({
         toast.error("Open the .epub or .pdf again to extract it.");
         return;
       }
+      if (activeExtractions.current.has(source)) return;
+      const token = Symbol();
+      activeExtractions.current.set(source, token);
+      const ownsExtraction = () =>
+        activeExtractions.current.get(source) === token &&
+        extractionWorkersRef.current.get(source) === worker;
+      let live = true;
       const sectionCount =
         openedOverride?.outline.source.spine_docs ??
         currentBook?.outline?.spineDocs ??
@@ -572,6 +585,7 @@ export function CookbookImport({
           : null,
       });
       const syncLive = () => {
+        if (!live || !ownsExtraction()) return;
         const snap = snapshotLive();
         setExtract(source, {
           status: "extracting",
@@ -592,22 +606,26 @@ export function CookbookImport({
         runId = started.runId;
         liveState.startingRun = false;
         const snap = snapshotLive();
-        updateBook(source, (b) => ({
-          ...b,
-          runId,
-          extract: {
-            status: "extracting",
-            progress: snap.progress,
-            live: snap,
-          },
-        }));
+        if (ownsExtraction())
+          updateBook(source, (b) => ({
+            ...b,
+            runId,
+            extract: {
+              status: "extracting",
+              progress: snap.progress,
+              live: snap,
+            },
+          }));
       } catch (error) {
-        setExtract(source, {
-          status: "error",
-          message: getErrorMessage(error),
-          failedStage: "triage",
-          live: snapshotLive(),
-        });
+        if (ownsExtraction())
+          setExtract(source, {
+            status: "error",
+            message: getErrorMessage(error),
+            failedStage: "triage",
+            live: snapshotLive(),
+          });
+        if (activeExtractions.current.get(source) === token)
+          activeExtractions.current.delete(source);
         return;
       }
 
@@ -626,6 +644,7 @@ export function CookbookImport({
         },
         force = false,
       ) => {
+        if (!live || !ownsExtraction()) return;
         const now = Date.now();
         const phaseChanged = payload.phase !== lastReportedPhase;
         if (
@@ -906,6 +925,10 @@ export function CookbookImport({
       let runStatus: "completed" | "failed" = "failed";
       let runSummary: string | undefined;
       try {
+        if (!ownsExtraction()) {
+          runSummary = "Extraction source was closed.";
+          return;
+        }
         const result: Extraction = await worker.extract(
           extractOptions(source),
           callbacks,
@@ -914,6 +937,8 @@ export function CookbookImport({
         const recipes = flattenRecipes(cookbook);
         runStatus = "completed";
         runSummary = `Extracted ${recipes.length} recipes from ${title}`;
+        live = false;
+        if (!ownsExtraction()) return;
 
         discardBookPhotoResources(
           archiveImageBytesRef.current,
@@ -942,9 +967,11 @@ export function CookbookImport({
           toast.warning(`No recipes found in ${deriveBookName(source)}`);
         }
       } catch (error) {
+        live = false;
         const message = getErrorMessage(error);
         runStatus = "failed";
         runSummary = message;
+        if (!ownsExtraction()) return;
         if (message === "cancelled") {
           // Nothing went wrong, and the crate refuses to extract a cancelled
           // book a second time — so re-open a fresh handle from the kept File,
@@ -969,15 +996,30 @@ export function CookbookImport({
         });
         return;
       } finally {
-        try {
-          await finishCookbookExtractionRun.mutateAsync({
-            runId,
-            status: runStatus,
-            summary: runSummary,
-          });
-        } catch {
-          // SILENT: never mask a primary extraction error or cancellation with a finish error.
-        }
+        live = false;
+        if (activeExtractions.current.get(source) === token)
+          activeExtractions.current.delete(source);
+        const finish = async () => {
+          try {
+            await finishCookbookExtractionRun.mutateAsync({
+              runId,
+              status: runStatus,
+              summary: runSummary,
+            });
+          } catch (error) {
+            toast.error(`Could not finish the extraction run for ${title}`, {
+              description: (
+                <div>
+                  <CookbookRunPill runId={runId} />
+                  <div>{getErrorMessage(error)}</div>
+                </div>
+              ),
+              duration: Infinity,
+              action: { label: "Retry", onClick: () => void finish() },
+            });
+          }
+        };
+        await finish();
       }
     },
     [
@@ -1004,11 +1046,18 @@ export function CookbookImport({
         toast.error("Drop one or more .epub or .pdf files");
         return;
       }
-      const existingSources = new Set(booksRef.current.map((b) => b.source));
+      const existingSources = new Set([
+        ...booksRef.current.map((b) => b.source),
+        ...currentOpensRef.current.keys(),
+      ]);
       const newBooks: Book[] = [];
+      const accepted: ((typeof entries)[number] & {
+        isCurrent: () => boolean;
+      })[] = [];
       for (const { file, kind } of entries) {
         if (!existingSources.has(file.name)) {
           existingSources.add(file.name);
+          accepted.push({ file, kind, isCurrent: beginOpen(file.name) });
           newBooks.push({
             source: file.name,
             name: deriveBookName(file.name),
@@ -1023,11 +1072,11 @@ export function CookbookImport({
         }
       }
       if (newBooks.length) setBooks((prev) => [...prev, ...newBooks]);
-      for (const { file, kind } of entries) {
-        await openBook(file.name, file, kind);
+      for (const { file, kind, isCurrent } of accepted) {
+        await openBook(file.name, file, kind, isCurrent);
       }
     },
-    [openBook],
+    [beginOpen, openBook],
   );
 
   // Re-open the book from its kept File handle and extract again — the retry
@@ -1051,10 +1100,7 @@ export function CookbookImport({
 
   const cancelExtraction = useCallback(
     (source: string) => {
-      void extractionWorkersRef.current
-        .get(source)
-        ?.cancel()
-        .catch(() => undefined);
+      extractionWorkersRef.current.get(source)?.close(new Error("cancelled"));
       bundleUploadsRef.current.get(source)?.abort();
       bundleWorkersRef.current.get(source)?.close();
       bundleWorkersRef.current.delete(source);
@@ -1073,14 +1119,20 @@ export function CookbookImport({
       // where nothing can load it.
       if (import.meta.env.SSR)
         throw new Error("Cookbook bundles open only in the browser");
+      const isCurrent = beginOpen(bindSource ?? "\0bundle-open");
       let worker: CookbookBundleWorker | undefined;
       try {
         const { CookbookBundleWorker } = await import("./bundle-worker");
+        if (!isCurrent()) return;
         worker = new CookbookBundleWorker();
         const metadata = await worker.open(file);
+        if (!isCurrent()) {
+          worker.close();
+          return;
+        }
         const prior = bindSource
-          ? books.find((book) => book.source === bindSource)
-          : books.find(
+          ? booksRef.current.find((book) => book.source === bindSource)
+          : booksRef.current.find(
               (book) =>
                 book.extraction?.source.sha256 ===
                 metadata.manifest.source_sha256,
@@ -1095,6 +1147,24 @@ export function CookbookImport({
           );
         const source =
           prior?.source ?? `bundle:${metadata.manifest.source_sha256}`;
+        if (
+          prior?.extract.status === "extracting" ||
+          bundleUploadsRef.current.has(source)
+        ) {
+          throw new Error(
+            "Finish the active cookbook work before opening its bundle.",
+          );
+        }
+        const changedRun =
+          prior != null && prior.report?.run_id !== metadata.report.run_id;
+        if (changedRun) {
+          discardBookPhotoResources(
+            archiveImageBytesRef.current,
+            previewUrlsRef.current,
+            source,
+            URL.revokeObjectURL,
+          );
+        }
         bundleWorkersRef.current.get(source)?.close();
         bundleWorkersRef.current.set(source, worker);
         const recipes = flattenRecipes(metadata.cookbook);
@@ -1110,6 +1180,12 @@ export function CookbookImport({
               photoPreviewUrls: new Map(),
               expanded: true,
             }),
+            ...(changedRun
+              ? {
+                  ...resetReextractedBook(!!existing?.cookbookId),
+                  selected: new Set(recipes.map((entry) => entry.recipe.id)),
+                }
+              : {}),
             extraction: metadata.cookbook,
             report: metadata.report,
             bundleManifest: metadata.manifest,
@@ -1125,16 +1201,17 @@ export function CookbookImport({
               )
             : [...current, book];
         });
-        if (prior)
+        if (prior && !changedRun)
           toast.message(
             "Bundle ready; imported recipes and photos are preserved.",
           );
       } catch (error) {
         worker?.close();
-        showErrorToast(error, "Could not open cookbook bundle");
+        if (isCurrent())
+          showErrorToast(error, "Could not open cookbook bundle");
       }
     },
-    [books],
+    [beginOpen],
   );
 
   // Power-user path: a book tree exported by `food-cli cookbook extract`, or a
@@ -1192,8 +1269,7 @@ export function CookbookImport({
 
   const readArchiveImage = useCallback(
     async (source: string, path: string): Promise<WorkerImageData | null> => {
-      let byPath = archiveImageBytesRef.current.get(source);
-      const cached = byPath?.get(path);
+      const cached = archiveImageBytesRef.current.get(source)?.get(path);
       if (cached) return cached;
       const worker = extractionWorkersRef.current.get(source);
       if (!worker) return null;
@@ -1201,6 +1277,7 @@ export function CookbookImport({
       if (!extracted) return null;
       // Verify the worker wasn't replaced or removed while awaiting.
       if (extractionWorkersRef.current.get(source) !== worker) return null;
+      let byPath = archiveImageBytesRef.current.get(source);
       if (!byPath) {
         byPath = new Map();
         archiveImageBytesRef.current.set(source, byPath);
@@ -1219,9 +1296,17 @@ export function CookbookImport({
       if (targetIds.length === 0) return;
 
       const worker = extractionWorkersRef.current.get(book.source);
+      const setPrepared = (id: string, result: PhotoResult) =>
+        updateBook(book.source, (current) =>
+          current.extraction === book.extraction &&
+          current.selected.has(id) &&
+          shouldPreparePhoto(current.photos.get(id))
+            ? { ...current, photos: new Map(current.photos).set(id, result) }
+            : current,
+        );
       if (!worker) {
         for (const id of targetIds) {
-          setPhotoResult(book.source, id, {
+          setPrepared(id, {
             status: "missing-bytes",
             message: "Choose the original EPUB or PDF to add this photo.",
           });
@@ -1245,25 +1330,28 @@ export function CookbookImport({
           const data = await readArchiveImage(book.source, photo.path);
           if (extractionWorkersRef.current.get(book.source) !== worker) return;
           if (!data) {
-            setPhotoResult(book.source, id, {
+            setPrepared(id, {
               status: "error",
               message: `The archive does not contain ${photo.path}.`,
             });
             return;
           }
+          const latest = booksRef.current.find(
+            (candidate) => candidate.source === book.source,
+          );
+          if (
+            latest?.extraction !== book.extraction ||
+            !latest?.selected.has(id)
+          )
+            return;
           const mime = isAllowedImageType(data.mime) ? data.mime : photo.mime;
           setPhotoPreview(book.source, id, data.bytes, mime);
           // Reconnecting an archive must preserve a prior failure's Retry
           // action, and an attached result stays terminal even if selection changes.
-          const latest = booksRef.current.find(
-            (candidate) => candidate.source === book.source,
-          );
-          if (shouldPreparePhoto(latest?.photos.get(id))) {
-            setPhotoResult(book.source, id, { status: "ready" });
-          }
+          setPrepared(id, { status: "ready" });
         } catch (error) {
           if (extractionWorkersRef.current.get(book.source) !== worker) return;
-          setPhotoResult(book.source, id, {
+          setPrepared(id, {
             status: "error",
             message: getErrorMessage(error),
           });
@@ -1272,7 +1360,7 @@ export function CookbookImport({
         }
       });
     },
-    [readArchiveImage, recipesOf, setPhotoPreview, setPhotoResult],
+    [readArchiveImage, recipesOf, setPhotoPreview, updateBook],
   );
 
   useEffect(() => {
@@ -1299,6 +1387,12 @@ export function CookbookImport({
     async (source: string, file: File) => {
       if (/\.cookbook$/i.test(file.name)) {
         await loadBundle(file, source);
+        return;
+      }
+      if (
+        booksRef.current.find((book) => book.source === source)?.bundleManifest
+      ) {
+        toast.error("Choose the original .cookbook bundle for this book.");
         return;
       }
       const kind = cookbookFileKind(file.name);
@@ -1597,7 +1691,7 @@ export function CookbookImport({
           }
         } else coverFailed = true;
       }
-      if (book.cover && isAllowedImageType(book.cover.mime)) {
+      if (!coverUploadId && book.cover && isAllowedImageType(book.cover.mime)) {
         try {
           coverUploadId = await uploadImageBytes(
             book.cover.bytes,
@@ -1639,6 +1733,7 @@ export function CookbookImport({
       if (orderedIds.length === 0) return;
       if (bundleUploadsRef.current.size) return;
       const controller = new AbortController();
+      const photoTasks: Promise<void>[] = [];
       bundleUploadsRef.current.set(source, controller);
       updateBook(source, (current) => ({
         ...current,
@@ -1727,7 +1822,6 @@ export function CookbookImport({
         // calls into a bounded pool so network/storage upload latency overlaps
         // with recipe DB writes without overloading Postgres.
         const photoLimiter = createConcurrencyLimiter(5);
-        const photoTasks: Promise<void>[] = [];
         let photoExpectedTotal = photoCandidateIds.size;
         let photoDone = 0;
         let photoFailed = 0;
@@ -1735,6 +1829,7 @@ export function CookbookImport({
         let importFailed = 0;
 
         const syncPhotoProgress = () => {
+          if (bundleUploadsRef.current.get(source) !== controller) return;
           if (photoExpectedTotal <= 0 && photoActive === 0 && photoDone === 0) {
             return;
           }
@@ -1840,28 +1935,30 @@ export function CookbookImport({
             importStage: "photos",
             importProgress: undefined,
           }));
-          await Promise.allSettled(photoTasks);
         }
       } finally {
-        bundleUploadsRef.current.delete(source);
-        updateBook(source, (current) => {
-          const results = new Map(current.results);
-          for (const [id, result] of results)
-            if (result.status === "importing")
-              results.set(id, {
-                status: "error",
-                message: controller.signal.aborted
-                  ? "Import cancelled; saved recipes are preserved. Import again to continue."
-                  : "Recipe import did not complete; import again to retry.",
-              });
-          return {
-            ...current,
-            importStage: undefined,
-            importProgress: undefined,
-            photoProgress: undefined,
-            results,
-          };
-        });
+        await Promise.allSettled(photoTasks);
+        if (bundleUploadsRef.current.get(source) === controller) {
+          bundleUploadsRef.current.delete(source);
+          updateBook(source, (current) => {
+            const results = new Map(current.results);
+            for (const [id, result] of results)
+              if (result.status === "importing")
+                results.set(id, {
+                  status: "error",
+                  message: controller.signal.aborted
+                    ? "Import cancelled; saved recipes are preserved. Import again to continue."
+                    : "Recipe import did not complete; import again to retry.",
+                });
+            return {
+              ...current,
+              importStage: undefined,
+              importProgress: undefined,
+              photoProgress: undefined,
+              results,
+            };
+          });
+        }
         void invalidateOperationTags(queryClient, ripple.recipe);
       }
     },

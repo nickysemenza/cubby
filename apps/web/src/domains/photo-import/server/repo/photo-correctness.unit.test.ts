@@ -781,3 +781,59 @@ it("blocks a chosen entry that moved or belongs to someone else", () => {
     ]),
   ).toContain("now in Synthetic dresser");
 });
+
+it("checks a complete printed colorway within one OCR entry", () => {
+  const match = (color: string, text: string[]) =>
+    photoFieldCrossCheck(
+      { name: "Synthetic shirt", color, identifiers: [] },
+      text,
+    ).find((entry) => entry.field === "color")?.mark;
+  expect(match("Red", ["Hundred"])).toBe("unknown");
+  expect(match("Deep Forest", ["Deep", "Forest"])).toBe("unknown");
+  expect(match("Deep Forest", ["Color: Deep-Forest"])).toBe("agree");
+});
+
+it.each([
+  ["036000291452", "Serial: 9136000291452", false],
+  ["036000291452", "UPC: 0 36000 29145 2", true],
+  ["96385074", "GTIN: 96385074", true],
+])(
+  "retains departing GTIN %s only when the other label prints it completely",
+  (code, printed, keep) => {
+    const departure = imageShortcode.parse("IMG-2222");
+    const remaining = imageShortcode.parse("IMG-3333");
+    const externalIds = [
+      {
+        source: "gtin" as const,
+        kind: "gtin_14" as const,
+        externalId: code.padStart(14, "0"),
+      },
+    ];
+    const facts: NonNullable<Parameters<typeof recheckPhotoFacts>[0]["facts"]> =
+      { externalIds };
+    recheckPhotoFacts({
+      groupKey: "shirt",
+      facts,
+      images: [{ id: remaining, purpose: "label" }],
+      memberFields: new Set(),
+      sources: [
+        {
+          groupKey: "shirt",
+          existing: false,
+          facts: { externalIds },
+          memberFields: new Set(),
+          images: new Map([
+            [departure, "label"],
+            [remaining, "label"],
+          ]),
+        },
+      ],
+      photos: new Map([
+        [departure, { printed: code, description: "" }],
+        [remaining, { printed, description: "" }],
+      ]),
+      brands: [],
+    });
+    expect(facts.externalIds).toEqual(keep ? externalIds : undefined);
+  },
+);

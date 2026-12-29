@@ -100,6 +100,7 @@ function RepeatDiaryContent({
         pending: repeat.pending && repeat.repeatingMealId == null,
         disabled:
           sourceNutrition.isLoading ||
+          sourceNutrition.isError ||
           sourceMeals.length === 0 ||
           sourceDate === targetDate ||
           repeat.pending,

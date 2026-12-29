@@ -263,7 +263,8 @@ export async function readNeedsYouQuestions(
     return needsYouListResponseSchema.parse({ ...counts, items, groups });
   }
 
-  // One representative per cluster: its oldest row in the cluster's band.
+  // The oldest readable alert represents the cluster, with a readable missing
+  // fact as fallback when its stored alerts cannot be shown.
   const page = clusterRows.slice(offset, offset + limit);
   const pageRows = await q
     .select()
@@ -277,13 +278,16 @@ export async function readNeedsYouQuestions(
         ),
       ),
     )
-    .orderBy(asc(needsYouQuestion.createdAt), asc(needsYouQuestion.id));
+    .orderBy(
+      desc(isAlert),
+      asc(needsYouQuestion.createdAt),
+      asc(needsYouQuestion.id),
+    );
 
   const representativeByCluster = new Map<string, NeedsYouQuestionWire>();
   for (const row of pageRows) {
     if (representativeByCluster.has(row.clusterKey)) continue;
     const cluster = clusterByKey.get(row.clusterKey);
-    if (cluster && row.urgency !== cluster.urgency) continue;
     const wire = toWireQuestion(row, cluster?.count ?? 1);
     if (wire) representativeByCluster.set(row.clusterKey, wire);
   }

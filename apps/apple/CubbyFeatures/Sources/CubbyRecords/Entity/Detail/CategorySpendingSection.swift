@@ -128,8 +128,10 @@ struct CategorySpendingReviewSheet: View {
     }
 
     private var currentParentName: String? {
-        row.raw.recordValue("parentName")?.stringValue
-            ?? (row.raw["breadcrumb"]?.arrayValue?.last?["name"]?.stringValue)
+        guard let currentParentID else { return nil }
+        return row.raw.recordValue("parentName")?.stringValue
+            ?? row.raw["breadcrumb"]?.arrayValue?
+            .first { $0["id"]?.stringValue == currentParentID }?["name"]?.stringValue
     }
 
     private var currentParentID: String? {
@@ -302,7 +304,7 @@ struct CategorySpendingReviewSheet: View {
 
     private var parentLabel: String {
         switch draft.parentChange {
-        case .untouched: currentParentName ?? "Root category"
+        case .untouched: currentParentName ?? (currentParentID == nil ? "Root category" : "Current parent")
         case .root: "Root category (will move)"
         case .parent(let pick): "\(pick.title) (will move)"
         }
@@ -351,30 +353,12 @@ struct CategorySpendingReviewSheet: View {
             }
 
             let records = preview.records ?? []
-            let preserved = records.filter { $0.outcome == .preserved }
             let changed = records.filter { $0.outcome == .changed }
-            if !changed.isEmpty {
-                ForEach(changed.prefix(10), id: \.expenseId) { item in
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Text(item.name ?? item.expenseId).font(.subheadline)
-                        let before = item.before.map { $0 ?? "Unclassified" }.joined(separator: ", ")
-                        let after = item.after.map { $0 ?? "Unclassified" }.joined(separator: ", ")
-                        Text(before == after ? before : "\(before) → \(after)")
-                            .font(.caption)
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    }
-                }
-            }
-            if !preserved.isEmpty {
-                DisclosureGroup(
-                    "Preserved overrides (\(preview.recordCounts?.preserved ?? preserved.count))"
-                ) {
-                    ForEach(preserved.prefix(20), id: \.expenseId) { item in
-                        Text(item.name ?? item.expenseId).font(.caption)
-                    }
-                }
-                .font(.caption)
-            }
+            let preserved = records.filter { $0.outcome == .preserved }
+            let assigned = records.filter { $0.outcome != .changed && $0.outcome != .preserved }
+            reviewRecords("Changed classification", records: changed, total: preview.recordCounts?.changed)
+            reviewRecords("Changed assignment", records: assigned, total: preview.recordCounts?.assignment)
+            reviewRecords("Preserved overrides", records: preserved, total: preview.recordCounts?.preserved)
 
             Button {
                 Task { await finish(draft.save(client: appModel.client)) }
@@ -388,6 +372,29 @@ struct CategorySpendingReviewSheet: View {
             .foregroundStyle(CubbyTokens.onAccent)
             .disabled(draft.busy)
             .accessibilityIdentifier("spendingReview.apply")
+        }
+    }
+
+    @ViewBuilder
+    private func reviewRecords(
+        _ title: String, records: [SpendingClassificationReviewPreviewRecordsItem], total: Int?
+    ) -> some View {
+        let count = total ?? records.count
+        if count > 0 {
+            DisclosureGroup("\(title) (\(records.count) of \(count) shown)") {
+                ForEach(records, id: \.expenseId) { item in
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        RecordReferenceLink(
+                            ref: RecordReference(entity: .expense, id: item.expenseId, title: item.name),
+                            hasMenu: false)
+                        let before = item.before.map { $0 ?? "Unclassified" }.joined(separator: ", ")
+                        let after = item.after.map { $0 ?? "Unclassified" }.joined(separator: ", ")
+                        Text(before == after ? before : "\(before) → \(after)")
+                            .font(.caption)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
+                }
+            }
         }
     }
 

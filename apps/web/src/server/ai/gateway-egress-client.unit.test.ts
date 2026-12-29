@@ -1,8 +1,10 @@
 import { afterEach, expect, it, vi } from "vite-plus/test";
 
-import type {
-  GatewayFetchRequest,
-  GatewayControls,
+import {
+  gatewayBaseURL,
+  gatewayFetchThrough,
+  type GatewayFetchRequest,
+  type GatewayControls,
 } from "~/server/ai/gateway-request";
 import { declaredRefusal, runProduce } from "~/server/ai/produce-ledger";
 
@@ -131,6 +133,47 @@ it.each([
       status: "produced",
       value: reason && { reason },
     });
+  },
+);
+
+it.each([502, 400])(
+  "returns HTTP %s from coordinated egress while its body remains open",
+  async (status) => {
+    vi.useFakeTimers();
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("Synthetic failure"));
+        },
+      }),
+      { status },
+    );
+    const observe = vi.fn();
+    const gateway = gatewayFetchThrough({
+      provider: "openai",
+      gateway: (request) =>
+        coordinatedGatewayRequest(
+          { fetch: async () => upstream },
+          "openai",
+          request,
+          controls,
+        ).then(receivedGatewayResponse),
+      onErrorResponse: observe,
+    });
+    try {
+      const pending = gateway(`${gatewayBaseURL("openai")}/responses`, {
+        method: "POST",
+        body: "{}",
+      });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(observe).toHaveBeenCalledOnce();
+      expect(observe).toHaveBeenCalledWith(
+        expect.objectContaining({ status, body: "Synthetic failure" }),
+      );
+      expect(await pending).toBe(upstream);
+    } finally {
+      void upstream.body?.cancel();
+    }
   },
 );
 

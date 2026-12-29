@@ -27,6 +27,8 @@ function indexSources(db: Database, member: CaptureMember) {
   return {
     extRows: q
       .select({
+        id: entityExternalId.id,
+        updatedAt: entityExternalId.updatedAt,
         kind: entityExternalId.kind,
         externalId: entityExternalId.externalId,
         url: entityExternalId.url,
@@ -40,10 +42,14 @@ function indexSources(db: Database, member: CaptureMember) {
           isNull(product.deletedAt),
         ),
       )
-      .orderBy(desc(entityExternalId.updatedAt))
+      .orderBy(desc(entityExternalId.updatedAt), desc(entityExternalId.id))
       .limit(SOURCE_LIMIT),
     evidenceRows: q
-      .select({ url: browserProductEvidence.url })
+      .select({
+        id: browserProductEvidence.id,
+        observedAt: browserProductEvidence.observedAt,
+        url: browserProductEvidence.url,
+      })
       .from(browserProductEvidence)
       .innerJoin(product, eq(product.id, browserProductEvidence.productId))
       .where(
@@ -52,16 +58,27 @@ function indexSources(db: Database, member: CaptureMember) {
           isNull(product.deletedAt),
         ),
       )
-      .orderBy(desc(browserProductEvidence.observedAt))
+      .orderBy(
+        desc(browserProductEvidence.observedAt),
+        desc(browserProductEvidence.id),
+      )
       .limit(SOURCE_LIMIT),
     recipeRows: q
-      .select({ sourceUrl: recipe.sourceUrl })
+      .select({
+        id: recipe.id,
+        updatedAt: recipe.updatedAt,
+        sourceUrl: recipe.sourceUrl,
+      })
       .from(recipe)
       .where(and(isNull(recipe.deletedAt), isNotNull(recipe.sourceUrl)))
-      .orderBy(desc(recipe.updatedAt))
+      .orderBy(desc(recipe.updatedAt), desc(recipe.id))
       .limit(SOURCE_LIMIT),
     locatorRows: q
-      .select({ detailUrl: browserOrderLocator.detailUrl })
+      .select({
+        id: browserOrderLocator.id,
+        updatedAt: browserOrderLocator.updatedAt,
+        detailUrl: browserOrderLocator.detailUrl,
+      })
       .from(browserOrderLocator)
       .where(
         and(
@@ -69,13 +86,16 @@ function indexSources(db: Database, member: CaptureMember) {
           isNotNull(browserOrderLocator.detailUrl),
         ),
       )
-      .orderBy(desc(browserOrderLocator.updatedAt))
+      .orderBy(
+        desc(browserOrderLocator.updatedAt),
+        desc(browserOrderLocator.id),
+      )
       .limit(SOURCE_LIMIT),
   };
 }
 
 /** Raise when the same rows would make different keys or hashes. */
-const KNOWN_INDEX_RULES = 2;
+const KNOWN_INDEX_RULES = 3;
 
 /**
  * Names the index's present content without reading its rows out of Postgres:

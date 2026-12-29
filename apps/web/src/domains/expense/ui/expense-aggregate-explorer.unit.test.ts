@@ -231,6 +231,21 @@ describe("ExpenseAggregateExplorer", () => {
         dateFrom: "2026-06-15",
         dateTo: "2026-08-10",
       }),
-    ).toEqual({});
+    ).toEqual({
+      dateFrom: "2026-06-15",
+      dateTo: "2026-08-10",
+    });
+    expect(
+      expenseAnalyzeGridTotalFilter(byMonth, { dateFrom: "2026-06-15" }),
+    ).toEqual({
+      dateFrom: "2026-06-15",
+      dateTo: "2026-08-31",
+    });
+    expect(
+      expenseAnalyzeGridTotalFilter(byMonth, { dateTo: "2026-08-10" }),
+    ).toEqual({
+      dateFrom: "2026-06-01",
+      dateTo: "2026-08-10",
+    });
   });
 });

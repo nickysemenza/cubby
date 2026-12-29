@@ -184,7 +184,10 @@ static VOCABULARY: LazyLock<Vocabulary> = LazyLock::new(|| {
         })
         .collect::<Vec<_>>()
         .join("|");
-    let range = try_ascii_re(&format!(r"(?i)\d+\s*-\s*\d+\s*(?:{range_pattern})"));
+    let number = r"\d+(?:[.,]\d+)?";
+    let range = try_ascii_re(&format!(
+        r"(?i){number}\s*(?:-|\xE2\x80\x93|\xE2\x88\x92)\s*{number}\s*(?:{range_pattern})"
+    ));
 
     Vocabulary {
         worded,
@@ -213,7 +216,7 @@ fn normalize_token(token: &str) -> String {
 }
 
 fn is_metric_size_unit(unit: &str) -> bool {
-    matches!(unit, "g" | "kg" | "mg" | "ml" | "l")
+    matches!(unit, "g" | "kg" | "mg" | "ml" | "cl" | "dl" | "l")
 }
 
 #[derive(Clone, Copy)]
@@ -225,8 +228,11 @@ struct TokenMatch {
 fn find_size_matches(re: &Regex, bytes: &[u8]) -> Vec<TokenMatch> {
     let mut out = Vec::new();
     for m in re.find_iter(bytes) {
-        // Equivalent to `(?<![\d/.])` and `(?![/\d])`.
-        if m.start() > 0 && matches!(bytes[m.start() - 1], b'0'..=b'9' | b'/' | b'.') {
+        // A candidate cannot start inside a fraction or decimal.
+        let prefix = &bytes[..m.start()];
+        if matches!(prefix.last(), Some(b'0'..=b'9' | b'/' | b'.'))
+            || matches!(prefix, [.., b'0'..=b'9', b','])
+        {
             continue;
         }
         if m.end() < bytes.len() && matches!(bytes[m.end()], b'/' | b'0'..=b'9') {
@@ -403,6 +409,37 @@ pub fn propose_sizes_from_titles(names: Vec<String>) -> WTitleSizeProposals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_size_declines_fragments_and_ranges_and_prefers_metric_labels() {
+        for title in [
+            "Synthetic 1,5 kg",
+            "Synthetic 6–8 oz",
+            "Synthetic 6.5-8.5 oz",
+            "Synthetic 6,5–8,5 oz",
+        ] {
+            assert!(propose_size_from_title(title).is_none(), "{title}");
+        }
+        assert_eq!(
+            propose_size_from_title("Synthetic,5 kg")
+                .unwrap()
+                .amount
+                .value,
+            5.0
+        );
+        assert_eq!(
+            propose_size_from_title("Synthetic 2 — 8 oz")
+                .unwrap()
+                .amount
+                .value,
+            8.0
+        );
+        for (label, unit) in [("50 cl", "cl"), ("5 dl", "dl")] {
+            let proposal =
+                propose_size_from_title(&format!("Synthetic 16.9 fl oz ({label})")).unwrap();
+            assert_eq!(proposal.amount.unit, unit);
+        }
+    }
 
     #[test]
     fn title_size_core_cases() {

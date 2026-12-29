@@ -8,14 +8,14 @@ import {
 import type { MessageIntakeEntityRef } from "@cubby/schemas/message-intake";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
-import { and, inArray } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { createMealWithEntityId } from "~/domains/meal/server/repo/crud";
 import {
   isReceiptBooked,
   readReceiptOrderObservation,
+  resolveToastOrderLocator,
 } from "~/domains/message-intake/server/repo/receipt-booking";
-import { receiptsReferencing } from "~/domains/message-intake/server/repo/receipt-queries";
 import {
   extractToastReceiptUrl,
   mealKindFor,
@@ -34,6 +34,7 @@ import type {
   MessageSource,
 } from "~/domains/message-intake/server/service/shipment-handler";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
+import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import {
   findOrCreateVendor,
@@ -49,7 +50,11 @@ import { fetchPageMarkdownWithBrowserFallback } from "~/server/clients/scraper";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { meal } from "~/server/db/schema";
+import { meal, messageIntakeReceipt } from "~/server/db/schema";
+import {
+  decision,
+  decisionCurrentState,
+} from "~/server/db/tables/field-provenance";
 import { AppError } from "~/server/errors/app-error";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
@@ -74,7 +79,6 @@ export async function importToastReceipt(
   db: Database,
   source: MessageSource & {
     ledgerPartyId: string;
-    existingRefs: readonly MessageIntakeEntityRef[];
   },
   deps: ToastReceiptDeps = {},
 ): Promise<ToastReceiptOutcome> {
@@ -108,6 +112,7 @@ export async function importToastReceipt(
   let parserStage: ToastReceiptOutcome["parserStage"] = "receipt_fetch";
   let receipt = parseToastReceiptMarkdown(page.markdown);
   let conserved = receipt ? verifyCentConservation(receipt) : null;
+  let modelError: string | null = null;
   if (!conserved?.ok) {
     parserStage = "llm";
     try {
@@ -118,34 +123,31 @@ export async function importToastReceipt(
         deps.extractors,
       );
       if (read) {
-        receipt = read;
         conserved = verifyCentConservation(read);
+        receipt = read;
       }
     } catch (error) {
-      if (!receipt)
-        return {
-          status: "failed",
-          parserStage,
-          error: `Model reading failed: ${getErrorMessage(error)}`.slice(
-            0,
-            1000,
-          ),
-          summary: "Toast receipt could not be read.",
-        };
+      modelError = `Model reading failed: ${getErrorMessage(error)}`;
     }
   }
   if (!receipt || !conserved)
     return {
       status: "failed",
       parserStage,
-      error: "The receipt page names no restaurant Cubby could verify.",
+      error: (modelError ?? "No verifiable reading of the receipt page.").slice(
+        0,
+        1000,
+      ),
       summary: "Toast receipt could not be read.",
     };
   if (!conserved.ok)
     return {
       status: "failed",
       parserStage,
-      error: conserved.detail,
+      error: (modelError
+        ? `${conserved.detail} ${modelError}`
+        : conserved.detail
+      ).slice(0, 1000),
       summary: `${receipt.restaurantName} receipt does not add up.`,
     };
 
@@ -202,7 +204,16 @@ export async function importToastReceipt(
 
   // SAFETY: the id is the member's LedgerParty row, resolved by imports.ingestMessage; parseEntityId checked its shape.
   const ledgerPartyId = parseEntityId("ledgerParty", source.ledgerPartyId);
-  const orderLocator = link.token.slice(0, 128);
+  const externalKey = `toast:${link.token}`;
+  const orderLocator = await resolveToastOrderLocator(db, vendorId, link.token);
+  if (orderLocator === null)
+    return {
+      status: "unmatched",
+      parserStage,
+      candidates: [],
+      summary:
+        "This Toast receipt shares a historical order locator with another source. Review the existing Purchase before retrying.",
+    };
   await ingestRetailerCapture(
     db,
     actor,
@@ -211,7 +222,7 @@ export async function importToastReceipt(
       orders: [
         {
           vendorId: vendorCode,
-          source: { externalKey: `toast:${link.token}`.slice(0, 512) },
+          source: { externalKey },
           orderId: null,
           orderLocator,
           orderedAt,
@@ -245,6 +256,7 @@ export async function importToastReceipt(
     ledgerPartyId,
     vendorId,
     orderLocator,
+    externalKey,
   });
   if (!observation)
     return {
@@ -274,11 +286,11 @@ export async function importToastReceipt(
       summary: `${receipt.restaurantName} receipt did not book a Purchase.`,
     };
 
-  // A link texted again (a re-send, or a second member) names the Meal the
-  // first text logged for this Purchase.
-  let mealRef =
-    source.existingRefs.find((ref) => ref.entity === "meal") ??
-    (await loggedMealFor(db, purchaseCode));
+  // Settlement's money lock covers the Meal, its durable Purchase assignment,
+  // and the worker's receipt finalization in the same outer transaction.
+  const mealSubject = `purchase:${settled.purchaseId}`;
+  const storedMeal = await assignedToastMeal(db, mealSubject);
+  let mealRef = storedMeal ?? (await loggedMealFor(db, purchaseCode));
   if (!mealRef) {
     const meal = await createMealWithEntityId(
       db,
@@ -291,6 +303,19 @@ export async function importToastReceipt(
       actor,
     );
     mealRef = { entity: "meal", id: meal.output.id };
+  }
+  if (!storedMeal) {
+    await getDb(db)
+      .insert(decision)
+      .values({
+        ...decisionActor(actor),
+        channel: "assignment",
+        kind: "set",
+        subject: mealSubject,
+        slot: TOAST_MEAL,
+        field: TOAST_MEAL,
+        value: mealRef.id,
+      });
   }
   const total = formatCurrency(conserved.totalCents / 100, 2, {
     fixedCents: true,
@@ -377,31 +402,54 @@ async function resolveToastVendor(
   }
 }
 
+const TOAST_MEAL = "toast-receipt-meal";
+
+async function assignedToastMeal(
+  db: Database,
+  subject: string,
+): Promise<MessageIntakeEntityRef | undefined> {
+  const state = decisionCurrentState;
+  const [live] = await getDb(db)
+    .select({ shortcode: meal.shortcode })
+    .from(state)
+    .innerJoin(
+      meal,
+      and(sql`${state.value} #>> '{}' = ${meal.shortcode}`, notDeleted(meal)),
+    )
+    .where(
+      and(
+        eq(state.subject, subject),
+        eq(state.channel, "assignment"),
+        eq(state.slot, TOAST_MEAL),
+        eq(state.kind, "set"),
+      ),
+    );
+  return live ? { entity: "meal", id: live.shortcode } : undefined;
+}
+
 /** The live Meal an earlier text's receipt logged for this Purchase. */
 async function loggedMealFor(
   db: Database,
   purchaseCode: string,
 ): Promise<MessageIntakeEntityRef | undefined> {
-  const earlier = await receiptsReferencing(db, {
-    entity: "purchase",
-    id: purchaseCode,
-  });
-  const codes = earlier.flatMap((row) =>
-    (row.entityRefsJson ?? []).filter((ref) => ref.entity === "meal"),
-  );
-  if (!codes.length) return undefined;
+  const mealEntity: MessageIntakeEntityRef["entity"] = "meal";
   const [live] = await getDb(db)
     .select({ shortcode: meal.shortcode })
-    .from(meal)
-    .where(
+    .from(messageIntakeReceipt)
+    .innerJoin(
+      meal,
       and(
-        inArray(
-          meal.shortcode,
-          codes.map((ref) => ref.id),
-        ),
         notDeleted(meal),
+        sql`${messageIntakeReceipt.entityRefsJson} @> jsonb_build_array(jsonb_build_object('entity', ${mealEntity}::text, 'id', ${meal.shortcode}))`,
       ),
     )
+    .where(
+      and(
+        eq(messageIntakeReceipt.status, "recorded"),
+        sql`${messageIntakeReceipt.entityRefsJson} @> ${JSON.stringify([{ entity: "purchase", id: purchaseCode }])}::jsonb`,
+      ),
+    )
+    .orderBy(meal.createdAt, meal.id)
     .limit(1);
   return live ? { entity: "meal", id: live.shortcode } : undefined;
 }

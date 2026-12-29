@@ -14,7 +14,7 @@ type DraftJson =
  * untouched optional input leaves `key: undefined` inside a draft object; JSON has no such key, so
  * it must read as absent rather than make the whole draft invalid.
  */
-const draftJsonSchema: ParseableSchema<DraftJson, unknown> = z.lazy(() =>
+export const draftJsonSchema: ParseableSchema<DraftJson, unknown> = z.lazy(() =>
   z.union([
     z.string(),
     z.number(),

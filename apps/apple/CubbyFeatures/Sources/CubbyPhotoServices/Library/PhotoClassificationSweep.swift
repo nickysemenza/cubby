@@ -1,3 +1,4 @@
+import CubbyAppServices
 import CubbyKit
 import Foundation
 import Observation
@@ -150,6 +151,7 @@ package final class PhotoClassificationSweep {
     /// winding down from cancellation; that previous run's completion handler checks this before
     /// touching `isRunning`/`runTask` so it cannot clobber the state of the run that superseded it.
     @ObservationIgnored private var runGeneration = UUID()
+    @ObservationIgnored private var replanRequested = false
     @ObservationIgnored private var pendingRecords: [(PhotoSweepScheduler.Candidate, Outcome)] = []
     @ObservationIgnored private var lastRecordFlush = Date.distantPast
     @ObservationIgnored private var systemConditions: PhotoSystemConditionObservation?
@@ -247,35 +249,28 @@ package final class PhotoClassificationSweep {
     package func reconcile(force: Bool = false) {
         guard shouldRunNow else {
             runTask?.cancel()
-            runTask = nil
+            replanRequested = false
             isRunning = false
+            startedAt = nil
             return
         }
-        guard runTask == nil || force else { return }
-        runTask?.cancel()
+        let previous = runTask
+        if let previous, !previous.isCancelled, !force {
+            replanRequested = true
+            return
+        }
+        previous?.cancel()
         let token = UUID()
         runGeneration = token
-        runTask = Task(priority: .utility) { [weak self] in await self?.run(token: token) }
+        runTask = Task(priority: .utility) { [weak self] in
+            // The previous pass flushes completed classifications even when cancelled.
+            // Wait for that write before taking a new snapshot of classified IDs.
+            await previous?.value
+            await self?.run(token: token)
+        }
     }
 
     private func run(token: UUID) async {
-        let all = candidateProvider()
-        totalCount = all.count
-        let alreadyClassified =
-            (try? await analysisStore.classifiedLocalIdentifiers(classifyVersion: Self.classifyVersion)) ?? []
-        let ordered = PhotoSweepScheduler.order(
-            candidates: all, visibleMonthIDs: visibleMonthIDs, windowBound: window.bound(),
-            alreadyClassified: alreadyClassified)
-        let candidatesByID = Dictionary(uniqueKeysWithValues: all.map { ($0.localIdentifier, $0) })
-        analysedCount = all.count - ordered.count
-        lastRecordFlush = .now
-        // However this run ends (candidates exhausted, cancelled by `reconcile()`, or simply
-        // nothing to do), clear `runTask`/`isRunning` so the *next* `reconcile()` can start a new
-        // run. With `runTask` left set after completion, a sweep that started with zero candidates
-        // (Photos tab opened before the library finished loading) never runs again once photos
-        // appear, because `reconcile()`'s `guard runTask == nil` never passes.
-        // Guarded by `runGeneration` so a run that a force-restart already superseded cannot stomp
-        // on the state of the run that replaced it.
         defer {
             if runGeneration == token {
                 isRunning = false
@@ -283,6 +278,36 @@ package final class PhotoClassificationSweep {
                 startedAt = nil
             }
         }
+        while runGeneration == token, !Task.isCancelled {
+            replanRequested = false
+            await pass()
+            if !replanRequested { return }
+        }
+    }
+
+    private func pass() async {
+        let all = candidateProvider()
+        totalCount = all.count
+        let alreadyClassified: Set<String>
+        do {
+            alreadyClassified = try await analysisStore.classifiedLocalIdentifiers(
+                classifyVersion: Self.classifyVersion)
+        } catch {
+            if !Task.isCancelled { Diagnostics.report(error, context: "photos.classifications.read") }
+            return
+        }
+        guard !Task.isCancelled else { return }
+        // A previous pass may have retained results after a write failure. Preserve any full
+        // analysis or classification that has already committed for those IDs in the meantime.
+        pendingRecords.removeAll { alreadyClassified.contains($0.0.localIdentifier) }
+        let carriedIDs = Set(pendingRecords.map { $0.0.localIdentifier })
+        guard await flushRecords(), !Task.isCancelled else { return }
+        let ordered = PhotoSweepScheduler.order(
+            candidates: all, visibleMonthIDs: visibleMonthIDs, windowBound: window.bound(),
+            alreadyClassified: alreadyClassified.union(carriedIDs))
+        let candidatesByID = Dictionary(uniqueKeysWithValues: all.map { ($0.localIdentifier, $0) })
+        analysedCount = all.count - ordered.count
+        lastRecordFlush = .now
         guard !ordered.isEmpty else { return }
         isRunning = true
         startedAt = .now
@@ -293,6 +318,7 @@ package final class PhotoClassificationSweep {
         let classifyFn = classify
         await withTaskGroup(of: (PhotoSweepScheduler.Candidate, Outcome?).self) { group in
             var pendingCount = 0
+            var canWrite = true
             // Cancellation (from `reconcile()`, triggered by a setter or a thermal/power
             // notification) is the only live gate here — `Task.isCancelled` is a plain,
             // unisolated read, unlike `shouldRunNow` (main-actor state this task-group body is
@@ -311,13 +337,21 @@ package final class PhotoClassificationSweep {
             for _ in 0..<Self.concurrentClassifications { enqueue() }
             while let (candidate, outcome) = await group.next() {
                 pendingCount -= 1
-                if let outcome { await record(candidate, outcome) }
-                enqueue()
+                if let outcome {
+                    pendingRecords.append((candidate, outcome))
+                    if canWrite,
+                        pendingRecords.count >= 50 || Date().timeIntervalSince(lastRecordFlush) >= 1
+                    {
+                        canWrite = await flushRecords()
+                        if !canWrite { group.cancelAll() }
+                    }
+                }
+                if canWrite { enqueue() }
             }
         }
         // Whatever the run's end (drained, cancelled, superseded), results already classified
         // are written rather than dropped with the buffer.
-        await flushRecords()
+        _ = await flushRecords()
     }
 
     /// Vision classification is the sweep's bottleneck; thermal state and Low Power Mode already
@@ -325,20 +359,11 @@ package final class PhotoClassificationSweep {
     /// step itself is further bounded by `PhotoVisionGate.shared`, shared with the review sheet.
     package nonisolated static let concurrentClassifications = 4
 
-    /// Buffers a result and writes buffered results in one transaction every 50 photos or second,
-    /// whichever comes first, instead of one store actor hop and write per photo.
-    private func record(_ candidate: PhotoSweepScheduler.Candidate, _ outcome: Outcome) async {
-        pendingRecords.append((candidate, outcome))
-        if pendingRecords.count >= 50 || Date().timeIntervalSince(lastRecordFlush) >= 1 {
-            await flushRecords()
-        }
-    }
-
-    private func flushRecords() async {
+    /// Writes buffered results together. Keep an uncommitted batch for the next attempt.
+    private func flushRecords() async -> Bool {
         let records = pendingRecords
-        pendingRecords = []
         lastRecordFlush = Date()
-        guard !records.isEmpty else { return }
+        guard !records.isEmpty else { return true }
         do {
             try await analysisStore.upsertClassifications(
                 records.map { candidate, outcome in
@@ -348,9 +373,10 @@ package final class PhotoClassificationSweep {
                         classifyMs: outcome.classifyMs)
                 })
         } catch {
-            // A store write failure leaves these photos pending; the next sweep pass retries them.
-            return
+            Diagnostics.report(error, context: "photos.classifications.write")
+            return false
         }
+        pendingRecords = []
         // Published only after the write succeeds, so the UI never counts a photo as analysed
         // that the store does not have. `analysedCount` (and so `statusText`) publishes at most
         // once per flush — i.e. at most once per second or per 50 photos — matching
@@ -367,6 +393,7 @@ package final class PhotoClassificationSweep {
                     classifyMs: outcome.classifyMs, classifiedAt: Date(), fullAnalysis: nil,
                     fullAnalysisVersion: nil))
         }
+        return true
     }
 
 }

@@ -29,7 +29,11 @@ export function deriveReceivingGuidance(input: {
 }): Guidance {
   const alreadyCounted = input.stock.length > 0;
   const stockedSingleton = input.expectedQuantity === 1 && alreadyCounted;
-  const move = stockedSingleton ? input.stock[0] : undefined;
+  const move =
+    stockedSingleton && input.stock.length === 1 ? input.stock[0] : undefined;
+  const locationCounts = new Map<string, number>();
+  for (const { locationId } of input.stock)
+    locationCounts.set(locationId, (locationCounts.get(locationId) ?? 0) + 1);
   return {
     alreadyCounted,
     defaultQuantity: alreadyCounted ? null : 1,
@@ -39,13 +43,15 @@ export function deriveReceivingGuidance(input: {
       : { kind: "create" },
     locationPlans: stockedSingleton
       ? []
-      : input.stock.map((entry) => ({
-          locationId: entry.locationId,
-          plan: {
-            kind: "add" as const,
-            entryId: entry.id,
-            unit: entry.amount.unit,
-          },
-        })),
+      : input.stock
+          .filter((entry) => locationCounts.get(entry.locationId) === 1)
+          .map((entry) => ({
+            locationId: entry.locationId,
+            plan: {
+              kind: "add" as const,
+              entryId: entry.id,
+              unit: entry.amount.unit,
+            },
+          })),
   };
 }

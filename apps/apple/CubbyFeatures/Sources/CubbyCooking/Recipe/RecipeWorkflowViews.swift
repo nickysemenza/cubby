@@ -393,7 +393,9 @@ private struct WorkflowStepTimerChip: View {
     private func remaining(at date: Date) -> Int {
         if let pausedRemaining { return pausedRemaining }
         guard let endsAt else { return timer.seconds }
-        return max(Int(endsAt.timeIntervalSince(date).rounded(.up)), 0)
+        let remaining = endsAt.timeIntervalSince(date).rounded(.up)
+        guard remaining > 0 else { return 0 }
+        return min(Int(exactly: remaining) ?? timer.seconds, timer.seconds)
     }
 
     private func icon(_ remaining: Int) -> CubbyIcon {
@@ -403,9 +405,9 @@ private struct WorkflowStepTimerChip: View {
 
     private func toggle() {
         let now = Date.now
-        if let endsAt {
-            let left = max(Int(endsAt.timeIntervalSince(now).rounded(.up)), 0)
-            self.endsAt = nil
+        if endsAt != nil {
+            let left = remaining(at: now)
+            endsAt = nil
             pausedRemaining = left == 0 ? nil : left
         } else {
             endsAt = now.addingTimeInterval(TimeInterval(pausedRemaining ?? timer.seconds))
@@ -418,7 +420,8 @@ private struct WorkflowStepTimerChip: View {
         let minutes = (seconds % 3600) / 60
         let secs = seconds % 60
         return hours > 0
-            ? String(format: "%d:%02d:%02d", hours, minutes, secs) : String(format: "%d:%02d", minutes, secs)
+            ? "\(hours):" + String(format: "%02d:%02d", minutes, secs)
+            : String(format: "%d:%02d", minutes, secs)
     }
 }
 

@@ -9,6 +9,7 @@ import {
   buildParseReport,
   buildRecipeParseReport,
 } from "./parse-report";
+import type { ParsedLineRow } from "./parsed-ingredient-table";
 
 /**
  * Copy one ingredient's raw line + cubby's parse (for an ingredient-parser
@@ -38,12 +39,14 @@ export function CopyCorpusButton({
 /** Copy an import-preview recipe's raw lines + parse (for an ingredient-parser session). */
 export function CopyImportRecipeParseButton({
   recipe,
+  parsedLines,
 }: {
   recipe: ImportRecipe;
+  parsedLines?: readonly (readonly ParsedLineRow[])[];
 }) {
   return (
     <CopyDebugButton
-      getText={() => buildImportRecipeParseReport(recipe)}
+      getText={() => buildImportRecipeParseReport(recipe, parsedLines)}
       label="copy parse"
       toastLabel="Copied recipe parse"
       title="Copy this recipe's raw lines + cubby's parse (for an ingredient-parser session)"

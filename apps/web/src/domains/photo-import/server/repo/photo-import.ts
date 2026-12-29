@@ -102,21 +102,27 @@ export async function findReusableImagesBySha256(
   if (hashes.length === 0) return new Map();
   const uniqueHashes = [...new Set(hashes)];
   const reusable = new Map<string, { shortcode: string }>();
+  const eligible = and(
+    eq(image.status, "UPLOADED"),
+    // Inspected bytes that rendered or were header-only.
+    inArray(image.renderStatus, ["verified", "unverified"]),
+    eq(image.storageStatus, "available"),
+    notDeleted(image),
+  );
 
   if (runId) {
     const targeted = await getDb(db)
       .select({ shortcode: image.shortcode, sha256: image.sha256 })
       .from(photoRunImage)
-      .innerJoin(
-        image,
-        and(eq(image.id, photoRunImage.imageId), notDeleted(image)),
-      )
+      .innerJoin(image, eq(image.id, photoRunImage.imageId))
       .where(
         and(
           eq(photoRunImage.runId, parseEntityId("run", runId)),
           inArray(image.sha256, uniqueHashes),
+          eligible,
         ),
-      );
+      )
+      .orderBy(photoRunImage.createdAt, image.id);
     for (const row of targeted) {
       if (row.sha256 && !reusable.has(row.sha256)) {
         reusable.set(row.sha256, { shortcode: row.shortcode });
@@ -129,16 +135,7 @@ export async function findReusableImagesBySha256(
     const rows = await getDb(db)
       .select({ shortcode: image.shortcode, sha256: image.sha256 })
       .from(image)
-      .where(
-        and(
-          inArray(image.sha256, remaining),
-          eq(image.status, "UPLOADED"),
-          // Inspected bytes (sha256 present) that rendered or were header-only.
-          inArray(image.renderStatus, ["verified", "unverified"]),
-          eq(image.storageStatus, "available"),
-          notDeleted(image),
-        ),
-      )
+      .where(and(inArray(image.sha256, remaining), eligible))
       .orderBy(desc(image.createdAt), desc(image.id));
     for (const row of rows) {
       if (row.sha256 && !reusable.has(row.sha256)) {
@@ -417,7 +414,7 @@ export async function getLocalImageAnalysis(
         notDeleted(aiAnalysis),
       ),
     )
-    .orderBy(desc(aiAnalysis.promptVersion), desc(aiAnalysis.updatedAt))
+    .orderBy(desc(aiAnalysis.createdAt), desc(aiAnalysis.id))
     .limit(1);
   if (!row) return null;
   const parsed = localPhotoAnalysisSchema.safeParse(row.result);
@@ -605,7 +602,7 @@ const attachSingularImage = async (
 export const isSingularImageOwner = (
   entity: string,
 ): entity is keyof typeof singularImageOwnerBindings =>
-  entity in singularImageOwnerBindings;
+  Object.hasOwn(singularImageOwnerBindings, entity);
 
 export const attachImportedSingularImage = async (
   db: Database,

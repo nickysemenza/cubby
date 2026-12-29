@@ -6,16 +6,40 @@ import { captureContent } from "./blank-capture";
 
 const encode = (text: string) => new TextEncoder().encode(text);
 
-/** One-page PDF whose content stream is Flate-compressed, as Chrome prints it. */
+/** One-page PDF with a classic cross-reference table and a Flate content stream. */
 function pdf(content: string) {
   const stream = deflateSync(encode(content));
-  return Uint8Array.from([
+  const bytes = [...encode("%PDF-1.4\n")];
+  const offsets = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << >> >>",
+  ].map((dict, index) => {
+    const offset = bytes.length;
+    bytes.push(...encode(`${index + 1} 0 obj\n${dict}\nendobj\n`));
+    return offset;
+  });
+  offsets.push(bytes.length);
+  bytes.push(
     ...encode(
-      `%PDF-1.4\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`,
+      `4 0 obj\n<< /Length ${stream.length} /Filter /FlateDecode >>\nstream\n`,
     ),
     ...stream,
-    ...encode("\nendstream\nendobj\n%%EOF\n"),
-  ]);
+    ...encode("\nendstream\nendobj\n"),
+  );
+  const xref = bytes.length;
+  bytes.push(
+    ...encode("xref\n0 5\n0000000000 65535 f \n"),
+    ...encode(
+      offsets
+        .map((offset) => `${String(offset).padStart(10, "0")} 00000 n \n`)
+        .join(""),
+    ),
+    ...encode(
+      `trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`,
+    ),
+  );
+  return Uint8Array.from(bytes);
 }
 
 const u32 = (value: number) =>
@@ -71,25 +95,13 @@ function rgbPng(width: number, height: number, ink: (x: number) => boolean) {
 }
 
 describe("blank browser capture detection", () => {
-  it("reads a page that only paints its background as blank", async () => {
+  it("keeps blank and painted PDF pages eligible as documents", async () => {
     await expect(
       captureContent(pdf("1 1 1 rg 0 0 612 792 re f\n"), "application/pdf"),
-    ).resolves.toBe("blank");
-  });
-
-  it("counts a page that shows text or paints an image", async () => {
+    ).resolves.toBe("unknown");
     await expect(
-      captureContent(
-        pdf("BT /F1 12 Tf 72 700 Td (Order 112-0000000) Tj ET\n"),
-        "application/pdf",
-      ),
-    ).resolves.toBe("content");
-    await expect(
-      captureContent(
-        pdf("q 612 0 0 792 0 0 cm /Im0 Do Q\n"),
-        "application/pdf",
-      ),
-    ).resolves.toBe("content");
+      captureContent(pdf("0 0 100 100 re f\n"), "application/pdf"),
+    ).resolves.toBe("unknown");
   });
 
   it("reads a uniform screenshot as blank and an inked one as content", async () => {

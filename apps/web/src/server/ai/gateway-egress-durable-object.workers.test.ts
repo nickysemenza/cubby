@@ -19,7 +19,15 @@ const CONSOLE_LIMIT =
 const NAMED_UNTIL = Date.parse("2099-11-01T00:00:00Z");
 const LOW_BALANCE =
   '{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}';
-const egressRequest = (headers: Record<string, string>) =>
+const LOW_BALANCE_MESSAGE =
+  "Your credit balance is too low to access the Anthropic API.";
+const LOW_BALANCE_REASON = JSON.stringify({
+  error: { type: "invalid_request_error", message: LOW_BALANCE_MESSAGE },
+});
+const egressRequest = (
+  headers: Record<string, string>,
+  options?: { stream?: boolean; requestTimeoutMs?: number },
+) =>
   new Request("https://gateway.internal/egress", {
     method: "POST",
     body: JSON.stringify({
@@ -29,9 +37,11 @@ const egressRequest = (headers: Record<string, string>) =>
         model: CHAT_PROVIDERS.anthropic.models.standard,
         messages: [],
         thinking: { type: "adaptive" },
+        stream: options?.stream,
       },
       headers,
       controls: {
+        requestTimeoutMs: options?.requestTimeoutMs,
         metadata: {
           environment: "production",
           feature: "synthetic",
@@ -40,11 +50,14 @@ const egressRequest = (headers: Record<string, string>) =>
       },
     }),
   });
-const creditRequest = () =>
-  egressRequest({
-    "cf-aig-byok-alias": "subscriber-credit",
-    "cf-aig-no-wholesale": "true",
-  });
+const creditRequest = (options?: Parameters<typeof egressRequest>[1]) =>
+  egressRequest(
+    {
+      "cf-aig-byok-alias": "subscriber-credit",
+      "cf-aig-no-wholesale": "true",
+    },
+    options,
+  );
 
 // Failure modes: every request re-tries a Console-refused credit key (seconds
 // of latency each); the refusal outlives Anthropic's named date or never
@@ -155,11 +168,140 @@ describe("Claude credit refusal", () => {
         await probe();
         expect((await instance.fundingRefusals()).credit).toEqual({
           until: aiBudgetWindow().end.getTime(),
-          reason: LOW_BALANCE,
+          reason: LOW_BALANCE_REASON,
         });
         await probe();
         expect((await instance.fundingRefusals()).credit).toBeNull();
         expect(upstream).toHaveBeenCalledTimes(2);
+      } finally {
+        upstream.mockRestore();
+      }
+    });
+  });
+
+  it.each([
+    {
+      contentType: "text/event-stream",
+      wire: `data: {"type":"response.failed","response":{"error":{"message":"${LOW_BALANCE_MESSAGE}"},"output":["Synthetic private output"]}}\n\ndata: [DONE]\n\n`,
+      refused: true,
+    },
+    {
+      contentType: "TEXT/EVENT-STREAM; charset=utf-8",
+      wire: `data: {"response":{"error":{"message":"${LOW_BALANCE_MESSAGE}"},"output":["Synthetic private output"]}}\r\r`,
+      refused: true,
+    },
+    {
+      contentType: "application/json",
+      wire: `data: ${LOW_BALANCE}\n\n`,
+      refused: true,
+    },
+    {
+      contentType: "",
+      wire: `data: ${LOW_BALANCE}\n\n`,
+      refused: true,
+    },
+    {
+      contentType: "text/event-stream",
+      wire: `data: {"type":"error","error":{"message":"${"x".repeat(20_000)}"}}\n\ndata: [DONE]\n\n`,
+      refused: false,
+    },
+    {
+      contentType: "text/event-stream",
+      wire: 'data: {"type":"message_start"}\n\ndata: {"type":"error"',
+      refused: false,
+    },
+  ])(
+    "settles a probe only from complete SSE evidence ($contentType, $refused)",
+    async ({ contentType, wire, refused }) => {
+      const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+      await runInDurableObject(stub, async (instance) => {
+        Object.defineProperty(instance, "env", {
+          value: { AI_GATEWAY_API_KEY: "synthetic-gateway-token" },
+        });
+        const upstream = vi
+          .spyOn(globalThis, "fetch")
+          .mockImplementation(async () => {
+            const bytes = new TextEncoder().encode(wire);
+            let offset = 0;
+            const response = new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  if (offset >= bytes.length) return controller.close();
+                  controller.enqueue(bytes.subarray(offset, offset + 127));
+                  offset += 127;
+                },
+              }),
+              { headers: contentType ? { "content-type": contentType } : {} },
+            );
+            return response;
+          });
+        try {
+          await instance.noteFundingResponse(
+            "credit",
+            400,
+            CONSOLE_LIMIT,
+            Date.now() - SIX_HOURS,
+          );
+          const response = await instance.fetch(
+            creditRequest({ stream: !contentType.startsWith("TEXT/") }),
+          );
+          expect((await instance.fundingRefusals()).credit?.reason).toBe(
+            CONSOLE_LIMIT,
+          );
+          expect(await response.text()).toBe(wire);
+          const hold = (await instance.fundingRefusals()).credit;
+          expect(hold?.reason).toContain(
+            refused ? "credit balance is too low" : CONSOLE_LIMIT,
+          );
+          expect(hold?.reason).not.toContain("Synthetic private output");
+        } finally {
+          upstream.mockRestore();
+        }
+      });
+    },
+  );
+
+  it("errors a stream truncated by the deadline and releases its permit", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    await runInDurableObject(stub, async (instance) => {
+      Object.defineProperty(instance, "env", {
+        value: { AI_GATEWAY_API_KEY: "synthetic-gateway-token" },
+      });
+      const cancel = vi.fn();
+      const upstream = vi.spyOn(globalThis, "fetch").mockImplementation(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    'data: {"type":"message_start"}\n\n',
+                  ),
+                );
+              },
+              cancel,
+            }),
+            { headers: { "content-type": "text/event-stream" } },
+          ),
+      );
+      try {
+        const response = await instance.fetch(
+          egressRequest(
+            {},
+            {
+              stream: true,
+              requestTimeoutMs: 100,
+            },
+          ),
+        );
+        const body = response.body!.getReader();
+        expect((await body.read()).done).toBe(false);
+        await expect(body.read()).rejects.toThrow(
+          "AI Gateway egress deadline exceeded",
+        );
+        expect(cancel).toHaveBeenCalledOnce();
+        for (let i = 0; i < 4; i++)
+          expect((await instance.admit("unified")).kind).toBe("admitted");
       } finally {
         upstream.mockRestore();
       }

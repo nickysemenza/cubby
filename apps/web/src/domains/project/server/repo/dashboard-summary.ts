@@ -282,7 +282,7 @@ export async function projectDashboardSummary(
           // `next` ordering (it also excludes dependency-blocked tasks,
           // which this skips to stay a single query for a 10-row preview).
           .orderBy(
-            sql`(${effectiveTaskDueDateSql()} < ${today}) desc`,
+            sql`(${effectiveTaskDueDateSql()} < ${today}) desc nulls last`,
             sql`${effectiveTaskDueDateSql()} asc nulls last`,
             asc(task.name),
           )

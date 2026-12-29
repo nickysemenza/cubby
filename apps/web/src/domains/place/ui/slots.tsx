@@ -5,7 +5,7 @@ import {
   type PlaceKind,
 } from "@cubby/schemas/outing-fields";
 import { countLabel } from "@cubby/schemas/values/pluralize";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -53,7 +53,8 @@ export const PlaceOutingsSlot: DetailSlotComponent<"place"> = ({
       placeId: place.id,
       includeDescendants,
     }),
-    placeholderData: keepPreviousData,
+    placeholderData: (previous) =>
+      previous?.placeId === place.id ? previous : undefined,
   });
   const data = placeOutingsQuery.data;
   const loadedHasSubPlaces = (data?.childPlaces.length ?? 0) > 0;

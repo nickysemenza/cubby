@@ -457,9 +457,8 @@ export function corroboratesOrderId(
   if (!id || !quotes?.orderId || !content.bodyText || !isMailIdentifier(id))
     return false;
   const totalQuote = quotes.printedGrandTotal ?? "";
-  const amounts = [...printedAmounts(totalQuote)].join();
-  if (currency !== "USD" || total === null) return false;
-  if (amounts !== String(Math.round(total * 100))) return false;
+  if (currency !== "USD" || total === null || !quotedAmount(totalQuote, total))
+    return false;
   if (isPackageNumber(id, tracking)) return false;
   const printed = words(content.bodyText);
   const cited = [quotes.orderId, totalQuote].map(words);

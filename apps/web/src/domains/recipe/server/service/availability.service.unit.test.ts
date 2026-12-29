@@ -12,6 +12,7 @@ import { evaluateAvailability } from "~/server/lib/recipe-availability";
 
 import {
   type BatchAvailabilityGroup,
+  aggregatedNeedSources,
   buildAvailabilityGroupInput,
   evaluateBatchAvailabilityGroups,
   needGroupsFor,
@@ -147,6 +148,49 @@ const evaluate = (
 };
 
 describe("co-product sourcing", () => {
+  it("keeps all additive parts of one derived choice together when a unit cannot convert", () => {
+    const incompatible = { value: 2, unit: "minute" };
+    const part = (
+      linePath: string,
+      amount: Amount,
+      alternateAmount: Amount,
+    ) => ({
+      ...need(limeJuice, amount, 0),
+      linePath,
+      alternateOptions: [
+        {
+          optionIndex: 1,
+          ingredientId: limeZest.id,
+          name: limeZest.name,
+          amount: alternateAmount,
+          coProductPart: null,
+        },
+      ],
+    });
+    const contributions = rewrite([
+      part("mixed", g(100), g(10)),
+      part("mixed", incompatible, incompatible),
+      part("separate", g(50), g(5)),
+    ]);
+
+    expect(
+      contributions.map(({ ingredientId, alternateOptions }) => [
+        ingredientId,
+        alternateOptions[0]?.ingredientId,
+      ]),
+    ).toEqual([
+      [limeJuice.id, limeZest.id],
+      [limeJuice.id, limeZest.id],
+      [limes.id, limes.id],
+    ]);
+    const { group } = evaluate(limeJuice, contributions);
+    expect(group.alternates?.[0]?.need_indices).toEqual([0, 1]);
+    expect(group.alternates?.[0]?.needs?.map(({ amount }) => amount)).toEqual([
+      { value: 10, unit: "g" },
+      incompatible,
+    ]);
+  });
+
   it("buys limes once for zest and juice", () => {
     // 20 g zest -> 400 g limes; 260 g juice -> 520 g limes.
     const contributions = rewrite([
@@ -266,6 +310,21 @@ describe("fresh vs bottled", () => {
     expect(contributions[0]?.amount).toEqual(g(260));
   });
 
+  it("checks the pinned product's stock even for an on-hand ingredient", () => {
+    const staple = { ...limes, usuallyOnHand: true };
+    const productId = staple.product[0]!.id;
+    const group = buildAvailabilityGroupInput(
+      "pinned",
+      staple.id,
+      [{ ...need(staple, g(200), 0), amount: g(200), productId }],
+      new Map([[staple.id, staple]]),
+      new Map(),
+    );
+    expect(evaluateAvailability({ groups: [group] }).groups[0]?.covered).toBe(
+      false,
+    );
+  });
+
   it("applies the same rule to a line's alternate options", () => {
     const withAlternate = (): Contribution => ({
       ...need(limes, g(100), 0),
@@ -286,6 +345,16 @@ describe("fresh vs bottled", () => {
       coProductPart: "juice",
     });
     expect(fresh?.alternateOptions[0]?.amount?.value).toBeCloseTo(100, 6);
+
+    const [rewritten] = rewrite([{ ...withAlternate(), amount: g(200) }]);
+    const choice = evaluate(limes, [rewritten!], stock([[limes, g(120)]]));
+    expect(choice.group.alternates?.[0]?.needs?.[0]?.co_product_part).toBe(
+      "juice",
+    );
+    expect(choice.result).toMatchObject({
+      covered: true,
+      satisfied_by_option_index: 1,
+    });
 
     const [bottled] = rewrite([withAlternate()], {
       inventoryByProduct: stock([[limeJuice, g(300)]]),
@@ -378,17 +447,129 @@ describe("batch availability groups", () => {
 
 describe("exact products and alternates", () => {
   const amounted = (c: Contribution, amount: Amount) => ({ ...c, amount });
-  const orRice = (c: Contribution): Contribution => ({
+  const orRice = (c: Contribution, optionIndex = 1): Contribution => ({
     ...c,
     alternateOptions: [
       {
-        optionIndex: 1,
+        optionIndex,
         ingredientId: rice.id,
         name: rice.name,
         amount: g(80),
         coProductPart: null,
       },
     ],
+  });
+
+  it("keeps converted and unconverted alternates in separate stock groups", () => {
+    const alternate = (amount: Amount, linePath: string) => ({
+      ...amounted(need(rice, g(100), 0), g(100)),
+      linePath,
+      alternateOptions: [
+        {
+          optionIndex: 1,
+          ingredientId: limeJuice.id,
+          name: limeJuice.name,
+          amount,
+          coProductPart: null,
+        },
+      ],
+    });
+    const lines = [
+      alternate(g(50), "convertible"),
+      alternate({ value: 1, unit: "minute" }, "incompatible"),
+    ];
+    rewrite(lines);
+    const { group } = evaluate(rice, lines);
+    expect(
+      group.alternates?.map((entry) => [
+        entry.ingredient_id,
+        entry.need_indices,
+      ]),
+    ).toEqual([
+      [limes.id, [0]],
+      [limeJuice.id, [1]],
+    ]);
+  });
+
+  it("retains alternate-only quantities at different authored option positions", () => {
+    const lines = [1, 2].flatMap((optionIndex) => [
+      amounted(orRice(need(limes, g(100), optionIndex), optionIndex), g(100)),
+      amounted(
+        {
+          ...orRice(need(limes, g(0), optionIndex), optionIndex),
+          alternateOnly: true,
+        },
+        g(0),
+      ),
+    ]);
+    const group = buildAvailabilityGroupInput(
+      limes.id,
+      limes.id,
+      lines,
+      ingMap,
+      stock([[rice, g(320)]]),
+    );
+    expect(
+      group.alternates?.map((entry) => [
+        entry.option_index,
+        entry.need_indices,
+      ]),
+    ).toEqual([
+      [1, [0, 1]],
+      [2, [2, 3]],
+    ]);
+    const chosen = evaluateAvailability({ groups: [group] }).groups[0];
+    const sources = needGroupsFor(
+      limes.id,
+      limes.id,
+      lines,
+      lines,
+      chosen,
+      ingMap,
+    ).flatMap(aggregatedNeedSources);
+    expect(
+      sources.map(({ lineIndex, needValue, amount }) => [
+        lineIndex,
+        needValue,
+        amount?.value,
+      ]),
+    ).toEqual([
+      [2, 80, 80],
+      [2, 80, 80],
+      [1, 80, 80],
+      [1, 80, 80],
+    ]);
+  });
+
+  it("reports an alternate-only amount only when that alternate covers the line", () => {
+    const lines = [
+      amounted(orRice(need(limes, g(100), 0)), g(100)),
+      amounted({ ...orRice(need(limes, g(0), 0)), alternateOnly: true }, g(0)),
+    ];
+    const sourcesFor = (inventory: ReturnType<typeof stock>) => {
+      const group = buildAvailabilityGroupInput(
+        limes.id,
+        limes.id,
+        lines,
+        ingMap,
+        inventory,
+      );
+      const result = evaluateAvailability({ groups: [group] }).groups[0];
+      return needGroupsFor(
+        limes.id,
+        limes.id,
+        lines,
+        lines,
+        result,
+        ingMap,
+      ).flatMap(aggregatedNeedSources);
+    };
+    expect(
+      sourcesFor(stock([[limes, g(150)]])).map(({ amount }) => amount?.value),
+    ).toEqual([100]);
+    expect(
+      sourcesFor(stock([[rice, g(200)]])).map(({ amount }) => amount?.value),
+    ).toEqual([80, 80]);
   });
 
   it("sends only the chosen product and leaves its line on its ingredient", () => {

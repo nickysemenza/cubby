@@ -14,6 +14,7 @@ import {
   type FrozenFacts,
   type Identity,
   resolveRawDescription,
+  legacyRawDescription,
   type MintedObservationRef,
   type ObservationRef,
   type OwnerRef,
@@ -172,17 +173,24 @@ export async function prepareRows(
       const identity = provenIdentity(source, fingerprint, rawRow);
       const freeze = (rawDescription: string) =>
         freezeFacts(source, { ...rawRow, rawDescription }, identity);
-      const frozen = await freeze(payloadDescription ?? described);
-      // The verbatim row, then the row with only a blank description filled:
-      // both have been stored for the collections retained before this rule.
-      const submitted =
-        payloadDescription === null
-          ? []
-          : await Promise.all(
-              [...new Set([rawRow.rawDescription, described])]
-                .filter((text) => text !== payloadDescription)
-                .map(freeze),
-            );
+      const originalSupplied = rawRow.rawDescription.trim().length > 0;
+      const canonical = originalSupplied
+        ? (payloadDescription ?? described)
+        : described;
+      const frozen = await freeze(canonical);
+      // A retained collection can replay its original fingerprint without rewriting it.
+      const legacyDescription = legacyRawDescription(rawRow);
+      const submitted = await Promise.all(
+        [
+          ...new Set([
+            rawRow.rawDescription,
+            legacyDescription,
+            payloadDescription,
+          ]),
+        ]
+          .filter((text): text is string => text !== null && text !== canonical)
+          .map(freeze),
+      );
       return {
         ...frozen,
         identity,
@@ -347,6 +355,7 @@ export async function lockAndLoadSourceIntake(
         eq(sourceTransactionRecord.source, source),
         isNotNull(sourceTransactionRecord.identityKind),
         or(
+          sql`false`,
           aliasOwnerIds.length || memberOwnerIds.length
             ? sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam([...aliasOwnerIds, ...memberOwnerIds])})`
             : undefined,
@@ -356,7 +365,7 @@ export async function lockAndLoadSourceIntake(
           providerIds.length
             ? inArray(sourceTransactionRecord.providerIdentity, providerIds)
             : undefined,
-        ) ?? sql`false`,
+        ),
       ),
     );
   const redirectIds = possibleOwners.flatMap((owner) =>
@@ -469,7 +478,7 @@ export async function lockAndLoadSourceIntake(
     )
       byKey.set(match.key, owner);
   }
-  if (existingBatch)
+  if (lock && existingBatch)
     await query
       .select({ id: transactionImport.id })
       .from(transactionImport)

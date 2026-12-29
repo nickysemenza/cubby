@@ -729,24 +729,13 @@ export function matchOrderToExistingPurchases(
       reason: "unowned_sibling_order",
     };
 
-  const anchoredOrder =
-    linked ??
-    orderIdMatches[0] ??
-    (!normKey
-      ? (() => {
-          const itemizedMatches = live.filter(
-            (c) =>
-              c.orderId === null &&
-              candidateMatchesItemizedWithoutOrderId(orderInput, c, windowDays),
-          );
-          return itemizedMatches.length === 1 ? itemizedMatches[0]! : null;
-        })()
-      : null);
-
+  let anchoredOrder = linked ?? orderIdMatches[0] ?? null;
   if (!anchoredOrder && !normKey) {
-    const itemizedMatches = live.filter((c) =>
-      candidateMatchesItemizedWithoutOrderId(orderInput, c, windowDays),
+    const itemizedMatches = live.filter((candidate) =>
+      candidateMatchesItemizedWithoutOrderId(orderInput, candidate, windowDays),
     );
+    // An order with no printed number cannot rule out a numbered rival by
+    // amount and date alone. Only an orderless candidate can be adopted here.
     if (itemizedMatches.length > 1) {
       return {
         kind: "ambiguous",
@@ -754,6 +743,8 @@ export function matchOrderToExistingPurchases(
         reason: "multiple_itemized_matches",
       };
     }
+    const [candidate] = itemizedMatches;
+    if (candidate?.orderId === null) anchoredOrder = candidate;
   }
 
   const effectiveBankInput: OrderMatchInput =

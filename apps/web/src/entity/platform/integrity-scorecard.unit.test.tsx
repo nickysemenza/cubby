@@ -84,7 +84,7 @@ beforeEach(() => {
               ...repairAnswer,
               dryRun: false,
               repairedParents: 1,
-              resolvedViolations: 2,
+              resolvedViolations: 3,
               remaining: 0,
               remainingRepairable: 0,
             },
@@ -232,7 +232,9 @@ describe("IntegrityScorecard", () => {
     expect(onInspect).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "Preview repair" }));
-    expect(await screen.findByText("2 repairable · 0 manual")).toBeVisible();
+    expect(
+      await screen.findByText("Preview found 2 repairable · 0 manual"),
+    ).toBeVisible();
     expect(repairCalls).toEqual([{ dryRun: true }]);
 
     reportAnswer = {
@@ -240,8 +242,10 @@ describe("IntegrityScorecard", () => {
       coverageTotal: 0,
       byType: { ...ZERO_BY_TYPE },
     };
-    fireEvent.click(screen.getByRole("button", { name: "Repair 2" }));
-    expect(await screen.findByText("Repaired 2")).toBeVisible();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Repair current backlog" }),
+    );
+    expect(await screen.findByText("Repaired 3")).toBeVisible();
     expect(repairCalls).toEqual([{ dryRun: true }, { dryRun: false }]);
     expect(onRepaired).toHaveBeenCalled();
   });

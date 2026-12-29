@@ -209,6 +209,7 @@ export function gatewayFetch(
       // binding cannot clone.
       return async (request) => {
         await admission(async () => recordWorkflowSend({ provider }));
+        request.signal?.throwIfAborted();
         request.headers.set(
           "cf-aig-metadata",
           JSON.stringify(controls.metadata),

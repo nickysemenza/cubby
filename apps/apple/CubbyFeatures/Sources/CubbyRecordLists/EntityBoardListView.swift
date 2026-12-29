@@ -38,6 +38,7 @@ struct EntityBoardListView: View {
     private var current: EntityListSection? { groups.first { $0.id == selectedGroup } ?? groups.first }
 
     var body: some View {
+        let displayed = shownRequest
         List {
             Picker(
                 "Group by",
@@ -59,7 +60,7 @@ struct EntityBoardListView: View {
                 InlineLoadFailure(message: failure) { await load() }
             }
             if loading, shownRequest != request { LoadingIndicator(label: "Loading board") }
-            if !groups.isEmpty {
+            if displayed == request, !groups.isEmpty {
                 Picker(
                     "Group",
                     selection: Binding(
@@ -76,7 +77,7 @@ struct EntityBoardListView: View {
             } else if !loading && failure == nil {
                 Text("No records to show").foregroundStyle(.secondary)
             }
-            if let current {
+            if displayed == request, let current {
                 let capped = EntityBoardPlan.isCapped(spec, groupBy: groupBy, key: current.id)
                 let acceptsPlacement =
                     current.id != EntityListSection.noValueKey || choice?.filter?.noValue == true
@@ -99,14 +100,24 @@ struct EntityBoardListView: View {
                                         }
                                     ) { destination in
                                         Button(destination.label) {
-                                            Task { await move(row, to: destination) }
+                                            Task {
+                                                guard displayed == request, shownRequest == displayed,
+                                                    rows.contains(where: { $0.id == row.id }),
+                                                    groups.contains(where: { $0.id == destination.id })
+                                                else { return }
+                                                await move(row, to: destination)
+                                            }
                                         }
                                     }
                                     if !capped && acceptsPlacement {
-                                        Button("Move earlier") { Task { await reorder(index, offset: -1) } }
-                                            .disabled(index == 0)
-                                        Button("Move later") { Task { await reorder(index, offset: 1) } }
-                                            .disabled(index == rows.count - 1)
+                                        Button("Move earlier") {
+                                            Task { await reorder(row, offset: -1, displayed: displayed) }
+                                        }
+                                        .disabled(index == 0)
+                                        Button("Move later") {
+                                            Task { await reorder(row, offset: 1, displayed: displayed) }
+                                        }
+                                        .disabled(index == rows.count - 1)
                                     }
                                 } label: {
                                     Image(.sort)
@@ -143,11 +154,16 @@ struct EntityBoardListView: View {
     }
 
     private func load() async {
+        guard !Task.isCancelled else { return }
         let captured = request
         let token = UUID()
         loadToken = token
         loading = true
-        if shownRequest != captured { rows = [] }
+        if shownRequest != captured {
+            rows = []
+            groups = []
+            shownRequest = nil
+        }
         failure = nil
         do {
             let scoped = EntityBoardPlan.scope(captured.filters, spec: spec)
@@ -224,9 +240,11 @@ struct EntityBoardListView: View {
         }
     }
 
-    private func reorder(_ index: Int, offset: Int) async {
-        guard let command = spec.reorder, let current, rows.indices.contains(index + offset) else { return }
-        let row = rows[index]
+    private func reorder(_ row: EntityRow, offset: Int, displayed: Request?) async {
+        guard displayed == request, shownRequest == displayed,
+            let command = spec.reorder, let current,
+            let index = rows.firstIndex(where: { $0.id == row.id }), rows.indices.contains(index + offset)
+        else { return }
         let target =
             offset < 0 ? rows[index - 1].id : (rows.indices.contains(index + 2) ? rows[index + 2].id : nil)
         let body = EntityBoardPlan.drop(

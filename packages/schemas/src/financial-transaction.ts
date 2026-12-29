@@ -8,7 +8,7 @@ import {
   postedRequiresDate,
   purchaseSettlementKinds,
 } from "./financial-transaction-fields";
-import { cents, moneyToMinor } from "@cubby/schemas/values/money";
+import { moneyToMinor } from "@cubby/schemas/values/money";
 import { z } from "zod";
 import { financialTransactionFilterFields as financialTransactionBaseFilterFields } from "@cubby/schemas/entities/financialTransaction";
 import {
@@ -22,6 +22,7 @@ import {
   financialTransactionKind,
   descriptorProcessor,
   financialTransactionAllocation,
+  financialTransactionNonZeroAmount,
   financialTransactionItemization,
   merchantVendorCandidate,
   merchantVendorInference,
@@ -174,7 +175,7 @@ const settlementStateSchema = z.object({
   purchaseId: z.string().nullable(),
   allocations: z.array(financialTransactionAllocationInput).optional(),
   kind: financialTransactionKind,
-  amount: z.number(),
+  amount: financialTransactionNonZeroAmount,
 });
 
 /**
@@ -198,7 +199,10 @@ export const allocationSumViolation = (
 
 const validSettlementState = <T extends z.ZodType>(schema: T) =>
   schema.superRefine((value, ctx) => {
-    const transaction = settlementStateSchema.parse(value);
+    const result = settlementStateSchema.safeParse(value);
+    // The underlying fields report invalid wire amounts before we compare totals.
+    if (!result.success) return;
+    const transaction = result.data;
     const allocations = transaction.allocations ?? [];
 
     // `purchaseId` is sugar for one allocation of the full amount. Supplying
@@ -208,7 +212,7 @@ const validSettlementState = <T extends z.ZodType>(schema: T) =>
       const agrees =
         allocations.length === 1 &&
         allocations[0]?.purchaseId === transaction.purchaseId &&
-        cents(allocations[0]?.amount ?? 0) === cents(transaction.amount);
+        allocations[0].amount === transaction.amount;
       if (!agrees)
         ctx.addIssue({
           code: "custom",

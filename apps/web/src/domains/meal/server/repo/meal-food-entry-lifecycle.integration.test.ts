@@ -18,7 +18,11 @@ import { getDb } from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { amountToColumns } from "~/server/db/helpers/transform";
-import { ingredient, mealFoodEntry } from "~/server/db/schema";
+import {
+  coachingReplayState,
+  ingredient,
+  mealFoodEntry,
+} from "~/server/db/schema";
 
 import { saveMealFoods } from "./food";
 
@@ -95,6 +99,54 @@ describe("meal food entry lifecycle", () => {
       ),
     ).toEqual({ saved: 2 });
     expect(await rows()).toHaveLength(2);
+  });
+
+  it("invalidates both replay snapshots when only the food's eater changes", async () => {
+    const [meal, former, next, product] = await Promise.all([
+      seedMeal(),
+      seedParty("Former eater"),
+      seedParty("Next eater"),
+      seedProduct("Fixture cereal"),
+    ]);
+    const entry = await seedProductEntry({
+      mealId: meal.id,
+      ledgerPartyId: former.id,
+      productId: product.id,
+    });
+    const db = getDb(ctx.db);
+    await db.insert(coachingReplayState).values(
+      [former, next].map(({ id }) => ({
+        memberId: id,
+        algorithmVersion: "fixture",
+      })),
+    );
+
+    await saveMealFoods(
+      ctx.db,
+      [
+        {
+          id: entry.id,
+          mealId: parseShortcodeFor("meal", meal.shortcode),
+          ledgerPartyId: parseShortcodeFor("ledgerParty", next.shortcode),
+          sourceKind: "product",
+          productId: parseShortcodeFor("product", product.shortcode),
+          amount: { value: 1, unit: "g" },
+        },
+      ],
+      ctx.actor,
+    );
+    const dirty = await db
+      .select()
+      .from(coachingReplayState)
+      .where(inArray(coachingReplayState.memberId, [former.id, next.id]));
+    expect(
+      new Map(dirty.map((row) => [row.memberId, row.earliestDirtyDate])),
+    ).toEqual(
+      new Map([
+        [former.id, meal.date],
+        [next.id, meal.date],
+      ]),
+    );
   });
 
   it("re-points live and removed ingredient entries during a hard-delete merge", async () => {

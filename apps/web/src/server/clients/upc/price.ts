@@ -9,14 +9,19 @@ export type DecideOfferComparability = (input: {
 
 const MAX_COMPARABLE_OFFERS = 20;
 
-/** Median price of positive, finite offers the decision model confirms match the UPC package. */
+/** Median USD price of offers the decision model confirms match the UPC package. */
 export async function extractBestPrice(
   offers: readonly UPCitemdbOffer[],
   itemTitle: string,
   decideComparability: DecideOfferComparability,
+  itemCurrency?: string,
 ): Promise<number | null> {
+  const defaultCurrency = itemCurrency?.trim().toUpperCase() || "USD";
   const validOffers = offers.filter(
-    (offer) => Number.isFinite(offer.price) && offer.price > 0,
+    (offer) =>
+      (offer.currency?.trim().toUpperCase() || defaultCurrency) === "USD" &&
+      Number.isFinite(offer.price) &&
+      offer.price > 0,
   );
   if (
     itemTitle.length > 400 ||

@@ -303,8 +303,14 @@ function ClassificationReview({
   initial,
   initialCategory,
   initialParent,
+  onApplied,
+  onApplyingChange,
+  onCancel,
 }: {
   canReset?: boolean;
+  onApplied?: () => void;
+  onApplyingChange?: (pending: boolean) => void;
+  onCancel?: () => void;
   initial: ReviewDraft;
   initialCategory?: ComboboxItem<SpendingCategoryShortcode> | null;
   initialParent?: ComboboxItem<ProductCategoryShortcode> | null;
@@ -515,6 +521,10 @@ function ClassificationReview({
           variant="ghost"
           disabled={busy}
           onClick={() => {
+            if (onCancel) {
+              onCancel();
+              return;
+            }
             setDraft(initial);
             setDirty(false);
             setCategory(startingCategory());
@@ -552,12 +562,16 @@ function ClassificationReview({
           <CategoryDeltas review={review} />
           <Button
             disabled={busy || apply.isSuccess}
-            onClick={() =>
-              apply.mutate({
-                request: review.request,
-                fingerprint: review.fingerprint,
-              })
-            }
+            onClick={() => {
+              onApplyingChange?.(true);
+              apply.mutate(
+                { request: review.request, fingerprint: review.fingerprint },
+                {
+                  onSuccess: onApplied,
+                  onSettled: () => onApplyingChange?.(false),
+                },
+              );
+            }}
           >
             {undo.isSuccess
               ? "Undone"
@@ -733,13 +747,22 @@ export function ExpenseItemDetailReview({
 export function SpendingCategoryMergeReview({
   keepId,
   mergeIds,
+  onApplied,
+  onApplyingChange,
+  onCancel,
 }: {
   keepId: SpendingCategoryShortcode;
   mergeIds: SpendingCategoryShortcode[];
+  onApplied?: () => void;
+  onApplyingChange?: (pending: boolean) => void;
+  onCancel?: () => void;
 }) {
   return (
     <ClassificationReview
       initial={{ action: "spendingCategoryMerge", keepId, mergeIds }}
+      onApplied={onApplied}
+      onApplyingChange={onApplyingChange}
+      onCancel={onCancel}
     />
   );
 }

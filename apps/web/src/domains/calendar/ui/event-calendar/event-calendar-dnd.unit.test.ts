@@ -103,6 +103,28 @@ describe("proposeEventCalendarDrop", () => {
     expect(update!.end.getTime() - update!.start.getTime()).toBe(60 * 60_000);
   });
 
+  it("keeps the exclusive local midnight when a civil day moves onto spring-forward", () => {
+    const value = segment(
+      "2026-03-07T08:00:00.000Z",
+      "2026-03-08T08:00:00.000Z",
+      "2026-03-07T08:00:00.000Z",
+      true,
+    );
+
+    const update = proposeEventCalendarDrop(
+      drag(value),
+      {
+        calendarDrop: true,
+        day: new Date("2026-03-08T08:00:00.000Z"),
+        allDay: true,
+      },
+      TIME_ZONE,
+    );
+
+    expect(local(update!.start)).toBe("2026-03-08 00:00");
+    expect(local(update!.end)).toBe("2026-03-09 00:00");
+  });
+
   it("uses the grabbed segment day instead of re-anchoring a spanning bar", () => {
     const value = segment(
       "2026-03-07T08:00:00.000Z",

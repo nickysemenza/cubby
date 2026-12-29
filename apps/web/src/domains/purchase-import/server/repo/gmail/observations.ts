@@ -22,10 +22,7 @@ import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import { prepareEmailEvidenceCandidates } from "~/domains/purchase-import/server/repo/gmail/evidence-candidates";
 import type { Database, DrizzleTransaction } from "~/server/db";
-import {
-  databaseForTransaction,
-  withTransaction,
-} from "~/server/db/helpers/core";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import {
   emailClassificationObservation,
   emailCandidateObservation,
@@ -42,17 +39,6 @@ import {
   isRunLockedInGmailPublication,
   joinGmailPublication,
 } from "./publication-context";
-
-const withMailWrite = <T>(
-  db: Database,
-  work: (tx: DrizzleTransaction) => Promise<T>,
-) => withTransaction(db, work);
-
-/** Runs on a transaction, joining an enclosing Gmail publication instead. */
-const publicationHouseholdWrite = <T>(
-  db: Database,
-  work: (tx: DrizzleTransaction) => Promise<T>,
-) => joinGmailPublication(db, work, withMailWrite);
 
 /** The caller holds the Email lock; stored unknown telemetry remains unknown. */
 export async function snapshotStoredEmailPrediction(
@@ -152,7 +138,7 @@ export async function recordEmailClassificationObservation(
     publication ?? {},
   );
   const capture = suppliedEvidence.originalCapture;
-  return publicationHouseholdWrite(db, async (tx) => {
+  return joinGmailPublication(db, async (tx) => {
     const runAlreadyVerified = Boolean(
       parsed.runId && isRunLockedInGmailPublication(db, parsed.runId),
     );
@@ -345,40 +331,36 @@ export async function recordEmailClassificationApplication(
   predictionId: string,
   options: { reconcile?: false } = {},
 ) {
-  return joinGmailPublication(
-    db,
-    async (tx) => {
-      const rows = await tx
-        .update(emailClassificationObservation)
-        .set({ application: "applied" })
-        .where(
-          and(
-            eq(emailClassificationObservation.id, predictionId),
-            ne(emailClassificationObservation.application, "applied"),
-          ),
-        )
-        .returning();
-      const emailIds = rows.length
-        ? [...new Set(rows.map((row) => row.emailId))]
-        : (
-            await tx
-              .select({ emailId: emailClassificationObservation.emailId })
-              .from(emailClassificationObservation)
-              .where(eq(emailClassificationObservation.id, predictionId))
-              .limit(1)
-          ).map((row) => row.emailId);
-      if (!emailIds.length) return;
-      const database = databaseForTransaction(tx);
-      const shouldReconcile =
-        options.reconcile !== false && !deferEmailStateReconcile(db, emailIds);
-      if (shouldReconcile) {
-        for (const id of emailIds) {
-          await reconcileEmail(database, id);
-        }
+  return joinGmailPublication(db, async (tx) => {
+    const rows = await tx
+      .update(emailClassificationObservation)
+      .set({ application: "applied" })
+      .where(
+        and(
+          eq(emailClassificationObservation.id, predictionId),
+          ne(emailClassificationObservation.application, "applied"),
+        ),
+      )
+      .returning();
+    const emailIds = rows.length
+      ? [...new Set(rows.map((row) => row.emailId))]
+      : (
+          await tx
+            .select({ emailId: emailClassificationObservation.emailId })
+            .from(emailClassificationObservation)
+            .where(eq(emailClassificationObservation.id, predictionId))
+            .limit(1)
+        ).map((row) => row.emailId);
+    if (!emailIds.length) return;
+    const database = databaseForTransaction(tx);
+    const shouldReconcile =
+      options.reconcile !== false && !deferEmailStateReconcile(db, emailIds);
+    if (shouldReconcile) {
+      for (const id of emailIds) {
+        await reconcileEmail(database, id);
       }
-    },
-    withMailWrite,
-  );
+    }
+  });
 }
 
 /** Missing originals retain raw provider diagnostics without inventing a prediction. */
@@ -393,7 +375,7 @@ export async function recordEmailRetrievalFailure(
     error: string;
   },
 ) {
-  await publicationHouseholdWrite(db, async (tx) => {
+  await joinGmailPublication(db, async (tx) => {
     const { row } = await findOrCreateWithShortcode(tx, "email", {
       where: and(
         eq(
@@ -446,7 +428,7 @@ export async function recordEmailCandidateObservation(
         "Email candidate index does not name its exact evidence candidate",
       );
   }
-  return publicationHouseholdWrite(db, async (tx) => {
+  return joinGmailPublication(db, async (tx) => {
     const [email] = await tx
       .select()
       .from(emailTable)

@@ -5,9 +5,8 @@ import {
 import type { LedgerPartyKind } from "@cubby/schemas/ledger-party";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import {
-  keepPreviousData,
   hashKey,
-  useQuery,
+  useInfiniteQuery,
   useSuspenseQuery,
 } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -241,7 +240,7 @@ export function buildContributionTakeaway(
         `${highest.party.name} is ${formatSignedPosition(highest.position)} ahead`,
       );
     }
-    if (lowest && lowest !== highest && Math.round(lowest.position * 100) < 0) {
+    if (lowest && Math.round(lowest.position * 100) < 0) {
       parts.push(
         `${lowest.party.name} is ${formatSignedPosition(lowest.position)} behind`,
       );
@@ -328,7 +327,7 @@ function SharedPotSplitHero({
                       <div
                         key={row.party.id}
                         style={{
-                          width: `${Math.max(1, share * 100)}%`,
+                          width: `${share * 100}%`,
                           backgroundColor: resolvePartyColorVar(
                             row.party.kind,
                             idx,
@@ -548,9 +547,7 @@ function SharedPotSplitHero({
   );
 }
 
-const DEFAULT_EVIDENCE_LIMIT = 50;
-const EVIDENCE_PAGE_STEP = 100;
-const MAX_EVIDENCE_LIMIT = 500;
+const EVIDENCE_PAGE_SIZE = 100;
 
 /** Loads and renders role-scoped evidence for one party contribution term. */
 function ContributionTermEvidencePanel({
@@ -568,18 +565,28 @@ function ContributionTermEvidencePanel({
   expectedAmountCents: number;
   onClose: () => void;
 }) {
-  const [limit, setLimit] = useState(DEFAULT_EVIDENCE_LIMIT);
-
-  const query = useQuery({
-    ...householdContribution.termEvidence.queryOptions({
-      partyId,
-      term,
-      ...(since ? { since } : {}),
-      asOf,
-      limit,
-      offset: 0,
-    }),
-    placeholderData: keepPreviousData,
+  const input = {
+    partyId,
+    term,
+    ...(since ? { since } : {}),
+    asOf,
+    limit: EVIDENCE_PAGE_SIZE,
+  };
+  const initial = householdContribution.termEvidence.queryOptions({
+    ...input,
+    offset: 0,
+  });
+  const query = useInfiniteQuery({
+    queryKey: [...initial.queryKey, "pages"],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) =>
+      householdContribution.termEvidence.call(
+        { ...input, offset: pageParam },
+        { signal },
+      ),
+    getNextPageParam: (page) =>
+      page.hasMore ? page.offset + page.rows.length : undefined,
+    meta: initial.meta,
   });
 
   if (query.isPending) {
@@ -593,27 +600,28 @@ function ContributionTermEvidencePanel({
     );
   }
 
-  if (query.isError) {
+  const first = query.data?.pages[0];
+  if (!query.data || !first)
     return <QueryError query={query} title="contribution evidence" />;
-  }
-
-  const canLoadMore = query.data.hasMore && limit < MAX_EVIDENCE_LIMIT;
-
   return (
-    <ContributionTermEvidenceTable
-      evidence={query.data}
-      expectedAmountCents={expectedAmountCents}
-      onClose={onClose}
-      onLoadMore={
-        canLoadMore
-          ? () =>
-              setLimit((prev) =>
-                Math.min(MAX_EVIDENCE_LIMIT, prev + EVIDENCE_PAGE_STEP),
-              )
-          : undefined
-      }
-      isFetchingMore={query.isFetching}
-    />
+    <>
+      {query.isError ? (
+        <QueryError query={query} title="contribution evidence" />
+      ) : null}
+      <ContributionTermEvidenceTable
+        evidence={{
+          ...first,
+          hasMore: query.hasNextPage,
+          rows: query.data.pages.flatMap((page) => page.rows),
+        }}
+        expectedAmountCents={expectedAmountCents}
+        onClose={onClose}
+        onLoadMore={
+          query.hasNextPage ? () => void query.fetchNextPage() : undefined
+        }
+        isFetchingMore={query.isFetchingNextPage}
+      />
+    </>
   );
 }
 
@@ -1021,13 +1029,13 @@ function HouseholdContributionLedgerReport({
           title="Reconciliation work"
           count={
             actionableGapCount > 0
-              ? `${countLabel(actionableGapCount, "actionable")} · ${gapGroups.length} ${gapGroups.length === 1 ? "group" : "groups"}`
+              ? `${countLabel(actionableGapCount, "actionable")}${data.gapsTruncated ? " shown" : ""} · ${gapGroups.length} ${gapGroups.length === 1 ? "group" : "groups"}`
               : data.gaps.length
           }
           caption={
             unattributedParts.length > 0
               ? `${unattributedParts.join(" · ")} · grouped by reason and dollar amount.`
-              : "All spend is attributed · grouped by reason and dollar amount."
+              : "Net unattributed funding and consumption are both zero."
           }
           actions={
             data.gapsTruncated ? (

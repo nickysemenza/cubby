@@ -25,6 +25,7 @@ import {
   type InventoryRawOwnership,
 } from "~/domains/inventory/server/repo/slot";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { advisoryXactLocks } from "~/server/db/advisory-lock";
 import { stockOnly } from "~/server/db/computed/inventory-placement";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { updateAndReturn } from "~/server/db/helpers/crud";
@@ -33,7 +34,7 @@ import {
   amountToColumns,
   parseInventoryAmount,
 } from "~/server/db/helpers/transform";
-import { inventoryEntry, location, product } from "~/server/db/schema";
+import { expense, inventoryEntry, location, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import {
   type AuditEntryInput,
@@ -247,6 +248,52 @@ type AddedInventoryResult = {
   audit: AuditEntryInput;
 };
 
+type StockAcquisition = Pick<
+  InventoryRow,
+  "sourceExpenseId" | "sourcePurchaseId"
+>;
+
+/** Keep retained acquisition links coherent when a later receipt adds stock. */
+export async function fillStockAcquisition(
+  tx: DrizzleTransaction,
+  current: StockAcquisition,
+  incoming: Partial<StockAcquisition>,
+): Promise<Partial<StockAcquisition>> {
+  if (!current.sourceExpenseId && !current.sourcePurchaseId) {
+    return {
+      ...(incoming.sourceExpenseId
+        ? { sourceExpenseId: incoming.sourceExpenseId }
+        : {}),
+      ...(incoming.sourcePurchaseId
+        ? { sourcePurchaseId: incoming.sourcePurchaseId }
+        : {}),
+    };
+  }
+  if (!current.sourceExpenseId && incoming.sourceExpenseId) {
+    const [source] = await tx
+      .select({ purchaseId: expense.purchaseId })
+      .from(expense)
+      .where(
+        and(eq(expense.id, incoming.sourceExpenseId), notDeleted(expense)),
+      );
+    if (source?.purchaseId === current.sourcePurchaseId)
+      return { sourceExpenseId: incoming.sourceExpenseId };
+  }
+  if (
+    !current.sourcePurchaseId &&
+    current.sourceExpenseId &&
+    incoming.sourcePurchaseId
+  ) {
+    const [source] = await tx
+      .select({ purchaseId: expense.purchaseId })
+      .from(expense)
+      .where(and(eq(expense.id, current.sourceExpenseId), notDeleted(expense)));
+    if (source?.purchaseId === incoming.sourcePurchaseId)
+      return { sourcePurchaseId: incoming.sourcePurchaseId };
+  }
+  return {};
+}
+
 const applyAddedInventoryItem = async (
   tx: DrizzleTransaction,
   locationId: LocationId,
@@ -269,11 +316,8 @@ const applyAddedInventoryItem = async (
     const nextCare = inventoryShelfCareAfterRecount(care, before, nextAmount);
     const updateCols: Partial<typeof inventoryEntry.$inferInsert> = {
       ...amountToColumns(nextAmount),
+      ...(await fillStockAcquisition(tx, existing, item)),
     };
-    if (!existing.sourceExpenseId && item.sourceExpenseId)
-      updateCols.sourceExpenseId = item.sourceExpenseId;
-    if (!existing.sourcePurchaseId && item.sourcePurchaseId)
-      updateCols.sourcePurchaseId = item.sourcePurchaseId;
     const updated = await updateAndReturn(
       tx,
       inventoryEntry,
@@ -290,7 +334,7 @@ const applyAddedInventoryItem = async (
     const changes = computeChanges(
       inventoryAuditRow(existing),
       inventoryAuditRow(updated),
-      ["amount"],
+      ["amount", "sourceExpenseId", "sourcePurchaseId"],
     );
     return {
       id: updated.id,
@@ -347,6 +391,13 @@ export const addInventoryEntries = async (
   const processed = await withTransaction(
     db,
     async (tx: DrizzleTransaction) => {
+      await advisoryXactLocks(
+        tx,
+        "inventory-receive",
+        items
+          .filter(({ placement }) => placement !== "installed")
+          .map(({ productId }) => productId),
+      );
       const submittedProductIds = await validateAddedInventoryItems(
         tx,
         locationId,

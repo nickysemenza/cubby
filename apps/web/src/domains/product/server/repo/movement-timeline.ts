@@ -26,8 +26,11 @@ import {
   gte,
   inArray,
   isNotNull,
+  isNull,
   lte,
+  ne,
   notExists,
+  or,
   type SQL,
   sql,
 } from "drizzle-orm";
@@ -169,6 +172,14 @@ const emptyTimeline = (
   meta: { ...pagination, totalCount },
 });
 
+// Match the actual rows from loadProductMovementExpenseDetails, including
+// standalone expenses and expenses whose purchase was soft-deleted.
+const actualTimelineExpense = () =>
+  and(
+    actualExpense(),
+    or(isNull(purchase.id), ne(purchase.lifecycleDisposition, "cancelled")),
+  );
+
 /**
  * Each product's movement dates, as the timeline below dates them: an
  * expense on its purchase's date (undated when the expense is), and a
@@ -192,7 +203,11 @@ const movementDates = (db: Database) =>
         and(eq(purchase.id, expense.purchaseId), notDeleted(purchase)),
       )
       .where(
-        and(notDeleted(expense), actualExpense(), isNotNull(expense.productId)),
+        and(
+          notDeleted(expense),
+          actualTimelineExpense(),
+          isNotNull(expense.productId),
+        ),
       ),
     getDb(db)
       .select({
@@ -215,8 +230,8 @@ const movementDates = (db: Database) =>
                 and(
                   eq(expense.purchaseId, purchase.id),
                   eq(expense.productId, entityLink.toEntityId),
-                  actualExpense(),
                   notDeleted(expense),
+                  actualTimelineExpense(),
                   sql`(NOT ${entityLink.acquisitionConfirmed} OR ${expense.cost} > 0 OR (coalesce(${expense.cost}, 0) = 0 AND ${expense.productQuantity} > 0))`,
                 ),
               ),

@@ -47,6 +47,7 @@ import {
   extractNetQuantities,
   extractVariantQualifiers,
   isNetQuantityText,
+  stripNetQuantityText,
 } from "./product-identity-variant-guards";
 
 export type VariantRelation = "same" | "different" | "unknown";
@@ -387,15 +388,19 @@ export function normalizeSizeValue(
   const trimmed = rawSize?.trim();
   if (!trimmed) return { size: null, sizeSystem: systemHint };
 
-  const cleaned = normalizeFractionText(trimmed)
+  const cleaned = trimmed
     .toLowerCase()
     .replace(/^(?:size|sz)\s*[:#-]?\s*/i, "")
     .replace(/\s+/g, " ")
     .trim();
   if (!cleaned) return { size: null, sizeSystem: systemHint };
+  if (isNetQuantityText(cleaned)) {
+    return { size: cleaned, sizeSystem: systemHint };
+  }
+  const apparelSize = normalizeFractionText(cleaned);
 
   // Waist x length (e.g. "W32 L30", "32x30", "32 / 30")
-  const waistLength = cleaned.match(/^w?(\d{2})\s*[x×/\s]\s*l?(\d{2})$/);
+  const waistLength = apparelSize.match(/^w?(\d{2})\s*[x×/\s]\s*l?(\d{2})$/);
   if (waistLength?.[1] && waistLength[2]) {
     return {
       size: `${waistLength[1]}x${waistLength[2]}`,
@@ -404,7 +409,7 @@ export function normalizeSizeValue(
   }
 
   // System-prefixed numeric size (e.g. "US 9.5", "EU 42", "UK 8M")
-  const prefixed = cleaned.match(
+  const prefixed = apparelSize.match(
     /^(us|usa|eu|eur|uk|jp|jpn|cm)\s*[:#-]?\s*(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/,
   );
   if (prefixed?.[1] && prefixed[2]) {
@@ -416,13 +421,13 @@ export function normalizeSizeValue(
   }
 
   // Alpha size (e.g. "M", "Large", "XL", "One Size")
-  const alphaDirect = ALPHA_SIZE_MAP[cleaned];
+  const alphaDirect = ALPHA_SIZE_MAP[apparelSize];
   if (alphaDirect) {
     return { size: alphaDirect, sizeSystem: systemHint ?? "alpha" };
   }
 
   // Plain numeric size with optional standard shoe width M/D (e.g. "9", "9.5", "9M", "42")
-  const numeric = cleaned.match(/^(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/);
+  const numeric = apparelSize.match(/^(\d{1,3}(?:\.\d+)?)(?:\s*[md])?$/);
   if (numeric?.[1]) {
     return {
       size: String(Number(numeric[1])),
@@ -431,7 +436,7 @@ export function normalizeSizeValue(
   }
 
   return {
-    size: cleaned.replace(/[^a-z0-9.x]+/g, ""),
+    size: apparelSize.replace(/[^a-z0-9.x]+/g, ""),
     sizeSystem: systemHint,
   };
 }
@@ -481,16 +486,9 @@ export function extractSizeFromText(text: string): {
 
   // 5. Single-letter alpha size (S/M/L) only in explicit variant delimiter positions
   const delimitedAlpha = prepared.match(
-    /(?:[-/,(\s]\s*|\()([sml])(?:\s*\)|\s*[-/,]\s*|\s+(?:black|white|gray|grey|charcoal|navy|blue|red|green|olive|slate|brown|tan|beige|cream|ivory|khaki|pink|purple|yellow|orange)\b|\s*$)/i,
+    /[-/,(]\s*([sml])(?:\s*\)|\s*[-/,]\s*|\s+(?:black|white|gray|grey|charcoal|navy|blue|red|green|olive|slate|brown|tan|beige|cream|ivory|khaki|pink|purple|yellow|orange)\b|\s*$)/i,
   );
-  if (delimitedAlpha?.[1]) {
-    const matchIndex = delimitedAlpha.index ?? 0;
-    const prefix = prepared.slice(0, matchIndex);
-    // Require a preceding delimiter (-, /, ,, () so ordinary words aren't matched.
-    if (/[-/,(]\s*$/.test(prefix + delimitedAlpha[0].slice(0, 2))) {
-      return normalizeSizeValue(delimitedAlpha[1]);
-    }
-  }
+  if (delimitedAlpha?.[1]) return normalizeSizeValue(delimitedAlpha[1]);
 
   return { size: null, sizeSystem: null };
 }
@@ -590,7 +588,9 @@ function isTitleModelNoise(token: string): boolean {
  * zero or several distinct tokens remain — two candidates are a guess.
  */
 export function extractUnambiguousTitleModel(title: string): string | null {
-  const prepared = title.replace(/\d+(?:\.\d+)?\s*%/gu, " ");
+  const prepared = stripNetQuantityText(
+    title.replace(/\d+(?:\.\d+)?\s*%/gu, " "),
+  );
   const byKey = new Map<string, string>();
   for (const token of modelStyleTokens(prepared)) {
     const trimmed = token.replace(/^-+|-+$/gu, "");
@@ -810,26 +810,15 @@ export async function extractOrderLineStructuredIdentity(
   let brandId: VendorId | null = null;
   let brandName = fields.brandName;
   if (fields.explicitBrand) {
-    const explicitKey = brandNameKey(fields.explicitBrand);
-    if (
-      sellerVendor &&
-      sellerNames(sellerVendor).some(
-        (name) => brandNameKey(name) === explicitKey,
-      )
-    ) {
-      brandId = sellerVendor.id;
-      brandName = sellerVendor.name;
-    } else {
-      const rows = await getDb(db)
-        .select({ id: vendor.id, name: vendor.name })
-        .from(vendor)
-        .where(and(notDeleted(vendor), vendorNamedSql(fields.explicitBrand)))
-        .limit(2);
-      const [only] = rows;
-      if (rows.length === 1 && only) {
-        brandId = only.id;
-        brandName = only.name;
-      }
+    const rows = await getDb(db)
+      .select({ id: vendor.id, name: vendor.name })
+      .from(vendor)
+      .where(and(notDeleted(vendor), vendorNamedSql(fields.explicitBrand)))
+      .limit(2);
+    const [only] = rows;
+    if (rows.length === 1 && only) {
+      brandId = only.id;
+      brandName = only.name;
     }
   } else if (fields.sellerNamedInTitle && sellerVendor) {
     brandId = sellerVendor.id;
@@ -968,6 +957,18 @@ const canonicalSourced = (values: readonly SourcedIdentifier[] | undefined) => {
   }
   return out;
 };
+
+/** Bucket candidate pairs with the same normalization as the proof check. */
+export function* verifiedIdentifierBucketKeys(
+  identifiers: VerifiedProductIdentifiers | undefined,
+) {
+  for (const gtin of canonicalGtins(identifiers?.gtins)) yield `gtin:${gtin}`;
+  for (const asin of canonicalAsins(identifiers?.asins)) yield `asin:${asin}`;
+  for (const part of canonicalSourced(identifiers?.manufacturerParts).keys())
+    yield `manufacturer_part:${part}`;
+  for (const sku of canonicalSourced(identifiers?.issuerSkus).keys())
+    yield `retailer_sku:${sku}`;
+}
 
 const firstShared = <T>(
   left: Iterable<T>,
@@ -1359,12 +1360,7 @@ export async function findProvenProducts(
     }
   }
 
-  const structuredReady =
-    query.brandId &&
-    normalizeProvenModel(query.model) &&
-    normalizeColorValue(query.color).color &&
-    normalizeSizeValue(query.size, query.sizeSystem).size;
-  if (structuredReady && query.brandId) {
+  if (query.brandId && provenStructuredKey(query)) {
     for (const row of await selectProductIdentityRows(
       client,
       and(

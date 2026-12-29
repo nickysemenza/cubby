@@ -196,11 +196,49 @@ struct PhotoImportRunUploaderTests {
             provenance: PhotoAnalysisProvenance(source: .files, filename: "\(id).jpg"))
     }
 
+    @Test func terminalRunJournalOutlivesTheSelectionArchive() throws {
+        let files = FileManager.default
+        let directory = files.temporaryDirectory.appending(path: UUID().uuidString)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: directory) }
+        let journal = directory.appending(path: "batch.json")
+        let selection = directory.appending(path: "batch.selection")
+        let runFiles = journal.deletingPathExtension()
+        var checkpoint = try PhotoImportRunCheckpoint.prepare(
+            [photo("sample")], runID: nil, createRun: nil, clientBatchID: "batch", at: journal)
+        checkpoint.cancelled = true
+        try checkpoint.save(at: journal)
+        try Data("selection archive".utf8).write(to: selection)
+
+        try checkpoint.removeSettledFiles(at: journal)
+        #expect(files.fileExists(atPath: journal.path))
+        #expect(files.fileExists(atPath: runFiles.path))
+        #expect(files.fileExists(atPath: selection.path))
+
+        try files.removeItem(at: selection)
+        try checkpoint.removeSettledFiles(at: journal)
+        #expect(!files.fileExists(atPath: journal.path))
+        #expect(!files.fileExists(atPath: runFiles.path))
+    }
+
+    @Test func duplicateSelectionIDsFailBeforeAnyNetworkRequest() async throws {
+        let script = RunUploaderScript()
+        PhotoImportRunUploaderStub.handler.withLock { $0 = script.handler }
+        defer { PhotoImportRunUploaderStub.handler.withLock { $0 = nil } }
+        let duplicate = try photo("duplicate")
+        let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _ in })
+        await #expect(throws: PhotoImportRunUploader.Failure.duplicatePhotoID) {
+            try await uploader.upload([duplicate, duplicate], runID: "RUN-TEST")
+        }
+        #expect(script.seen.isEmpty)
+    }
+
     private func fakeAnalysis(
-        for id: String, perceptualHash: PerceptualHash64? = nil, sourceFingerprint: SourceFingerprint? = nil
+        for id: String, perceptualHash: PerceptualHash64? = nil, sourceFingerprint: SourceFingerprint? = nil,
+        sha256: String? = nil
     ) -> PhotoLocalAnalysis {
         PhotoLocalAnalysis(
-            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha-\(id)",
+            id: id, analyzedAt: Date(timeIntervalSince1970: 0), sha256: sha256 ?? "sha-\(id)",
             perceptualHash: perceptualHash, sourceFingerprint: sourceFingerprint,
             capturedAt: nil, contentType: "image/jpeg", width: 8, height: 8,
             classifications: [], recognizedText: [],
@@ -236,7 +274,8 @@ struct PhotoImportRunUploaderTests {
                 id: "unrelated", file: unrelated,
                 provenance: .init(source: .files, filename: unrelated.filename),
                 analysis: fakeAnalysis(
-                    for: "unrelated", perceptualHash: cachedHash, sourceFingerprint: fingerprint)),
+                    for: "unrelated", perceptualHash: cachedHash, sourceFingerprint: fingerprint,
+                    sha256: try unrelated.sha256())),
         ]
         let uploader = PhotoImportRunUploader(client: try makeClient(), put: { _, _, _ in })
         _ = try await uploader.upload(photos, runID: "RUN-TEST", performLocalAnalysis: false)
@@ -421,9 +460,13 @@ struct PhotoImportRunUploaderTests {
         #expect(await uploader.progress.uploaded == 105)
         #expect(puts.withLock { $0 } == 106)
         let staged = script.requests(matching: "/photoImport/stage")
-        #expect(staged.count == 3)
-        #expect(staged[1].fields["items"]?.arrayValue?.count == 1)
-        #expect(staged.last?.fields["items"]?.arrayValue?.count == 5)
+        try #require(staged.count == 2)
+        #expect(staged[1].fields["items"]?.arrayValue?.count == 5)
+        let finalized = script.requests(matching: "/photoImport/finalize")
+        try #require(finalized.count == 3)
+        let retried = try #require(finalized[1].fields["images"]?.arrayValue?.first)
+        #expect(retried["imageId"]?.stringValue == "IMG-bad")
+        #expect(retried["position"]?.doubleValue == 0)
     }
 
     /// Excluding a failed first-chunk photo must still upload untouched later chunks.

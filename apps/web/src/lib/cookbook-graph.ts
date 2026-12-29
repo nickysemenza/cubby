@@ -62,10 +62,12 @@ export const addWithDependencies = (
 ): void => {
   const deps = dependencyMap(extraction);
   const queue = [id];
+  const visited = new Set([id]);
   selected.add(id);
   for (let cur = queue.pop(); cur !== undefined; cur = queue.pop()) {
     for (const dep of deps.get(cur) ?? []) {
-      if (!selected.has(dep)) {
+      if (!visited.has(dep)) {
+        visited.add(dep);
         selected.add(dep);
         queue.push(dep);
       }
@@ -73,11 +75,46 @@ export const addWithDependencies = (
   }
 };
 
+/** Map each recipe to its strongly connected component using Tarjan's algorithm. */
+function findComponents(
+  ids: readonly string[],
+  deps: ReadonlyMap<string, readonly string[]>,
+): Map<string, string> {
+  const componentOf = new Map<string, string>();
+  const indices = new Map<string, number>();
+  const stack: string[] = [];
+
+  function visit(id: string): number {
+    const index = indices.size;
+    indices.set(id, index);
+    stack.push(id);
+    let low = index;
+    for (const dep of deps.get(id) ?? []) {
+      const depIndex = indices.get(dep);
+      if (depIndex === undefined) low = Math.min(low, visit(dep));
+      else if (!componentOf.has(dep)) low = Math.min(low, depIndex);
+    }
+    if (low === index) {
+      let member: string;
+      do {
+        member = stack.pop()!;
+        componentOf.set(member, id);
+      } while (member !== id);
+    }
+    return low;
+  }
+
+  for (const id of ids) {
+    if (!indices.has(id)) visit(id);
+  }
+  return componentOf;
+}
+
 /**
  * Group the selected recipe ids into topological dependency levels so every
  * dependency sits in an earlier level than any recipe that uses it, while
  * independent recipes in the same level can safely import concurrently.
- * Cyclic members fall back to single-item levels in book order.
+ * Each cycle runs in book order, after its external dependencies.
  */
 export const topoLevels = (
   extraction: CookbookExtraction,
@@ -90,25 +127,50 @@ export const topoLevels = (
     (a, b) => (bookOrder.get(a) ?? Infinity) - (bookOrder.get(b) ?? Infinity),
   );
   const wantedSet = new Set(wanted);
-  const deps = dependencyMap(extraction);
+  const allDeps = dependencyMap(extraction);
+  const deps = new Map(
+    wanted.map((id) => [
+      id,
+      [...(allDeps.get(id) ?? [])].filter((dep) => wantedSet.has(dep)),
+    ]),
+  );
+  const componentOf = findComponents(wanted, deps);
+  const components = new Map<
+    string,
+    { members: string[]; deps: Set<string> }
+  >();
+  for (const id of wanted) {
+    const key = componentOf.get(id)!;
+    let component = components.get(key);
+    if (!component) {
+      component = { members: [], deps: new Set() };
+      components.set(key, component);
+    }
+    component.members.push(id);
+    for (const dep of deps.get(id) ?? []) {
+      const dependency = componentOf.get(dep)!;
+      if (dependency !== key) component.deps.add(dependency);
+    }
+  }
+
   const levels: string[][] = [];
   const placed = new Set<string>();
-  while (placed.size < wanted.length) {
-    const level: string[] = [];
-    for (const id of wanted) {
-      if (placed.has(id)) continue;
-      const ready = [...(deps.get(id) ?? [])].every(
-        (dep) => !wantedSet.has(dep) || placed.has(dep),
-      );
-      if (ready) level.push(id);
+  while (placed.size < components.size) {
+    const ready = [...components].filter(
+      ([key, component]) =>
+        !placed.has(key) && [...component.deps].every((dep) => placed.has(dep)),
+    );
+    const independent = ready.flatMap(([, { members }]) =>
+      members.length === 1 ? members : [],
+    );
+    if (independent.length > 0) levels.push(independent);
+    for (const [key, { members }] of ready) {
+      // Serialize a cycle so later members can resolve earlier imports.
+      if (members.length > 1) {
+        for (const id of members) levels.push([id]);
+      }
+      placed.add(key);
     }
-    if (level.length === 0) break;
-    levels.push(level);
-    for (const id of level) placed.add(id);
-  }
-  // Remaining items are in a dependency cycle; run each sequentially in book order.
-  for (const id of wanted) {
-    if (!placed.has(id)) levels.push([id]);
   }
   return levels;
 };
@@ -117,8 +179,8 @@ export const topoLevels = (
  * Order the selected recipe ids so a dependency imports BEFORE the recipe
  * that uses it: the sub-recipe link resolves on the first insert, with no
  * plain-ingredient placeholder and no second pass. A cycle (two recipes each
- * using the other) cannot be ordered; its members append in book order and
- * the back-edge stays a plain ingredient line.
+ * using the other) runs in book order and the unresolved back-edge stays
+ * a plain ingredient line.
  */
 export const topoOrder = (
   extraction: CookbookExtraction,

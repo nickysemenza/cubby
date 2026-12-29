@@ -1,9 +1,13 @@
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
-import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
+import {
+  FILTER_LIST_SEPARATOR,
+  FILTER_NONE,
+} from "@cubby/schemas/filter-sentinel-fields";
 import type {
   ProductCategoryShortcode,
   SpendingCategoryShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ExpenseFilters } from "@cubby/schemas/project";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { type ComponentProps, type ReactNode, useMemo, useState } from "react";
@@ -38,8 +42,10 @@ export type LinkedRecordsTab =
 
 export interface CategorySliceTarget {
   productCategoryId?: ProductCategoryShortcode | null;
+  exactProductCategoryIds?: readonly ProductCategoryShortcode[];
   spendingCategoryId?: SpendingCategoryShortcode | null;
   uncategorizedSpending?: boolean;
+  includeSubSpendingCategories?: boolean;
 }
 
 const SLICE_PAGE_SIZE = 12;
@@ -275,11 +281,17 @@ export function CategoryLinkedRecords({
     setUncontrolledReclassify(next);
     onReclassifyOpenChange?.(next);
   };
-  const { productCategoryId, spendingCategoryId, uncategorizedSpending } =
-    target;
+  const {
+    productCategoryId,
+    exactProductCategoryIds,
+    spendingCategoryId,
+    uncategorizedSpending,
+    includeSubSpendingCategories = true,
+  } = target;
   const hasSpendingScope = Boolean(spendingCategoryId || uncategorizedSpending);
 
   const productCategoryIds = useMemo((): ProductCategoryShortcode[] | null => {
+    if (exactProductCategoryIds) return [...exactProductCategoryIds];
     if (productCategoryId) return [productCategoryId];
     if (spendingCategoryId) {
       return workspace.mappedCatRootsBySpending.get(spendingCategoryId) ?? [];
@@ -289,6 +301,7 @@ export function CategoryLinkedRecords({
     productCategoryId,
     spendingCategoryId,
     workspace.mappedCatRootsBySpending,
+    exactProductCategoryIds,
   ]);
 
   const productsQuery = useQuery({
@@ -297,7 +310,7 @@ export function CategoryLinkedRecords({
         productCategoryIds && productCategoryIds.length > 0
           ? {
               categoryFilter: productCategoryIds,
-              includeSubProductCategories: true,
+              includeSubProductCategories: Boolean(productCategoryId),
             }
           : {},
       pagination: { pageIndex: 0, pageSize: SLICE_PAGE_SIZE },
@@ -307,33 +320,51 @@ export function CategoryLinkedRecords({
   });
 
   const expenseFilters = useMemo(() => {
-    const filters: Record<string, unknown> = {};
-    if (productCategoryId) {
+    const filters: Pick<
+      ExpenseFilters,
+      | "productCategoryId"
+      | "includeSubProductCategories"
+      | "spendingCategoryId"
+      | "includeSubSpendingCategories"
+      | "spendingCategoryPresenceFilter"
+    > = {};
+    if (exactProductCategoryIds?.length) {
+      filters.productCategoryId = [...exactProductCategoryIds];
+      filters.includeSubProductCategories = false;
+    } else if (productCategoryId) {
       filters.productCategoryId = [productCategoryId];
       filters.includeSubProductCategories = true;
     }
     if (spendingCategoryId) {
       filters.spendingCategoryId = [spendingCategoryId];
-      filters.includeSubSpendingCategories = true;
+      filters.includeSubSpendingCategories = includeSubSpendingCategories;
     } else if (uncategorizedSpending) {
       filters.spendingCategoryPresenceFilter = "none";
     }
     return filters;
-  }, [productCategoryId, spendingCategoryId, uncategorizedSpending]);
+  }, [
+    productCategoryId,
+    exactProductCategoryIds,
+    spendingCategoryId,
+    uncategorizedSpending,
+    includeSubSpendingCategories,
+  ]);
 
   const expensesQuery = useQuery({
     ...entityListFor("expense").queryOptions({
-      filters: expenseFilters as never,
+      filters: expenseFilters,
       pagination: { pageIndex: 0, pageSize: SLICE_PAGE_SIZE },
       sort: [{ orderBy: "date", direction: "desc" }],
     }),
-    enabled: Boolean(productCategoryId || hasSpendingScope),
+    enabled: Boolean(
+      exactProductCategoryIds?.length || productCategoryId || hasSpendingScope,
+    ),
   });
 
   const spendingEntityFilters = spendingCategoryId
     ? {
         spendingCategoryId: [spendingCategoryId],
-        includeSubSpendingCategories: true,
+        includeSubSpendingCategories,
       }
     : uncategorizedSpending
       ? { spendingCategoryIdPresenceFilter: "none" as const }
@@ -467,6 +498,10 @@ export function CategoryLinkedRecords({
         ),
     },
   ];
+  if (productCategoryIds === null) {
+    const productsIndex = tabs.findIndex(({ value }) => value === "products");
+    tabs.splice(productsIndex, 1);
+  }
   if (hasSpendingScope)
     tabs.push(
       {
@@ -561,7 +596,7 @@ export function CategoryLinkedRecords({
 
   return (
     <Tabs
-      value={tab}
+      value={tabs.some(({ value }) => value === tab) ? tab : "expenses"}
       onValueChange={(value) => setTab(value as LinkedRecordsTab)}
       className="min-w-0"
     >
@@ -591,16 +626,25 @@ export function CategoryLinkedRecords({
           <Link
             to="/finance/expenses"
             search={{
-              ...(productCategoryId
+              ...(exactProductCategoryIds?.length
                 ? {
-                    productCategory: productCategoryId,
-                    includeSubProductCategories: "true",
+                    productCategory: exactProductCategoryIds.join(
+                      FILTER_LIST_SEPARATOR,
+                    ),
+                    includeSubProductCategories: "false",
                   }
-                : {}),
+                : productCategoryId
+                  ? {
+                      productCategory: productCategoryId,
+                      includeSubProductCategories: "true",
+                    }
+                  : {}),
               ...(spendingCategoryId
                 ? {
                     spendingCategory: spendingCategoryId,
-                    includeSubSpendingCategories: "true",
+                    includeSubSpendingCategories: includeSubSpendingCategories
+                      ? "true"
+                      : "false",
                   }
                 : uncategorizedSpending
                   ? { spendingCategory: FILTER_NONE }

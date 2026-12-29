@@ -594,6 +594,7 @@ export async function ingestRetailerCapture(
     };
 
     const decisions: CaptureDecisionInput[] = [];
+    const assignmentsInBatch = new Map<string, string>();
     const items: RetailerCaptureIntakeItem[] = [];
     let ingestedCount = 0;
     let replayedCount = 0;
@@ -603,7 +604,10 @@ export async function ingestRetailerCapture(
       const observation = observations[index]!;
       const replayed = existingIds.has(observation.id);
       if (replayed) replayedCount++;
-      else ingestedCount++;
+      else {
+        ingestedCount++;
+        existingIds.add(observation.id);
+      }
 
       const event = orderEventKey(observation);
       const targetOwnerScopes = item.targetPurchaseId
@@ -635,14 +639,26 @@ export async function ingestRetailerCapture(
         value: CaptureDecisionInput["value"],
       ) => {
         const subject = parkedSubject ?? orderSubject;
+        if (parkedSubject && deps?.parkNothing) return;
         const checkSubjects = parkedSubject
           ? [parkedSubject]
           : orderCheckSubjects;
+        const serialized = canonicalJson(jsonSnapshot.parse(value));
+        const slot = `${subject}\0${field}`;
+        const pending = checkSubjects
+          .map((key) => assignmentsInBatch.get(`${key}\0${field}`))
+          .filter((assignment) => assignment !== undefined);
+        if (pending.some((assignment) => assignment !== serialized))
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            `Capture batch has conflicting ${field} assignments for the same order. Review the assignments and resubmit.`,
+          );
+        assignmentsInBatch.set(slot, serialized);
+        if (pending.length) return;
         const current = latestDecision(checkSubjects, field);
         if (
           current?.kind === "set" &&
-          canonicalJson(jsonSnapshot.parse(current.value)) ===
-            canonicalJson(jsonSnapshot.parse(value))
+          canonicalJson(jsonSnapshot.parse(current.value)) === serialized
         )
           return;
         itemDecisions.push({
@@ -686,7 +702,6 @@ export async function ingestRetailerCapture(
         );
       }
 
-      if (parkedSubject && deps?.parkNothing) itemDecisions.length = 0;
       decisions.push(...itemDecisions);
 
       items.push({

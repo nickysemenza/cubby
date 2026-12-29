@@ -32,8 +32,8 @@ export function extractToastReceiptUrl(
 }
 
 // "$4.00", "-$4.00", "- $4.00" (Toast's discount rows), "$-4.00", "($4.00)".
-const AMOUNT = String.raw`\(?-?\s?\$?\s?-?\d{1,5}(?:,\d{3})*\.\d{2}\)?`;
-const AMOUNT_AT_END = new RegExp(`(${AMOUNT})\\s*$`, "u");
+const AMOUNT = String.raw`\(?-?\s?\$?\s?-?(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}\)?`;
+const AMOUNT_AT_END = new RegExp(`(?:^|\\s)(${AMOUNT})\\s*$`, "u");
 const BARE_AMOUNT = new RegExp(`^${AMOUNT}$`, "u");
 
 /** "$1,234.50", "-$2.00" and "($2.00)" as signed dollars. */
@@ -61,11 +61,11 @@ const ENTITIES: Record<string, string> = {
 
 /** Entities the page's Markdown left escaped ("Saut&eacute;"). */
 const decodeEntities = (text: string) =>
-  text.replace(/&(#\d+|[a-z]+);/giu, (whole, name: string) =>
-    name.startsWith("#")
-      ? String.fromCodePoint(Number(name.slice(1)))
-      : (ENTITIES[name.toLowerCase()] ?? whole),
-  );
+  text.replace(/&(#\d+|[a-z]+);/giu, (whole, name: string) => {
+    if (!name.startsWith("#")) return ENTITIES[name.toLowerCase()] ?? whole;
+    const code = Number(name.slice(1));
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
+  });
 
 /**
  * Markdown table rows and list bullets read as plain lines, each row with its
@@ -127,7 +127,8 @@ type ReceiptSection = "items" | "summary" | "after";
 
 const SUBTOTAL = /\bsub ?total\b/u;
 const TOTAL = /^(?:total|grand total|amount due|check total)\b/u;
-const TAX = /^(?:sales |state |city |local )?tax\b/u;
+const TAX =
+  /^(?:sales |state |city |local )?tax(?:es)?(?:\s*\(\d+(?:\.\d+)?%\))?:?$/u;
 const TIP = /^(?:tip|gratuity)\b/u;
 const DISCOUNT_TOTAL = /^(?:discount total|total discounts?)\b/u;
 const DISCOUNT = /^(?:discount|promo|coupon|comp|reward)\b/u;
@@ -155,10 +156,10 @@ function moneyRowKind(
     return PAYMENT.test(lower) ? "payment" : "skip";
   }
   if (SUBTOTAL.test(lower)) return "subtotal";
+  if (DISCOUNT_TOTAL.test(lower)) return "discount_total";
   if (TOTAL.test(lower)) return "total";
   if (TAX.test(lower)) return "tax";
   if (TIP.test(lower)) return "tip";
-  if (DISCOUNT_TOTAL.test(lower)) return "discount_total";
   if (amount < 0 || DISCOUNT.test(lower)) return "discount";
   if (amount === 0) return "skip";
   if (FEE.test(lower)) return "fee";
@@ -210,6 +211,20 @@ function restaurantNameOf(lines: readonly string[]): string | null {
   );
 }
 
+function diningOptionOf(lines: readonly string[]): ToastDiningOption {
+  const diningOptions = new Set<ToastDiningOption>();
+  for (const line of lines) {
+    const dining = line
+      .toLowerCase()
+      .replace(/^(?:dining option|order type|fulfillment)\s*:\s*/u, "");
+    if (/^delivery$/u.test(dining)) diningOptions.add("delivery");
+    if (/^(?:take[ -]?out|to go|pick[ -]?up|carry[ -]?out)$/u.test(dining))
+      diningOptions.add("takeout");
+    if (/^dine[ -]?in$/u.test(dining)) diningOptions.add("dine_in");
+  }
+  return diningOptions.size === 1 ? [...diningOptions][0]! : "unknown";
+}
+
 /**
  * Read a Toast receipt page (as Markdown) into restaurant, date, lines and
  * the printed totals. Returns null when the page has no grand total or no
@@ -243,14 +258,7 @@ export function parseToastReceiptMarkdown(
   }
   const checkNumber =
     /\bcheck\s*#?\s*:?\s*(\d{1,8})\b/iu.exec(lines.join("\n"))?.[1] ?? null;
-  const dining = lines.join("\n").toLowerCase();
-  const diningOption: ToastDiningOption = /\bdelivery\b/u.test(dining)
-    ? "delivery"
-    : /\b(?:take ?out|to go|pick ?up|carry ?out)\b/u.test(dining)
-      ? "takeout"
-      : /\bdine[ -]?in\b/u.test(dining)
-        ? "dine_in"
-        : "unknown";
+  const diningOption = diningOptionOf(lines);
 
   const items: ToastReceiptExtraction["lines"] = [];
   const fees: ToastReceiptExtraction["fees"] = [];
@@ -266,6 +274,7 @@ export function parseToastReceiptMarkdown(
     const amountMatch = AMOUNT_AT_END.exec(line);
     if (!amountMatch) continue;
     const amount = amountOf(amountMatch[1]!);
+    if (!Number.isSafeInteger(toCents(amount))) return null;
     const label = line.slice(0, amountMatch.index).trim();
     const kind = moneyRowKind(label.toLowerCase(), amount, section);
     const next = SECTION_AFTER[kind];

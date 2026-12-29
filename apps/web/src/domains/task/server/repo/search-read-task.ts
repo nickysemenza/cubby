@@ -64,9 +64,9 @@ export const taskSearch = {
   productGrouping: {
     role: "activity",
     productId: (candidateId) => sql`(
-            SELECT t."subjectProductId"
+            SELECT p.id
             FROM "Task" t
-            JOIN "Product" p ON p.id = t."subjectProductId" AND ${liveAliasSql("p")}
+            JOIN "Product" p ON p.id = ${effectiveFieldSql("task", "subjectProductId", "t")} AND ${liveAliasSql("p")}
             WHERE t.id = ${candidateId} AND ${liveAliasSql("t")}
     )`,
   },

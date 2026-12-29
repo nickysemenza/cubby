@@ -7,8 +7,8 @@ import {
   parseEntityId,
   parseShortcodeFor,
   userId as userIdSchema,
-  type ImageShortcode,
 } from "@cubby/schemas/identifiers";
+import { normalizeOrderKey } from "@cubby/schemas/purchase-order-identity";
 import {
   HOUSEHOLD_TIMEZONE,
   QUIET_HOURS_END,
@@ -23,6 +23,7 @@ import {
 } from "~/domains/image/server/repo/image-storage";
 import { upsertOutingSet } from "~/domains/outing/server/repo/outing";
 import { attachProjectResources } from "~/domains/project/server/repo/tools";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import {
   extractFromTextWorkflow,
   insertImportWorkflow,
@@ -54,6 +55,7 @@ import {
 } from "~/server/db/schema";
 import { entityBrowserMutationCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
+import { AppError } from "~/server/errors/app-error";
 import {
   ledgerParty,
   project,
@@ -119,13 +121,18 @@ import {
   handleClip,
   type ClipPorts,
 } from "./clip-handler";
-import { lookupContext, matchProduct } from "./context-lookup";
+import { findProductMatch, lookupContext } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
 import { clipPurchaseOf, clipVendorOf, readOrderMemory } from "./known-order";
 import { phaseLog } from "./phase-log";
 import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
 import { savedOrderPage } from "./saved-order-page";
-import { attachStagedMedia, kernelContext, kernelCreate } from "./staged-media";
+import {
+  attachStagedMedia,
+  attachStagedMediaBatch,
+  kernelContext,
+  kernelCreate,
+} from "./staged-media";
 
 const gapLog = createLogger("purchase-gap");
 
@@ -219,7 +226,7 @@ function clipPorts(
       vendorIds,
       exactVendorIds,
     }) => {
-      const found = await matchProduct(
+      const found = await findProductMatch(
         db,
         member,
         {
@@ -230,7 +237,7 @@ function clipPorts(
         },
         { vendorIds, exactVendorIds },
       );
-      return found ? { shortcode: found.shortcode, name: found.name } : null;
+      return found.kind === "none" ? null : found;
     },
     createProduct: async (input) => {
       const shortcode = await withGrantFence(db, grant, (tx) =>
@@ -392,55 +399,22 @@ function clipPorts(
             if (matchedPlace) {
               placeShortcode = matchedPlace.shortcode;
             } else {
-              const createdPlace = await executeEntity(
-                kernelContext(tx, actor),
-                entityBrowserMutationCommandSchema.parse({
-                  action: "create",
-                  entity: "place",
-                  data: {
-                    name: extracted.placeName,
-                    kind: "venue",
-                    ...(extracted.city ? { city: extracted.city } : {}),
-                    ...(extracted.region ? { region: extracted.region } : {}),
-                    ...(extracted.country
-                      ? { country: extracted.country }
-                      : {}),
-                  },
-                }),
-              );
-              if (
-                createdPlace &&
-                typeof createdPlace === "object" &&
-                "id" in createdPlace &&
-                typeof createdPlace.id === "string"
-              ) {
-                placeShortcode = createdPlace.id;
-              }
+              placeShortcode = await kernelCreate(tx, actor, "place", {
+                name: extracted.placeName,
+                kind: "venue",
+                ...(extracted.city ? { city: extracted.city } : {}),
+                ...(extracted.region ? { region: extracted.region } : {}),
+                ...(extracted.country ? { country: extracted.country } : {}),
+              });
             }
           }
-          const created = await executeEntity(
-            kernelContext(tx, actor),
-            entityBrowserMutationCommandSchema.parse({
-              action: "create",
-              entity: "outing",
-              data: {
-                name: extracted.name,
-                kind: extracted.kind,
-                startDate: extracted.startDate,
-                ...(extracted.endDate ? { endDate: extracted.endDate } : {}),
-                ...(placeShortcode ? { placeId: placeShortcode } : {}),
-              },
-            }),
-          );
-          if (
-            !created ||
-            typeof created !== "object" ||
-            !("id" in created) ||
-            typeof created.id !== "string"
-          ) {
-            throw new ClipRefusal("conflict", "Could not create outing.");
-          }
-          outingShortcode = created.id;
+          outingShortcode = await kernelCreate(tx, actor, "outing", {
+            name: extracted.name,
+            kind: extracted.kind,
+            startDate: extracted.startDate,
+            ...(extracted.endDate ? { endDate: extracted.endDate } : {}),
+            ...(placeShortcode ? { placeId: placeShortcode } : {}),
+          });
           const [createdRow] = await q
             .select({ id: outing.id, name: outing.name })
             .from(outing)
@@ -502,36 +476,24 @@ function clipPorts(
           for (const performerName of extracted.performers) {
             let entry = artistByLower.get(performerName.toLowerCase());
             if (!entry) {
-              const createdArtist = await executeEntity(
-                kernelContext(tx, actor),
-                entityBrowserMutationCommandSchema.parse({
-                  action: "create",
-                  entity: "artist",
-                  data: { name: performerName },
-                }),
-              );
-              if (
-                createdArtist &&
-                typeof createdArtist === "object" &&
-                "id" in createdArtist &&
-                typeof createdArtist.id === "string"
-              ) {
-                const [artistRow] = await q
-                  .select({
-                    id: artist.id,
-                    shortcode: artist.shortcode,
-                    name: artist.name,
-                  })
-                  .from(artist)
-                  .where(eq(artist.shortcode, createdArtist.id))
-                  .limit(1);
-                if (artistRow) {
-                  entry = artistRow;
-                  artistByLower.set(performerName.toLowerCase(), artistRow);
-                }
-              }
+              const shortcode = await kernelCreate(tx, actor, "artist", {
+                name: performerName,
+              });
+              const [created] = await q
+                .select({
+                  id: artist.id,
+                  shortcode: artist.shortcode,
+                  name: artist.name,
+                })
+                .from(artist)
+                .where(eq(artist.shortcode, shortcode))
+                .limit(1);
+              if (!created)
+                throw new ClipRefusal("conflict", "Created artist not found.");
+              entry = created;
+              artistByLower.set(performerName.toLowerCase(), entry);
             }
-            if (!entry || existingArtistIds.has(entry.id)) continue;
+            if (existingArtistIds.has(entry.id)) continue;
             existingArtistIds.add(entry.id);
             await upsertOutingSet(
               tx,
@@ -757,6 +719,11 @@ export function captureDepsForDatabase(
       respondBrowserInterventionForGrant(db, grant, shortcode, input),
     search: async (grant, input) => {
       const pattern = `%${input.query.replace(/[%_\\]/gu, "\\$&")}%`;
+      const trimmedQuery = input.query.trim();
+      const queryOrderKey = normalizeOrderKey(input.query);
+      const exactOrder = queryOrderKey
+        ? sql`${normalizedOrderIdSql(purchase.orderId)} = ${queryOrderKey}`
+        : sql`false`;
       const requestedKinds = input.kinds ?? [
         "product",
         "recipe",
@@ -795,22 +762,36 @@ export function captureDepsForDatabase(
                     ilike(purchase.displayLabel, pattern),
                     ilike(purchase.shortcode, pattern),
                     ilike(purchase.orderId, pattern),
+                    exactOrder,
                   ),
                 ),
               )
-              .orderBy(desc(purchase.date))
+              .orderBy(
+                desc(sql`CASE WHEN upper(${purchase.shortcode}) = upper(${trimmedQuery})
+                  OR ${exactOrder} THEN 1 ELSE 0 END`),
+                desc(purchase.date),
+                purchase.id,
+              )
               .limit(input.limit)
           : Promise.resolve([]),
       ]);
+      const qUpper = trimmedQuery.toUpperCase();
       const purchaseHits = ownedPurchases.map((row) => ({
-        kind: "purchase",
-        shortcode: row.shortcode,
-        title: row.displayLabel || row.shortcode,
-        subtitle:
-          [row.orderId ? `Order ${row.orderId}` : null, row.date]
-            .filter(Boolean)
-            .join(" · ") || null,
-        url: `/${row.shortcode}`,
+        exact:
+          row.shortcode.toUpperCase() === qUpper ||
+          (queryOrderKey !== "" &&
+            row.orderId !== null &&
+            normalizeOrderKey(row.orderId) === queryOrderKey),
+        hit: {
+          kind: "purchase",
+          shortcode: row.shortcode,
+          title: row.displayLabel || row.shortcode,
+          subtitle:
+            [row.orderId ? `Order ${row.orderId}` : null, row.date]
+              .filter(Boolean)
+              .join(" · ") || null,
+          url: `/${row.shortcode}`,
+        },
       }));
       const otherHits = householdHits.map((hit) => ({
         kind: hit.entityKind,
@@ -821,15 +802,12 @@ export function captureDepsForDatabase(
       }));
       // Put exact shortcode/order matches from the member's own Purchases first,
       // followed by household catalog/recipe/project hits up to `input.limit`.
-      const qUpper = input.query.trim().toUpperCase();
-      const exactPurchases = purchaseHits.filter(
-        (p) =>
-          p.shortcode.toUpperCase() === qUpper ||
-          p.subtitle?.toUpperCase().includes(qUpper),
-      );
-      const otherPurchases = purchaseHits.filter(
-        (p) => !exactPurchases.includes(p),
-      );
+      const exactPurchases = purchaseHits
+        .filter(({ exact }) => exact)
+        .map(({ hit }) => hit);
+      const otherPurchases = purchaseHits
+        .filter(({ exact }) => !exact)
+        .map(({ hit }) => hit);
       return {
         results: [...exactPurchases, ...otherHits, ...otherPurchases].slice(
           0,
@@ -889,88 +867,95 @@ export function captureDepsForDatabase(
         .slice(0, 200);
       const noteText = input.note?.replace(/[\r\n]+/gu, " ").trim() || null;
       const stagedKeys = input.stagedMediaKeys ?? [];
-      const attachedMedia: ImageShortcode[] = [];
-      try {
-        for (const key of stagedKeys) {
-          const attached = await attachStagedMedia(db, grant, actor, {
+      const writeWithAttachments = <T>(work: (tx: Database) => Promise<T>) =>
+        attachStagedMediaBatch(
+          db,
+          grant,
+          actor,
+          stagedKeys.map((uploadId) => ({
             entityKind: input.target.kind,
             entityId: input.target.shortcode,
-            uploadId: key,
+            uploadId,
             sourcePageUrl: input.url,
-          });
-          attachedMedia.push(attached);
-        }
-
+          })),
+          work,
+        );
+      try {
         if (input.target.kind === "project") {
           const projectShortcode = input.target.shortcode;
           let linkedTool = false;
-          const summaryLabel = await withGrantFence(db, grant, async (tx) => {
-            const [proj] = await repositoryQueries(tx)
-              .select({
-                id: project.id,
-                shortcode: project.shortcode,
-                name: project.name,
-                notes: project.notes,
-              })
-              .from(project)
-              .where(
-                and(
-                  eq(project.shortcode, projectShortcode),
-                  isNull(project.deletedAt),
-                ),
-              )
-              .for("no key update")
-              .limit(1);
-            if (!proj) {
-              throw new ClipRefusal(
-                "not_found",
-                `Project ${projectShortcode} was not found.`,
-              );
-            }
-            const currentNotes = proj.notes?.trim() ?? "";
-            const exactLinkMarker = `](${input.url})`;
-            const hasExactLink = currentNotes.includes(exactLinkMarker);
-            const refLine = `- [${safeTitle || input.url}](${input.url})${noteText ? ` — ${noteText}` : ""}`;
-            if (!hasExactLink || noteText) {
-              const nextNotes = currentNotes
-                ? `${currentNotes}\n${refLine}`
-                : refLine;
-              await executeEntity(
-                kernelContext(tx, actor),
-                entityBrowserMutationCommandSchema.parse({
-                  action: "update",
-                  entity: "project",
-                  id: projectShortcode,
-                  data: { notes: nextNotes },
-                }),
-              );
-            }
-            if (input.productShortcode) {
-              const prodId = await resolveLiveShortcode(
-                tx,
-                input.productShortcode,
-                "product",
-              );
-              if (prodId) {
-                try {
-                  await attachProjectResources(
-                    tx,
-                    proj.id,
-                    [parseEntityId("product", prodId)],
-                    actor,
-                  );
-                  linkedTool = true;
-                } catch {
-                  // SILENT: consumables or non-tool products stay noted on the project without failing the save.
+          const { outcome: summaryLabel, attachedMedia } =
+            await writeWithAttachments(async (tx) => {
+              const [proj] = await repositoryQueries(tx)
+                .select({
+                  id: project.id,
+                  shortcode: project.shortcode,
+                  name: project.name,
+                  notes: project.notes,
+                })
+                .from(project)
+                .where(
+                  and(
+                    eq(project.shortcode, projectShortcode),
+                    isNull(project.deletedAt),
+                  ),
+                )
+                .for("no key update")
+                .limit(1);
+              if (!proj) {
+                throw new ClipRefusal(
+                  "not_found",
+                  `Project ${projectShortcode} was not found.`,
+                );
+              }
+              const currentNotes = proj.notes?.trim() ?? "";
+              const exactLinkMarker = `](${input.url})`;
+              const hasExactLink = currentNotes.includes(exactLinkMarker);
+              const refLine = `- [${safeTitle || input.url}](${input.url})${noteText ? ` — ${noteText}` : ""}`;
+              if (!hasExactLink || noteText) {
+                const nextNotes = currentNotes
+                  ? `${currentNotes}\n${refLine}`
+                  : refLine;
+                await executeEntity(
+                  kernelContext(tx, actor),
+                  entityBrowserMutationCommandSchema.parse({
+                    action: "update",
+                    entity: "project",
+                    id: projectShortcode,
+                    data: { notes: nextNotes },
+                  }),
+                );
+              }
+              if (input.productShortcode) {
+                const prodId = await resolveLiveShortcode(
+                  tx,
+                  input.productShortcode,
+                  "product",
+                );
+                if (prodId) {
+                  try {
+                    await attachProjectResources(
+                      tx,
+                      proj.id,
+                      [parseEntityId("product", prodId)],
+                      actor,
+                    );
+                    linkedTool = true;
+                  } catch (error) {
+                    if (
+                      !(error instanceof AppError) ||
+                      error.reason !== "PRODUCT_CATEGORY_INELIGIBLE"
+                    )
+                      throw error;
+                  }
                 }
               }
-            }
-            await recordChange(tx, {
-              kind: "source",
-              categories: ["project"],
+              await recordChange(tx, {
+                kind: "source",
+                categories: ["project"],
+              });
+              return proj.name;
             });
-            return proj.name;
-          });
           const extras = [
             attachedMedia.length > 0
               ? `${attachedMedia.length} file${attachedMedia.length === 1 ? "" : "s"} attached`
@@ -990,102 +975,107 @@ export function captureDepsForDatabase(
         // Task target: attach staged media, link subjectProductId when empty,
         // and append the page link to the owning Project's notes when present.
         const taskShortcode = input.target.shortcode;
-        const outcome = await withGrantFence(db, grant, async (tx) => {
-          const [tRow] = await repositoryQueries(tx)
-            .select({
-              id: task.id,
-              shortcode: task.shortcode,
-              name: task.name,
-              projectId: task.projectId,
-              subjectProductId: task.subjectProductId,
-            })
-            .from(task)
-            .where(
-              and(eq(task.shortcode, taskShortcode), isNull(task.deletedAt)),
-            )
-            .for("no key update")
-            .limit(1);
-          if (!tRow) {
-            throw new ClipRefusal(
-              "not_found",
-              `Task ${taskShortcode} was not found.`,
-            );
-          }
-          let linkedProduct = false;
-          if (input.productShortcode && !tRow.subjectProductId) {
-            const prodId = await resolveLiveShortcode(
-              tx,
-              input.productShortcode,
-              "product",
-            );
-            if (prodId) {
-              await executeEntity(
-                kernelContext(tx, actor),
-                entityBrowserMutationCommandSchema.parse({
-                  action: "update",
-                  entity: "task",
-                  id: taskShortcode,
-                  data: { subjectProductId: input.productShortcode },
-                }),
-              );
-              linkedProduct = true;
-            }
-          }
-          let notedOnProject = false;
-          if (tRow.projectId) {
-            const [proj] = await repositoryQueries(tx)
+        const { outcome, attachedMedia } = await writeWithAttachments(
+          async (tx) => {
+            const [tRow] = await repositoryQueries(tx)
               .select({
-                shortcode: project.shortcode,
-                notes: project.notes,
+                id: task.id,
+                shortcode: task.shortcode,
+                name: task.name,
+                projectId: task.projectId,
+                subjectProductId: task.subjectProductId,
               })
-              .from(project)
+              .from(task)
               .where(
-                and(eq(project.id, tRow.projectId), isNull(project.deletedAt)),
+                and(eq(task.shortcode, taskShortcode), isNull(task.deletedAt)),
               )
               .for("no key update")
               .limit(1);
-            if (proj) {
-              const currentNotes = proj.notes?.trim() ?? "";
-              const exactTaskLink = `](${input.url}) (${taskShortcode})`;
-              const hasExactTaskLink = currentNotes.includes(exactTaskLink);
-              const refLine = `- [${safeTitle || input.url}](${input.url}) (${taskShortcode})${noteText ? ` — ${noteText}` : ""}`;
-              if (!hasExactTaskLink || noteText) {
+            if (!tRow) {
+              throw new ClipRefusal(
+                "not_found",
+                `Task ${taskShortcode} was not found.`,
+              );
+            }
+            let linkedProduct = false;
+            if (input.productShortcode && !tRow.subjectProductId) {
+              const prodId = await resolveLiveShortcode(
+                tx,
+                input.productShortcode,
+                "product",
+              );
+              if (prodId) {
                 await executeEntity(
                   kernelContext(tx, actor),
                   entityBrowserMutationCommandSchema.parse({
                     action: "update",
-                    entity: "project",
-                    id: proj.shortcode,
-                    data: {
-                      notes: currentNotes
-                        ? `${currentNotes}\n${refLine}`
-                        : refLine,
-                    },
+                    entity: "task",
+                    id: taskShortcode,
+                    data: { subjectProductId: input.productShortcode },
                   }),
                 );
+                linkedProduct = true;
               }
-              notedOnProject = true;
             }
-          }
-          if (!notedOnProject && noteText) {
-            throw new ClipRefusal(
-              "invalid_payload",
-              "This standalone Task has no Project notes to save your note — pick a Project instead.",
-            );
-          }
-          if (attachedMedia.length === 0 && !linkedProduct && !notedOnProject) {
-            throw new ClipRefusal(
-              "invalid_payload",
-              "This standalone Task has no Project notes — pick a Project, attach a file, or link a Product.",
-            );
-          }
-          await recordChange(tx, { kind: "source", categories: ["task"] });
-          return {
-            name: tRow.name,
-            linkedProduct,
-            notedOnProject,
-          };
-        });
+            let notedOnProject = false;
+            if (tRow.projectId) {
+              const [proj] = await repositoryQueries(tx)
+                .select({
+                  shortcode: project.shortcode,
+                  notes: project.notes,
+                })
+                .from(project)
+                .where(
+                  and(
+                    eq(project.id, tRow.projectId),
+                    isNull(project.deletedAt),
+                  ),
+                )
+                .for("no key update")
+                .limit(1);
+              if (proj) {
+                const currentNotes = proj.notes?.trim() ?? "";
+                const exactTaskLink = `](${input.url}) (${taskShortcode})`;
+                const hasExactTaskLink = currentNotes.includes(exactTaskLink);
+                const refLine = `- [${safeTitle || input.url}](${input.url}) (${taskShortcode})${noteText ? ` — ${noteText}` : ""}`;
+                if (!hasExactTaskLink || noteText) {
+                  await executeEntity(
+                    kernelContext(tx, actor),
+                    entityBrowserMutationCommandSchema.parse({
+                      action: "update",
+                      entity: "project",
+                      id: proj.shortcode,
+                      data: {
+                        notes: currentNotes
+                          ? `${currentNotes}\n${refLine}`
+                          : refLine,
+                      },
+                    }),
+                  );
+                }
+                notedOnProject = true;
+              }
+            }
+            if (!notedOnProject && noteText) {
+              throw new ClipRefusal(
+                "invalid_payload",
+                "This standalone Task has no Project notes to save your note — pick a Project instead.",
+              );
+            }
+            if (stagedKeys.length === 0 && !linkedProduct && !notedOnProject) {
+              throw new ClipRefusal(
+                "invalid_payload",
+                "This standalone Task has no Project notes — pick a Project, attach a file, or link a Product.",
+              );
+            }
+            await recordChange(tx, { kind: "source", categories: ["task"] });
+            return {
+              name: tRow.name,
+              linkedProduct,
+              notedOnProject,
+            };
+          },
+        );
         const parts = [
           attachedMedia.length > 0
             ? `${attachedMedia.length} file${attachedMedia.length === 1 ? "" : "s"}`

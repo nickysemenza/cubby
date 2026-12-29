@@ -34,6 +34,128 @@ export const MIGRATIONS_FOLDER = fileURLToPath(
   new URL("../../drizzle", import.meta.url),
 );
 
+function skipBlockComment(source: string, start: number): number {
+  const delimiter = /\/\*|\*\//g;
+  delimiter.lastIndex = start;
+  let depth = 1;
+  for (let match; (match = delimiter.exec(source));) {
+    depth += match[0] === "/*" ? 1 : -1;
+    if (depth === 0) return delimiter.lastIndex;
+  }
+  return source.length;
+}
+
+function skipQuotedSql(source: string, start: number, opener: string): number {
+  const quote = opener === '"' ? '"' : "'";
+  // Migration SQL uses PostgreSQL's default standard_conforming_strings mode.
+  const escape = opener.length === 2;
+  // A newline (possibly inside whitespace containing line comments) joins
+  // consecutive string segments. Escape strings retain their original mode.
+  const whitespace = /(?:[ \t\r\n\f\v]|--[^\r\n]*)+/y;
+  for (let index = start; index < source.length; index++) {
+    const char = source[index];
+    if (
+      (escape && char === "\\") ||
+      (char === quote && source[index + 1] === quote)
+    ) {
+      index++;
+    } else if (char === quote) {
+      if (!escape) return index + 1;
+      whitespace.lastIndex = index + 1;
+      const gap = whitespace.exec(source);
+      if (
+        !gap ||
+        !/[\r\n]/.test(gap[0]) ||
+        source[whitespace.lastIndex] !== "'"
+      )
+        return index + 1;
+      index = whitespace.lastIndex;
+    }
+  }
+  return source.length;
+}
+
+/** Remove just the concurrency keyword from top-level CREATE and DROP INDEX. */
+export function transactionalIndexStatement(source: string): string {
+  if (!/concurrently/i.test(source)) return source;
+
+  // PostgreSQL allows non-ASCII identifier characters and $ after the first
+  // character. Consume whole identifiers before looking for keyword matches.
+  const tokenPattern =
+    /[ \t\r\n\f\v]+|--[^\r\n]*|\/\*|[Ee]'|['"]|\$(?:[A-Za-z_\u0080-\uFFFF][\w\u0080-\uFFFF]*)?\$|[A-Za-z_\u0080-\uFFFF][\w$\u0080-\uFFFF]*|[\s\S]/y;
+  const parts: string[] = [];
+  const prefix: string[] = [];
+  let copiedThrough = 0;
+  let parentheses = 0;
+  let routineDepth = 0;
+  let caseDepth = 0;
+  let previous = "";
+
+  for (let match; (match = tokenPattern.exec(source));) {
+    const token = match[0];
+    if (token === "/*") {
+      tokenPattern.lastIndex = skipBlockComment(source, tokenPattern.lastIndex);
+      continue;
+    }
+    if (token.startsWith("--") || /^[ \t\r\n\f\v]/.test(token)) continue;
+
+    if (token.endsWith("'") || token === '"') {
+      tokenPattern.lastIndex = skipQuotedSql(
+        source,
+        tokenPattern.lastIndex,
+        token,
+      );
+    } else if (token.length > 1 && token.startsWith("$")) {
+      const close = source.indexOf(token, tokenPattern.lastIndex);
+      tokenPattern.lastIndex =
+        close === -1 ? source.length : close + token.length;
+    }
+
+    const word = token.toLowerCase();
+    if (token === "(") parentheses++;
+    if (token === ")") parentheses--;
+    if (parentheses === 0) {
+      if (word === ";") {
+        prefix.length = 0;
+      } else {
+        if (prefix.length < 5) prefix.push(word);
+        if (
+          routineDepth === 0 &&
+          word === "concurrently" &&
+          /^(?:create (?:unique )?|drop )index concurrently$/.test(
+            prefix.join(" "),
+          )
+        ) {
+          parts.push(source.slice(copiedThrough, match.index));
+          copiedThrough = tokenPattern.lastIndex;
+        }
+        // Semicolons in BEGIN ATOMIC bodies end nested statements. The words
+        // BEGIN and ATOMIC can also appear as ordinary names in other SQL.
+        if (
+          previous === "begin" &&
+          word === "atomic" &&
+          /^create (?:or replace )?(?:function|procedure)(?: |$)/.test(
+            prefix.join(" "),
+          )
+        ) {
+          routineDepth++;
+          prefix.length = 0;
+        } else if (routineDepth > 0) {
+          if (word === "case") caseDepth++;
+          if (word === "end") {
+            if (caseDepth > 0) caseDepth--;
+            else routineDepth--;
+          }
+        }
+      }
+    }
+    previous = word;
+  }
+  if (parts.length === 0) return source;
+  parts.push(source.slice(copiedThrough));
+  return parts.join("");
+}
+
 /** Validate named history and SQL hashes before the migrator upgrades bookkeeping. */
 export async function assertMigrationBookkeeping(
   db: NodePgDatabase,
@@ -569,7 +691,7 @@ export async function migrateDatabase(
             for (const source of migration.sql) {
               if (lateIndexDrops.includes(source)) continue;
               remainingBudgetMs();
-              const statement = source.replace(/\bCONCURRENTLY\b/gi, "");
+              const statement = transactionalIndexStatement(source);
               if (source.includes("-- cubby:outside-transaction")) {
                 const { rows } = await tx.execute<{ name: string }>(sql`
               SELECT c.relname AS name FROM pg_index i

@@ -323,7 +323,14 @@ export function FinancialBookingReview({
         <Stack gap="tight">
           <BookingPreviewDetails
             review={review}
-            vendorName={vendor?.name ?? identifiedVendor?.vendorName}
+            vendorName={
+              vendor && vendor.id === review.vendorId
+                ? vendor.name
+                : identifiedVendor &&
+                    identifiedVendor.vendorId === review.vendorId
+                  ? identifiedVendor.vendorName
+                  : undefined
+            }
           />
           {review.openOrders ? (
             <Description>
@@ -381,7 +388,7 @@ export function FinancialBookingReview({
                 {
                   transactionId: transaction.id,
                   purchaseId: purchase?.id ?? null,
-                  vendorId: vendor?.id ?? null,
+                  vendorId: purchase ? null : (vendor?.id ?? null),
                   spendingCategoryId: categoryId ?? null,
                   purchaserId: null,
                   economicRole: role,

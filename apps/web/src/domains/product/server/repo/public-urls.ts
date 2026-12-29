@@ -120,7 +120,8 @@ export async function resolveProductPublicUrls(
         AND binding->>'lineIndex' ~ '^[0-9]+$'
         AND obs.extraction->'candidate'->'lines'->((binding->>'lineIndex')::int)->>'productUrl' IS NOT NULL
     ) candidate_urls
-    ORDER BY observed_at DESC
+    GROUP BY url
+    ORDER BY max(observed_at) DESC, url
     LIMIT 20
   `);
 

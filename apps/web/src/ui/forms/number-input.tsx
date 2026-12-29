@@ -14,7 +14,7 @@ type Props = Omit<
   /** Display format; a year or an identifier passes `{ useGrouping: false }`. */
   format?: Intl.NumberFormatOptions;
   value: number | null;
-  onValueChange: (value: number | null) => void;
+  onValueChange: NonNullable<NumberField.Root.Props["onValueChange"]>;
   onValueCommitted?: (value: number | null) => void;
   min?: number;
   max?: number;

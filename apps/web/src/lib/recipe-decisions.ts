@@ -451,10 +451,10 @@ export const resolveRecipeDecisions = (
     return cached.result;
   }
   const recipesById = new Map<string, DecisionRecipeGraph>();
-  recipesById.set(root.id, root);
   for (const recipe of Object.values(recipeMap)) {
     recipesById.set(recipe.id, recipe);
   }
+  recipesById.set(root.id, root);
   const output = wasm.resolve_recipe_decisions({
     root_id: root.id,
     recipes: [...recipesById.values()].map(toWDecisionRecipe),

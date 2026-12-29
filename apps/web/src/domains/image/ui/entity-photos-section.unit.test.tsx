@@ -213,7 +213,8 @@ describe("EntityPhotosSection", () => {
 
     const first = new File(["1"], "first.jpg", { type: "image/jpeg" });
     const second = new File(["2"], "second.jpg", { type: "image/jpeg" });
-    chooseFiles(first, second);
+    const unattempted = new File(["3"], "third.jpg", { type: "image/jpeg" });
+    chooseFiles(first, second, unattempted);
 
     // The batch settles (button re-enables) once file 2's failure has been
     // caught and the loop has stopped — never retried or superseded by
@@ -224,6 +225,7 @@ describe("EntityPhotosSection", () => {
       ).not.toBeDisabled(),
     );
 
+    expect(screen.getByText("", { selector: "output" })).toBeEmptyDOMElement();
     // Exactly one attach reached the server — file 1's.
     expect(commands).toHaveLength(1);
     expect(commands[0]).toMatchObject({

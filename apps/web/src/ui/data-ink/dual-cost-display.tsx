@@ -2,6 +2,7 @@ import { cn } from "cn";
 
 import { formatCurrency } from "~/lib/number-format";
 import type { DualCostSummary } from "~/lib/quantity-presentation";
+import { isMeaningfulCostDelta } from "~/lib/quantity-presentation-core";
 import { LazyTooltip } from "~/ui/primitives/tooltip";
 
 /**
@@ -136,34 +137,45 @@ export function DualCostCell({
   emphasize?: "checkout" | "used";
   className?: string;
 }) {
-  if (usedCost == null && checkoutCost == null) return null;
-  if (usedCost != null && checkoutCost == null && emphasize === "checkout") {
+  const knownCost = usedCost ?? checkoutCost;
+  if (knownCost == null) return null;
+  const missingCheckout = emphasize === "checkout" && checkoutCost == null;
+  const missingUsed = emphasize === "used" && usedCost == null;
+  if (missingCheckout || missingUsed) {
     return (
       <span
-        title="No package price, so the checkout cost is unknown"
+        title={
+          missingCheckout
+            ? "No package price, so the checkout cost is unknown"
+            : "The cost of the amount used is unknown"
+        }
         className={cn(
           "inline-flex items-baseline gap-1 font-mono tabular-nums",
           className,
         )}
       >
-        <span>~{formatCurrency(usedCost)}</span>
-        <span className="font-sans text-2xs text-muted-foreground">used</span>
+        <span>~{formatCurrency(knownCost)}</span>
+        <span className="font-sans text-2xs text-muted-foreground">
+          {missingCheckout ? "used" : "buy"}
+        </span>
       </span>
     );
   }
 
   // One known figure shows alone, with no overage to compare.
-  const effectiveUsed = usedCost ?? checkoutCost ?? 0;
+  const effectiveUsed = usedCost ?? knownCost;
   const effectiveCheckout = checkoutCost ?? effectiveUsed;
   const delta = effectiveCheckout - effectiveUsed;
   // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
   // stock meaningfully reduces checkout below used cost (more than the 5%
   // package-count slack tolerance).
   const hasOverage =
-    delta >= 0.05 ||
-    (delta <= -0.05 &&
-      effectiveUsed > 0 &&
-      effectiveCheckout <= effectiveUsed * 0.94);
+    isMeaningfulCostDelta(
+      delta,
+      Math.max(Math.abs(effectiveUsed), Math.abs(effectiveCheckout)),
+    ) &&
+    (delta > 0 ||
+      (effectiveUsed > 0 && effectiveCheckout <= effectiveUsed * 0.94));
 
   const primary = emphasize === "checkout" ? effectiveCheckout : effectiveUsed;
   const secondary =

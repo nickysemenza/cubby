@@ -45,6 +45,7 @@ import {
   repositoryTransactionDatabase,
 } from "~/server/db/repository-access.boundary";
 import {
+  expense,
   financialTransaction,
   financialTransactionAllocation,
   sourceTransactionRecord,
@@ -58,7 +59,6 @@ import {
 import { createAppError } from "~/server/errors/app-error";
 import { cascadeRemoval } from "~/server/generic/removal/repo/core";
 import { removeDeclaredChildren } from "~/server/generic/removal/repo/dispositions";
-import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const UUID_RE =
@@ -77,13 +77,19 @@ async function resolveLiveRecord(db: Database, codeOrId: string) {
   return null;
 }
 
-type DirectDecision = {
-  channel: "assignment" | "identity";
-  kind: "set" | "none" | "same" | "distinct";
-  subject: string;
-  field: string;
-  value?: typeof decision.$inferInsert.value;
-};
+type DirectDecision =
+  | {
+      channel: "rejection";
+      kind: "reject";
+      subject: string;
+    }
+  | {
+      channel: "assignment" | "identity";
+      kind: "set" | "none" | "same" | "distinct";
+      subject: string;
+      field: string;
+      value?: typeof decision.$inferInsert.value;
+    };
 
 async function insertDecisions(
   tx: Database,
@@ -102,6 +108,16 @@ async function insertDecisions(
     .insert(decision)
     .values(
       items.map((item) => {
+        if (item.channel === "rejection") {
+          return {
+            ...item,
+            slot: "",
+            field: null,
+            value: null,
+            actorKind,
+            actorId,
+          };
+        }
         if (item.channel === "identity") {
           const [subject, other] = [item.subject, item.field].sort();
           return {
@@ -236,7 +252,12 @@ export async function decideStatement(
           .from(sourceTransactionRecord)
           .where(eq(sourceTransactionRecord.id, observation.eventId))
       : [];
-    if (!observation || !occurrence || occurrence.retiredAt)
+    if (
+      !observation ||
+      observation.deletedAt ||
+      !occurrence ||
+      occurrence.retiredAt
+    )
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The source observation has no live occurrence to apply.",
@@ -269,7 +290,7 @@ export async function decideStatement(
             )
             .limit(1)
         : [];
-      const [slices, attached] = transaction
+      const [slices, attached, booked] = transaction
         ? await Promise.all([
             q
               .select({ id: financialTransactionAllocation.id })
@@ -282,7 +303,8 @@ export async function decideStatement(
                   ),
                   isNull(financialTransactionAllocation.deletedAt),
                 ),
-              ),
+              )
+              .limit(1),
             q
               .select({ id: sourceTransactionRecord.id })
               .from(sourceTransactionRecord)
@@ -301,60 +323,58 @@ export async function decideStatement(
                   isNull(sourceTransactionRecord.withdrawnAt),
                   isNull(sourceTransactionRecord.supersededByEventId),
                 ),
-              ),
+              )
+              .limit(1),
+            q
+              .select({ id: expense.id })
+              .from(expense)
+              .where(
+                and(
+                  eq(expense.bookingTransactionCode, transaction.shortcode),
+                  notDeleted(expense),
+                ),
+              )
+              .limit(1),
           ])
-        : [[], []];
+        : [[], [], []];
 
       const removable =
         Boolean(transaction) &&
         attached.length === 0 &&
         slices.length === 0 &&
+        booked.length === 0 &&
         !transaction?.ledgerTransferId;
 
-      await q.insert(decision).values({
-        channel: "rejection",
-        subject,
-        slot: "",
-        field: null,
-        kind: "reject",
-        value: null,
-        actorKind: "member",
-        actorId: actor.userId,
-      });
+      const disposition = {
+        disposition: "ignored",
+        dispositionReason: "not_a_purchase",
+        dispositionNote: "Rejected statement observation.",
+      } as const;
+      await insertDecisions(tx, actor, [
+        { channel: "rejection", subject, kind: "reject" },
+        ...Object.entries(disposition).map(([field, value]) => ({
+          channel: "assignment" as const,
+          kind: "set" as const,
+          subject,
+          field,
+          value,
+        })),
+      ]);
 
       const now = new Date();
-      if (occurrence.acceptedTransactionId) {
-        await q
-          .update(sourceTransactionRecord)
-          .set({
-            acceptedTransactionId: null,
-            disposition: "ignored",
-            dispositionReason: "not_a_purchase",
-            dispositionNote: "Rejected statement observation.",
-          })
-          .where(eq(sourceTransactionRecord.id, occurrence.id));
-      } else {
-        await q
-          .update(sourceTransactionRecord)
-          .set({
-            disposition: "ignored",
-            dispositionReason: "not_a_purchase",
-            dispositionNote: "Rejected statement observation.",
-          })
-          .where(eq(sourceTransactionRecord.id, occurrence.id));
-      }
+      await q
+        .update(sourceTransactionRecord)
+        .set({ acceptedTransactionId: null, ...disposition })
+        .where(eq(sourceTransactionRecord.id, occurrence.id));
 
       if (transaction && removable) {
-        await q.insert(decision).values({
-          channel: "rejection",
-          subject: `financialTransaction:${transaction.id}`,
-          slot: "",
-          field: null,
-          kind: "reject",
-          value: null,
-          actorKind: "member",
-          actorId: actor.userId,
-        });
+        await insertDecisions(tx, actor, [
+          {
+            channel: "rejection",
+            subject: `financialTransaction:${transaction.id}`,
+            kind: "reject",
+          },
+        ]);
         await q
           .update(financialTransaction)
           .set({ deletedAt: now, updatedAt: now })
@@ -529,6 +549,38 @@ export async function decideStatement(
       targetTxId = parseEntityId("financialTransaction", target.id);
     }
 
+    const rejectedCandidateIds = new Set<string>();
+    for (const code of input.application.rejectedCandidateIds) {
+      const rejected = await resolveLiveRecord(tx, code);
+      if (!rejected || rejected.entity !== "financialTransaction")
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "A rejected financial transaction is not live.",
+        );
+      rejectedCandidateIds.add(rejected.id);
+    }
+    const assertCandidateAccepted = (id: string) => {
+      if (rejectedCandidateIds.has(id))
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The selected financial transaction cannot also be listed in rejectedCandidateIds.",
+        );
+    };
+    const recordRejectedCandidates = async (id: string) => {
+      assertCandidateAccepted(id);
+      await insertDecisions(
+        tx,
+        actor,
+        [...rejectedCandidateIds].map((other) => ({
+          channel: "identity",
+          kind: "distinct",
+          subject: `financialTransaction:${id}`,
+          field: `financialTransaction:${other}`,
+        })),
+      );
+    };
+    if (targetTxId) assertCandidateAccepted(targetTxId);
+
     const precheckIds = [
       ...new Set(
         [targetTxId, occurrence.acceptedTransactionId].filter(
@@ -573,6 +625,12 @@ export async function decideStatement(
         ? parseEntityId("financialAccount", requestedAccount.id)
         : null;
 
+    if (input.accountId && !requestedAccountId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "The selected financial account is not live.",
+      );
+
     let plannedTargetAmountMinor: bigint | undefined;
     if (targetRow && input.application.fields.includes("amount")) {
       const incomingAmount =
@@ -586,6 +644,16 @@ export async function decideStatement(
     }
 
     if (action === "void" && acceptedRow?.status === "void") {
+      if (
+        (input.application.kindOverride &&
+          input.application.kindOverride !== acceptedRow.kind) ||
+        (requestedAccountId && requestedAccountId !== acceptedRow.accountId)
+      )
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "The already void transaction has a different kind or financial account.",
+        );
+      await recordRejectedCandidates(acceptedRow.id);
       return {
         status: "applied",
         transactionId: parseShortcodeFor(
@@ -679,6 +747,9 @@ export async function decideStatement(
       if (
         attaching &&
         targetRow &&
+        targetRow.status !== "void" &&
+        !occurrence.withdrawnAt &&
+        !occurrence.supersededByEventId &&
         occurrence.disposition === "ignored" &&
         (!occurrence.acceptedTransactionId ||
           occurrence.acceptedTransactionId === targetTxId) &&
@@ -688,6 +759,7 @@ export async function decideStatement(
         !input.application.kindOverride &&
         (!requestedAccountId || targetRow.accountId === requestedAccountId)
       ) {
+        await recordRejectedCandidates(targetRow.id);
         return {
           status: "applied",
           transactionId: parseShortcodeFor(
@@ -715,6 +787,8 @@ export async function decideStatement(
             "Could not attach this statement observation to the selected transaction.",
         );
       }
+      if (linkedLoanReview && targetTxId)
+        await recordRejectedCandidates(targetTxId);
       return {
         status: "waiting",
         transactionId: null,
@@ -723,19 +797,8 @@ export async function decideStatement(
     }
 
     let id = parseEntityId("financialTransaction", bankOutcome.transactionId);
-    let targetId = id;
-    if (attaching) {
-      if (!input.application.transactionId)
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Attach needs the reviewed financial transaction.",
-        );
-      targetId = await resolveOrThrow(
-        tx,
-        "financialTransaction",
-        input.application.transactionId,
-      );
-    }
+    const targetId = targetTxId ?? id;
+    assertCandidateAccepted(id);
 
     const fields =
       attaching || attachedExisting ? input.application.fields : [];
@@ -942,18 +1005,7 @@ export async function decideStatement(
         value: true,
       });
 
-    const bankCandidateDecisions: DirectDecision[] = [];
-    for (const code of input.application.rejectedCandidateIds) {
-      const other = await resolveLiveRecord(tx, code);
-      if (other?.entity === "financialTransaction" && other.id !== id)
-        bankCandidateDecisions.push({
-          channel: "identity",
-          kind: "distinct",
-          subject: `financialTransaction:${id}`,
-          field: `financialTransaction:${other.id}`,
-        });
-    }
-    await insertDecisions(tx, actor, bankCandidateDecisions);
+    await recordRejectedCandidates(id);
 
     const [finalTx] = await q
       .select()

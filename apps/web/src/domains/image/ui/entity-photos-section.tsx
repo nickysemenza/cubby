@@ -54,8 +54,7 @@ type OptimisticUploadTile = {
 
 /**
  * Reusable media-owner "Photos" band: featured 2x2 cover tile, drag-to-reorder
- * (`imageOrder`), dropzone + Cmd+V paste, optimistic upload tiles, undo toast
- * on removal, and unified lightbox with cover pin / cutout toggle / info panel.
+ * (`imageOrder`), dropzone + Cmd+V paste, optimistic upload tiles, removal feedback, and unified lightbox with cover pin / cutout toggle / info panel.
  */
 export function EntityPhotosSection<E extends GalleryEntity>({
   entity,
@@ -73,7 +72,9 @@ export function EntityPhotosSection<E extends GalleryEntity>({
   const [optimisticTiles, setOptimisticTiles] = useState<
     OptimisticUploadTile[]
   >([]);
-  const { capture, isCapturing } = useEntityPhotoCapture(entity, {
+  const uploadInProgress = useRef(false);
+  const [isCapturing, setIsCapturing] = useState(false);
+  const { capture } = useEntityPhotoCapture(entity, {
     transport,
     uploadImageOperation,
     readImages,
@@ -95,31 +96,37 @@ export function EntityPhotosSection<E extends GalleryEntity>({
   );
 
   const addPhotos = async (files: File[]) => {
+    if (uploadInProgress.current) return;
     const imageFiles = files.filter((file) => file.type.startsWith("image/"));
     if (imageFiles.length === 0) return;
+    uploadInProgress.current = true;
+    setIsCapturing(true);
     const tiles: OptimisticUploadTile[] = imageFiles.map((file, idx) => ({
       id: `opt-${Date.now()}-${idx}`,
       previewUrl: URL.createObjectURL(file),
       filename: file.name || "pasted-photo.png",
     }));
-    setOptimisticTiles((prev) => [...prev, ...tiles]);
+    setOptimisticTiles(tiles);
 
     let added = 0;
-    for (let i = 0; i < imageFiles.length; i++) {
-      const file = imageFiles[i]!;
-      const tile = tiles[i]!;
-      try {
+    let retired = 0;
+    const retire = (tile: OptimisticUploadTile) => {
+      URL.revokeObjectURL(tile.previewUrl);
+      setOptimisticTiles((prev) => prev.filter((item) => item.id !== tile.id));
+    };
+    try {
+      for (const [index, file] of imageFiles.entries()) {
         await capture(id, file, { asCover: false });
         added++;
-      } catch (error) {
-        showErrorToast(error, "Photo failed");
-        break;
-      } finally {
-        URL.revokeObjectURL(tile.previewUrl);
-        setOptimisticTiles((prev) =>
-          prev.filter((item) => item.id !== tile.id),
-        );
+        retire(tiles[index]!);
+        retired++;
       }
+    } catch (error) {
+      showErrorToast(error, "Photo failed");
+    } finally {
+      for (const tile of tiles.slice(retired)) retire(tile);
+      uploadInProgress.current = false;
+      setIsCapturing(false);
     }
     if (added > 0) {
       toast.success(added > 1 ? `${added} photos added.` : "Photo added.");
@@ -127,29 +134,14 @@ export function EntityPhotosSection<E extends GalleryEntity>({
   };
 
   const handleRemove = (imageId: string) => {
-    // SAFETY: every gallery entity's generated update schema accepts
-    // `{ id, data: { removeImageIds } }` and `{ id, data: { pendingImageIds } }`.
+    // The writer may reap the original after removing its last association.
+    // A generic pending-image update cannot restore that original.
     updateGallery.mutate(
       {
         id,
         data: { removeImageIds: [imageId] },
       } as GalleryUpdateVariables<E>,
-      {
-        onSuccess: () => {
-          toast.success("Photo removed", {
-            action: {
-              label: "Undo",
-              onClick: () => {
-                // SAFETY: every gallery entity's generated update schema accepts `pendingImageIds`.
-                updateGallery.mutate({
-                  id,
-                  data: { pendingImageIds: [imageId] },
-                } as GalleryUpdateVariables<E>);
-              },
-            },
-          });
-        },
-      },
+      { onSuccess: () => toast.success("Photo removed") },
     );
   };
 

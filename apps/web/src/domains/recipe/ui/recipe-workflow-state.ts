@@ -41,10 +41,16 @@ const subscribe = (listener: () => void) => {
   };
 };
 
-const patchEntry = (recipeId: string, patch: Partial<RecipeWorkflowEntry>) => {
+const patchEntry = (
+  recipeId: string,
+  patch:
+    | Partial<RecipeWorkflowEntry>
+    | ((current: RecipeWorkflowEntry) => Partial<RecipeWorkflowEntry>),
+) => {
+  const current = entries.get(recipeId) ?? EMPTY_ENTRY;
   entries.set(recipeId, {
-    ...(entries.get(recipeId) ?? EMPTY_ENTRY),
-    ...patch,
+    ...current,
+    ...(typeof patch === "function" ? patch(current) : patch),
   });
   for (const listener of listeners) listener();
 };
@@ -73,7 +79,10 @@ export function useRecipeDecisions(recipe: RecipeOut) {
     return live.length === paths.length ? saved : Object.fromEntries(live);
   }, [saved, recipe.sections]);
   const setDecisions = useCallback(
-    (next: RecipeDecisions) => patchEntry(recipe.id, { decisions: next }),
+    (next: RecipeDecisions | ((current: RecipeDecisions) => RecipeDecisions)) =>
+      patchEntry(recipe.id, (current) => ({
+        decisions: typeof next === "function" ? next(current.decisions) : next,
+      })),
     [recipe.id],
   );
   return { decisions, setDecisions };
@@ -132,7 +141,9 @@ export function useRecipeWorkflow(recipe: RecipeOut) {
   const navigate = useNavigate({ from: "/recipes/$shortcode" });
   const update = (patch: RecipeWorkflowSearch, replace?: boolean) => {
     if (!routed) {
-      patchEntry(recipe.id, { local: { ...local, ...patch } });
+      patchEntry(recipe.id, (current) => ({
+        local: { ...current.local, ...patch },
+      }));
       return;
     }
     void navigate({

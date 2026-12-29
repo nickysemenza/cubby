@@ -93,6 +93,39 @@ describe("assembleRecordHops", () => {
       visible,
       source: "audit",
     });
+
+  it("keeps an intervening receipt and preserves links on folded writes", () => {
+    const receiptId = "receipt-1";
+    const assembled = assembleRecordHops({
+      entity: "purchase",
+      auditsTruncated: false,
+      rootRow: { notes: "final" },
+      events: [
+        { ...notes(1, null, "first"), foldKey: "order-edit" },
+        { ...notes(3, "first", "next"), foldKey: "order-edit" },
+        {
+          ...notes(3, "next", "final"),
+          foldKey: "order-edit",
+          follows: [receiptId],
+        },
+        baseEvent({
+          kind: "update",
+          at: new Date(Date.UTC(2026, 4, 1, 1, 2)).toISOString(),
+          label: "Receipt",
+          ids: [receiptId],
+          source: "receipt",
+        }),
+      ],
+    });
+    expect(assembled.hops.map(({ label, link }) => ({ label, link }))).toEqual([
+      { label: "Updated", link: "none" },
+      { label: "Receipt", link: "inferred" },
+      { label: "Updated", link: "recorded" },
+    ]);
+    expect(assembled.fieldHops).toEqual([
+      expect.objectContaining({ field: "notes", hop: "h3" }),
+    ]);
+  });
   const notesOrigin = (events: TraceEvent[], auditsTruncated = false) =>
     assembleRecordHops({
       entity: "purchase",

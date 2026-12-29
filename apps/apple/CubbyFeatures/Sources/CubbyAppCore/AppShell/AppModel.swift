@@ -72,7 +72,8 @@ package final class AppModel {
     /// Discarding the last session's image results, which can wait on requests in flight. Only the
     /// next session's image work waits for it.
     @ObservationIgnored private var imageWorkCleanup: Task<Void, Never>?
-    @ObservationIgnored private var signingOut = false
+    @ObservationIgnored private var signingOutSession: Int?
+    var canContinuePhotoImports: Bool { phase == .signedIn && signingOutSession != sessionGeneration }
     /// The account the server named while this session's work was still under its credential.
     @ObservationIgnored private var namedAccount: String?
     @ObservationIgnored private var resolvingSession: Int?
@@ -121,6 +122,8 @@ package final class AppModel {
     /// `localExecutionLabel`).
     package let backgroundActivity = BackgroundActivityCenter()
     package var photoImportFlows: [PhotoImportRunFlow] = []
+    var photoImportRecoveryTasks: [URL: Task<Void, Never>] = [:]
+    @ObservationIgnored var photoCommitCoordinator: (owner: WorkOwner, coordinator: PhotoCommitCoordinator)?
     /// The latest Needs You total, written by Today and read by the iPhone Work tab badge and the
     /// Mac sidebar, so every shell shows the same live count without fetching it twice.
     package var needsYouCount = 0
@@ -147,6 +150,7 @@ package final class AppModel {
     @ObservationIgnored private var automaticPhotoSessionActive = false
     @ObservationIgnored private var automaticPhotoMonitor: Task<Void, Never>?
     @ObservationIgnored private var automaticPhotoStartTask: Task<Void, Never>?
+    @ObservationIgnored private var automaticPhotoGeneration = 0
     private static let photoMatchingPendingKey = "cubby.photoMatchingPending"
 
     package var photoAnalysisStore: PhotoAnalysisStore? { storedPhotoAnalysisStore }
@@ -157,22 +161,30 @@ package final class AppModel {
         guard phase == .signedIn, participation.automaticWork, automaticPhotoStartTask == nil else {
             return
         }
+        let generation = automaticPhotoGeneration
         automaticPhotoStartTask = Task { [weak self] in
             guard let self else { return }
             await startAutomaticPhotoMatching()
-            automaticPhotoStartTask = nil
+            if automaticPhotoGeneration == generation { automaticPhotoStartTask = nil }
         }
     }
 
     /// The app owns automatic matching; a Photos view is only another observer of the same
     /// library. Keeping this session alive lets a scan continue when that view disappears.
     package func startAutomaticPhotoMatching() async {
-        guard phase == .signedIn, participation.automaticWork else { return }
+        let session = sessionGeneration
+        let generation = automaticPhotoGeneration
+        func isCurrent() -> Bool {
+            phase == .signedIn && participation.automaticWork && !Task.isCancelled
+                && session == sessionGeneration && generation == automaticPhotoGeneration
+        }
+        guard isCurrent() else { return }
         await preparePhotoSubsystem()
-        guard phase == .signedIn, participation.automaticWork, !Task.isCancelled else { return }
+        guard isCurrent() else { return }
         automaticPhotoSessionActive = true
         await photoLibrary.activate(
             automaticPhotoSession, matches: photoMatches, client: client, access: .readWrite)
+        guard isCurrent() else { return }
         updatePhotoMatchingPending()
         automaticPhotoMonitor?.cancel()
         automaticPhotoMonitor = Task { [weak self] in
@@ -185,10 +197,11 @@ package final class AppModel {
 
     private func updatePhotoMatchingPending() {
         let pending = photoLibrary.hasPendingMatching
-        UserDefaults.standard.set(pending, forKey: Self.photoMatchingPendingKey)
+        defaults.set(pending, forKey: Self.photoMatchingPendingKey)
     }
 
     private func stopAutomaticPhotoMatching() {
+        automaticPhotoGeneration += 1
         automaticPhotoStartTask?.cancel()
         automaticPhotoStartTask = nil
         automaticPhotoMonitor?.cancel()
@@ -321,22 +334,30 @@ package final class AppModel {
         didSet {
             guard baseURL != oldValue else { return }
             let previousClient = client
+            let commits = retirePhotoCommits()
             sessionGeneration += 1
+            let photoImports = detachPhotoImports()
+            PhotoImportNotificationCoordinator.shared.suspendRegistration()
+            credential = nil
             accountID = nil
+            phase = .restoring
             openLogin = nil
             expiredRevision = nil
             namedAccount = nil
             nativeWorkspaces.reset()
-            Self.persistBaseURL(baseURL)
+            Self.persistBaseURL(baseURL, in: defaults)
             Diagnostics.setBaseURL(baseURL)
             rebindClients()
             ImageCaches.reset()
-            let commits = retirePhotoCommits()
             let provider = credentials
+            let generation = sessionGeneration
             cleanUp { [spotlight] in
+                async let spotlightCleanup: Void = spotlight.wipe(before: generation)
+                await AppHooks.stopHealth()
                 await PhotoImportNotificationCoordinator.shared.stop(client: previousClient)
                 for queue in commits { await queue.waitUntilStopped() }
-                await spotlight.wipe()
+                await photoImports.value
+                await spotlightCleanup
             }
             Task {
                 guard credentials === provider else { return }
@@ -346,24 +367,33 @@ package final class AppModel {
     }
 
     private let store: any SessionTokenStore
+    let defaults: UserDefaults
 
     /// The last-applied base URL, or the default. Readable before an `AppModel` exists so
     /// `Diagnostics.start` can run first in `CubbyApp.init`.
     package static var persistedBaseURL: URL {
-        UserDefaults.standard.string(forKey: baseURLKey).flatMap(URL.init(string:)) ?? defaultBaseURL
+        persistedBaseURL(in: .standard)
     }
 
-    package static func persistBaseURL(_ url: URL) {
-        UserDefaults.standard.set(url.absoluteString, forKey: baseURLKey)
+    private static func persistedBaseURL(in defaults: UserDefaults) -> URL {
+        defaults.string(forKey: baseURLKey).flatMap(URL.init(string:)) ?? defaultBaseURL
     }
 
-    package init(store: any SessionTokenStore = KeychainSessionTokenStore(), baseURL: URL? = nil) {
+    package static func persistBaseURL(_ url: URL, in defaults: UserDefaults = .standard) {
+        defaults.set(url.absoluteString, forKey: baseURLKey)
+    }
+
+    package init(
+        store: any SessionTokenStore = KeychainSessionTokenStore(), baseURL: URL? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         self.store = store
-        let url = baseURL ?? Self.persistedBaseURL
+        self.defaults = defaults
+        let url = baseURL ?? Self.persistedBaseURL(in: defaults)
         self.baseURL = url
         let credentials = CredentialProvider(host: CubbyBaseURL.host(of: url), store: store)
         self.credentials = credentials
-        self.participation = DeviceParticipation.load(from: .standard)
+        self.participation = DeviceParticipation.load(from: defaults)
         self.client = CubbyClient(
             baseURL: url, credentials: credentials, identity: Self.identity, requestObserver: requestTrace)
         self.auth = AuthFlow(baseURL: url, credentials: credentials, identity: Self.identity)
@@ -431,12 +461,13 @@ package final class AppModel {
         signedIn: Bool,
         baseURL: URL = URL(string: "http://cubby.test.invalid")!,
         store: (any SessionTokenStore)? = nil,
-        protocolClass: URLProtocol.Type = OfflineURLProtocol.self
+        protocolClass: URLProtocol.Type = OfflineURLProtocol.self,
+        defaults: UserDefaults = .standard
     ) -> AppModel {
         let store = store ?? InMemorySessionTokenStore()
         let credential = CubbyCredential.bearer("preview.token")
         if signedIn { try? store.save(credential, for: CubbyBaseURL.host(of: baseURL)) }
-        let model = AppModel(store: store, baseURL: baseURL)
+        let model = AppModel(store: store, baseURL: baseURL, defaults: defaults)
         model.nativeWorkspaces.browser = .inert
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [protocolClass]
@@ -506,8 +537,8 @@ package final class AppModel {
         guard session == sessionGeneration else { return }
         storedLibraryMetadataSync?.setSignedIn(true)
         Task { await syncMessageIntake() }
-        if participation.automaticWork && UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
-            Task { await startAutomaticPhotoMatching() }
+        if participation.automaticWork && defaults.bool(forKey: Self.photoMatchingPendingKey) {
+            requestAutomaticPhotoMatching()
         }
     }
 
@@ -674,10 +705,10 @@ package final class AppModel {
     /// unsent photos. It stays bound to the login, server and image worker it started with, so an
     /// expiry, another sign-in or a server change meanwhile is never signed out in its place.
     package func signOut() async {
-        guard !signingOut else { return }
-        signingOut = true
-        defer { signingOut = false }
         let session = sessionGeneration
+        guard signingOutSession != session else { return }
+        signingOutSession = session
+        defer { if signingOutSession == session { signingOutSession = nil } }
         let provider = credentials
         let flow = auth
         let client = client
@@ -686,7 +717,7 @@ package final class AppModel {
         dismissLastError()
         let commits = retirePhotoCommits(discardPersisted: true)
         discardCountDrafts()
-        for flow in photoImportFlows { flow.interrupt() }
+        interruptPhotoImports()
         stopAutomaticPhotoMatching()
         let imageWork = discardImageWork()
         await AppHooks.stopHealth()
@@ -718,11 +749,9 @@ package final class AppModel {
         dismissLastError()
         let commits = retirePhotoCommits(discardPersisted: reason == .explicit)
         if reason == .explicit { discardCountDrafts() }
-        let flows = photoImportFlows
-        for flow in flows { flow.interrupt() }
-        photoImportFlows.removeAll()
+        let photoImports = detachPhotoImports()
         stopAutomaticPhotoMatching()
-        UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+        defaults.set(false, forKey: Self.photoMatchingPendingKey)
         storedLibraryMetadataSync?.setSignedIn(false)
         photoMatches.reset()
         photoLibrary.reset()
@@ -741,12 +770,14 @@ package final class AppModel {
         nativeWorkspaces.reset()
         ImageCaches.reset()
 
+        let generation = sessionGeneration
         cleanUp { [self, spotlight] in
+            async let spotlightCleanup: Void = spotlight.wipe(before: generation)
             for queue in commits { await queue.waitUntilStopped() }
-            for flow in flows { await flow.session.waitUntilIdle() }
+            await photoImports.value
             if let handOver { adoptWork(from: handOver.from, to: handOver.to) }
             await AppHooks.stopHealth()
-            await spotlight.wipe()
+            await spotlightCleanup
         }
         discardImageWork()
     }
@@ -795,6 +826,7 @@ package final class AppModel {
         expiredRevision = revision
         // A newer sign-in already replaced the refused login; opening it ends the old session.
         guard current == revision, phase == .signedIn else { return }
+        let signingOut = signingOutSession == sessionGeneration
         tearDownSession(.expired)
         guard !signingOut else { return }
         let refusal = CubbyAPIError(status: 401, operationID: Self.expiredContext, detail: nil)
@@ -860,15 +892,15 @@ package final class AppModel {
         next.automaticWork = automaticWork
         if next.answeredAt == nil { next.answeredAt = .now }
         participation = next
-        participation.save(to: .standard)
+        participation.save(to: defaults)
         applyParticipationToGates()
         if automaticWork {
-            if photoLibrary.count > 0 || UserDefaults.standard.bool(forKey: Self.photoMatchingPendingKey) {
-                Task { await startAutomaticPhotoMatching() }
+            if photoLibrary.count > 0 || defaults.bool(forKey: Self.photoMatchingPendingKey) {
+                requestAutomaticPhotoMatching()
             }
         } else {
             stopAutomaticPhotoMatching()
-            UserDefaults.standard.set(false, forKey: Self.photoMatchingPendingKey)
+            defaults.set(false, forKey: Self.photoMatchingPendingKey)
         }
         Task { await syncDeviceParticipation() }
     }
@@ -942,7 +974,7 @@ package final class AppModel {
         applyParticipationToGates()
         updateImageFeed()
         if phase == .signedIn && participation.automaticWork {
-            Task { await startAutomaticPhotoMatching() }
+            requestAutomaticPhotoMatching()
         }
     }
 

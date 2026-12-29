@@ -189,13 +189,27 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
             entry.mealRecipeId === summary.mealRecipeId &&
             entry.sourceMeal.id === summary.mealId,
         );
-        return batch ? [{ summary, batch }] : [];
+        return batch
+          ? [{ summary: discoveredPreparationSummary(batch), batch }]
+          : [];
       });
   const servings = recipe.data ? recipeServingsForRead(recipe.data) : null;
 
+  if (!eaters.length) {
+    return (
+      <Stack gap="sm">
+        <Description>
+          Choose a household member before logging this recipe.
+        </Description>
+        <Button variant="ghost" onClick={props.onCancel}>
+          Cancel
+        </Button>
+      </Stack>
+    );
+  }
   if (
     recipe.isPending ||
-    usualAmounts.isPending ||
+    (usualInput != null && usualAmounts.isPending) ||
     (discoverLatest && recentMeals.isPending) ||
     preparations.some((query) => query.isPending)
   )
@@ -258,39 +272,108 @@ export function RecipeLogEditor(props: RecipeLogEditorProps) {
 function discoveredPreparationSummary(
   batch: MealRecipePreparationOut,
 ): DiaryRecentPreparation {
-  const batchServings = batch.recipeServings
-    ? batch.recipeServings * batch.scale
-    : null;
-  const remainingGrams = batch.sourceSummary?.unassignedGrams;
-  const assigned = batch.sourceSummary?.assignedShare;
-  const remainingServings =
-    assigned?.status === "complete" && batchServings != null
-      ? (remainingGrams != null && batch.yieldBasis.lowerGrams
-          ? Math.max(0, remainingGrams) / batch.yieldBasis.lowerGrams
-          : Math.max(0, 1 - (assigned.upper ?? assigned.lower))) * batchServings
-      : null;
+  const weightLower = batch.yieldBasis.lowerGrams;
+  const weightUpper = batch.yieldBasis.upperGrams ?? weightLower;
+  const servingsLower =
+    batch.recipeServings == null ? null : batch.recipeServings * batch.scale;
+  const servingsUpper =
+    batch.recipeServingsUpper == null
+      ? servingsLower
+      : batch.recipeServingsUpper * batch.scale;
+  let usedGrams = batch.sharedGrams;
+  let usedServings = 0;
+  let otherLower = 0;
+  let otherUpper = 0;
+  const source = {
+    kind: "recipe" as const,
+    batch: batch.totals,
+    yieldBasis: batch.yieldBasis,
+    recipeYield: batch.recipeYield,
+    servings: batch.recipeServings,
+    servingsUpper: batch.recipeServingsUpper,
+    scale: batch.scale,
+  };
+  let known = true;
+  for (const { amount, intakeState } of batch.portions) {
+    if (intakeState === "skipped") continue;
+    const grams = safeConvertAmount(amount, [], "weight");
+    if (grams.isOk()) {
+      usedGrams += grams.value.value;
+    } else if (servingsLower && /^servings?$/i.test(amount.unit)) {
+      usedServings += amount.value;
+    } else {
+      const { batchShare } = calculateFoodAmount(amount, source);
+      if (batchShare.status !== "complete") {
+        known = false;
+        break;
+      }
+      otherLower += batchShare.lower;
+      otherUpper += batchShare.upper ?? batchShare.lower;
+    }
+  }
+  const left = (
+    basis: number | null,
+    own: number,
+    cross: number,
+    crossBasis: number | null,
+    other: number,
+    precision: number,
+  ) => {
+    if (!known || !basis || (cross > 0 && !crossBasis)) return null;
+    const remaining =
+      basis * (1 - other - (crossBasis ? cross / crossBasis : 0)) - own;
+    return Math.max(0, Math.floor(remaining * precision + 1e-6) / precision);
+  };
+  const remainingGrams = left(
+    weightLower,
+    usedGrams,
+    usedServings,
+    servingsLower,
+    otherUpper,
+    1,
+  );
+  const remainingGramsUpper = left(
+    weightUpper,
+    usedGrams,
+    usedServings,
+    servingsUpper,
+    otherLower,
+    1,
+  );
+  const remainingServings = left(
+    servingsLower,
+    usedServings,
+    usedGrams,
+    weightLower,
+    otherUpper,
+    100,
+  );
+  const remainingServingsUpper = left(
+    servingsUpper,
+    usedServings,
+    usedGrams,
+    weightUpper,
+    otherLower,
+    100,
+  );
   return {
     mealRecipeId: batch.mealRecipeId,
     mealId: batch.sourceMeal.id,
     cookedOn: batch.sourceMeal.date,
-    remainingGrams:
-      remainingGrams != null && remainingGrams > 0 ? remainingGrams : null,
-    remainingServings:
-      remainingServings != null && remainingServings > 0
-        ? remainingServings
-        : null,
-    ...(batch.recipeServingsUpper != null &&
-    assigned?.status === "complete" &&
-    remainingGrams == null &&
-    !batch.sharedGrams
-      ? {
-          remainingServingsUpper:
-            Math.max(0, 1 - assigned.lower) *
-            batch.recipeServingsUpper *
-            batch.scale,
-        }
+    remainingGrams: remainingGrams || null,
+    remainingServings: remainingServings || null,
+    ...(remainingGramsUpper != null &&
+    remainingGramsUpper > (remainingGrams ?? 0)
+      ? { remainingGramsUpper }
       : {}),
-    totalYieldGrams: batch.yieldBasis.lowerGrams ?? null,
+    ...(remainingServingsUpper != null &&
+    remainingServingsUpper > (remainingServings ?? 0)
+      ? { remainingServingsUpper }
+      : {}),
+    totalYieldGrams: weightLower,
+    ...(weightUpper != null && weightLower != null && weightUpper > weightLower
+      ? { totalYieldGramsUpper: weightUpper }
+      : {}),
   };
 }
 
@@ -595,8 +678,12 @@ function LeftoverBatchChoices({ batch }: { batch: MealRecipePreparationOut }) {
         <PreparationDecisionImpact
           request={review}
           onDismiss={() => setReview(null)}
-          onSave={async ({ mealRecipeId, decisions }) => {
-            await update.mutateAsync({ id: mealRecipeId, decisions });
+          onSave={async ({ mealRecipeId, decisions, previous }, scale) => {
+            await update.mutateAsync({
+              id: mealRecipeId,
+              decisions,
+              expectedBatch: { scale, decisions: previous ?? {} },
+            });
           }}
         />
       )}

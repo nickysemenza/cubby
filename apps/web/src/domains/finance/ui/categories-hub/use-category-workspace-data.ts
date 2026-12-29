@@ -102,6 +102,7 @@ export function rollupCategoryMatrixCells(input: {
 }) {
   const { products, spendings, cells, isSpendingDescendant, spendingRootOf } =
     input;
+  const directProductMetrics = new Map<string, CategoryCellMetric>();
   const productSubtreeMetrics = new Map<string, CategoryCellMetric>();
   const splitsByProduct = new Map<string, Map<string, CategoryCellMetric>>();
   const rootSplitsByProduct = new Map<
@@ -138,6 +139,7 @@ export function rollupCategoryMatrixCells(input: {
       unmappedCount: !leafEffSpcId ? cell.current.count : 0,
     };
 
+    addMetric(directProductMetrics, cell.rowKey, delta);
     addMetric(spendingColumnTotals, colKey, delta);
     addMetric(spendingRootTotals, rootKey, delta);
 
@@ -153,6 +155,7 @@ export function rollupCategoryMatrixCells(input: {
   }
 
   return {
+    directProductMetrics,
     productSubtreeMetrics,
     splitsByProduct,
     rootSplitsByProduct,
@@ -191,7 +194,7 @@ function rollupSpendingSubtreeMetrics(
 function computeMappedProductsBySpending(
   spendingRows: readonly SpendingCategoryRow[],
   productRows: readonly ProductCategoryRow[],
-  productById: ReadonlyMap<string, ProductCategoryRow>,
+  directProductCounts: ReadonlyMap<string, number>,
   isSpendingDescendant: (
     id: string | null | undefined,
     ancestorId: string,
@@ -209,14 +212,8 @@ function computeMappedProductsBySpending(
     for (const cat of productRows) {
       const effSpcId = cat.spendingCategoryMapping?.category?.id;
       if (!effSpcId || !isSpendingDescendant(effSpcId, spc.id)) continue;
-      const parentEffSpcId = cat.parentId
-        ? productById.get(cat.parentId)?.spendingCategoryMapping?.category?.id
-        : null;
-      if (parentEffSpcId && isSpendingDescendant(parentEffSpcId, spc.id)) {
-        continue;
-      }
       roots.push(cat.id);
-      totalProducts += fieldValueOf(cat.fields.productCount) ?? 0;
+      totalProducts += directProductCounts.get(cat.id) ?? 0;
     }
     mappedCatRootsBySpending.set(spc.id, roots);
     productCountBySpending.set(spc.id, totalProducts);
@@ -331,6 +328,7 @@ export function useCategoryWorkspaceData() {
     );
 
     const {
+      directProductMetrics,
       productSubtreeMetrics,
       splitsByProduct,
       rootSplitsByProduct,
@@ -344,11 +342,28 @@ export function useCategoryWorkspaceData() {
       spendingRootOf,
     });
 
+    // productCount is recursive. Subtract each immediate child's subtree once
+    // to count exact category assignments.
+    const directProductCounts = new Map(
+      productRows.map((cat) => [
+        cat.id,
+        fieldValueOf(cat.fields.productCount) ?? 0,
+      ]),
+    );
+    for (const cat of productRows) {
+      if (!cat.parentId || !directProductCounts.has(cat.parentId)) continue;
+      directProductCounts.set(
+        cat.parentId,
+        (directProductCounts.get(cat.parentId) ?? 0) -
+          (fieldValueOf(cat.fields.productCount) ?? 0),
+      );
+    }
+
     const { mappedCatRootsBySpending, productCountBySpending } =
       computeMappedProductsBySpending(
         spendingRows,
         productRows,
-        productById,
+        directProductCounts,
         isSpendingDescendant,
       );
 
@@ -397,6 +412,7 @@ export function useCategoryWorkspaceData() {
       spendingRoots,
       isSpendingDescendant,
       spendingRootOf,
+      directProductMetrics,
       productSubtreeMetrics,
       spendingSubtreeMetrics,
       splitsByProduct,
@@ -405,6 +421,7 @@ export function useCategoryWorkspaceData() {
       spendingRootTotals,
       mappedCatRootsBySpending,
       productCountBySpending,
+      directProductCounts,
       hasSpendDivergence,
       hasProductGap,
       hasSpendingGap,
@@ -449,6 +466,8 @@ export function useCategoryWorkspaceData() {
     isLoading,
     error,
     matrixTooLarge,
+    spendingRollupReady: spendingRollupQuery.data?.status === "ready",
+    spendingRollupTooLarge: spendingRollupQuery.data?.status === "too_large",
     refetch: () =>
       Promise.all([
         productCategoriesQuery.refetch(),

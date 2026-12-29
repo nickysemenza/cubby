@@ -1551,38 +1551,30 @@ it("gives a Run on a saved page no tool to open a page or ask", () => {
   expect(tools).toEqual(["inspect_target_purchase", "propose_purchase_repair"]);
 });
 
-it("avoids a missing URL wait when either account date bounds new starts", async () => {
-  const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
-  const api = fromPartial<ToolExecutionApi>({ memo });
-  const read = vi.fn();
-  const ask = (bounds: { from?: string; to?: string }) => {
+it.each(["missing_url", "clarification"])(
+  "refuses a new %s handoff even without an account date bound",
+  async (kind) => {
+    const memo = vi.fn();
+    const loadContext = vi.fn();
     const tool = browserRepairExtension({
       services: () => {
         throw Error("No browser needed");
       },
       generationFor: async () => "synthetic-generation",
-      loadContext: async (_api, _context, page) => {
-        read(page);
-        return fromPartial({
-          targetKind: "vendor_account",
-          reconciliation: { mode: "fill_gaps", ...bounds },
-        });
-      },
-    }).tools?.find((t) => t.name === "ask_member");
+      loadContext,
+    }).tools?.find((tool) => tool.name === "ask_member");
     if (!tool) throw Error("Missing member tool");
-    return tool.execute(
-      { kind: "missing_url", prompt: "Supply the order page" },
-      api,
-      BACKGROUND_CONTEXT,
-    );
-  };
-  for (const bounds of [{ from: "2026-01-01" }, { to: "2026-02-01" }]) {
-    expect(await ask(bounds)).toMatchObject({ isError: true });
-  }
-  expect(memo).not.toHaveBeenCalled();
-  await expect(ask({})).rejects.toThrow("Reached handoff");
-  expect(read.mock.calls).toEqual([[undefined], [undefined], [undefined]]);
-});
+    expect(
+      await tool.execute(
+        { kind, prompt: "Supply the order page" },
+        fromPartial<ToolExecutionApi>({ memo }),
+        BACKGROUND_CONTEXT,
+      ),
+    ).toMatchObject({ isError: true });
+    expect(memo).not.toHaveBeenCalled();
+    expect(loadContext).not.toHaveBeenCalled();
+  },
+);
 
 it("waits for a sign-in only when the Run does not search for its order", async () => {
   const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));

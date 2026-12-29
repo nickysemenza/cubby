@@ -181,7 +181,44 @@ describe("reviewed booking category and refund capacity", () => {
       .from(purchaseTable)
       .where(eq(purchaseTable.shortcode, saved.purchaseId))
       .limit(1);
-    expect(stored?.purchaserOverrideId).not.toBeNull();
+    expect(stored?.purchaserOverrideId).toBe(owner.entityId);
+  });
+
+  it("refuses inconsistent booking dates and actions before accepting the unchanged review", async () => {
+    const { vendor, transaction } = await fixture();
+    const source = await transaction(17);
+    const review = await previewFinancialBooking(
+      ctx.db,
+      financialBookingInput.parse({
+        transactionId: source.output.id,
+        vendorId: vendor.shortcode,
+      }),
+    );
+    expect(review.action).toBe("create_aggregate");
+    await expect(
+      commitFinancialBooking(
+        ctx.db,
+        { ...review, date: "2026-12-01" },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/Booking changed after review/);
+    await expect(
+      commitFinancialBooking(
+        ctx.db,
+        { ...review, action: "link_existing" },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/Booking changed after review/);
+    const saved = await commitFinancialBooking(ctx.db, review, ctx.actor);
+    expect(saved.expenseId).toBeTruthy();
+    const [stored] = await getDb(ctx.db)
+      .select({ date: purchaseTable.date })
+      .from(purchaseTable)
+      .where(eq(purchaseTable.shortcode, saved.purchaseId));
+    expect(stored?.date).toBe(review.date);
+    await expect(
+      commitFinancialBooking(ctx.db, review, ctx.actor),
+    ).resolves.toEqual({ ...saved, replayed: true });
   });
   it("refuses replay when linked itemized spending no longer covers its settlement", async () => {
     const { purchase, transaction, line } = await fixture();

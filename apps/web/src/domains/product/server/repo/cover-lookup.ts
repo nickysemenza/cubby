@@ -284,6 +284,7 @@ const sameRequest = (claim: ProductCoverLookupClaim) =>
   and(
     eq(productCoverLookup.productId, claim.productId),
     eq(productCoverLookup.requestId, claim.requestId),
+    eq(productCoverLookup.attempts, claim.attempts),
     eq(productCoverLookup.status, "pending"),
   );
 
@@ -319,6 +320,7 @@ export async function claimDueProductCoverLookups(
       and(
         eq(productCoverLookup.status, "pending"),
         lte(productCoverLookup.nextAttemptAt, sql`now()`),
+        sql`${productCoverLookup.attempts} < ${PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS}`,
       ),
     )
     .orderBy(asc(productCoverLookup.nextAttemptAt))
@@ -421,16 +423,18 @@ export async function recordProductCoverLookupFailure(
   db: RepositoryQueryInput,
   claim: ProductCoverLookupClaim,
   error: string,
-): Promise<"retrying" | "failed"> {
+): Promise<"retrying" | "failed" | "superseded"> {
   if (claim.attempts >= PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS) {
-    await settle(db, claim, { status: "failed", lastError: error });
-    return "failed";
+    return (await settle(db, claim, { status: "failed", lastError: error }))
+      ? "failed"
+      : "superseded";
   }
-  await repositoryQueries(db)
+  const rows = await repositoryQueries(db)
     .update(productCoverLookup)
     .set({ lastError: error })
-    .where(sameRequest(claim));
-  return "retrying";
+    .where(sameRequest(claim))
+    .returning({ productId: productCoverLookup.productId });
+  return rows.length > 0 ? "retrying" : "superseded";
 }
 
 /** The Pass's fence: each claim, settlement and publication is one transaction. */

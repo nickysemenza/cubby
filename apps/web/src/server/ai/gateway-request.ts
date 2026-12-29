@@ -13,6 +13,7 @@ import {
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 
+import { readFundingErrorBody, readGatewayErrorBody } from "./funding-refusal";
 import type { AiGatewayMetadata } from "./gateway-metadata";
 
 /**
@@ -76,11 +77,8 @@ export type GatewayQuery = z.output<typeof gatewayQuerySchema>;
 async function gatewayQuery(
   body: BodyInit | null | undefined,
 ): Promise<GatewayQuery> {
-  const decoded = await new Response(body ?? "{}")
-    .json()
-    .catch(() => undefined);
-  const parsed = gatewayQuerySchema.safeParse(decoded);
-  return parsed.success ? parsed.data : {};
+  if (body == null) return {};
+  return gatewayQuerySchema.parse(await new Response(body).json());
 }
 
 /** The model a `${gatewayBaseURL("workers-ai")}/run/<model>` call names. */
@@ -259,12 +257,13 @@ function sseEventFeed(
 
 /** One SSE event's type and, when it reports a failure, only its error. */
 function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
-  if (event.data.length > maxData) return { type: event.event ?? "unnamed" };
+  if (event.data.length > maxData)
+    return { type: event.event ?? "unnamed", valid: false };
   let decoded: unknown;
   try {
     decoded = JSON.parse(event.data);
   } catch {
-    return { type: event.event ?? "unnamed" };
+    return { type: event.event ?? "unnamed", valid: false };
   }
   // A JSON-string `event: error` is the error itself; other strings are output.
   const message = z.string().safeParse(decoded);
@@ -282,10 +281,12 @@ function classifyStreamEvent(event: EventSourceMessage, maxData = 16_384) {
     !envelope.success ||
     (type !== "error" &&
       type !== "response.failed" &&
+      envelope.data.type !== "error" &&
+      envelope.data.type !== "response.failed" &&
       envelope.data.error == null &&
       envelope.data.response?.error == null)
   )
-    return { type };
+    return { type, valid: envelope.success };
   // A failed Response may contain output; only its error is diagnostic.
   return {
     type,
@@ -316,6 +317,38 @@ export function streamFailed(body: string): boolean {
   );
   feed(new TextEncoder().encode(`${body}\n\n`));
   return failed;
+}
+
+// Match blank lines without treating the CR and LF of a single CRLF as two lines.
+const SSE_FRAME_END = /(?:\r\n|\r(?!\n)|(?<!\r)\n){2}/u;
+
+/** A complete frame in the retained tail can settle a funding probe. */
+export function terminalStreamError(tail: string, truncated: boolean) {
+  if (truncated) {
+    const firstBoundary = SSE_FRAME_END.exec(tail);
+    if (!firstBoundary) return undefined;
+    // The first frame may start outside the retained tail.
+    tail = tail.slice(firstBoundary.index + firstBoundary[0].length);
+  }
+  let valid = false;
+  let error: string | undefined;
+  const feed = sseEventFeed(
+    (event) => {
+      if (event.data === "[DONE]") return;
+      const seen = classifyStreamEvent(event);
+      valid = "error" in seen || seen.valid;
+      if ("error" in seen) error ??= JSON.stringify({ error: seen.error });
+      else if (seen.type === "error" || seen.type === "response.failed")
+        valid = false;
+    },
+    () => {
+      valid = false;
+    },
+  );
+  feed(new TextEncoder().encode(tail));
+  // EOF itself does not dispatch an unterminated SSE frame.
+  const complete = /(?:\r\n|\r(?!\n)|(?<!\r)\n){2}$/u.test(tail);
+  return error ?? (valid && complete ? null : undefined);
 }
 
 /** Event types seen before a stream error, without their data. */
@@ -423,6 +456,20 @@ function reportResponse(
   });
 }
 
+export function isGatewayEventStream(
+  response: Response,
+  streamRequested: boolean,
+) {
+  return (
+    streamRequested ||
+    response.headers
+      .get("content-type")
+      ?.split(";", 1)[0]
+      ?.trim()
+      .toLowerCase() === "text/event-stream"
+  );
+}
+
 /**
  * Reports diagnostics while preserving the SDK’s response bytes and cancellation.
  * A provider SDK that requested a stream parses SSE whatever the response MIME
@@ -436,36 +483,10 @@ async function observeGatewayResponse(
   reportResponse(response, observers);
   if (!observers.onErrorResponse) return response;
   if (response.ok)
-    return streamRequested ||
-      response.headers
-        .get("content-type")
-        ?.split(";", 1)[0]
-        ?.trim()
-        .toLowerCase() === "text/event-stream"
+    return isGatewayEventStream(response, streamRequested)
       ? observeStreamFailure(response, observers.onErrorResponse)
       : response;
-  const reader = response.clone().body?.getReader();
-  const decoder = new TextDecoder();
-  let body = "";
-  let remaining = 4_096;
-  if (reader) {
-    try {
-      while (remaining > 0) {
-        const part = await reader.read();
-        if (part.done) break;
-        const bytes = part.value.subarray(0, remaining);
-        body += decoder.decode(bytes, { stream: true });
-        remaining -= bytes.length;
-      }
-      body += decoder.decode();
-    } catch (error) {
-      body += `[Gateway error body read failed: ${String(error)}]`;
-    } finally {
-      void reader.cancel().catch(() => {
-        // SILENT: clone cleanup must not replace the original HTTP failure.
-      });
-    }
-  }
+  const body = await readGatewayErrorBody(response, 4_096, false);
   observers.onErrorResponse({
     status: response.status,
     statusText: response.statusText,
@@ -615,7 +636,7 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         ...init,
         method: source.method,
         headers: source.headers,
-        body: source.body === null ? undefined : await source.clone().text(),
+        body: source.body === null ? undefined : await source.text(),
         signal: source.signal,
       };
       input = source.url;
@@ -669,18 +690,19 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
     const observe = async (response: Response) =>
       observeGatewayResponse(response, routes, await streamRequested());
 
-    if (isCreditFunding(routes.funding))
-      await routes.beforeCreditRequest?.(request);
-
     const testPeer = routes.testPeer?.();
     if (testPeer) {
       // Harness peers can be deterministic or live. The live peer must refuse
       // unavailable subscription capacity instead of purchasing this attempt.
       if (routes.funding)
         request.headers.set("x-cubby-inference-funding", routes.funding);
-      if (!isCreditFunding(routes.funding) && routes.funding !== "subscription")
-        await routes.beforePaidRequest?.(request);
-      else await admitHostedTools();
+      request.signal?.throwIfAborted();
+      if (isCreditFunding(routes.funding)) {
+        await routes.beforeCreditRequest?.(request);
+        await admitHostedTools();
+      } else if (routes.funding === "subscription") await admitHostedTools();
+      else await routes.beforePaidRequest?.(request);
+      request.signal?.throwIfAborted();
       routes.onTransport?.("gateway");
       return observe(await testPeer(request));
     }
@@ -734,25 +756,30 @@ export function gatewayFetchThrough(routes: GatewayFetchRoutes): typeof fetch {
         ),
       );
     }
-    request.signal?.throwIfAborted();
-    if (!isCreditFunding(routes.funding))
-      await routes.beforePaidRequest?.(request);
-    else await admitHostedTools();
-    request.signal?.throwIfAborted();
-    routes.onTransport?.("gateway");
+    const sendGateway = async (outbound: GatewayFetchRequest) => {
+      outbound.signal?.throwIfAborted();
+      // The flex capacity refusal is unbilled. Recheck the same funding
+      // admission and execution fence before the standard transmission.
+      if (isCreditFunding(routes.funding)) {
+        await routes.beforeCreditRequest?.(outbound);
+        await admitHostedTools();
+      } else await routes.beforePaidRequest?.(outbound);
+      outbound.signal?.throwIfAborted();
+      routes.onTransport?.("gateway");
+      return routes.gateway(outbound);
+    };
     if (routes.flex && openAiResponses) {
-      const flex = await flexAttempt(
-        await routes.gateway({
-          ...request,
-          query: async () => ({
-            ...(await request.query()),
-            service_tier: "flex",
-          }),
+      const response = await sendGateway({
+        ...request,
+        query: async () => ({
+          ...(await request.query()),
+          service_tier: "flex",
         }),
-      );
+      });
+      const flex = await flexAttempt(response, await streamRequested());
       if (flex) return observe(flex);
     }
-    return observe(await routes.gateway(request));
+    return observe(await sendGateway(request));
   };
 }
 
@@ -791,15 +818,23 @@ const FLEX_HOLD_BYTES = 1_048_576;
  * output are held, at most {@link FLEX_HOLD_BYTES}; any other event releases them and the live
  * stream unchanged, so no model output is retained or replayed.
  */
-async function flexAttempt(response: Response): Promise<Response | undefined> {
-  if (response.status === 429)
-    return FLEX_CAPACITY_REFUSAL.test(await response.clone().text())
-      ? undefined
-      : response;
+async function flexAttempt(
+  response: Response,
+  streamRequested: boolean,
+): Promise<Response | undefined> {
+  if (response.status === 429) {
+    if (!FLEX_CAPACITY_REFUSAL.test(await readFundingErrorBody(response)))
+      return response;
+    // The refused body is discarded. Cleanup cannot block the standard resend.
+    void response.body?.cancel().catch(() => {
+      // SILENT: the capacity refusal already authorizes a clean resend.
+    });
+    return undefined;
+  }
   if (
     !response.ok ||
     !response.body ||
-    !response.headers.get("content-type")?.includes("text/event-stream")
+    !isGatewayEventStream(response, streamRequested)
   )
     return response;
   const reader = response.body.getReader();
@@ -809,7 +844,7 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
   const feed = sseEventFeed(
     (event) => {
       if (verdict) return;
-      const classified = classifyStreamEvent(event);
+      const classified = classifyStreamEvent(event, FLEX_HOLD_BYTES);
       if ("error" in classified)
         verdict = FLEX_CAPACITY_REFUSAL.test(JSON.stringify(classified.error))
           ? "refused"
@@ -829,14 +864,15 @@ async function flexAttempt(response: Response): Promise<Response | undefined> {
       break;
     }
     held.push(part.value);
-    heldBytes += part.value.byteLength;
+    const prefix = part.value.subarray(0, FLEX_HOLD_BYTES - heldBytes);
+    heldBytes += prefix.byteLength;
     try {
-      feed(part.value);
+      feed(prefix);
     } catch {
       verdict =
         "released"; /* SILENT: An unreadable prefix is the SDK's to report. */
     }
-    if (heldBytes > FLEX_HOLD_BYTES) verdict ??= "released";
+    if (heldBytes === FLEX_HOLD_BYTES) verdict ??= "released";
   }
   if (verdict === "refused") {
     await reader.cancel();

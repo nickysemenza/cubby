@@ -146,8 +146,12 @@ package final class PhotoImportRunFlow {
     }
 
     package func recover(_ state: PhotoImportRunCheckpoint, from checkpointURL: URL) throws {
+        let recoveredPhotos = try state.materializedPhotos(at: checkpointURL)
         notifyWhenReady = state.notificationsRequested
-        preparedPhotos = try state.materializedPhotos(at: checkpointURL)
+        preparedPhotos = recoveredPhotos
+        selectedRunID = state.runID
+        selectedCreateRun = state.createRun
+        prepareError = nil
         policy.set(.forBatch(count: preparedPhotos.count))
         step = .running
         startedAt = .now
@@ -180,7 +184,9 @@ package final class PhotoImportRunFlow {
     }
 
     package var preparedPhotoIDs: [String] { preparedPhotos.map(\.id) }
-    package func waitForPreparation() async { await flowTask?.value }
+    package func waitForPreparation() async {
+        while let flowTask { await flowTask.value }
+    }
 
     package var liveActivityBatchID: String {
         checkpointURL?.deletingPathExtension().lastPathComponent ?? activityID
@@ -207,6 +213,7 @@ package final class PhotoImportRunFlow {
     }
 
     private func materialize(_ item: PhotoSelectionItem) async throws -> PhotoImportRunPhoto {
+        try Task.checkCancellation()
         if let seeded = seededPhotos[item.id] {
             return PhotoImportRunPhoto(
                 id: item.id, file: seeded.file,
@@ -219,11 +226,14 @@ package final class PhotoImportRunFlow {
                 })
         }
         preparingWaitingReason = PhotoImportConditions.shared.waitingReason(for: policy.current)
-        try await waitForPreparationConditions { reason in
-            await MainActor.run { self.preparingWaitingReason = reason }
+        do {
+            defer { preparingWaitingReason = nil }
+            try await waitForPreparationConditions { reason in
+                await MainActor.run { self.preparingWaitingReason = reason }
+            }
         }
-        preparingWaitingReason = nil
         let file = try await materializePhoto(item)
+        try Task.checkCancellation()
         return PhotoImportRunPhoto(
             id: item.id, file: file,
             provenance: PhotoAnalysisProvenance(
@@ -233,8 +243,9 @@ package final class PhotoImportRunFlow {
     }
 
     package func retryPreparation(_ id: String? = nil) {
-        guard flowTask == nil else { return }
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled else { return }
         let failures = failedPreparationItems.filter { id == nil || $0.id == id }
+        guard !failures.isEmpty else { return }
         step = .preparing(completed: preparedPhotos.count, total: selectedItems.count)
         flowTask = Task { [self] in
             for item in failures {
@@ -252,7 +263,7 @@ package final class PhotoImportRunFlow {
                 }
             }
             flowTask = nil
-            if failedPreparationItems.isEmpty && unavailablePreparationItems.isEmpty {
+            if !Task.isCancelled, failedPreparationItems.isEmpty, unavailablePreparationItems.isEmpty {
                 startPreparedSelection()
             } else {
                 step = .preparationNeedsAttention
@@ -261,7 +272,7 @@ package final class PhotoImportRunFlow {
     }
 
     package func continueWithoutPreparationFailures() {
-        guard canContinuePreparation else { return }
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled, canContinuePreparation else { return }
         startPreparedSelection()
     }
 
@@ -277,7 +288,7 @@ package final class PhotoImportRunFlow {
     package var hasPendingWork: Bool { isBusy || (interrupted && !userCancelled) }
 
     package var isBusy: Bool {
-        if case .preparing = step { return true }
+        if flowTask != nil { return true }
         return step == .running && session.hasActiveWork
     }
 
@@ -322,13 +333,25 @@ package final class PhotoImportRunFlow {
     }
 
     package func retryRecovery() {
-        Task {
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled else { return }
+        flowTask = Task { [self] in
+            var ownsTask = true
+            defer { if ownsTask { flowTask = nil } }
             do {
+                try Task.checkCancellation()
                 if let checkpointURL, FileManager.default.fileExists(atPath: checkpointURL.path) {
                     try recover(from: checkpointURL)
                 } else if let url = selectionCheckpointURL {
-                    try await recoverSelection(from: url)
+                    let archive = try readSelection(from: url)
+                    guard !archive.cancelled else { return }
+                    let restored = await archive.selection()
+                    try Task.checkCancellation()
+                    // Applying the selection can replace recovery with a preparation task.
+                    ownsTask = false
+                    flowTask = nil
+                    applyRecoveredSelection(archive, restored: restored)
                 }
+            } catch is CancellationError {
             } catch {
                 Diagnostics.report(error, context: "photos.import.retryRecovery")
                 noteRecoveryFailure(error)
@@ -336,20 +359,47 @@ package final class PhotoImportRunFlow {
         }
     }
 
+    private func readSelection(from url: URL) throws -> PhotoImportSelectionCheckpoint {
+        try JSONDecoder().decode(PhotoImportSelectionCheckpoint.self, from: Data(contentsOf: url))
+    }
+
     package func recoverSelection(from url: URL) async throws {
-        let archive = try JSONDecoder().decode(
-            PhotoImportSelectionCheckpoint.self, from: Data(contentsOf: url))
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled else { return }
+        let archive = try readSelection(from: url)
         guard !archive.cancelled else { return }
-        notifyWhenReady = archive.notificationsRequested
         let restored = await archive.selection()
-        unavailablePreparationItems = restored.unavailable
+        try Task.checkCancellation()
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled else { return }
+        applyRecoveredSelection(archive, restored: restored)
+    }
+
+    private func applyRecoveredSelection(
+        _ archive: PhotoImportSelectionCheckpoint, restored: PhotoImportSelectionCheckpoint.Recovery
+    ) {
+        notifyWhenReady = archive.notificationsRequested
+        prepareError = nil
+        var available = Dictionary(
+            restored.items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let retainedIDs = Set(
+            preparedPhotos.filter {
+                FileManager.default.fileExists(atPath: $0.file.url.path)
+            }.map(\.id))
+        for item in selectedItems where retainedIDs.contains(item.id) && available[item.id] == nil {
+            available[item.id] = item
+        }
+        unavailablePreparationItems = restored.unavailable.filter { available[$0.id] == nil }
+        let items = archive.entries.compactMap { available[$0.id] }
+        let recoveredIDs = Set(items.map(\.id))
+        preparedPhotos.removeAll { !recoveredIDs.contains($0.id) || !retainedIDs.contains($0.id) }
         selectedRunID = archive.runID
         selectedCreateRun = archive.createRun
-        if restored.items.isEmpty {
+        if items.isEmpty {
+            selectedItems = []
+            failedPreparationItems = []
+            preparationErrors = [:]
             step = .preparationNeedsAttention
             return
         }
-        let items = restored.items
         begin(items: items, runID: archive.runID, createRun: archive.createRun, persistSelection: false) {
             [self] in
             session.start(
@@ -360,7 +410,7 @@ package final class PhotoImportRunFlow {
 
     /// Retries the retained selection; confirmed photos keep their original server identifiers.
     package func retryFailedUploads() {
-        guard !preparedPhotos.isEmpty, flowTask == nil else { return }
+        guard !preparedPhotos.isEmpty, flowTask == nil, !session.hasActiveWork, !userCancelled else { return }
         step = .running
         session.start(
             preparedPhotos, runID: selectedRunID, createRun: selectedCreateRun,
@@ -384,8 +434,11 @@ package final class PhotoImportRunFlow {
         preparationTask?.cancel()
         session.cancel()
         if let url = selectionCheckpointURL {
-            Task {
+            Task { [session] in
                 await preparationTask?.value
+                await session.waitUntilIdle()
+                // Keep the selection and its source files if the run journal could not be read.
+                guard session.phase == .cancelled else { return }
                 let files = url.deletingPathExtension().appendingPathExtension("files")
                 do {
                     if FileManager.default.fileExists(atPath: files.path) {
@@ -404,7 +457,7 @@ package final class PhotoImportRunFlow {
         persistSelection: Bool = true, start: @escaping () -> Void
     ) {
         // A run or checkpoint is only ever made for a nonempty selection.
-        guard flowTask == nil, !items.isEmpty else { return }
+        guard flowTask == nil, !session.hasActiveWork, !userCancelled, !items.isEmpty else { return }
         if persistSelection, let url = selectionCheckpointURL {
             do {
                 _ = try PhotoImportSelectionCheckpoint.prepare(

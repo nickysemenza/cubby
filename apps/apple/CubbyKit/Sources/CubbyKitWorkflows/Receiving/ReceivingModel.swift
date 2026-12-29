@@ -59,8 +59,10 @@ public enum ReceivingAction: Sendable, Hashable {
 public protocol ReceivingService: Sendable {
     func receivingSnapshot(productID: ProductCode) async throws -> ReceivingSnapshot
     func receivingLocations() async throws -> [ReceivingLocation]
-    func receive(expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction)
-        async throws
+    func receive(
+        expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction,
+        idempotencyKey: String
+    ) async throws
 }
 
 /// State behind the receive sheet. Receiving is always explicit (buying never stocks inventory):
@@ -95,7 +97,14 @@ public final class ReceivingModel: Identifiable {
     public var quantityText = ""
     public var unit = ""
 
+    private struct Attempt {
+        let location: LocationCode
+        let action: ReceivingAction
+        let key = UUID().uuidString
+    }
+
     private let service: any ReceivingService
+    private var unconfirmed: Attempt?
 
     public init(expenseID: String, productID: ProductCode, service: any ReceivingService) {
         self.expenseID = expenseID
@@ -121,7 +130,7 @@ public final class ReceivingModel: Identifiable {
     }
 
     private static func quantityString(_ value: Double) -> String {
-        value == value.rounded() ? String(Int(value)) : String(value)
+        Int(exactly: value).map { String($0) } ?? String(value)
     }
 
     public var alreadyCounted: Bool { snapshot?.alreadyCounted ?? false }
@@ -141,40 +150,55 @@ public final class ReceivingModel: Identifiable {
     }
 
     public var canReceive: Bool {
-        guard phase == .loaded, decision == .additionalUnits, !isReceiving, let locationID else {
+        guard phase == .loaded, decision == .additionalUnits, !isReceiving, !didReceive,
+            let locationID, let action = proposedAction
+        else {
             return false
         }
+        guard let unconfirmed else { return true }
+        return unconfirmed.location == locationID && unconfirmed.action == action
+    }
+
+    private var proposedAction: ReceivingAction? {
         switch plan {
-        case .move(_, let from): return from != locationID
-        case .add, .create: return quantity != nil
+        case .move(let entry, let from):
+            return from == locationID ? nil : .move(entry: entry)
+        case .add(let entry, let entryUnit):
+            guard let quantity else { return nil }
+            return .add(entry: entry, amount: ReceivingAmount(value: quantity, unit: entryUnit))
+        case .create:
+            guard let quantity else { return nil }
+            let trimmed = unit.trimmingCharacters(in: .whitespaces)
+            return .create(
+                amount: ReceivingAmount(
+                    value: quantity, unit: trimmed.isEmpty ? (snapshot?.defaultUnit ?? "") : trimmed))
         }
     }
 
     public func receive() async {
-        guard canReceive, let locationID else { return }
-        let action: ReceivingAction
-        switch plan {
-        case .move(let entry, _):
-            action = .move(entry: entry)
-        case .add(let entry, let entryUnit):
-            guard let quantity else { return }
-            action = .add(entry: entry, amount: ReceivingAmount(value: quantity, unit: entryUnit))
-        case .create:
-            guard let quantity else { return }
-            let trimmed = unit.trimmingCharacters(in: .whitespaces)
-            action = .create(
-                amount: ReceivingAmount(
-                    value: quantity, unit: trimmed.isEmpty ? (snapshot?.defaultUnit ?? "") : trimmed))
-        }
+        guard canReceive, let locationID, let action = proposedAction else { return }
+        let attempt = unconfirmed ?? Attempt(location: locationID, action: action)
+        unconfirmed = attempt
         isReceiving = true
         refusal = nil
         defer { isReceiving = false }
         do {
             try await service.receive(
-                expenseID: expenseID, productID: productID, locationID: locationID, action: action)
+                expenseID: expenseID, productID: productID, locationID: attempt.location,
+                action: attempt.action, idempotencyKey: attempt.key)
             didReceive = true
-        } catch {
+            unconfirmed = nil
+        } catch let error as CubbyAPIError
+            where error.detail != nil && (400..<500).contains(error.status)
+            && ![408, 425, 429].contains(error.status)
+            && error.reason != "RUN_OPERATION_OUTCOME_UNCERTAIN"
+            && error.detail?.code != "RUN_OPERATION_OUTCOME_UNCERTAIN"
+        {
+            unconfirmed = nil
             refusal = error.userMessage
+        } catch {
+            refusal =
+                "\(error.userMessage)\nRetry with the same location and amount, or check inventory before starting a new receipt."
         }
     }
 }
@@ -209,13 +233,16 @@ extension CubbyClient: ReceivingService {
     }
 
     public func receivingLocations() async throws -> [ReceivingLocation] {
-        try await locationOptions(page: 1, pageSize: 200).items.map {
+        try await ListPage.collectAll { page, size in
+            try await locationOptions(page: page, pageSize: size)
+        }.map {
             ReceivingLocation(id: $0.id, name: $0.name, path: $0.parentName)
         }
     }
 
     public func receive(
-        expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction
+        expenseID: String, productID: ProductCode, locationID: LocationCode, action: ReceivingAction,
+        idempotencyKey: String
     ) async throws {
         let wire: InventoryReceiveExpenseInputAction
         switch action {
@@ -227,8 +254,9 @@ extension CubbyClient: ReceivingService {
         case .create(let amount):
             wire = .create(.init(amount: .init(value: amount.value, unit: amount.unit)))
         }
-        _ = try await receiveExpense(
-            .init(expenseId: expenseID, expectedProductId: productID, locationId: locationID, action: wire))
+        try await receiveExpense(
+            .init(expenseId: expenseID, expectedProductId: productID, locationId: locationID, action: wire),
+            idempotencyKey: idempotencyKey)
     }
 }
 

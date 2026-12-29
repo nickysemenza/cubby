@@ -284,7 +284,7 @@ type ActorRunRow = {
 async function readActorRunRow(
   db: Database,
   runId: RunId | null,
-  lock?: "share",
+  lock?: "share" | "update",
 ): Promise<ActorRunRow | null> {
   if (!runId) return null;
   const query = getDb(db)
@@ -1441,8 +1441,7 @@ async function attachRetainedSource(
         .update(orderMailAttachment)
         .set({ imageId, updatedAt: new Date() })
         .where(eq(orderMailAttachment.id, attachment.id));
-    }
-    if (imageId)
+    } else if (imageId)
       await getDb(db)
         .insert(entityAttachment)
         .values({
@@ -1704,6 +1703,51 @@ async function lockSettlementEmail(
   return { ownerRun, originalEmail };
 }
 
+function assertResolveMailScope(
+  db: Database,
+  emailId: Parameters<typeof resolveMailScopes>[0],
+  runId: ActorContext["runId"],
+) {
+  if (!moneyLockCoversScopes(db, resolveMailScopes(emailId, runId)))
+    throw new MoneyScopeStaleError();
+}
+
+async function assertSettlementEmailUnchanged(
+  tx: DrizzleTransaction,
+  originalEmail: typeof emailTable.$inferSelect,
+  input: Parameters<typeof settleMail>[1],
+  actor?: ActorContext,
+) {
+  // Exhaustion must never replace a committed result or a member decision.
+  if (
+    input.importRunId &&
+    input.status === "unsettled" &&
+    (originalEmail.status !== "researching" ||
+      originalEmail.checksum !== input.mail.rawChecksum)
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "Only the unchanged researching Email can be resolved unresolved.",
+    );
+  if (
+    !input.mail.id &&
+    (originalEmail.checksum !== input.mail.rawChecksum ||
+      originalEmail.classification !== "unrelated" ||
+      originalEmail.orderMailId !== null)
+  )
+    throw createAppError(
+      "MAIL_EVIDENCE_STALE",
+      "This disposed Email changed; read it again before resolving.",
+    );
+  if (!input.mail.id && actor && !actor.runId)
+    await assertStandaloneMailState(databaseForTransaction(tx), originalEmail, {
+      disposition: { kind: "unrelated" },
+      expected: input.disposedExpected,
+      receiptRunId: input.receiptRunId ?? null,
+      automaticFinancial: false,
+    });
+}
+
 export async function settleMail(
   db: Database,
   input: {
@@ -1717,6 +1761,8 @@ export async function settleMail(
     receiptRunId?: RunId | null;
     /** Route the target outcome to this Run, even when it preserves import membership. */
     memberSessionReceipt?: boolean;
+    /** The current state a direct member reviewed before settling a disposed original. */
+    disposedExpected?: MailResolveInput["expected"];
     /** A replay may repair an unfinished Email but does not replace its completed receipt. */
     replayedImport?: boolean;
     /** A resolution's Evidence wait must name what it proves (`mail_resolve`). */
@@ -1751,27 +1797,7 @@ export async function settleMail(
       identity,
       input.importRunId,
     );
-    // Exhaustion must never replace a committed result or a member decision.
-    if (
-      input.importRunId &&
-      input.status === "unsettled" &&
-      (originalEmail.status !== "researching" ||
-        originalEmail.checksum !== input.mail.rawChecksum)
-    )
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "Only the unchanged researching Email can be resolved unresolved.",
-      );
-    if (
-      !input.mail.id &&
-      (originalEmail.checksum !== input.mail.rawChecksum ||
-        originalEmail.classification !== "unrelated" ||
-        originalEmail.orderMailId !== null)
-    )
-      throw createAppError(
-        "MAIL_EVIDENCE_STALE",
-        "This disposed Email changed; read it again before resolving.",
-      );
+    await assertSettlementEmailUnchanged(tx, originalEmail, input, actor);
     const settled: Partial<typeof emailTable.$inferInsert> = {
       status: input.status,
       updatedAt: new Date(),
@@ -2053,6 +2079,7 @@ async function disposedUnrelatedMail(
         eq(emailTable.checksum, input.checksum),
         eq(emailTable.classification, "unrelated"),
         isNull(emailTable.orderMailId),
+        notDeleted(emailTable),
       ),
     )
     .limit(1);
@@ -2367,9 +2394,7 @@ function shipmentSettlementId(input: MailResolveInput, automatic: boolean) {
 }
 
 /**
- * Submitted packets must land. A resolution refuses when they recorded no
- * Shipment or no observation because intake held them for review, so the Email
- * is never completed while its delivery evidence silently went nowhere.
+ * Submitted packets must land before the Email can be completed.
  */
 function assertShipmentsRecorded(
   packets: readonly { observations: readonly unknown[] }[],
@@ -2380,17 +2405,16 @@ function assertShipmentsRecorded(
     0,
   );
   const landed = recorded.insertedObservations + recorded.repeatedObservations;
+  const held = recorded.unresolvedPackages ?? [];
   if (
     packets.length &&
-    (recorded.shipmentIds.length === 0 || (submitted > 0 && landed === 0))
+    (held.length > 0 || recorded.shipmentIds.length === 0 || landed < submitted)
   ) {
-    const reasons = (recorded.unresolvedPackages ?? [])
-      .map((held) => held.reason)
-      .filter(Boolean);
+    const reasons = held.map((held) => held.reason).filter(Boolean);
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       [
-        "disposition.shipments recorded no Shipment observation; intake held every packet for review, so this Email stays open.",
+        "disposition.shipments could not record all submitted evidence; this Email stays open.",
         reasons.length ? `Held: ${[...new Set(reasons)].join(" ")}` : null,
         "Name the existing Shipment with shipmentId when the order match is unambiguous, drop the conflicting carrierName/carrierId, or resolve without shipments and leave the packet to Shipment review.",
       ]
@@ -2750,13 +2774,14 @@ async function readNamedWait(
   if (mail?.rawChecksum !== checksum) return waitingOn;
   const { orderKeys, trackingKeys } = await readEmailMailKeys(db, mail);
   const { text, truncated } = readCompleteMail(mail.content);
-  return truncated ||
-    orderKeys.length ||
-    printsOrderNumber(
-      waitingOn.orderId,
-      `${mail.subject ?? ""}\n${text}`,
-      trackingKeys,
-    )
+  const requested = normalizeOrderKey(waitingOn.orderId);
+  return orderKeys.some((key) => normalizeOrderKey(key) === requested) ||
+    (!truncated &&
+      printsOrderNumber(
+        waitingOn.orderId,
+        `${mail.subject ?? ""}\n${text}`,
+        trackingKeys,
+      ))
     ? waitingOn
     : null;
 }
@@ -2821,6 +2846,7 @@ async function startNoticeOrder(
     actor: ActorContext;
   },
 ): Promise<ShortcodeFor<"purchase"> | null> {
+  let joiningPackages = false;
   try {
     return await withTransaction(db, async (tx) => {
       const purchaseId = await bookUnconfirmedOrder(tx, input);
@@ -2845,6 +2871,7 @@ async function startNoticeOrder(
         undefined,
         { revision: MAIL_IMPORT_RULE_REVISION, link: input.link },
       );
+      joiningPackages = true;
       await joinStartedOrderPackages(database, {
         emailId: parseEntityId("email", input.link.mail.emailId),
         checksum,
@@ -2855,7 +2882,12 @@ async function startNoticeOrder(
     });
   } catch (error) {
     // SILENT: a refused link or package rolls back the empty Purchase; the Email stays open.
-    if (error instanceof AppError) return null;
+    if (
+      error instanceof AppError &&
+      (error.reason === "MAIL_REQUEST_REFUSED" ||
+        (joiningPackages && error.reason === "CONSTRAINT_VIOLATION"))
+    )
+      return null;
     throw error;
   }
 }
@@ -3179,13 +3211,7 @@ export async function resolveMail(
         parties,
       });
       if (disposed) {
-        if (
-          !moneyLockCoversScopes(
-            tdb,
-            resolveMailScopes(disposed.emailId, actor.runId),
-          )
-        )
-          throw new MoneyScopeStaleError();
+        assertResolveMailScope(tdb, disposed.emailId, actor.runId);
         await assertNoMemberDistinctForStandaloneCompletion(tdb, disposed);
         // A model's disposed negative is not yet the member's reviewed decision.
         if (!actor.runId)
@@ -3198,6 +3224,7 @@ export async function resolveMail(
               status: "completed",
               classification: "unrelated",
               detail: `unrelated: ${disposition.reason}`,
+              disposedExpected: input.expected,
             },
             actor,
           );
@@ -3208,6 +3235,13 @@ export async function resolveMail(
         };
       }
     }
+    const admittingRunId = admissions.length
+      ? validateMailImportRunRow(lockedActorRun ?? null)
+      : null;
+    if (admittingRunId)
+      await applyMailSourceAdmissions(tdb, admittingRunId, admissions, {
+        requireAttribution: false,
+      });
     const { mail, importRunId } = await ownedMail(
       tdb,
       input,
@@ -3221,10 +3255,7 @@ export async function resolveMail(
         preloadedMail: linkedPreparation?.mail ?? preloadedShipmentMail,
       },
     );
-    if (
-      !moneyLockCoversScopes(tdb, resolveMailScopes(mail.emailId, actor.runId))
-    )
-      throw new MoneyScopeStaleError();
+    assertResolveMailScope(tdb, mail.emailId, actor.runId);
     if (mail.rawChecksum !== input.checksum)
       throw createAppError(
         "MAIL_EVIDENCE_STALE",
@@ -3232,10 +3263,6 @@ export async function resolveMail(
       );
     if (disposition.kind === "unrelated")
       await assertNoMemberDistinctForStandaloneCompletion(tdb, mail);
-    if (importRunId && admissions.length)
-      await applyMailSourceAdmissions(tdb, importRunId, admissions, {
-        requireAttribution: false,
-      });
     const history =
       disposition.kind === "linked"
         ? null
@@ -3552,7 +3579,11 @@ export async function resolveMail(
   const runResolve = async (tdb: Database) => {
     await checkPiWriteScope(tdb);
     const lockedActorRun = actor.runId
-      ? await readActorRunRow(tdb, actor.runId, "share")
+      ? await readActorRunRow(
+          tdb,
+          actor.runId,
+          admissions.some(({ supporting }) => supporting) ? "update" : "share",
+        )
       : undefined;
     const receipt = execution
       ? actor.runId
@@ -3635,8 +3666,8 @@ export async function resolveMail(
   let disposalMs = 0;
   let associationsMs = 0;
   const [, financialAssociations] = await Promise.all([
-    disposition.kind === "unrelated"
-      ? (async () => {
+    disposition.kind === "unrelated" && "id" in written.mail
+      ? (async (original: Pick<RetainedMail, "id" | "rawChecksum">) => {
           const disposalStart = Date.now();
           await clearUnrelatedOriginal(
             db,
@@ -3644,11 +3675,15 @@ export async function resolveMail(
               ledgerPartyId: written.mail.ledgerPartyId,
               mailboxId: written.mail.mailboxId,
               messageId: written.mail.messageId,
+              expectedOriginal: {
+                orderMailId: original.id,
+                checksum: original.rawChecksum,
+              },
             },
             storage,
           );
           disposalMs = Date.now() - disposalStart;
-        })()
+        })(written.mail)
       : Promise.resolve(),
     (async () => {
       const associationsStart = Date.now();
@@ -3776,6 +3811,20 @@ async function assertStandaloneResolvable(
       "MAIL_EVIDENCE_STALE",
       "Discovery no longer owns this pending evidence.",
     );
+  await assertStandaloneMailState(db, message, input);
+}
+
+async function assertStandaloneMailState(
+  db: Database,
+  message: typeof emailTable.$inferSelect,
+  input: {
+    disposition: Pick<MailResolveInput["disposition"], "kind">;
+    expected: MailResolveInput["expected"];
+    receiptRunId: RunId | null;
+    automaticFinancial: boolean;
+    reopenedAgentLink?: boolean;
+  },
+) {
   const current = await readMailState(db, parseEntityId("email", message.id));
   if (
     input.expected &&

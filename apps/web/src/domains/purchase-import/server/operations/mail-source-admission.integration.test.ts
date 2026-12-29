@@ -32,6 +32,7 @@ import {
 import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { testUserId } from "@cubby/schemas/testing";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq } from "drizzle-orm";
 import { appendDecisionFixtures } from "tooling/test/decision-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
@@ -55,6 +56,7 @@ import {
   vendorAccount,
 } from "~/server/db/schema";
 
+import type { ReceiptRepairHandoff } from "../repo/receipt-repair-handoff";
 import { commitPurchaseImport, preparePurchaseImport } from "./import-orders";
 import { readMail, resolveMail } from "./mail-tool";
 import {
@@ -63,6 +65,7 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "./order-import.fixtures";
+import { numberlessReceiptPurchase } from "./receipt-repair-order";
 
 const mailboxId = "synthetic-admission-mailbox";
 
@@ -815,6 +818,157 @@ describe("Mail import source admission", () => {
       runId: holder.id,
       status: "researching",
     });
+  });
+
+  it.each(["stated", "incurred"] as const)(
+    "refuses to reuse a thread Purchase whose %s total differs from a numberless receipt",
+    async (basis) => {
+      const { party, vendor } = await world();
+      const threadId = "synthetic-numberless-thread";
+      const notice = await retain(
+        party.id,
+        "numberless-anchor",
+        "Order SYN-71 shipped",
+        { threadId },
+      );
+      const original = await retain(
+        party.id,
+        "numberless-receipt",
+        "Synthetic kettle USD 24.00\nShipping USD 2.00\nTotal USD 26.00",
+        { threadId },
+      );
+      const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+        vendorId: vendor.id,
+        orderId: "SYN-71",
+        purchaserOverrideId: party.id,
+        date: "2026-09-20",
+        statedTotal: basis === "stated" ? 2500n : null,
+      });
+      await createPurchaseEventRecord(ctx.db, "expense", {
+        purchaseId: target.id,
+        name: "Synthetic kettle",
+        cost: 2400n,
+        future: false,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+        economicRole: "vendor",
+        date: "2026-09-20",
+      });
+      await resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: notice.messageId,
+          checksum: notice.rawChecksum,
+          disposition: {
+            kind: "linked",
+            purchaseIds: [target.shortcode],
+            event: "shipped",
+          },
+        },
+        ctx.actor,
+      );
+      const repair = fromPartial<ReceiptRepairHandoff>({
+        scope: {},
+        member: { userId: ctx.actor.userId, ledgerPartyId: party.id },
+        purchaserPartyId: party.id,
+      });
+      const receipt = {
+        ...candidate("SYN-71", 26),
+        orderId: null,
+        lines: [
+          ...candidate("SYN-71").lines,
+          { title: "Shipping", amount: 2, lineKind: "shipping" as const },
+        ],
+      };
+      await expect(
+        numberlessReceiptPurchase(ctx.db, repair, vendor.id, original, receipt),
+      ).rejects.toThrow(/may already hold this receipt/);
+    },
+  );
+
+  it("reuses one preparation when concurrent envelopes submit the same item", async () => {
+    const { party, vendor } = await world();
+    const source = await retain(
+      party.id,
+      "concurrent-prepare",
+      "Order SYN-71: Synthetic kettle USD 24.00",
+    );
+    const { id, actor } = await mailRun(party, [source], "foreground");
+    const request = prepareInput(
+      id,
+      "concurrent",
+      vendor.shortcode,
+      source,
+      "SYN-71",
+    );
+    const prepare = (operationId: string) =>
+      preparePurchaseImport(
+        ctx.db,
+        {
+          ...request,
+          _runExecution: { ...request._runExecution, operationId },
+        },
+        actor,
+        decisions({ attribution: "recipient" }),
+      );
+    const [first, second] = await Promise.all([
+      prepare("prepare:concurrent-one"),
+      prepare("prepare:concurrent-two"),
+    ]);
+    expect(second).toEqual(first);
+    expect(await getDb(ctx.db).select().from(importPreparedOrder)).toHaveLength(
+      1,
+    );
+  });
+
+  it("admits the supporting original before writing its verified Purchase link", async () => {
+    const { party, vendor } = await world();
+    const notice = await retain(
+      party.id,
+      "notice-for-link",
+      "Delivery for tracking TRK-12",
+    );
+    const bridge = await retain(
+      party.id,
+      "bridge-for-link",
+      "Order SYN-12 shipped with tracking TRK-12",
+    );
+    const original = await retain(
+      party.id,
+      "original-for-link",
+      "Order SYN-12 confirmed: Synthetic kettle USD 24.00",
+    );
+    const target = await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      orderId: "SYN-12",
+    });
+    const { id, actor } = await mailRun(party, [notice], "discovery");
+    await expect(
+      resolveMail(
+        ctx.db,
+        {
+          mailboxId,
+          messageId: original.messageId,
+          checksum: original.rawChecksum,
+          disposition: {
+            kind: "linked",
+            purchaseIds: [target.shortcode],
+            event: "confirmation",
+            via: [{ mailboxId, messageId: bridge.messageId }],
+          },
+        },
+        actor,
+        undefined,
+        sharedIdentifierDecisions(),
+      ),
+    ).resolves.toMatchObject({
+      status: "completed",
+      purchaseIds: [target.shortcode],
+    });
+    expect(await rosterOf(id)).toEqual([notice.id, bridge.id, original.id]);
   });
 
   it("admits an order traced from a carrier notice through the shipping Email naming both identifiers", async () => {

@@ -134,9 +134,16 @@ async function learnFromProof(
     row.orderEmailSenders.some((value) => senderAddress(value) === address)
   )
     return false;
-  // Recheck after acquiring the row lock so a concurrent member decision wins.
+  // Recheck both ownership and the positive evidence after acquiring the lock.
   const [current] = await readSenderAttributions(db, [address]);
-  if (!current || current.state !== "unmapped") return false;
+  if (
+    !current ||
+    current.state !== "unmapped" ||
+    current.evidenceCount === 0 ||
+    current.evidence[0]?.vendorId !== row.shortcode ||
+    current.evidence.some((item) => item.vendorId !== row.shortcode)
+  )
+    return false;
   const senders = [...new Set([...row.orderEmailSenders, address])];
   await client
     .update(vendor)

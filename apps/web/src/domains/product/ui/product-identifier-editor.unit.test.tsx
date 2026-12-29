@@ -42,6 +42,18 @@ await ensureEntityWebPlugin("product");
 const UPC = "012345678905";
 const GTIN = "00012345678905";
 const OTHER_GTIN = "00036000291452";
+const providerMatch = {
+  upc: UPC,
+  name: "Provider bracket",
+  manufacturer: null,
+  brand: null,
+  category: null,
+  description: null,
+  priceDollars: 4,
+  imageUrl: null,
+  source: "manual",
+  cached: true,
+};
 const saved = [
   { source: "gtin", kind: "gtin_14", externalId: GTIN, isPrimary: true },
   { source: "gtin", kind: "gtin_14", externalId: OTHER_GTIN, isPrimary: false },
@@ -296,18 +308,7 @@ describe("ProductIdentifierEditor", () => {
 
   it("fills only blank fields from a lookup and keeps the barcode when it fails", async () => {
     const onSubmit = vi.fn();
-    lookup.mockResolvedValueOnce({
-      upc: UPC,
-      name: "Provider bracket",
-      manufacturer: null,
-      brand: null,
-      category: null,
-      description: null,
-      priceDollars: 4,
-      imageUrl: null,
-      source: "manual",
-      cached: true,
-    });
+    lookup.mockResolvedValueOnce(providerMatch);
     mount({ values: { name: "My bracket", price: null }, onSubmit });
     fireEvent.click(button(`Lookup GTIN ${GTIN}`));
     expect(await screen.findByText(/Filled price\./u)).toBeVisible();
@@ -322,6 +323,48 @@ describe("ProductIdentifierEditor", () => {
     expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
       name: "My bracket",
       price: 4,
+    });
+  });
+
+  it("discards a lookup after the entry changes and clears the next result on edit", async () => {
+    const first = Promise.withResolvers<OperationWireValue>();
+    lookup.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      ...providerMatch,
+      upc: "036000291452",
+      name: "Current bracket",
+    });
+    mount({ creating: true });
+    const lookupButton = () =>
+      within(barcodes()).getByRole("button", { name: "Lookup" });
+    fireEvent.change(entry(), { target: { value: UPC } });
+    fireEvent.click(lookupButton());
+    fireEvent.change(entry(), { target: { value: "036000291452" } });
+    await act(async () => first.resolve(providerMatch));
+    expect(screen.queryByText(/Provider bracket/u)).toBeNull();
+
+    fireEvent.click(lookupButton());
+    expect(await screen.findByText(/Current bracket/u)).toBeVisible();
+    fireEvent.change(entry(), { target: { value: UPC } });
+    fireEvent.change(entry(), { target: { value: "036000291452" } });
+    expect(screen.queryByText(/Current bracket/u)).toBeNull();
+  });
+
+  it("keeps a removed barcode's pending lookup out of the saved draft", async () => {
+    const response = Promise.withResolvers<OperationWireValue>();
+    lookup.mockReturnValueOnce(response.promise);
+    const onSubmit = vi.fn();
+    mount({ values: { name: "", price: null }, onSubmit });
+    fireEvent.click(button(`Lookup GTIN ${GTIN}`));
+    fireEvent.click(button(`Remove GTIN ${GTIN}`));
+    // Restoring the same row must not revive its canceled request.
+    fireEvent.click(button(`Undo removing GTIN ${GTIN}`));
+    await act(async () => response.resolve(providerMatch));
+    expect(screen.queryByText(/Provider bracket/u)).toBeNull();
+    fireEvent.click(button("Save"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalled());
+    expect(onSubmit.mock.calls[0]?.[0]).toMatchObject({
+      name: "",
+      price: null,
     });
   });
 });

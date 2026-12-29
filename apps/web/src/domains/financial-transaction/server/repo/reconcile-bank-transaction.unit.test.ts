@@ -1508,8 +1508,15 @@ describe("BankReconcilePageCache", () => {
     const refund = transaction(101, {
       merchant: "  Pinecone   COFFEE ",
       kind: "refund",
+      proofTier: "proven",
       amount: -2450n,
     });
+    const inferredRefund = { ...refund, proofTier: "inferred" as const };
+    syncPageCacheCreated(cache, book(owner, inferredRefund), inferredRefund);
+    expect(
+      merchantHistoryKind(cache.merchantHistory.get("pinecone coffee")!, -1n),
+    ).toBeNull();
+
     syncPageCacheCreated(cache, book(owner, refund), refund);
     expect(
       merchantHistoryKind(cache.merchantHistory.get("pinecone coffee")!, -1n),

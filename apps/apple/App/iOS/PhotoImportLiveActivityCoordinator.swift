@@ -28,6 +28,9 @@ final class PhotoImportLiveActivityCoordinator {
     private var foreground = false
     private var loop: Task<Void, Never>?
     private var observing = false
+    private var dirty = false
+    private var session: Int?
+    private static let ownerKey = "photoRunActivityOwner"
     private var importStartBackoff = LiveActivityRequestPolicy.Backoff()
 
     func start(model: AppModel, foreground: Bool) {
@@ -48,6 +51,7 @@ final class PhotoImportLiveActivityCoordinator {
     private func armObservation() {
         withObservationTracking {
             _ = model?.phase
+            _ = model?.sessionGeneration
             _ = model?.photoImportFlows
             for flow in model?.latestPhotoImportFlows ?? [] {
                 _ = flow.isBusy
@@ -65,42 +69,67 @@ final class PhotoImportLiveActivityCoordinator {
     }
 
     private func ensureLoop() {
+        dirty = true
         guard loop == nil else { return }
         loop = Task { [weak self] in
             guard let self else { return }
-            repeat {
+            while !Task.isCancelled {
+                dirty = false
                 await reconcile()
-                guard !Task.isCancelled else { break }
+                if dirty { continue }
                 guard model?.phase == .signedIn else { break }
                 let hasLiveActivity = await !Self.activePhotoRunIDs().isEmpty
-                let hasImports = model?.hasPendingPhotoImports ?? false
-                if !hasLiveActivity && !hasImports { break }
-                try? await Task.sleep(for: .seconds(5))
-            } while !Task.isCancelled
+                if dirty { continue }
+                guard hasLiveActivity || model?.hasPendingPhotoImports == true else { break }
+                do { try await Task.sleep(for: .seconds(5)) } catch { break }
+            }
             loop = nil
         }
     }
 
-    private func reconcile() async {
-        guard let model, model.phase != .restoring else { return }
-        await reconcileImports(model: model, foreground: foreground)
+    private func clearActivities() async {
+        for task in tokenTasks.values { task.cancel() }
+        tokenTasks.removeAll()
+        trackedActivities.removeAll()
+        lastStates.removeAll()
+        startedBatches.removeAll()
+        activityBatches.removeAll()
+        UserDefaults.standard.removeObject(forKey: Self.ownerKey)
+        UserDefaults.standard.removeObject(forKey: "photoRunActivityBatches")
+        await PhotoRunActivityAttributes.endAll()
     }
 
-    private func reconcileImports(model: AppModel, foreground: Bool) async {
-        guard model.phase == .signedIn else {
-            for task in tokenTasks.values { task.cancel() }
-            tokenTasks.removeAll()
-            trackedActivities.removeAll()
-            lastStates.removeAll()
-            startedBatches.removeAll()
-            activityBatches.removeAll()
-            UserDefaults.standard.removeObject(forKey: "photoRunActivityBatches")
-            await PhotoRunActivityAttributes.endAll()
-            return
+    private func reconcile() async {
+        guard let model else { return }
+        let generation = model.sessionGeneration
+        if session == nil, model.phase == .restoring { return }
+        if session != generation {
+            let previous = session
+            session = generation
+            let owner = "\(model.baseURL.absoluteString)|\(model.workOwner.draftNamespace)"
+            if previous != nil || model.phase != .signedIn
+                || UserDefaults.standard.string(forKey: Self.ownerKey) != owner
+            {
+                await clearActivities()
+            }
+            guard model.sessionGeneration == generation, model.phase == .signedIn else { return }
         }
+        guard model.phase == .signedIn else { return }
+        let isCurrent: @MainActor @Sendable () -> Bool = { [weak model] in
+            guard let model else { return false }
+            return model.sessionGeneration == generation && model.phase == .signedIn
+        }
+        await reconcileImports(model: model, foreground: foreground, isCurrent: isCurrent)
+    }
+
+    private func reconcileImports(
+        model: AppModel, foreground: Bool, isCurrent: @escaping @MainActor @Sendable () -> Bool
+    ) async {
+        let client = model.client
         let flows = model.latestPhotoImportFlows
         defer { UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches") }
         var active = await Self.activePhotoRunActivities()
+        guard isCurrent() else { return }
         for (runID, id) in trackedActivities {
             if !active.contains(where: { $0.id == id }) {
                 tokenTasks.removeValue(forKey: runID)?.cancel()
@@ -111,6 +140,7 @@ final class PhotoImportLiveActivityCoordinator {
         }
         if foreground {
             for activity in active {
+                guard isCurrent() else { return }
                 let runID = activity.runID
                 if let latest = flows.first(where: { $0.session.runID == runID }),
                     activityBatches[activity.id] != latest.liveActivityBatchID
@@ -124,7 +154,8 @@ final class PhotoImportLiveActivityCoordinator {
                     })
                 else { continue }
                 do {
-                    let lifecycle = try await model.client.photoRunReview(.init(runId: runID)).lifecycle
+                    let lifecycle = try await client.photoRunReview(.init(runId: runID)).lifecycle
+                    guard isCurrent() else { return }
                     let phase = lifecycle.phase
                     let title =
                         switch phase {
@@ -141,7 +172,9 @@ final class PhotoImportLiveActivityCoordinator {
                         completed: lifecycle.describedImageCount, total: lifecycle.finalizedImageCount,
                         needsAttention: phase == .needsAttention)
                     if state.shouldEnd {
-                        await end(activityID: activity.id, runID: runID, state: state, client: model.client)
+                        await end(
+                            activityID: activity.id, runID: runID, state: state,
+                            client: client, isCurrent: isCurrent)
                     } else if lastStates[runID] != state {
                         await PhotoRunActivityAttributes.update(activity.id, state: state)
                         lastStates[runID] = state
@@ -151,6 +184,7 @@ final class PhotoImportLiveActivityCoordinator {
             active = await Self.activePhotoRunActivities()
         }
         for flow in flows {
+            guard isCurrent() else { return }
             guard let runID = flow.session.runID else { continue }
             let batchID = flow.liveActivityBatchID
             let ownedActivityIDs = Set(activityBatches.filter { $0.value == batchID }.map(\.key))
@@ -165,7 +199,9 @@ final class PhotoImportLiveActivityCoordinator {
                     needsAttention: flow.needsAttention)
                 for activity in active
                 where activity.runID == runID && ownedActivityIDs.contains(activity.id) {
-                    await end(activityID: activity.id, runID: runID, state: state, client: model.client)
+                    await end(
+                        activityID: activity.id, runID: runID, state: state,
+                        client: client, isCurrent: isCurrent)
                     // Only an explicit retry may create another Activity for this failed batch.
                     startedBatches.remove(batchID)
                 }
@@ -183,9 +219,11 @@ final class PhotoImportLiveActivityCoordinator {
             // An active prior batch can still receive its late APNs end. Give this batch
             // a distinct Activity/token and never let a retained older flow update it.
             let allForRun = await Self.allPhotoRunActivities(for: runID)
+            guard isCurrent() else { return }
             for previous in allForRun
             where activityBatches[previous.id] != flow.liveActivityBatchID {
                 await PhotoRunActivityAttributes.end(previous.id)
+                guard isCurrent() else { return }
                 tokenTasks.removeValue(forKey: runID)?.cancel()
                 trackedActivities.removeValue(forKey: runID)
                 lastStates.removeValue(forKey: runID)
@@ -206,6 +244,10 @@ final class PhotoImportLiveActivityCoordinator {
                 else { continue }
                 switch await Self.startPhotoRunActivity(runID: runID, state: state) {
                 case .started(let newID):
+                    guard isCurrent() else {
+                        await PhotoRunActivityAttributes.end(newID)
+                        return
+                    }
                     importStartBackoff.succeeded()
                     activityID = newID
                     active.append((id: newID, runID: runID))
@@ -226,15 +268,18 @@ final class PhotoImportLiveActivityCoordinator {
                     continue
                 }
             }
+            guard isCurrent() else { return }
             startedBatches.insert(flow.liveActivityBatchID)
             trackedActivities[runID] = activityID
             activityBatches[activityID] = flow.liveActivityBatchID
             UserDefaults.standard.set(activityBatches, forKey: "photoRunActivityBatches")
+            UserDefaults.standard.set(
+                "\(model.baseURL.absoluteString)|\(model.workOwner.draftNamespace)", forKey: Self.ownerKey)
             lastStates[runID] = state
             if tokenTasks[runID] == nil {
-                let client = model.client
                 tokenTasks[runID] = Task {
-                    await Self.observePhotoRunPushTokens(activityID: activityID, runID: runID, client: client)
+                    await Self.observePhotoRunPushTokens(
+                        activityID: activityID, runID: runID, client: client, isCurrent: isCurrent)
                 }
             }
         }
@@ -242,7 +287,8 @@ final class PhotoImportLiveActivityCoordinator {
 
     private func end(
         activityID: String, runID: String,
-        state: PhotoRunActivityAttributes.ContentState, client: CubbyClient
+        state: PhotoRunActivityAttributes.ContentState, client: CubbyClient,
+        isCurrent: @MainActor @Sendable () -> Bool
     ) async {
         tokenTasks.removeValue(forKey: runID)?.cancel()
         trackedActivities.removeValue(forKey: runID)
@@ -250,6 +296,7 @@ final class PhotoImportLiveActivityCoordinator {
         activityBatches.removeValue(forKey: activityID)
         await PhotoRunActivityAttributes.end(
             activityID, state: state, until: state.dismissalDate(at: .now))
+        guard isCurrent() else { return }
         do { _ = try await client.endPhotoRunLiveActivity(.init(runId: runID)) } catch {
             Diagnostics.report(error, context: "photos.import.liveActivity.end")
         }
@@ -290,7 +337,8 @@ final class PhotoImportLiveActivityCoordinator {
     }
 
     @concurrent private static func observePhotoRunPushTokens(
-        activityID: String, runID: String, client: CubbyClient
+        activityID: String, runID: String, client: CubbyClient,
+        isCurrent: @MainActor @Sendable () -> Bool
     ) async {
         guard
             let activity = Activity<PhotoRunActivityAttributes>.activities.first(where: {
@@ -298,7 +346,7 @@ final class PhotoImportLiveActivityCoordinator {
             })
         else { return }
         for await token in activity.pushTokenUpdates {
-            guard !Task.isCancelled else { break }
+            guard !Task.isCancelled, await isCurrent() else { break }
             do {
                 var input = PhotoRunLiveActivityRegisterInput(
                     runId: runID, pushToken: token.map { String(format: "%02x", $0) }.joined(),

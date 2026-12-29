@@ -1491,6 +1491,7 @@ export function useEntityList<
       const records = await loadSelectionRecords({
         ids,
         filters: effectiveBuildFilters(tableState),
+        resultMembership,
         queryOptions,
         signal: controller.signal,
       });
@@ -1502,7 +1503,14 @@ export function useEntityList<
         constructCubbyRow<TData>(table, record.id, record, index),
       );
     },
-    [selectionScope, effectiveBuildFilters, tableState, queryOptions, table],
+    [
+      selectionScope,
+      effectiveBuildFilters,
+      tableState,
+      resultMembership,
+      queryOptions,
+      table,
+    ],
   );
 
   const bulkActionBar = presentationState.listBulkActions.config ? (

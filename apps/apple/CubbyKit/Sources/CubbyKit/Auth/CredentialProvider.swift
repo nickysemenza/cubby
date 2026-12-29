@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 
 /// The single owner of "which credential goes on the next request" for one base URL.
 ///
@@ -9,6 +10,8 @@ public actor CredentialProvider {
     public let host: String
     private let store: any SessionTokenStore
     private var cached: CubbyAuthState??
+    private var hasUnpersistedState = false
+    private static let logger = Logger(subsystem: "Cubby", category: "CredentialProvider")
     private var revision = 0
     /// Counts sign-ins and clears. A rotated bearer is still the same login, unlike `revision`.
     private var login = 0
@@ -72,10 +75,19 @@ public actor CredentialProvider {
     }
 
     func currentState() -> CubbyAuthState? {
-        if let cached { return cached }
-        let loaded = try? store.loadState(for: host)
-        cached = .some(loaded)
-        return loaded
+        if let cached {
+            if hasUnpersistedState { retryPersistence() }
+            return cached
+        }
+        do {
+            let loaded = try store.loadState(for: host)
+            cached = .some(loaded)
+            return loaded
+        } catch {
+            // Temporary store failures (such as a locked Keychain) must not cache signed-out.
+            Self.logger.error("Could not read the local credential store")
+            return nil
+        }
     }
 
     public func requestState() -> RequestState {
@@ -92,6 +104,7 @@ public actor CredentialProvider {
         let state = CubbyAuthState(credential: credential)
         try store.saveState(state, for: host)
         cached = .some(state)
+        hasUnpersistedState = false
         revision += 1
         login += 1
     }
@@ -114,6 +127,7 @@ public actor CredentialProvider {
         )
         try store.saveState(state, for: host)
         cached = .some(state)
+        hasUnpersistedState = false
         revision += 1
         login += 1
         return true
@@ -133,7 +147,8 @@ public actor CredentialProvider {
         if status == 401 {
             // A signed-out request's 401 ends no login, and must not supersede a sign-in in flight.
             guard request.credential != nil else { return }
-            clearCurrentState()
+            endCurrentLogin()
+            retryPersistence()
             expired.yield(revision)
             return
         }
@@ -152,22 +167,25 @@ public actor CredentialProvider {
             to: &state
         )
         guard state != previous else { return }
-        try? store.saveState(state, for: host)
         cached = .some(state)
+        hasUnpersistedState = true
         if state.credential != previous.credential { revision += 1 }
+        retryPersistence()
     }
 
     /// Sign-out owns its explicit clear, but only for the request's account.
-    func invalidate(for request: RequestState) {
-        guard isCurrent(request) else { return }
-        clearCurrentState()
+    func invalidate(for request: RequestState) throws {
+        guard isSameLogin(as: request) else { return }
+        endCurrentLogin()
+        try persistCachedState()
     }
 
     /// Ends the login read at `revision` after a refusal seen outside the operation transport, such
     /// as a hosted page. Does nothing once the login has changed.
     public func expire(revision: Int) {
         guard self.revision == revision, currentState() != nil else { return }
-        clearCurrentState()
+        endCurrentLogin()
+        retryPersistence()
         expired.yield(self.revision)
     }
 
@@ -177,22 +195,45 @@ public actor CredentialProvider {
     }
 
     /// Keeps the account a session read named, if that login is still signed in.
-    func recordAccount(_ id: String, for request: RequestState) {
-        guard isSameLogin(as: request), var state = currentState(), state.accountID != id else { return }
-        state.accountID = id
-        try? store.saveState(state, for: host)
-        cached = .some(state)
+    func recordAccount(_ id: String, for request: RequestState) throws {
+        guard isSameLogin(as: request), var state = currentState() else { return }
+        if state.accountID != id {
+            state.accountID = id
+            cached = .some(state)
+            hasUnpersistedState = true
+        }
+        try persistCachedState()
     }
 
     private func isCurrent(_ request: RequestState) -> Bool {
         revision == request.revision && currentState()?.credential == request.credential
     }
 
-    private func clearCurrentState() {
-        try? store.clear(for: host)
+    private func endCurrentLogin() {
         cached = .some(nil)
+        hasUnpersistedState = true
         revision += 1
         login += 1
+    }
+
+    private func persistCachedState() throws {
+        guard hasUnpersistedState, let cached else { return }
+        if let cached {
+            try store.saveState(cached, for: host)
+        } else {
+            try store.clear(for: host)
+        }
+        hasUnpersistedState = false
+    }
+
+    private func retryPersistence() {
+        do {
+            try persistCachedState()
+        } catch {
+            // A request may already have succeeded. Keep using the current login and retry the
+            // local write independently, without asking callers to replay the server operation.
+            Self.logger.error("Could not persist a local credential change")
+        }
     }
 
     private static func applySessionDataCookies(
@@ -235,7 +276,8 @@ public actor CredentialProvider {
     }
 
     public func invalidate() {
-        clearCurrentState()
+        endCurrentLogin()
+        retryPersistence()
     }
 }
 

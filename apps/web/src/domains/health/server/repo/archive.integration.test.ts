@@ -12,12 +12,19 @@ import {
 } from "@cubby/schemas/external-id";
 import { buildNutrition, withMacros } from "@cubby/schemas/nutrition";
 import { testUserId } from "@cubby/schemas/testing";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, it, expect, vi } from "vite-plus/test";
 
+import {
+  createPostgresCoachingRepository,
+  markCoachingReplayDirtyForTables,
+} from "~/domains/coaching/server/repo/coaching";
 import { getDiaryDayStamps } from "~/domains/coaching/server/repo/diary-evidence";
-import { createDefaultCoachingService } from "~/domains/coaching/server/service/coaching.service";
+import {
+  createCoachingService,
+  createDefaultCoachingService,
+} from "~/domains/coaching/server/service/coaching.service";
 import { registerDeviceInstall } from "~/domains/device/server/repo/device-participation";
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
@@ -39,6 +46,7 @@ import { repositoryTransaction } from "~/server/db/repository-access.boundary";
 import {
   coachingDailyState,
   coachingDiaryDay,
+  coachingReplayState,
   healthOrigin,
   healthReading,
   healthReadingPart,
@@ -469,6 +477,88 @@ describe("Health archive", () => {
     expect(await cached()).toEqual([]);
   }, 30000);
 
+  it("rejects a check-in whose proposal read Health evidence before erase", async () => {
+    const { phone, owner, batch } = await setup();
+    await uploadHealth(phone, batch);
+    const now = () => householdDateTime("2026-01-02");
+    const actor = phone.actorContext;
+    const defaultService = createDefaultCoachingService(
+      ctx.db,
+      phone.usdaClient,
+      { now },
+    );
+    await defaultService.saveProgram(
+      actor,
+      saveCoachingProgramInputSchema.parse({
+        goalKind: "maintain",
+        weeklyRatePct: 0,
+        proteinTargetValue: 1.6,
+        manualTargetKcal: 2100,
+        coachingMode: "manual",
+        effectiveFrom: "2026-01-01",
+        checkInWeekday: 5,
+      }),
+    );
+    const repo = createPostgresCoachingRepository(ctx.db);
+    const upsert = vi
+      .spyOn(repo, "upsertCheckIn")
+      .mockImplementationOnce(async (input, revision) => {
+        expect(input.proposal.trendWeightKg).toBe(71);
+        await disconnectHealth(phone, true);
+        return createPostgresCoachingRepository(ctx.db).upsertCheckIn(
+          input,
+          revision,
+        );
+      });
+    const service = createCoachingService({
+      repo,
+      now,
+      isHealthConnected: async () => true,
+      requireHealthAccess: async () => {},
+      getHealthWeights: (memberId, from, to) =>
+        getHealthWeights(ctx.db, memberId, from, to),
+      getNutritionRange: async () => new Map(),
+    });
+    await expect(
+      service.decideCheckIn(actor, {
+        checkInDate: "2026-01-02",
+        decision: "accept",
+      }),
+    ).rejects.toThrow("Health evidence changed");
+    expect(upsert).toHaveBeenCalledOnce();
+    expect(await repo.listCheckIns(owner.id)).toEqual([]);
+  });
+
+  it("invalidates every replay when one of several food entry IDs cannot resolve", async () => {
+    const { owner } = await setup();
+    const { entry } = await seedDiary(owner.id);
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic second member",
+      kind: "member",
+    });
+    await getDb(ctx.db)
+      .insert(coachingReplayState)
+      .values(
+        [owner.id, other.id].map((memberId) => ({
+          memberId,
+          algorithmVersion: "fixture",
+        })),
+      );
+    await markCoachingReplayDirtyForTables(ctx.db, [
+      {
+        table: "MealFoodEntry",
+        ids: [entry.id, randomUUID()],
+      },
+    ]);
+    const repo = createPostgresCoachingRepository(ctx.db);
+    expect((await repo.getReplayState(owner.id))?.earliestDirtyDate).toBe(
+      "0001-01-01",
+    );
+    expect((await repo.getReplayState(other.id))?.earliestDirtyDate).toBe(
+      "0001-01-01",
+    );
+  });
+
   it("replays history once, derives trends from Health and clears derived weights on deletion", async () => {
     const { phone, batch, record, owner } = await setup();
     await uploadHealth(phone, batch);
@@ -554,6 +644,107 @@ describe("Health archive", () => {
       intakeKcal: 2100,
     });
   }, 30000);
+  it("serializes history commits and replaces a warm replay after benchmark-only corrections", async () => {
+    const { phone, owner, batch } = await setup();
+    await uploadHealth(phone, batch);
+    const repo = createPostgresCoachingRepository(ctx.db);
+    const service = createDefaultCoachingService(ctx.db, phone.usdaClient, {
+      now: () => householdDateTime("2026-01-15"),
+    });
+    const input = upsertCoachingHistoryBatchInputSchema.parse({
+      memberId: owner.shortcode,
+      batchKey: "fixture-benchmark-1",
+      source: "prior_quick",
+      sourcePrecedenceRank: 50,
+      dryRun: false,
+      allowRestore: false,
+      recompute: false,
+      records: [
+        {
+          date: "2026-01-09",
+          externalKey: "bench",
+          payload: {
+            kind: "trend_benchmark",
+            trendWeightKg: 70,
+          },
+        },
+      ],
+    });
+    const actor = phone.actorContext;
+    const receipts = await Promise.all([
+      service.upsertHistoryBatch(actor, input),
+      service.upsertHistoryBatch(actor, input),
+    ]);
+    expect(receipts.filter((item) => item.replayed)).toHaveLength(1);
+    const day = "2026-01-09";
+    const read = () =>
+      service.getOverview(actor, { asOfDate: "2026-01-15", rangeDays: 7 });
+    const benchmark = async () =>
+      (await read()).series.find((row) => row.date === day)?.benchmarks;
+    expect(await benchmark()).toMatchObject({ trendWeightKg: 70 });
+    const before = await repo.getReplayState(owner.id);
+    expect(before?.earliestDirtyDate).toBeNull();
+    await read();
+    expect((await repo.getReplayState(owner.id))?.writeToken).toBe(
+      before?.writeToken,
+    );
+
+    await service.upsertHistoryBatch(actor, {
+      ...input,
+      batchKey: "fixture-benchmark-2",
+      records: [
+        {
+          ...input.records[0]!,
+          payload: { kind: "trend_benchmark", trendWeightKg: 71 },
+        },
+      ],
+    });
+    const dirty = await repo.getReplayState(owner.id);
+    expect(dirty?.earliestDirtyDate).toBe(day);
+    expect(dirty?.writeToken).not.toBe(before?.writeToken);
+    expect(await benchmark()).toMatchObject({ trendWeightKg: 71 });
+    expect((await repo.getReplayState(owner.id))?.earliestDirtyDate).toBeNull();
+  });
+
+  it("recomputes a future overview after that day closes", async () => {
+    const { phone, batch, owner } = await setup();
+    await uploadHealth(phone, batch);
+    let now = householdDateTime("2026-01-14");
+    const service = createDefaultCoachingService(ctx.db, phone.usdaClient, {
+      now: () => now,
+    });
+    const read = () =>
+      service.getOverview(phone.actorContext, {
+        asOfDate: "2026-01-15",
+        rangeDays: 7,
+      });
+    const repo = createPostgresCoachingRepository(ctx.db);
+    await read();
+    const open = await repo.getReplayState(owner.id);
+
+    now = householdDateTime("2026-01-16");
+    await read();
+    const closed = await repo.getReplayState(owner.id);
+    expect(open?.lastComputedRevision).toMatch(/\|2026-01-14$/);
+    expect(closed?.lastComputedRevision).toMatch(/\|2026-01-16$/);
+    expect(closed?.writeToken).not.toBe(open?.writeToken);
+  });
+
+  it("dirties replay for a product linked through a diary ingredient", async () => {
+    const { owner } = await setup();
+    const { day, linkedProduct } = await seedDiary(owner.id);
+    const db = getDb(ctx.db);
+    await db.execute(sql`INSERT INTO "CoachingReplayState" ("memberId", "algorithmVersion")
+                         VALUES (${owner.id}, 'fixture')`);
+    const repo = createPostgresCoachingRepository(ctx.db);
+    expect(
+      await markCoachingReplayDirtyForTables(ctx.db, [
+        { table: "Product", ids: [linkedProduct.id] },
+      ]),
+    ).toBe(true);
+    expect((await repo.getReplayState(owner.id))?.earliestDirtyDate).toBe(day);
+  });
+
   it("keeps a changed snapshot, rejects a second login on the first phone and limits shared reads", async () => {
     const { phone, owner, batch, record } = await setup();
     await uploadHealth(phone, batch);
@@ -627,13 +818,39 @@ describe("Health archive", () => {
         type: other,
         samples: [],
       });
+    const reportTime = "2026-01-03T19:00:00.000Z";
+    await uploadHealth(phone, {
+      generation: reconnected,
+      checks: [],
+      run: {
+        phase: "history",
+        startedAt: reportTime,
+        typesPlanned: 2,
+        typesDone: 0,
+        historyComplete: 0,
+        historyTotal: 2,
+        samples: 0,
+        deletions: 0,
+        samplesPerSecond: null,
+        etaLowSeconds: null,
+        etaHighSeconds: null,
+        etaIsLowerBound: false,
+        active: [kept],
+        next: empty,
+        pausedReason: null,
+        nextRetryAt: null,
+        lastSuccessAt: null,
+      },
+    });
     await connectHealth(phone, {
       generation: reconnected,
-      types: [type, kept],
+      types: [type, kept, type],
     });
     const status = await healthStatus(phone);
     expect(status.generation).toBe(reconnected);
     expect(status.types).toEqual([type, kept]);
+    expect(status.run).toBeNull();
+    expect(status.reportedAt).toBeNull();
     expect(
       new Map(status.coverage.map((row) => [row.type, row.complete])),
     ).toEqual(
@@ -761,6 +978,10 @@ describe("Health archive", () => {
     const weights = () =>
       getHealthWeights(ctx.db, owner.id, "2026-01-01", "2026-01-01");
     expect((await weights()).get("2026-01-01")).toBe(70);
+    expect(
+      (await healthSeries(ctx.db, owner.id, { type, days: 2 }, "2026-01-01"))
+        .points,
+    ).toEqual([{ day: "2026-01-01", value: 70 }]);
     const first = await browseHealth(ctx.db, owner.id, { type, limit: 1 });
     expect(first.nextCursor).toBeTruthy();
     const next = await browseHealth(ctx.db, owner.id, {

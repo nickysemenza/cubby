@@ -171,6 +171,40 @@ describe("auto-apply gates", () => {
 });
 
 describe("runAiTriageFunnel", () => {
+  it("books a completed call once even if its answer cannot be saved", async () => {
+    const { ports } = fakePorts(250);
+    const writing = Promise.withResolvers<void>();
+    const save = Promise.withResolvers<void>();
+    ports.writeAnswer = async () => {
+      writing.resolve();
+      await save.promise;
+    };
+    const spentCostMicros = { value: 0 };
+    const input = {
+      feature: TRIAGE_STATEMENT_KIND_FEATURE,
+      items: rows.slice(0, 1),
+      keyFor,
+      spentCostMicros,
+      maxCostMicros: 1_250,
+    };
+    const first = runAiTriageFunnel(db, input, ports);
+    await writing.promise;
+    const second = await runAiTriageFunnel(
+      db,
+      { ...input, items: rows.slice(2) },
+      fakePorts(250).ports,
+    );
+    save.reject(new Error("Synthetic answer storage failure"));
+    const failed = await first;
+
+    expect(second.items[0]?.source).toBe("model");
+    expect(failed.items[0]).toMatchObject({
+      source: "failed",
+      error: "Synthetic answer storage failure",
+    });
+    expect(spentCostMicros.value).toBe(500);
+  });
+
   it("collapses items onto canonical keys and prices a dry run without calling", async () => {
     const { ports, calls } = fakePorts();
     const result = await runAiTriageFunnel(
@@ -404,6 +438,38 @@ describe("runAiTriageFunnel concurrency", () => {
 });
 
 describe("shared triage call limiter", () => {
+  it("stops sibling funnels when the first call encounters a funding stop", async () => {
+    const { ports } = fakePorts();
+    const call = ports.call;
+    const paused = new WorkDeferredError(
+      "Synthetic funding stop.",
+      new Date(0),
+      "provider_capacity",
+    );
+    let attempts = 0;
+    ports.call = async (feature, subject) => {
+      if (++attempts === 1) throw paused;
+      return call(feature, subject);
+    };
+
+    await expect(
+      warmTriageQuestions(
+        db,
+        [
+          { feature: TRIAGE_STATEMENT_KIND_FEATURE, subjects: ["kind"] },
+          { feature: TRIAGE_DUPLICATE_JUDGE_FEATURE, subjects: ["duplicate"] },
+        ],
+        {
+          concurrency: 1,
+          maxCostMicros: 10_000,
+          spentCostMicros: { value: 0 },
+        },
+        ports,
+      ),
+    ).rejects.toBe(paused);
+    expect(attempts).toBe(1);
+  });
+
   const features = [
     TRIAGE_STATEMENT_KIND_FEATURE,
     TRIAGE_P2P_COUNTERPARTY_FEATURE,

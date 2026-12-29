@@ -98,6 +98,50 @@ describe("receiving context", () => {
     });
   });
 
+  it("ignores installed rows and leaves stock owned by different parties for explicit selection", async () => {
+    const good = await product("Synthetic wall fixture");
+    const shelf = await createLocationFixture(
+      ctx.db,
+      makeLocationInput({ name: "Synthetic fixture shelf" }),
+      ctx.actor,
+    );
+    const add = (
+      placement: "stock" | "installed",
+      ownershipMode: "inherit" | "explicit",
+    ) =>
+      createInventoryEntry(
+        ctx.db,
+        {
+          productId: good.entityId,
+          locationId: shelf.entityId,
+          amount: { value: 1, unit: "each" },
+          placement,
+          ownershipMode,
+          ownerLedgerPartyId: null,
+        },
+        ctx.actor,
+      );
+
+    await add("installed", "inherit");
+    expect(await read(good.id)).toMatchObject({
+      stock: [],
+      alreadyCounted: false,
+    });
+
+    const first = await add("stock", "inherit");
+    expect((await read(good.id)).locationPlans).toEqual([
+      {
+        locationId: shelf.id,
+        plan: { kind: "add", entryId: first.id, unit: "each" },
+      },
+    ]);
+
+    await add("stock", "explicit");
+    const ambiguous = await read(good.id);
+    expect(ambiguous.stock).toHaveLength(2);
+    expect(ambiguous.locationPlans).toEqual([]);
+  });
+
   it("merging a counted photo Product only sums existing stock", async () => {
     const photo = await product("Synthetic wool scarf");
     const bought = await product("Wool scarf, grey");

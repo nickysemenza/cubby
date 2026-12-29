@@ -188,37 +188,17 @@ export function retainedCarrierClaim(
   )
     return false;
   const quote = claim.evidence.quote;
-  if (
-    quote.length > 500 ||
-    !content.includes(quote) ||
-    !new RegExp(
-      `(?<![a-z0-9_-])${escapePattern(quote)}(?![a-z0-9_-])`,
-      "i",
-    ).test(content)
-  )
-    return false;
-  // A URL supplies no attribution by itself, even when submitted as a statement/label.
-  const reference = referencePattern(claim.trackingNumber);
-  // A selected excerpt cannot clip the negation from its enclosing source statement.
-  const offset = content.indexOf(quote);
-  const lineStart = content.lastIndexOf("\n", offset - 1) + 1;
-  const after = content.indexOf("\n", offset + quote.length);
-  const context = content.slice(
-    lineStart,
-    after === -1 ? content.length : after,
+  if (quote.length > 500 || !quote) return false;
+  const occurrences = new RegExp(
+    `(?<![a-z0-9_-])${escapePattern(quote)}(?![a-z0-9_-])`,
+    "g",
   );
-  if (context.length > 1500) return false;
-  const attributionText = context
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(new RegExp(reference, "gi"), "")
-    // A rebrand note ("GOFO (formerly Cirro)") names the same carrier.
-    .replace(/\(\s*(?:formerly|previously)\b[^)]{0,60}\)/gi, "");
-  if (
-    /\b(?:not|never|neither|wrong|incorrect|example|sample|instead|except|formerly|previously)\b/i.test(
-      attributionText,
-    )
-  )
-    return false;
+  const reference = referencePattern(claim.trackingNumber);
+  const contexts = [...content.matchAll(occurrences)].map(({ index }) => {
+    const start = content.lastIndexOf("\n", index - 1) + 1;
+    const end = content.indexOf("\n", index + quote.length);
+    return content.slice(start, end === -1 ? undefined : end);
+  });
   const name = escapePattern(claim.carrierName).replaceAll(/\s+/g, "\\s+");
   const service = claim.service
     ? `(?:\\s+${escapePattern(claim.service).replaceAll(/\s+/g, "\\s+")})?`
@@ -230,24 +210,33 @@ export function retainedCarrierClaim(
   const separator = ATTRIBUTION_SEPARATOR;
   const attribution = `(?:${CARRIER_ATTRIBUTION_LABEL})?${carrier}`;
   const rebrand = "(?:\\s*\\(\\s*(?:formerly|previously)\\b[^)]{0,60}\\))?";
-  if (
-    new RegExp(
-      `^\\s*${attribution}${rebrand}${separator}${tracking}\\s*[.;]?\\s*$`,
-      "i",
-    ).test(context) ||
-    new RegExp(trackingThenCarrier(reference, carrier), "i").test(context)
-  )
-    return true;
-  // A table or card lays a known carrier family's name directly above or beside
-  // its number ("FedEx Ground" / "552726344800"). Only a recognized family
-  // name may stand without a tracking label; arbitrary words never do.
-  return (
-    carrierFamilyName(claim.carrierName) !== null &&
-    new RegExp(
-      `^\\s*${attribution}${rebrand}${separator}${reference}\\s*[.;]?\\s*$`,
-      "i",
-    ).test(context)
-  );
+  return contexts.some((context) => {
+    if (context.length > 1500) return false;
+    // A selected excerpt cannot clip the negation from its enclosing statement.
+    const attributionText = context
+      .replace(/https?:\/\/\S+/gi, "")
+      .replace(new RegExp(reference, "gi"), "")
+      .replace(/\(\s*(?:formerly|previously)\b[^)]{0,60}\)/gi, "");
+    if (
+      /\b(?:not|never|neither|wrong|incorrect|example|sample|instead|except|formerly|previously)\b/i.test(
+        attributionText,
+      )
+    )
+      return false;
+    return (
+      new RegExp(
+        `^\\s*${attribution}${rebrand}${separator}${tracking}\\s*[.;]?\\s*$`,
+        "i",
+      ).test(context) ||
+      new RegExp(trackingThenCarrier(reference, carrier), "i").test(context) ||
+      // Only a recognized carrier family may stand without a tracking label.
+      (carrierFamilyName(claim.carrierName) !== null &&
+        new RegExp(
+          `^\\s*${attribution}${rebrand}${separator}${reference}\\s*[.;]?\\s*$`,
+          "i",
+        ).test(context))
+    );
+  });
 }
 
 type StructuredCarrier = { carrierName: string; trackingNumber: string };
@@ -279,7 +268,13 @@ export function deliveryFieldCodes(
   const prose = source.texts.map((text) =>
     text.replace(/https?:\/\/\S+/gi, " "),
   );
-  const remainder = prose.map((text) => text.replace(deliveryMention, " "));
+  const remainder = prose.map((text) =>
+    text.replace(
+      deliveryMention,
+      (match: string, _code: string, index: number) =>
+        deliveryFieldEnd.test(text.slice(index + match.length)) ? " " : match,
+    ),
+  );
   return new Set(
     prose
       .flatMap((text) =>
@@ -861,6 +856,9 @@ const captureClaimColumns = {
   trackingNumber: sql<
     string | null
   >`${shipmentSourceCapture.source}->>'trackingNumber'`,
+  carrierCode: sql<
+    string | null
+  >`${shipmentSourceCapture.source}->>'carrierCode'`,
   kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
   url: sql<string | null>`${shipmentSourceCapture.source}->>'url'`,
   content: sql<string | null>`${shipmentSourceCapture.source}->>'content'`,
@@ -894,6 +892,7 @@ async function captureCarrierClaims(
   db: Database,
   row: {
     carrierName: string | null;
+    carrierCode: string | null;
     trackingNumber: string | null;
     kind: string;
     url: string | null;

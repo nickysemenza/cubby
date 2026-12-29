@@ -25,11 +25,9 @@ import {
   type InventoryReceiveExpenseInput,
   type InventoryReceivingContextOut,
 } from "@cubby/schemas/inventory";
-import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { Fragment, useState, type FC } from "react";
 import { FormProvider, useForm, useWatch } from "react-hook-form";
-import { z } from "zod";
 
 import { AmountFieldGroup } from "~/domains/inventory/ui/amount-field-group";
 import { PickerField } from "~/entity/forms/picker-field";
@@ -50,18 +48,13 @@ import { Stack } from "~/ui/surfaces/stack";
 
 // A null quantity is "not entered yet": an already-counted Product starts
 // blank so units can never be added without typing a number.
-const formSchema = z.object({
+type ReceiveValues = {
   // The picker's shortcode, "" until one is chosen; read through
   // `locationShortcode` before any receive.
-  location: z.string(),
-  addQuantity: z.number().positive().nullable(),
-  createAmount: z.object({
-    value: z.number().nullable(),
-    unit: z.string(),
-  }),
-});
-
-type ReceiveValues = z.infer<typeof formSchema>;
+  location: string;
+  addQuantity: number | null;
+  createAmount: { value: number | null; unit: string };
+};
 
 const LocationSearch = referenceEntitySearch("location");
 
@@ -80,6 +73,7 @@ interface ReceiveBodyProps {
   productName: string;
   context: InventoryReceivingContextOut;
   onDone: () => void;
+  stockReady: boolean;
 }
 
 export const ReceiveExpenseDialog: FC<ReceiveExpenseDialogProps> = ({
@@ -89,26 +83,47 @@ export const ReceiveExpenseDialog: FC<ReceiveExpenseDialogProps> = ({
   productName,
   expenseName,
   expenseId,
-}) => {
-  const {
-    data: context,
-    error,
-    refetch,
-  } = useQuery({
+}) => (
+  <Overlay
+    open={open}
+    onOpenChange={onOpenChange}
+    title="Receive into Inventory"
+    description={`Put what "${expenseName}" bought onto a shelf.`}
+  >
+    {open ? (
+      <ReceiveContext
+        key={productId}
+        productId={productId}
+        expenseId={expenseId}
+        productName={productName}
+        onDone={() => onOpenChange(false)}
+      />
+    ) : null}
+  </Overlay>
+);
+
+function ReceiveContext({
+  productId,
+  expenseId,
+  productName,
+  onDone,
+}: Omit<ReceiveBodyProps, "context" | "stockReady">) {
+  const query = useQuery({
     ...inventoryOperations.receivingContext.queryOptions({ productId }),
-    enabled: open,
-    // Stock is the thing being decided; never decide on a cached count.
     staleTime: 0,
     gcTime: 0,
+    refetchOnMount: "always",
   });
+  const { data: context, error, refetch } = query;
+  const stockReady =
+    query.isSuccess &&
+    query.isFetchedAfterMount &&
+    query.fetchStatus === "idle";
+  const [readyOnce, setReadyOnce] = useState(false);
+  if (stockReady && !readyOnce) setReadyOnce(true);
 
   return (
-    <Overlay
-      open={open}
-      onOpenChange={onOpenChange}
-      title="Receive into Inventory"
-      description={`Put what "${expenseName}" bought onto a shelf.`}
-    >
+    <>
       {error ? (
         <ErrorDisplay
           error={error}
@@ -118,20 +133,22 @@ export const ReceiveExpenseDialog: FC<ReceiveExpenseDialogProps> = ({
           }}
         />
       ) : null}
-      {context ? (
-        <ReceiveBody
-          productId={productId}
-          expenseId={expenseId}
-          productName={productName}
-          context={context}
-          onDone={() => onOpenChange(false)}
-        />
-      ) : !error ? (
-        <LoadingLine label="Loading product…" />
+      {context && readyOnce ? (
+        <div hidden={!stockReady}>
+          <ReceiveBody
+            productId={productId}
+            expenseId={expenseId}
+            productName={productName}
+            context={context}
+            stockReady={stockReady}
+            onDone={onDone}
+          />
+        </div>
       ) : null}
-    </Overlay>
+      {!stockReady && !error ? <LoadingLine label="Loading product…" /> : null}
+    </>
   );
-};
+}
 
 const ReceiveBody: FC<ReceiveBodyProps> = ({
   productId,
@@ -139,6 +156,7 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
   productName,
   context,
   onDone,
+  stockReady,
 }) => {
   // Every receiving default (counted?, prefill, unit, move/add/create) is the
   // server's; this dialog only renders it.
@@ -146,7 +164,6 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
   const [unitsConfirmed, setUnitsConfirmed] = useState(!alreadyCounted);
 
   const form = useForm<ReceiveValues>({
-    resolver: zodResolver(formSchema),
     defaultValues: {
       location: "",
       addQuantity: defaultQuantity,
@@ -166,7 +183,7 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
     },
   });
   const receiveAction = (action: InventoryReceiveExpenseInput["action"]) => {
-    if (!locationId) return;
+    if (!locationId || !stockReady || receive.isPending) return;
     receive.mutate({
       expenseId,
       expectedProductId: productId,
@@ -348,11 +365,17 @@ const ReceiveBody: FC<ReceiveBodyProps> = ({
               <Button
                 disabled={receive.isPending}
                 onClick={() => {
+                  form.clearErrors("createAmount");
                   const parsed = positiveAmount.safeParse(
                     form.getValues("createAmount"),
                   );
                   if (!parsed.success) {
-                    void form.trigger("createAmount");
+                    for (const issue of parsed.error.issues) {
+                      const field = issue.path[0] === "unit" ? "unit" : "value";
+                      form.setError(`createAmount.${field}`, {
+                        message: issue.message,
+                      });
+                    }
                     return;
                   }
                   receiveAction({ kind: "create", amount: parsed.data });

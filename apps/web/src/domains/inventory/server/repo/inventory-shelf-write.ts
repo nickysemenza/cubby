@@ -119,6 +119,7 @@ export async function editInventoryShelf(
     let correction = null;
     let exit = null;
     let reminder = null;
+    let noOpReminder = false;
     if (change.kind === "correction") {
       const corrected = await applyInventoryShelfCorrection(
         transactionDb,
@@ -230,7 +231,9 @@ export async function editInventoryShelf(
             dueDate,
           );
           reminder = changed.inverse;
-          care = { ...care, reminders: [...others, changed.reminder] };
+          noOpReminder = reminder === null;
+          if (!noOpReminder)
+            care = { ...care, reminders: [...others, changed.reminder] };
         }
       } else {
         care = nextInventoryShelfCare(
@@ -240,14 +243,16 @@ export async function editInventoryShelf(
           entry.amountUnit,
         );
       }
-      await saveInventoryShelfCare(transactionDb, id, care);
-      await touchUpdatedAt(tx, inventoryEntry, [id]);
-      await logAuditEntry(tx, actor, {
-        entityKind: "inventory",
-        entityId: id,
-        action: "update",
-        changes: { inventoryShelfCare: { from: null, to: change.kind } },
-      });
+      if (!noOpReminder) {
+        await saveInventoryShelfCare(transactionDb, id, care);
+        await touchUpdatedAt(tx, inventoryEntry, [id]);
+        await logAuditEntry(tx, actor, {
+          entityKind: "inventory",
+          entityId: id,
+          action: "update",
+          changes: { inventoryShelfCare: { from: null, to: change.kind } },
+        });
+      }
     }
 
     const detached = beforeLinks.length
@@ -278,6 +283,7 @@ export async function editInventoryShelf(
       productRevision: original.revision,
       versions: [...after],
       changeKind: change.kind,
+      ...(noOpReminder ? { noOp: true } : {}),
       care: previousCare ?? null,
       reminders: reminder ? [reminder, ...detached] : detached,
       correction,
@@ -294,15 +300,16 @@ export async function editInventoryShelf(
       result,
       inverse,
     });
-    await recordChange(tx, {
-      kind: "source",
-      categories: [
-        "inventory",
-        ...(correction || exit ? ["product" as const] : []),
-        ...(exit ? ["expense" as const] : []),
-        ...(reminder ? ["task" as const] : []),
-      ],
-    });
+    if (!noOpReminder)
+      await recordChange(tx, {
+        kind: "source",
+        categories: [
+          "inventory",
+          ...(correction || exit ? ["product" as const] : []),
+          ...(exit ? ["expense" as const] : []),
+          ...(reminder ? ["task" as const] : []),
+        ],
+      });
     return result;
   });
 }

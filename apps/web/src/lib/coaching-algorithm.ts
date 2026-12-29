@@ -1913,7 +1913,6 @@ function buildStaticCheckInProposal(
     recommendation: "manual" | "hold";
     holdReason: CoachingHoldReason;
     targetKcal: number | null;
-    deltaKcal: number | null;
     step: CoachingExplanationStep;
   },
 ): CheckInProposalSnapshot {
@@ -1931,6 +1930,14 @@ function buildStaticCheckInProposal(
         })
       : null;
   if (macroResult) safetyAdjustments.push(...macroResult.safetyAdjustments);
+  const proposedTargetKcal =
+    macroResult?.targets.average.kcal ?? options.targetKcal;
+  const deltaKcal =
+    proposedTargetKcal != null && ctx.previousTargetKcal != null
+      ? proposedTargetKcal - ctx.previousTargetKcal
+      : options.recommendation === "hold"
+        ? 0
+        : null;
 
   return {
     algorithmVersion: COACHING_ALGORITHM_VERSION,
@@ -1942,8 +1949,8 @@ function buildStaticCheckInProposal(
     holdReason: options.holdReason,
     confidence: ctx.latest?.confidence ?? "none",
     previousTargetKcal: ctx.previousTargetKcal,
-    proposedTargetKcal: macroResult?.targets.average.kcal ?? options.targetKcal,
-    deltaKcal: options.deltaKcal,
+    proposedTargetKcal,
+    deltaKcal,
     proposedMacroTargets: macroResult?.targets ?? null,
     trendWeightKg: ctx.latest?.trendWeightKg ?? null,
     trendWeightStartKg: ctx.startOfWindow7?.trendWeightKg ?? null,
@@ -2201,15 +2208,11 @@ export function buildCheckInProposal(params: {
       recommendation: "manual",
       holdReason: "manual_mode",
       targetKcal: manualKcal,
-      deltaKcal:
-        previousTargetKcal != null && manualKcal != null
-          ? manualKcal - previousTargetKcal
-          : null,
       step: {
         key: "manual_mode",
         title: "Manual coaching mode",
         detail:
-          "Adaptive adjustments are disabled; existing calorie target is held unless edited.",
+          "Adaptive adjustments are disabled. The existing target is the basis for the proposed weekly schedule.",
         value: manualKcal,
         unit: "kcal/day",
       },
@@ -2233,7 +2236,6 @@ export function buildCheckInProposal(params: {
       recommendation: "hold",
       holdReason,
       targetKcal: heldKcal,
-      deltaKcal: 0,
       step: {
         key: "hold_reason",
         title: "Targets held",

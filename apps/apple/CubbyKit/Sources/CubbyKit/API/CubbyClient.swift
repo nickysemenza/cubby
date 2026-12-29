@@ -28,6 +28,14 @@ public actor CubbyClient {
         self.plotCatalogCache = PlotCatalogCache()
     }
 
+    package func receiveExpense(
+        _ input: InventoryReceiveExpenseInput, idempotencyKey: String
+    ) async throws {
+        let _: InventoryReceiveExpenseOutput = try await nativeTransport.send(
+            operationID: "inventory.receiveExpense", body: JSONEncoder.cubby().encode(input),
+            idempotencyKey: idempotencyKey, decoding: InventoryReceiveExpenseOutput.self)
+    }
+
     // MARK: - Products
 
     public func product(_ id: ProductCode) async throws -> ProductDetail {
@@ -600,9 +608,11 @@ public actor CubbyClient {
         input.pagination = .init(pageIndex: max(0, page - 1), pageSize: max(1, pageSize))
         input.sort = usdaFoodSort(sort)
         let result = try await native_usdaFood_list(body: input)
-        guard let meta = result["meta"] else { throw URLError(.cannotParseResponse) }
+        guard let meta = result["meta"], let items = result["items"]?.arrayValue else {
+            throw URLError(.cannotParseResponse)
+        }
         return try ListPage(
-            items: try (result["items"]?.arrayValue ?? []).compactMap {
+            items: try items.compactMap {
                 descriptor.row(from: try usdaFoodJSON($0))
             },
             wireMeta: meta

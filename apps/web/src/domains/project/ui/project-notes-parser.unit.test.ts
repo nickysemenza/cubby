@@ -56,4 +56,31 @@ describe("parseProjectNotes", () => {
     const notes = "```\n> Decision: not parsed\n```";
     expect(parseProjectNotes(notes)).toEqual({ body: notes, decisions: [] });
   });
+
+  it("keeps mismatched and shorter closing fences and code whitespace", () => {
+    const code = [
+      "    indented example",
+      "",
+      "````markdown",
+      "~~~",
+      "> Decision: still inside the fence",
+      "```",
+      "",
+      "",
+      "> Decision: still inside the longer fence",
+      "````",
+    ].join("\r\n");
+    const { body, decisions } = parseProjectNotes(
+      `${code}\r\n\r\n> Decision: Add the gate, +$75.\r\n\r\nDone.`,
+    );
+    expect(body).toBe(`${code}\r\n\r\nDone.`);
+    expect(decisions).toEqual([
+      {
+        id: "decision-0",
+        text: "Add the gate, +$75.",
+        label: null,
+        costDelta: 75,
+      },
+    ]);
+  });
 });

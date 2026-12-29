@@ -37,6 +37,7 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   externalSource,
+  financialTransaction,
   financialTransactionAllocation,
   needsYouQuestion,
   purchase,
@@ -135,9 +136,10 @@ describe("settling receipts ingested over MCP", () => {
       .select({ cost: expense.cost })
       .from(expense)
       .where(and(eq(expense.purchaseId, booked[0]!.id), notDeleted(expense)));
-    expect(new Set(lines.map((line) => line.cost))).toEqual(
-      new Set([1200n, 800n]),
+    expect(lines.map((line) => line.cost)).toEqual(
+      expect.arrayContaining([1200n, 800n]),
     );
+    expect(lines).toHaveLength(2);
     // Nothing in the call proves that the agent read a page.
     expect((await observations()).map(({ route }) => route)).toEqual([
       null,
@@ -494,7 +496,12 @@ describe("settling receipts ingested over MCP", () => {
           input(copy),
           held,
         );
-      const [first] = await observations();
+      const originals = await observations();
+      expect(originals).toHaveLength(2);
+      const first = originals.find(
+        ({ vendorId }) => vendorId === parent.vendor.id,
+      );
+      expect(first).toBeDefined();
       await releaseHeldReceipt(
         ctx.db,
         ctx.actor,
@@ -506,8 +513,16 @@ describe("settling receipts ingested over MCP", () => {
       );
       const [booked, ...rest] = await purchases();
       expect(rest).toEqual([]);
-      for (const row of await observations())
-        expect(row.purchaseId).toBe(booked!.id);
+      expect(
+        (await observations()).map(({ id, purchaseId }) => ({
+          id,
+          purchaseId,
+        })),
+      ).toEqual(
+        expect.arrayContaining(
+          originals.map(({ id }) => ({ id, purchaseId: booked!.id })),
+        ),
+      );
       expect(await costs()).toHaveLength(2);
     });
 
@@ -719,8 +734,16 @@ describe("settling receipts ingested over MCP", () => {
       const [booked, ...rest] = await purchases();
       expect(rest).toEqual([]);
       expect(await costs()).toHaveLength(2);
-      for (const row of await observations())
-        expect(row.purchaseId).toBe(booked!.id);
+      const observed = (await observations()).map(({ id, purchaseId }) => ({
+        id,
+        purchaseId,
+      }));
+      expect(observed).toHaveLength(2);
+      expect(observed).toEqual(
+        expect.arrayContaining(
+          [first, other].map((id) => ({ id, purchaseId: booked!.id })),
+        ),
+      );
     });
 
     it.each<[string, Partial<Order>]>([
@@ -862,7 +885,13 @@ describe("settling receipts ingested over MCP", () => {
       const { items } = await holdCopy(home, { currency: "XTS" });
       const other = await holdCopy(home, { currency: "XTS", ...change });
       await release(home, items[0]!.observationId);
-      expect(await purchases()).toHaveLength(1);
+      const [booked, ...rest] = await purchases();
+      expect(booked).toBeDefined();
+      expect(rest).toEqual([]);
+      const copy = (await observations()).find(
+        ({ id }) => id === other.items[0]!.observationId,
+      );
+      expect(copy?.purchaseId).toBe(booked!.id);
       expect(await isHeld(other.items[0]!.observationId)).toBe(false);
     });
 
@@ -1132,6 +1161,47 @@ describe("settling receipts ingested over MCP", () => {
       { settlementStatus: "already_settled", purchaseId: target.shortcode },
     ]);
   });
+
+  it.each(["pending", "void"] as const)(
+    "does not count a matching %s allocation as settlement",
+    async (status) => {
+      const home = await household();
+      const target = await bankPurchase(home);
+      const capture = order(home, "TEST-1");
+      await ingest(capture);
+      const read = () =>
+        readCaptureConvergenceReceipt(ctx.db, {
+          externalKeys: [capture.source.externalKey],
+          includeItems: true,
+        });
+      expect((await read()).items).toMatchObject([
+        {
+          purchaseId: target.shortcode,
+          itemized: true,
+          paymentSettled: true,
+          settledAmount: 20,
+        },
+      ]);
+      const [allocation] = await q()
+        .select()
+        .from(financialTransactionAllocation)
+        .where(eq(financialTransactionAllocation.purchaseId, target.id));
+      if (!allocation)
+        throw new Error("Missing synthetic statement allocation");
+      await q()
+        .update(financialTransaction)
+        .set({ status, postedDate: null })
+        .where(eq(financialTransaction.id, allocation.transactionId));
+      expect((await read()).items).toMatchObject([
+        {
+          purchaseId: target.shortcode,
+          status: "materialized_unsettled",
+          paymentSettled: false,
+          settledAmount: 0,
+        },
+      ]);
+    },
+  );
 
   it("repeats the conflict of a named purchase it never booked", async () => {
     const home = await household();

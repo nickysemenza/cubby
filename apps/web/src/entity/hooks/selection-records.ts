@@ -1,3 +1,5 @@
+import type { ListResultMembership } from "@cubby/schemas/pagination";
+
 import type { ListQueryOptionsFn } from "~/entity/table/use-paginated-table-core";
 
 /** Resolve action data only on demand, after lightweight identity selection. */
@@ -7,11 +9,13 @@ export async function loadSelectionRecords<
 >({
   ids,
   filters,
+  resultMembership,
   queryOptions,
   signal,
 }: {
   ids: string[];
   filters: TFilters;
+  resultMembership?: ListResultMembership;
   queryOptions: ListQueryOptionsFn<TFilters, TRow>;
   signal: AbortSignal;
 }): Promise<TRow[]> {
@@ -21,6 +25,7 @@ export async function loadSelectionRecords<
     const batch = ids.slice(offset, offset + 100);
     const plan = queryOptions({
       filters: { ...filters, ids: batch },
+      resultMembership,
       pagination: { pageIndex: 0, pageSize: 100 },
     });
     const page = await plan.execute(signal, "strong");

@@ -279,6 +279,7 @@ export function connectHealth(
 ) {
   return ownerWrite(context, async (db, memberId) => {
     const actor = context.actorContext;
+    const types = [...new Set(input.types)];
     const installId = await checkInstall(db, actor, memberId);
     const client = getDb(db);
     const [prior] = await client
@@ -295,14 +296,27 @@ export function connectHealth(
         prior.revokedAt ||
         prior.installId !== installId ||
         prior.userId !== actor.userId ||
-        input.types.some((type) => !prior.types.includes(type))
+        types.some((type) => !prior.types.includes(type))
       )
         denied();
       // A newer iPhone build can drop a type without restarting the import.
-      if (input.types.length < prior.types.length) {
+      if (types.length < prior.types.length) {
+        const checks =
+          prior.checks?.filter((check) => types.includes(check.type)) ?? null;
+        const run =
+          prior.run &&
+          prior.run.active.every((type) => types.includes(type)) &&
+          (!prior.run.next || types.includes(prior.run.next))
+            ? prior.run
+            : null;
         await client
           .update(connection)
-          .set({ types: input.types })
+          .set({
+            types,
+            checks,
+            run,
+            reportedAt: checks?.length || run ? prior.reportedAt : null,
+          })
           .where(
             and(
               eq(connection.memberId, memberId),
@@ -315,7 +329,7 @@ export function connectHealth(
             and(
               eq(coverage.memberId, memberId),
               eq(coverage.count, 0),
-              notInArray(coverage.type, input.types),
+              notInArray(coverage.type, types),
             ),
           );
       }
@@ -333,7 +347,7 @@ export function connectHealth(
       userId: actor.userId,
       installId,
       generation: input.generation,
-      types: input.types,
+      types,
     });
     await client
       .update(coverage)
@@ -411,7 +425,7 @@ export function disconnectHealth(
     await client
       .update(connection)
       .set({ revokedAt: new Date(), types: [], checks: null, run: null })
-      .where(eq(connection.memberId, id));
+      .where(and(eq(connection.memberId, id), isNull(connection.revokedAt)));
     if (!erase) await discardStagedParts(db, id);
     if (erase) {
       await forgetWeightEvidence(db, id);
@@ -641,19 +655,33 @@ export async function backfillPendingHealthDays(
     .limit(1);
 
   if (!minRow?.start || !maxRow?.start) {
-    await withTransactionDatabase(db, async (tx) => {
+    const result = await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
       await advisoryXactLock(
         txClient,
         "health-type",
         `${target.memberId}/${target.type}`,
       );
-      await txClient
+      const [newEndpoint] = await txClient
+        .select({ start: reading.start })
+        .from(reading)
+        .where(
+          and(
+            eq(reading.streamId, target.id),
+            isNotNull(reading.start),
+            isNotNull(reading.value),
+          ),
+        )
+        .limit(1);
+      if (newEndpoint) return { processedStreams: 0, more: true };
+      const completed = await txClient
         .update(stream)
         .set({ daysRolledUp: true })
-        .where(eq(stream.id, target.id));
+        .where(and(eq(stream.id, target.id), eq(stream.daysRolledUp, false)))
+        .returning({ id: stream.id });
+      return { processedStreams: completed.length, more: pending.length > 1 };
     });
-    return { processedStreams: 1, more: pending.length > 1 };
+    return result;
   }
 
   let chunkStart = householdLocalDate(minRow.start);
@@ -665,7 +693,7 @@ export async function backfillPendingHealthDays(
     );
     const chunkEnd = candidateEnd < maxDate ? candidateEnd : maxDate;
     const isFinalChunk = chunkEnd >= maxDate;
-    await withTransactionDatabase(db, async (tx) => {
+    const stillPending = await withTransactionDatabase(db, async (tx) => {
       const txClient = getDb(tx);
       await advisoryXactLock(
         txClient,
@@ -677,7 +705,7 @@ export async function backfillPendingHealthDays(
         .from(stream)
         .where(eq(stream.id, target.id))
         .limit(1);
-      if (!rechecked || rechecked.daysRolledUp) return;
+      if (!rechecked || rechecked.daysRolledUp) return false;
       await upsertHealthDays(tx, target.id, target.type, undefined, {
         from: chunkStart,
         to: chunkEnd,
@@ -688,7 +716,9 @@ export async function backfillPendingHealthDays(
           .set({ daysRolledUp: true })
           .where(eq(stream.id, target.id));
       }
+      return true;
     });
+    if (!stillPending) return { processedStreams: 0, more: pending.length > 1 };
     chunkStart = shiftPlainDate(chunkEnd, 1);
   }
 
@@ -1448,7 +1478,9 @@ export async function readDailyHealthQuantity(
     count: number;
   }>;
 
-  if (found.daysRolledUp) {
+  // Older materialized entries omitted source for these metrics. Read the
+  // bounded raw range so the preferred-source rule also holds for old data.
+  if (found.daysRolledUp && !preferInBody) {
     const dayRows = await getDb(db)
       .select({ date: healthDay.date, stages: healthDay.stages })
       .from(healthDay)

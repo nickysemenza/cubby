@@ -161,7 +161,7 @@ function financeRuleMatches(
     match.field === "descriptor"
       ? candidate.descriptor
       : match.field === "merchant"
-        ? (candidate.merchant ?? candidate.descriptor)
+        ? candidate.merchant?.trim() || candidate.descriptor
         : candidate.category;
   return matchesRulePattern(value, match.patternKind, match.pattern);
 }

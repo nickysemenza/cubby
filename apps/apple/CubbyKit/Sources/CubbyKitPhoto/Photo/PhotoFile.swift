@@ -234,7 +234,14 @@ public struct PhotoFile: Sendable, Hashable {
 
         let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
         let swapsDimensions = (5...8).contains(orientation)
-        let date = capturedAt ?? captureDate(from: properties)
+        let exifCapture = captureDate(from: properties)
+        let date = capturedAt ?? exifCapture.date
+        // An EXIF timestamp has second precision. A caller can supply the same instant with
+        // fractions, but a Photos edit can replace that instant entirely.
+        let offset = exifCapture.date.flatMap { embedded in
+            if let capturedAt, abs(capturedAt.timeIntervalSince(embedded)) >= 1 { return nil as Int? }
+            return exifCapture.offset
+        }
         return try Self(
             url: url,
             filename: filename.isEmpty ? "photo" : filename,
@@ -243,25 +250,10 @@ public struct PhotoFile: Sendable, Hashable {
             width: swapsDimensions ? rawHeight : rawWidth,
             height: swapsDimensions ? rawWidth : rawHeight,
             capturedAt: date,
-            captureTimeZoneOffsetMinutes: captureTimeZoneOffsetMinutes(from: properties),
+            captureTimeZoneOffsetMinutes: offset,
             camera: cameraMetadata(from: properties),
             gpsLocation: gpsLocation(from: properties),
             temporaryFileLease: ownsTemporaryFile ? TemporaryFileLease(url: url) : nil)
-    }
-
-    /// EXIF `OffsetTimeOriginal` (`±HH:MM`, possibly unpunctuated), in minutes east of UTC. Reads
-    /// the same field `captureDate(from:)` already validates for its own parse, so the two never
-    /// disagree about whether an offset was present.
-    private static func captureTimeZoneOffsetMinutes(from properties: [CFString: Any]) -> Int? {
-        let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
-        guard let offset = exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String,
-            let match = offset.range(of: #"^([+-])(\d{2}):?(\d{2})$"#, options: .regularExpression)
-        else { return nil }
-        let digits = offset[match].dropFirst()
-        let sign = offset.hasPrefix("-") ? -1 : 1
-        let hours = Int(digits.prefix(2)) ?? 0
-        let minutes = Int(digits.suffix(2)) ?? 0
-        return sign * (hours * 60 + minutes)
     }
 
     /// TIFF `Make`/`Model`/`Software` plus EXIF `LensModel` — `nil` when every field is absent
@@ -300,29 +292,26 @@ public struct PhotoFile: Sendable, Hashable {
             horizontalAccuracy: (gps[kCGImagePropertyGPSHPositioningError] as? NSNumber)?.doubleValue)
     }
 
-    private static func captureDate(from properties: [CFString: Any]) -> Date? {
+    private static func captureDate(from properties: [CFString: Any]) -> (date: Date?, offset: Int?) {
         let exif = properties[kCGImagePropertyExifDictionary] as? [CFString: Any]
-        let value = exif?[kCGImagePropertyExifDateTimeOriginal] as? String
-        guard let value else { return nil }
-        if let offset = exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String,
-            offset.range(of: #"^[+-]\d{2}:?\d{2}$"#, options: .regularExpression) != nil
-        {
-            let colonOffset =
-                offset.contains(":")
-                ? offset
-                : String(offset.prefix(3)) + ":" + String(offset.suffix(2))
-            let formatter = DateFormatter()  // display-format-ok: EXIF parse
-            formatter.calendar = Calendar(identifier: .gregorian)
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.dateFormat = "yyyy:MM:dd HH:mm:ssXXXXX"
-            if let date = formatter.date(from: value + colonOffset) { return date }
-        }
+        guard let value = exif?[kCGImagePropertyExifDateTimeOriginal] as? String else { return (nil, nil) }
         let formatter = DateFormatter()  // display-format-ok: EXIF parse
         formatter.calendar = Calendar(identifier: .gregorian)
         formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
+        if let offset = exif?[kCGImagePropertyExifOffsetTimeOriginal] as? String,
+            offset.range(of: #"^[+-][0-9]{2}:?[0-9]{2}$"#, options: .regularExpression) != nil,
+            let hours = Int(offset.dropFirst().prefix(2)), hours < 24,
+            let minutes = Int(offset.suffix(2)), minutes < 60
+        {
+            let total = (offset.hasPrefix("-") ? -1 : 1) * (hours * 60 + minutes)
+            let colonOffset = String(offset.prefix(3)) + ":" + String(offset.suffix(2))
+            formatter.dateFormat = "yyyy:MM:dd HH:mm:ssXXXXX"
+            if let date = formatter.date(from: value + colonOffset) { return (date, total) }
+        }
         formatter.timeZone = .current
         formatter.dateFormat = "yyyy:MM:dd HH:mm:ss"
-        return formatter.date(from: value)
+        return (formatter.date(from: value), nil)
     }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {

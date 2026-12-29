@@ -13,7 +13,7 @@ import { escapeRegExp, groupBy, uniqBy } from "es-toolkit";
 import { isMeasureUnit } from "~/domains/product/server/repo/product-identity-variant-guards";
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { formatDecimal } from "~/lib/number-format";
-import { normalizeExtractedDate } from "~/lib/printed-date";
+import { calendarDay, normalizeExtractedDate } from "~/lib/printed-date";
 import type {
   BrowserExtractedOrder,
   ItemPairs,
@@ -28,6 +28,7 @@ import {
   type MarkupOrder,
   orderFromJsonLd,
   pageConflictCues,
+  receiptMassUnit,
 } from "./ai-receipt-extraction";
 import { documentOrder } from "./order-finding";
 
@@ -96,11 +97,11 @@ const MONEY =
   /(?<![\d.,])(?:\$\s?(\d[\d,]*)(?:\.(\d{1,2}))?|(\d[\d,]*)\.(\d{2}))(?![\d%]|[.,]\d)/gu;
 const MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?";
 const FULL_DATE = new RegExp(
-  `\\d{4}-\\d{2}-\\d{2}|${MONTH}\\s\\d{1,2},?\\s\\d{4}|\\d{1,2}\\s${MONTH},?\\s\\d{4}|\\d{1,2}/\\d{1,2}/\\d{4}`,
+  `\\d{4}-\\d{2}-\\d{2}|(?:${MONTH}\\s\\d{1,2},?\\s|\\d{1,2}\\s${MONTH},?\\s|\\d{1,2}/\\d{1,2}/)(?:\\d{4}|\\d{2})(?!\\d|[.,]\\d)`,
   "gu",
 );
 const MONTH_DAY = new RegExp(
-  `${MONTH}\\s\\d{1,2}(?!\\d|,?\\s\\d{4})|\\d{1,2}\\s${MONTH}(?!,?\\s\\d{4})`,
+  `${MONTH}\\s\\d{1,2}(?!\\d)|\\d{1,2}\\s${MONTH}`,
   "gu",
 );
 export const FOREIGN_CURRENCY =
@@ -642,17 +643,35 @@ export const printedOrderIds = (text: string) =>
   [...text.matchAll(OTHER_ORDER)].flatMap(([, id]) =>
     /\d/u.test(id!) ? [id!.replace(/[-_/.]+$/u, "")] : [],
   );
+function urlNamesOrder(address: string, orderKey: string): boolean {
+  try {
+    const url = new URL(address);
+    return (
+      url.pathname.split("/").some((part) => {
+        try {
+          return normalizeOrderKey(decodeURIComponent(part)) === orderKey;
+        } catch {
+          return false;
+        }
+      }) ||
+      [...url.searchParams.values()].some(
+        (value) => normalizeOrderKey(value) === orderKey,
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
 /** What a page says of one order. On a list, its rows up to the next order. */
 function partAbout(page: BrowserCommandObservation, key: string) {
+  if (!key) return null;
   const id = words(key);
   if (page.kind !== "order_list")
     return prints(
       words([...printedLines(page), page.jsonLdSummary ?? ""].join(" ")),
       id,
-    ) ||
-      page.finalUrl
-        .split(/[/?&=#]/u)
-        .some((part) => normalizeOrderKey(part) === key)
+    ) || urlNamesOrder(page.finalUrl, key)
       ? page
       : null;
   let own = false;
@@ -665,9 +684,11 @@ function partAbout(page: BrowserCommandObservation, key: string) {
     else if (others.some((other) => prints(words(line), other))) own = false;
     return own;
   });
-  const tables = page.tables.map(({ rows }) => ({
-    rows: rows.filter((row) => prints(words(row.join(" ")), id)),
-  }));
+  const tables = page.tables.flatMap(({ rows, caption }) => {
+    const matched = rows.filter((row) => prints(words(row.join(" ")), id));
+    return matched.length ? [{ rows: matched, caption }] : [];
+  });
+  if (!text.length && !tables.length) return null;
   return {
     ...page,
     title: "",
@@ -713,7 +734,7 @@ export const pagesForReader = (
 
 /** A weight beside its price per weight. */
 const WEIGHED =
-  /(?<![\d.,])(\d*\.?\d+)\s?(?:lbs?|pounds?|k?g|grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
+  /(?<![\d.,])(\d*\.?\d+)\s?(lbs?|pounds?|k?g|(?:kilo)?grams?|oz|ounces?)\b[^\d$]*\$\s?[\d.,]+\s?(?:\/|per)\s?(?:lb|pound|k?g|gram|oz|ounce)\b/gu;
 
 /** Every amount a mail prints, also one with one decimal, such as "40.0". */
 const mailAmounts = (text: string) =>
@@ -1020,16 +1041,23 @@ export function checkPrintedOrder(
       missing("lines", "how much of a measured item was bought");
     const weights = rows.flatMap((row, at) =>
       words(rows[at - 1] ?? "") === title
-        ? [...row.matchAll(WEIGHED)].map(({ 1: weight, index }) => {
+        ? [...row.matchAll(WEIGHED)].map(({ 1: weight, 2: unit, index }) => {
             const start = row.lastIndexOf("\n", index) + 1;
             return /^.*(?<!from )\best(?:imated)?\b/u.test(row.slice(start))
               ? null
-              : Number(weight);
+              : { weight: Number(weight), unit: receiptMassUnit(unit ?? null) };
           })
         : [],
     );
-    if (weights.length && !weights.includes(line.quantity ?? Number.NaN))
-      missing("lines", "this quantity as an item's final weight");
+    if (
+      weights.length &&
+      !weights.some(
+        (one) =>
+          one?.weight === line.quantity &&
+          one.unit === receiptMassUnit(line.unit),
+      )
+    )
+      missing("lines", "this quantity and unit as an item's final weight");
   }
   for (const charge of order.charges) {
     needsAmounts(amounts, "charges", charge.amount);
@@ -1038,8 +1066,10 @@ export function checkPrintedOrder(
       missing("charges", "one of the stated charge labels");
     // "$9.95 $0.00" right after a label strikes the first price out. A next row
     // named by its price, "3.00 USD (-$3.00)", does not.
-    const struck = `${escapeRegExp(label)}[:*\\s]*(${MONEY.source}) (?:${MONEY.source})(?! (?:usd )?\\(-)`;
-    for (const [, price] of text.matchAll(new RegExp(struck, "gu")))
+    const struck = `(?:^|[|])\\s*${escapeRegExp(label)}[:* \\t]*(${MONEY.source}) (?:${MONEY.source})(?! (?:usd )?\\(-)`;
+    for (const [, price] of lines
+      .join("\n")
+      .matchAll(new RegExp(struck, "gmu")))
       if (printedAmounts(price!).has(Math.abs(toCents(charge.amount))))
         missing("charges", "one of the stated amounts as a charge");
   }
@@ -1150,8 +1180,8 @@ export function claimedDayIsInferred(
   const orderedAt = order.orderedAt ?? missing("orderedAt", "an order date");
   const text = printedLines(page).join("\n");
   const plain = text.replace(/(\d)(?:st|nd|rd|th)\b/gu, "$1");
-  const days = (pattern: RegExp, year = "") =>
-    [...plain.matchAll(pattern)].map((match) => {
+  const days = (text: string, pattern: RegExp, year = "") =>
+    [...text.matchAll(pattern)].map((match) => {
       // A preceding amount or quantity may belong to the same label.
       // A new labelled field starts its own event, even on a flattened row.
       const label =
@@ -1164,52 +1194,97 @@ export function claimedDayIsInferred(
           .split(/[\n|]|(?=\border (?:placed|date)\b)/u)
           .findLast((line) => ORDER_DAY.test(line) || OTHER_DAY.test(line)) ??
         "";
-      const day = normalizeExtractedDate(`${match[0]}${year}`) ?? "";
+      const dateText = year
+        ? `${match[0]}${year}`
+        : match[0].replace(
+            /([ /])(\d{2})$/u,
+            (ending, separator: string, short: string) =>
+              /\d{4}-\d{2}-\d{2}/u.test(match[0])
+                ? ending
+                : `${separator}${Number(short) >= 70 ? "19" : "20"}${short}`,
+          );
+      const day = normalizeExtractedDate(dateText) ?? "";
       return {
         day,
         isOrderDay: ORDER_DAY.test(label) && !OTHER_DAY.test(label),
         isOtherDay: OTHER_DAY.test(label),
       };
     });
-  const dated = days(FULL_DATE);
+  const dated = days(plain, FULL_DATE);
+  const explicit = dated.filter(({ isOrderDay }) => isOrderDay);
+  if (explicit.length) {
+    if (explicit.some(({ day }) => day !== orderedAt))
+      missing("orderedAt", "this day as the one the order was placed");
+    return false;
+  }
   if (dated.some(({ day, isOtherDay }) => day === orderedAt && !isOtherDay))
     return false;
-  const yearless = days(MONTH_DAY, " 2000");
-  const [year = "", ...monthDay] = orderedAt.split("-");
+  const yearless = days(
+    plain.replace(FULL_DATE, (match) => " ".repeat(match.length)),
+    MONTH_DAY,
+    " 2000",
+  );
+  const [, printedMonth, printedDay] = orderedAt.split("-").map(Number);
   const readOn = page.observedAt.slice(0, 10);
-  // 2000 is a leap year, so every printed month and day is a real one.
+  let inferred: string | null = null;
+  for (let year = Number(readOn.slice(0, 4)); year >= 1970; year--) {
+    const candidate = calendarDay(year, printedMonth!, printedDay!);
+    if (candidate && candidate <= readOn) {
+      inferred = candidate;
+      break;
+    }
+  }
   if (
     dated.some(
-      ({ day, isOrderDay }) =>
-        isOrderDay ||
-        (day !== orderedAt && day?.slice(5) === monthDay.join("-")),
+      ({ day }) =>
+        day && day !== orderedAt && day.slice(5) === orderedAt.slice(5),
     ) ||
     !yearless.some(
       ({ day, isOrderDay }) =>
-        isOrderDay && day === `2000-${monthDay.join("-")}`,
+        isOrderDay && day === `2000-${orderedAt.slice(5)}`,
     ) ||
-    orderedAt > readOn ||
-    `${Number(year) + 1}-${monthDay.join("-")}` <= readOn
+    inferred !== orderedAt
   )
     missing("orderedAt", "this day as the one the order was placed");
   return true;
 }
 
-/** Pair every entry with one of its own on the other side, or fail. */
-function sameEntries<T>(
+/** Find a complete one-to-one pairing, moving earlier matches when a
+ * constrained entry needs their partner. */
+function matchEntries<T>(
   left: readonly T[],
   right: readonly T[],
   same: (left: T, right: T) => boolean,
-) {
-  const rest = [...right];
-  return (
-    left.length === right.length &&
-    left.every((entry) => {
-      const index = rest.findIndex((other) => same(entry, other));
-      return index >= 0 && rest.splice(index, 1).length === 1;
-    })
+): T[] | null {
+  if (left.length !== right.length) return null;
+  const choices = left.map((entry) =>
+    right.flatMap((other, index) => (same(entry, other) ? [index] : [])),
   );
+  const owners = right.map(() => -1);
+  const match = (index: number, seen: Set<number>): boolean => {
+    for (const at of choices[index]!) {
+      if (seen.has(at)) continue;
+      seen.add(at);
+      if (owners[at] === -1 || match(owners[at]!, seen)) {
+        owners[at] = index;
+        return true;
+      }
+    }
+    return false;
+  };
+  for (const index of left.keys()) if (!match(index, new Set())) return null;
+  const paired: T[] = [];
+  owners.forEach((index, at) => {
+    paired[index] = right[at]!;
+  });
+  return paired;
 }
+
+const sameEntries = <T>(
+  left: readonly T[],
+  right: readonly T[],
+  same: (left: T, right: T) => boolean,
+) => matchEntries(left, right, same) !== null;
 
 /** Whether a line only repeats the opening words of another. */
 const opens = (line: string, first: string) =>
@@ -1315,7 +1390,7 @@ const sameLine = (left: Line, right: Line) =>
   sameCents(left.amount, right.amount);
 
 /** The unit to book: the claim's, if another reading gives it too. */
-export const sharedUnit = (line: Line, others: readonly Line[]) =>
+const sharedUnit = (line: Line, others: readonly Line[]) =>
   others.some(
     (other) => sameLine(line, other) && unitOf(line) === unitOf(other),
   )
@@ -1478,7 +1553,7 @@ export function checkReadingsAgree(
   claimed: BrowserExtractedOrder,
   read: BrowserExtractedOrder,
   { cardEndings }: PageFacts,
-): boolean {
+): { lacksPayment: boolean; units: (string | null)[] } {
   agree("orderId", sameOrderId(claimed.orderId, read.orderId));
   const day = normalizeExtractedDate(read.orderedAt)?.slice(0, 10);
   agree("orderedAt", day === claimed.orderedAt);
@@ -1538,13 +1613,10 @@ export function checkReadingsAgree(
     }
     return "lines";
   };
-  agree(
-    "lines",
-    sameEntries(claimed.lines, read.lines, (left, right) =>
-      parts.every(([, same]) => same(left, right)),
-    ),
-    lineAtOdds,
-  );
+  const sameItem = (left: Line, right: Line) =>
+    parts.every(([, same]) => same(left, right));
+  const paired = matchEntries(claimed.lines, read.lines, sameItem);
+  agree("lines", paired !== null, lineAtOdds);
   agree(
     "charges",
     sameEntries(
@@ -1578,5 +1650,14 @@ export function checkReadingsAgree(
   for (const payment of [...claimed.payments, ...read.payments])
     if (endingsOf(payment).some((ending) => !cardEndings.includes(ending)))
       missing("payments", "the stated card's last digits");
-  return isOneSided;
+  return {
+    lacksPayment: isOneSided,
+    units: claimed.lines.map((line, index) =>
+      read.lines.every(
+        (other) => !sameItem(line, other) || unitOf(line) === unitOf(other),
+      )
+        ? sharedUnit(line, [paired![index]!])
+        : null,
+    ),
+  };
 }

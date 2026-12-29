@@ -704,12 +704,12 @@ export function orderLedgerBuckets(
 /** Disambiguate nested path series labels for CSV export without losing parent context. */
 export function ledgerSeriesCsvLabel(series: PlotSeriesOut): string {
   if (!series.path || series.path.length === 0) return series.label;
-  const breadcrumb = series.path.map((seg) => seg.label).join(" › ");
-  const firstSegment = series.path[0]?.label;
+  const segments = series.path.map((segment) => segment.label);
+  const breadcrumb = segments.join(" › ");
   if (
-    series.path.length > 1 &&
-    firstSegment &&
-    !series.label.includes(firstSegment)
+    segments.length > 1 &&
+    !series.label.includes(breadcrumb) &&
+    !series.label.includes(segments.join(" · "))
   ) {
     return breadcrumb;
   }

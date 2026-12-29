@@ -593,7 +593,20 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
     const afterRefusal = await withTransaction(ctx.db, (tx) =>
       readAllocations(tx, [splitCharge.id]),
     );
-    expect(afterRefusal.get(splitCharge.id)).toHaveLength(2);
+    const persisted = afterRefusal.get(splitCharge.id);
+    expect(
+      persisted?.map(({ id, purchaseId, amountMinor }) => ({
+        id,
+        purchaseId,
+        amountMinor,
+      })),
+    ).toEqual(
+      expect.arrayContaining([
+        { id: p1AllocId, purchaseId: p1!.id, amountMinor: 2500n },
+        { id: p2AllocId, purchaseId: p2!.id, amountMinor: 2500n },
+      ]),
+    );
+    expect(persisted).toHaveLength(2);
 
     // Empty set clears allocations cleanly.
     const cleared = await commitSettlementAllocations(
@@ -602,6 +615,10 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ctx.actor,
     );
     expect(cleared.allocationsByTransaction.get(splitCharge.id)).toEqual([]);
+    const afterClear = await withTransaction(ctx.db, (tx) =>
+      readAllocations(tx, [splitCharge.id]),
+    );
+    expect(afterClear.get(splitCharge.id) ?? []).toEqual([]);
 
     // Mixed-sign income split is permitted when it sums to transaction amount.
     const incomeTx = await seedBankTransaction(ctx.db, {
@@ -626,6 +643,22 @@ describe("settlement write-boundary parity (commitSettlementAllocations & commit
       ctx.actor,
     );
     expect(mixed.allocationsByTransaction.get(incomeTx.id)).toHaveLength(2);
+    const persistedMixed = await withTransaction(ctx.db, (tx) =>
+      readAllocations(tx, [incomeTx.id]),
+    );
+    const persistedAllocations = persistedMixed.get(incomeTx.id);
+    expect(persistedAllocations).toHaveLength(2);
+    expect(
+      persistedAllocations?.map(({ purchaseId, amountMinor }) => [
+        purchaseId,
+        amountMinor,
+      ]),
+    ).toEqual(
+      expect.arrayContaining([
+        [p1!.id, -4000n],
+        [p2!.id, 1000n],
+      ]),
+    );
 
     // Post-settleOrderEvidence reload in commitFinancialBooking preserves allocation ID
     // and upgrades confirmsMerchant from false -> true with normalized audit.
@@ -2583,8 +2616,21 @@ describe("synthetic #5355 + #5431 + neon-run.md settlement & contribution matrix
     const openQuestions = await db
       .select()
       .from(needsYouQuestion)
-      .where(eq(needsYouQuestion.status, "open"));
-    expect(openQuestions.length).toBeGreaterThanOrEqual(1);
+      .where(
+        and(
+          eq(needsYouQuestion.status, "open"),
+          eq(needsYouQuestion.dedupeKey, `settlement:purchase:${ambCharge.id}`),
+        ),
+      );
+    expect(openQuestions).toHaveLength(1);
+    expect(openQuestions[0]?.primaryEntityId).toBe(ambCharge.id);
+    expect(openQuestions[0]?.metadata?.candidates).toHaveLength(2);
+    expect(openQuestions[0]?.metadata?.candidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ entity: "purchase", id: ambA!.id }),
+        expect.objectContaining({ entity: "purchase", id: ambB!.id }),
+      ]),
+    );
 
     // Verify independent Spending readback across July:
     // $77.25 (replaced lump) + $54.00 (ambA) + $54.00 (ambB) = $185.25 (18525 cents).

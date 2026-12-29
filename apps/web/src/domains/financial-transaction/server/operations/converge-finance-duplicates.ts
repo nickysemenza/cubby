@@ -8,7 +8,7 @@ import {
 } from "@cubby/schemas/financial-transaction-fields";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, inArray, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import {
@@ -20,6 +20,7 @@ import {
   REFUND_MATCH_WINDOW,
   type PurchaseConvergenceAction,
   type PurchaseDuplicateQuestion,
+  PURCHASE_WINDOW_DAYS,
   type RefundPurchaseCandidate,
   type TwinConvergenceAction,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
@@ -41,13 +42,10 @@ import {
   upsertNeedsYouQuestion,
   type UpsertNeedsYouQuestionInput,
 } from "~/domains/needs-you/server/repo/needs-you";
-import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
-import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { bookFinancialTransaction } from "~/domains/purchase-money/server/repo/financial-booking";
 import {
   dismissStaleGroupedDuplicateSettlementReviews,
   groupedDuplicateDedupeKey,
-  loadProtectedExpenseIds,
   openGroupedDuplicateSettlementReview,
   retireMatchingBankLumpBeforeFold,
 } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
@@ -60,10 +58,11 @@ import type { Database } from "~/server/db/database";
 import { actualExpenseSql, notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense, financialTransaction, purchase } from "~/server/db/schema";
+import { expense } from "~/server/db/schema";
 import { sqlEnumConstant, sqlEnumList } from "~/server/db/sql-enum";
-import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import type { NeedsYouQuestionAction } from "~/server/db/tables/needs-you";
+import { appErrorFromUnknown, createAppError } from "~/server/errors/app-error";
+import { findPgError } from "~/server/errors/db-errors";
 import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { createLogger } from "~/server/observability/log";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
@@ -174,122 +173,76 @@ function purchaseQuestion({
   };
 }
 
-/** Thrown under the money lock when a pair's purchaser overrides now disagree. */
-class IncompatibleDuplicatePurchaseError extends Error {}
-
-/**
- * Re-validates a provable duplicate Purchase pair under the money lock and
- * merges it through `sameOrder: true` booking-fold conservation. Throws if
- * concurrent edits invalidated the pair or if `planBookingFolds` finds a real
- * conflict, rolling back cleanly so the caller can fall back to NeedsYou.
- */
+/** Re-run both directions of uniqueness before folding or asking about a conflict. */
 async function autoMergeDuplicatePurchasePair(
   db: Database,
   action: PurchaseAutoMerge,
   actor: ActorContext,
-): Promise<void> {
-  const settledId = parseEntityId("purchase", action.settled.id);
-  const unallocatedId = parseEntityId("purchase", action.unallocated.id);
-  await withMoneyLock(db, async (tx) => {
-    const q = repositoryQueries(tx);
-    const liveRows = await q
-      .select({
-        id: purchase.id,
-        shortcode: purchase.shortcode,
-        vendorId: purchase.vendorId,
-        orderId: purchase.orderId,
-        purchaserOverrideId: purchase.purchaserOverrideId,
-      })
-      .from(purchase)
-      .where(
-        and(
-          inArray(purchase.id, [settledId, unallocatedId]),
-          notDeleted(purchase),
-        ),
+  onConflict: (action: PurchaseAutoMerge) => void,
+): Promise<boolean> {
+  const settledDate = action.settled.date!;
+  const unallocatedDate = action.unallocated.date!;
+  const first = settledDate < unallocatedDate ? settledDate : unallocatedDate;
+  const last = settledDate > unallocatedDate ? settledDate : unallocatedDate;
+  let verified: PurchaseAutoMerge | undefined;
+  try {
+    return await withMoneyLock(db, async (tx) => {
+      const [purchases, distinctPairs] = await Promise.all([
+        loadDuplicatePurchaseCandidates(tx, {
+          total: action.settled.statedTotalMinor,
+          from: shiftPlainDate(first, -PURCHASE_WINDOW_DAYS),
+          to: shiftPlainDate(last, PURCHASE_WINDOW_DAYS),
+        }),
+        loadDistinctFinancePairs(tx),
+      ]);
+      const live = findDuplicatePurchaseCandidates({
+        purchases,
+        distinctPairs,
+      }).find(
+        (match): match is PurchaseAutoMerge =>
+          match.kind === "auto_merge" &&
+          match.settled.id === action.settled.id &&
+          match.unallocated.id === action.unallocated.id &&
+          match.reason === action.reason,
       );
-    const primary = liveRows.find((row) => row.id === settledId);
-    const secondary = liveRows.find((row) => row.id === unallocatedId);
+      if (!live) return false;
+      // The bounded scan covers competitors within two days of the original
+      // dates. A changed date can move its matching window outside the scan.
+      if (
+        live.settled.date !== settledDate ||
+        live.unallocated.date !== unallocatedDate
+      ) {
+        return false;
+      }
+      verified = live;
+      await foldPurchasePair(tx, {
+        primary: {
+          ...live.settled,
+          id: parseEntityId("purchase", live.settled.id),
+        },
+        secondary: {
+          ...live.unallocated,
+          id: parseEntityId("purchase", live.unallocated.id),
+        },
+        actor,
+      });
+      return true;
+    });
+  } catch (error) {
+    const appError = appErrorFromUnknown(error);
+    // assertBookingFolds reports its reviewable conflicts with this prefix.
     if (
-      !primary ||
-      !secondary ||
-      primary.vendorId === null ||
-      primary.vendorId !== secondary.vendorId
-    ) {
-      throw new Error("Duplicate purchase pair is no longer eligible.");
-    }
-    if (
-      !arePurchasersCompatible(
-        primary.purchaserOverrideId,
-        secondary.purchaserOverrideId,
+      verified &&
+      verified.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR &&
+      appError?.reason === "CONSTRAINT_VIOLATION" &&
+      appError.message.startsWith(
+        "Purchase bookings require review before merging:\n",
       )
     ) {
-      throw new IncompatibleDuplicatePurchaseError(
-        "Duplicate purchase pair has conflicting purchaser overrides.",
-      );
+      onConflict(verified);
     }
-
-    const liveAllocs = await q
-      .select({ purchaseId: financialTransactionAllocation.purchaseId })
-      .from(financialTransactionAllocation)
-      .innerJoin(
-        financialTransaction,
-        and(
-          eq(
-            financialTransaction.id,
-            financialTransactionAllocation.transactionId,
-          ),
-          notDeleted(financialTransaction),
-        ),
-      )
-      .where(
-        and(
-          inArray(financialTransactionAllocation.purchaseId, [
-            settledId,
-            unallocatedId,
-          ]),
-          notDeleted(financialTransactionAllocation),
-        ),
-      );
-    const settledHasAlloc = liveAllocs.some(
-      (row) => row.purchaseId === settledId,
-    );
-    const unallocatedHasAlloc = liveAllocs.some(
-      (row) => row.purchaseId === unallocatedId,
-    );
-    if (!settledHasAlloc || unallocatedHasAlloc) {
-      throw new Error("Allocation state changed before auto-merge.");
-    }
-
-    if (action.reason === "unique_bank_lump") {
-      if (primary.orderId !== null) {
-        throw new Error("Bank lump gained an order id before auto-merge.");
-      }
-      const settledExpenses = await q
-        .select({
-          id: expense.id,
-          lineBasis: expense.lineBasis,
-          lineKind: expense.lineKind,
-          economicRole: expense.economicRole,
-          cost: expense.cost,
-          bookingTransactionCode: expense.bookingTransactionCode,
-          productId: expense.productId,
-          projectId: expense.projectId,
-        })
-        .from(expense)
-        .where(and(eq(expense.purchaseId, settledId), notDeleted(expense)));
-      const editedIds = await loadProtectedExpenseIds(
-        tx,
-        settledExpenses.map((row) => row.id),
-      );
-      if (!isReplaceableBankLumpPurchase(settledExpenses, editedIds)) {
-        throw new Error(
-          "Bank lump is no longer replaceable before auto-merge.",
-        );
-      }
-    }
-
-    await foldPurchasePair(tx, { primary, secondary, actor });
-  });
+    throw error;
+  }
 }
 
 const log = createLogger("finance-convergence");
@@ -316,20 +269,37 @@ function financePage(limit: number, stopAtMs: number | null) {
       return;
     }
     last = key;
-    let reason = "stale";
     try {
       if (await apply()) {
         applied++;
         return;
       }
     } catch (error) {
-      reason = error instanceof Error ? error.name : "unknown";
+      const reason = appErrorFromUnknown(error)?.reason;
+      const orderCardCheckViolation =
+        kind === "order_card" && findPgError(error)?.code === "23514";
+      if (
+        reason !== "CONSTRAINT_VIOLATION" &&
+        reason !== "REFERENCED_RECORD_MISSING" &&
+        reason !== "PURCHASE_MERGE_ORDER_COLLISION" &&
+        reason !== "PURCHASE_MERGE_VENDOR_MISMATCH" &&
+        reason !== "RECORD_ABSORBED" &&
+        !orderCardCheckViolation
+      )
+        throw error;
+      skipped++;
+      log.warn("finance_candidate_refused", {
+        kind,
+        candidate: digestValue({ key }),
+        error,
+      });
+      return;
     }
     skipped++;
     log.warn("finance_candidate_refused", {
       kind,
       candidate: digestValue({ key }),
-      reason,
+      reason: "stale",
     });
   }
 
@@ -355,7 +325,13 @@ function pendingPairs<T>(
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 }
 
+const TWIN_STAGE = "2:";
+const PURCHASE_STAGE = "3:";
 const ORDER_CARD_STAGE = "4:";
+
+const twinGroupKey = (accountId: string, amount: bigint) =>
+  TWIN_STAGE + accountId + ":" + amount.toString().padStart(19, "0");
+
 /** Rehearsed presses one page may run; each is a whole reconcile, rolled back. */
 const ORDER_CARD_PAGE_PRESSES = 6;
 const ORDER_CARD_RECHECK_MS = 7 * 86_400_000;
@@ -500,7 +476,10 @@ export async function convergeFinanceDuplicatesPage(
           )
           .limit(1);
         if (remaining.length)
-          throw new Error("Split payment still has a live bank expense.");
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            "Split payment still has a live bank expense.",
+          );
         await mergePurchases(
           tx,
           {
@@ -515,34 +494,99 @@ export async function convergeFinanceDuplicatesPage(
       }),
     );
   }
-  const [distinctPairs, transactions, purchases] = await Promise.all([
+  const after = options.after;
+  const [, accountId, amount, twinPosition] = after?.split(":") ?? [];
+  const twinCursor =
+    after?.startsWith(TWIN_STAGE) &&
+    accountId &&
+    amount &&
+    /^\d{19}$/u.test(amount) &&
+    twinPosition
+      ? {
+          accountId,
+          amount,
+          position:
+            twinPosition === "~" ? ("after" as const) : ("from" as const),
+        }
+      : undefined;
+  const purchaseStage = after?.startsWith(PURCHASE_STAGE);
+  const [distinctPairs, twinPage] = await Promise.all([
     loadDistinctFinancePairs(db),
-    loadTwinTransactionCandidates(db),
-    loadDuplicatePurchaseCandidates(db),
+    purchaseStage ? null : loadTwinTransactionCandidates(db, twinCursor),
   ]);
-
+  const transactions = twinPage?.candidates ?? [];
+  const txById = new Map(transactions.map((row) => [row.id, row]));
   const twinActions = findTwinTransactionConvergenceActions({
     candidates: transactions,
     distinctPairs,
   });
-  const purchaseActions = findDuplicatePurchaseCandidates({
-    purchases,
-    distinctPairs,
-  });
+  const questions = twinActions.flatMap((action) =>
+    action.kind === "open_question" ? [twinQuestion(action)] : [],
+  );
   const twinMerges = twinActions.flatMap((action) =>
     action.kind === "auto_merge" ? [action] : [],
   );
+  for (const { item, key } of pendingPairs(
+    twinMerges,
+    ({ keeperId, loserId }) => {
+      const row = txById.get(keeperId)!;
+      return (
+        twinGroupKey(row.accountId, row.amountMinor) +
+        ":" +
+        keeperId +
+        ":" +
+        loserId
+      );
+    },
+    twinCursor ? after : undefined,
+  )) {
+    await page.attempt("twin", key, () =>
+      withMoneyLock(db, async (tx) => {
+        const row = txById.get(item.keeperId)!;
+        const [live, liveDistinctPairs] = await Promise.all([
+          loadTwinTransactionCandidates(tx, {
+            accountId: row.accountId,
+            amount: row.amountMinor.toString(),
+            position: "exact",
+          }),
+          loadDistinctFinancePairs(tx),
+        ]);
+        const verified = findTwinTransactionConvergenceActions({
+          candidates: live.candidates,
+          distinctPairs: liveDistinctPairs,
+        }).some(
+          (action) =>
+            action.kind === "auto_merge" &&
+            action.keeperId === item.keeperId &&
+            action.loserId === item.loserId,
+        );
+        if (!verified) return false;
+        await mergeTwinFinancialTransactions(
+          tx,
+          item.keeperId,
+          item.loserId,
+          actor,
+        );
+        return true;
+      }),
+    );
+  }
+  const nextGroup = twinPage?.nextGroup;
+  const purchaseActions =
+    nextGroup || page.result().remaining > 0
+      ? []
+      : findDuplicatePurchaseCandidates({
+          purchases: await loadDuplicatePurchaseCandidates(db),
+          distinctPairs,
+        });
   const purchaseMerges = purchaseActions.flatMap((action) =>
     action.kind === "auto_merge" ? [action] : [],
   );
-  const questions: UpsertNeedsYouQuestionInput[] = [
-    ...twinActions.flatMap((action) =>
-      action.kind === "open_question" ? [twinQuestion(action)] : [],
-    ),
+  questions.push(
     ...purchaseActions.flatMap((action) =>
       action.kind === "open_question" ? [purchaseQuestion(action)] : [],
     ),
-  ];
+  );
 
   const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
     `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
@@ -554,40 +598,16 @@ export async function convergeFinanceDuplicatesPage(
     (action) => !previouslyBlockedPurchases.has(purchaseMergeDedupeKey(action)),
   );
 
-  for (const { item, key } of pendingPairs(
-    twinMerges,
-    (row) => "2:" + row.keeperId + ":" + row.loserId,
-    options.after,
-  )) {
-    await page.attempt("twin", key, async () => {
-      await mergeTwinFinancialTransactions(
-        db,
-        item.keeperId,
-        item.loserId,
-        actor,
-      );
-      return true;
-    });
-  }
-
   for (const { item: action, key } of pendingPairs(
     runnablePurchaseMerges,
-    (row) => "3:" + purchaseMergeDedupeKey(row),
+    (row) => PURCHASE_STAGE + purchaseMergeDedupeKey(row),
     options.after,
   )) {
-    await page.attempt("purchase", key, async () => {
-      try {
-        await autoMergeDuplicatePurchasePair(db, action, actor);
-        return true;
-      } catch (error) {
-        if (
-          !(error instanceof IncompatibleDuplicatePurchaseError) &&
-          action.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR
-        )
-          questions.push(purchaseQuestion(action));
-        throw error;
-      }
-    });
+    await page.attempt("purchase", key, () =>
+      autoMergeDuplicatePurchasePair(db, action, actor, (verified) =>
+        questions.push(purchaseQuestion(verified)),
+      ),
+    );
   }
 
   const asked = await existingNeedsYouDedupeKeys(
@@ -608,7 +628,14 @@ export async function convergeFinanceDuplicatesPage(
     questionsLeft: questionsOpened >= maxQuestions,
     ...progress,
   };
-  if (progress.next || maxQuestions === 0) return converged;
+  if (progress.next) return converged;
+  if (nextGroup) {
+    return {
+      ...converged,
+      next: twinGroupKey(nextGroup.accountId, nextGroup.amount) + ":~",
+    };
+  }
+  if (maxQuestions === 0) return converged;
   // Cards share a page only with earlier stages that found nothing to do.
   if (applied || progress.skipped || questionsOpened)
     return { ...converged, next: ORDER_CARD_STAGE };
@@ -616,11 +643,6 @@ export async function convergeFinanceDuplicatesPage(
 }
 
 type CreditRow = { id: string; dt: string };
-type CreditMatch = {
-  key: string;
-  txShortcode: string;
-  purchaseShortcode: string;
-};
 const creditKey = (row: CreditRow) => row.dt + ":" + row.id;
 const CREDIT_PAGE_SIZE = 200;
 
@@ -632,32 +654,10 @@ function creditAfter(after?: string | null) {
     OR (coalesce(ft."postedDate",ft."transactionDate") = ${date}::date AND ft.id > ${id}::uuid))`;
 }
 
-async function bookCredits(
-  db: Database,
-  rows: CreditRow[],
-  matches: CreditMatch[],
-  role: "vendor" | "reimbursement",
-  limit: number,
-  stopAtMs: number | null,
+function creditPageResult(
+  rows: readonly CreditRow[],
+  page: ReturnType<typeof financePage>,
 ) {
-  const page = financePage(limit, stopAtMs);
-  const actor = systemActor();
-  for (const item of matches) {
-    await page.attempt(role, item.key, async () => {
-      await bookFinancialTransaction(
-        db,
-        financialBookingInput.parse({
-          transactionId: item.txShortcode,
-          purchaseId: item.purchaseShortcode,
-          economicRole: role,
-          costType: role === "vendor" ? "materials" : "services",
-          trade: "other",
-        }),
-        actor,
-      );
-      return true;
-    });
-  }
   const { applied, skipped, remaining, next } = page.result();
   return {
     booked: applied,
@@ -671,28 +671,10 @@ async function bookCredits(
   };
 }
 
-/**
- * Bounded catch-up pass over unallocated posted P2P `income` reimbursements on
- * stored-value accounts. When a payment memo uniquely names one paid Purchase
- * within the reimbursement window at a plausible share, books it as a negative
- * reimbursement Credit onto that Purchase and stamps the Credit's name with
- * `Person — memo`. Leaves ambiguous or memo-less rows untouched.
- */
-export async function convergeP2pReimbursementsPage(
+async function loadP2pInflows(
   db: Database,
-  options: {
-    maxBookings?: number;
-    after?: string | null;
-    claim?: Pick<DirectPageClaim, "deadline">;
-  } = {},
+  scope: { id: string } | { after?: string | null },
 ) {
-  const maxBookings = Math.max(
-    1,
-    Math.min(options.maxBookings ?? DEFAULT_MAX_P2P_BOOKINGS, 50),
-  );
-  const stopAtMs = options.claim
-    ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
-    : null;
   const q = repositoryQueries(db);
   const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
   const incomeKind = sqlEnumConstant(financialTransactionKind, "income");
@@ -700,12 +682,7 @@ export async function convergeP2pReimbursementsPage(
     financialAccountIdentityKind,
     "stored_value",
   );
-  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
-  const activeDisposition = sqlEnumConstant(
-    purchaseLifecycleDisposition,
-    "active",
-  );
-  const inflows = await q.execute<{
+  const { rows } = await q.execute<{
     id: string;
     shortcode: string;
     amount_minor: string;
@@ -728,6 +705,7 @@ export async function convergeP2pReimbursementsPage(
       AND ft.status = ${postedStatus}
       AND ft.kind = ${incomeKind}
       AND ft."amountMinor" < 0
+      AND ft."ledgerTransferId" IS NULL
       AND ${notDeleted("fa")}
       AND fa.identity->>'kind' = ${storedValueKind}
       AND coalesce(ft."postedDate", ft."transactionDate") IS NOT NULL
@@ -739,26 +717,35 @@ export async function convergeP2pReimbursementsPage(
         SELECT 1 FROM "Expense" e
         WHERE e."bookingTransactionCode" = ft.shortcode AND ${notDeleted("e")}
       )
-    ${creditAfter(options.after)}
+    ${"id" in scope ? sql`AND ft.id = ${scope.id}::uuid` : creditAfter(scope.after)}
     ORDER BY coalesce(ft."postedDate", ft."transactionDate") DESC, ft.id
-    LIMIT ${CREDIT_PAGE_SIZE}
+    LIMIT ${"id" in scope ? 1 : CREDIT_PAGE_SIZE}
   `);
-  if (inflows.rows.length === 0) {
-    return { booked: 0, skipped: 0, remaining: 0, next: null };
-  }
+  return rows;
+}
 
-  let minDate = inflows.rows[0]!.dt;
-  let maxDate = inflows.rows[0]!.dt;
-  for (const row of inflows.rows) {
-    if (row.dt < minDate) minDate = row.dt;
-    if (row.dt > maxDate) maxDate = row.dt;
-  }
+async function loadP2pPurchaseCandidates(
+  db: Database,
+  from: string,
+  to: string,
+): Promise<P2pReimbursementPurchaseCandidate[]> {
+  const q = repositoryQueries(db);
+  const postedStatus = sqlEnumConstant(financialTransactionStatus, "posted");
+  const chargeKinds = sqlEnumList(financialTransactionKind, [
+    "purchase",
+    "adjustment",
+  ]);
+  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
+  const activeDisposition = sqlEnumConstant(
+    purchaseLifecycleDisposition,
+    "active",
+  );
   const purchaseFrom = shiftPlainDate(
-    minDate,
+    from,
     -P2P_REIMBURSEMENT_MATCH_WINDOW.daysBefore,
   );
   const purchaseTo = shiftPlainDate(
-    maxDate,
+    to,
     P2P_REIMBURSEMENT_MATCH_WINDOW.daysAfter,
   );
 
@@ -786,50 +773,108 @@ export async function convergeP2pReimbursementsPage(
       AND p.date BETWEEN ${purchaseFrom}::date AND ${purchaseTo}::date
       AND EXISTS (
         SELECT 1 FROM "FinancialTransactionAllocation" fta
+        JOIN "FinancialTransaction" charge ON charge.id = fta."transactionId"
         WHERE fta."purchaseId" = p.id AND ${notDeleted("fta")}
+          AND fta."amountMinor" > 0
+          AND ${notDeleted("charge")}
+          AND charge.status = ${postedStatus}
+          AND charge.kind IN (${chargeKinds})
+          AND charge."amountMinor" > 0
+          AND charge."ledgerTransferId" IS NULL
       )
     GROUP BY p.id, v.name
     HAVING coalesce(sum(e."costMinor") FILTER (WHERE e."economicRole" = ${vendorRole}), 0) > 0
   `);
-  const candidates: P2pReimbursementPurchaseCandidate[] =
-    candidateRows.rows.map((row) => ({
-      id: row.id,
-      shortcode: row.shortcode,
-      date: row.date,
-      vendorName: row.vendor_name,
-      displayLabel: row.display_label,
-      vendorTotalMinor: BigInt(row.vendor_total_minor),
-    }));
+  return candidateRows.rows.map((row) => ({
+    id: row.id,
+    shortcode: row.shortcode,
+    date: row.date,
+    vendorName: row.vendor_name,
+    displayLabel: row.display_label,
+    vendorTotalMinor: BigInt(row.vendor_total_minor),
+  }));
+}
 
-  const matches: CreditMatch[] = [];
-  for (const row of inflows.rows) {
-    const match = matchP2pReimbursementToPurchase(
-      {
-        amountMinor: BigInt(row.amount_minor),
-        date: row.dt,
-        merchant: row.merchant,
-        rawDescription: row.raw_description,
-        notes: row.notes,
-      },
-      candidates,
-    );
-    if (match) {
-      matches.push({
-        key: creditKey(row),
-        txShortcode: row.shortcode,
-        purchaseShortcode: match.purchaseShortcode,
-      });
-    }
-  }
-
-  return bookCredits(
-    db,
-    inflows.rows,
-    matches,
-    "reimbursement",
-    maxBookings,
-    stopAtMs,
+function matchP2pInflow(
+  row: Awaited<ReturnType<typeof loadP2pInflows>>[number],
+  candidates: readonly P2pReimbursementPurchaseCandidate[],
+) {
+  return matchP2pReimbursementToPurchase(
+    {
+      amountMinor: BigInt(row.amount_minor),
+      date: row.dt,
+      merchant: row.merchant,
+      rawDescription: row.raw_description,
+      notes: row.notes,
+    },
+    candidates,
   );
+}
+
+/**
+ * Bounded catch-up pass over unallocated posted P2P `income` reimbursements on
+ * stored-value accounts. When a payment memo uniquely names one paid Purchase
+ * within the reimbursement window at a plausible share, books it as a negative
+ * reimbursement Credit onto that Purchase and stamps the Credit's name with
+ * `Person — memo`. Leaves ambiguous or memo-less rows untouched.
+ */
+export async function convergeP2pReimbursementsPage(
+  db: Database,
+  options: {
+    maxBookings?: number;
+    after?: string | null;
+    claim?: Pick<DirectPageClaim, "deadline">;
+  } = {},
+) {
+  const maxBookings = Math.max(
+    1,
+    Math.min(options.maxBookings ?? DEFAULT_MAX_P2P_BOOKINGS, 50),
+  );
+  const stopAtMs = options.claim
+    ? options.claim.deadline.getTime() - CONVERGE_PAGE_HEADROOM_MS
+    : null;
+  const inflows = await loadP2pInflows(db, { after: options.after });
+  const page = financePage(maxBookings, stopAtMs);
+  if (inflows.length === 0) return creditPageResult(inflows, page);
+
+  const candidates = await loadP2pPurchaseCandidates(
+    db,
+    inflows.at(-1)!.dt,
+    inflows[0]!.dt,
+  );
+  const actor = systemActor();
+  for (const row of inflows) {
+    const match = matchP2pInflow(row, candidates);
+    if (!match) continue;
+    await page.attempt("reimbursement", creditKey(row), () =>
+      withMoneyLock(db, async (tx) => {
+        const [liveInflow] = await loadP2pInflows(tx, { id: row.id });
+        if (!liveInflow) return false;
+        const liveCandidates = await loadP2pPurchaseCandidates(
+          tx,
+          liveInflow.dt,
+          liveInflow.dt,
+        );
+        const liveMatch = matchP2pInflow(liveInflow, liveCandidates);
+        if (liveMatch?.purchaseShortcode !== match.purchaseShortcode)
+          return false;
+
+        await bookFinancialTransaction(
+          tx,
+          financialBookingInput.parse({
+            transactionId: liveInflow.shortcode,
+            purchaseId: liveMatch.purchaseShortcode,
+            economicRole: "reimbursement",
+            costType: "services",
+            trade: "other",
+          }),
+          actor,
+        );
+        return true;
+      }),
+    );
+  }
+  return creditPageResult(inflows, page);
 }
 
 async function loadRefundPurchaseCandidates(
@@ -1123,15 +1168,5 @@ export async function convergeRefundsPage(
     );
   }
 
-  const { applied, skipped, remaining, next } = page.result();
-  return {
-    booked: applied,
-    skipped,
-    remaining,
-    next:
-      next ??
-      (refunds.rows.length === CREDIT_PAGE_SIZE
-        ? creditKey(refunds.rows[refunds.rows.length - 1]!)
-        : null),
-  };
+  return creditPageResult(refunds.rows, page);
 }

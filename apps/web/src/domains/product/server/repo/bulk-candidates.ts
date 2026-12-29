@@ -28,12 +28,15 @@ export function productCandidateDedupKey(
   const brand = item.brandName ? normalizeToken(item.brandName) : "";
   const target = item.targetProductId ?? "";
   const ids = uniq(
-    (item.externalIds ?? []).map(
-      ({ source, kind, externalId }) =>
-        `${source.trim().toLowerCase()}:${kind ?? "*"}:${externalId.trim()}`,
+    (item.externalIds ?? []).map(({ source, kind, externalId }) =>
+      JSON.stringify([
+        source.trim().toLowerCase(),
+        kind ?? null,
+        externalId.trim(),
+      ]),
     ),
   ).sort();
-  return `${name}\0${brand}\0${target}\0${ids.join("|")}`;
+  return JSON.stringify([name, brand, target, ids]);
 }
 
 /**

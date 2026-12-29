@@ -12,6 +12,9 @@ describe("detectSaltCrystalClass", () => {
       "diamond_crystal",
     );
     expect(detectSaltCrystalClass("Morton kosher salt")).toBe("morton_kosher");
+    expect(detectSaltCrystalClass("Morton iodized table salt")).toBe(
+      "fine_or_table",
+    );
     expect(detectSaltCrystalClass("fine sea salt")).toBe("fine_or_table");
     expect(detectSaltCrystalClass("table salt")).toBe("fine_or_table");
     expect(detectSaltCrystalClass("Maldon flaky sea salt")).toBe("flaky");

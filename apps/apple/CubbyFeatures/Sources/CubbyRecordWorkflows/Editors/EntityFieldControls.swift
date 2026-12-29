@@ -221,15 +221,9 @@ package struct EntityFieldControl: View {
                 allowsActions: false))
     }
 
-    /// A staged Use inherited shows only the server's ready preview; otherwise it is updating.
-    /// The removed own value is never presented as the inherited fallback.
     private func stagedCaption(_ action: FieldAssignmentAction) -> String {
-        guard action.kind == .useInherited else { return "\(action.label) on save" }
-        guard let original = model.original, let saved = FieldEnvelope.of(original, field: field),
-            let preview = saved.resetPreview
-        else { return "Use inherited on save · \(FieldEnvelope.missingLabel)" }
-        let text = preview.value.flatMap(valueText) ?? FieldEnvelope.label(for: preview, field: field)
-        return "Use inherited on save · \(text)"
+        if action.kind == .useInherited { return "Use inherited on save · Inheritance updates when saved" }
+        return "\(action.label) on save"
     }
 
     /// A source's name, or its kind when the server sent none; never its shortcode.

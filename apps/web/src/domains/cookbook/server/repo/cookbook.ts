@@ -54,12 +54,13 @@ import type { BoundImageUpload } from "~/domains/image/server/repo/image-storage
 import {
   deleteRecipesByCookbookTx,
   getCookbookRecipeCoverageRefs,
-  getCookbookRecipeIdsByTitle,
+  getCookbookRecipeIdentities,
   normalizeTitle,
   normalizedTitleSql,
 } from "~/domains/recipe/server/repo/crud";
 import {
   type CookbookImportContext,
+  indexCookbookRecipeSources,
   type CookbookRecipeConvertOptions,
   upsertCookbookRecipeFromCookbook,
 } from "~/domains/recipe/server/repo/import-recipe-convert";
@@ -532,13 +533,26 @@ export const getCookbookSource = async (
   };
 };
 
-/** `Recipe.id` → recipe item, for every recipe in the tree. */
+/** Index source references only when every recipe ID identifies one item. */
 export const cookbookRecipesById = (
   extraction: CookbookExtraction,
-): Map<string, { recipe: CookbookRecipe; chapter: string | null }> =>
-  new Map(
-    flattenCookbookRecipes(extraction).map((entry) => [entry.recipe.id, entry]),
-  );
+): Map<string, { recipe: CookbookRecipe; chapter: string | null }> => {
+  const byId = new Map<
+    string,
+    { recipe: CookbookRecipe; chapter: string | null }
+  >();
+  for (const entry of flattenCookbookRecipes(extraction)) {
+    const id = entry.recipe.id;
+    if (byId.has(id)) {
+      throw createAppError(
+        "DUPLICATE_RECORD",
+        `The cookbook extraction contains duplicate recipe ID "${id}". Correct the extraction before importing or reprocessing it.`,
+      );
+    }
+    byId.set(id, entry);
+  }
+  return byId;
+};
 
 const COOKBOOK_RECIPE_ITEM_KIND = "recipe";
 
@@ -809,40 +823,37 @@ export const prepareCookbookReprocessing = async (
     throw createAppError("COOKBOOK_NOT_FOUND", `Cookbook ${id} not found`);
   }
 
-  const existingRefs = await getCookbookRecipeCoverageRefs(db, id);
-  const importedSourceIds = new Set(
-    existingRefs.flatMap((row) =>
-      row.cookbookSourceRecipeId ? [row.cookbookSourceRecipeId] : [],
-    ),
-  );
-  const legacyImportedTitles = new Set(
-    existingRefs
-      .filter((row) => row.cookbookSourceRecipeId === null)
-      .map((row) => normalizeTitle(row.name)),
-  );
   const cookbook = { id, name: cb.name };
   const extraction = parseStoredExtraction(id, cb.rawJson);
-  const all = flattenCookbookRecipes(extraction);
-  const matched = (entry: (typeof all)[number]) =>
-    importedSourceIds.has(entry.recipe.id) ||
-    legacyImportedTitles.has(normalizeTitle(entry.recipe.name));
+  const all = [...cookbookRecipesById(extraction).values()];
+  const identities = await getCookbookRecipeIdentities(db, id);
+  const sourceToId = indexCookbookRecipeSources(extraction, identities);
+  const storedSources = new Set(identities.map((row) => row.sourceRecipeId));
+  const legacyTitles = new Set(
+    identities
+      .filter((row) => row.sourceRecipeId === null)
+      .map((row) => normalizeTitle(row.name)),
+  );
 
-  // Already-imported recipes get re-derived; the rest are reported as extras.
-  const toReprocess = all.filter(matched);
+  // A source ID or title with unresolved stored matches needs reconciliation.
+  // Do not offer it as an extra or send it through the reprocess writer.
   const importableExtras = all
-    .filter((entry) => !matched(entry))
-    .map((entry) => entry.recipe.name);
+    .filter(
+      ({ recipe }) =>
+        !sourceToId.has(recipe.id) &&
+        !storedSources.has(recipe.id) &&
+        !legacyTitles.has(normalizeTitle(recipe.name)),
+    )
+    .map(({ recipe }) => recipe.name);
 
-  // Shared context for the loop: running title map (forward refs in-memory),
-  // the tree (item id → name, for sub-recipe links) and an ingredient id
-  // cache (resolve a repeated ingredient once).
   const importCtx: CookbookImportContext = {
-    titleToId: await getCookbookRecipeIdsByTitle(db, id),
+    sourceToId,
     extraction,
     ingredientIdByName: new Map(),
+    cookbookId: id,
   };
   return {
-    recipes: toReprocess,
+    recipes: all.filter(({ recipe }) => sourceToId.has(recipe.id)),
     cookbook,
     importContext: importCtx,
     importableExtras,

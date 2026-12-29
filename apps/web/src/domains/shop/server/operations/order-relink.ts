@@ -341,6 +341,8 @@ export async function legacyMailPurchase(
       .limit(2);
     if (byNumber.length === 1 && byNumber[0]!.orderId)
       return { id: byNumber[0]!.id, orderId: byNumber[0]!.orderId };
+    // A printed number vetoes a match to a different numbered purchase.
+    return null;
   }
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
@@ -426,7 +428,32 @@ async function resolveShopOrderRelink(
     const aliases = shopifyOrderAliases(order);
     const aliased = await purchaseForOrderAliases(db, aliases);
     if (aliased) {
-      return { purchaseId: parseEntityId("purchase", aliased), vendorId };
+      const [target] = await getDb(db)
+        .select({ id: purchase.id })
+        .from(purchase)
+        .leftJoin(
+          vendorAccount,
+          and(
+            eq(vendorAccount.id, purchase.vendorAccountId),
+            notDeleted(vendorAccount),
+          ),
+        )
+        .where(
+          and(
+            eq(purchase.id, parseEntityId("purchase", aliased)),
+            notDeleted(purchase),
+            vendorId ? eq(purchase.vendorId, vendorId) : undefined,
+            purchaseOwnerMatchesPartySql({
+              purchaserOverrideId: purchase.purchaserOverrideId,
+              accountPartyId: vendorAccount.ledgerPartyId,
+              partyId: sql`${ledgerPartyId}::uuid`,
+              mode: "allowUnowned",
+            }),
+          ),
+        )
+        .limit(1);
+      // Conflicting alias evidence also vetoes weaker automatic matches.
+      return { purchaseId: target?.id ?? null, vendorId };
     }
     if (vendorId) {
       // Only direct-link matches that need no itemization booking.

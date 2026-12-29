@@ -156,12 +156,14 @@ async function loadRankingState(
   const eligibleInternalIds = new Set(
     targets.map((target) => target.internalId),
   );
-  const comparisons = params.publishedOnly
-    ? storedComparisons.filter(
-        (row) =>
-          eligibleInternalIds.has(row.aId) && eligibleInternalIds.has(row.bId),
-      )
-    : storedComparisons;
+  const comparisons =
+    concert && params.publishedOnly
+      ? storedComparisons.filter(
+          (row) =>
+            eligibleInternalIds.has(row.aId) &&
+            eligibleInternalIds.has(row.bId),
+        )
+      : storedComparisons;
   const revisionBase = {
     scope: params.scope,
     categoryId: params.categoryId,

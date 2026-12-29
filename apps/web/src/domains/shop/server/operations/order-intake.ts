@@ -301,22 +301,33 @@ async function healUnlinkedShopLines(
     const owner = owners.get(line.sku);
     if (owner === null) continue;
     const candidates = candidatesByLine.get(line) ?? [];
+    const proven = candidates.filter((hit) => hit.proofTier === "proven");
     const exact = candidates.filter((hit) => hit.exactIdentifierMatch);
-    const strong = candidates.filter(
-      (hit) => hit.exactNameMatch || Boolean(hit.matchReason),
-    );
     if (
+      proven.length > 1 ||
       exact.length > 1 ||
-      (owner && exact.some((hit) => hit.productId !== owner.shortcode))
+      (owner &&
+        [...exact, ...proven].some((hit) => hit.productId !== owner.shortcode))
     )
       continue;
-    let productCode = owner
-      ? parseShortcodeFor("product", owner.shortcode)
-      : exact.length === 1
-        ? parseShortcodeFor("product", exact[0]!.productId)
-        : null;
+    let productCode = proven[0]
+      ? parseShortcodeFor("product", proven[0].productId)
+      : null;
     if (!productCode) {
-      if (strong.length > 0) continue;
+      // Match bookConnectedOrder's hold policy. An item_number owner from
+      // another source is a reason to hold, even if ranking omitted it.
+      if (
+        owner ||
+        candidates.some(
+          (hit) =>
+            hit.exactIdentifierMatch ||
+            hit.exactNameMatch ||
+            hit.convergenceTier === "review_queue" ||
+            hit.proofTier === "inferred" ||
+            Boolean(hit.matchReason),
+        )
+      )
+        continue;
       const created = await createProductRecord(
         tx,
         {
@@ -573,31 +584,39 @@ async function prepareShopReplay(
       })
       .where(eq(shopOrder.id, previous.id));
     // Detached parcels still receive scans without assigning items or a purchase.
-    for (const capture of shopShipmentCaptures(
-      row.rawPayload,
-      lastSyncedAt,
-      shortcode,
-    )) {
-      await withTransactionDatabase(tx, (sp) =>
-        recordShipmentEvidence(
-          sp,
-          { ...capture, purchaseId: null },
-          actorInRun(actor, runId),
-        ),
-      ).catch((error) => {
-        if (!isRecoverableShopOrderRefusal(error)) throw error;
-      });
-    }
-    await auditShopOrderIntake(
+    await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
-      previous.id,
+      previous,
+      row,
+      lastSyncedAt,
     );
-    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { sourceOnly: true, id: previous.id, shortcode } as const;
   }
   return { sourceOnly: false, previous } as const;
+}
+
+async function purchaseForShopReplay(
+  tx: Database,
+  row: MappedShopOrder["row"],
+  previous: Awaited<ReturnType<typeof prepareShopReplay>>["previous"],
+  vendorId: Awaited<ReturnType<typeof orderVendor>>,
+  ledgerPartyId: LedgerPartyId,
+) {
+  return (
+    (row.source === "email"
+      ? await resolveEmailShopPurchase(tx, row, vendorId, ledgerPartyId)
+      : null) ??
+    previous?.linkedPurchaseId ??
+    (previous
+      ? await findPurchaseForShopOrderViaShipment(tx, {
+          id: previous.id,
+          ledgerPartyId,
+          vendorId,
+        })
+      : null)
+  );
 }
 
 export function intakeShopOrder(
@@ -623,18 +642,13 @@ export function intakeShopOrder(
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
     const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
-    const linkedPurchaseId =
-      (row.source === "email"
-        ? await resolveEmailShopPurchase(tx, row, vendorId, ledgerPartyId)
-        : null) ??
-      previous?.linkedPurchaseId ??
-      (previous
-        ? await findPurchaseForShopOrderViaShipment(tx, {
-            id: previous.id,
-            ledgerPartyId,
-            vendorId,
-          })
-        : null);
+    const linkedPurchaseId = await purchaseForShopReplay(
+      tx,
+      row,
+      previous,
+      vendorId,
+      ledgerPartyId,
+    );
     const values = {
       ...row,
       ledgerPartyId,
@@ -724,7 +738,7 @@ export function intakeShopOrder(
             ]),
           )
         ).slice(0, 16);
-        const code = await bookConnectedOrder(tx, actor, runId, {
+        const booking = await bookConnectedOrder(tx, actor, runId, {
           stableOrderId: `${id}:${bookingHintDigest}`,
           itemOperationId: `${id}:${checksum}:${bookingHintDigest}`,
           vendorId: parseShortcodeFor("vendor", seller.shortcode),
@@ -741,29 +755,33 @@ export function intakeShopOrder(
           primaryDocumentImageId: null,
           screenshotImageId: null,
         });
-        const resolvedCode = code ?? targetPurchaseId;
-        if (resolvedCode) {
-          shipmentPurchaseId = await resolveOrThrow(
+        if (booking?.outcome === "conflict" || !booking?.purchaseId) {
+          await q
+            .update(shopOrder)
+            .set({
+              linkedPurchaseId: previous?.linkedPurchaseId ?? null,
+              financialChecksum: previous?.linkedPurchaseId ? null : checksum,
+            })
+            .where(eq(shopOrder.id, saved.id));
+          await finishUnresolvedShopOrder(
             tx,
-            "purchase",
-            resolvedCode,
+            actorInRun(actor, runId),
+            previous,
+            saved,
+            row,
+            values.lastSyncedAt,
           );
-          await q
-            .update(shopOrder)
-            .set({
-              linkedPurchaseId: shipmentPurchaseId,
-            })
-            .where(eq(shopOrder.id, saved.id));
-        } else if (legacyMatch) {
-          shipmentPurchaseId = legacyMatch.id;
-          await retainOrderAliases(tx, legacyMatch.id, candidate.orderAliases);
-          await q
-            .update(shopOrder)
-            .set({
-              linkedPurchaseId: legacyMatch.id,
-            })
-            .where(eq(shopOrder.id, saved.id));
+          return { purchaseId: null };
         }
+        shipmentPurchaseId = await resolveOrThrow(
+          tx,
+          "purchase",
+          booking.purchaseId,
+        );
+        await q
+          .update(shopOrder)
+          .set({ linkedPurchaseId: shipmentPurchaseId })
+          .where(eq(shopOrder.id, saved.id));
       }
     }
     const captures = shopShipmentCaptures(
@@ -771,6 +789,9 @@ export function intakeShopOrder(
       values.lastSyncedAt,
       parseShortcodeFor("shopOrder", saved.shortcode),
     );
+    const detachedItems: Array<
+      Omit<Parameters<typeof attachShopParcelItems>[1], "purchaseId">
+    > = [];
     if (captures.length) {
       const parcelItems = shopShipmentLineItems(row.rawPayload);
       let currentPurchaseId = shipmentPurchaseId;
@@ -790,18 +811,18 @@ export function intakeShopOrder(
           actorInRun(actor, runId),
         );
         const items = parcelItems.get(capture.source.trackingNumber);
-        if (items?.length)
-          for (const code of recorded.shipmentIds)
-            await attachShopParcelItems(
+        if (items?.length) {
+          for (const code of recorded.shipmentIds) {
+            const parcel = { shipmentCode: code, items };
+            const attached = await attachShopParcelItems(
               tx,
-              {
-                shipmentCode: code,
-                purchaseId: currentPurchaseId,
-                items,
-              },
+              { ...parcel, purchaseId: currentPurchaseId },
               actorInRun(actor, runId),
               saved.shortcode,
             );
+            if (!attached && !currentPurchaseId) detachedItems.push(parcel);
+          }
+        }
         if (!currentPurchaseId) {
           const [refreshed] = await q
             .select({ linkedPurchaseId: shopOrder.linkedPurchaseId })
@@ -832,6 +853,17 @@ export function intakeShopOrder(
       }
     }
     if (shipmentPurchaseId) {
+      // A previously purchased parcel rejects attachments under a null
+      // purchase. Try again now that the Shop order has converged.
+      for (const items of detachedItems) {
+        await attachShopParcelItems(
+          tx,
+          { ...items, purchaseId: shipmentPurchaseId },
+          actorInRun(actor, runId),
+          saved.shortcode,
+        );
+      }
+
       // Index Shop's identities on whichever Purchase this order converged
       // onto. The replay's strict check already retained matching aliases.
       const aliases = shopifyOrderAliases(row).filter(
@@ -972,32 +1004,41 @@ export function retainUnresolvedShopOrder(
             .returning()
         )[0]!
       : await insertWithShortcode(tx, "shopOrder", values);
-    const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
-    const captures = shopShipmentCaptures(
-      row.rawPayload,
-      lastSyncedAt,
-      shortcode,
-    );
-    for (const capture of captures) {
-      await withTransactionDatabase(tx, (sp) =>
-        recordShipmentEvidence(
-          sp,
-          { ...capture, purchaseId: null },
-          actorInRun(actor, runId),
-        ),
-      ).catch((error) => {
-        if (!isRecoverableShopOrderRefusal(error)) throw error;
-      });
-    }
-    await auditShopOrderIntake(
+    const shortcode = await finishUnresolvedShopOrder(
       tx,
       actorInRun(actor, runId),
       previous,
-      saved.id,
+      saved,
+      row,
+      lastSyncedAt,
     );
-    await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
     return { id: saved.id, shortcode };
   });
+}
+
+async function finishUnresolvedShopOrder(
+  tx: Database,
+  actor: ActorContext,
+  previous: Parameters<typeof auditShopOrderIntake>[2],
+  saved: Pick<typeof shopOrder.$inferSelect, "id" | "shortcode">,
+  row: MappedShopOrder["row"],
+  lastSyncedAt: Date,
+) {
+  const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
+  for (const capture of shopShipmentCaptures(
+    row.rawPayload,
+    lastSyncedAt,
+    shortcode,
+  )) {
+    await withTransactionDatabase(tx, (sp) =>
+      recordShipmentEvidence(sp, { ...capture, purchaseId: null }, actor),
+    ).catch((error) => {
+      if (!isRecoverableShopOrderRefusal(error)) throw error;
+    });
+  }
+  await auditShopOrderIntake(tx, actor, previous, saved.id);
+  await recordChange(tx, { kind: "source", categories: ["shopOrder"] });
+  return shortcode;
 }
 
 const storedShopOrderPayload = z.record(z.string(), z.json());

@@ -100,6 +100,7 @@ interface ResolverCookbookContext {
   cookbookId?: CookbookId;
   titleToId?: ReadonlyMap<string, RecipeId>;
   extractionNameById?: ReadonlyMap<string, string>;
+  sourceToId?: ReadonlyMap<string, RecipeId>;
 }
 
 export type ResolvedIngredientOption = {
@@ -361,9 +362,7 @@ const cacheSpec = (
   shortcode: IngredientShortcode,
 ) => {
   if (!sharedCache) return;
-  for (const key of spec.lookupKeys) {
-    sharedCache.set(key.toLowerCase(), shortcode);
-  }
+  sharedCache.set(spec.dedupeKey, shortcode);
 };
 
 const primaryItemOf = (line: ResolvableIngredientLine): ResolvableItemLike =>
@@ -520,9 +519,11 @@ async function resolveStage0ExactRecipes(
       const targetName = options.cookbookContext.extractionNameById?.get(
         ingredientRef.target_id,
       );
-      const targetId = targetName
-        ? options.cookbookContext.titleToId?.get(normalizeTitle(targetName))
-        : undefined;
+      const targetId = options.cookbookContext.sourceToId
+        ? options.cookbookContext.sourceToId.get(ingredientRef.target_id)
+        : targetName
+          ? options.cookbookContext.titleToId?.get(normalizeTitle(targetName))
+          : undefined;
       if (targetId && targetId !== options.excludeRecipeId) {
         cookbookRecipeIdByLine.set(i, {
           id: targetId,
@@ -530,6 +531,7 @@ async function resolveStage0ExactRecipes(
         });
         continue;
       }
+      if (options.cookbookContext.sourceToId) continue;
     }
 
     const hintTitle = line.parsed.sub_recipe_hint?.referenced_title.trim();
@@ -644,16 +646,13 @@ async function resolveStage1ExactIngredients(
   const resolvedAtoms = new Map<string, ResolvedIngredientAtom>();
 
   if (sharedCache) {
-    for (const [dedupeKey, spec] of uniqueSpecs) {
-      for (const lookupKey of spec.lookupKeys) {
-        const cached = sharedCache.get(lookupKey.toLowerCase());
-        if (cached) {
-          resolvedAtoms.set(dedupeKey, {
-            ingredientId: cached,
-            matchStage: "cache",
-          });
-          break;
-        }
+    for (const dedupeKey of uniqueSpecs.keys()) {
+      const cached = sharedCache.get(dedupeKey);
+      if (cached) {
+        resolvedAtoms.set(dedupeKey, {
+          ingredientId: cached,
+          matchStage: "cache",
+        });
       }
     }
   }
@@ -684,7 +683,13 @@ async function resolveStage1ExactIngredients(
     for (const key of spec.lookupKeys) {
       const lower = key.toLowerCase();
       matched = exactIndex.get(lower) ?? canonicalIndex.get(lower);
-      if (matched) break;
+      if (
+        matched &&
+        !areIncompatibleIngredientForms(spec.surfaceName, matched.name) &&
+        !areIncompatibleIngredientForms(spec.creationName, matched.name)
+      )
+        break;
+      matched = undefined;
     }
     if (matched) {
       resolvedAtoms.set(spec.dedupeKey, {
@@ -824,12 +829,15 @@ async function resolveStage2HybridMerge(
     ),
   ]);
 
-  const lexicalIds = new Set<string>();
+  const lexicalCandidates = new Map<IngredientId, IngredientMergeCandidate>();
   for (const list of lexicalByQuery.values()) {
-    for (const candidate of list) lexicalIds.add(candidate.id);
+    for (const candidate of list)
+      lexicalCandidates.set(candidate.id, candidate);
   }
   const missingSemanticIds = [
-    ...new Set(semanticIdsPerMiss.flat().filter((id) => !lexicalIds.has(id))),
+    ...new Set(
+      semanticIdsPerMiss.flat().filter((id) => !lexicalCandidates.has(id)),
+    ),
   ];
   const hydratedSemantic =
     missingSemanticIds.length > 0
@@ -862,7 +870,7 @@ async function resolveStage2HybridMerge(
     for (const id of semanticIdsPerMiss[idx] ?? []) {
       if (merged.length >= MAX_MERGE_CANDIDATES) break;
       if (seen.has(id)) continue;
-      const candidate = hydratedSemantic.get(id);
+      const candidate = lexicalCandidates.get(id) ?? hydratedSemantic.get(id);
       if (!candidate) continue;
       if (
         areIncompatibleIngredientForms(spec.surfaceName, candidate.name) ||

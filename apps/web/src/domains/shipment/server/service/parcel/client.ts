@@ -31,6 +31,17 @@ const PARCEL_HOST = new URL(PARCEL_API_ORIGIN).host;
 const DELIVERIES_URL = `${PARCEL_API_ORIGIN}/external/deliveries/?filter_mode=recent`;
 const ADD_DELIVERY_URL = `${PARCEL_API_ORIGIN}/external/add-delivery/`;
 
+function deliveriesEnvelope(status: number, body: unknown) {
+  const envelope = status === 200 ? readParcelDeliveries(body) : null;
+  return {
+    read:
+      envelope && (envelope.malformed === 0 || envelope.deliveries.length > 0)
+        ? envelope
+        : null,
+    envelope,
+  };
+}
+
 /** Parcel allows 20 reads an hour; Cubby keeps two in reserve for "Sync now". */
 export const PARCEL_READ_QUOTA = {
   bucketKey: "parcel:read",
@@ -202,6 +213,12 @@ export class ParcelClient {
     private readonly upstream: typeof fetch = (input, init) =>
       fetch(input, init),
     private readonly telemetry: ParcelFetchTelemetry = egressTelemetry,
+    private readonly applyResponse: (
+      write: () => Promise<void>,
+    ) => Promise<boolean> = async (write) => {
+      await write();
+      return true;
+    },
   ) {}
 
   private async reserve(
@@ -374,11 +391,7 @@ export class ParcelClient {
     // Only HTTP 200 carrying the envelope counts: a 202/204, an HTML page, `{}`,
     // a missing list or a list of nothing but unreadable entries is a protocol
     // error that must leave the snapshot, cap and burst state alone.
-    const envelope = status === 200 ? readParcelDeliveries(body) : null;
-    const read =
-      envelope && !(envelope.malformed > 0 && envelope.deliveries.length === 0)
-        ? envelope
-        : null;
+    const { envelope, read } = deliveriesEnvelope(status, body);
     const detail = redactCredentialText(
       parcelReply.safeParse(body).data?.error_message?.trim() ||
         (envelope
@@ -401,11 +414,15 @@ export class ParcelClient {
       protocolError: !read && response.ok,
       entity: null,
     });
+    const current = await this.applyResponse(async () => {
+      if (read) await this.account.reportGateOutcome({ kind: "ok" });
+      else await this.settle(status, response, detail);
+    });
+    if (!current)
+      return { kind: "deferred", reason: "disconnected", retryAfterMs: null };
     if (!read) {
-      await this.settle(status, response, detail);
       return { kind: "failed", httpStatus: status, detail };
     }
-    await this.account.reportGateOutcome({ kind: "ok" });
     return { kind: "ok", ...read };
   }
 
@@ -430,7 +447,7 @@ export class ParcelClient {
       return { kind: "failed", httpStatus: null, detail: sent.detail };
     const { response, body, startedAt } = sent;
     const status = response.status;
-    const read = status === 200 ? readParcelDeliveries(body) : null;
+    const { read } = deliveriesEnvelope(status, body);
     const detail = redactCredentialText(
       parcelReply.safeParse(body).data?.error_message?.trim() ||
         (status === 401 || status === 403
@@ -532,21 +549,24 @@ export class ParcelClient {
       protocolError,
       entity,
     });
-    if (succeeded) {
-      await this.account.reportGateOutcome({ kind: "ok" });
-      // A stored add proves the 200-delivery store has room again.
-      await patchParcelMeta(this.account, { capReachedAtMs: null });
-      return { kind: "registered" };
-    }
-    // Status first: an auth or rate refusal is never read as the store cap.
-    if (isAuthOrRate(status)) {
-      await this.settle(status, response, detail);
-      return { kind: "failed", httpStatus: status, detail };
-    }
-    if (message && isParcelCapMessage(message)) {
-      await patchParcelMeta(this.account, { capReachedAtMs: Date.now() });
-      return { kind: "cap_reached", detail };
-    }
+    // Auth and rate refusals take precedence over a message about capacity.
+    const authOrRate = isAuthOrRate(status);
+    const capReached = !authOrRate && !!message && isParcelCapMessage(message);
+    const current = await this.applyResponse(async () => {
+      if (succeeded) {
+        await this.account.reportGateOutcome({ kind: "ok" });
+        await patchParcelMeta(this.account, { capReachedAtMs: null });
+      } else if (authOrRate) {
+        await this.settle(status, response, detail);
+      } else if (capReached) {
+        await patchParcelMeta(this.account, { capReachedAtMs: Date.now() });
+      }
+    });
+    if (!current)
+      return { kind: "deferred", reason: "disconnected", retryAfterMs: null };
+    if (succeeded) return { kind: "registered" };
+    if (authOrRate) return { kind: "failed", httpStatus: status, detail };
+    if (capReached) return { kind: "cap_reached", detail };
     if (status === 400 || (status === 200 && refused))
       return { kind: "rejected", detail };
     return { kind: "failed", httpStatus: status, detail };

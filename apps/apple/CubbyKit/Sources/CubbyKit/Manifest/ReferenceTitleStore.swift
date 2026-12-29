@@ -59,6 +59,7 @@ public final class ReferenceTitleStore {
         flush = Task { [weak self] in
             // Long enough for a screen's pills to join the batch, short enough to read as instant.
             try? await Task.sleep(for: .milliseconds(15))
+            guard !Task.isCancelled else { return }
             await self?.drain(client: client)
         }
     }

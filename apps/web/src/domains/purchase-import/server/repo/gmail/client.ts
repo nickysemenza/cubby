@@ -14,9 +14,13 @@ import {
   retryWithBackoff,
   sleep as defaultSleep,
 } from "~/lib/retry";
-import { readResponseWithLimit } from "~/server/external-fetch";
+import {
+  ExternalFetchError,
+  readResponseWithLimit,
+} from "~/server/external-fetch";
 
 const MAX_GMAIL_RESPONSE_BYTES = 36 * 1024 * 1024;
+const MAX_GMAIL_ERROR_BYTES = 32 * 1024;
 const DEFAULT_BASE_URL = "https://gmail.googleapis.com/gmail/v1";
 // Covers one request and its body, up to the response cap; a hung call fails
 // here instead of holding sync until the invocation limit.
@@ -58,7 +62,18 @@ const gmailErrorBody = z
   .loose();
 
 const parseError = async (response: Response): Promise<GmailApiError> => {
-  const body = await response.text();
+  let body: string;
+  try {
+    body = new TextDecoder().decode(
+      await readResponseWithLimit(response, MAX_GMAIL_ERROR_BYTES),
+    );
+  } catch (error) {
+    if (!(
+      error instanceof ExternalFetchError && error.code === "body-too-large"
+    ))
+      throw error;
+    body = "Gmail error response exceeded the diagnostic byte limit.";
+  }
   const status = `${response.status} ${response.statusText}`.trim();
   const message = body ? `${status}\n${body}` : status;
   let reason: string | undefined;
@@ -75,6 +90,7 @@ const parseError = async (response: Response): Promise<GmailApiError> => {
   const transient =
     response.status === 429 ||
     response.status >= 500 ||
+    (response.status === 403 && response.headers.has("retry-after")) ||
     (response.status === 403 &&
       (reason === "rateLimitExceeded" || reason === "userRateLimitExceeded"));
   const retryAt =

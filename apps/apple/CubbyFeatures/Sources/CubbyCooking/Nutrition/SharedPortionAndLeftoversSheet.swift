@@ -4,6 +4,12 @@ import CubbyDesignSystem
 import CubbyKit
 import SwiftUI
 
+struct PreparationMealTarget: Equatable {
+    let day: String
+    let slot: DiaryMealSlot
+    let mealID: String?
+}
+
 /// Shared portions and leftovers with a live budget for each diner.
 /// Uses `meal.savePreparation` (and `meal.addRecipe` if attaching a fresh recipe) to assign
 /// portions based on each diner’s remaining calories and protein.
@@ -52,11 +58,29 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     @State private var details: GetMealPreparationsOutPreparationsItem?
+    @State private var portionBaseline: GetMealPreparationsOutPreparationsItem?
+    @State private var seededMealTarget: PreparationMealTarget?
+    @State private var loadRevision = 0
+    @State private var needsReload = false
 
-    private var targetMealID: String? {
-        if targetSlot == initialSlot, let initialMealID { return initialMealID }
-        return model.mealRows(in: targetSlot).first?.id ?? model.meals(in: targetSlot).first?.id
+    private struct BatchLoad: Equatable {
+        let id: String?
+        let revision: Int
     }
+
+    private var batchLoad: BatchLoad { .init(id: selectedPrep?.id, revision: loadRevision) }
+
+    private var currentMealTarget: PreparationMealTarget {
+        let mealID: String?
+        if targetSlot == initialSlot, let initialMealID {
+            mealID = initialMealID
+        } else {
+            mealID = model.mealRows(in: targetSlot).first?.id ?? model.meals(in: targetSlot).first?.id
+        }
+        return .init(day: model.day, slot: targetSlot, mealID: mealID)
+    }
+
+    private var targetMealID: String? { seededMealTarget?.mealID }
 
     /// Portions of this batch the sheet is not editing. Nil until they load.
     private var committedPortions: [PortionPlanRequest.CommittedPortion]? {
@@ -83,9 +107,11 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private func planRequest(unit: String) -> PortionPlanRequest? {
-        guard let batchNutrition else { return nil }
+        guard let batchNutrition, let sharedGrams = parsedSharedGrams, batchInputError == nil else {
+            return nil
+        }
         return PortionPlanRequest(
-            unit: unit, batch: batchNutrition, committed: committedPortions, sharedGrams: sharedGramsValue,
+            unit: unit, batch: batchNutrition, committed: committedPortions, sharedGrams: Double(sharedGrams),
             isStale: details?.totals.stale == true,
             remainingCalories: model.people.map {
                 model.remainingCalories(for: $0, replacing: replacesEditedPortion)
@@ -118,16 +144,41 @@ struct SharedPortionAndLeftoversSheet: View {
         guard let prep = selectedPrep else { return nil }
         var nutrition =
             details.flatMap { $0.mealRecipeId == prep.id ? $0.batchNutrition : nil } ?? prep.nutrition
-        if let entered = correctedYieldGrams ?? Int(yieldGramsText.trimmingCharacters(in: .whitespaces)),
-            entered > 0
-        {
+        if let entered = enteredYieldGrams {
             nutrition.yieldGrams = MeasuredBounds(Double(entered))
         }
         return nutrition
     }
 
-    private var sharedGramsValue: Double {
-        max(0, Double(sharedGramsText.trimmingCharacters(in: .whitespaces)) ?? 0)
+    private var parsedSharedGrams: Int? {
+        let text = sharedGramsText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(text), value >= 0 else { return nil }
+        return value
+    }
+
+    private var enteredYieldGrams: Int? {
+        if !weighedRemainingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return correctedYieldGrams
+        }
+        let text = yieldGramsText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let value = Int(text), value > 0 else { return nil }
+        return value
+    }
+
+    private var batchInputError: String? {
+        if parsedSharedGrams == nil {
+            return "Enter a whole number of grams for the shared amount (0 or more)."
+        }
+        if !weighedRemainingText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            correctedYieldGrams == nil
+        {
+            return
+                "Enter a valid weighed remainder that gives a positive cooked yield, or clear the remainder."
+        }
+        if !yieldGramsText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, enteredYieldGrams == nil {
+            return "Enter a positive whole number of grams for cooked yield, or leave it blank."
+        }
+        return nil
     }
 
     private func portionValue(_ text: String) -> Double? {
@@ -165,14 +216,16 @@ struct SharedPortionAndLeftoversSheet: View {
     }
 
     private var batchBalance: BatchBalance? {
-        guard let batchNutrition, let shownAmounts else { return nil }
+        guard let batchNutrition, let shownAmounts, let sharedGrams = parsedSharedGrams,
+            batchInputError == nil
+        else { return nil }
         return BatchBalance(
             serving: shownAmounts, unit: portionUnit, batch: batchNutrition, committed: committedPortions,
-            sharedGrams: sharedGramsValue)
+            sharedGrams: Double(sharedGrams))
     }
 
     private var liveBudgetImpacts: [BudgetImpactPreview] {
-        guard selectedPrep != nil else { return [] }
+        guard selectedPrep != nil, batchInputError == nil else { return [] }
         var portions: [String: MacroRollup] = [:]
         let texts = shownTexts
         for person in model.people {
@@ -188,11 +241,22 @@ struct SharedPortionAndLeftoversSheet: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let errorMessage {
+                if errorMessage != nil || needsReload {
                     Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(CubbyTokens.destructive)
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.callout)
+                                .foregroundStyle(CubbyTokens.destructive)
+                        }
+                        if needsReload {
+                            Button(
+                                portionBaseline == nil
+                                    ? "Retry batch lookup" : "Discard edits and reload batch"
+                            ) {
+                                details = nil
+                                loadRevision += 1
+                            }
+                        }
                     }
                 }
 
@@ -238,13 +302,15 @@ struct SharedPortionAndLeftoversSheet: View {
                             Section {
                                 FoodEditImpactDisclosure(subject: .recipe(.init(recipeId: prep.recipeID)))
                             }
-                        }
-                        batchDetailsSection
-                        portionsEditorSection
-                        if !liveBudgetImpacts.isEmpty {
-                            Section {
-                                BothBudgetsImpactCard(impacts: liveBudgetImpacts)
+                            batchDetailsSection
+                            portionsEditorSection
+                            if !liveBudgetImpacts.isEmpty {
+                                Section {
+                                    BothBudgetsImpactCard(impacts: liveBudgetImpacts)
+                                }
                             }
+                        } else if !needsReload {
+                            LoadingIndicator(label: "Loading batch and portions")
                         }
                     }
                 }
@@ -264,23 +330,41 @@ struct SharedPortionAndLeftoversSheet: View {
                     Button("Save portions") {
                         Task { await savePortions() }
                     }
-                    .disabled(selectedPrep == nil || details?.mealRecipeId != selectedPrep?.id || isSaving)
+                    .disabled(
+                        selectedPrep == nil || details?.mealRecipeId != selectedPrep?.id
+                            || batchInputError != nil || needsReload || isSaving)
                 }
             }
-            .task(id: selectedPrep?.id) {
+            .task(id: batchLoad) {
+                let request = batchLoad
                 details = nil
+                portionBaseline = nil
+                seededMealTarget = nil
+                needsReload = false
+                errorMessage = nil
                 guard let prep = selectedPrep else { return }
-                seedFieldsFromSelectedPrep()
                 do {
                     let result = try await model.preparation(prep)
-                    guard !Task.isCancelled, selectedPrep?.id == prep.id else { return }
+                    guard !Task.isCancelled, request == batchLoad else { return }
+                    guard let result else {
+                        errorMessage = "This batch is no longer available."
+                        needsReload = true
+                        return
+                    }
                     details = result
-                    if result == nil { errorMessage = "This batch is no longer available." }
-                } catch { if !Task.isCancelled { errorMessage = error.userMessage } }
+                    portionBaseline = result
+                    seedBatchFields(from: result)
+                    seedPortions(from: result)
+                } catch {
+                    guard !Task.isCancelled, request == batchLoad else { return }
+                    errorMessage = error.userMessage
+                    needsReload = true
+                }
             }
-            .onChange(of: targetSlot) { _, _ in seedFieldsFromSelectedPrep() }
-            .onChange(of: selectedPrepID) { _, _ in
-                seedFieldsFromSelectedPrep()
+            .onChange(of: targetSlot) {
+                if let details, details.mealRecipeId == selectedPrep?.id {
+                    seedPortions(from: details)
+                }
             }
         }
     }
@@ -353,12 +437,13 @@ struct SharedPortionAndLeftoversSheet: View {
 
     /// Cooked yield implied by a weighed remainder: what has left the pot plus what is still in it.
     private var correctedYieldGrams: Int? {
-        guard let weighed = Double(weighedRemainingText.trimmingCharacters(in: .whitespaces)), weighed >= 0,
+        guard let weighed = nonnegativeFoodNumber(weighedRemainingText),
             let yield = details?.batchNutrition.yieldGrams, yield.isPoint,
             let remaining = physicalRemainingGrams
         else { return nil }
         let taken = max(0, yield.lower - remaining)
-        return Int(exactly: (taken + weighed).rounded())
+        guard let corrected = Int(exactly: (taken + weighed).rounded()), corrected > 0 else { return nil }
+        return corrected
     }
 
     private func provenanceSection(_ details: GetMealPreparationsOutPreparationsItem) -> some View {
@@ -484,6 +569,7 @@ struct SharedPortionAndLeftoversSheet: View {
                     #endif
                     .frame(maxWidth: 110)
             }
+            if let batchInputError { NutritionWarningLine(message: batchInputError) }
             if let yield = batchNutrition?.yieldGrams, !yield.isPoint {
                 Text("Estimated yield: \(weightLabel(yield))")
                     .font(.caption).foregroundStyle(CubbyTokens.graphiteSecondary)
@@ -680,53 +766,71 @@ struct SharedPortionAndLeftoversSheet: View {
         errorMessage = nil
     }
 
-    private func seedFieldsFromSelectedPrep() {
-        guard let prep = selectedPrep else { return }
-        if let yield = prep.actualYieldGrams {
-            yieldGramsText = "\(yield)"
-        } else {
-            yieldGramsText = ""
-        }
-        sharedGramsText = "\(prep.sharedGrams)"
-        markBatchClosed = prep.isClosed
+    private func seedBatchFields(from batch: GetMealPreparationsOutPreparationsItem) {
+        yieldGramsText = batch.actualYieldGrams.map(String.init) ?? ""
+        sharedGramsText = String(batch.sharedGrams)
+        markBatchClosed = (batch.closedAt.valueIfPresent ?? nil) != nil
         weighedRemainingText = ""
+    }
 
-        // Pre-populate any portions already served on today's diary for this preparation.
+    private func seedPortions(from batch: GetMealPreparationsOutPreparationsItem) {
+        let target = currentMealTarget
+        seededMealTarget = target
         var nextTexts: [String: String] = [:]
         var nextUnits: [String: String] = [:]
-        var detectedUnit: String?
         for person in model.people {
-            if let existing = model.summary?.people
-                .first(where: { $0.id == person.id })?
-                .foods.first(where: { food in
-                    if case .recipe(let r) = food {
-                        return r.mealRecipeId == prep.mealRecipeID && r.meal.id == targetMealID
-                    }
-                    return false
-                }),
-                let amount = existing.amount
-            {
-                nextTexts[person.id] = DiaryAmount(value: amount.value, unit: amount.unit).editingText
+            if let existing = batch.portions.first(where: {
+                $0.eater.id == person.id && $0.targetMeal.id == target.mealID
+            }) {
+                let amount = DiaryAmount(value: existing.amount.value, unit: existing.amount.unit)
+                nextTexts[person.id] = amount.editingText
                 nextUnits[person.id] = amount.unit
-                detectedUnit = detectedUnit ?? amount.unit
-            } else {
-                nextTexts[person.id] = ""
             }
         }
         portionTexts = nextTexts
-        // Never offer to replace portions that were already chosen.
-        let hasPortions = model.people.contains { person in
-            model.summary?.people.first(where: { $0.id == person.id })?.foods
-                .contains(where: replacesEditedPortion) == true
-        }
-        followsSuggestion = !hasPortions && !prep.isClosed
+        followsSuggestion = nextTexts.isEmpty && (batch.closedAt.valueIfPresent ?? nil) == nil
         storedPortionUnits = nextUnits
+        let detectedUnit = model.people.lazy.compactMap { nextUnits[$0.id] }.first
         if let detectedUnit, ["g", "serving", "oz"].contains(detectedUnit) {
             portionUnit = detectedUnit
-        } else if prep.effectiveYieldGrams != nil {
-            portionUnit = "g"
         } else {
-            portionUnit = "serving"
+            portionUnit = batch.batchNutrition.yieldGrams == nil ? "serving" : "g"
+        }
+    }
+
+    private func matchesBaseline(
+        _ current: GetMealPreparationsOutPreparationsItem,
+        _ baseline: GetMealPreparationsOutPreparationsItem
+    ) -> Bool {
+        current.actualYieldGrams == baseline.actualYieldGrams
+            && current.sharedGrams == baseline.sharedGrams
+            && (current.closedAt.valueIfPresent ?? nil) == (baseline.closedAt.valueIfPresent ?? nil)
+            && current.batchNutrition == baseline.batchNutrition
+            && (current.sourceSummary?.physicalRemainingGrams.valueIfPresent ?? nil)
+                == (baseline.sourceSummary?.physicalRemainingGrams.valueIfPresent ?? nil)
+            && Set(current.portions) == Set(baseline.portions)
+    }
+
+    private func matchesPortionDraftInputs(
+        _ current: GetMealPreparationsOutPreparationsItem,
+        _ baseline: GetMealPreparationsOutPreparationsItem
+    ) -> Bool {
+        guard current.mealRecipeId == baseline.mealRecipeId, current.recipe.id == baseline.recipe.id,
+            current.sourceMeal.id == baseline.sourceMeal.id, current.scale == baseline.scale,
+            current.estimatedYieldGrams == baseline.estimatedYieldGrams,
+            current.actualYieldGrams == baseline.actualYieldGrams,
+            current.yieldDetails == baseline.yieldDetails, current.cookNote == baseline.cookNote,
+            current.sharedGrams == baseline.sharedGrams, current.closedAt == baseline.closedAt,
+            current.portions.count == baseline.portions.count
+        else { return false }
+
+        return baseline.portions.allSatisfy { prior in
+            current.portions.contains {
+                $0.portionIdentity == prior.portionIdentity && $0.amount == prior.amount
+                    && $0.confirmedAt == prior.confirmedAt && $0.intakeIntent == prior.intakeIntent
+                    && $0.intakeState == prior.intakeState && $0.intakeSource == prior.intakeSource
+                    && $0.nextTransitionAt == prior.nextTransitionAt
+            }
         }
     }
 
@@ -750,21 +854,45 @@ struct SharedPortionAndLeftoversSheet: View {
         _ = try await model.client.executeCommand(operation: "meal.updateRecipe", body: body)
 
         do {
-            details = try await model.preparation(prep)
-            let saved = try details.map { try PreparationProductDecisions($0) }
-            if saved?.saved != decisions {
-                errorMessage = "The batch changed while saving. Review the latest saved choices."
+            guard let refreshed = try await model.preparation(prep) else {
+                throw PreparationProductError.batchChanged
+            }
+            let saved = try PreparationProductDecisions(refreshed)
+            details = refreshed
+            if saved.saved == decisions, let portionBaseline, let revision = portionBaseline.revision,
+                current?.revision == revision, refreshed.revision != nil,
+                seededMealTarget == currentMealTarget, matchesPortionDraftInputs(refreshed, portionBaseline)
+            {
+                self.portionBaseline = refreshed
+            } else {
+                needsReload = true
+                errorMessage = "This batch or its meal changed. Reload before saving the portion draft."
             }
         } catch {
             details = nil
-            errorMessage = "Product choice saved. Reopen this batch to refresh its nutrition."
+            needsReload = true
+            errorMessage = "Product choice saved. Reload this batch to refresh its nutrition."
         }
         await model.load(forceHistory: true)
         appModel.recordEntityMutation(keys: [.meal])
     }
 
     private func savePortions() async {
-        guard !isSaving, let prep = selectedPrep else { return }
+        guard !isSaving, !needsReload, let prep = selectedPrep, let baseline = portionBaseline,
+            prep.id == baseline.mealRecipeId, let target = seededMealTarget
+        else { return }
+        guard target == currentMealTarget, let expectedRevision = baseline.revision else {
+            errorMessage = "Could not verify this draft’s batch or meal. Reload it before saving."
+            needsReload = true
+            return
+        }
+        if let batchInputError {
+            errorMessage = batchInputError
+            return
+        }
+        guard let parsedShared = parsedSharedGrams else { return }
+        let parsedYield = enteredYieldGrams
+        let mealID = target.mealID
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
@@ -774,13 +902,10 @@ struct SharedPortionAndLeftoversSheet: View {
         let texts = shownTexts
         for person in model.people {
             let text = texts[person.id]?.trimmingCharacters(in: .whitespaces) ?? ""
-            let hadExisting =
-                model.summary?.people.first(where: { $0.id == person.id })?.foods.contains(where: { food in
-                    if case .recipe(let recipe) = food {
-                        return recipe.mealRecipeId == prep.mealRecipeID && recipe.meal.id == targetMealID
-                    }
-                    return false
-                }) ?? false
+            let existing = baseline.portions.first {
+                $0.eater.id == person.id && $0.targetMeal.id == mealID
+            }
+            let hadExisting = existing != nil
             if text.isEmpty {
                 if hadExisting { portionUpdates.append((person.id, nil, nil)) }
                 continue
@@ -794,24 +919,52 @@ struct SharedPortionAndLeftoversSheet: View {
                 continue
             }
             // Editing an amount must preserve this person's logged, planned or skipped state.
+            let unit = unit(for: person.id)
+            if let existing, !confirmed,
+                DiaryAmount(value: existing.amount.value, unit: existing.amount.unit).editingText == text,
+                existing.amount.unit == unit
+            {
+                continue
+            }
             let markEaten: Bool? = confirmed ? true : (hadExisting ? nil : false)
-            portionUpdates.append((person.id, (value, unit(for: person.id)), markEaten))
+            portionUpdates.append((person.id, (value, unit), markEaten))
         }
 
-        let parsedYield = correctedYieldGrams ?? Int(yieldGramsText.trimmingCharacters(in: .whitespaces))
-        let parsedShared = Int(sharedGramsText.trimmingCharacters(in: .whitespaces))
+        let yieldUpdate = parsedYield == baseline.actualYieldGrams ? nil : parsedYield
+        let sharedUpdate = parsedShared == baseline.sharedGrams ? nil : parsedShared
+        let closedUpdate: Bool? =
+            markBatchClosed == ((baseline.closedAt.valueIfPresent ?? nil) != nil) ? nil : markBatchClosed
+        guard !portionUpdates.isEmpty || yieldUpdate != nil || sharedUpdate != nil || closedUpdate != nil
+        else {
+            dismiss()
+            return
+        }
 
         do {
+            guard let current = try await model.preparation(prep), current.revision == expectedRevision,
+                matchesBaseline(current, baseline), target == currentMealTarget
+            else {
+                errorMessage =
+                    "This batch or its meal changed while you were editing. Reload it before saving."
+                needsReload = true
+                return
+            }
             try await model.savePreparationPortions(
                 mealRecipeID: prep.mealRecipeID,
-                targetSlot: targetSlot,
-                targetMealID: targetMealID,
-                actualYieldGrams: parsedYield,
-                sharedGrams: parsedShared,
-                closed: markBatchClosed,
+                expectedRevision: expectedRevision,
+                targetSlot: target.slot,
+                targetMealID: mealID,
+                actualYieldGrams: yieldUpdate,
+                sharedGrams: sharedUpdate,
+                closed: closedUpdate,
                 portions: portionUpdates)
             dismiss()
         } catch {
+            if let apiError = error as? CubbyAPIError, apiError.detail?.code == "CONSTRAINT_VIOLATION",
+                apiError.userMessage.contains("This preparation changed while you were editing it.")
+            {
+                needsReload = true
+            }
             errorMessage = error.userMessage
         }
     }

@@ -280,8 +280,14 @@ export async function readOrderReviewCandidates(
       : options.lumpAmount === null
         ? null
         : round2(options.lumpAmount);
+  const lumpDate = or(
+    input.receivedAt
+      ? nearDay(householdLocalDate(input.receivedAt))
+      : undefined,
+    options.receipt ? nearDay(options.receipt.date) : undefined,
+  );
   const lumps =
-    input.receivedAt && lumpAmount !== null
+    lumpDate && lumpAmount !== null
       ? await candidates({
           ...fields,
           amount: sql<number | null>`(${database
@@ -295,10 +301,7 @@ export async function readOrderReviewCandidates(
               liveVendorPurchase,
               ownAccount,
               // A later mail of the order can come long after its charge.
-              or(
-                nearDay(householdLocalDate(input.receivedAt)),
-                options.receipt ? nearDay(options.receipt.date) : undefined,
-              ),
+              lumpDate,
               // Accepted import sources already itemize; only a bare booking qualifies.
               notExists(
                 database
@@ -827,7 +830,10 @@ async function assertExistingOrdersReviewed(
   // Another paid order in the thread stops no fill. With no fill, it still asks.
   const others = await otherPaidInThread(db, plausible, total);
   const fillable = idsWith(plausible.filter(({ id }) => !others.includes(id)));
-  const booked = plausible.find(({ id }) => id === (chosen ?? fillable[0]));
+  const booked = plausible.find(
+    ({ id, basis }) =>
+      basis === "statement_lump" && id === (chosen ?? fillable[0]),
+  );
   if (
     input.fillsBooked &&
     total !== null &&
@@ -835,7 +841,7 @@ async function assertExistingOrdersReviewed(
     // Only a member can tell two charges of one amount apart.
     (fillable.length === 1 || (chosen && input.memberChooses)) &&
     !installments.length &&
-    booked?.basis === "statement_lump" &&
+    booked &&
     !input.distinctFrom.includes(booked.id)
   ) {
     const fits = await fittingCharge(db, {
@@ -987,9 +993,15 @@ async function assertNoPartBooked(
       ? [{ id, minor }]
       : [];
   });
+  const remainingParts = parts.map(({ minor }) => minor);
   const isSet =
     sumMinor(paid) === totalMinor &&
-    paid.every((amount) => parts.some(({ minor }) => minor === amount));
+    paid.every((amount) => {
+      const index = remainingParts.indexOf(amount);
+      if (index < 0) return false;
+      remainingParts.splice(index, 1);
+      return true;
+    });
   if (!parts.length || isSet) return null;
   throw createAppError(
     "ORDER_IDENTITY_CANDIDATE",
@@ -1163,7 +1175,13 @@ async function assertUndatedShopBooking(
     .from(financialTransactionAllocation)
     .innerJoin(
       financialTransaction,
-      eq(financialTransaction.id, financialTransactionAllocation.transactionId),
+      and(
+        eq(
+          financialTransaction.id,
+          financialTransactionAllocation.transactionId,
+        ),
+        notDeleted(financialTransaction),
+      ),
     )
     .innerJoin(
       financialAccount,
@@ -1405,7 +1423,7 @@ async function resolveDocumentOwner(
     partyId: input.ledgerPartyId,
     receiptTargetId,
     date: input.candidate.orderedAt
-      ? householdLocalDate(new Date(input.candidate.orderedAt))
+      ? printedOrderDate(input.candidate.orderedAt)
       : (input.undatedShopReceiptDay ?? null),
   });
   if (replay && resolution.kind === "new")

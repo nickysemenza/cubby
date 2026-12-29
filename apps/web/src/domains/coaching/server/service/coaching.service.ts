@@ -367,7 +367,7 @@ function persistedStateKey(
     | "confidence"
     | "inputFingerprint"
   > & {
-    hasPayload?: boolean;
+    payload?: CoachingDailyStateRow["payload"];
   },
 ): string {
   return JSON.stringify([
@@ -391,8 +391,25 @@ function persistedStateKey(
     state.holdReason,
     state.confidence,
     state.inputFingerprint,
-    state.hasPayload ?? true,
+    state.payload == null ? null : canonicalJson(state.payload),
   ]);
+}
+
+function replayPayload(
+  state: ComputedDayState,
+): NonNullable<CoachingDailyStateRow["payload"]> {
+  return {
+    needsReview: state.needsReview,
+    reviewReason: state.reviewReason,
+    eatenFoodCount: state.eatenFoodCount,
+    plannedFoodCount: state.plannedFoodCount,
+    skippedFoodCount: state.skippedFoodCount,
+    expenditureStatus: state.expenditureStatus,
+    lastExpenditureUpdateDate: state.lastExpenditureUpdateDate,
+    updateBreakdown: state.updateBreakdown,
+    wasInnovationClipped: state.wasInnovationClipped,
+    benchmarks: state.benchmarks,
+  };
 }
 
 function dailyStateFromRow(
@@ -899,9 +916,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
   ): Promise<number> {
     const today = getToday();
     const to = options.to ?? (today >= from ? today : from);
-    const priorReplayState = deps.repo.getReplayState
-      ? await deps.repo.getReplayState(member.id)
-      : null;
+    const priorReplayState = await deps.repo.getReplayState?.(member.id);
     const computed = await replay({
       member,
       requestedFrom: from,
@@ -909,44 +924,63 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       forceDiaryFrom: options.forceDiaryFrom,
     });
     if (computed.nutritionStale) return 0;
-    const persistAll = options.persistAll === true;
-    const trackPayload = deps.repo.getReplayState != null;
-    const existing = await deps.repo.listDailyStates(
-      member.id,
-      persistAll ? "0001-01-01" : from,
-      to,
-    );
-    const existingKey = new Map(
-      existing.map((row) => [
-        row.date,
-        persistedStateKey({
-          ...row,
-          hasPayload: trackPayload ? row.payload != null : true,
-        }),
-      ]),
-    );
-    const toPersist =
-      persistAll && computed.allStates.length
+    if (deps.repo.getReplayState) {
+      await persistSnapshot(
+        member,
+        computed,
+        to,
+        priorReplayState?.writeToken ?? null,
+      );
+    } else {
+      const toPersist = options.persistAll
         ? computed.allStates
         : computed.requestedStates;
-    const changed = toPersist.filter(
-      (state) => existingKey.get(state.date) !== persistedStateKey(state),
-    );
-    await deps.repo.upsertDailyStates(member.id, changed, computed.revision);
-    if (deps.repo.upsertReplayState) {
-      const clearFrom = persistAll
-        ? (computed.allStates[0]?.date ?? from)
-        : from;
-      await deps.repo.upsertReplayState(member.id, {
-        algorithmVersion: COACHING_ALGORITHM_VERSION,
-        lastComputedRevision: computed.revision,
-        computedThroughDate: to,
-        earliestDirtyDate: null,
-        clearFrom,
-        expectedUpdatedAt: priorReplayState?.updatedAt ?? null,
-      });
+      const existing = await deps.repo.listDailyStates(
+        member.id,
+        toPersist[0]?.date ?? from,
+        to,
+      );
+      const existingKey = new Map(
+        existing.map((row) => [
+          row.date,
+          persistedStateKey({ ...row, payload: null }),
+        ]),
+      );
+      await deps.repo.upsertDailyStates(
+        member.id,
+        toPersist.filter(
+          (state) => existingKey.get(state.date) !== persistedStateKey(state),
+        ),
+        computed.revision,
+      );
     }
     return computed.requestedStates.length;
+  }
+
+  async function persistSnapshot(
+    member: ResolvedCoachingMember,
+    computed: Awaited<ReturnType<typeof replay>>,
+    to: string,
+    expectedToken: string | null,
+  ) {
+    const first = computed.allStates[0];
+    if (!member.isOwner || !first || computed.revision == null) return;
+    const existing = await deps.repo.listDailyStates(member.id, first.date, to);
+    const existingKey = new Map(
+      existing.map((row) => [row.date, persistedStateKey(row)]),
+    );
+    const changed = computed.allStates.filter(
+      (state) =>
+        existingKey.get(state.date) !==
+        persistedStateKey({ ...state, payload: replayPayload(state) }),
+    );
+    await deps.repo.upsertDailyStates(member.id, changed, computed.revision, {
+      expectedToken,
+      firstDate: first.date,
+      throughDate: to,
+      computedOn: computed.today,
+      algorithmVersion: COACHING_ALGORITHM_VERSION,
+    });
   }
 
   /**
@@ -1037,7 +1071,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         historySummary: CoachingHistorySummaryOut;
       } | null = null;
 
-      let priorReplayUpdatedAt: Date | null | undefined;
+      let priorReplayToken: string | null = null;
       if (deps.repo.getReplayState) {
         const [replayState, revision, hasPending] = await Promise.all([
           deps.repo.getReplayState(member.id),
@@ -1046,7 +1080,9 @@ export function createCoachingService(deps: CoachingServiceDeps) {
             ? deps.repo.hasPendingCoachingInputs(member.id, asOf)
             : Promise.resolve(false),
         ]);
-        priorReplayUpdatedAt = replayState?.updatedAt ?? null;
+        priorReplayToken = replayState?.writeToken ?? null;
+        const [storedRevision, computedOn] =
+          replayState?.lastComputedRevision?.split("|") ?? [];
         const fresh =
           !hasPending &&
           replayState != null &&
@@ -1055,7 +1091,11 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           replayState.computedThroughDate >= asOfDate &&
           (replayState.earliestDirtyDate == null ||
             replayState.earliestDirtyDate > asOfDate) &&
-          (revision == null || replayState.lastComputedRevision === revision);
+          // A day open at computation may have closed since the snapshot.
+          (computedOn === today ||
+            (computedOn != null && asOfDate < computedOn)) &&
+          revision != null &&
+          storedRevision === revision;
         if (fresh) {
           const [rawPrograms, checkIns, historySummary, storedRows] =
             await Promise.all([
@@ -1103,49 +1143,9 @@ export function createCoachingService(deps: CoachingServiceDeps) {
           toDate: asOfDate,
         });
         computed = replayed;
-        // Persist best-effort after cold/dirty replay so subsequent overview
-        // and plot reads serve directly from CoachingDailyState.
-        if (
-          !replayed.nutritionStale &&
-          deps.repo.upsertReplayState &&
-          replayed.allStates.length > 0
-        ) {
+        if (!replayed.nutritionStale && deps.repo.getReplayState) {
           try {
-            const existing = await deps.repo.listDailyStates(
-              member.id,
-              "0001-01-01",
-              asOfDate,
-            );
-            const existingKey = new Map(
-              existing.map((row) => [
-                row.date,
-                persistedStateKey({ ...row, hasPayload: row.payload != null }),
-              ]),
-            );
-            const changed = replayed.allStates.filter(
-              (state) =>
-                existingKey.get(state.date) !== persistedStateKey(state),
-            );
-            const persistRevision =
-              replayed.revision ??
-              (await deps.repo.getReplayRevision(member.id));
-            if (changed.length > 0) {
-              await deps.repo.upsertDailyStates(
-                member.id,
-                changed,
-                persistRevision,
-              );
-            }
-            await deps.repo.upsertReplayState(member.id, {
-              algorithmVersion: COACHING_ALGORITHM_VERSION,
-              lastComputedRevision: persistRevision,
-              computedThroughDate: asOfDate,
-              earliestDirtyDate: null,
-              clearFrom: replayed.allStates[0]?.date ?? from,
-              ...(priorReplayUpdatedAt !== undefined
-                ? { expectedUpdatedAt: priorReplayUpdatedAt }
-                : {}),
-            });
+            await persistSnapshot(member, replayed, asOfDate, priorReplayToken);
           } catch {
             // SILENT: best-effort persistence; next read or derived drain retries.
           }
@@ -1159,7 +1159,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         computed.requestedStates[computed.requestedStates.length - 1] ?? null;
 
       let pendingCheckIn = null;
-      let uncertainDays = computed.requestedStates
+      let uncertainDays = computed.allStates
         .filter((d) => d.date < asOfDate)
         .slice(-7)
         .filter((d) => d.needsReview)
@@ -1431,7 +1431,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         memberId: member.id,
         date: input.date,
         completeness: input.completeness,
-        note: input.note ?? null,
+        note: input.note,
         reviewedByUserId: actor.userId,
         reviewedAt: getNow(),
       });
@@ -1470,7 +1470,7 @@ export function createCoachingService(deps: CoachingServiceDeps) {
 
       const programs = await deps.repo.listPrograms(member.id);
       const today = getToday();
-      const latestProgram = programs[0] ?? null;
+      const latestProgram = programRowOn(programs, today);
       const checkInDate =
         input.checkInDate ??
         (latestProgram
@@ -1514,6 +1514,14 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       return {
         memberId: member.shortcode,
         checkInDate,
+        previewFingerprint: await sha256Hex(
+          canonicalJson([
+            programRowForDate.id,
+            programRowForDate.updatedAt.toISOString(),
+            checkInDate,
+            liveProposal,
+          ]),
+        ),
         existingDecision: existingDecision
           ? toCheckInOut(member.shortcode, existingDecision)
           : null,
@@ -1572,6 +1580,23 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         allStates: computed.allStates,
         checkIns: computed.checkIns,
       });
+      if (
+        input.expectedPreviewFingerprint !== undefined &&
+        input.expectedPreviewFingerprint !==
+          (await sha256Hex(
+            canonicalJson([
+              programRow.id,
+              programRow.updatedAt.toISOString(),
+              input.checkInDate,
+              proposal,
+            ]),
+          ))
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This check-in proposal changed. Refresh the preview before deciding.",
+        );
+      }
 
       let status: CoachingCheckInOut["status"];
       let acceptedTargetKcal: number | null = null;
@@ -1615,21 +1640,24 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         acceptedMacroTargets = editedMacros.targets;
       }
 
-      const saved = await deps.repo.upsertCheckIn({
-        memberId: member.id,
-        programId: programRow.id,
-        checkInDate: input.checkInDate,
-        windowFrom: proposal.windowFrom,
-        windowTo: proposal.windowTo,
-        algorithmVersion: COACHING_ALGORITHM_VERSION,
-        status,
-        proposal,
-        acceptedTargetKcal,
-        acceptedMacroTargets,
-        editedReason: input.reason ?? null,
-        decidedByUserId: actor.userId,
-        decidedAt: getNow(),
-      });
+      const saved = await deps.repo.upsertCheckIn(
+        {
+          memberId: member.id,
+          programId: programRow.id,
+          checkInDate: input.checkInDate,
+          windowFrom: proposal.windowFrom,
+          windowTo: proposal.windowTo,
+          algorithmVersion: COACHING_ALGORITHM_VERSION,
+          status,
+          proposal,
+          acceptedTargetKcal,
+          acceptedMacroTargets,
+          editedReason: input.reason ?? null,
+          decidedByUserId: actor.userId,
+          decidedAt: getNow(),
+        },
+        computed.revision,
+      );
       // An accepted target can seed later days' expenditure prior.
       await persistReplay(member, input.checkInDate);
 
@@ -1799,91 +1827,125 @@ export function createCoachingService(deps: CoachingServiceDeps) {
       );
 
       // Idempotent replay check (committed batches only)
-      const existingBatch = await deps.repo.getHistoryBatch(
-        member.id,
-        input.batchKey,
-      );
-      if (existingBatch) {
-        if (existingBatch.requestHash !== requestHash) {
-          throw createAppError(
-            "RUN_OPERATION_REPLAY_CONFLICT",
-            "Batch key was already committed with different contents; supply a new batchKey.",
-          );
+      const classifyAndCommit = async (
+        repo: CoachingRepository,
+      ): Promise<CoachingHistoryBatchReceiptOut> => {
+        const existingBatch = await repo.getHistoryBatch(
+          member.id,
+          input.batchKey,
+        );
+        if (existingBatch) {
+          if (existingBatch.requestHash !== requestHash) {
+            throw createAppError(
+              "RUN_OPERATION_REPLAY_CONFLICT",
+              "Batch key was already committed with different contents; supply a new batchKey.",
+            );
+          }
+          return {
+            memberId: member.shortcode,
+            batchKey: existingBatch.batchKey,
+            source: existingBatch.source,
+            dryRun: input.dryRun,
+            replayed: true,
+            counts: existingBatch.counts,
+            affectedFrom: existingBatch.affectedFrom,
+            affectedTo: existingBatch.affectedTo,
+            recomputedDays: existingBatch.recomputedDays,
+          };
         }
-        return {
-          memberId: member.shortcode,
-          batchKey: existingBatch.batchKey,
-          source: existingBatch.source,
-          dryRun: input.dryRun,
-          replayed: true,
-          counts: existingBatch.counts,
-          affectedFrom: existingBatch.affectedFrom,
-          affectedTo: existingBatch.affectedTo,
-          recomputedDays: existingBatch.recomputedDays,
-        };
-      }
 
-      const identities: HistoryRecordIdentity[] = input.records.map((r) => ({
-        recordKind: r.payload.kind,
-        externalKey: r.externalKey,
-      }));
-      const existingRows = await deps.repo.findHistoryByIdentities(
-        member.id,
-        input.source,
-        identities,
-      );
-      const existingByIdentity = new Map(
-        existingRows.map((row) => [
-          `${row.recordKind}:${row.externalKey}`,
-          row,
-        ]),
-      );
-
-      const counts: CoachingHistoryBatchCounts = {
-        total: input.records.length,
-        created: 0,
-        updated: 0,
-        unchanged: 0,
-        deleted: 0,
-        skippedTombstoned: 0,
-      };
-      const upserts: UpsertHistoryRowInput[] = [];
-      const affectedDates: string[] = [];
-
-      for (const record of input.records) {
-        const recordKind = record.payload.kind;
-        const rank = record.sourcePrecedenceRank ?? input.sourcePrecedenceRank;
-        const provenanceNote = record.provenanceNote ?? null;
-        const payloadHash = await sha256Hex(canonicalJson(record.payload));
-        const existing = existingByIdentity.get(
-          `${recordKind}:${record.externalKey}`,
+        const identities: HistoryRecordIdentity[] = input.records.map((r) => ({
+          recordKind: r.payload.kind,
+          externalKey: r.externalKey,
+        }));
+        const existingRows = await repo.findHistoryByIdentities(
+          member.id,
+          input.source,
+          identities,
+        );
+        const existingByIdentity = new Map(
+          existingRows.map((row) => [
+            `${row.recordKind}:${row.externalKey}`,
+            row,
+          ]),
         );
 
-        if (!existing) {
-          counts.created++;
-          affectedDates.push(record.date);
-          upserts.push({
-            memberId: member.id,
-            recordKind,
-            date: record.date,
-            source: input.source,
-            externalKey: record.externalKey,
-            sourcePrecedenceRank: rank,
-            payload: record.payload,
-            payloadHash,
-            provenanceNote,
-            batchKey: input.batchKey,
-            revision: 1,
-            restore: false,
-          });
-          continue;
-        }
+        const counts: CoachingHistoryBatchCounts = {
+          total: input.records.length,
+          created: 0,
+          updated: 0,
+          unchanged: 0,
+          deleted: 0,
+          skippedTombstoned: 0,
+        };
+        const upserts: UpsertHistoryRowInput[] = [];
+        const affectedDates: string[] = [];
 
-        if (existing.deletedAt != null) {
-          if (!input.allowRestore) {
-            counts.skippedTombstoned++;
+        for (const record of input.records) {
+          const recordKind = record.payload.kind;
+          const rank =
+            record.sourcePrecedenceRank ?? input.sourcePrecedenceRank;
+          const provenanceNote = record.provenanceNote ?? null;
+          const payloadHash = await sha256Hex(canonicalJson(record.payload));
+          const existing = existingByIdentity.get(
+            `${recordKind}:${record.externalKey}`,
+          );
+
+          if (!existing) {
+            counts.created++;
+            affectedDates.push(record.date);
+            upserts.push({
+              memberId: member.id,
+              recordKind,
+              date: record.date,
+              source: input.source,
+              externalKey: record.externalKey,
+              sourcePrecedenceRank: rank,
+              payload: record.payload,
+              payloadHash,
+              provenanceNote,
+              batchKey: input.batchKey,
+              revision: 1,
+              restore: false,
+            });
             continue;
           }
+
+          if (existing.deletedAt != null) {
+            if (!input.allowRestore) {
+              counts.skippedTombstoned++;
+              continue;
+            }
+            counts.updated++;
+            affectedDates.push(existing.date, record.date);
+            upserts.push({
+              memberId: member.id,
+              recordKind,
+              date: record.date,
+              source: input.source,
+              externalKey: record.externalKey,
+              sourcePrecedenceRank: rank,
+              payload: record.payload,
+              payloadHash,
+              provenanceNote,
+              batchKey: input.batchKey,
+              revision: existing.revision + 1,
+              restore: true,
+            });
+            continue;
+          }
+
+          const sameContent =
+            existing.payloadHash === payloadHash &&
+            existing.date === record.date &&
+            existing.sourcePrecedenceRank === rank &&
+            (existing.provenanceNote ?? null) === provenanceNote;
+
+          if (sameContent) {
+            counts.unchanged++;
+            continue;
+          }
+
           counts.updated++;
           affectedDates.push(existing.date, record.date);
           upserts.push({
@@ -1898,95 +1960,74 @@ export function createCoachingService(deps: CoachingServiceDeps) {
             provenanceNote,
             batchKey: input.batchKey,
             revision: existing.revision + 1,
-            restore: true,
+            restore: false,
           });
-          continue;
         }
 
-        const sameContent =
-          existing.payloadHash === payloadHash &&
-          existing.date === record.date &&
-          existing.sourcePrecedenceRank === rank &&
-          (existing.provenanceNote ?? null) === provenanceNote;
+        affectedDates.sort();
+        const affectedFrom = affectedDates[0] ?? null;
+        const affectedTo = affectedDates[affectedDates.length - 1] ?? null;
 
-        if (sameContent) {
-          counts.unchanged++;
-          continue;
+        if (input.dryRun) {
+          return {
+            memberId: member.shortcode,
+            batchKey: input.batchKey,
+            source: input.source,
+            dryRun: true,
+            replayed: false,
+            counts,
+            affectedFrom,
+            affectedTo,
+            recomputedDays: 0,
+          };
         }
 
-        counts.updated++;
-        affectedDates.push(existing.date, record.date);
-        upserts.push({
-          memberId: member.id,
-          recordKind,
-          date: record.date,
-          source: input.source,
-          externalKey: record.externalKey,
-          sourcePrecedenceRank: rank,
-          payload: record.payload,
-          payloadHash,
-          provenanceNote,
-          batchKey: input.batchKey,
-          revision: existing.revision + 1,
-          restore: false,
+        await repo.commitHistoryUpsertBatch({
+          upserts,
+          batch: {
+            memberId: member.id,
+            batchKey: input.batchKey,
+            source: input.source,
+            requestHash,
+            affectedFrom,
+            affectedTo,
+            counts,
+            recomputedDays: 0,
+            actorUserId: actor.userId,
+            oauthClientId: actor.oauthClientId,
+          },
         });
-      }
 
-      affectedDates.sort();
-      const affectedFrom = affectedDates[0] ?? null;
-      const affectedTo = affectedDates[affectedDates.length - 1] ?? null;
-
-      if (input.dryRun) {
         return {
           memberId: member.shortcode,
           batchKey: input.batchKey,
           source: input.source,
-          dryRun: true,
+          dryRun: false,
           replayed: false,
           counts,
           affectedFrom,
           affectedTo,
           recomputedDays: 0,
         };
-      }
-
-      await deps.repo.commitHistoryUpsertBatch({
-        upserts,
-        batch: {
-          memberId: member.id,
-          batchKey: input.batchKey,
-          source: input.source,
-          requestHash,
-          affectedFrom,
-          affectedTo,
-          counts,
-          recomputedDays: 0,
-          actorUserId: actor.userId,
-          oauthClientId: actor.oauthClientId,
-        },
-      });
-
-      let recomputedDays = 0;
-      if (input.recompute && affectedFrom != null && affectedTo != null) {
-        recomputedDays = await persistReplay(member, affectedFrom);
-        await deps.repo.updateHistoryBatchRecomputedDays(
-          member.id,
-          input.batchKey,
-          recomputedDays,
-        );
-      }
-
-      return {
-        memberId: member.shortcode,
-        batchKey: input.batchKey,
-        source: input.source,
-        dryRun: false,
-        replayed: false,
-        counts,
-        affectedFrom,
-        affectedTo,
-        recomputedDays,
       };
+      const receipt =
+        !input.dryRun && deps.repo.withHistoryBatchLock
+          ? await deps.repo.withHistoryBatchLock(member.id, classifyAndCommit)
+          : await classifyAndCommit(deps.repo);
+      if (
+        !input.recompute ||
+        receipt.replayed ||
+        receipt.dryRun ||
+        !receipt.affectedFrom
+      )
+        return receipt;
+      const recomputedDays = await persistReplay(member, receipt.affectedFrom);
+      await deps.repo.updateHistoryBatchRecomputedDays(
+        member.id,
+        input.batchKey,
+        recomputedDays,
+      );
+      return { ...receipt, recomputedDays };
     },
 
     async deleteHistoryBatch(
@@ -2006,128 +2047,141 @@ export function createCoachingService(deps: CoachingServiceDeps) {
         }),
       );
 
-      const existingBatch = await deps.repo.getHistoryBatch(
-        member.id,
-        input.batchKey,
-      );
-      if (existingBatch) {
-        if (existingBatch.requestHash !== requestHash) {
-          throw createAppError(
-            "RUN_OPERATION_REPLAY_CONFLICT",
-            "Batch key was already committed with different contents; supply a new batchKey.",
-          );
+      const classifyAndCommit = async (
+        repo: CoachingRepository,
+      ): Promise<CoachingHistoryBatchReceiptOut> => {
+        const existingBatch = await repo.getHistoryBatch(
+          member.id,
+          input.batchKey,
+        );
+        if (existingBatch) {
+          if (existingBatch.requestHash !== requestHash) {
+            throw createAppError(
+              "RUN_OPERATION_REPLAY_CONFLICT",
+              "Batch key was already committed with different contents; supply a new batchKey.",
+            );
+          }
+          return {
+            memberId: member.shortcode,
+            batchKey: existingBatch.batchKey,
+            source: existingBatch.source,
+            dryRun: input.dryRun,
+            replayed: true,
+            counts: existingBatch.counts,
+            affectedFrom: existingBatch.affectedFrom,
+            affectedTo: existingBatch.affectedTo,
+            recomputedDays: existingBatch.recomputedDays,
+          };
         }
-        return {
-          memberId: member.shortcode,
-          batchKey: existingBatch.batchKey,
-          source: existingBatch.source,
-          dryRun: input.dryRun,
-          replayed: true,
-          counts: existingBatch.counts,
-          affectedFrom: existingBatch.affectedFrom,
-          affectedTo: existingBatch.affectedTo,
-          recomputedDays: existingBatch.recomputedDays,
+
+        let liveTargets: CoachingHistoryRecordRow[];
+        let requestedTotal: number;
+
+        if (input.targets.mode === "keys") {
+          requestedTotal = input.targets.keys.length;
+          const rows = await repo.findHistoryByIdentities(
+            member.id,
+            input.source,
+            input.targets.keys,
+          );
+          liveTargets = rows.filter((r) => r.deletedAt == null);
+        } else {
+          liveTargets = await repo.listLiveHistoryForDeleteRange(
+            member.id,
+            input.source,
+            input.targets.recordKinds,
+            input.targets.from,
+            input.targets.to,
+          );
+          requestedTotal = liveTargets.length;
+        }
+
+        let affectedFrom: string | null = null;
+        let affectedTo: string | null = null;
+        for (const row of liveTargets) {
+          if (affectedFrom == null || row.date < affectedFrom)
+            affectedFrom = row.date;
+          if (affectedTo == null || row.date > affectedTo)
+            affectedTo = row.date;
+        }
+
+        const counts: CoachingHistoryBatchCounts = {
+          total: requestedTotal,
+          created: 0,
+          updated: 0,
+          unchanged: Math.max(0, requestedTotal - liveTargets.length),
+          deleted: liveTargets.length,
+          skippedTombstoned: 0,
         };
-      }
 
-      let liveTargets: CoachingHistoryRecordRow[];
-      let requestedTotal: number;
+        if (input.dryRun) {
+          return {
+            memberId: member.shortcode,
+            batchKey: input.batchKey,
+            source: input.source,
+            dryRun: true,
+            replayed: false,
+            counts,
+            affectedFrom,
+            affectedTo,
+            recomputedDays: 0,
+          };
+        }
 
-      if (input.targets.mode === "keys") {
-        requestedTotal = input.targets.keys.length;
-        const rows = await deps.repo.findHistoryByIdentities(
-          member.id,
-          input.source,
-          input.targets.keys,
-        );
-        liveTargets = rows.filter((r) => r.deletedAt == null);
-      } else {
-        liveTargets = await deps.repo.listLiveHistoryForDeleteRange(
-          member.id,
-          input.source,
-          input.targets.recordKinds,
-          input.targets.from,
-          input.targets.to,
-        );
-        requestedTotal = liveTargets.length;
-      }
+        await repo.commitHistoryDeleteBatch({
+          memberId: member.id,
+          source: input.source,
+          identities: liveTargets.map((r) => ({
+            recordKind: r.recordKind,
+            externalKey: r.externalKey,
+          })),
+          reason: input.reason,
+          batchKey: input.batchKey,
+          deletedAt: getNow(),
+          batch: {
+            memberId: member.id,
+            batchKey: input.batchKey,
+            source: input.source,
+            requestHash,
+            affectedFrom,
+            affectedTo,
+            counts,
+            recomputedDays: 0,
+            actorUserId: actor.userId,
+            oauthClientId: actor.oauthClientId,
+          },
+        });
 
-      let affectedFrom: string | null = null;
-      let affectedTo: string | null = null;
-      for (const row of liveTargets) {
-        if (affectedFrom == null || row.date < affectedFrom)
-          affectedFrom = row.date;
-        if (affectedTo == null || row.date > affectedTo) affectedTo = row.date;
-      }
-
-      const counts: CoachingHistoryBatchCounts = {
-        total: requestedTotal,
-        created: 0,
-        updated: 0,
-        unchanged: Math.max(0, requestedTotal - liveTargets.length),
-        deleted: liveTargets.length,
-        skippedTombstoned: 0,
-      };
-
-      if (input.dryRun) {
         return {
           memberId: member.shortcode,
           batchKey: input.batchKey,
           source: input.source,
-          dryRun: true,
+          dryRun: false,
           replayed: false,
           counts,
           affectedFrom,
           affectedTo,
           recomputedDays: 0,
         };
-      }
-
-      await deps.repo.commitHistoryDeleteBatch({
-        memberId: member.id,
-        source: input.source,
-        identities: liveTargets.map((r) => ({
-          recordKind: r.recordKind,
-          externalKey: r.externalKey,
-        })),
-        reason: input.reason,
-        batchKey: input.batchKey,
-        deletedAt: getNow(),
-        batch: {
-          memberId: member.id,
-          batchKey: input.batchKey,
-          source: input.source,
-          requestHash,
-          affectedFrom,
-          affectedTo,
-          counts,
-          recomputedDays: 0,
-          actorUserId: actor.userId,
-          oauthClientId: actor.oauthClientId,
-        },
-      });
-
-      let recomputedDays = 0;
-      if (input.recompute && affectedFrom != null && affectedTo != null) {
-        recomputedDays = await persistReplay(member, affectedFrom);
-        await deps.repo.updateHistoryBatchRecomputedDays(
-          member.id,
-          input.batchKey,
-          recomputedDays,
-        );
-      }
-
-      return {
-        memberId: member.shortcode,
-        batchKey: input.batchKey,
-        source: input.source,
-        dryRun: false,
-        replayed: false,
-        counts,
-        affectedFrom,
-        affectedTo,
-        recomputedDays,
       };
+      const receipt =
+        !input.dryRun && deps.repo.withHistoryBatchLock
+          ? await deps.repo.withHistoryBatchLock(member.id, classifyAndCommit)
+          : await classifyAndCommit(deps.repo);
+      if (
+        !input.recompute ||
+        receipt.replayed ||
+        receipt.dryRun ||
+        !receipt.affectedFrom
+      )
+        return receipt;
+      const recomputedDays = await persistReplay(member, receipt.affectedFrom);
+      await deps.repo.updateHistoryBatchRecomputedDays(
+        member.id,
+        input.batchKey,
+        recomputedDays,
+      );
+      return { ...receipt, recomputedDays };
     },
 
     /** Recompute and persist `CoachingDailyState` for a member off the request path. */
@@ -2148,7 +2202,10 @@ export async function refreshDirtyCoachingMembers(
   db: Database,
   usdaClient: UsdaFoodBatchPort,
 ): Promise<number> {
-  const dirtyMembers = await listDirtyCoachingMembers(db);
+  const dirtyMembers = await listDirtyCoachingMembers(
+    db,
+    householdLocalDate(new Date()),
+  );
   if (dirtyMembers.length === 0) return 0;
   const service = createDefaultCoachingService(db, usdaClient);
   let refreshed = 0;

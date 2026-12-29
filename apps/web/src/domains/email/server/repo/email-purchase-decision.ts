@@ -767,16 +767,22 @@ async function takeMailNumberBack(
     id: string;
     originalId: string;
     checksum: string;
-    eventId: string;
+    field: string;
+    subject: string;
   }>(sql`
-    SELECT mail.id, mail."orderMailId" AS "originalId", mail.checksum, link."eventId"
+    SELECT mail.id, mail."orderMailId" AS "originalId", mail.checksum, stored.subject, stored.field
     FROM ${emailLinkDecisionsForPurchasesSql(sql`SELECT ${purchaseId}::uuid AS id`)} link
+    JOIN "Decision" stored ON stored.id = link.id
     JOIN "Email" mail ON mail.id = link."emailId"
     JOIN "OrderMailEvent" event ON event.id = link."eventId"
     WHERE link."purchaseId" = ${purchaseId} AND link.active AND link.decision = ${"linked"}
       AND (mail.id = ${emailId}::uuid OR (link.authority = ${"automatic"}
         AND ${vendorOrderIdsSql(sql`event."orderId"`, [orderId])}))`);
-  const others = rows.filter(({ id }) => id !== emailId);
+  const others = [
+    ...new Map(
+      rows.filter(({ id }) => id !== emailId).map((row) => [row.id, row]),
+    ).values(),
+  ];
   await tx.insert(decision).values([
     {
       ...mailNumberSlot(purchaseId),
@@ -784,11 +790,7 @@ async function takeMailNumberBack(
       kind: "none",
       value: { orderKey: orderId },
     },
-    ...rows.flatMap((mail) => {
-      const field = `link:${purchaseId}:${mail.eventId}`;
-      const link = { subject: `email:${mail.id}`, field };
-      return emailLinkWithdrawals([link], mail, actor.userId);
-    }),
+    ...rows.flatMap((mail) => emailLinkWithdrawals([mail], mail, actor.userId)),
     // These wait until the order starts again without the charge.
     ...others.map(({ id, checksum }) =>
       outcomeDecision(
@@ -1082,7 +1084,8 @@ export async function decideEmailPurchase(
     const historyLinks = await q
       .select()
       .from(historyView)
-      .where(eq(historyView.emailId, mail.row.id));
+      .where(eq(historyView.emailId, mail.row.id))
+      .orderBy(desc(historyView.createdAt), desc(historyView.id));
     const basisMatches = historyLinks.filter(
       (link) =>
         link.emailId === mail.row.id &&
@@ -1113,25 +1116,18 @@ export async function decideEmailPurchase(
           purchaseId: link.purchaseId,
           eventId: link.eventId,
           decisionId: link.decisionId,
-          frontier: link.kind === "suggested" ? currentEvidence : undefined,
+          frontier: currentEvidence,
         }) === input.choiceBasis,
     );
     const selectedHistoryLink = basisMatches[0] ?? null;
     const latestTargetChoice = selectedHistoryLink
-      ? historyLinks
-          .filter(
-            (link) =>
-              link.emailId === mail.row.id &&
-              link.purchaseId === purchaseId &&
-              link.eventId === selectedHistoryLink.eventId &&
-              link.evidenceChecksum === input.expectedChecksum,
-          )
-          .sort(
-            (left, right) =>
-              (right.createdAt?.getTime() ?? 0) -
-                (left.createdAt?.getTime() ?? 0) ||
-              right.id.localeCompare(left.id),
-          )[0]
+      ? historyLinks.find(
+          (link) =>
+            link.emailId === mail.row.id &&
+            link.purchaseId === purchaseId &&
+            link.eventId === selectedHistoryLink.eventId &&
+            link.evidenceChecksum === input.expectedChecksum,
+        )
       : null;
     if (
       selectedHistoryLink &&
@@ -1200,27 +1196,36 @@ export async function decideEmailPurchase(
         "An accepted import source must be corrected through its Purchase evidence.",
       );
     }
-    if (input.decision === "distinct") {
-      const currentChoice =
-        Boolean(currentBasisMatch) || selectedHistoryLink?.active === true;
-      if (!currentChoice) {
-        const wait = await currentPurchaseLinkWait(
-          database,
-          parseEntityId("email", mail.row.id),
-          input.expectedChecksum,
-        );
-        if (
-          !wait?.validPrevious ||
-          !selectedHistoryLink ||
-          selectedHistoryLink.decision !== "linked" ||
-          selectedHistoryLink.authority !== "automatic" ||
-          selectedHistoryLink.proposedBy !== "agent"
+    if (!currentBasisMatch && !currentEventMatch) {
+      const historicalReview =
+        Boolean(options.eventId && options.originalId) &&
+        selectedHistoryLink?.active === true;
+      const wait =
+        input.decision === "distinct" && selectedHistoryLink
+          ? await currentPurchaseLinkWait(
+              database,
+              parseEntityId("email", mail.row.id),
+              input.expectedChecksum,
+            )
+          : null;
+      const confirmsPriorAgentLink =
+        wait?.validPrevious &&
+        selectedHistoryLink?.decision === "linked" &&
+        selectedHistoryLink.authority === "automatic" &&
+        selectedHistoryLink.proposedBy === "agent";
+      if (
+        (!historicalReview && !confirmsPriorAgentLink) ||
+        currentEvidence.some(
+          (link) =>
+            link.eventId === selectedEventId &&
+            link.purchaseId !== purchaseId &&
+            link.kind === "linked",
         )
-          throw createAppError(
-            "MAIL_EVIDENCE_STALE",
-            "The member Purchase-link choice is no longer current; read the Email again.",
-          );
-      }
+      )
+        throw createAppError(
+          "MAIL_EVIDENCE_STALE",
+          "The member Purchase-link choice is no longer current; read the Email again.",
+        );
     }
     const [target] = await q
       .select({

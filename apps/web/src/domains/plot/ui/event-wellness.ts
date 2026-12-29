@@ -56,8 +56,10 @@ export function wellnessQueryWindow(
   report: EventWellnessReport,
   dateFrom: string,
   dateTo: string,
+  includePrecedingOuting = false,
 ): { dateFrom: string; dateTo: string } {
-  const padBefore = report === "festival-activity" ? 3 : 0;
+  const padBefore =
+    report === "festival-activity" ? 3 : Number(includePrecedingOuting);
   // +1 day for following wake date on `sleep-after-concerts`;
   // +4 days on `festival-activity` (3 post days + following wake date of post +3).
   const padAfter = report === "festival-activity" ? 4 : 1;
@@ -117,6 +119,28 @@ function normalizedSpan(event: PlotEventRecord): {
   return event.start <= event.end
     ? { start: event.start, end: event.end }
     : { start: event.end, end: event.start };
+}
+
+export function wellnessReportEvents(
+  events: readonly PlotEventRecord[],
+  report: EventWellnessReport,
+  dateFrom: string,
+  dateTo: string,
+): PlotEventRecord[] {
+  const kind = report === "sleep-after-concerts" ? "concert" : "festival";
+  return events.filter((event) => {
+    if (event.kind !== kind) return false;
+    const { start, end } = normalizedSpan(event);
+    if (
+      report === "sleep-after-concerts" &&
+      event.attendedSetDates.length > 0
+    ) {
+      return event.attendedSetDates.some(
+        (day) => day >= dateFrom && day <= dateTo,
+      );
+    }
+    return start <= dateTo && end >= dateFrom;
+  });
 }
 
 function uniqueSortedDates(dates: readonly string[]): string[] {
@@ -186,7 +210,12 @@ export function analyzeSleepAfterConcerts(input: {
   dateTo: string;
 }): SleepAfterConcertsAnalysis {
   const { events, sleepByWakeDate, dateFrom, dateTo } = input;
-  const concerts = events.filter((e) => e.kind === "concert");
+  const concerts = wellnessReportEvents(
+    events,
+    "sleep-after-concerts",
+    dateFrom,
+    dateTo,
+  );
   const unconfirmedMultiDayConcerts: PlotEventRecord[] = [];
 
   // Map showDate -> concerts confirmed on that show date.
@@ -290,8 +319,8 @@ export function analyzeSleepAfterConcerts(input: {
       if (selfIds.has(event.outingId)) {
         // Multi-day concert with another confirmed show date on prevDay or nextDay.
         if (
-          concertsByShowDate.has(prevDay) ||
-          concertsByShowDate.has(nextDay)
+          event.attendedSetDates.includes(prevDay) ||
+          event.attendedSetDates.includes(nextDay)
         ) {
           if (!adjacentNames.includes(event.name)) {
             adjacentNames.push(event.name);
@@ -546,7 +575,12 @@ export function analyzeFestivalActivity(input: {
     dateTo,
   } = input;
 
-  const festivals = events.filter((e) => e.kind === "festival");
+  const festivals = wellnessReportEvents(
+    events,
+    "festival-activity",
+    dateFrom,
+    dateTo,
+  );
   const allOutingSpans = events.map((event) => ({
     outingId: event.outingId,
     ...normalizedSpan(event),

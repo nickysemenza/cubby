@@ -58,6 +58,7 @@ import { labelEvidence } from "./nutrition-label-evidence";
 import {
   stageNutritionRepair,
   COUNT_UNITS,
+  hasPackageWeight,
   type Repair,
 } from "./nutrition-repair";
 import {
@@ -77,18 +78,18 @@ export function singlePackageAmount(name: string): PackageAmount | null {
     !/\b(?:bag|pouch|box|bottle|jar|can|tin|tub|carton|sack|packet|container|net wt|net weight)\b/iu.test(
       name,
     ) &&
-    !/[,–-]\s*\d+(?:\.\d+)?\s*(?:oz|lbs?|g|kg)\s*$/iu.test(name)
+    !/[,–-]\s*(?:\d+(?:\.\d+)?|\.\d+)\s*(?:oz|lbs?|g|kg)\s*$/iu.test(name)
   )
     return null;
   if (
-    /\b(?:multipack|multi[- ]pack|pack|packs|bundle|case|variety|count|ct)\b|\d\s*[x×]\s*\d|\bfl\.?\s*oz\b|\bfluid\b/iu.test(
+    /\b(?:multipack|multi[- ]pack|pack|packs|bundle|case|variety|count|ct)\b|\d\s*[x×]\s*\.?\d|\bfl\.?\s*oz\b|\bfluid\b/iu.test(
       name,
     )
   )
     return null;
   // A range, fraction or nutrient claim is not a net package weight.
   if (
-    /\d\s*(?:[-–—/,]|to)\s*\d|[¼½¾⅐-⅞]|\d\s*(?:g|grams?)\s*(?:of\s+)?(?:protein|sugars?|fiber|carbs?|fat|per\b)/iu.test(
+    /\d\s*(?:[-–—/,]|to)\s*\.?\d|[¼½¾⅐-⅞]|\d\s*(?:g|grams?)\s*(?:of\s+)?(?:protein|sugars?|fiber|carbs?|fat|per\b)/iu.test(
       name,
     )
   )
@@ -96,7 +97,7 @@ export function singlePackageAmount(name: string): PackageAmount | null {
   if (/\bservings?\b/iu.test(name)) return null;
   const matches = [
     ...name.matchAll(
-      /\b(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|grams?|oz|ounces?|lbs?|pounds?)\b/giu,
+      /(?<![\w.])(\d+(?:\.\d+)?|\.\d+)\s*(kg|kilograms?|g|grams?|oz|ounces?|lbs?|pounds?)\b/giu,
     ),
   ];
   if (matches.length !== 1) return null;
@@ -117,6 +118,7 @@ export function singlePackageAmount(name: string): PackageAmount | null {
 }
 
 const MAX_PRODUCTS_PER_PASS = 100;
+const MAX_PRODUCTS_PER_BATCH = 20;
 const MAX_GROUPS_PER_PASS = 3;
 
 type CatalogCursor = { priority: number; id: string; today: string };
@@ -442,21 +444,28 @@ export async function discoverNutritionRepairs(db: Database, usda: FoodLookup) {
     const change = changes.get(row.rowId);
     if (!change) continue;
     const group = groups.get(row.ingredientId) ?? [];
-    if (group.length >= 20) continue;
     group.push(change);
     groups.set(row.ingredientId, group);
   }
   let staged = 0;
   for (const [ingredientId, products] of groups) {
-    const result = await stageNutritionRepair(
-      db,
-      {
-        ingredientId: parseShortcodeFor("ingredient", ingredientId),
-        products,
-      },
-      usda,
-    );
-    if (result.staged) staged += 1;
+    let groupStaged = false;
+    for (
+      let offset = 0;
+      offset < products.length;
+      offset += MAX_PRODUCTS_PER_BATCH
+    ) {
+      const result = await stageNutritionRepair(
+        db,
+        {
+          ingredientId: parseShortcodeFor("ingredient", ingredientId),
+          products: products.slice(offset, offset + MAX_PRODUCTS_PER_BATCH),
+        },
+        usda,
+      );
+      groupStaged ||= result.staged;
+    }
+    if (groupStaged) staged += 1;
     if (staged >= MAX_GROUPS_PER_PASS) break;
   }
   return { considered: rows.length, staged };
@@ -552,7 +561,9 @@ export async function previewNutritionCatalogPage(
               : "Missing nutrition source"
             : null,
           !existingServing ? "Missing confirmed serving conversion" : null,
-          !row.hasMapping ? "Missing package weight conversion" : null,
+          !food || !hasPackageWeight(food)
+            ? "Missing package weight conversion"
+            : null,
           candidateFdcIds.length > 0
             ? "Branded candidate needs matching package evidence"
             : null,

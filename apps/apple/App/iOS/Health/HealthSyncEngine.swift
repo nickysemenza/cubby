@@ -107,6 +107,8 @@ public actor HealthSyncEngine {
     private var observerQueries: [String: HKObserverQuery] = [:]
     private var backgroundDeliveryTypes: [String: HKSampleType] = [:]
     private var lifecycleObserver: HealthLifecycleObserver?
+    private var lifecycleTask: Task<Void, Never>?
+    private var lifecycleGeneration = UUID()
 
     private var retryTask: Task<Void, Never>?
     private var passGeneration = UUID()
@@ -186,10 +188,13 @@ public actor HealthSyncEngine {
     public func requestAuthorization(for identifiers: [String]) async throws {
         guard HKHealthStore.isHealthDataAvailable() else { return }
         // Strictly read-only: empty write set.
+        let generation = lifecycleGeneration
         try await healthStore.requestAuthorization(
             toShare: [], read: HealthKitCatalog.authorizationReadTypes(for: identifiers))
+        guard lifecycleGeneration == generation else { throw HealthSyncControlError.scopeSuperseded }
 
         await refreshEarliestAuthorizedDates(for: identifiers)
+        guard lifecycleGeneration == generation else { throw HealthSyncControlError.scopeSuperseded }
 
         // Clear any prior `needsAuthorization` flags so the next sync retries cleanly.
         if let scope = activeScope {
@@ -201,9 +206,6 @@ public actor HealthSyncEngine {
                     saveCheckpoint(cp, scope: scope, identifier: identifier)
                 }
             }
-            if isRunning {
-                await reconcileObserversAndBackgroundDelivery(for: selectedIdentifiers)
-            }
             broadcastStatus()
         }
     }
@@ -214,6 +216,7 @@ public actor HealthSyncEngine {
     public func refreshEarliestAuthorizedDates(for identifiers: [String]? = nil) async -> [String: Date] {
         guard HKHealthStore.isHealthDataAvailable() else { return [:] }
         let requestedScope = activeScope
+        let generation = lifecycleGeneration
         let targetIDs = identifiers ?? selectedIdentifiers
         let queryTypes = HealthKitCatalog.authorizationReadTypes(for: targetIDs)
         guard !queryTypes.isEmpty else { return [:] }
@@ -236,7 +239,7 @@ public actor HealthSyncEngine {
             }
         }
 
-        if let scope = requestedScope, acceptsResult(for: scope) {
+        if let scope = requestedScope, lifecycleGeneration == generation, acceptsResult(for: scope) {
             for identifier in targetIDs {
                 var cp = loadCheckpoint(scope: scope, identifier: identifier)
                 let newDate = result[identifier]
@@ -271,10 +274,30 @@ public actor HealthSyncEngine {
         callbacks: HealthSyncCallbacks = HealthSyncCallbacks(),
         runInitialSync: Bool = true
     ) async {
+        let generation = UUID()
+        lifecycleGeneration = generation
+        let previous = lifecycleTask
+        let task = Task {
+            await previous?.value
+            await startRuntime(
+                scope: scope, selectedIdentifiers: selectedIdentifiers, uploader: uploader,
+                callbacks: callbacks, runInitialSync: runInitialSync, generation: generation)
+        }
+        lifecycleTask = task
+        await task.value
+        if lifecycleGeneration == generation { lifecycleTask = nil }
+    }
+
+    private func startRuntime(
+        scope: HealthSyncScope, selectedIdentifiers: [String], uploader: @escaping HealthBatchUploader,
+        callbacks: HealthSyncCallbacks, runInitialSync: Bool, generation: UUID
+    ) async {
+        guard lifecycleGeneration == generation else { return }
         let previousScope = activeScope
-        let scopeChanged = previousScope != scope
-        if isRunning && scopeChanged {
+        if isRunning {
+            isRunning = false
             await teardownRuntime(disableBackgroundDelivery: false)
+            guard lifecycleGeneration == generation else { return }
         }
         checkpointStore.pruneSupersededGenerations(keeping: scope, previousScope: previousScope)
 
@@ -299,11 +322,11 @@ public actor HealthSyncEngine {
         }
 
         await installLifecycleObserversIfNeeded()
-        guard acceptsResult(for: scope) else { return }
+        guard lifecycleGeneration == generation, acceptsResult(for: scope) else { return }
         await reconcileObserversAndBackgroundDelivery(for: ordered)
-        guard acceptsResult(for: scope) else { return }
+        guard lifecycleGeneration == generation, acceptsResult(for: scope) else { return }
         _ = await refreshEarliestAuthorizedDates(for: ordered)
-        guard acceptsResult(for: scope) else { return }
+        guard lifecycleGeneration == generation, acceptsResult(for: scope) else { return }
         broadcastStatus()
 
         if runInitialSync && !ordered.isEmpty {
@@ -321,6 +344,7 @@ public actor HealthSyncEngine {
             return
         }
 
+        let generation = lifecycleGeneration
         let previousSet = Set(selectedIdentifiers)
         let ordered = prioritizeIdentifiers(newIdentifiers)
         self.selectedIdentifiers = ordered
@@ -335,26 +359,15 @@ public actor HealthSyncEngine {
 
         if HKHealthStore.isHealthDataAvailable() {
             await reconcileObserversAndBackgroundDelivery(for: ordered)
+            guard lifecycleGeneration == generation, acceptsResult(for: scope) else { return }
             _ = await refreshEarliestAuthorizedDates(for: newlyAdded)
         }
+        guard lifecycleGeneration == generation, acceptsResult(for: scope) else { return }
         broadcastStatus()
 
         if syncNewTypes && !newlyAdded.isEmpty {
             schedulePass(identifiers: newlyAdded, forceFullReplay: false)
         }
-    }
-
-    /// Stops all active observers, cancels in-flight sync work, and releases injected closures.
-    public func stop(disableBackgroundDelivery: Bool = false) async {
-        await teardownRuntime(disableBackgroundDelivery: disableBackgroundDelivery)
-        self.activeScope = nil
-        self.selectedIdentifiers = []
-        self.uploader = nil
-        self.callbacks = HealthSyncCallbacks()
-        self.checkpoints.removeAll()
-        self.pausedReason = nil
-        self.isRunning = false
-        broadcastStatus()
     }
 
     /// Resets anchors/checkpoints for the active scope so the next sync performs a full replay.
@@ -379,10 +392,37 @@ public actor HealthSyncEngine {
         checkpointStore.clearScope(scope)
     }
 
+    /// Stops all active observers, cancels in-flight sync work, and releases injected closures.
+    public func stop(disableBackgroundDelivery: Bool = false) async {
+        await stopRuntime(disableBackgroundDelivery: disableBackgroundDelivery, clearCheckpoints: false)
+    }
+
     /// Stops the engine, disables background delivery, and deletes all local checkpoint scopes.
     public func clearAllLocalState() async {
-        await stop(disableBackgroundDelivery: true)
-        checkpointStore.clearAllScopes()
+        await stopRuntime(disableBackgroundDelivery: true, clearCheckpoints: true)
+    }
+
+    private func stopRuntime(disableBackgroundDelivery: Bool, clearCheckpoints: Bool) async {
+        let generation = UUID()
+        lifecycleGeneration = generation
+        isRunning = false
+        let previous = lifecycleTask
+        let task = Task {
+            await previous?.value
+            await teardownRuntime(disableBackgroundDelivery: disableBackgroundDelivery)
+            activeScope = nil
+            selectedIdentifiers = []
+            uploader = nil
+            callbacks = HealthSyncCallbacks()
+            checkpoints.removeAll()
+            checkpointRevisions.removeAll()
+            pausedReason = nil
+            if clearCheckpoints { checkpointStore.clearAllScopes() }
+            broadcastStatus()
+        }
+        lifecycleTask = task
+        await task.value
+        if lifecycleGeneration == generation { lifecycleTask = nil }
     }
 
     // MARK: - Explicit Sync & Lifecycle Triggers
@@ -620,6 +660,7 @@ public actor HealthSyncEngine {
             for target in affected {
                 handleQueryError(error, scope: scope, identifier: target)
             }
+            scheduleRetry()
             return
         }
 
@@ -681,8 +722,6 @@ public actor HealthSyncEngine {
         guard generation == passGeneration else { return }
         isRefreshing = true
         run = RunState(planned: Set(pendingIdentifiers))
-        preferredUnits = await loadPreferredUnits(for: selectedIdentifiers)
-        broadcastStatus(immediate: true)
         defer {
             if generation == passGeneration {
                 scheduleRetry()
@@ -698,7 +737,12 @@ public actor HealthSyncEngine {
                 broadcastStatus(immediate: true)
             }
         }
-        guard generation == passGeneration, let scope = activeScope, let uploader else { return }
+        let units = await loadPreferredUnits(for: selectedIdentifiers)
+        guard generation == passGeneration, let scope = activeScope, let uploader,
+            acceptsResult(for: scope)
+        else { return }
+        preferredUnits = units
+        broadcastStatus(immediate: true)
 
         // Types run concurrently, interleaving on this actor at HealthKit and upload awaits.
         // Each type keeps at most one task, and every checkpoint write stays actor-isolated.
@@ -850,6 +894,8 @@ public actor HealthSyncEngine {
             return false
         } catch is CancellationError {
             return true
+        } catch is CheckpointWriteError {
+            return false
         } catch let controlError as HealthSyncControlError {
             return handleControlError(controlError, scope: scope, identifier: identifier)
         } catch {
@@ -876,7 +922,7 @@ public actor HealthSyncEngine {
             checkpoint.recentPassComplete = false
             checkpoint.drainedCount = 0
             checkpoint.estimatedSampleCount = nil
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
 
         let limits = Self.syncLimits(for: descriptor.kind)
@@ -899,7 +945,7 @@ public actor HealthSyncEngine {
             checkpoint = loadCheckpoint(scope: scope, identifier: identifier)
             checkpoint.recentPassComplete = true
             checkpoint.clearFailure()
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
             // Let every selected type publish its recent window before the historical drain.
             enqueue([identifier])
             return
@@ -915,7 +961,7 @@ public actor HealthSyncEngine {
                 sampleType: sampleType, earliestAuthorizedDate: checkpoint.earliestAuthorizedDate)
             checkpoint.drainedCount = max(checkpoint.drainedCount, checkpoint.totalUploadedSampleCount)
             if checkpointReplaced(identifier, since: revision) { return }
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
         let pageLimit = limits.pageLimit
         var prefetched: Task<SerializedPage, any Error>?
@@ -947,7 +993,7 @@ public actor HealthSyncEngine {
                 }
                 if checkpointReplaced(identifier, since: revision) { return }
                 checkpoint.markSucceeded()
-                saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+                try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
                 return
             }
 
@@ -989,7 +1035,7 @@ public actor HealthSyncEngine {
             if !checkpoint.backfillComplete { checkpoint.drainedCount += page.fetchedCount }
             checkpoint.markSucceeded()
             checkpoint.backfillComplete = checkpoint.backfillComplete || isFinalPage
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
 
             if isFinalPage { return }
         }
@@ -1206,7 +1252,7 @@ public actor HealthSyncEngine {
         if forceFullReplay {
             checkpoint.setAnchor(nil)
             checkpoint.backfillComplete = false
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
         let revision = checkpointRevisions[identifier, default: 0]
 
@@ -1234,7 +1280,7 @@ public actor HealthSyncEngine {
             checkpoint.lastUploadedSampleCount = 0
             checkpoint.lastDeletedCount = 0
             checkpoint.markSucceeded()
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
             return
         }
 
@@ -1258,7 +1304,7 @@ public actor HealthSyncEngine {
         checkpoint.lastDeletedCount = 0
         checkpoint.totalUploadedSampleCount += counts.samplesUploaded
         checkpoint.markSucceeded()
-        saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
     }
 
     // MARK: - Characteristics & Non-Anchored Snapshot Types
@@ -1300,7 +1346,7 @@ public actor HealthSyncEngine {
         if forceFullReplay {
             checkpoint.snapshotDigests.removeAll()
             checkpoint.backfillComplete = false
-            saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
         }
         let revision = checkpointRevisions[identifier, default: 0]
 
@@ -1362,7 +1408,7 @@ public actor HealthSyncEngine {
                     checkpoint.backfillComplete = true
                     checkpoint.recentPassComplete = true
                 }
-                saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+                try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
 
                 startIndex = endIndex
             }
@@ -1374,7 +1420,7 @@ public actor HealthSyncEngine {
         checkpoint.lastUploadedSampleCount = totalUploaded
         checkpoint.lastDeletedCount = 0
         checkpoint.markSucceeded()
-        saveCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
     }
 
     // MARK: - Bounded Batch Emission (<= 200 samples & <= 200 deletions per batch)
@@ -1476,7 +1522,7 @@ public actor HealthSyncEngine {
         scope: HealthSyncScope,
         identifier: String
     ) -> Bool {
-        guard acceptsResult(for: scope) else { return true }
+        guard acceptsResult(for: scope), pausedReason == nil else { return true }
         var cp = loadCheckpoint(scope: scope, identifier: identifier)
         let event: HealthSyncErrorEvent
 
@@ -1645,6 +1691,7 @@ public actor HealthSyncEngine {
 
     private func teardownRuntime(disableBackgroundDelivery: Bool) async {
         passGeneration = UUID()
+        isRefreshing = false
         retryTask?.cancel()
         retryTask = nil
         broadcastTask?.cancel()
@@ -1702,14 +1749,43 @@ public actor HealthSyncEngine {
         return loaded
     }
 
+    private struct CheckpointWriteError: Error {}
+
+    private func commitCheckpoint(
+        _ checkpoint: HealthTypeCheckpoint,
+        scope: HealthSyncScope,
+        identifier: String
+    ) throws {
+        guard acceptsResult(for: scope) else { throw HealthSyncControlError.scopeSuperseded }
+        guard checkpoints[identifier] != checkpoint else { return }
+        do {
+            try checkpointStore.save(checkpoint, scope: scope, identifier: identifier)
+            checkpoints[identifier] = checkpoint
+        } catch {
+            // Keep the last durable anchor and retry the already accepted upload idempotently.
+            var retained = checkpoints[identifier] ?? HealthTypeCheckpoint()
+            retained.consecutiveFailures += 1
+            retained.nextRetryAt = Date().addingTimeInterval(
+                backoffInterval(failures: retained.consecutiveFailures))
+            retained.lastErrorSummary = "checkpointWriteFailed"
+            checkpoints[identifier] = retained
+            broadcastStatus()
+            throw CheckpointWriteError()
+        }
+    }
+
     private func saveCheckpoint(
         _ checkpoint: HealthTypeCheckpoint,
         scope: HealthSyncScope,
         identifier: String
     ) {
-        guard acceptsResult(for: scope), checkpoints[identifier] != checkpoint else { return }
-        checkpoints[identifier] = checkpoint
-        checkpointStore.save(checkpoint, scope: scope, identifier: identifier)
+        do {
+            try commitCheckpoint(checkpoint, scope: scope, identifier: identifier)
+        } catch is CheckpointWriteError {
+            if activePassTask == nil { scheduleRetry() }
+        } catch {
+            // The scope ended before this update.
+        }
     }
 
     private func fetchEarliestAuthorizedSampleDates(
@@ -1993,7 +2069,7 @@ public actor HealthSyncEngine {
         guard immediate || !isRefreshing else {
             guard broadcastTask == nil else { return }
             broadcastTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(250))
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 await self?.flushBroadcast()
             }
             return
@@ -2004,7 +2080,7 @@ public actor HealthSyncEngine {
     }
 
     private func flushBroadcast() {
-        guard broadcastTask != nil else { return }
+        guard !Task.isCancelled, broadcastTask != nil else { return }
         broadcastTask = nil
         publishStatus()
     }

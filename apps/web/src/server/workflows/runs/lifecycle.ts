@@ -13,7 +13,16 @@ import {
   type RunPurpose,
 } from "@cubby/schemas/run-fields";
 import { runStepState } from "@cubby/schemas/run-step";
-import { and, not, or, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import {
+  and,
+  not,
+  or,
+  eq,
+  getTableColumns,
+  isNotNull,
+  isNull,
+  sql,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -835,7 +844,7 @@ export async function releaseRoutineMailDiscovery(
       .where(eligible)
       .returning({ id: runTable.id });
     if (!failed) return null;
-    await queueRunSummary(tx, runId);
+    await queueRunSummary(tx, runId, { requireDelivery: true });
     return "failed";
   });
 }
@@ -861,13 +870,14 @@ function promotedDuringDiscoveryRetry(
 
 /**
  * A recovered or woken Run Pass restores its own Run under its fence. Returns
- * when a mail discovery Run denied admission next checks it, or null.
+ * when a mail discovery Run denied admission next checks it. A funding wake
+ * only owns the resumed page when its own transition succeeded.
  */
 export async function resumeClaimedWorkflowRun(
   db: Database,
   params: WorkflowRunParams & { purpose: RunPurpose },
   reason: "job_failed" | "funding_ready" | "mail_admission" = "job_failed",
-): Promise<Date | null> {
+): Promise<Date | "funding_resumed" | null> {
   const current = currentRunClaim(params);
   if (!current || (reason === "job_failed" && !current.recovered)) return null;
   const runId = runEntityId.parse(params.runId);
@@ -878,6 +888,11 @@ export async function resumeClaimedWorkflowRun(
       mail_admission: ["paused", MAIL_DISCOVERY_ADMISSION_WAIT],
     } as const
   )[reason];
+  const requiresFundingRelease =
+    reason === "funding_ready" && params.purpose === "mail_discovery";
+  const released = requiresFundingRelease
+    ? isNotNull(sql`${runTable.progress}->>'fundingReleasedAt'`)
+    : undefined;
   try {
     const recoverAt = await withTransactionDatabase(db, async (tx) => {
       const mailbox = await lockMailDiscoveryRunAdmission(tx, runId);
@@ -907,6 +922,8 @@ export async function resumeClaimedWorkflowRun(
       const discoveryProgress = mailboxDiscoveryProgress.safeParse(
         mailOwner?.progress,
       ).data;
+      if (requiresFundingRelease && !discoveryProgress?.fundingReleasedAt)
+        return null;
       const recovery =
         reason !== "mail_admission" ||
         discoveryProgress?.admissionClass !== "automatic";
@@ -993,6 +1010,7 @@ export async function resumeClaimedWorkflowRun(
               isNull(runTable.deletedAt),
               isNull(runTable.retiredAt),
               not(successor),
+              released,
               sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${current.generation}`,
             ),
           )
@@ -1008,7 +1026,7 @@ export async function resumeClaimedWorkflowRun(
         return at;
       }
 
-      await getDb(tx)
+      const [resumed] = await getDb(tx)
         .update(runTable)
         .set({
           status: "running",
@@ -1025,6 +1043,7 @@ export async function resumeClaimedWorkflowRun(
             isNull(runTable.deletedAt),
             isNull(runTable.retiredAt),
             not(successor),
+            released,
             sql`coalesce((${runTable.progress}->>'attempt')::int, 1) = ${current.generation}`,
           ),
         )
@@ -1032,7 +1051,9 @@ export async function resumeClaimedWorkflowRun(
       // Run-before-Pass ordering matches launch/control. A member stop or stale
       // generation rolls the restoration back before any domain work can run.
       await assertWorkflowEffect(tx);
-      return null;
+      return reason === "funding_ready" && resumed
+        ? ("funding_resumed" as const)
+        : null;
     });
     return recoverAt;
   } catch (error) {

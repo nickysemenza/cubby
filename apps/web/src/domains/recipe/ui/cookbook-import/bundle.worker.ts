@@ -6,7 +6,25 @@ let bundle: Awaited<ReturnType<typeof openCookbookBundle>> | undefined;
 self.addEventListener("message", (event: MessageEvent<unknown>) => {
   void (async () => {
     const parsed = bundleRequestSchema.safeParse(event.data);
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      const data = event.data;
+      if (
+        typeof data === "object" &&
+        data !== null &&
+        "id" in data &&
+        typeof data.id === "number" &&
+        Number.isInteger(data.id)
+      ) {
+        self.postMessage({
+          id: data.id,
+          error: "Invalid cookbook Worker request",
+        });
+      } else {
+        // No request ID can be correlated. The client rejects all pending work.
+        self.postMessage({ error: "Invalid cookbook Worker request" });
+      }
+      return;
+    }
     const request = parsed.data;
     try {
       if (request.op === "open") {
@@ -28,4 +46,8 @@ self.addEventListener("message", (event: MessageEvent<unknown>) => {
       });
     }
   })();
+});
+
+self.addEventListener("messageerror", () => {
+  self.postMessage({ error: "Could not read cookbook Worker request" });
 });

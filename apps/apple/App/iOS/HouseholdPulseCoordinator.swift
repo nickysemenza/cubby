@@ -32,6 +32,10 @@ final class HouseholdPulseCoordinator {
     private var foreground = false
     private var observing = false
     private var refreshing: Task<Void, Never>?
+    private var applying: Task<Void, Never>?
+    private var clearing: Task<Void, Never>?
+    private var session: Int?
+    private static let ownerKey = "cubby.householdPulse.owner"
     private var pendingDeliverySnapshot: HouseholdPulseSnapshot?
     private var lastRead = Date.distantPast
     private var reconciling: Task<Void, Never>?
@@ -58,7 +62,8 @@ final class HouseholdPulseCoordinator {
 
     func setForeground(_ foreground: Bool) {
         self.foreground = foreground
-        guard foreground else { return }
+        synchronizeSession()
+        guard foreground, clearing == nil else { return }
         if let pending = pendingDeliverySnapshot, model?.phase == .signedIn {
             pendingDeliverySnapshot = nil
             scheduleReconcile(pending)
@@ -66,103 +71,155 @@ final class HouseholdPulseCoordinator {
         refresh(force: true)
     }
 
-    /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds,
-    /// so an activation that also refreshes Today reads once.
+    /// Activation and Today's refreshes. Unforced reads wait five minutes; forced reads ten seconds.
     func refresh(force: Bool = false) {
-        guard let model, model.phase == .signedIn, refreshing == nil else { return }
-        guard Date.now.timeIntervalSince(lastRead) >= (force ? 10 : 5 * 60) else { return }
-        lastRead = .now
+        synchronizeSession()
+        guard let model, model.phase == .signedIn, refreshing == nil, clearing == nil else { return }
+        let beganAt = Date.now
+        guard beganAt.timeIntervalSince(lastRead) >= (force ? 10 : 5 * 60) else { return }
+        lastRead = beganAt
         let client = model.client
-        let store = self.store
+        let session = model.sessionGeneration
         refreshing = Task {
-            defer { refreshing = nil }
+            defer { if self.session == session { refreshing = nil } }
             let result: Result<HouseholdPulse, any Error>
             do {
                 result = .success(try await client.householdPulse(.init()))
-            } catch is CancellationError {
-                return
             } catch {
+                if error.isCancellation { return }
                 result = .failure(error)
             }
-            let previous = await Self.loadSnapshot(from: store)
-            let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: .now)
-            if case .failed = outcome, case .failure(let error) = result {
-                Diagnostics.report(error, context: "observability.householdPulse")
-            }
-            await apply(outcome, previous: previous)
+            guard isCurrent(session) else { return }
+            await apply(result, now: .now, session: session, reportErrors: true)
         }
     }
 
-    /// Shares an `observability.householdPulse` read already performed by Today so the Home Screen
-    /// widget and delivery Live Activity stay current without issuing a second request.
+    /// Shares the pulse read that began with Today's batch.
     func ingest(_ result: Result<HouseholdPulse, any Error>, now: Date = .now) async {
-        guard model?.phase == .signedIn else { return }
+        synchronizeSession()
+        guard let model, model.phase == .signedIn else { return }
+        let session = model.sessionGeneration
+        await clearing?.value
+        guard isCurrent(session) else { return }
         lastRead = now
-        let previous = await Self.loadSnapshot(from: store)
-        let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: now)
-        await apply(outcome, previous: previous)
+        await apply(result, now: now, session: session, reportErrors: false)
     }
 
     private func armObservation() {
         withObservationTracking {
             _ = model?.phase
-            _ = model?.host
+            _ = model?.sessionGeneration
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 armObservation()
-                switch model?.phase {
-                case .signedIn: refresh(force: true)
-                case .signedOut: await clear()
-                case .restoring, nil: break
-                }
+                refresh(force: true)
             }
         }
     }
 
-    private func apply(_ outcome: HouseholdPulseRefresh.Outcome, previous: HouseholdPulseSnapshot?) async {
-        // A read that lands after sign-out must not put household data back on the Home Screen.
-        guard model?.phase == .signedIn else { return }
-        if let snapshot = outcome.snapshot, snapshot != previous {
-            await Self.saveSnapshot(snapshot, to: store)
-            await Self.reloadWidget()
+    private func isCurrent(_ session: Int) -> Bool {
+        !Task.isCancelled && model?.phase == .signedIn && model?.sessionGeneration == session
+    }
+
+    private func synchronizeSession() {
+        guard let model, session != model.sessionGeneration else { return }
+        if session == nil, model.phase == .restoring { return }
+        let previousSession = session
+        let generation = model.sessionGeneration
+        session = generation
+        // A cold launch can reuse yesterday's snapshot for the verified owner.
+        if previousSession == nil, model.phase == .signedIn,
+            UserDefaults.standard.string(forKey: Self.ownerKey) == owner(for: model)
+        {
+            return
         }
-        if case .fresh(let snapshot) = outcome { scheduleReconcile(snapshot) }
+        UserDefaults.standard.removeObject(forKey: Self.ownerKey)
+        let previousClear = clearing
+        let read = refreshing
+        let apply = applying
+        let reconcile = reconciling
+        read?.cancel()
+        apply?.cancel()
+        reconcile?.cancel()
+        refreshing = nil
+        applying = nil
+        reconciling = nil
+        pendingDeliverySnapshot = nil
+        queuedSnapshot = nil
+        startBackoff.succeeded()
+        lastRead = .distantPast
+        clearing = Task {
+            await previousClear?.value
+            await read?.value
+            await apply?.value
+            await reconcile?.value
+            await Self.saveSnapshot(nil, to: store)
+            await Self.saveThumbnails([:], to: thumbnailStore)
+            await Self.reloadWidget()
+            for id in await Self.runningActivities().map(\.id) { await DeliveryActivityAttributes.end(id) }
+            if self.session == generation {
+                clearing = nil
+                refresh(force: true)
+            }
+        }
+    }
+
+    private func apply(
+        _ result: Result<HouseholdPulse, any Error>,
+        now: Date, session: Int, reportErrors: Bool
+    ) async {
+        let earlier = applying
+        let task = Task {
+            await earlier?.value
+            guard isCurrent(session) else { return }
+            let previous = await Self.loadSnapshot(from: store)
+            guard isCurrent(session) else { return }
+            let outcome = HouseholdPulseRefresh.resolve(result, previous: previous, now: now)
+            if reportErrors, case .failed = outcome, case .failure(let error) = result {
+                Diagnostics.report(error, context: "observability.householdPulse")
+            }
+            if let snapshot = outcome.snapshot, snapshot != previous {
+                await Self.saveSnapshot(snapshot, to: store)
+                await Self.reloadWidget()
+            }
+            guard isCurrent(session) else { return }
+            if outcome.snapshot != nil, let model {
+                UserDefaults.standard.set(owner(for: model), forKey: Self.ownerKey)
+            }
+            if case .fresh(let snapshot) = outcome { scheduleReconcile(snapshot) }
+        }
+        applying = task
+        await task.value
+        if applying == task { applying = nil }
+    }
+
+    private func owner(for model: AppModel) -> String {
+        "\(model.baseURL.absoluteString)|\(model.workOwner.draftNamespace)"
     }
 
     /// Reconciles `snapshot` after any pass already running; a newer snapshot replaces one still
     /// waiting, so a burst costs one extra pass at most.
     private func scheduleReconcile(_ snapshot: HouseholdPulseSnapshot) {
+        guard let session = model?.sessionGeneration, isCurrent(session) else { return }
         queuedSnapshot = snapshot
         guard reconciling == nil else { return }
         reconciling = Task {
-            while let next = queuedSnapshot {
+            while isCurrent(session), let next = queuedSnapshot {
                 queuedSnapshot = nil
-                await reconcileDeliveries(next)
+                await reconcileDeliveries(next, session: session)
             }
-            reconciling = nil
+            if self.session == session { reconciling = nil }
         }
     }
 
-    /// Sign-out removes household data and cached thumbnails from the Home Screen and Lock Screen.
-    private func clear() async {
-        refreshing?.cancel()
-        pendingDeliverySnapshot = nil
-        queuedSnapshot = nil
-        startBackoff.succeeded()
-        lastRead = .distantPast
-        await Self.saveSnapshot(nil, to: store)
-        await Self.saveThumbnails([:], to: thumbnailStore)
-        await Self.reloadWidget()
-        for id in await Self.runningActivities().map(\.id) { await DeliveryActivityAttributes.end(id) }
-    }
-
-    private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot) async {
-        guard model?.phase == .signedIn else { return }
+    private func reconcileDeliveries(_ snapshot: HouseholdPulseSnapshot, session: Int) async {
         let running = await Self.runningActivities()
+        guard isCurrent(session) else { return }
         // Always collapse any duplicate activities so deliveries occupy at most one slot.
         for duplicate in running.dropFirst() {
             await DeliveryActivityAttributes.end(duplicate.id)
+            guard isCurrent(session) else { return }
         }
         let primary = running.first
         let now = Date.now
@@ -179,7 +236,9 @@ final class HouseholdPulseCoordinator {
         case .endDelivered(let summary):
             pendingDeliverySnapshot = nil
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            guard isCurrent(session) else { return }
             if cached.changed { await Self.reloadWidget() }
+            guard isCurrent(session) else { return }
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
@@ -190,7 +249,9 @@ final class HouseholdPulseCoordinator {
         case .update(let summary):
             pendingDeliverySnapshot = nil
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            guard isCurrent(session) else { return }
             if cached.changed { await Self.reloadWidget() }
+            guard isCurrent(session) else { return }
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
@@ -201,7 +262,9 @@ final class HouseholdPulseCoordinator {
             }
         case .start(let summary):
             let cached = await Self.syncThumbnails(for: summary.items, store: thumbnailStore)
+            guard isCurrent(session) else { return }
             if cached.changed { await Self.reloadWidget() }
+            guard isCurrent(session) else { return }
             // Activity.request requires an active scene (`visibility` otherwise), and a refused
             // start waits out its backoff; either way the next foregrounding retries.
             guard foreground, LiveActivityRequestPolicy.canRequest, startBackoff.allows(at: now) else {
@@ -211,7 +274,12 @@ final class HouseholdPulseCoordinator {
             pendingDeliverySnapshot = nil
             let state = DeliveryActivityAttributes.ContentState(
                 summary, thumbnailKeys: cached.keys, now: now)
-            switch await Self.startActivity(state: state, now: now) {
+            let outcome = await Self.startActivity(state: state, now: now)
+            guard isCurrent(session) else {
+                if case .started(let id) = outcome { await DeliveryActivityAttributes.end(id) }
+                return
+            }
+            switch outcome {
             case .started:
                 startBackoff.succeeded()
             case .disabled:
@@ -269,6 +337,7 @@ final class HouseholdPulseCoordinator {
         var next: [String: Data] = [:]
         var keysByShipment: [String: String] = [:]
         for item in items {
+            if Task.isCancelled { return ([:], false) }
             guard let raw = item.resolvedThumbnailURL, !raw.isEmpty,
                 let url = URL(string: raw),
                 let cacheKey = item.thumbnailKey
@@ -283,6 +352,7 @@ final class HouseholdPulseCoordinator {
                 keysByShipment[item.shipmentShortcode] = cacheKey
             }
         }
+        guard !Task.isCancelled else { return ([:], false) }
         let changed = next != existing
         if changed, !store.save(next) {
             // If Keychain refused the write, do not advertise keys the widget extension cannot read.

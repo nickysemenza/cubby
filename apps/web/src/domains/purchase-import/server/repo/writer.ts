@@ -388,8 +388,8 @@ export type ResolverDecision = LineIdentityDecision;
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
  * earlier line uniquely resolved reuses that Product when variant evidence
- * permits; a second `new` line with the same title reuses the Product this
- * commit just created. Prepared existing choices check live identity evidence
+ * permits; repeated `new` lines with the same title and identity evidence
+ * reuse the Product this commit just created. Prepared existing choices check live identity evidence
  * and refuse conflicting owners. New Products commit with their unshared
  * identifiers. `flush` writes the identifiers learned for reviewed existing
  * Products, locked at the first line that needs one.
@@ -430,7 +430,8 @@ export function lineProductResolver(
   let started = false;
   let registered = false;
   const byIdentity = new Map<string, ProductId[]>();
-  const createdByTitle = new Map<string, ProductId>();
+  const createdByLineEvidence = new Map<string, ProductId>();
+  const createdIdentityEvidence = new Map<ProductId, ProductIdentityPatch>();
   const seenIdentifierOwners = new Map<string, Set<ProductId>>();
   const shortcodes = new Map<string, string>();
   const locked = new Set<string>();
@@ -700,10 +701,26 @@ export function lineProductResolver(
     line: ExtractedPurchaseLine,
     decision: ResolverDecision,
     resolvedEarlier: readonly ProductId[] | undefined,
+    source: string,
   ): Promise<ProductId | null> => {
     if (!resolvedEarlier || resolvedEarlier.length !== 1) return null;
     const candidate = resolvedEarlier[0]!;
     if (decision.distinctFrom?.some(({ productId }) => productId === candidate))
+      return null;
+    const existing =
+      createdIdentityEvidence.get(candidate) ?? liveIdentity.get(candidate);
+    const incoming = orderLineProductFields(
+      line,
+      await identityOf(line, source),
+    );
+    if (
+      existing &&
+      IDENTITY_FIELD_KEYS.some((key) => {
+        const previous = existing[key]?.trim().toLowerCase();
+        const next = incoming[key]?.trim().toLowerCase();
+        return previous && next && previous !== next;
+      })
+    )
       return null;
     // A shared SKU does not establish that both lines name the same variant.
     if (
@@ -819,6 +836,7 @@ export function lineProductResolver(
           line,
           decision,
           resolvedEarlier,
+          source,
         );
         if (reusable) {
           await checkExactOwners(
@@ -901,9 +919,22 @@ export function lineProductResolver(
         return reviewedId;
       }
       if (decision.lineKind !== "principal" || !decision.promote) return null;
-      const titleKey = line.title.trim().toLowerCase();
-      const createdEarlier = createdByTitle.get(titleKey);
-      if (createdEarlier) {
+      const lineFields = orderLineProductFields(
+        line,
+        await identityOf(line, source),
+      );
+      const lineKey = JSON.stringify([
+        line.title.trim().toLowerCase(),
+        IDENTITY_FIELD_KEYS.map((key) => lineFields[key]?.trim().toLowerCase()),
+        identifiers.map(learnedKey).sort(),
+      ]);
+      const createdEarlier = createdByLineEvidence.get(lineKey);
+      if (
+        createdEarlier &&
+        !decision.distinctFrom?.some(
+          ({ productId }) => productId === createdEarlier,
+        )
+      ) {
         await checkExactOwners(
           createdEarlier,
           line,
@@ -933,9 +964,7 @@ export function lineProductResolver(
         return { ...identifier, isPrimary, url: line.productUrl };
       });
       const { brandId: lineBrandId, ...identityFields }: ProductIdentityPatch =
-        options.bindingOnly
-          ? {}
-          : orderLineProductFields(line, await identityOf(line, source));
+        options.bindingOnly ? {} : lineFields;
       // A peer that already is this Product keeps the new one unbranded
       // rather than aborting the money commit on Product_name_brandId_key.
       const brand = lineBrandId
@@ -982,7 +1011,8 @@ export function lineProductResolver(
         });
       }
       recordResolved(created.id, externalIdentity, identifiers);
-      createdByTitle.set(titleKey, created.id);
+      createdByLineEvidence.set(lineKey, created.id);
+      createdIdentityEvidence.set(created.id, lineFields);
       return created.id;
     },
 

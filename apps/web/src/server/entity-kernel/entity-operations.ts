@@ -815,14 +815,20 @@ const buildEntityOperations = <
       detachedImageKeys: result.detachedImageKeys,
     }));
   };
-  /** Ordinary column patches, one audited statement per distinct patch. */
+  /** Batch identical patches once when the target records are distinct. */
   const writeColumnGroups = async (
     context: EntityKernelContext,
     rows: readonly { id: string; patch: Readonly<Record<string, unknown>> }[],
   ): Promise<UpdateManyWrite[]> => {
     const results: UpdateManyWrite[] = [];
     const edits = [];
-    for (const group of groupIdenticalPatches(rows.map((row) => row.patch))) {
+    // Grouping can move a later patch ahead of another patch for the same
+    // record. Keep each write in input order when a target repeats.
+    const groups =
+      new Set(rows.map((row) => canonicalCode(row.id))).size === rows.length
+        ? groupIdenticalPatches(rows.map((row) => row.patch))
+        : rows.map((_row, index) => [index]);
+    for (const group of groups) {
       const patch = rows[group[0]!]!.patch;
       if (
         !canUpdateColumns(

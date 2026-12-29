@@ -114,7 +114,7 @@ export function MonthlySpend({
       ),
       yAxis: valueAxis(tokens, formatCurrencyAxisTick, { splitNumber: 5 }),
       series: [
-        ...(crossesZero(data.map((d) => d.settled))
+        ...(crossesZero(data.flatMap((d) => [d.settled, d.committed]))
           ? [
               {
                 id: "__zero__",

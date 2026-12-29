@@ -471,6 +471,15 @@ function groupedDimensionQuery(
     .orderBy(spec.label);
 }
 
+const keepsUncategorizedSpendingColumn = (
+  rowDimension: ExpenseAnalyzeRowDimension,
+  columnDimension: ExpenseAnalyzeColumnDimension | null | undefined,
+  rollup: Rollup,
+) =>
+  rowDimension === "productCategory" &&
+  columnDimension === "spendingCategory" &&
+  rollup === "none";
+
 function groupedCellsQuery(
   db: Database,
   where: SQL | undefined,
@@ -505,7 +514,14 @@ function groupedCellsQuery(
         and(
           where,
           row.relation !== "expense" ? isNotNull(row.key) : undefined,
-          column.relation !== "expense" ? isNotNull(column.key) : undefined,
+          column.relation !== "expense" &&
+            !keepsUncategorizedSpendingColumn(
+              rowDimension,
+              columnDimension,
+              rollup,
+            )
+            ? isNotNull(column.key)
+            : undefined,
           allocatedScopeCondition(allocationScope),
         ),
       )
@@ -554,7 +570,14 @@ function allocatedGridCountQuery(
   prepared?: ExpenseDerivedBatchRead,
   rollup: Rollup = "none",
 ) {
-  const keys = [rowDimension, columnDimension]
+  const countedColumn = keepsUncategorizedSpendingColumn(
+    rowDimension,
+    columnDimension,
+    rollup,
+  )
+    ? null
+    : columnDimension;
+  const keys = [rowDimension, countedColumn]
     .filter((dimension) => dimension != null)
     .map((dimension) => dimensionSpecFor(dimension, rollup))
     .filter((spec) => spec.relation !== "expense")
@@ -855,6 +878,10 @@ export const loadExpenseAnalysisPeriod = async (
   const allocated =
     isAllocatedDimension(rowDimension) ||
     (columnDimension != null && isAllocatedDimension(columnDimension));
+  const datedGridWhere =
+    rowDimension === "month" || columnDimension === "month"
+      ? and(gridWhere, isNotNull(expense.date))
+      : gridWhere;
   const guestBeneficiaryWeightsSql =
     await prepareGuestBeneficiaryExclusionWeightsSql(db);
   const projections = await executeExpenseDerivedBatch(
@@ -862,12 +889,14 @@ export const loadExpenseAnalysisPeriod = async (
     {
       scope: allocationScope,
       where: scopeWhere,
-      expenseIds: expenseSelectionForWhere(or(gridWhere, scopeWhere)),
+      expenseIds: expenseSelectionForWhere(
+        gridWhere && scopeWhere ? or(gridWhere, scopeWhere) : undefined,
+      ),
     },
     (read) => ({
       rows: groupedDimensionQuery(
         db,
-        gridWhere,
+        datedGridWhere,
         rowDimension,
         allocationScope,
         read,
@@ -875,7 +904,7 @@ export const loadExpenseAnalysisPeriod = async (
       ),
       columns: groupedDimensionQuery(
         db,
-        columnDimension ? gridWhere : sql`false`,
+        columnDimension ? datedGridWhere : sql`false`,
         columnDimension ?? "month",
         allocationScope,
         read,
@@ -883,7 +912,7 @@ export const loadExpenseAnalysisPeriod = async (
       ),
       cells: groupedCellsQuery(
         db,
-        columnDimension ? gridWhere : sql`false`,
+        columnDimension ? datedGridWhere : sql`false`,
         rowDimension,
         columnDimension ?? "month",
         allocationScope,
@@ -893,7 +922,7 @@ export const loadExpenseAnalysisPeriod = async (
       scope: scopeAggregateQuery(db, scopeWhere, allocationScope, read),
       gridCount: allocatedGridCountQuery(
         db,
-        allocated ? gridWhere : sql`false`,
+        allocated ? datedGridWhere : sql`false`,
         rowDimension,
         columnDimension,
         allocationScope,

@@ -134,6 +134,7 @@ import {
   type IncomingEdgeKey,
 } from "~/server/db/entity-incoming-edges";
 import {
+  databaseForTransaction,
   getDb,
   unwrapDb,
   withTransaction,
@@ -408,20 +409,27 @@ export const attachExistingImageToEntity = async (
             input.sortOrder,
           );
 
-    const purposeChanged =
-      entity.entity === "product" && input.purpose !== undefined;
-    if (purposeChanged) {
-      await tx
-        .update(entityAttachment)
-        .set({ purpose: input.purpose })
-        .where(
-          and(
-            eq(entityAttachment.entityId, entity.id),
-            eq(entityAttachment.imageId, imageId),
-            notDeleted(entityAttachment),
-          ),
-        );
+    let previousPurpose: ProductImagePurpose | null | undefined;
+    if (entity.entity === "product" && input.purpose !== undefined) {
+      const attachedWhere = and(
+        eq(entityAttachment.entityId, entity.id),
+        eq(entityAttachment.imageId, imageId),
+        eq(entityAttachment.role, "attachment"),
+        notDeleted(entityAttachment),
+      );
+      const [attachment] = await tx
+        .select({ purpose: entityAttachment.purpose })
+        .from(entityAttachment)
+        .where(attachedWhere);
+      if (attachment && attachment.purpose !== input.purpose) {
+        previousPurpose = attachment.purpose;
+        await tx
+          .update(entityAttachment)
+          .set({ purpose: input.purpose })
+          .where(attachedWhere);
+      }
     }
+    const purposeChanged = previousPurpose !== undefined;
 
     if (!reused || purposeChanged) {
       await touchAttachableEntity(tx, entity, now);
@@ -432,7 +440,9 @@ export const attachExistingImageToEntity = async (
         changes: {
           images: purposeChanged
             ? {
-                from: [],
+                from: reused
+                  ? [{ imageId: input.imageId, purpose: previousPurpose }]
+                  : [],
                 to: [{ imageId: input.imageId, purpose: input.purpose }],
               }
             : { from: [], to: [input.imageId] },
@@ -440,11 +450,11 @@ export const attachExistingImageToEntity = async (
       });
       if (entity.entity === "product")
         await queueGarmentPhotoFields(tx, imageId, entity.id);
+      await recordChange(tx, {
+        kind: "source",
+        categories: ["image", "relatedData"],
+      });
     }
-    await recordChange(tx, {
-      kind: "source",
-      categories: ["image", "relatedData"],
-    });
     const detached = await reapUnreferencedImages(
       tx,
       previousImageId ? [previousImageId] : [],
@@ -1754,11 +1764,8 @@ export const countCullablePendingImages = async (
   return row?.count ?? 0;
 };
 
-export const pendingCullCutoff = (olderThanHours: number) => {
-  const cutoffDate = new Date();
-  cutoffDate.setHours(cutoffDate.getHours() - olderThanHours);
-  return cutoffDate;
-};
+export const pendingCullCutoff = (olderThanHours: number) =>
+  new Date(Date.now() - olderThanHours * 60 * 60 * 1000);
 
 const PENDING_IMAGE_CULL_LIMIT = 100;
 
@@ -1803,13 +1810,14 @@ export const deleteUnconsumedPendingBrowserImages = async (
   db: Database,
   owner: { userId: UserId; ledgerPartyId: LedgerPartyId; grantId: string },
   shortcodes: readonly ImageShortcode[],
+  deleteObject: (key: string) => Promise<boolean>,
 ): Promise<{ deletedIds: ImageId[]; deletedKeys: string[] }> => {
   if (shortcodes.length === 0) return { deletedIds: [], deletedKeys: [] };
   const candidateIds = await resolveAllPresent(db, "image", shortcodes);
   if (candidateIds.length === 0) return { deletedIds: [], deletedKeys: [] };
   return withTransaction(db, async (tx) => {
     const pendingImages = await tx
-      .select({ id: image.id })
+      .select({ id: image.id, key: image.key })
       .from(image)
       .innerJoin(
         browserMediaReservation,
@@ -1829,9 +1837,10 @@ export const deleteUnconsumedPendingBrowserImages = async (
       )
       .orderBy(asc(image.id))
       .for("update", { skipLocked: true });
-    const deleted = await deleteImagesTx(
+    const deleted = await discardLockedPendingImages(
       tx,
-      pendingImages.map((img) => img.id),
+      pendingImages,
+      deleteObject,
     );
     return {
       deletedIds: deleted.deletedIds,
@@ -2363,6 +2372,38 @@ export const getImagesAttachedToEntity = async (
   return rows.map((row) => row.image);
 };
 
+/** Revalidate the exact live edge and image under the publication transaction. */
+export async function lockAttachedImageForVerification(
+  db: Database,
+  entity: AttachableImageRef,
+  id: ImageId,
+) {
+  return withTransaction(db, async (tx) => {
+    await lockAttachableEntity(tx, entity);
+    const [row] = await tx
+      .select()
+      .from(image)
+      .where(and(eq(image.id, id), notDeleted(image)))
+      .for("update");
+    if (!row) return null;
+    const [attachment] = await tx
+      .select({ imageId: entityAttachment.imageId })
+      .from(entityAttachment)
+      .where(
+        and(
+          eq(entityAttachment.entityId, entity.id),
+          eq(entityAttachment.imageId, id),
+          eq(entityAttachment.role, attachmentRoleForEntity(entity.entity)),
+          notDeleted(entityAttachment),
+        ),
+      )
+      // An out-of-band detach can already hold this edge and be waiting on
+      // the image to reap it. Refuse publication instead of waiting in a cycle.
+      .for("update", { noWait: true });
+    return attachment ? row : null;
+  });
+}
+
 export async function withImageVerificationScope<T>(
   db: Database,
   work: (database: Database, delegated: boolean) => Promise<T>,
@@ -2799,6 +2840,26 @@ export type AttachedImagePublicationOutcome =
   | { ok: true; row: typeof image.$inferSelect; reused: boolean }
   | { ok: false; error: unknown };
 
+/** Covers and logos accept one input per target in an atomic publication. */
+export function repeatedSingularAttachmentTargets(
+  entities: Iterable<{ entity: AttachableImageEntity; id: string }>,
+): Set<string> {
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  for (const entity of entities) {
+    if (attachmentRoleForEntity(entity.entity) === "attachment") continue;
+    if (seen.has(entity.id)) repeated.add(entity.id);
+    seen.add(entity.id);
+  }
+  return repeated;
+}
+
+export const repeatedSingularAttachmentError = () =>
+  createAppError(
+    "IMAGE_ATTACH_FAILED",
+    "Attach only one cover or logo per target in a batch.",
+  );
+
 /**
  * Transactional half of MCP attachment for any number of files, in request
  * order. Target row locks serialize concurrent attaches, which makes the
@@ -2806,9 +2867,8 @@ export type AttachedImagePublicationOutcome =
  * racing retry waits, then finds the winner's keyed attachment.
  *
  * Each file keeps its own outcome: a missing target, a replayed key or a
- * failed precondition refuses that file alone. Within one target, files land
- * in request order — gallery sort order follows it, and a later cover or logo
- * replaces an earlier one. A count precondition is checked against the target
+ * failed precondition refuses that file alone. Gallery files land in request
+ * order; a singular slot accepts one file. A count precondition is checked against the target
  * before this call's own files, so only a target's first file may carry one.
  */
 export const publishAttachedImages = async (
@@ -2820,6 +2880,9 @@ export const publishAttachedImages = async (
   detachedImageKeys: string[];
 }> => {
   if (publications.length === 0) return { outcomes: [], detachedImageKeys: [] };
+  const repeatedSingular = repeatedSingularAttachmentTargets(
+    publications.map(({ entity }) => entity),
+  );
   return withTransaction(db, async (tx) => {
     const live = await lockAttachableEntities(
       tx,
@@ -2849,6 +2912,13 @@ export const publishAttachedImages = async (
     const attachedTargets = new Set<string>();
     const attaching: number[] = [];
     for (const [index, { entity, params }] of publications.entries()) {
+      if (repeatedSingular.has(entity.id)) {
+        outcomes[index] = {
+          ok: false,
+          error: repeatedSingularAttachmentError(),
+        };
+        continue;
+      }
       if (!live.has(entity.id)) {
         outcomes[index] = {
           ok: false,
@@ -2918,17 +2988,18 @@ export const publishAttachedImages = async (
             inserted.push(index);
             continue;
           }
-          const row = await updateAndReturn(
-            writeTx,
-            image,
-            { ...record, status: "UPLOADED" },
-            and(
-              eq(image.id, pendingImageId),
-              eq(image.key, record.key),
-              eq(image.status, "PENDING"),
-              notDeleted(image),
-            ),
-          );
+          const [row] = await writeTx
+            .update(image)
+            .set({ ...record, status: "UPLOADED" })
+            .where(
+              and(
+                eq(image.id, pendingImageId),
+                eq(image.key, record.key),
+                eq(image.status, "PENDING"),
+                notDeleted(image),
+              ),
+            )
+            .returning();
           if (row) {
             rowsByIndex.set(index, row);
             promoted.push(row);
@@ -3219,41 +3290,101 @@ export const findStagedUploads = async (
   return staged;
 };
 
+async function discardLockedPendingImages(
+  tx: DrizzleTransaction,
+  locked: readonly { id: ImageId; key: string }[],
+  deleteObject: (key: string) => Promise<boolean>,
+): Promise<DeletedImages> {
+  if (locked.length === 0) return noDeletedImages();
+  // Check ownership in a fresh statement after acquiring the row locks so
+  // an FK inserted by a transaction we waited on is already visible.
+  const unowned = await tx
+    .select({ id: image.id, key: image.key })
+    .from(image)
+    .where(
+      and(
+        inArray(
+          image.id,
+          locked.map(({ id }) => id),
+        ),
+        not(anyForeignKeyImageReferenceCondition(image)),
+      ),
+    );
+  const removed: ImageId[] = [];
+  for (const { id, key } of unowned) {
+    if (await deleteObject(key)) removed.push(id);
+  }
+  if (removed.length === 0) return noDeletedImages();
+  try {
+    // Ordinary staging rows have no dependent records. A savepoint lets the
+    // cascade handle derived children without widening the locked selection.
+    return await withTransaction(
+      databaseForTransaction(tx),
+      async (writeTx) => {
+        await writeTx
+          .delete(browserMediaReservation)
+          .where(inArray(browserMediaReservation.imageId, removed));
+        const deleted = await writeTx
+          .delete(image)
+          .where(inArray(image.id, removed))
+          .returning({
+            id: image.id,
+            key: image.key,
+            shortcode: image.shortcode,
+          });
+        await softDeleteEntitySearchArtifactsTx(writeTx, "image", removed);
+        await tombstoneEntityIdentities(writeTx, removed);
+        await recordChange(writeTx, {
+          kind: "source",
+          categories: ["image", "relatedData"],
+        });
+        return {
+          deletedIds: deleted.map(({ id }) => id),
+          deletedKeys: deleted.map(({ key }) => key),
+          deletedShortcodes: deleted.map(({ shortcode }) =>
+            parseShortcodeFor("image", shortcode),
+          ),
+        };
+      },
+    );
+  } catch (error) {
+    if (findPgError(error)?.code !== "23503") throw error;
+    return deleteImagesTx(tx, removed);
+  }
+}
+
 /**
- * Hard-delete staged uploads an attachment consumed. A staged row is PENDING
- * and owned by nothing, so the general image cascade has nothing to clear: the
- * row, its reservation, search document and identity go in one short
- * transaction. Anything that came to reference the row meanwhile blocks the
- * delete by foreign key, and the general cascade then decides instead.
+ * Retire only the exact unowned upload originally bound by the caller. Keep
+ * the row and reservation if storage cleanup fails so a retry can find them.
  */
 export const discardStagedUploads = async (
   db: Database,
-  imageIds: readonly ImageId[],
-): Promise<void> => {
-  const ids = [...new Set(imageIds)];
-  if (ids.length === 0) return;
-  try {
-    await withTransaction(db, async (tx) => {
-      await tx
-        .delete(browserMediaReservation)
-        .where(inArray(browserMediaReservation.imageId, ids));
-      const removed = await tx
-        .delete(image)
-        .where(and(inArray(image.id, ids), eq(image.status, "PENDING")))
-        .returning({ id: image.id });
-      if (removed.length === 0) return;
-      const removedIds = removed.map((row) => row.id);
-      await softDeleteEntitySearchArtifactsTx(tx, "image", removedIds);
-      await tombstoneEntityIdentities(tx, removedIds);
-      await recordChange(tx, {
-        kind: "source",
-        categories: ["image", "relatedData"],
-      });
-    });
-  } catch (error) {
-    if (findPgError(error)?.code !== "23503") throw error;
-    await deleteImages(db, ids);
-  }
+  uploads: readonly { id: ImageId; key: string }[],
+  deleteObject: (key: string) => Promise<boolean>,
+): Promise<Set<ImageId>> => {
+  const expectedKeys = new Map(uploads.map(({ id, key }) => [id, key]));
+  if (expectedKeys.size === 0) return new Set();
+  return withTransaction(db, async (tx) => {
+    const rows = await tx
+      .select({ id: image.id, key: image.key })
+      .from(image)
+      .where(
+        and(
+          inArray(image.id, [...expectedKeys.keys()]),
+          eq(image.status, "PENDING"),
+          notDeleted(image),
+          not(anyForeignKeyImageReferenceCondition(image)),
+        ),
+      )
+      .orderBy(asc(image.id))
+      .for("update");
+    const deleted = await discardLockedPendingImages(
+      tx,
+      rows.filter(({ id, key }) => expectedKeys.get(id) === key),
+      deleteObject,
+    );
+    return new Set(deleted.deletedIds);
+  });
 };
 
 /**

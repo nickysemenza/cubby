@@ -306,6 +306,16 @@ async function toApiError(
       message,
     });
   if (
+    status === 403 &&
+    (reason === "rateLimitExceeded" || reason === "userRateLimitExceeded")
+  )
+    return new GoogleCalendarApiError({
+      status: 429,
+      reason,
+      message,
+      retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
+    });
+  if (
     status === 401 ||
     (status === 403 &&
       (reason === "insufficientPermissions" ||
@@ -321,16 +331,6 @@ async function toApiError(
     (status === 404 || (status === 403 && reason === "forbidden"))
   )
     return new GoogleCalendarNotFoundError(message);
-  if (
-    status === 403 &&
-    (reason === "rateLimitExceeded" || reason === "userRateLimitExceeded")
-  )
-    return new GoogleCalendarApiError({
-      status: 429,
-      reason,
-      message,
-      retryAfterMs: retryAfterMs(response.headers.get("retry-after")),
-    });
   if (context.calendarScoped && status === 403)
     return new GoogleCalendarNotFoundError(message);
   return new GoogleCalendarApiError({

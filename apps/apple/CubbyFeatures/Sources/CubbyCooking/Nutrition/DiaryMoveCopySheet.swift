@@ -20,9 +20,8 @@ struct DiaryMoveCopySheet: View {
 
     let model: NutritionDiaryModel
     let mode: Mode
-    let entries: [DiaryEntrySelection]
-
     @Environment(\.dismiss) private var dismiss
+    @State private var entries: [DiaryEntrySelection]
     @State private var targetDay: String
     @State private var targetSlot: DiaryMealSlot
     @State private var drafts: [DiaryLogDraft]
@@ -34,6 +33,8 @@ struct DiaryMoveCopySheet: View {
     @State private var loadedDay: String?
     @State private var choosingDate = false
     @State private var isSaving = false
+    @State private var committedDestinationID: String?
+    @State private var moveNeedsVerification = false
     @State private var errorMessage: String?
     private let originals: [String: DiaryAmount]
 
@@ -46,7 +47,7 @@ struct DiaryMoveCopySheet: View {
     ) {
         self.model = model
         self.mode = mode
-        self.entries = entries
+        _entries = State(initialValue: entries)  // state-init-ok
         let seeded =
             drafts.isEmpty
             ? entries.compactMap { DiaryLogDraft(food: $0.food, personID: $0.personID) }
@@ -118,19 +119,21 @@ struct DiaryMoveCopySheet: View {
                 return copy
             }
         case .both:
-            let people = model.people.map(\.id)
-            let distinct = Set(edited.map(\.personID))
-            // Drafts already split across people keep their owners; one person's foods go to everyone.
-            guard distinct.count <= 1 else { return edited }
-            return people.flatMap { personID in
-                edited.map { draft in
-                    var copy = draft
-                    copy.personID = personID
-                    return DiaryLogDraft(
-                        id: "\(draft.id)|\(personID)", name: copy.name, source: copy.source,
-                        personID: personID, amount: copy.amount, isEstimate: copy.isEstimate,
-                        fdcID: copy.fdcID, portionDescription: copy.portionDescription)
-                }
+            return Self.draftsForBoth(edited, originals: drafts, people: model.people.map(\.id))
+        }
+    }
+
+    static func draftsForBoth(
+        _ edited: [DiaryLogDraft], originals: [DiaryLogDraft], people: [String]
+    ) -> [DiaryLogDraft] {
+        // Editing the inclusion list does not change whether the source was already split.
+        guard Set(originals.map(\.personID)).count <= 1 else { return edited }
+        return people.flatMap { personID in
+            edited.map { draft in
+                DiaryLogDraft(
+                    id: "\(draft.id)|\(personID)", name: draft.name, source: draft.source,
+                    personID: personID, amount: draft.amount, isEstimate: draft.isEstimate,
+                    fdcID: draft.fdcID, portionDescription: draft.portionDescription)
             }
         }
     }
@@ -142,9 +145,11 @@ struct DiaryMoveCopySheet: View {
     }
 
     private var canSave: Bool {
-        guard loadedDay == targetDay, choices.count < 2 || choices.contains(where: { $0.id == destinationID })
+        guard loadedDay == targetDay,
+            committedDestinationID != nil || choices.count < 2
+                || choices.contains(where: { $0.id == destinationID })
         else { return false }
-        if isMove { return !entries.isEmpty && !isSaving }
+        if isMove { return !entries.isEmpty && !isSaving && !moveNeedsVerification }
         let ready = resolvedDrafts
         return !ready.isEmpty && ready.allSatisfy(\.isComplete) && !isSaving
     }
@@ -160,6 +165,7 @@ struct DiaryMoveCopySheet: View {
                     }
                 }
                 destinationSection
+                    .disabled(isSaving || committedDestinationID != nil || moveNeedsVerification)
                 if isMove {
                     moveListSection
                 } else {
@@ -167,6 +173,7 @@ struct DiaryMoveCopySheet: View {
                     draftsSection
                 }
             }
+            .interactiveDismissDisabled(isSaving)
             .task(id: targetDay) {
                 let day = targetDay
                 destinationID = nil
@@ -189,7 +196,10 @@ struct DiaryMoveCopySheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+                    Button(committedDestinationID == nil && !moveNeedsVerification ? "Cancel" : "Close") {
+                        dismiss()
+                    }
+                    .disabled(isSaving)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(confirmLabel) { Task { await save() } }
@@ -389,13 +399,15 @@ struct DiaryMoveCopySheet: View {
     // MARK: - Save
 
     private func save() async {
+        guard canSave, !model.isMutating else { return }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
         do {
             if isMove {
                 try await model.moveEntries(
-                    entries, to: targetDay, slot: targetSlot, targetMealID: destinationID)
+                    entries, to: targetDay, slot: targetSlot,
+                    targetMealID: committedDestinationID ?? destinationID)
             } else {
                 let ready = resolvedDrafts
                 var originalsByID = originals
@@ -409,6 +421,18 @@ struct DiaryMoveCopySheet: View {
                     targetMealID: destinationID)
             }
             dismiss()
+        } catch let interrupted as NutritionDiaryModel.InterruptedMove {
+            if interrupted.movedCount > 0 {
+                entries.removeFirst(interrupted.movedCount)
+                committedDestinationID = interrupted.destinationID
+            }
+            moveNeedsVerification = interrupted.outcomeNeedsVerification
+            let progress = interrupted.movedCount > 0 ? "Moved \(interrupted.movedCount). " : ""
+            let recovery =
+                moveNeedsVerification
+                ? " Check the refreshed diary and reopen Move for entries still at the source."
+                : ""
+            errorMessage = progress + interrupted.userMessage + recovery
         } catch {
             errorMessage = error.userMessage
         }

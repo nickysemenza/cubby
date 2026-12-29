@@ -17,7 +17,14 @@ package struct SpendingImpactReview: View {
     @State private var refreshedExpense: EntityRow?
     @State private var savedRevision = 0
     @State private var upstream = false
-    @State private var review: SpendingClassificationReviewPreview?
+    private struct Review {
+        let input: SpendingClassificationReviewApplyInputRequest
+        let result: SpendingClassificationReviewPreview
+        let revision: Int
+    }
+
+    @State private var reviewRevision = 0
+    @State private var review: Review?
     @State private var inverse: SpendingClassificationReviewApplyInputRequest?
     @State private var busy = false
     @State private var failure: String?
@@ -74,11 +81,11 @@ package struct SpendingImpactReview: View {
                         Button("Preview impact") { Task { await preview() } }
                     }
                     if let review {
-                        impact(review)
+                        impact(review.result)
                         Button("Save reviewed change") {
                             Task {
-                                await apply(
-                                    .init(request: request, fingerprint: review.fingerprint), undo: false)
+                                guard review.revision == reviewRevision else { return }
+                                await apply(review.input, undo: false)
                             }
                         }
                     }
@@ -153,6 +160,7 @@ package struct SpendingImpactReview: View {
     }
 
     private func resetReview() {
+        reviewRevision += 1
         review = nil
         saved = nil
         failure = nil
@@ -163,18 +171,28 @@ package struct SpendingImpactReview: View {
         busy = true
         defer { busy = false }
         resetReview()
+        let submitted = request
+        let revision = reviewRevision
         do {
-            review = try await appModel.client.previewSpendingClassification(.init(request: request))
-        } catch { failure = error.userMessage }
+            let result = try await appModel.client.previewSpendingClassification(.init(request: submitted))
+            guard !Task.isCancelled, revision == reviewRevision else { return }
+            review = Review(
+                input: .init(request: submitted, fingerprint: result.fingerprint),
+                result: result, revision: revision)
+        } catch {
+            guard !Task.isCancelled, revision == reviewRevision else { return }
+            failure = error.userMessage
+        }
     }
 
     private func apply(_ input: SpendingClassificationReviewApplyInputRequest, undo: Bool) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
-        resetReview()
+        failure = nil
         do {
             let result = try await appModel.client.applySpendingClassification(input)
+            resetReview()
             inverse = undo ? nil : result.undo.flatMap(Self.reverse)
             saved = result.applied ? (undo ? "Change undone" : "Saved") : "No changes"
             category = nil

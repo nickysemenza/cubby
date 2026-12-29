@@ -261,10 +261,23 @@ export function needsAmazonOrderKeyRefresh(input: {
 }): boolean {
   if (!input.orderKeys || input.orderKeys.length > 0) return false;
   if (input.structuredSignals?.amazonOrderKeyVersion === 1) return false;
-  const address = senderAddress(input.sender ?? null);
-  const domain = address ? distinctSenderDomain(address) : null;
-  if (domain === "amazon.com") return true;
-  return /\bwhole\s+foods\s+market\b/iu.test(input.subject ?? "");
+  return (
+    isAmazonOrWholeFoodsSender(input.sender) ||
+    /\bwhole\s+foods\s+market\b/iu.test(input.subject ?? "")
+  );
+}
+
+type ResolvedTracking = NonNullable<EmailStructuredSignals["resolvedTracking"]>;
+
+function distinctResolvedTracking(entries: ResolvedTracking): ResolvedTracking {
+  return [
+    ...new Map(
+      entries.map((entry) => [
+        JSON.stringify([entry.order, entry.number, entry.carrier]),
+        entry,
+      ]),
+    ).values(),
+  ];
 }
 
 /**
@@ -321,6 +334,7 @@ export function retainedMailEvidence(
         images.push({ order: normalizeOrderKey(order), number, carrier });
     }
   }
+  const resolvedTracking = distinctResolvedTracking(images).slice(0, 50);
   return {
     orderKeys: keys.orderKeys.filter(
       (key) => !found.has(normalizeTrackingNumber(key)),
@@ -329,9 +343,7 @@ export function retainedMailEvidence(
     structuredSignals: {
       trackingIndexVersion: 2,
       amazonOrderKeyVersion: 1,
-      ...(images.length && images.length <= 50
-        ? { resolvedTracking: images }
-        : {}),
+      ...(resolvedTracking.length ? { resolvedTracking } : {}),
       ...extractStructuredSignals({
         sender: mail.sender ?? mail.content.headers?.from ?? null,
         subject: mail.subject,
@@ -416,8 +428,8 @@ export async function refreshStaleMailKeysPage(
             sql`jsonb_array_length(${emailTable.orderKeys}) = 0`,
             sql`${emailTable.structuredSignals}->>'amazonOrderKeyVersion' IS DISTINCT FROM '1'`,
             or(
-              sql`lower(coalesce(${emailTable.sender}, '')) LIKE '%amazon.com%'`,
-              sql`lower(coalesce(${emailTable.subject}, '')) LIKE '%whole foods market%'`,
+              sql`${emailTable.sender} ~* ${String.raw`@([^>@[:space:].]+\.)*(amazon\.com|wholefoodsmarket\.com)([[:space:]]*>[[:space:]]*|[[:space:]]*)$`}`,
+              sql`${emailTable.subject} ~* ${String.raw`\mwhole[[:space:]]+foods[[:space:]]+market\M`}`,
             ),
           ),
           and(
@@ -547,7 +559,9 @@ async function readMailEvidenceForMails(
         ...signals.data.resolvedTracking,
         ...(computed.structuredSignals.resolvedTracking ?? []),
       ];
-      computed.structuredSignals.resolvedTracking = merged.slice(0, 50);
+      computed.structuredSignals.resolvedTracking = distinctResolvedTracking(
+        merged,
+      ).slice(0, 50);
     }
     if (!persist) {
       keys.set(mail.id, computed);

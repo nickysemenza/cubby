@@ -189,6 +189,76 @@ struct PendingPhotoCommitQueueTests {
         #expect(from.loadAll().isEmpty)
     }
 
+    @Test func adoptionPreservesBothFilesWhenAnOrphanConflictsWithTheIncomingJob() throws {
+        let from = temporaryStore()
+        let to = temporaryStore()
+        defer {
+            try? FileManager.default.removeItem(at: from.directory)
+            try? FileManager.default.removeItem(at: to.directory)
+        }
+        let file = try PhotoFile.materialize(
+            ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
+            filename: "incoming.jpg")
+        let sources = try from.retain(["c1": file], for: "job-1")
+        try from.save(
+            .init(id: "job-1", title: "Incoming", createdAt: .now, work: .group(payload()), sources: sources))
+        let orphan = to.directory.appendingPathComponent("files/job-1/0")
+        try FileManager.default.createDirectory(
+            at: orphan.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let otherBytes = Data("other synthetic bytes".utf8)
+        try otherBytes.write(to: orphan)
+
+        #expect(throws: CocoaError.self) { try to.adopt(from) }
+        #expect(to.loadAll().isEmpty)
+        #expect(from.loadAll().map(\.id) == ["job-1"])
+        let source = try #require(sources["c1"])
+        #expect(try Data(contentsOf: from.file(for: source).url) == Data(contentsOf: file.url))
+        #expect(try Data(contentsOf: orphan) == otherBytes)
+    }
+
+    @Test func duplicateEnqueueKeepsTheFirstUndoWindowAndCommitNowStartsOnce() async throws {
+        let window = Gate()
+        let store = temporaryStore()
+        defer {
+            window.open()
+            try? FileManager.default.removeItem(at: store.directory)
+        }
+        let script = PerformScript()
+        script.push(.success(.init(committedClientIDs: ["c1"])))
+        let queue = PendingPhotoCommitQueue(
+            store: store, sleep: { _ in try await window.pass() }, perform: script.perform)
+        let id = queue.enqueue(.group(payload()), title: "First")
+        await window.arrivals()
+        let phase = queue.job(id)?.phase
+
+        #expect(queue.enqueue(.group(payload()), title: "Duplicate") == id)
+        #expect(throws: CocoaError.self) {
+            try queue.enqueuePersisted(.group(payload(id: "other")), title: "Conflicting", id: id)
+        }
+        #expect(queue.job(id)?.phase == phase)
+        #expect(store.loadAll().first?.title == "First")
+        queue.commitNow(jobID: id)
+        queue.commitNow(jobID: id)
+        await queue.waitUntilIdle()
+        #expect(script.calls.withLock { $0.count } == 1)
+    }
+
+    @Test func recoveryReportsMalformedJournalAndRecoversReadableWork() throws {
+        let store = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: store.directory) }
+        let id = "job-1"
+        try store.save(.init(id: id, title: "Valid", createdAt: .now, work: .group(payload())))
+        try Data("{".utf8).write(to: store.directory.appendingPathComponent("malformed.json"))
+        let failures = Mutex<[String]>([])
+        let queue = PendingPhotoCommitQueue(
+            store: store, reportError: { _, context in failures.withLock { $0.append(context) } },
+            perform: PerformScript().perform)
+
+        queue.recover()
+        #expect(queue.job(id)?.phase == .interrupted)
+        #expect(failures.withLock { $0.count == 1 && $0[0].hasSuffix("malformed.json") })
+    }
+
     /// The next session opens the same journals, so it waits for a cancelled commit's last write.
     @Test func aDiscardedQueueLeavesNoJournalFromALateWrite() async throws {
         let sending = Gate()
@@ -235,6 +305,38 @@ struct PendingPhotoCommitQueueTests {
                     draftID: draftID, routeID: "location-new-garden-entry", capturedAt: nil,
                     body: ["observedOn": .string("2026-06-10")])
             ])
+    }
+
+    @Test(arguments: [true, false])
+    func adoptedAmbiguousCreateBlocksRetryOfTheSameDraft(ambiguousIsOlder: Bool) async throws {
+        let credentialStore = temporaryStore()
+        let accountStore = temporaryStore()
+        defer {
+            try? FileManager.default.removeItem(at: credentialStore.directory)
+            try? FileManager.default.removeItem(at: accountStore.directory)
+        }
+        let retry = createPayload(id: "retry", count: 1)
+        let uncertain = createPayload(id: "uncertain", count: 1)
+        let earlier = Date(timeIntervalSince1970: 10)
+        let later = Date(timeIntervalSince1970: 20)
+        try credentialStore.save(
+            .init(
+                id: retry.id, title: "Retry", createdAt: ambiguousIsOlder ? later : earlier,
+                work: .group(retry), sources: [:]))
+        var other = PendingPhotoCommitRecord(
+            id: uncertain.id, title: "Uncertain", createdAt: ambiguousIsOlder ? earlier : later,
+            work: .group(uncertain), sources: [:])
+        other.journal.ambiguousClientIDs = uncertain.items.map(\.clientID)
+        try accountStore.save(other)
+        let queue = PendingPhotoCommitQueue(store: credentialStore, sleep: { _ in }) { _, _, _ in
+            Issue.record("Retry sent a create before reconciling the adopted job")
+            throw CancellationError()
+        }
+        queue.recover()
+        #expect(try await queue.move(to: accountStore))
+        queue.retry(jobID: retry.id)
+        await queue.waitUntilIdle()
+        #expect(queue.job(retry.id)?.phase == .waiting(onJobID: uncertain.id))
     }
 
     /// Check status on a 101-photo group confirms only the ambiguous first chunk: the job keeps
@@ -315,14 +417,13 @@ struct PendingPhotoCommitQueueTests {
         let script = PerformScript()
         let queue = PendingPhotoCommitQueue(store: store, sleep: { _ in }, perform: script.perform)
 
-        let id = queue.enqueue(.group(payload()), title: "Add to Sample")
+        #expect(throws: CocoaError.self) {
+            try queue.enqueuePersisted(.group(payload()), title: "Add to Sample")
+        }
         await queue.waitUntilIdle()
 
         #expect(script.calls.withLock { $0.isEmpty })
-        guard case .failed = queue.job(id)?.phase else {
-            Issue.record("expected failed, got \(String(describing: queue.job(id)?.phase))")
-            return
-        }
+        #expect(queue.jobs.isEmpty)
     }
 
     /// Two taps that create the same Garden entry (same bed, same day) never create it twice:
@@ -398,6 +499,43 @@ struct PendingPhotoCommitQueueTests {
         }
     }
 
+    @Test(arguments: [false, true])
+    func suspensionDuringRestageDoesNotRepopulateTheQueue(throwsOnResume: Bool) async throws {
+        let store = temporaryStore()
+        let restaging = Gate()
+        defer {
+            restaging.open()
+            try? FileManager.default.removeItem(at: store.directory)
+        }
+        let file = try PhotoFile.materialize(
+            ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
+            filename: "c1.jpg")
+        let queue = PendingPhotoCommitQueue(
+            store: store, sleep: { _ in },
+            restage: { _ in
+                await restaging.hold()
+                if throwsOnResume { throw CancellationError() }
+                return ["c1": .init(imageID: ImageCode("IMG-FRESH"), reusedExisting: false)]
+            },
+            perform: { _, _, _ in
+                throw PhotoImportCommitFailure.stagedImagesExpired([ImageCode("IMG-1")])
+            })
+        let id = try queue.enqueuePersisted(.group(payload()), title: "Retry", files: ["c1": file])
+        await queue.waitUntilIdle()
+        let before = try #require(store.loadAll().first)
+        #expect(before.expiredImageIDs == [ImageCode("IMG-1")])
+        queue.retry(jobID: id)
+        await restaging.arrivals()
+
+        queue.suspend()
+        restaging.open()
+        await queue.waitUntilStopped()
+
+        #expect(queue.jobs.isEmpty)
+        #expect(queue.confirmedClientIDs(of: id).isEmpty)
+        #expect(store.loadAll() == [before])
+    }
+
     /// When the server reports the staged upload expired, Retry stages a fresh copy from the
     /// job's own local file and commits against it.
     @Test func retryRestagesExpiredImagesFromTheJobsLocalCopy() async throws {
@@ -405,13 +543,17 @@ struct PendingPhotoCommitQueueTests {
         let file = try PhotoFile.materialize(
             try ImageEncoding.encode(TestImages.canvas(width: 32, height: 24, subject: false), as: .jpeg),
             filename: "c1.jpg")
+        let sourceBytes = try Data(contentsOf: file.url)
+        let expectedRestageURL = store.directory.appendingPathComponent("files/job-1/0")
         let restaged = Mutex<[PhotoStagingSession.Item]>([])
         let sent = Mutex<[PhotoImportCommitTransaction.Journal]>([])
         let queue = PendingPhotoCommitQueue(
             store: store, sleep: { _ in },
             restage: { items in
                 restaged.withLock { $0 = items }
-                #expect(items.allSatisfy { FileManager.default.fileExists(atPath: $0.file.url.path) })
+                let retained = try #require(items.first?.file.url)
+                #expect(retained == expectedRestageURL)
+                #expect(try Data(contentsOf: retained) == sourceBytes)
                 return ["c1": PhotoStagedImage(imageID: ImageCode("IMG-FRESH"), reusedExisting: false)]
             }
         ) { journal, _, _ in

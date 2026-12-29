@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  carrierWordingStatus,
+  parseCarrierEmail,
+} from "./carrier-email-parsers";
 import { createGmailApiClient } from "./client";
 import { normalizeHistoryPage, normalizeMessage } from "./normalize";
+import { extractStructuredSignals } from "./structured-signals";
 import { maxHistoryId } from "./sync";
 import { GmailApiError, type GmailMessage } from "./types";
 
@@ -336,4 +341,92 @@ describe("Gmail history cursor", () => {
     expect(maxHistoryId("100", "101")).toBe("101");
     expect(maxHistoryId(null, undefined)).toBeNull();
   });
+});
+
+it("keeps status and Retry-After when an error payload exceeds the byte cap", async () => {
+  const client = createGmailApiClient({
+    accessToken: "synthetic-token",
+    fetcher: async () =>
+      new Response("x".repeat(33 * 1024), {
+        status: 503,
+        headers: { "retry-after": "120" },
+      }),
+  });
+  await expect(client.getMessage("synthetic-source")).rejects.toMatchObject({
+    status: 503,
+    message: expect.stringContaining("diagnostic byte limit"),
+    retryAt: expect.any(Number),
+  });
+});
+
+it.each(["not delivered", "has not been delivered", "hasn't been delivered"])(
+  "does not assert delivery from %s",
+  (text) => expect(carrierWordingStatus(text)).not.toBe("delivered"),
+);
+
+it("takes a single UPS package's delivery date from its subject", () => {
+  expect(
+    parseCarrierEmail({
+      sender: "mcinfo@ups.com",
+      subject: "UPS package delivered on September 2",
+      text: "1z1234567890123456",
+      links: [],
+      receivedDay: "2026-09-02",
+    })?.packages,
+  ).toMatchObject([{ status: "delivered", eventDay: "2026-09-02" }]);
+});
+
+it("does not borrow Order properties from a later microdata scope", () => {
+  const signals = extractStructuredSignals({
+    sender: null,
+    subject: null,
+    text: "",
+    links: [],
+    receivedDay: null,
+    html: `<div itemscope itemtype="https://schema.org/Order">
+      <div><meta itemprop="priceCurrency" content="USD"></div>
+    </div><div itemscope itemtype="https://schema.org/Order">
+      <span itemprop="orderNumber">OTHER-ORDER</span>
+      <span itemprop="price">190</span>
+    </div>`,
+  });
+  expect(signals.orders).toMatchObject([
+    {
+      source: "microdata",
+      orderNumber: null,
+      totalPrice: null,
+      currency: "USD",
+    },
+  ]);
+});
+
+it("retains the status of a lowercase printed UPS identifier in a digest", () => {
+  const gap = "neutral ".repeat(80);
+  const result = parseCarrierEmail({
+    sender: "mcinfo@ups.com",
+    subject: "UPS package digest",
+    text: `delivered on September 2 1z1234567890123456 ${gap} in transit 1z9876543210987654`,
+    links: [],
+    receivedDay: "2026-09-02",
+  });
+  expect(result?.packages).toMatchObject([
+    {
+      trackingNumber: "1Z1234567890123456",
+      status: "delivered",
+      eventDay: "2026-09-02",
+    },
+    { trackingNumber: "1Z9876543210987654", status: "in_transit" },
+  ]);
+});
+
+it("does not use forecast headings inside an explicit MAIL block", () => {
+  expect(
+    parseCarrierEmail({
+      sender: "uspsinformeddelivery@usps.gov",
+      subject: "Synthetic Informed Delivery",
+      text: "MAIL\nExpected Today\n9400 1000 0000 0000 0000 01",
+      links: [],
+      receivedDay: "2026-09-02",
+    })?.packages,
+  ).toMatchObject([{ status: null, expectedDay: null }]);
 });

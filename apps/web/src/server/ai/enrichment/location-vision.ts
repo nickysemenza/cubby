@@ -25,7 +25,7 @@ import {
   getMiscDisplayName,
   isMiscProduct,
 } from "@cubby/schemas/values/constants";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -43,9 +43,14 @@ import {
   createProvenProduct,
 } from "~/domains/product/server/repo/crud";
 import { findProductByNameWithBrandClaim } from "~/domains/product/server/repo/lookup";
+import { fieldWorkStopped } from "~/domains/run/server/repo/execution-read";
 import { resolveProductBrandName } from "~/domains/vendor/server/repo/product-brand";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
-import { locationDescriptionInput } from "~/server/ai/fields/analysis";
+import {
+  locationDescriptionInput,
+  orderLocationDescriptionPhotos,
+} from "~/server/ai/fields/analysis";
+import { fieldAnswerHash } from "~/server/ai/fields/repo/field-answer";
 import { appendPhotoInventoryObservation } from "~/server/ai/fields/repo/photo-evidence";
 import {
   modelAskSpecFor,
@@ -58,7 +63,12 @@ import {
   LOCATION_DESCRIPTION_FEATURE,
   LOCATION_INVENTORY_DETECTION_FEATURE,
 } from "~/server/ai/policy/features";
-import { readModelAnswer } from "~/server/ai/repo/model-answer";
+import {
+  answerRequestIdentityOf,
+  buildAnswerEnvelope,
+  readModelAnswer,
+  readNewestAnswer,
+} from "~/server/ai/repo/model-answer";
 import { getAiClient } from "~/server/clients/ai";
 import type { Database } from "~/server/db";
 import {
@@ -67,19 +77,28 @@ import {
   runBeforeCommitDatabase,
 } from "~/server/db/helpers/core";
 import { withTransaction } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
+  answer as answerTable,
   entityAttachment,
   image as imageTable,
   location as locationTable,
 } from "~/server/db/schema";
+import { AppError } from "~/server/errors/app-error";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { semanticProductCandidates } from "~/server/generic/embedding/service/semantic-search.service";
 import {
   resolveLiveShortcode,
   resolveOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  canonicalJson,
+  jsonSnapshot,
+  sha256CanonicalJson,
+} from "~/server/lib/canonical-json";
 import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import { assertWorkflowEffect } from "~/server/workflows/runs/execution";
 
 type Publication = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 const directPublish =
@@ -127,6 +146,7 @@ export class LocationHasNoImagesToAnalyzeError extends Error {
   }
 }
 
+const locationPublicationRevision = z.object({ sourceAnswerHash: z.string() });
 const detectionCategory = rawProductCategorySummary.omit({ feature: true });
 type ProductCategorySummary = z.infer<typeof detectionCategory>;
 
@@ -259,6 +279,12 @@ export interface LocationDescriptionResult extends LocationDescription {
   previousDescription: string | null;
 }
 
+class ObsoleteLocationAnalysisError extends Error {
+  constructor() {
+    super("Location inputs changed during analysis");
+  }
+}
+
 /** Provider work finishes before this transaction; only current inputs may publish. */
 async function publishLocationAnalysis(
   fenced: Publication,
@@ -267,13 +293,14 @@ async function publishLocationAnalysis(
   currentFingerprint: (tx: Database) => Promise<string>,
   expected: string,
   write: (tx: Database) => Promise<void>,
+  ownerLock: "share" | "no key update" = "share",
 ) {
   await fenced(async (tx) => {
     await getDb(tx)
       .select({ id: locationTable.id })
       .from(locationTable)
       .where(eq(locationTable.id, locationId))
-      .for("share");
+      .for(ownerLock);
     // Attachment writers lock the owner first. Image removals lock images
     // before attachments; keep that same order while publishing analysis.
     const images = await getDb(tx)
@@ -304,7 +331,7 @@ async function publishLocationAnalysis(
         .for("share");
     const checkInputs = async (database: Database) => {
       if ((await currentFingerprint(database)) !== expected)
-        throw new Error("Location inputs changed during analysis");
+        throw new ObsoleteLocationAnalysisError();
     };
     await checkInputs(tx);
     await write(tx);
@@ -324,78 +351,223 @@ export async function describeLocation(
   /** The executing Job's fence; a member request owns no Job. */
   fenced: Publication = directPublish(db),
 ): Promise<LocationDescriptionResult> {
-  const location = await readLocationById(db, locationId);
+  return (await analyzeLocationDescription(db, locationId, owner, ai, fenced))
+    .result;
+}
 
-  const images = (location.images ?? []).slice(0, MAX_ANALYSIS_IMAGES);
-  if (images.length === 0) {
-    throw new LocationHasNoImagesToAnalyzeError();
+export async function backfillLocationDescription(
+  db: Database,
+  locationId: LocationId,
+  ai: LocationVisionAiPort = productionLocationVisionAiPort,
+): Promise<{ inputHash: string | null; produced: boolean }> {
+  try {
+    const { inputHash, produced } = await analyzeLocationDescription(
+      db,
+      locationId,
+      { interactive: false },
+      ai,
+      directPublish(db),
+      true,
+    );
+    return { inputHash, produced };
+  } catch (error) {
+    if (
+      error instanceof ObsoleteLocationAnalysisError ||
+      error instanceof LocationHasNoImagesToAnalyzeError ||
+      (error instanceof AppError && error.reason === "LOCATION_NOT_FOUND")
+    )
+      return { inputHash: null, produced: false };
+    throw error;
   }
-  const previousDescription = await readLocationAiDescription(db, locationId);
+}
 
-  const inputFingerprint = buildLocationAnalysisFingerprint(
-    LOCATION_DESCRIPTION_FEATURE,
-    { locationName: location.name, images },
+async function readDescriptionSource(db: Database, locationId: LocationId) {
+  const location = await readLocationById(db, locationId);
+  const images = orderLocationDescriptionPhotos(
+    (location.images ?? []).slice(0, MAX_ANALYSIS_IMAGES),
   );
-  const kind = modelAskSpecFor(LOCATION_DESCRIPTION_FEATURE);
-  const input = locationDescriptionInput(location.name, images);
-  const cached = await readModelAnswer(db, kind, input);
-  const answer = await withDirectAnswer(
-    db,
-    {
-      ...kind,
-      produce: async () => {
-        const answered = answeringModel(LOCATION_DESCRIPTION_FEATURE);
-        const result = await ai.describeLocation(
-          images.map((photo) => photo.url),
-          location.name,
-          {
-            db,
-            ...owner,
-            operation: "locationDescription",
-            applicationCache: false,
-            entity: { entityKind: "location", entityId: locationId },
-            ...answered.observe,
-          },
-        );
-        return {
-          output: { value: z.json().parse(result), model: answered.by.model },
-          ...answered.by,
-        };
+  if (!images.length) throw new LocationHasNoImagesToAnalyzeError();
+  return { name: location.name, images };
+}
+
+async function analyzeLocationDescription(
+  db: Database,
+  locationId: LocationId,
+  owner: AiCallOwner,
+  ai: LocationVisionAiPort,
+  fenced: Publication,
+  backfill = false,
+) {
+  const { name, images } = await readDescriptionSource(db, locationId);
+  const feature = LOCATION_DESCRIPTION_FEATURE;
+  const inputFingerprint = buildLocationAnalysisFingerprint(feature, {
+    locationName: name,
+    images,
+  });
+  const kind = modelAskSpecFor(feature);
+  const canonicalInput = locationDescriptionInput(name, images);
+  const input = {
+    ...canonicalInput,
+    // Older interactive answers hashed shortcode order but sent attachment
+    // order. They are only safe to replay if there was a single photo.
+    ...(images.length > 1 && {
+      revision: { ...canonicalInput.revision, photoOrder: "shortcode" },
+    }),
+  };
+  const envelope = buildAnswerEnvelope(kind, input);
+  const requestIdentity = answerRequestIdentityOf(envelope);
+  // The old background producer sent the canonical request and its retained
+  // answers can still serve it, including requests with multiple photos.
+  const cached =
+    (await readModelAnswer(db, kind, input)) ??
+    (await readNewestAnswer(
+      db,
+      await fieldAnswerHash(
+        feature.feature,
+        feature.promptVersion,
+        canonicalInput,
+      ),
+    ));
+  let modelAnswer = cached;
+  if (!modelAnswer) {
+    await withDirectAnswer(
+      db,
+      {
+        ...kind,
+        produce: async () => {
+          const answered = answeringModel(feature);
+          const result = await ai.describeLocation(
+            images.map((photo) => photo.url),
+            name,
+            {
+              db,
+              ...owner,
+              operation: backfill ? feature.feature : "locationDescription",
+              ...(backfill && { funding: "included" as const }),
+              applicationCache: false,
+              entity: { entityKind: "location", entityId: locationId },
+              ...answered.observe,
+            },
+          );
+          return {
+            output: {
+              value: jsonSnapshot.parse(result),
+              model: answered.by.model,
+            },
+            ...answered.by,
+          };
+        },
       },
-    },
-    input,
-    {
-      runId: owner.runId,
-      record: { entity: "location", id: locationId },
-    },
-  );
-  const result = LOCATION_DESCRIPTION_FEATURE.schema.parse(answer.value);
+      input,
+      { runId: owner.runId },
+    );
+    modelAnswer = (await readModelAnswer(db, kind, input)) ?? undefined;
+    if (!modelAnswer)
+      throw new Error("The location description answer disappeared");
+  }
+  const source = modelAnswer;
+  const modelOutput = kind.output.parse(source.output);
+  const result = feature.schema.parse(modelOutput.value);
+  let previousDescription: string | null = null;
   await publishLocationAnalysis(
-    fenced,
+    (work) =>
+      fenced(async (tx) => {
+        await assertWorkflowEffect(tx);
+        if (owner.runId && (await fieldWorkStopped(tx, owner.runId, true)))
+          throw new Error("The requesting run was cancelled or retired");
+        return work(tx);
+      }),
     locationId,
     images.map((photo) => photo.id),
     async (tx) => {
-      const current = await readLocationById(tx, locationId);
-      return buildLocationAnalysisFingerprint(LOCATION_DESCRIPTION_FEATURE, {
-        locationName: current.name,
-        images: (current.images ?? []).slice(0, MAX_ANALYSIS_IMAGES),
-      });
+      try {
+        const current = await readDescriptionSource(tx, locationId);
+        return canonicalJson(
+          jsonSnapshot.parse(
+            locationDescriptionInput(current.name, current.images),
+          ),
+        );
+      } catch (error) {
+        if (
+          error instanceof LocationHasNoImagesToAnalyzeError ||
+          (error instanceof AppError && error.reason === "LOCATION_NOT_FOUND")
+        )
+          throw new ObsoleteLocationAnalysisError();
+        throw error;
+      }
     },
-    inputFingerprint,
+    canonicalJson(jsonSnapshot.parse(canonicalInput)),
     async (tx) => {
-      await recordChange(tx, { kind: "projection", categories: ["location"] });
+      previousDescription = await readLocationAiDescription(tx, locationId);
+      const recordKey = `location:${locationId}`;
+      const [previous] = await repositoryQueries(tx)
+        .select({
+          inputHash: answerTable.inputHash,
+          revision: answerTable.revision,
+        })
+        .from(answerTable)
+        .where(
+          and(
+            eq(answerTable.recordKey, recordKey),
+            eq(answerTable.feature, feature.feature),
+          ),
+        )
+        .orderBy(desc(answerTable.createdAt))
+        .limit(1);
+      if (
+        previous?.inputHash !== source.inputHash &&
+        locationPublicationRevision.safeParse(previous?.revision).data
+          ?.sourceAnswerHash !== source.inputHash
+      ) {
+        // The location lock serializes publications. Including the preceding
+        // answer allows the same photo set to become current again after an edit.
+        await repositoryQueries(tx)
+          .insert(answerTable)
+          .values({
+            inputHash: await sha256CanonicalJson([
+              "location-description-publication",
+              recordKey,
+              source.inputHash,
+              previous?.inputHash ?? null,
+            ]),
+            requestIdentity,
+            outputRevision: envelope.outputRevision,
+            recordKey,
+            feature: feature.feature,
+            producer: source.producer,
+            promptVersion: source.promptVersion,
+            output: modelOutput,
+            model: source.model,
+            tier: source.tier,
+            runId: owner.runId ?? null,
+            revision: jsonSnapshot.parse({
+              ...canonicalInput.revision,
+              sourceAnswerHash: source.inputHash,
+            }),
+            createdAt: sql`clock_timestamp()`,
+          });
+        await recordChange(tx, {
+          kind: "projection",
+          categories: ["location"],
+        });
+      }
     },
+    "no key update",
   );
   return {
-    ...result,
-    cache: cacheMetadata(
-      cached ? "hit" : "miss",
-      LOCATION_DESCRIPTION_FEATURE,
-      answer.model,
-      inputFingerprint,
-    ),
-    analyzedAt: cached?.createdAt ?? new Date(),
-    previousDescription,
+    inputHash: source.inputHash,
+    produced: !cached,
+    result: {
+      ...result,
+      cache: cacheMetadata(
+        cached ? "hit" : "miss",
+        feature,
+        modelOutput.model,
+        inputFingerprint,
+      ),
+      analyzedAt: source.createdAt,
+      previousDescription,
+    },
   };
 }
 
@@ -493,8 +665,7 @@ async function matchDetectedItems(
                 ? SEMANTIC_PRODUCT_RERANK_THRESHOLD
                 : SEMANTIC_PRODUCT_COSINE_THRESHOLD) &&
             semanticMatch.item.entityKind === "product" &&
-            semanticShortcode != null &&
-            !existingProductIds.has(semanticShortcode)
+            semanticShortcode != null
           ) {
             matched = {
               id: parseEntityId("product", semanticEntityId),
@@ -749,13 +920,18 @@ export const enqueueLocationDescriptionBackfill = async (
   _db: Database,
   locationIds: readonly LocationId[],
 ): Promise<{ enqueued: number; total: number }> => {
+  let enqueued = 0;
   for (const id of locationIds) {
-    await enqueueBackgroundJob({
-      version: 4,
-      kind: "record_analysis",
-      entity: "location",
-      recordId: id,
-    });
+    if (
+      !(await enqueueBackgroundJob({
+        version: 4,
+        kind: "record_analysis",
+        entity: "location",
+        recordId: id,
+      }))
+    )
+      break;
+    enqueued++;
   }
-  return { enqueued: locationIds.length, total: locationIds.length };
+  return { enqueued, total: locationIds.length };
 };

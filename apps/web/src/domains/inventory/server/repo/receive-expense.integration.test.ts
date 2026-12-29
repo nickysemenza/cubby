@@ -9,7 +9,7 @@ import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { expense, inventoryEntry } from "~/server/db/schema";
+import { auditLog, expense, inventoryEntry } from "~/server/db/schema";
 import {
   createLocationFixture,
   createProductFixture,
@@ -176,7 +176,23 @@ describe("atomic reviewed Expense receiving", () => {
         amount: { value: 2, unit: "each" },
       },
     });
-    expect((await rows())[0]?.amountValue).toBe(10);
+    const [received] = await rows();
+    expect(received).toMatchObject({
+      amountValue: 10,
+      sourceExpenseId: f.line.id,
+      sourcePurchaseId: f.purchase.id,
+    });
+    if (!received) throw new Error("Missing received stock");
+    const [audit] = await getDb(ctx.db)
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(eq(auditLog.entityId, received.id), eq(auditLog.action, "update")),
+      );
+    expect(audit?.changes).toMatchObject({
+      sourceExpenseId: { from: null, to: f.line.id },
+      sourcePurchaseId: { from: null, to: f.purchase.id },
+    });
     await getDb(ctx.db)
       .update(inventoryEntry)
       .set({ amountUnit: "kg" })
@@ -196,6 +212,39 @@ describe("atomic reviewed Expense receiving", () => {
     expect((await rows())[0]).toMatchObject({
       amountValue: 10,
       amountUnit: "kg",
+    });
+  });
+
+  it("does not attach an expense from a different purchase to a purchase-only stock row", async () => {
+    const f = await fixture();
+    const otherPurchase = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: f.purchase.vendorId,
+      date: "2026-09-02",
+    });
+    const entry = await createInventoryEntry(
+      ctx.db,
+      {
+        productId: f.good.entityId,
+        locationId: f.place.entityId,
+        amount: { value: 1, unit: "each" },
+        sourcePurchaseId: otherPurchase.id,
+      },
+      ctx.actor,
+    );
+    await receive({
+      expenseId: f.line.shortcode,
+      expectedProductId: f.good.id,
+      locationId: f.place.id,
+      action: {
+        kind: "add",
+        entryId: entry.id,
+        amount: { value: 1, unit: "each" },
+      },
+    });
+    expect((await rows())[0]).toMatchObject({
+      amountValue: 2,
+      sourceExpenseId: null,
+      sourcePurchaseId: otherPurchase.id,
     });
   });
 

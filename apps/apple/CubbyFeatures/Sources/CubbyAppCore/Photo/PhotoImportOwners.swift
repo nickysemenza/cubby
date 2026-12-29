@@ -8,9 +8,17 @@ struct PhotoImportOwners {
     private func url(for id: String) -> URL { directory.appendingPathComponent("\(id).owner") }
 
     /// `checkpoint` is any of the run's files.
-    func owner(of checkpoint: URL) -> String? {
-        try? String(
-            contentsOf: checkpoint.deletingPathExtension().appendingPathExtension("owner"), encoding: .utf8)
+    func owner(of checkpoint: URL) throws -> String? {
+        let file = checkpoint.deletingPathExtension().appendingPathExtension("owner")
+        do {
+            let owner = try String(contentsOf: file, encoding: .utf8)
+            guard !owner.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+            return owner
+        } catch let error as CocoaError
+            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        {
+            return nil
+        }
     }
 
     func record(_ owner: String, for id: String) throws {
@@ -19,14 +27,22 @@ struct PhotoImportOwners {
     }
 
     func replace(_ owner: String, with next: String) throws {
-        for url in try contents() where url.pathExtension == "owner" && self.owner(of: url) == owner {
-            try record(next, for: url.deletingPathExtension().lastPathComponent)
+        var failure: (any Error)?
+        for url in try contents() where url.pathExtension == "owner" {
+            do {
+                guard try self.owner(of: url) == owner else { continue }
+                try record(next, for: url.deletingPathExtension().lastPathComponent)
+            } catch {
+                if failure == nil { failure = error }
+            }
         }
+        if let failure { throw failure }
     }
 
     func claimUnowned(for owner: String) throws {
         for url in try contents()
-        where ["json", "selection"].contains(url.pathExtension) && self.owner(of: url) == nil {
+        where ["json", "selection"].contains(url.pathExtension) {
+            guard try self.owner(of: url) == nil else { continue }
             try record(owner, for: url.deletingPathExtension().lastPathComponent)
         }
     }
@@ -43,7 +59,12 @@ struct PhotoImportOwners {
     }
 
     private func contents() throws -> [URL] {
-        guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
-        return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        do {
+            return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError
+            where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile
+        {
+            return []
+        }
     }
 }

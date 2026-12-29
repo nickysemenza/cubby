@@ -154,6 +154,23 @@ describe("matchFinanceStandingRule", () => {
     expect(matchFinanceStandingRule(rules, candidate)).toBeNull();
   });
 
+  it.each(["", "   ", null])(
+    "uses the statement description when the merchant is blank (%j)",
+    (merchant) => {
+      const rule = financeRule({
+        field: "merchant",
+        pattern: "statement coffee",
+      });
+      expect(
+        matchFinanceStandingRule([rule], {
+          ...candidate,
+          merchant,
+          descriptor: "Synthetic statement coffee",
+        }),
+      ).toBe(rule);
+    },
+  );
+
   it("matches on provider category", () => {
     const rule = financeRule({
       pattern: "food drink",

@@ -119,7 +119,6 @@ import {
   provesTotal,
   readingsGiveCard,
   refuse,
-  sharedUnit,
   otherMasks,
   pagesForReader,
   withoutIncluded,
@@ -766,6 +765,8 @@ type Plan =
 const ORDER_CLAIM = "browser.order_claim";
 const orderClaim = z.object({
   source: z.string(),
+  pageDigest: z.string().optional(),
+  bundleDigest: z.string().optional(),
   correctable: z.boolean(),
   /** The same claim without its order number, which may follow it. */
   numberless: z.string().optional(),
@@ -789,7 +790,9 @@ const CORRECTABLE = new Set<string | undefined>([
  * stricter rules then apply. The caller holds the Run's lock.
  * The same order can be sent again at any time, which only repeats its answer.
  */
-async function checkClaim<T extends { replay?: unknown }>(
+async function checkClaim<
+  T extends { replay?: unknown; page?: unknown; bundle?: unknown },
+>(
   tx: Database,
   { runId }: RepairDispatch,
   {
@@ -815,31 +818,57 @@ async function checkClaim<T extends { replay?: unknown }>(
     (emailShortcodes
       ? `emails:${emailShortcodes.toSorted().join(",")}`
       : emailShortcode!);
+  // Only an identical complete reader bundle, including other pages,
+  // proves that another command retained the same evidence.
+  const pageDigest =
+    pageRef && !(checked instanceof ItemizationRefused) && checked.page
+      ? digestValue(checked.page)
+      : undefined;
+  const bundleDigest =
+    pageRef && !(checked instanceof ItemizationRefused) && checked.bundle
+      ? digestValue(checked.bundle)
+      : undefined;
+  const sameReference = (prior: z.infer<typeof orderClaim>) =>
+    prior.source === source &&
+    (prior.pageDigest === undefined ||
+      pageDigest === undefined ||
+      prior.pageDigest === pageDigest);
+  const sameSource = (prior: z.infer<typeof orderClaim>) =>
+    sameReference(prior) ||
+    (pageDigest !== undefined &&
+      prior.pageDigest === pageDigest &&
+      bundleDigest !== undefined &&
+      prior.bundleDigest === bundleDigest);
   const claims = `order-claim:${purchaseShortcode ?? "saved-page"}:`;
   const operationId = claims + digestValue(order);
-  const others = await repositoryQueries(tx)
-    .select({ result: runOperation.result })
+  const priorClaims = await repositoryQueries(tx)
+    .select({ id: runOperation.operationId, result: runOperation.result })
     .from(runOperation)
     .where(
       and(
         eq(runOperation.runId, runId),
         like(runOperation.operationId, `${claims}%`),
-        ne(runOperation.operationId, operationId),
       ),
     );
-  const earlier = others.map(({ result }) => orderClaim.parse(result));
-  const isFirst = !earlier.length;
-  const mayFollow = earlier.some(
-    (one) =>
-      one.source === source &&
-      (one.numberless === operationId ||
-        (one.correctable && earlier.length === 1)),
-  );
-  if (!isFirst && !mayFollow)
-    return new ItemizationRefused(
+  const exact = priorClaims.find(({ id }) => id === operationId);
+  const refusedRepeat = () =>
+    new ItemizationRefused(
       "already_done",
       "Cubby already answered this Run about this purchase and takes no other claim. Report that answer.",
     );
+  if (exact)
+    return sameSource(orderClaim.parse(exact.result))
+      ? checked
+      : refusedRepeat();
+  const earlier = priorClaims.map(({ result }) => orderClaim.parse(result));
+  const isFirst = !earlier.length;
+  const mayFollow = earlier.some(
+    (one) =>
+      sameReference(one) &&
+      (one.numberless === operationId ||
+        (one.correctable && earlier.length === 1)),
+  );
+  if (!isFirst && !mayFollow) return refusedRepeat();
   await insertOperation(
     getDb(tx),
     {
@@ -850,6 +879,8 @@ async function checkClaim<T extends { replay?: unknown }>(
       state: "completed",
       result: {
         source,
+        pageDigest,
+        bundleDigest,
         correctable:
           isFirst && reason === "claim_mismatch" && CORRECTABLE.has(field),
         numberless: claims + digestValue({ ...order, orderId: null }),
@@ -1612,10 +1643,10 @@ function asPrinted(
     facts.lines,
     order.subtotal,
   );
-  const lacksPayment = checkReadingsAgree(order, read, facts);
-  const lines = order.lines.map((line) => ({
+  const { lacksPayment, units } = checkReadingsAgree(order, read, facts);
+  const lines = order.lines.map((line, index) => ({
     ...line,
-    unit: sharedUnit(line, read.lines),
+    unit: units[index]!,
   }));
   return {
     order: { ...order, lines },

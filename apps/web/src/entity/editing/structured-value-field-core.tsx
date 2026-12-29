@@ -54,6 +54,7 @@ import {
   rowReference,
   rowTitle,
 } from "./structured-value";
+import { draftJsonSchema } from "./value-schema";
 
 const LazyStructuredReferencePicker = lazy(() =>
   import("./structured-reference-field").then((module) => ({
@@ -581,9 +582,9 @@ function ArrayRowTitle({
   const { ArrayRowReferenceTitle, wrapInSuspense } = useContext(
     ReferenceRenderersContext,
   );
-  const value = z
-    .json()
-    .safeParse(useWatch({ control: form.control, name: path }));
+  const value = draftJsonSchema.safeParse(
+    useWatch({ control: form.control, name: path }),
+  );
   const reference = value.success ? rowReference(value.data, item) : null;
   const pickable =
     reference !== null && isReferencePickerEntity(reference.entity)
@@ -611,11 +612,6 @@ function ArrayRowTitle({
   );
 }
 
-const presentKeys = (value: unknown) => {
-  const parsed = z.record(z.string(), z.json()).safeParse(value);
-  return parsed.success ? Object.keys(parsed.data) : [];
-};
-
 function MapEditor({
   form,
   path,
@@ -627,13 +623,14 @@ function MapEditor({
   item: StructuredValueSchema;
 }) {
   const value = useWatch({ control: form.control, name: path });
-  const present = presentKeys(value);
+  const entries = z.record(z.string(), z.unknown()).catch({}).parse(value);
+  const present = Object.keys(entries);
   const absent = keys.filter((key) => !present.includes(key.value));
   const withEntry = (key: string, entry: ReturnType<typeof blank>) =>
     form.setValue(
       path,
       {
-        ...z.record(z.string(), z.json()).catch({}).parse(value),
+        ...entries,
         [key]: entry,
       },
       { shouldDirty: true },
@@ -642,9 +639,7 @@ function MapEditor({
     form.setValue(
       path,
       Object.fromEntries(
-        Object.entries(
-          z.record(z.string(), z.json()).catch({}).parse(value),
-        ).filter(([entry]) => entry !== key),
+        Object.entries(entries).filter(([entry]) => entry !== key),
       ),
       { shouldDirty: true },
     );
@@ -719,14 +714,14 @@ function VariantEditor({
     control: form.control,
     name: asPath(path),
   });
+  const tagPath = `${path}.${discriminator}`;
   useDisplaysFieldError(form.control, path);
+  useDisplaysFieldError(form.control, tagPath);
   // An unchosen required variant is rejected at the value itself, not at its tag.
-  const error =
-    get<typeof errors, FieldError | undefined>(errors, path) ??
-    get<typeof errors, FieldError | undefined>(
-      errors,
-      `${path}.${discriminator}`,
-    );
+  const parentError = get<typeof errors, FieldError | undefined>(errors, path);
+  const error = parentError?.message
+    ? parentError
+    : get<typeof errors, FieldError | undefined>(errors, tagPath);
   const title = label || discriminator;
   return (
     <div className="space-y-3">

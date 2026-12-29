@@ -74,12 +74,15 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
     enum RefreshBlocker: Equatable {
         case stockOrAccessChanged
         case splitUnavailable
+        case tagBaselineChanged
 
         var message: String {
             switch self {
             case .stockOrAccessChanged: "This stock or your access changed. Reopen the item to continue."
             case .splitUnavailable:
                 "This stock can no longer be split as requested. Reopen the item to review it."
+            case .tagBaselineChanged:
+                "Stock or saved tags changed. Review your pending tags here, then reopen the item to reapply them."
             }
         }
     }
@@ -90,9 +93,20 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         guard let updated, updated.id == item.id, item.owner?.id == updated.owner?.id,
             section.canOpenEditor(for: updated)
         else { return .stockOrAccessChanged }
+        if case .reminder = section, !matchesCareContext(updated) { return .stockOrAccessChanged }
         if let splitQuantity, !section.canSeparate(updated) || Double(splitQuantity) > updated.quantity {
             return .splitUnavailable
         }
+        return nil
+    }
+
+    static func refreshedTags(
+        draft: InventoryShelfMarkerSelection, previous: InventoryShelfMarkerSelection,
+        latest: InventoryShelfMarkerSelection, sameStock: Bool = true
+    ) -> InventoryShelfMarkerSelection? {
+        if draft == previous { return latest }
+        guard sameStock else { return nil }
+        if latest == previous || latest == draft { return draft }
         return nil
     }
 
@@ -161,7 +175,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         @State private var needsRefresh = false
         @State private var isRefreshing = false
         @State private var reviewedRefresh = false
-        @State private var requiresReopen = false
+        @State private var refreshBlocker: InventoryShelfEditorRequest.RefreshBlocker?
         @State private var selectedTag: String?
         @State private var customTag = ""
         @State private var customTags: Set<String> = []
@@ -208,6 +222,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             _draft = State(initialValue: initialDraft)  // state-init-ok: sheet draft
         }
 
+        private var requiresReopen: Bool { refreshBlocker != nil }
         private var section: InventoryShelfEditSection { request.section }
         private var title: String { section.title(isApparel: current.isApparel) }
         private var linkedReminder: InventoryShelfReminder? { section.reminder(in: current) }
@@ -261,6 +276,17 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                         if reviewedRefresh { reviewedValues }
                         fields
                         if section.isCorrection, canSeparate || hasSharedImpact { impactSection }
+                    } else if refreshBlocker == .tagBaselineChanged {
+                        Section("Pending tags") {
+                            if draft.tags.tags.isEmpty { Text("Remove all tags") }
+                            ForEach(draft.tags.groups, id: \.tags) { group in
+                                LabeledContent(
+                                    group.tags.formatted(.list(type: .and)),
+                                    value: group.quantity.formatted())
+                            }
+                            if !customTag.isEmpty { Text(customTag) }
+                        }
+                        .textSelection(.enabled)
                     }
                 }
                 .navigationTitle(title)
@@ -269,11 +295,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button(requiresReopen ? "Close" : "Cancel") {
-                            if requiresReopen {
-                                dismiss()
-                            } else {
-                                dismissal.request(isDirty: dirty, isSaving: isSaving, dismiss: dismiss)
-                            }
+                            dismissal.request(isDirty: dirty, isSaving: isSaving, dismiss: dismiss)
                         }
                         .disabled(isSaving)
                     }
@@ -311,7 +333,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                     Text(impactText)
                 }
                 .draftDismissal(
-                    $dismissal, isDirty: dirty && !requiresReopen, isSaving: isSaving,
+                    $dismissal, isDirty: dirty, isSaving: isSaving,
                     confirmInteractiveDismissal: true
                 ) { dismiss() }
             }
@@ -767,35 +789,44 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         }
 
         private func reload() async {
-            guard !requiresReopen, !isSaving else { return }
+            guard !Task.isCancelled, !requiresReopen, !isSaving else { return }
             isRefreshing = true
             defer { isRefreshing = false }
             do {
                 let latest = try await appModel.client.inventoryShelf(
                     InventoryShelfQuery.input(for: current.id, scope: request.refreshScope))
+                try Task.checkCancellation()
                 let updated = latest.items.first
                 if let blocker = request.refreshBlocker(
                     updated: updated, splitQuantity: draft.separate ? draft.quantity : nil)
                 {
                     failure = .from(message: blocker.message)
                     pending = nil
-                    requiresReopen = true
+                    refreshBlocker = blocker
                     return
                 }
                 guard let updated else { return }
-                current = updated
                 pending = nil
-                draft.quantity = min(draft.quantity, max(1, quantity))
-                if section == .tags { draft.tags = tags(of: updated) }
-                if case .reminder = section {
-                    let latestDraft = Draft(updated, section: section)
-                    draft.hasReminder = latestDraft.hasReminder
-                    draft.reminder = latestDraft.reminder
+                if section == .tags {
+                    guard
+                        let refreshed = InventoryShelfEditorRequest.refreshedTags(
+                            draft: draft.tags, previous: tags(of: current), latest: tags(of: updated),
+                            sameStock: current.productId == updated.productId)
+                    else {
+                        let blocker = InventoryShelfEditorRequest.RefreshBlocker.tagBaselineChanged
+                        failure = .from(message: blocker.message)
+                        refreshBlocker = blocker
+                        return
+                    }
+                    draft.tags = refreshed
                 }
+                current = updated
+                draft.quantity = min(draft.quantity, max(1, quantity))
                 failure = nil
                 needsRefresh = false
                 reviewedRefresh = true
             } catch {
+                guard !Task.isCancelled else { return }
                 failure =
                     appModel.handleInlineError(error, context: "Refresh inventory item")
                     ?? .from(message: error.userMessage)

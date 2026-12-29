@@ -130,10 +130,17 @@ struct HouseholdPulseSnapshotTests {
     }
 
     @Test func quietHoursRefusalKeepsTheStoredPulseWithoutAnError() {
-        let refusal = CubbyAPIError(status: 503, operationID: "observability.householdPulse", detail: nil)
+        let refusal = CubbyAPIError(
+            status: 503, operationID: "observability.householdPulse",
+            detail: .init(
+                code: "SERVICE_UNAVAILABLE", message: "Quiet", reason: "QUIET_HOURS_SESSION_UNAVAILABLE"))
         #expect(
             HouseholdPulseRefresh.resolve(.failure(refusal), previous: Self.stored, now: Self.now)
                 == .retained(Self.stored))
+        let outage = CubbyAPIError(status: 503, operationID: "observability.householdPulse", detail: nil)
+        #expect(
+            HouseholdPulseRefresh.resolve(.failure(outage), previous: Self.stored, now: Self.now)
+                == .failed(Self.stored))
         let offline = URLError(.notConnectedToInternet)
         #expect(
             HouseholdPulseRefresh.resolve(.failure(offline), previous: Self.stored, now: Self.now)

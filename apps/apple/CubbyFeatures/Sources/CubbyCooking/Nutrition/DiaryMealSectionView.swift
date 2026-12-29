@@ -566,14 +566,20 @@ private struct DiaryFoodRowView: View {
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selectionTraits)
         .accessibilityAction(.default, primaryAction)
-        .accessibilityAction(named: "Mark eaten") { setIntent(.logged) }
-        .accessibilityAction(named: "Plan for mealtime") { setIntent(.planned) }
-        .accessibilityAction(named: "Skip") { setIntent(.skipped) }
-        .accessibilityAction(named: "Nutrition and sources") { onShowSources() }
-        .accessibilityAction(named: "Move") { onMove() }
-        .accessibilityActions { if recipeMealRecipeID == nil { Button("Copy", action: onCopy) } }
-        .accessibilityAction(named: "Remove") { onDelete() }
-        .contextMenu { menuItems }
+        .accessibilityActions {
+            if selection == nil {
+                Button("Mark eaten") { setIntent(.logged) }
+                Button("Plan for mealtime") { setIntent(.planned) }
+                Button("Skip") { setIntent(.skipped) }
+                Button("Nutrition and sources", action: onShowSources)
+                Button("Move", action: onMove)
+                if recipeMealRecipeID == nil { Button("Copy", action: onCopy) }
+                Button("Remove", action: onDelete)
+            }
+        }
+        .contextMenu {
+            if selection == nil { menuItems }
+        }
     }
 
     private func primaryAction() {

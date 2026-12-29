@@ -170,17 +170,15 @@ type SettlementRankFlags = {
   conflicts: readonly SettlementConflictKind[];
 };
 
-/** Deterministic rank tier: a conflicting account ranks below everything; then
- * an exact stated-total charge outranks a one-cent near miss or FX-band match,
- * which outranks a vendor-name match, which outranks a bare date-proximity hit
- * (the repo orders by exactly these flags before days). */
+/** The repository ranks candidates by conflict, exact total, one-cent near
+ * miss, FX-band match, and merchant match in that order before comparing days. */
 function settlementTier(candidate: SettlementRankFlags): number {
   return (
     (candidate.conflicts.length > 0 ? -8 : 0) +
     (candidate.exactAmount
-      ? 4
+      ? 6
       : candidate.nearAmount
-        ? 2
+        ? 4
         : candidate.fxBandMatch
           ? 2
           : 0) +
@@ -198,7 +196,7 @@ function settlementTier(candidate: SettlementRankFlags): number {
 export function tiedTopSettlementCandidates<T extends SettlementRankFlags>(
   candidates: readonly T[],
 ): T[] {
-  const top = Math.max(-1, ...candidates.map(settlementTier));
+  const top = Math.max(-Infinity, ...candidates.map(settlementTier));
   const tied = candidates.filter((c) => settlementTier(c) === top);
   return tied.length >= 2 ? tied : [];
 }

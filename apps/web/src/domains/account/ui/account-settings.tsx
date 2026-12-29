@@ -133,10 +133,10 @@ function ProfileSettings() {
 
   const save = useMutation({
     mutationFn: (next: string) =>
-      unwrapAuth(authClient.updateUser({ name: next })),
-    onSuccess: async () => {
+      unwrapAuth(authClient.updateUser({ name: next.trim() })),
+    onSuccess: async (_result, submitted) => {
       await session.refetch();
-      setDraft(null);
+      setDraft((current) => (current === submitted ? null : current));
       toast.success("Name updated");
     },
   });
@@ -155,7 +155,7 @@ function ProfileSettings() {
         className="grid w-full max-w-md gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          if (dirty) save.mutate(name.trim());
+          if (dirty && name.trim() && !save.isPending) save.mutate(name);
         }}
       >
         <FormFieldGroup label="Name" htmlFor="account-name">

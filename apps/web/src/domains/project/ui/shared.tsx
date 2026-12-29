@@ -140,7 +140,7 @@ export function expenseVendorColumn(
   );
 }
 
-/** Presence-filtered order id; its link scopes through the unique Purchase id. */
+/** Filter linked lines by Purchase, or by order text when no Purchase is linked. */
 export function expenseOrderIdColumn(
   queryClient: QueryClient,
   helper: ColumnHelper<ExpenseOut>,
@@ -153,6 +153,7 @@ export function expenseOrderIdColumn(
     filterConfig: manifestFilterConfig(queryClient, "expense", "orderId"),
     trigger: "pencil",
     renderValue: (v, expense) => {
+      const purchaseId = fieldValueOf(expense.fields.purchaseId);
       const effectiveExpenseOrderUrl = expense.orderUrl;
       const effectiveExpenseVendor = fieldValueOf(expense.fields.vendor);
       return v ? (
@@ -160,7 +161,7 @@ export function expenseOrderIdColumn(
           <span className="font-mono">{v}</span>
           <Link
             to="/finance/expenses"
-            search={{ order: v }}
+            search={purchaseId ? { purchaseId } : { order: v }}
             className="text-muted-foreground hover:text-foreground"
             aria-label={`Show the rest of order ${v}`}
           >

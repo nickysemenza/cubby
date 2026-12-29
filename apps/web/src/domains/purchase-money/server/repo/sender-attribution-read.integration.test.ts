@@ -119,6 +119,16 @@ type PlanNode = {
 describe("sender-attribution-read observed-email scoping", () => {
   const ctx = withTestDb();
 
+  it("loads an exclusion-only vendor for a normalized scoped sender", async () => {
+    await insert(ctx.db, "vendor", {
+      name: "Synthetic Legacy Sender Exclusion",
+      orderEmailSenderPolicies: { "ORDERS@LEGACY.EXAMPLE": "excluded" },
+    });
+    expect(
+      await readSenderAttributions(ctx.db, ["orders@legacy.example"]),
+    ).toMatchObject([{ sender: "orders@legacy.example", state: "excluded" }]);
+  });
+
   it("matches the legacy SQL row-for-row across NULLs, soft deletes, merges, reimports, attachments, and shared senders", async () => {
     const q = getDb(ctx.db);
     const memberA = await insert(ctx.db, "ledgerParty", {

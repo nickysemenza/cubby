@@ -1,7 +1,10 @@
+import { shoppingListOut } from "@cubby/schemas/meal";
+import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { type JSONType, z } from "zod";
 
 import { listMcpToolCatalog } from "./server";
+import { mcpToolSource } from "./tool-binding";
 
 // Schema walk: no OUTPUT schema exposes a uuid-shaped id outside the declared
 // exceptions, driven off the live tool catalog.
@@ -317,6 +320,42 @@ describe("MCP output schemas expose shortcodes, not uuids, outside declared exce
       "probe.right.id",
       "probe.right.ids[]",
     ]);
+  });
+  it("keeps blocked recipe occurrences in the meal tree and omits their IDs from MCP", async () => {
+    const date = "2026-06-15";
+    const mealRecipeId = "00000000-0000-4000-8000-000000000001";
+    const gap = {
+      recipeId: testShortcode("recipe", "RCP-2"),
+      name: "Stock",
+      reason: "missingYield",
+      amount: null,
+      via: [],
+      mealId: testShortcode("meal", "MEL-1"),
+      mealName: "Dinner",
+      date,
+      parentRecipeId: testShortcode("recipe", "RCP-1"),
+      parentRecipeName: "Soup",
+      lineIndex: 0,
+    };
+    const input = { from: date, to: date };
+    const list = shoppingListOut.parse({
+      ...input,
+      meals: [{ id: gap.mealId, displayName: gap.mealName, date }],
+      items: [],
+      estimatedTotal: 0,
+      checkoutTotal: 0,
+      pricedItems: 0,
+      unexpanded: [{ ...gap, mealRecipeId }],
+      decisionNodes: [],
+      omittedMeals: [],
+    });
+    const tool = await mcpToolSource(
+      "nutrition_read",
+      new Set(["get_shopping_list"]),
+    ).load();
+    const result = tool.actions.get_shopping_list?.spec.project?.(list, input);
+    expect(result).toEqual({ ...list, unexpanded: [gap] });
+    expect(list.unexpanded[0]?.mealRecipeId).toBe(mealRecipeId);
   });
   it("walks every registered tool's OUTPUT schema off the live catalog", async () => {
     const { tools } = await listMcpToolCatalog();

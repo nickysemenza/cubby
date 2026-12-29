@@ -93,6 +93,8 @@ export function EntityEditorImages<E extends EditableEntity>({
   withRemoval,
   withReorder,
   withPurposes,
+  onImagesPendingChange,
+  onDocumentsPendingChange,
 }: {
   entity: E;
   operation: "create" | "update";
@@ -102,6 +104,8 @@ export function EntityEditorImages<E extends EditableEntity>({
   withRemoval: boolean;
   withReorder: boolean;
   withPurposes: boolean;
+  onImagesPendingChange?: (pending: boolean) => void;
+  onDocumentsPendingChange?: (pending: boolean) => void;
 }) {
   const [pendingImages, setPendingImages] =
     useState<readonly PendingImage[]>(NO_IMAGES);
@@ -140,10 +144,9 @@ export function EntityEditorImages<E extends EditableEntity>({
     record,
     pendingImages,
     existingImages: recordImages,
+    onDocumentsPendingChange,
   });
   const extra = useStableValue(media?.extraExistingImages ?? NO_IMAGES);
-  // `PendingImageUpload` re-seeds its gallery whenever this prop's identity
-  // changes, so the merged list must only change when its contents do.
   const existingImages = useMemo(() => {
     const seen = new Set(recordImages.map((image) => image.id));
     return [
@@ -164,6 +167,7 @@ export function EntityEditorImages<E extends EditableEntity>({
         // entity declares.
         entityKind={entityImageOf(entity as ImageEntity)}
         existingImages={existingImages}
+        onPendingChange={onImagesPendingChange}
         onImagesChange={(images) => {
           setPendingImages(images);
           sync(images, existingPurposes);

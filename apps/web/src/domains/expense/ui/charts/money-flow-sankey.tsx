@@ -297,80 +297,89 @@ export function MoneyFlowSankey({
     ) : null;
 
   return (
-    <Visualization
-      state={visualization}
-      icon={FlowIcon}
-      message="No positive money flow to chart."
-      height={420}
-    >
-      {data && view ? (
-        <ChartCard
-          key={isNarrow ? "sankey-narrow" : "sankey-wide"}
-          title="Money flow"
-          meta={
-            onOpenLedger
-              ? `${partyColumnLabel} → project → spending category · click any node or path to open in Ledger`
-              : `${partyColumnLabel} → project → spending category · scoped to active attribution filter`
-          }
-          initialView={isNarrow ? "rows" : "chart"}
-          rows={[...data.links]
-            .sort((a, b) => b.value - a.value)
-            .map(({ filter, ...link }) => ({
-              key: `${link.source}\u0000${link.target}`,
-              label: `${view.labels.get(link.source) ?? link.source} → ${view.labels.get(link.target) ?? link.target}`,
-              value: link.value,
-              color:
-                view.nodeColorCss.get(link.source) ??
-                COLUMN_COLOR[
-                  view.nodeById.get(link.target)?.column ?? "spendingCategory"
-                ],
-              pattern: GAP_BUCKETS.has(link.target)
-                ? ("hatch" as const)
-                : undefined,
-              onSelect:
-                filter && onOpenLedger ? () => onOpenLedger(filter) : undefined,
-            }))}
-          rowsLabel="Money flow paths"
-          total={null}
-          footer={
-            <>
-              <SuggestedCategoriesNote
-                categories={data.nodes.map(({ label, suggestedNet }) => ({
-                  label,
-                  amount: suggestedNet,
-                }))}
-              />
-              {excludedFooter}
-            </>
-          }
-        >
-          <figure aria-label={view.summary} className="space-y-3">
-            <figcaption className="sr-only">{view.summary}.</figcaption>
-            <div style={{ height: 420 }}>
-              <EChart
-                option={view.option}
-                ariaLabel={view.summary}
-                interactive={Boolean(onOpenLedger)}
-                onClick={(event) => {
-                  if (!onOpenLedger) return;
-                  const raw = event.data as
-                    | { source?: string; target?: string; name?: string }
-                    | undefined;
-                  if (event.dataType === "edge" && raw?.source && raw.target) {
-                    const filter = view.linkFilter.get(
-                      `${raw.source}\u0000${raw.target}`,
-                    );
-                    if (filter) onOpenLedger(filter);
-                  } else if (raw?.name) {
-                    const filter = view.nodeById.get(raw.name)?.filter;
-                    if (filter) onOpenLedger(filter);
-                  }
-                }}
-              />
-            </div>
-          </figure>
-        </ChartCard>
-      ) : null}
-    </Visualization>
+    <>
+      <Visualization
+        state={visualization}
+        icon={FlowIcon}
+        message="No positive money flow to chart."
+        height={420}
+      >
+        {data && view ? (
+          <ChartCard
+            key={isNarrow ? "sankey-narrow" : "sankey-wide"}
+            title="Money flow"
+            meta={
+              onOpenLedger
+                ? `${partyColumnLabel} → project → spending category · select a linked project or category to open in Ledger`
+                : `${partyColumnLabel} → project → spending category · scoped to active attribution filter`
+            }
+            initialView={isNarrow ? "rows" : "chart"}
+            rows={[...data.links]
+              .sort((a, b) => b.value - a.value)
+              .map(({ filter, ...link }) => ({
+                key: `${link.source}\u0000${link.target}`,
+                label: `${view.labels.get(link.source) ?? link.source} → ${view.labels.get(link.target) ?? link.target}`,
+                value: link.value,
+                color:
+                  view.nodeColorCss.get(link.source) ??
+                  COLUMN_COLOR[
+                    view.nodeById.get(link.target)?.column ?? "spendingCategory"
+                  ],
+                pattern: GAP_BUCKETS.has(link.target)
+                  ? ("hatch" as const)
+                  : undefined,
+                onSelect:
+                  filter && onOpenLedger
+                    ? () => onOpenLedger(filter)
+                    : undefined,
+              }))}
+            rowsLabel="Money flow paths"
+            total={null}
+            footer={
+              <>
+                <SuggestedCategoriesNote
+                  categories={data.nodes.map(({ label, suggestedNet }) => ({
+                    label,
+                    amount: suggestedNet,
+                  }))}
+                />
+                {excludedFooter}
+              </>
+            }
+          >
+            <figure aria-label={view.summary} className="space-y-3">
+              <figcaption className="sr-only">{view.summary}.</figcaption>
+              <div style={{ height: 420 }}>
+                <EChart
+                  option={view.option}
+                  ariaLabel={view.summary}
+                  interactive={Boolean(onOpenLedger)}
+                  onClick={(event) => {
+                    if (!onOpenLedger) return;
+                    const raw = event.data as
+                      | { source?: string; target?: string; name?: string }
+                      | undefined;
+                    if (
+                      event.dataType === "edge" &&
+                      raw?.source &&
+                      raw.target
+                    ) {
+                      const filter = view.linkFilter.get(
+                        `${raw.source}\u0000${raw.target}`,
+                      );
+                      if (filter) onOpenLedger(filter);
+                    } else if (raw?.name) {
+                      const filter = view.nodeById.get(raw.name)?.filter;
+                      if (filter) onOpenLedger(filter);
+                    }
+                  }}
+                />
+              </div>
+            </figure>
+          </ChartCard>
+        ) : null}
+      </Visualization>
+      {visualization.status === "empty" ? excludedFooter : null}
+    </>
   );
 }

@@ -329,10 +329,25 @@ export function planForeignPurchaseFxSnap(
   const ecbEstimatedMinor = ecbReference
     ? BigInt(Math.round(sourceMajor * ecbReference.rate * 100))
     : null;
-  const plausible = (actual: bigint) =>
-    actual > 0n &&
-    (ecbEstimatedMinor === null ||
-      isWithinSanityBand(actual, ecbEstimatedMinor));
+  // A dated estimate can validate posted settlement when the reference is
+  // unavailable. Keep pending estimates anchored to the reference so repeated
+  // authorizations cannot shift the baseline.
+  const priorEstimatedMinor =
+    ecbEstimatedMinor === null &&
+    purchase.fxStatus === "estimated" &&
+    purchase.sourceStatedTotalMinor !== null &&
+    purchase.fxRateDate !== null &&
+    purchase.fxRate !== null &&
+    Number.isFinite(purchase.fxRate) &&
+    purchase.fxRate > 0
+      ? BigInt(Math.round(sourceMajor * purchase.fxRate * 100))
+      : null;
+  const postedEstimate = ecbEstimatedMinor ?? priorEstimatedMinor;
+  const existingSettlement =
+    ecbEstimatedMinor === null &&
+    purchase.fxStatus === "settled" &&
+    postedPrincipalMinor > 0n &&
+    purchase.statedTotalMinor === postedPrincipalMinor;
 
   // Pricing foreign item lines beside a USD lump would count the order twice.
   // A charge-side lump retires only when it is free to and the charge-side
@@ -346,17 +361,29 @@ export function planForeignPurchaseFxSnap(
     chargeUsdLumps.length > 0 &&
     linesCoverOrder &&
     chargeUsdLumps.every((expense) => expense.canRetireLump);
-  const priceChargeLines = chargeUsdLumps.length === 0 || retireChargeLumps;
+  const priceChargeLines =
+    retireChargeLumps ||
+    (chargeUsdLumps.length === 0 &&
+      chargeForeignSourceTotalMinor <= foreignSourceTotalMinor);
 
   let next: Omit<FxSnapPlan, "expenseUpdates" | "retireExpenseIds">;
-  if (plausible(postedPrincipalMinor))
+  if (
+    existingSettlement ||
+    (postedPrincipalMinor > 0n &&
+      postedEstimate !== null &&
+      isWithinSanityBand(postedPrincipalMinor, postedEstimate))
+  )
     next = {
       statedTotalMinor: postedPrincipalMinor,
       fxStatus: "settled",
       fxRate: Number(postedPrincipalMinor) / 100 / sourceMajor,
       fxRateDate: null,
     };
-  else if (plausible(pendingPrincipalMinor))
+  else if (
+    pendingPrincipalMinor > 0n &&
+    ecbEstimatedMinor !== null &&
+    isWithinSanityBand(pendingPrincipalMinor, ecbEstimatedMinor)
+  )
     next = {
       statedTotalMinor: pendingPrincipalMinor,
       fxStatus: "estimated",
@@ -382,7 +409,11 @@ export function planForeignPurchaseFxSnap(
   const chargeShares =
     chargeWeightTotal === 0n || !priceChargeLines
       ? []
-      : allocateProportionalMinor(next.statedTotalMinor, chargeWeights);
+      : allocateProportionalMinor(next.statedTotalMinor, [
+          ...chargeWeights,
+          // Reserve the share of the order that has yet to be itemized.
+          BigInt(foreignSourceTotalMinor) - chargeWeightTotal,
+        ]).slice(0, chargeWeights.length);
 
   const refundWeights = refundForeignExpenses.map((expense) =>
     BigInt(expense.sourceCostMinor),

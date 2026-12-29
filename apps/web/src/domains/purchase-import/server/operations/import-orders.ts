@@ -1747,8 +1747,7 @@ export async function bookConnectedOrder(
     scope,
     auditedInRun(actor, runId),
   );
-  const item = result.items[0];
-  return item && item.outcome !== "conflict" ? item.purchaseId : null;
+  return result.items[0] ?? null;
 }
 
 /** An open total books only what the merchant's own Email states as final. */
@@ -1882,6 +1881,12 @@ async function prepareInRun(
           preparePurchaseImportOut,
         );
         if (replayed) return replayed;
+        const currentPrior = await priorPreparation(
+          transactionDb,
+          scope.runId,
+          input.orders,
+        );
+        if (currentPrior) return currentPrior;
         await checkPiWriteScope(transactionDb);
         assertLockedImportScope(lockedRun, actor, scope);
         const repair = await receiptRepairForImport(
@@ -4001,7 +4006,7 @@ export async function purchaseImportOperationStatus(
   const execution = input._runExecution;
   // A member's operation without a named Run reads back from the Run its own
   // operation id keyed: a preparation's or a mail resolve's receipt Run.
-  const [keyed] =
+  const [keyed, rival] =
     execution.runId || execution.run
       ? []
       : await getDb(db)
@@ -4013,7 +4018,12 @@ export async function purchaseImportOperationStatus(
               `mail-resolve:${actor.userId}:${execution.operationId}`,
             ]),
           )
-          .limit(1);
+          .limit(2);
+  if (rival)
+    throw createAppError(
+      "REQUIRED_FIELD_MISSING",
+      "More than one Run uses this operation id. Specify the Run whose operation you want to read.",
+    );
   const scope = keyed
     ? await loadImportScope(db, keyed.id, actor)
     : await importRunScope(db, actor, execution);

@@ -118,6 +118,7 @@ export async function provePaymentNotice(
       and(eq(ledgerParty.kind, "member"), eq(ledgerParty.userId, userId)),
     ),
   );
+  let expectedCardId: typeof financialTransaction.$inferSelect.id | undefined;
   if (expectedCard) {
     const [named] = await tx
       .select({
@@ -162,6 +163,7 @@ export async function provePaymentNotice(
       return refusal(
         "The notice amount must equal the posted payment in USD to the cent.",
       );
+    expectedCardId = named.row.id;
     const namedDay = named.row.transactionDate ?? named.row.postedDate;
     if (namedDay && (namedDay < occurredOn || namedDay > lastDay))
       return refusal("The posted payment is outside the notice's date window.");
@@ -199,6 +201,10 @@ export async function provePaymentNotice(
   if (!transaction)
     return waiting(
       "the posted card payment on the notice date or within the next three days",
+    );
+  if (expectedCardId && transaction.row.id !== expectedCardId)
+    return waiting(
+      "the requested card payment to post within the notice's date window",
     );
   if (!transaction.available)
     return refusal(

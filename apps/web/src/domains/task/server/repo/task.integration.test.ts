@@ -1,11 +1,26 @@
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { eq, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { buildKernelContext } from "tooling/scenarios/context";
 import { withTestDb } from "tooling/test/test-setup";
-import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vite-plus/test";
 
-import { updateTask } from "~/domains/task/server/repo/crud";
+import { reorderTasks, updateTask } from "~/domains/task/server/repo/crud";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { getDb } from "~/server/db/helpers/core";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
+import { task } from "~/server/db/schema";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
+
+import { taskSearch } from "./search-read-task";
 
 let backgroundQueue: ReturnType<typeof captureBackgroundQueue>;
 beforeEach(() => {
@@ -13,8 +28,55 @@ beforeEach(() => {
 });
 afterEach(() => backgroundQueue.restore());
 
-describe("task repository — listActionableTasks", () => {
+describe("task repository — concurrent writes", () => {
   const ctx = withTestDb();
+
+  it("keeps the first writer's explicit completion date when another completion waits", async () => {
+    const { output } = await createRepoEntity(ctx, "task", {
+      trade: "other",
+      name: "Concurrent completion",
+    });
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = updateTask(
+      ctx.db,
+      output.id,
+      {
+        status: "done",
+        completedOn: "2026-01-02",
+      },
+      ctx.actor,
+      {
+        beforeUpdate: async () => {
+          entered.resolve();
+          await release.promise;
+        },
+      },
+    );
+    await entered.promise;
+    const second = updateTask(ctx.db, output.id, { status: "done" }, ctx.actor);
+    try {
+      await vi.waitFor(async () => {
+        const { rows } = await repositoryQueries(ctx.db).execute<{
+          locked: number;
+        }>(sql`
+          SELECT 1 AS locked FROM pg_stat_activity
+          WHERE datname = current_database() AND wait_event_type = 'Lock'
+            AND (query LIKE '%from "Task"%for no key update%' OR query LIKE 'update "Task"%')
+            AND pid <> pg_backend_pid()
+        `);
+        expect(rows).toHaveLength(1);
+      });
+    } finally {
+      release.resolve();
+      await Promise.all([first, second]);
+    }
+    const [saved] = await getDb(ctx.db)
+      .select({ completedOn: task.completedOn })
+      .from(task)
+      .where(eq(task.shortcode, output.id));
+    expect(saved?.completedOn).toBe("2026-01-02");
+  });
 
   it("serializes opposite dependency writes so only one side can commit", async () => {
     const { output: a } = await createRepoEntity(ctx, "task", {
@@ -61,6 +123,159 @@ describe("task repository — subtasks (parentTaskId)", () => {
         parentTaskId: parent.id,
       }),
     ).rejects.toThrow(/only one level/i);
+  });
+
+  it("clears a rank-moved subtask's inherited project explicitly", async () => {
+    const { output: project } = await createRepoEntity(ctx, "project", {
+      name: "Original project",
+      defaultTrade: "other",
+    });
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      name: "Parent with a project",
+      projectId: project.id,
+    });
+    const { output: child } = await createRepoEntity(ctx, "task", {
+      name: "Inheriting child",
+      parentTaskId: parent.id,
+      trade: "other",
+    });
+    const [saved] = await reorderTasks(
+      ctx.db,
+      {
+        ranks: [{ id: child.id, sortOrder: 1024 }],
+        move: { id: child.id, patch: { projectId: null } },
+      },
+      ctx.actor,
+    );
+    expect(saved).toMatchObject({ projectId: null });
+    const [stored] = await getDb(ctx.db)
+      .select({ projectId: task.projectId, projectMode: task.projectMode })
+      .from(task)
+      .where(eq(task.shortcode, child.id));
+    expect(stored).toEqual({ projectId: null, projectMode: "explicit" });
+  });
+
+  it("rolls back a rank and project move when a dependent subtask would lose its trade", async () => {
+    const { output: original } = await createRepoEntity(ctx, "project", {
+      name: "Project without a default trade",
+      defaultTrade: null,
+    });
+    const { output: destination } = await createRepoEntity(ctx, "project", {
+      name: "Different project",
+      defaultTrade: "other",
+    });
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      name: "Parent with an explicit trade",
+      projectId: original.id,
+      trade: "other",
+    });
+    await createRepoEntity(ctx, "task", {
+      name: "Child with an explicit project and inherited trade",
+      parentTaskId: parent.id,
+      projectId: original.id,
+    });
+
+    const readParent = async () =>
+      (
+        await getDb(ctx.db)
+          .select()
+          .from(task)
+          .where(eq(task.shortcode, parent.id))
+      )[0];
+    const before = await readParent();
+    const placement = {
+      ranks: [{ id: parent.id, sortOrder: 1024 }],
+      move: { id: parent.id, patch: { projectId: destination.id } },
+    };
+    await expect(
+      reorderTasks(ctx.db, placement, ctx.actor),
+    ).rejects.toMatchObject({
+      reason: "CONSTRAINT_VIOLATION",
+    });
+    expect(await readParent()).toEqual(before);
+
+    const [child] = await getDb(ctx.db)
+      .select({ shortcode: task.shortcode })
+      .from(task)
+      .where(eq(task.parentTaskId, before!.id));
+    await updateTask(
+      ctx.db,
+      parseShortcodeFor("task", child!.shortcode),
+      { trade: "other" },
+      ctx.actor,
+    );
+    await expect(
+      reorderTasks(ctx.db, placement, ctx.actor),
+    ).resolves.toHaveLength(1);
+  });
+
+  it("groups a task in product search under its inherited live subject", async () => {
+    const subject = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic subject",
+    });
+    const { output: parent } = await createRepoEntity(ctx, "task", {
+      name: "Parent with a subject",
+      subjectProductId: subject.shortcode,
+      trade: "other",
+    });
+    const { output: child } = await createRepoEntity(ctx, "task", {
+      name: "Inheriting child",
+      parentTaskId: parent.id,
+    });
+    const { rows } = await repositoryQueries(ctx.db).execute<{
+      productId: string | null;
+    }>(sql`
+      SELECT ${taskSearch.productGrouping.productId(sql`candidate."id"`)} AS "productId"
+      FROM "Task" candidate
+      WHERE candidate."shortcode" = ${child.id}
+    `);
+    expect(rows).toEqual([{ productId: subject.id }]);
+  });
+
+  it("rejects a descendant-project rank anchor and accepts an exact-project anchor on retry", async () => {
+    const { output: parentProject } = await createRepoEntity(ctx, "project", {
+      name: "Parent project",
+      defaultTrade: "other",
+    });
+    const { output: childProject } = await createRepoEntity(ctx, "project", {
+      name: "Child project",
+      parentProjectId: parentProject.id,
+      defaultTrade: "other",
+    });
+    const { output: moving } = await createRepoEntity(ctx, "task", {
+      name: "Moving task",
+      projectId: parentProject.id,
+    });
+    const { output: same } = await createRepoEntity(ctx, "task", {
+      name: "Same project anchor",
+      projectId: parentProject.id,
+    });
+    const { output: descendant } = await createRepoEntity(ctx, "task", {
+      name: "Descendant project anchor",
+      projectId: childProject.id,
+    });
+    const place = (before: typeof moving.id) =>
+      reorderTasks(
+        ctx.db,
+        {
+          ranks: [],
+          position: {
+            id: moving.id,
+            before,
+            group: { projectId: parentProject.id },
+          },
+        },
+        ctx.actor,
+      );
+    await expect(place(descendant.id)).rejects.toThrow(
+      /outside the destination group/,
+    );
+    await expect(place(same.id)).resolves.toHaveLength(1);
+    const [saved] = await getDb(ctx.db)
+      .select({ sortOrder: task.sortOrder })
+      .from(task)
+      .where(eq(task.shortcode, descendant.id));
+    expect(saved?.sortOrder).toBeNull();
   });
 
   it("reports both the parent and its cascaded subtask by shortcode", async () => {

@@ -97,6 +97,31 @@ describe("buildConfidentOwnershipIntervals", () => {
     });
   });
 
+  it.each([
+    [0.1, 0.2, -0.3],
+    [0.3, -0.1, -0.2],
+  ])(
+    "closes fractional balances exactly for %s, %s, %s",
+    (first, second, third) => {
+      for (const secondDate of ["2020-01-01", "2020-01-02"]) {
+        expect(
+          buildConfidentOwnershipIntervals(
+            [
+              { date: "2020-01-01", signedQuantity: first },
+              { date: secondDate, signedQuantity: second },
+              { date: "2020-01-03", signedQuantity: third },
+            ],
+            "2020-02-01",
+          ),
+        ).toEqual({
+          intervals: [{ start: "2020-01-01", end: "2020-01-03" }],
+          confidenceLostAt: null,
+          undatedExits: false,
+        });
+      }
+    },
+  );
+
   it("keeps dated history before undated exits and loses confidence after it", () => {
     const dated = [
       { date: "2020-01-01", signedQuantity: 2 },

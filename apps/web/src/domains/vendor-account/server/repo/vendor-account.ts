@@ -417,6 +417,24 @@ export const updateVendorAccount = defineMutationWriter({
               "Cannot change VendorAccount vendor while live Purchases reference this account. Move or clear vendorAccountId on those Purchases first.",
             );
           }
+          const [attachedBillPayment] = await tx
+            .select({ id: utilityBill.id })
+            .from(utilityBill)
+            .innerJoin(purchase, eq(utilityBill.purchaseId, purchase.id))
+            .where(
+              and(
+                eq(utilityBill.vendorAccountId, id),
+                notDeleted(purchase),
+                sql`${purchase.vendorId} IS DISTINCT FROM ${refs.vendorId}`,
+              ),
+            )
+            .limit(1);
+          if (attachedBillPayment) {
+            throw createAppError(
+              "CONSTRAINT_VIOLATION",
+              "Cannot change VendorAccount vendor while a live UtilityBill links to a Purchase from another vendor. Move or clear that bill payment first.",
+            );
+          }
         }
       }
       await patchEntityRows(

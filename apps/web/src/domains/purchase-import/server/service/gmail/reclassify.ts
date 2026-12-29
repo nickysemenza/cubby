@@ -48,6 +48,7 @@ import {
 } from "./relevance";
 import {
   gmailOriginalComplete,
+  gmailHasDroppedBodyParts,
   routeGmailMessage,
   type MailTriage,
 } from "./triage";
@@ -141,9 +142,12 @@ export async function rerunEmailPreview(
       reason: published.status === "abstained" ? published.reason : null,
     });
   } catch (error) {
-    await finishReclassifyRun(db, created.id, [
-      error instanceof Error ? error.message : String(error),
-    ]);
+    await finishReclassifyRun(
+      db,
+      created.id,
+      [error instanceof Error ? error.message : String(error)],
+      true,
+    );
     throw error;
   }
 }
@@ -232,7 +236,8 @@ export async function previewMailTriage(
         provider,
         normalized,
         interpret,
-        gmailOriginalComplete(message, normalized),
+        gmailOriginalComplete(message, normalized) &&
+          !gmailHasDroppedBodyParts(message),
         undefined,
         {
           ...ports.images,
@@ -283,9 +288,12 @@ export async function previewMailTriage(
       view,
     });
   } catch (error) {
-    await finishReclassifyRun(db, created.id, [
-      error instanceof Error ? error.message : String(error),
-    ]);
+    await finishReclassifyRun(
+      db,
+      created.id,
+      [error instanceof Error ? error.message : String(error)],
+      true,
+    );
     throw error;
   }
 }

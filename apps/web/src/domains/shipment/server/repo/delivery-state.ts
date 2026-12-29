@@ -510,6 +510,8 @@ export async function loadShopOrderEffectiveDeliveryStatuses(
           FROM "ShopOrder" so
           JOIN "ShipmentSourceCapture" c ON c."shopOrderId" = so.id
           JOIN "ShipmentObservation" o ON o."sourceCaptureId" = c.id AND o."supersededById" IS NULL
+          JOIN "Shipment" s ON s.id = o."shipmentId" AND ${notDeleted("s")}
+            AND s.purpose <> ${shipmentPurpose.enum.return}
           WHERE so.id = ANY(${uuidArrayParam([...shopOrderIds])})
           UNION
           SELECT so.id::text, s.id::text
@@ -618,8 +620,7 @@ export async function orderShipmentIds(
             AND (${vendorId}::uuid IS NULL OR so."vendorId" IS NULL OR so."vendorId" = ${vendorId}::uuid)
             AND (upper(ltrim(so."displayName", '#')) = ANY(${textArrayParam(keys)})
               OR upper(so."shopifyOrderId") = ANY(${textArrayParam(keys)})
-              OR so."linkedPurchaseId" = ANY(${uuidArrayParam(purchaseIds)}))
-          LIMIT 10`,
+              OR so."linkedPurchaseId" = ANY(${uuidArrayParam(purchaseIds)}))`,
         "objects",
       ),
     );
@@ -653,6 +654,7 @@ export async function orderShipmentIds(
         LEFT JOIN "OrderMail" om ON om.id = e."orderMailId"
         WHERE ${party}::uuid IS NOT NULL AND e."ledgerPartyId" = ${party}::uuid
           AND ${notDeleted("e")}
+          AND e."mailKeysChecksum" = e.checksum
           AND jsonb_typeof(e."orderKeys") = 'array' AND e."orderKeys" ?| ${textArrayParam(keys)}
           AND (${input.excludeEmailId ?? null}::uuid IS NULL OR e.id <> ${input.excludeEmailId ?? null}::uuid)
           AND (${vendorId}::uuid IS NULL OR om."vendorId" IS NULL OR om."vendorId" = ${vendorId}::uuid)`,
@@ -695,7 +697,17 @@ async function orderHasUnshippedItems(
               AND NOT EXISTS (
                 SELECT 1 FROM "ShipmentItem" si
                 WHERE si."shipmentId" = ANY(${uuidArrayParam([...input.shipmentIds])})
-                  AND (si."expenseId" = x.id OR si."productId" = x."productId")
+                  AND (
+                    si."expenseId" = x.id
+                    OR (si."expenseId" IS NULL AND si."productId" = x."productId"
+                      AND NOT EXISTS (
+                        SELECT 1 FROM "Expense" sibling
+                        WHERE sibling."purchaseId" = ANY(${uuidArrayParam([...input.purchaseIds])})
+                          AND ${notDeleted("sibling")}
+                          AND sibling.id <> x.id AND sibling."productId" = x."productId"
+                      )
+                    )
+                  )
               )
           ) AS uncovered`,
         "objects",

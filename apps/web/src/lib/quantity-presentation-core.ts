@@ -539,12 +539,23 @@ export type DualCostSummary = {
  * checkout cost ("to buy", including leftover package overages). Neither stands
  * in for the other.
  */
+/** Compare the price difference without losing a five-cent boundary to subtraction rounding. */
+export function isMeaningfulCostDelta(
+  delta: number,
+  comparisonScale: number,
+): boolean {
+  const magnitude = Math.abs(delta);
+  const tolerance = Number.EPSILON * Math.max(1, comparisonScale);
+  return magnitude > 0 && magnitude + tolerance >= 0.05;
+}
+
 export function computeDualCost(
   items: readonly DualCostItemInput[],
 ): DualCostSummary {
   let usedTotal = 0;
   let checkoutTotal = 0;
   let overageDelta = 0;
+  let comparisonScale = 0;
   let pricedCount = 0;
   let checkoutUnknownCount = 0;
   let usedUnknownCount = 0;
@@ -580,7 +591,10 @@ export function computeDualCost(
     usedTotal += used ?? 0;
     checkoutTotal += checkout ?? 0;
     if (checkout == null) checkoutUnknownCount += 1;
-    else if (used != null) overageDelta += checkout - used;
+    else if (used != null) {
+      overageDelta += checkout - used;
+      comparisonScale += Math.max(Math.abs(checkout), Math.abs(used));
+    }
   }
 
   const totalCount = items.length;
@@ -590,7 +604,7 @@ export function computeDualCost(
     overageDelta,
     // Show dual cost when whole-package rounding adds >= $0.05, OR when pantry
     // stock meaningfully reduces checkout below used cost.
-    hasOverages: Math.abs(overageDelta) >= 0.05,
+    hasOverages: isMeaningfulCostDelta(overageDelta, comparisonScale),
     pricedCount,
     totalCount,
     unpricedCount: Math.max(0, totalCount - pricedCount),

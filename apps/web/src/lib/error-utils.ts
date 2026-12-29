@@ -133,12 +133,12 @@ export function isAbortError(error: UnparsedError): boolean {
   while (current !== undefined && current !== null && !visited.has(current)) {
     visited.add(current);
     if (hasDirectAbortName(current)) return true;
-    if (
-      current instanceof OperationError &&
-      current.data.diagnostics?.causes.some(
-        (cause) => cause.name === "AbortError",
-      )
-    ) {
+    // Start may deserialize an OperationError as a plain transport envelope.
+    const diagnostics =
+      current instanceof OperationError
+        ? current.data.diagnostics
+        : transportErrorSchema.safeParse(current).data?.data.diagnostics;
+    if (diagnostics?.causes.some((cause) => cause.name === "AbortError")) {
       return true;
     }
     if (current instanceof Error && "cause" in current) {

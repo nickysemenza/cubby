@@ -109,6 +109,7 @@ const COLUMN_DIMENSIONS: readonly {
   { value: "month", label: "Month" },
   { value: "spendingCategory", label: "Spending category" },
   { value: "productCategory", label: "Item category" },
+  { value: "vendor", label: "Vendor" },
 ];
 
 const PROJECTIONS: readonly {
@@ -272,8 +273,20 @@ export function expenseAnalyzeDrilldownFilter(
   data: ExpenseAnalyzeReadyOut,
   projection: ExpenseAnalyzeProjection,
   axisFilter: Record<string, string>,
+  filters: Pick<ExpenseFilters, "dateFrom" | "dateTo"> = {},
 ): Record<string, string> | null {
-  if (projection === "current") return axisFilter;
+  if (projection === "current") {
+    const { dateFrom, dateTo } = axisFilter;
+    return {
+      ...axisFilter,
+      ...(dateFrom && filters.dateFrom && filters.dateFrom > dateFrom
+        ? { dateFrom: filters.dateFrom }
+        : {}),
+      ...(dateTo && filters.dateTo && filters.dateTo < dateTo
+        ? { dateTo: filters.dateTo }
+        : {}),
+    };
+  }
   if (projection !== "previous" || !data.comparison.previousRange) return null;
   return { ...axisFilter, ...data.comparison.previousRange };
 }
@@ -391,36 +404,40 @@ function tailLabel(data: ExpenseAnalyzeReadyOut) {
   return "Not represented in this grid";
 }
 
+function hasExcludedBuckets(dimension: ExpenseAnalyzeRowDimension | null) {
+  return (
+    dimension === "project" ||
+    dimension === "vendor" ||
+    dimension === "trade" ||
+    dimension === "spendingCategory"
+  );
+}
+
+function hasAllocatedBuckets(dimension: ExpenseAnalyzeRowDimension | null) {
+  return dimension !== null && dimension !== "month" && dimension !== "vendor";
+}
+
 export function expenseAnalyzeGridTotalFilter(
   data: ExpenseAnalyzeReadyOut,
   filters: Pick<ExpenseFilters, "dateFrom" | "dateTo"> = {},
 ): Record<string, string> | null {
-  // These axes leave a tail (unattributed rows, unassigned-trade shares)
-  // outside the grid, so its total is no exact Ledger population.
   if (
-    data.rowDimension === "project" ||
-    data.rowDimension === "vendor" ||
-    data.rowDimension === "trade" ||
-    data.columnDimension === "trade"
+    hasExcludedBuckets(data.rowDimension) ||
+    hasExcludedBuckets(data.columnDimension)
   ) {
     return null;
   }
-  const filter: Record<string, string> = {};
-  const monthBuckets =
-    data.rowDimension === "month"
-      ? data.rows
-      : data.columnDimension === "month"
-        ? data.columns
-        : [];
-  const dateAlreadyBound = Boolean(filters.dateFrom || filters.dateTo);
-  if (monthBuckets.length > 0 && !dateAlreadyBound) {
-    const dateFrom = monthBuckets.at(0)?.filter.dateFrom;
-    const dateTo = monthBuckets.at(-1)?.filter.dateTo;
-    if (!dateFrom || !dateTo) return null;
-    filter.dateFrom = dateFrom;
-    filter.dateTo = dateTo;
+  if (data.rowDimension !== "month" && data.columnDimension !== "month") {
+    return {};
   }
-  return filter;
+  const buckets = data.rowDimension === "month" ? data.rows : data.columns;
+  const dateFrom =
+    filters.dateFrom ??
+    buckets.find(({ filter }) => filter.dateFrom)?.filter.dateFrom;
+  const dateTo =
+    filters.dateTo ??
+    buckets.findLast(({ filter }) => filter.dateTo)?.filter.dateTo;
+  return dateFrom && dateTo ? { dateFrom, dateTo } : null;
 }
 
 function AnalyzeLedgerValue({
@@ -486,7 +503,10 @@ function ReconciliationNote({
     <>
       {label}{" "}
       <AnalyzeLedgerValue
-        filter={expenseAnalyzeDrilldownFilter(data, "current", filter ?? {})}
+        filter={
+          filter &&
+          expenseAnalyzeDrilldownFilter(data, "current", filter, filters)
+        }
         label={`Open current-period ${label.toLowerCase()} in the Ledger`}
         onOpenLedger={onOpenLedger}
       >
@@ -497,11 +517,9 @@ function ReconciliationNote({
           {" "}
           (previous{" "}
           <AnalyzeLedgerValue
-            filter={expenseAnalyzeDrilldownFilter(
-              data,
-              "previous",
-              filter ?? {},
-            )}
+            filter={
+              filter && expenseAnalyzeDrilldownFilter(data, "previous", filter)
+            }
             label={`Open previous-period ${label.toLowerCase()} in the Ledger`}
             onOpenLedger={onOpenLedger}
           >
@@ -512,24 +530,29 @@ function ReconciliationNote({
       )}
     </>
   );
-  const current = (value: { current: ExpenseAnalyzeAggregate }) =>
-    formatMetric(value.current[metric], metric);
+  const periodDetails = (value: {
+    current: ExpenseAnalyzeAggregate;
+    previous: ExpenseAnalyzeAggregate | null;
+  }) =>
+    formatMetric(value.current[metric], metric) +
+    (value.previous
+      ? ` (previous ${formatMetric(value.previous[metric], metric)})`
+      : "");
   const gridFilter = expenseAnalyzeGridTotalFilter(data, filters);
 
   return (
     <Stack gap="xs" className="text-xs text-muted-foreground">
       <p>
         {renderPeriodTotals("Scope total", data.totals.scope, {})} ·{" "}
-        {gridFilter
-          ? renderPeriodTotals("Grid total", data.totals.grid, gridFilter)
-          : `Grid total ${current(data.totals.grid)}`}{" "}
-        · {tailLabel(data).toLowerCase()} {current(data.reconciliation.tail)}.
+        {renderPeriodTotals("Grid total", data.totals.grid, gridFilter)} ·{" "}
+        {tailLabel(data).toLowerCase()}{" "}
+        {periodDetails(data.reconciliation.tail)}.
       </p>
       {causes.length > 0 && (
         <p>
           Explanations (may overlap):{" "}
           {causes
-            .map(([label, value]) => `${label} ${current(value)}`)
+            .map(([label, value]) => `${label} ${periodDetails(value)}`)
             .join(" · ")}
           .
         </p>
@@ -588,6 +611,7 @@ function ExpenseAnalyzeOneDimension({
                   data,
                   "current",
                   info.row.original.filter,
+                  filters,
                 )}
                 label={`Open current-period Ledger rows for ${info.row.original.label}`}
                 onOpenLedger={onOpenLedger}
@@ -636,6 +660,7 @@ function ExpenseAnalyzeOneDimension({
                     data,
                     projection,
                     info.row.original.filter,
+                    filters,
                   )}
                   label={`Open ${projection}-period Ledger rows for ${info.row.original.label}`}
                   onOpenLedger={onOpenLedger}
@@ -693,7 +718,7 @@ function ExpenseAnalyzeOneDimension({
       add(compareColumn("delta", "Delta", "delta"));
       add(compareColumn("percent", "Delta %", "percent"));
     });
-  }, [comparison, data, metric, onOpenLedger]);
+  }, [comparison, data, filters, metric, onOpenLedger]);
   const { columns: tableColumns, defaultLayout } = useTableColumnLayout({
     columns,
   });
@@ -799,6 +824,10 @@ function ExpenseAnalyzeCrossTab({
   );
   const suggestedBasis = expenseAnalyzeSuggestedBasis(metric, projection);
   const exactGridFilter = expenseAnalyzeGridTotalFilter(data, filters);
+  const showRowCountTotal =
+    metric !== "count" || !hasAllocatedBuckets(data.columnDimension);
+  const showColumnCountTotal =
+    metric !== "count" || !hasAllocatedBuckets(data.rowDimension);
   const heatMax = useMemo(() => {
     const values = data.cells
       .map((cell) =>
@@ -899,10 +928,12 @@ function ExpenseAnalyzeCrossTab({
         getCell={(row, column) => {
           const cell = cells.get(`${row.id}:${column.key}`);
           if (!cell) return null;
-          const drilldown = expenseAnalyzeDrilldownFilter(data, projection, {
-            ...row.data.filter,
-            ...column.data.filter,
-          });
+          const drilldown = expenseAnalyzeDrilldownFilter(
+            data,
+            projection,
+            { ...row.data.filter, ...column.data.filter },
+            filters,
+          );
           const label = display(cell.current, cell.previous);
           const className = cn(
             "block w-full px-2 py-2 text-right font-mono text-xs tabular-nums",
@@ -939,22 +970,35 @@ function ExpenseAnalyzeCrossTab({
             stickyRight: "right-0",
             exportValue: (row) => {
               const total = rowTotals.get(row.id);
-              return total ? display(total.current, total.previous) : "";
+              return total && showRowCountTotal
+                ? display(total.current, total.previous)
+                : "";
             },
             cell: (row) => {
               const total = rowTotals.get(row.id);
-              if (!total) {
+              if (!total || !showRowCountTotal) {
                 return (
                   <span className="block w-full px-2 py-2 text-right">—</span>
                 );
               }
               return (
                 <AnalyzeLedgerValue
-                  filter={expenseAnalyzeDrilldownFilter(
-                    data,
-                    projection,
-                    row.data.filter,
-                  )}
+                  filter={
+                    hasExcludedBuckets(data.columnDimension) ||
+                    (data.columnDimension === "month" && !exactGridFilter)
+                      ? null
+                      : expenseAnalyzeDrilldownFilter(
+                          data,
+                          projection,
+                          {
+                            ...(data.columnDimension === "month"
+                              ? exactGridFilter
+                              : {}),
+                            ...row.data.filter,
+                          },
+                          filters,
+                        )
+                  }
                   label={`Open ${projection}-period Ledger rows for ${row.data.label}`}
                   onOpenLedger={onOpenLedger}
                   className="block w-full px-2 py-2 text-right font-mono text-xs tabular-nums"
@@ -978,22 +1022,33 @@ function ExpenseAnalyzeCrossTab({
               if (!total || !column) return "—";
               return (
                 <>
-                  <AnalyzeLedgerValue
-                    filter={
-                      exactGridFilter
-                        ? expenseAnalyzeDrilldownFilter(
-                            data,
-                            projection,
-                            column.filter,
-                          )
-                        : null
-                    }
-                    label={`Open ${projection}-period Ledger rows for ${column.label}`}
-                    onOpenLedger={onOpenLedger}
-                    className="w-full text-right"
-                  >
-                    {display(total.current, total.previous)}
-                  </AnalyzeLedgerValue>
+                  {showColumnCountTotal ? (
+                    <AnalyzeLedgerValue
+                      filter={
+                        hasExcludedBuckets(data.rowDimension) ||
+                        (data.rowDimension === "month" && !exactGridFilter)
+                          ? null
+                          : expenseAnalyzeDrilldownFilter(
+                              data,
+                              projection,
+                              {
+                                ...(data.rowDimension === "month"
+                                  ? exactGridFilter
+                                  : {}),
+                                ...column.filter,
+                              },
+                              filters,
+                            )
+                      }
+                      label={`Open ${projection}-period Ledger rows for ${column.label}`}
+                      onOpenLedger={onOpenLedger}
+                      className="w-full text-right"
+                    >
+                      {display(total.current, total.previous)}
+                    </AnalyzeLedgerValue>
+                  ) : (
+                    "—"
+                  )}
                   {data.columnDimension === "spendingCategory" && (
                     <SuggestedSpendNote
                       basis={suggestedBasis}
@@ -1012,6 +1067,7 @@ function ExpenseAnalyzeCrossTab({
                         data,
                         projection,
                         exactGridFilter,
+                        filters,
                       )
                     : null
                 }
@@ -1035,6 +1091,8 @@ function ExpenseAnalyzeCrossTab({
         {projection === "delta" || projection === "percent"
           ? "Delta views combine two periods. Show Current or Previous to open exact Ledger rows."
           : `Click a populated cell to open its exact ${projection === "previous" ? "previous-period" : "current-period"} Ledger rows.`}
+        {(!showRowCountTotal || !showColumnCountTotal) &&
+          " Some count totals are omitted because one expense can appear in multiple allocation buckets."}
       </p>
     </Stack>
   );

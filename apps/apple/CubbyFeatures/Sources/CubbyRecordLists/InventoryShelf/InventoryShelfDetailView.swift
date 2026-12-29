@@ -26,6 +26,7 @@
         @State private var showingCategoryPresets = false
         @State private var fullStockRow: EntityRow?
         @State private var stockActionsRevision = 0
+        @State private var refreshRevision = 0
         @State private var isLoadingStockActions = false
         @State private var stockActionsError: String?
         @State private var stockActions = RecordActionPresenter(entity: .inventory)
@@ -663,23 +664,26 @@
         }
 
         private func refresh() async {
+            guard !Task.isCancelled else { return }
+            refreshRevision += 1
+            let revision = refreshRevision
             let requested = currentID
             isRefreshing = true
             defer {
-                if requested == currentID { isRefreshing = false }
+                if revision == refreshRevision { isRefreshing = false }
             }
             do {
                 let result = try await appModel.client.inventoryShelf(
                     InventoryShelfQuery.input(for: requested, scope: scope))
                 try Task.checkCancellation()
-                guard currentID == requested else { return }
+                guard revision == refreshRevision, currentID == requested else { return }
                 isAvailable = result.items.first != nil
                 if let updated = result.items.first { item = updated }
                 choices = result.choices
                 loadError = nil
                 await loadStockActions()
             } catch {
-                guard currentID == requested, !Task.isCancelled else { return }
+                guard revision == refreshRevision, currentID == requested, !Task.isCancelled else { return }
                 loadError = error.userMessage
             }
         }

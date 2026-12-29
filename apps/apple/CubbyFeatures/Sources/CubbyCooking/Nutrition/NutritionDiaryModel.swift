@@ -83,6 +83,7 @@ final class NutritionDiaryModel {
 
     var scope: DiaryScope = .both
     private var targets: [String: NutritionBudgetTarget] = [:]
+    private(set) var targetError: String?
     private var activeMemberID: String?
     private var scopeSelected = false
 
@@ -285,7 +286,16 @@ final class NutritionDiaryModel {
     // MARK: - Loading
 
     func load(day newDay: String? = nil, forceHistory: Bool = false) async {
-        if let newDay { day = newDay }
+        if let newDay, newDay != day {
+            day = newDay
+            summaryLoad.reset()
+            dayMealRows = []
+            targets = [:]
+            targetError = nil
+            weekError = nil
+            openPreparations = []
+            historyLoadedForDay = nil
+        }
         generation += 1
         let currentGeneration = generation
         let targetDay = day
@@ -298,31 +308,39 @@ final class NutritionDiaryModel {
             async let statusTask = client.healthStatus(.init())
             let (nutritionOut, mealsPage, status) = try await (nutritionTask, mealsTask, statusTask)
             try Task.checkCancellation()
+            guard generation == currentGeneration else { throw CancellationError() }
             activeMemberID = status.member
             people = status.members.map { NutritionPersonOption(id: $0.id, name: $0.name) }
             dayMealRows = mealsPage.items
             ensureValidScope()
-            targets = [:]
+            targets = targets.filter { id, _ in people.contains { $0.id == id } }
             return nutritionOut
         }
-        guard loaded, !Task.isCancelled else { return }
+        guard loaded, generation == currentGeneration, !Task.isCancelled else { return }
         if let start = DiaryWeekMath.weekStart(for: targetDay) {
+            var failedTargets = false
             for person in people.sorted(by: { $0.id == activePersonID && $1.id != activePersonID }) {
-                let response = try? await client.diaryWeek(
-                    .init(ledgerPartyId: person.id, from: PlainDate(rawValue: start)))
-                guard generation == currentGeneration, !Task.isCancelled else { return }
-                if let response, person.id == activePersonID {
-                    applyWeek(
-                        start: start, personID: person.id, days: response.days.map(Self.weekDay(from:)))
-                } else if response == nil && person.id == activePersonID {
-                    applyWeekFailure(
-                        start: start, personID: person.id,
-                        message: "Couldn’t load this week. Pull to refresh.")
+                do {
+                    let response = try await client.diaryWeek(
+                        .init(ledgerPartyId: person.id, from: PlainDate(rawValue: start)))
+                    guard generation == currentGeneration, !Task.isCancelled else { return }
+                    if person.id == activePersonID {
+                        applyWeek(
+                            start: start, personID: person.id, days: response.days.map(Self.weekDay(from:)))
+                    }
+                    let dayTargets = response.days.first { $0.date.rawValue == targetDay }?.targets
+                    targets[person.id] = dayTargets.map(NutritionBudgetTarget.init)
+                } catch {
+                    guard generation == currentGeneration, !Task.isCancelled, !error.isCancellation
+                    else { return }
+                    failedTargets = true
+                    Diagnostics.report(error, context: "nutrition.diary.week")
+                    if person.id == activePersonID {
+                        applyWeekFailure(start: start, personID: person.id, message: error.userMessage)
+                    }
                 }
-                guard let t = response?.days.first(where: { $0.date.rawValue == targetDay })?.targets
-                else { continue }
-                targets[person.id] = NutritionBudgetTarget(t)
             }
+            targetError = failedTargets ? "Couldn’t refresh all nutrition targets." : nil
         }
         await loadFoodMarks()
 
@@ -595,6 +613,7 @@ final class NutritionDiaryModel {
 
     func savePreparationPortions(
         mealRecipeID: String,
+        expectedRevision: String,
         targetSlot: DiaryMealSlot,
         targetMealID: String? = nil,
         actualYieldGrams: Int? = nil,
@@ -644,7 +663,8 @@ final class NutritionDiaryModel {
         }
 
         var body: [String: JSONValue] = [
-            "mealRecipeId": .string(mealRecipeID)
+            "mealRecipeId": .string(mealRecipeID),
+            "expectedRevision": .string(expectedRevision),
         ]
         let operation: String
         if let slotType {
@@ -751,9 +771,17 @@ final class NutritionDiaryModel {
 
     /// Fetches meals on an arbitrary date so Repeat Day can preview them before copying.
     func previewMeals(on targetDay: String) async throws -> [EntityRow] {
-        try await client.list(
-            EntityCatalog[.meal], page: 1, pageSize: 20, sort: "date",
-            filters: EntityFilterState(["from": [targetDay], "to": [targetDay]])
-        ).items
+        let filters = EntityFilterState(["from": [targetDay], "to": [targetDay]])
+        var page = 1
+        var meals: [EntityRow] = []
+        var seen: Set<String> = []
+        while true {
+            try Task.checkCancellation()
+            let result = try await client.list(
+                EntityCatalog[.meal], page: page, pageSize: 20, sort: "date", filters: filters)
+            meals.append(contentsOf: result.items.filter { seen.insert($0.id).inserted })
+            guard result.meta.hasNextPage else { return meals }
+            page += 1
+        }
     }
 }

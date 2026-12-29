@@ -36,6 +36,7 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 
 import {
   admitRunNotice,
+  admitShipmentMilestoneAlerts,
   RUN_QUESTIONS_KEY_PREFIX,
   SHIPMENT_MILESTONE_KEY_PREFIX,
 } from "./admission";
@@ -587,6 +588,69 @@ it("respects known purchaser over Shop/Gmail evidence and routes no-scan vs unkn
     ["Synthetic no-scan link box"],
   );
   expect(await unsettled()).toBe(0);
+});
+
+it("admits the later carrier scan when the earlier one was refreshed last", async () => {
+  const { buyer } = await household();
+  const parcel = await insertFieldsFixture(ctx.db, "shipment", {
+    name: "Synthetic timed scans",
+    purpose: "incoming",
+  });
+  const evidence = await addShopEvidence(parcel.id, buyer, true);
+  const db = getDb(ctx.db);
+  const now = new Date("2026-12-01T23:00:00Z");
+  const source = {
+    shipmentId: evidence!.shipmentId,
+    sourceCaptureId: evidence!.sourceCaptureId,
+    sourceKey: evidence!.sourceKey,
+    sourcePackageId: evidence!.sourcePackageId,
+    firstSeenAt: new Date("2026-12-01T21:30:00Z"),
+  };
+  const [delivered] = await db
+    .insert(shipmentObservation)
+    .values([
+      {
+        ...source,
+        occurrenceKey: "synthetic-delivered",
+        fingerprint: "synthetic-delivered",
+        lastSeenAt: new Date("2026-12-01T22:00:00Z"),
+        event: {
+          ...evidence!.event,
+          kind: "delivered",
+          time: { kind: "instant", value: "2026-12-01T21:00:00Z" },
+        },
+      },
+      {
+        ...source,
+        occurrenceKey: "synthetic-out-for-delivery",
+        fingerprint: "synthetic-out-for-delivery",
+        lastSeenAt: now,
+        event: {
+          ...evidence!.event,
+          kind: "out_for_delivery",
+          time: { kind: "instant", value: "2026-12-01T16:00:00Z" },
+        },
+      },
+    ])
+    .returning({ id: shipmentObservation.id });
+
+  expect(await admitShipmentMilestoneAlerts(ctx.db, [parcel.id], now)).toBe(
+    true,
+  );
+  const queued = await db
+    .select({
+      observation: deviceAlertDelivery.auditId,
+      key: deviceAlertDelivery.creationKey,
+    })
+    .from(deviceAlertDelivery);
+  expect(queued.length).toBeGreaterThan(0);
+  expect(
+    queued.every(
+      ({ observation, key }) =>
+        observation === delivered?.id &&
+        key === `${SHIPMENT_MILESTONE_KEY_PREFIX}${parcel.id}:delivered`,
+    ),
+  ).toBe(true);
 });
 
 it("handles shared evidence, unlinked milestones, run-fallback milestones, and unknown milestone regressions", async () => {

@@ -136,7 +136,11 @@ export function FinancialTransactionFormFields({
     enabled: debouncedMerchant.trim() !== "",
   });
   const suggested =
-    merchant.trim() !== "" && inferenceQuery.data?.status === "suggested"
+    merchant === debouncedMerchant &&
+    merchant.trim() !== "" &&
+    inferenceQuery.isSuccess &&
+    !inferenceQuery.isPlaceholderData &&
+    inferenceQuery.data.status === "suggested"
       ? inferenceQuery.data.candidates[0]
       : null;
   const scopedVendorId =

@@ -317,7 +317,12 @@ async function resolveCookbookRepoint(
     updates.cookbookId === null
       ? null
       : await resolveOrThrow(tx, "cookbook", updates.cookbookId);
-  if (cookbookId === existingRecipe.cookbookId) return undefined;
+  const replacesStandaloneBookSource =
+    cookbookId === null &&
+    existingRecipe.sourceType === "Book" &&
+    Boolean(updates.meta?.url);
+  if (cookbookId === existingRecipe.cookbookId && !replacesStandaloneBookSource)
+    return undefined;
   const name = updates.name || existingRecipe.name;
   if (cookbookId !== null) {
     const [holder] = await tx
@@ -347,6 +352,8 @@ async function resolveCookbookRepoint(
       sourceType: "Book",
       sourceData: null,
       cookbookId,
+      cookbookSourceRecipeId: null,
+      cookbookExtractionRevision: null,
     });
   }
   const [holder] = await tx
@@ -368,7 +375,11 @@ async function resolveCookbookRepoint(
     );
   }
   return recipeSourceToColumns(
-    webProvenance(updates.meta?.url ?? existingRecipe.sourceUrl),
+    webProvenance(
+      updates.meta?.url === undefined
+        ? existingRecipe.sourceUrl
+        : updates.meta.url,
+    ),
   );
 }
 
@@ -410,23 +421,23 @@ export async function updateRecipeBasicProperties(
       updates.defaultSubstituteIngredientId,
     );
 
-  // A url edit re-derives Website provenance; without one the existing
-  // sourceType is preserved (a manual edit must not clobber Book, whose
-  // book identity lives outside `sourceUrl`).
-  const sourceType = updates.meta?.url
-    ? webProvenance(updates.meta.url).sourceType
-    : existingRecipe.sourceType || "Other";
-  const sourceUrl =
-    updates.meta?.url !== undefined
-      ? updates.meta.url
-      : existingRecipe.sourceUrl;
-
   const cookbookRepoint = await resolveCookbookRepoint(
     tx,
     recipeId,
     updates,
     existingRecipe,
   );
+
+  const keepsBook =
+    cookbookRepoint === undefined &&
+    (existingRecipe.sourceType === "Book" ||
+      existingRecipe.cookbookId !== null);
+  if (keepsBook && updates.meta?.url) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      "Remove this recipe from its cookbook to set a website source.",
+    );
+  }
 
   const updateData: {
     name?: string;
@@ -447,8 +458,16 @@ export async function updateRecipeBasicProperties(
     updateData.name = updates.name;
   }
   if (updates.meta !== undefined) {
-    updateData.sourceType = sourceType;
-    updateData.sourceUrl = sourceUrl;
+    if (
+      updates.meta?.url !== undefined &&
+      !keepsBook &&
+      cookbookRepoint === undefined
+    ) {
+      Object.assign(
+        updateData,
+        recipeSourceToColumns(webProvenance(updates.meta.url)),
+      );
+    }
     // `meta` is edited as a whole object, so the times/equipment/page columns
     // are rewritten from it wholesale — omitting a time in the submitted meta
     // means "no longer set", exactly like clearing the url.
@@ -478,6 +497,7 @@ export async function updateRecipeBasicProperties(
   // After the `meta` branch: an explicit cookbook move owns the provenance.
   if (cookbookRepoint !== undefined) Object.assign(updateData, cookbookRepoint);
 
+  if (Object.keys(updateData).length === 0) return {};
   await tx
     .update(recipe)
     .set(updateData)
@@ -580,6 +600,19 @@ async function updateSectionIngredients(
   >,
   existingIngredients: Array<typeof recipeSectionIngredient.$inferSelect>,
 ): Promise<void> {
+  const liveLineIds = new Set(
+    existingIngredients
+      .filter((line) => line.deletedAt === null)
+      .map((line) => line.id),
+  );
+  for (const { id } of ingredientUpdates) {
+    if (id && !liveLineIds.delete(id)) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Line ${id} is repeated or does not belong to section ${sectionId}`,
+      );
+    }
+  }
   const processedIngredients = await processIngredients(tx, ingredientUpdates);
 
   const newIngredients: Array<{
@@ -647,7 +680,13 @@ async function updateSectionIngredients(
             retainedFraction: processedIngredient.retainedFraction,
             sortOrder: i,
           })
-          .where(eq(recipeSectionIngredient.id, ingredientUpdate.id)),
+          .where(
+            and(
+              eq(recipeSectionIngredient.id, ingredientUpdate.id),
+              eq(recipeSectionIngredient.recipeSectionId, sectionId),
+              notDeleted(recipeSectionIngredient),
+            ),
+          ),
       );
       if (processedIngredient.options !== undefined) {
         optionReplacements.push({

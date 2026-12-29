@@ -127,6 +127,23 @@ struct NeedsYouQuestionWireTests {
         #expect(question.clusterLabel(for: keep) == "Different from the compared purchase")
     }
 
+    @Test func namesDoNotReplaceOtherTokensOrIdentifierPrefixes() throws {
+        let question = try Self.decode(
+            """
+            {"kind":"duplicate_or_conflict","id":"NYQ-0005","prompt":"Same?",\(Self.common(urgency: "missing_fact")),
+             "secondaryRef":null,
+             "candidateRefs":[{"entity":"purchase","id":"PUR-0001"}, {"entity":"purchase","id":"PUR-0002"}],
+             "actions":[{"id":"match","kind":"merge_same","label":"PUR-0001 and PUR-0002 and PUR-00010","standing":false}]}
+            """)
+        let names = ["PUR-0001": "PUR-0002 Supplies", "PUR-0002": "Other Store"]
+        let action = try #require(question.actions.first)
+        #expect(
+            question.label(for: action) { names[$0.id] } == "PUR-0002 Supplies and Other Store and PUR-00010")
+        #expect(
+            question.clusterLabel(for: action)
+                == "the compared purchase and the compared purchase and PUR-00010")
+    }
+
     @Test func aSelectionStandsUntilTheQuestionOrItsAnswersChange() throws {
         func question(prompt: String = "What kind is this?", count: Int = 3, action: String = "transfer")
             throws -> NeedsYouQuestionWire

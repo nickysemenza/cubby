@@ -152,7 +152,9 @@ function SpendingControlBar({
   attributionFilters: PlotSeriesRequest["filters"];
 }) {
   const { storedFrom, dateTo, isAllTime } = analyticsWindow;
-  const hasCustomFilters = Boolean(parentCode || attributionFilters);
+  const hasCustomFilters = Boolean(
+    parentCode || attributionFilters || search.split === "party",
+  );
   const exploreSearch = useMemo(
     () =>
       buildExploreSearch({
@@ -883,6 +885,29 @@ function useSpendingWorkbenchQueries({
   };
 }
 
+type SpendingChartQuery = Pick<
+  ReturnType<typeof useSpendingWorkbenchQueries>["heroQuery"],
+  "data" | "error" | "isLoading"
+>;
+
+function spendingHeroChart(
+  splitMode: SpendingSearch["split"],
+  categories: SpendingChartQuery,
+  people: SpendingChartQuery,
+) {
+  return splitMode === "party"
+    ? {
+        data: people.data ?? categories.data,
+        error: people.error ?? categories.error,
+        isLoading: people.isLoading && !people.data,
+      }
+    : {
+        data: categories.data,
+        error: categories.error,
+        isLoading: categories.isLoading && !categories.data,
+      };
+}
+
 export function SpendingWorkbench({
   search,
   onSearchChange,
@@ -1319,18 +1344,11 @@ export function SpendingWorkbench({
     />
   );
 
-  const heroChartData =
-    splitMode === "party"
-      ? (partySplitQuery.data ?? heroQuery.data)
-      : heroQuery.data;
-  const heroChartError =
-    splitMode === "party"
-      ? (partySplitQuery.error ?? heroQuery.error)
-      : heroQuery.error;
-  const heroChartLoading =
-    splitMode === "party"
-      ? partySplitQuery.isLoading && !partySplitQuery.data
-      : heroQuery.isLoading && !heroQuery.data;
+  const {
+    data: heroChartData,
+    error: heroChartError,
+    isLoading: heroChartLoading,
+  } = spendingHeroChart(splitMode, heroQuery, partySplitQuery);
 
   const inspectorScopeLabel = [search.parentLabel, attributionLabel]
     .filter(Boolean)
@@ -1527,7 +1545,7 @@ export function SpendingWorkbench({
                   }
                 />
                 <AttributionMatrixWithSlice
-                  scopeKey={`vendor:${dateFrom}:${dateTo}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
+                  scopeKey={`vendor:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
                   requestFilters={scopeFilters}
                   scopeLabel={attributionLabel}
                   title={`Vendor × ${role === "funder" ? "Funder" : "Attribution"} matrix`}
@@ -1569,7 +1587,7 @@ export function SpendingWorkbench({
                   }
                 />
                 <AttributionMatrixWithSlice
-                  scopeKey={`project:${dateFrom}:${dateTo}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
+                  scopeKey={`project:${dateFrom}:${dateTo}:${parentCode ?? ""}:${role}:${selectedParties.join(",")}:${effectiveHouseholdSplit}`}
                   requestFilters={scopeFilters}
                   scopeLabel={attributionLabel}
                   title={`Project × ${role === "funder" ? "Funder" : "Attribution"} matrix`}

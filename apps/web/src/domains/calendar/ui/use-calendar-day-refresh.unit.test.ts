@@ -66,6 +66,31 @@ it("keeps the last good window under today's key while offline, then re-reads it
   client.clear();
 });
 
+it("uses the most recent rolled answer and preserves a newer destination", async () => {
+  const client = new QueryClient();
+  const key = (rollForwardTo: string) =>
+    calendar.range.queryKey({ ...week, rollForwardTo });
+  const times = (day: string) => Date.parse(`${day}T20:00:00Z`);
+  client.setQueryData(key("2026-12-09"), read("2026-12-09"), {
+    updatedAt: times("2026-12-09"),
+  });
+  const latest = read("2026-12-10");
+  client.setQueryData(key("2026-12-10"), latest, {
+    updatedAt: times("2026-12-10"),
+  });
+
+  await refreshCalendarDay(client, "2026-12-11");
+  expect(client.getQueryData(key("2026-12-11"))).toEqual(latest);
+
+  const fresh = read("2026-12-11");
+  client.setQueryData(key("2026-12-11"), fresh, {
+    updatedAt: times("2026-12-11"),
+  });
+  await refreshCalendarDay(client, "2026-12-11");
+  expect(client.getQueryData(key("2026-12-11"))).toEqual(fresh);
+  client.clear();
+});
+
 it("re-reads a window without today once per day", async () => {
   vi.useFakeTimers({ now: new Date("2026-12-10T20:00:00Z") });
   const client = new QueryClient();

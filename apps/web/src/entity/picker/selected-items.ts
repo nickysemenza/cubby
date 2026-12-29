@@ -8,7 +8,10 @@ import { entityDetailFor } from "~/entity/entity-detail";
 import { entityMetadataQueryOptions } from "~/entity/metadata";
 import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
 
-import { buildPickerDetailItem } from "./combobox-builders";
+import {
+  buildPickerDetailItem,
+  pickerDetailUsesMetadata,
+} from "./combobox-builders";
 
 /**
  * A roster row can stand for the selection only when it is the record's own
@@ -49,9 +52,11 @@ export function useSelectedPickerItems(
   const unresolved = entity
     ? [...new Set(ids)].filter((id) => !isComplete(byId.get(id), id, entity))
     : [];
+  const needsMetadata =
+    entity !== undefined && pickerDetailUsesMetadata(entity);
   const metadata = useQuery({
     ...entityMetadataQueryOptions(entity ?? "product"),
-    enabled: entity !== undefined && unresolved.length > 0,
+    enabled: needsMetadata && unresolved.length > 0,
   });
   const results = useQueries({
     queries: entity
@@ -75,22 +80,26 @@ export function useSelectedPickerItems(
         presentation: held?.presentation,
       };
     }
-    if (metadata.data && result?.data !== undefined) {
+    if ((!needsMetadata || metadata.data) && result?.data !== undefined) {
       const built = buildPickerDetailItem(queryClient, entity, result.data);
       return held?.presentation
         ? { ...built, presentation: held.presentation }
         : built;
     }
     const heldName = held && held.name !== held.id ? held : null;
-    if (result?.error) {
-      return (
-        heldName ?? {
-          id,
-          unavailable: true,
-          name: `Couldn't load ${entityLabel(entity).toLowerCase()}`,
-          detail: result.error.message,
-        }
-      );
+    const error = result?.error ?? (needsMetadata ? metadata.error : null);
+    if (error) {
+      return {
+        ...heldName,
+        id,
+        unavailable: true,
+        pending: false,
+        name:
+          heldName?.name ??
+          `Couldn't load ${entityLabel(entity).toLowerCase()}`,
+        detail: error.message,
+        presentation: held?.presentation,
+      };
     }
     return heldName ?? { id, name: "", pending: true };
   });

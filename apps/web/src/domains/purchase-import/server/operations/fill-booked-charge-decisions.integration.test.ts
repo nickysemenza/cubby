@@ -179,7 +179,7 @@ describe("an order mail whose charge is already booked", () => {
   );
 
   it.each([null, 40])(
-    "takes a refund that prints only its sum, after an order of %s",
+    "books a total-only refund or holds it against an existing itemization (prior spend: %s)",
     async (bought) => {
       const w = await world();
       if (bought) {
@@ -197,14 +197,16 @@ describe("an order mail whose charge is already booked", () => {
         },
         text: "Workshop kit\nRefund total -$10.00",
       });
-      const before = (await w.books()).expenses.map(({ id }) => id);
-      await refund.send();
-      const added = (await w.books()).expenses.filter(
-        ({ id }) => !before.includes(id),
-      );
-      expect(added.map(({ cost }) => cost ?? 0n).every((c) => c <= 0n)).toBe(
-        true,
-      );
+      const before = await w.books();
+      const result = await refund.send();
+      const after = await w.books();
+      expect(result).toMatchObject({
+        outcome: bought ? "conflict" : "created",
+      });
+      const actualExpenses = bought
+        ? after.expenses
+        : after.expenses.flatMap(({ cost }) => (cost === null ? [] : [cost]));
+      expect(actualExpenses).toEqual(bought ? before.expenses : [-1_000n]);
     },
   );
 

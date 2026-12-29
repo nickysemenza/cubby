@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { plainDate } from "./base-entity";
 import { dateTime } from "./codec";
-import { ledgerPartyShortcode } from "./identifiers";
+import { ledgerPartyShortcode, sha256HexSchema } from "./identifiers";
 
 /**
  * Adaptive nutrition coaching, per-member goals, day completeness reviews,
@@ -884,6 +884,7 @@ export const coachingCheckInPreviewOutSchema = z
   .object({
     memberId: ledgerPartyShortcode,
     checkInDate: plainDate,
+    previewFingerprint: sha256HexSchema.optional(),
     existingDecision: coachingCheckInOutSchema.nullable(),
     liveProposal: checkInProposalSnapshotSchema,
     /**
@@ -1203,6 +1204,7 @@ export const decideCoachingCheckInInputSchema = z
   .object({
     memberId: ledgerPartyShortcode.optional(),
     checkInDate: plainDate,
+    expectedPreviewFingerprint: sha256HexSchema.optional(),
     decision: z.enum(["accept", "edit", "skip"]),
     editedTargetKcal: z
       .number()

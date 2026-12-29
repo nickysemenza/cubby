@@ -483,46 +483,58 @@ describe("purchase agent host work serialization", () => {
   });
 });
 
-it("releases a finished page when the queue caller never returns", async () => {
-  const runId = crypto.randomUUID();
-  const stub = env.PURCHASE_IMPORT_RUN.getByName(
-    importRunAgentIdentity(runId, "purchase_repair"),
-  );
-  const claim = (token: string) => ({
-    mode: "run_actor" as const,
-    runId,
-    token,
-    generation: "synthetic",
-    workClass: "immediate" as const,
-    sendBefore: Date.now() + 60_000,
-  });
-  await runInDurableObject(stub, async (instance) => {
-    const gate = env.CRON_GATE.getByName("household");
-    const acquire = (token: string) =>
-      gate.acquireSlot("coordinator", runId, token, {
-        leaseMs: 180_000,
-        maxSlots: 2,
-      });
-    expect((await acquire("first")).acquired).toBe(true);
-    const page = Promise.withResolvers<{ state: "idle" }>();
-    // SAFETY: Hold a synthetic page open without a database or provider.
-    (instance as unknown as { workPage: () => Promise<unknown> }).workPage =
-      () => page.promise;
-    const first = instance.work(claim("first"));
-    expect(await instance.work(claim("first"))).toEqual({ state: "busy" });
-    expect(await acquire("next")).toMatchObject({
-      acquired: false,
-      reason: "already_held",
+it.each([false, true])(
+  "releases the page slot when the queue caller never returns (rejected: %s)",
+  async (rejected) => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "purchase_repair"),
+    );
+    const claim = (token: string) => ({
+      mode: "run_actor" as const,
+      runId,
+      token,
+      generation: "synthetic",
+      workClass: "immediate" as const,
+      sendBefore: Date.now() + 60_000,
     });
-    page.resolve({ state: "idle" });
-    await first;
-    expect((await acquire("next")).acquired).toBe(true);
-    // A late queue cleanup must leave the successor's lease intact.
-    expect(await gate.releaseSlot("coordinator", runId, "first")).toBe(false);
-    expect((await acquire("third")).acquired).toBe(false);
-    await gate.releaseSlot("coordinator", runId, "next");
-  });
-});
+    await runInDurableObject(stub, async (instance) => {
+      const gate = env.CRON_GATE.getByName("household");
+      const acquire = (token: string) =>
+        gate.acquireSlot("coordinator", runId, token, {
+          leaseMs: 180_000,
+          maxSlots: 2,
+        });
+      expect((await acquire("first")).acquired).toBe(true);
+      const page = Promise.withResolvers<{ state: "idle" }>();
+      // SAFETY: Hold a synthetic page open without a database or provider.
+      (instance as unknown as { workPage: () => Promise<unknown> }).workPage =
+        () => page.promise;
+      const first = instance.work(claim("first"));
+      expect(await instance.work(claim("first"))).toEqual({ state: "busy" });
+      expect(await acquire("next")).toMatchObject({
+        acquired: false,
+        reason: "already_held",
+      });
+      const finished = Promise.allSettled([first]);
+      if (rejected) page.reject(new Error("Synthetic page failure"));
+      else page.resolve({ state: "idle" });
+      const [settlement] = await finished;
+      const pageFailure = {
+        status: "rejected",
+        reason: expect.objectContaining({ message: "Synthetic page failure" }),
+      };
+      expect(settlement).toMatchObject(
+        rejected ? pageFailure : { status: "fulfilled" },
+      );
+      expect((await acquire("next")).acquired).toBe(true);
+      // A late queue cleanup must leave the successor's lease intact.
+      expect(await gate.releaseSlot("coordinator", runId, "first")).toBe(false);
+      expect((await acquire("third")).acquired).toBe(false);
+      await gate.releaseSlot("coordinator", runId, "next");
+    });
+  },
+);
 
 describe("coordinator idle settlement", () => {
   const GENERATION = "synthetic-generation";
@@ -1330,6 +1342,56 @@ describe("coordinator idle settlement", () => {
       expect(await pendingSignals()).toBe(0);
     });
   });
+
+  it.each([400, 200])(
+    "delivers a same-key replacement after the old signal returns %i",
+    async (status) => {
+      const runId = crypto.randomUUID();
+      const stub = env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+      await runInDurableObject(stub, async (instance, state) => {
+        const original = {
+          signalKind: "member_intervention",
+          taskId: "7",
+          key: "synthetic-replaced",
+          value: { approved: false },
+        };
+        const replacement = { ...original, value: { approved: true } };
+        const suffix = repairSignalKey(
+          "member_intervention",
+          original.key,
+          original.taskId,
+        );
+        const pending = "cubby_pending_signal:" + suffix;
+        const delivered = "cubby_delivered_signal:" + suffix;
+        const payloads: unknown[] = [];
+        await mountTestSettlementHost(state, instance, {
+          runId,
+          operationId: "synthetic-replaced-signal",
+          reconcileSettledRun: vi
+            .fn()
+            .mockResolvedValue({ reconciled: true, status: "completed" }),
+          pending: () => false,
+          onAgentFetch: async (request) => {
+            payloads.push(await request.json());
+            if (payloads.length === 1) {
+              await state.storage.put(pending, JSON.stringify(replacement));
+              return Response.json({ result: "invalid" }, { status });
+            }
+            expect(await state.storage.get(delivered)).toBeUndefined();
+            return Response.json({ result: "delivered" });
+          },
+        });
+        await state.storage.put(pending, JSON.stringify(original));
+        await instance.work(claim("claim-replaced-signal"));
+        expect(payloads).toEqual([original, replacement]);
+        expect(await state.storage.get(pending)).toBeUndefined();
+        expect(await state.storage.get(delivered)).toBe(true);
+        await state.storage.deleteAlarm();
+      });
+    },
+  );
 
   it("preserves the recovery alarm when a buffered signal remains after the callback drain loop", async () => {
     const runId = crypto.randomUUID();

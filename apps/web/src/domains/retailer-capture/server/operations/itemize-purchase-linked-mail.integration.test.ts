@@ -1213,6 +1213,15 @@ describe("itemizing from a mail that its purchase's one charge vouches for", () 
       ]);
     });
 
+    it("keeps an over-budget non-ASCII mail unusable with a matching attached invoice", async () => {
+      const { result, reads } = await invoice(
+        { text: `${BODY}\n${"説明 ".repeat(20_000)}` },
+        printed,
+      );
+      expect(outcome(result)[0]).toBe("source_unusable");
+      expect(reads).toEqual([]);
+    });
+
     it("knows a name whose cell runs into the next", async () => {
       const { result } = await invoice({ text: BODY }, async () => ({
         markdown: `Order # ${ORDER} February 3, 2026\nDescription PricePine mugQty 2\n$12.00Oak trayQty 1\n$8.00Total $20.00`,

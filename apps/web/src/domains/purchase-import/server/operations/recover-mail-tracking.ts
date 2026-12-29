@@ -55,7 +55,9 @@ async function reprocessCarrierFeeds(
   return {
     matched: rows.length,
     applied,
-    remaining: Math.max(total - rows.length, 0),
+    remaining: rows.length
+      ? (await carrierFeedEmailPage(db, input)).total
+      : total,
     parcels,
   };
 }

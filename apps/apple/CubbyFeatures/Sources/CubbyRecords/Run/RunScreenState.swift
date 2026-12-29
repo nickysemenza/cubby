@@ -19,7 +19,11 @@ final class RunScreenState {
     private(set) var activeRunID: String
     var session: RunConsoleSession
     var reportBatches = ReportBatchStore()
-    var batch: ReportBatchModel?
+    var batch: ReportBatchModel? {
+        didSet {
+            if let batch, batch.id != activeRunID { self.batch = nil }
+        }
+    }
     var detail: EntityRow?
     /// Why the last detail read failed; what it read before stays on screen.
     private(set) var detailError: String?
@@ -97,15 +101,15 @@ final class RunScreenState {
     /// Reads the lightweight Run row. A failed read keeps the old one and says why.
     func refreshDetail(_ load: () async throws -> EntityRow?) async {
         let sentAt = ContinuousClock.now
-        let requested = activeRunID
+        let requestedSession = session
         do {
             let row = try await load()
             try Task.checkCancellation()
-            if let row, requested == activeRunID { receive(row, sentAt: sentAt) }
+            if let row, session === requestedSession { receive(row, sentAt: sentAt) }
         } catch  where Task.isCancelled || error.isCancellation {
         } catch {
             Diagnostics.report(error, context: "run.console.detail")
-            if requested == activeRunID { detailError = error.userMessage }
+            if session === requestedSession { detailError = error.userMessage }
         }
     }
 
@@ -173,11 +177,11 @@ final class RunScreenState {
     ) async {
         guard let batch else { return }
         let state = RunCommandState(batch)
-        let runID = activeRunID
+        let requestedSession = session
         if session.snapshot?.purpose == .photoInventory {
             await refreshPhoto()
         }
-        guard !Task.isCancelled, runID == activeRunID else { return }
+        guard !Task.isCancelled, session === requestedSession, self.batch === batch else { return }
         // The first poll has nothing to compare with: the row it follows was read earlier, so a live
         // Run may have moved since, and a finished one has only if its status says so.
         let moved =
@@ -185,7 +189,7 @@ final class RunScreenState {
             ?? (batch.live || state.status != detail?.raw["status"]?.stringValue)
         let readAt = detailReadAt
         if moved { await refreshRowOnly() }
-        guard runID == activeRunID else { return }
+        guard !Task.isCancelled, session === requestedSession, self.batch === batch else { return }
         // A failed read leaves the state unseen, so the next poll asks again.
         if !moved || detailReadAt != readAt {
             seenCommandState = state
@@ -197,11 +201,18 @@ final class RunScreenState {
 
     private func finishIfEnded(_ refreshFinished: () async -> Void) async {
         let active = isActive
-        defer { wasActive = active }
-        if wasActive, !active {
-            wasActive = false
-            await refreshFinished()
+        let ended = wasActive && !active
+        wasActive = active
+        if ended { await refreshFinished() }
+    }
+
+    /// The button may be from a prior render or a prior visit to this Run.
+    func canExecute(_ command: RunCommand, from requestedSession: RunConsoleSession) -> Bool {
+        guard session === requestedSession, busyCommandID == nil, let row = composedRow() else {
+            return false
         }
+        return !RunCommandRunner.shouldCloseConfirmation(
+            confirming: command, available: RunCommand.decodeList(from: row.raw))
     }
 
     /// Closes an open confirmation once its command is gone or was offered against another state.

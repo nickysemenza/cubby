@@ -8,6 +8,7 @@ import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { type ReactNode, useRef, useState } from "react";
+import { toast } from "sonner";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -201,7 +202,11 @@ export function RankingArena({
   const busy = record.isPending || undo.isPending;
   const stale = judgedAt !== null && judgedAt === query.dataUpdatedAt;
   const canJudge =
-    match !== null && !busy && !stale && !query.isPlaceholderData;
+    query.isSuccess &&
+    match !== null &&
+    !busy &&
+    !stale &&
+    !query.isPlaceholderData;
 
   const judge = (outcome: RankingOutcome) => {
     if (!match || !canJudge) return;
@@ -224,7 +229,19 @@ export function RankingArena({
         onSuccess: (comparison) => {
           setAttempt(null);
           setJudgedAt(readAt);
-          if (outcome === "skip")
+          const sameOrder =
+            comparison.targetAId === match.targetA.id &&
+            comparison.targetBId === match.targetB.id;
+          const storedOutcome = sameOrder
+            ? comparison.outcome
+            : comparison.outcome === "a"
+              ? "b"
+              : comparison.outcome === "b"
+                ? "a"
+                : comparison.outcome;
+          if (storedOutcome !== outcome)
+            toast.info("Your earlier choice was saved. Use Undo to change it.");
+          if (storedOutcome === "skip")
             setSkipped((current) =>
               [
                 ...current,
@@ -284,7 +301,7 @@ export function RankingArena({
         return true;
       }
       const outcome = HOTKEY_OUTCOME[key];
-      if (!outcome || !match || savedId) return false;
+      if (!outcome || !canJudge || savedId) return false;
       judge(outcome);
       return true;
     },

@@ -57,7 +57,9 @@ import {
   clipDirectMedia,
   clipRunScope,
   clipTab,
+  passiveClipMarkerKey,
   readBundle,
+  readBundleDocument,
   usableConnection,
   type ClipResult,
   type ClipTargets,
@@ -121,6 +123,7 @@ import {
   sameConnection,
   upsertActiveRun,
   writeConnection,
+  type ActiveRun,
   type CachedConfig,
   type Connection,
   type ExtensionState,
@@ -149,8 +152,16 @@ const MAX_PASSIVE_SENT = 200;
 const MENU_SAVE_PAGE = "cubby-save-page";
 const MENU_SAVE_IMAGE = "cubby-save-image";
 const MENU_SAVE_PDF = "cubby-save-pdf";
+const MENU_RETRY_RECEIPT = "cubby-retry-unconfirmed-receipt";
+const RETRY_RECEIPT_TITLE = "Retry unconfirmed Cubby receipt";
+const UNCONFIRMED_RECEIPT = `Check Runs and Purchases in Cubby. If the receipt was not saved, right-click and choose “${RETRY_RECEIPT_TITLE}”.`;
 const MENUS: chrome.contextMenus.CreateProperties[] = [
   { id: MENU_SAVE_PAGE, title: "Save page to Cubby", contexts: ["page"] },
+  {
+    id: MENU_RETRY_RECEIPT,
+    title: RETRY_RECEIPT_TITLE,
+    contexts: ["page"],
+  },
   { id: MENU_SAVE_IMAGE, title: "Save image to Cubby", contexts: ["image"] },
   {
     id: MENU_SAVE_PDF,
@@ -215,21 +226,26 @@ async function ensureCaptureAlarms() {
 }
 
 async function startup() {
-  await runnerReady;
+  await ensureRunnerReady();
   setupContextMenus();
-  await reinjectBridgeIntoCubbyTabs();
-  const state = await readState();
-  if (!isQuietHoursNow(state.config?.config.quietHours))
-    await refreshConfig({ waitForCommands: UPDATER_ENABLED });
-  connectNativeHost();
-  void syncCommandDoorbell().catch(() => {});
-  void checkAndMaybeActivateUpdate(isUpdaterBusy).catch(() => {});
+  try {
+    await reinjectBridgeIntoCubbyTabs();
+    const state = await readState();
+    if (!isQuietHoursNow(state.config?.config.quietHours))
+      await refreshConfig({ waitForCommands: UPDATER_ENABLED });
+  } finally {
+    connectNativeHost();
+    void syncCommandDoorbell().catch(() => {});
+    await checkAndMaybeActivateUpdate(isUpdaterBusy).catch((error: unknown) =>
+      console.warn("Capture update check failed.", error),
+    );
+  }
 }
 
 async function refreshConfig({
   waitForCommands = false,
 } = {}): Promise<boolean> {
-  await runnerReady;
+  await ensureRunnerReady();
   const connection =
     (await readState()).connection ?? (await ensureDefaultConnection());
   if (!connection || connection.refusedAt) return false;
@@ -250,22 +266,51 @@ async function refreshConfig({
   return true;
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  void startup().catch(() => {});
-});
-chrome.runtime.onStartup.addListener(() => {
-  void startup().catch(() => {});
-});
 // Every worker start, not only install and browser start.
-const runnerReady = prepareStorage().then(recoverInterruptedWork);
-void ensureCaptureAlarms().catch(() => {});
+let runnerReady: Promise<void> | undefined;
+function ensureRunnerReady() {
+  return (runnerReady ??= prepareStorage()
+    .catch((error: unknown) => {
+      console.warn("Couldn’t prepare Capture storage.", error);
+      throw error;
+    })
+    .then(async () => {
+      try {
+        await recoverInterruptedWork();
+      } catch (error) {
+        console.warn("Couldn’t recover interrupted Capture work.", error);
+        throw error;
+      }
+    })
+    .catch((error: unknown) => {
+      runnerReady = undefined;
+      throw error;
+    }));
+}
+
+function setupCaptureAlarms() {
+  void ensureCaptureAlarms().catch((error: unknown) =>
+    console.warn("Couldn’t set up Capture alarms.", error),
+  );
+}
+
+function startCapture() {
+  setupCaptureAlarms();
+  void startup().catch((error: unknown) =>
+    console.warn("Capture startup failed.", error),
+  );
+}
+
+chrome.runtime.onInstalled.addListener(startCapture);
+chrome.runtime.onStartup.addListener(startCapture);
+setupCaptureAlarms();
 
 // The default toolbar badge survives closing Capture. A tab's own saved or
 // suggested item takes priority until the tab clears its badge.
 let badgeRevision = 0;
 async function refreshCarrierBadge() {
   const revision = ++badgeRevision;
-  await runnerReady;
+  await ensureRunnerReady();
   const state = await readState();
   const { config } = state;
   const grantId = isActiveGrant(state, null) && config?.config.grant.id;
@@ -316,7 +361,7 @@ if (BROWSER_TARGET === "chrome") {
   }
 }
 
-void runnerReady
+void ensureRunnerReady()
   .then(() => {
     connectNativeHost();
     return syncCommandDoorbell();
@@ -328,7 +373,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     const state = await readState();
     if (alarm.name === CONFIG_ALARM) {
       // A host update can interrupt the port without restarting this worker.
-      await runnerReady;
+      await ensureRunnerReady();
       connectNativeHost();
     }
     // Honor Cubby's server-defined quiet hours on background alarm ticks so
@@ -349,7 +394,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       }
     }
     if (alarm.name === TASKS_ALARM) {
-      await runnerReady;
+      await ensureRunnerReady();
       void syncCommandDoorbell().catch(() => {});
       followWaits();
       try {
@@ -375,7 +420,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
         await retryDeferredUpdate(isUpdaterBusy);
       }
     }
-  })().catch(() => {});
+  })().catch((error: unknown) =>
+    console.warn("Capture alarm failed.", alarm.name, error),
+  );
 });
 
 async function applyClipTabBadge(
@@ -384,7 +431,7 @@ async function applyClipTabBadge(
   alreadyKnown = false,
 ) {
   if (!outcome.ok) {
-    await applyTabBadge(tabId, "problem");
+    await applyTabBadge(tabId, "problem", outcome.message);
   } else if (isPendingOrderClip(outcome.response)) {
     if (!alreadyKnown)
       await applyTabBadge(tabId, "clear", "Cubby is working on this order");
@@ -397,11 +444,41 @@ async function passiveRunBlocksRetry(
   connection: Connection,
   grantId: string,
   fingerprint: string,
+  tabId: number,
+  retryUnconfirmed: boolean,
 ): Promise<boolean> {
-  const existingRun = (await readSession()).activeRuns.find(
+  const marker = passiveClipMarkerKey(grantId, fingerprint);
+  const saved = (await chrome.storage.local.get(marker))[marker] as
+    | ActiveRun
+    | number
+    | null
+    | undefined;
+  if (retryUnconfirmed && saved !== null) return true;
+  if (typeof saved === "number") {
+    if (Date.now() - saved < PASSIVE_DEDUPE_MS) return true;
+    await chrome.storage.local.remove(marker);
+    return false;
+  }
+  const { activeRuns } = await readSession();
+  const sessionRun = activeRuns.find(
     (run) => !run.terminal && run.passiveFingerprint === fingerprint,
   );
+  if (retryUnconfirmed && !sessionRun) return false;
+  const existingRun = saved ?? sessionRun;
+  if (!existingRun && saved === null) {
+    await applyTabBadge(tabId, "problem", UNCONFIRMED_RECEIPT);
+    return true;
+  }
   if (!existingRun) return false;
+  if (
+    saved &&
+    !activeRuns.some((run) => run.runShortcode === saved.runShortcode)
+  )
+    await upsertActiveRun(saved, grantId);
+  // A session write may have succeeded when the local copy failed. Repair it
+  // while we still have the Run, before relying on it for another retry decision.
+  if (saved === null && !retryUnconfirmed)
+    await chrome.storage.local.set({ [marker]: existingRun });
   const statusRes = await readRun(
     connection,
     existingRun.runShortcode,
@@ -409,17 +486,30 @@ async function passiveRunBlocksRetry(
   );
   if (!statusRes) return true;
   if (statusRes.ok) {
-    if (statusRes.body.status === "running") return true;
+    if (statusRes.body.status === "running") {
+      if (retryUnconfirmed)
+        await chrome.storage.local.set({ [marker]: existingRun });
+      return true;
+    }
+    if (statusRes.body.status === "completed") {
+      await chrome.storage.local.set({ [marker]: Date.now() });
+    }
     await finishActiveRun(
       existingRun.runShortcode,
       statusRes.body.status,
       grantId,
     );
-    return statusRes.body.status === "completed";
+    if (statusRes.body.status === "completed") return true;
+    if (!retryUnconfirmed) await chrome.storage.local.remove(marker);
+    return false;
   }
   if (statusRes.status === 404) {
+    // A missing Run does not establish whether it saved the receipt.
+    await chrome.storage.local.set({ [marker]: null });
     await markActiveRunTerminal(existingRun.runShortcode, grantId);
-    return false;
+    if (retryUnconfirmed) return false;
+    await applyTabBadge(tabId, "problem", UNCONFIRMED_RECEIPT);
+    return true;
   }
   return true;
 }
@@ -428,6 +518,14 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
   const tabId = tab?.id;
   if (tabId === undefined || tab?.incognito || isUpdateActivating()) return;
   const { menuItemId, srcUrl, linkUrl } = info;
+  if (menuItemId === MENU_RETRY_RECEIPT) {
+    const url = info.pageUrl ?? tab?.url;
+    if (url)
+      void onPageSettled(tabId, url, true).catch((error: unknown) => {
+        console.warn("Capture couldn’t retry the unconfirmed receipt.", error);
+      });
+    return;
+  }
   void manualRead(tabId, async (read) => {
     let outcome: ClipResult;
     if (menuItemId === MENU_SAVE_PAGE)
@@ -440,6 +538,7 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
     else if (menuItemId === MENU_SAVE_IMAGE && srcUrl)
       outcome = await clipDirectMedia({
         tabId,
+        pageUrl: info.pageUrl ?? tab?.url,
         mediaUrl: srcUrl,
         mediaKind: "image",
         read,
@@ -447,13 +546,17 @@ chrome.contextMenus?.onClicked?.addListener((info, tab) => {
     else if (menuItemId === MENU_SAVE_PDF && linkUrl)
       outcome = await clipDirectMedia({
         tabId,
+        pageUrl: info.pageUrl ?? tab?.url,
         mediaUrl: linkUrl,
         mediaKind: "pdf",
         read,
       });
     else return;
     await applyClipTabBadge(tabId, outcome);
-  }).catch(() => {});
+  }).catch(async (error: unknown) => {
+    console.warn("Capture couldn’t save from the context menu.", error);
+    await applyTabBadge(tabId, "problem");
+  });
 });
 
 /**
@@ -545,7 +648,7 @@ async function claimFingerprint(fingerprint: string) {
 }
 
 async function recordFingerprint(fingerprint: string, grantId: string) {
-  await recordPassiveFingerprint(
+  return recordPassiveFingerprint(
     fingerprint,
     grantId,
     PASSIVE_DEDUPE_MS,
@@ -632,8 +735,9 @@ async function passiveStillValid(
 async function onPageSettled(
   tabId: number,
   expectedUrl?: string,
+  retryUnconfirmed = false,
 ): Promise<{ url: string; domSignature?: string } | null> {
-  await runnerReady;
+  await ensureRunnerReady();
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   const url = tab?.url;
   if (!url || tab.incognito || tab.status !== "complete" || tab.pendingUrl)
@@ -696,50 +800,111 @@ async function onPageSettled(
       : null;
   }
 
+  await captureSettledReceipt({
+    tabId,
+    url,
+    expectedOrderId: decision.orderId,
+    isKnown,
+    retryUnconfirmed,
+  });
+  return null;
+}
+
+async function captureSettledReceipt({
+  tabId,
+  url,
+  expectedOrderId,
+  isKnown,
+  retryUnconfirmed,
+}: {
+  tabId: number;
+  url: string;
+  expectedOrderId: string;
+  isKnown: boolean;
+  retryUnconfirmed: boolean;
+}): Promise<void> {
   // Confirmed qualifying receipt locally: now ask Cubby whether this browser is
   // still enabled, before a full evidence read or staging any media.
   const connection = await usableConnection({ force: true });
-  if (!connection || onCubby(url, connection.origin)) return null;
+  if (!connection || onCubby(url, connection.origin)) return;
   const binding = await passiveBinding(connection);
-  if (!binding) return null;
-  if (!passiveAllowed(await readState(), url)) return null;
+  if (!binding) return;
+  if (!passiveAllowed(await readState(), url)) return;
 
   const bundle = await readBundle(tabId, "evidence").catch(() => null);
-  if (!bundle) return null;
+  if (!bundle) return;
   const inspection = await inspectBundle(bundle);
   if (
     inspection.passiveDecision.action !== "capture" ||
     !inspection.orderId ||
-    !showsOrder(inspection, decision.orderId)
+    !showsOrder(inspection, expectedOrderId)
   ) {
-    return null;
+    return;
   }
 
   const fingerprint = await receiptFingerprint(bundle, inspection);
-  if (!fingerprint || !(await claimFingerprint(fingerprint))) return null;
+  if (!fingerprint || !(await claimFingerprint(fingerprint))) return;
   const orderId = inspection.orderId;
   try {
-    if (await passiveRunBlocksRetry(connection, binding.grantId, fingerprint))
-      return null;
+    if (
+      await passiveRunBlocksRetry(
+        connection,
+        binding.grantId,
+        fingerprint,
+        tabId,
+        retryUnconfirmed,
+      )
+    )
+      return;
     const now = await chrome.tabs.get(tabId).catch(() => null);
-    if (now?.url !== url) return null;
+    if (now?.url !== url) return;
+    if (retryUnconfirmed) {
+      const decision = await chrome.scripting
+        .executeScript({
+          target: { tabId },
+          func: () =>
+            globalThis.confirm(
+              "Retry this receipt only if you checked Runs and Purchases in Cubby and confirmed it was not saved and no Run is still working on it. Retry now?",
+            ),
+        })
+        .catch(() => null);
+      if (decision?.[0]?.result !== true) {
+        await applyTabBadge(tabId, "problem", UNCONFIRMED_RECEIPT);
+        return;
+      }
+    }
     const result = await clipBundle(connection, tabId, bundle, {
       destination: "order",
       intent: "save",
       trigger: "passive",
+      retryUnconfirmedPassive: retryUnconfirmed,
       connection,
       expectedGrantId: binding.grantId,
       expectedHost: hostOf(url),
       expectedOrderId: orderId,
       stillValid: () => passiveStillValid(binding, tabId, url, orderId),
     });
-    if (result.ok && !isPendingOrderClip(result.response))
-      await recordFingerprint(fingerprint, binding.grantId);
-    await applyClipTabBadge(tabId, result, isKnown);
+    const marker = passiveClipMarkerKey(binding.grantId, fingerprint);
+    if (
+      result.ok &&
+      !isPendingOrderClip(result.response) &&
+      (await recordFingerprint(fingerprint, binding.grantId))
+    ) {
+      if (retryUnconfirmed)
+        await chrome.storage.local.set({ [marker]: Date.now() });
+      else await chrome.storage.local.remove(marker);
+    }
+    if (
+      (!result.ok || result.bookkeepingWarning) &&
+      (await chrome.storage.local.get(marker))[marker] === null
+    ) {
+      await applyTabBadge(tabId, "problem", UNCONFIRMED_RECEIPT);
+    } else {
+      await applyClipTabBadge(tabId, result, isKnown);
+    }
   } finally {
     passiveInFlight.delete(fingerprint);
   }
-  return null;
 }
 
 const settling = new Map<number, ReturnType<typeof setTimeout>>();
@@ -1269,9 +1434,23 @@ async function fillFromPages(
   action: Extract<QuickActionRequest, { action: "fill_charges" }>,
   expectedGrantId?: string,
 ): Promise<PopupResult<QuickActionResponse>> {
-  const turn = async (press: boolean) => {
+  const turn = async (
+    {
+      documentId,
+      url,
+      bundle,
+    }: NonNullable<Awaited<ReturnType<typeof readBundleDocument>>>,
+    press: boolean,
+  ) => {
+    if (read.stopped) return "lost";
+    const timeOrigin = documentId ? null : bundle.documentTimeOrigin;
+    if (timeOrigin === undefined) return "lost";
     const [injected] = await chrome.scripting
-      .executeScript({ target: { tabId }, func: turnPage, args: [press] })
+      .executeScript({
+        target: { tabId, ...(documentId && { documentIds: [documentId] }) },
+        func: turnPage,
+        args: [press, url, timeOrigin],
+      })
       .catch(() => []);
     return injected?.result ?? "lost";
   };
@@ -1300,16 +1479,21 @@ async function fillFromPages(
   );
   try {
     for (;;) {
-      const bundle = await readBundle(tabId).catch(() => null);
-      if (!read.stopped && bundle?.pageUrl !== action.url)
-        return await stop(bundle ? "address" : "lost");
-      action.tables.push(...(bundle?.tables ?? []));
-      const done = await send({ hasNext: (await turn(false)) === "found" });
+      const document = await readBundleDocument(tabId, {
+        bindAddress: true,
+      }).catch(() => null);
+      if (read.stopped) return { ok: false, message: READ_STOPPED };
+      if (!document || document.bundle.pageUrl !== action.url)
+        return await stop(document ? "address" : "lost");
+      action.tables.push(...document.bundle.tables);
+      const done = await send({
+        hasNext: (await turn(document, false)) === "found",
+      });
       if (!done.ok || !done.result.next) return done;
       if (read.stopped) return { ok: false, message: READ_STOPPED };
       action.after = done.result.next;
       tellStep(tabId, "read", action.after.page);
-      const turned = await turn(true);
+      const turned = await turn(document, true);
       if (turned !== "turned")
         return await stop(turned === "found" ? "lost" : turned);
     }
@@ -1544,7 +1728,7 @@ async function handle(
     case "waiting-site":
       return waitingSite(request.except);
     case "check-now":
-      await runnerReady;
+      await ensureRunnerReady();
       return request.grantId ? runAgentCommands(1, request) : null;
     case "sync-config":
       return refreshConfig();

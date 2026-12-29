@@ -641,7 +641,10 @@ export async function retryKernelWork(
   target: z.infer<typeof workRetryTarget>,
   _actor: ActorContext,
 ): Promise<{ retried: boolean }> {
-  if (target.type !== "pass" || !target.kind.startsWith(PROVIDER_KIND)) {
+  if (
+    target.type !== "pass" ||
+    target.kind !== `${PROVIDER_KIND}${target.key}`
+  ) {
     return { retried: false };
   }
   const stub = getCronGateStub();

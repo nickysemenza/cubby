@@ -105,14 +105,18 @@ export function printsSameLines(
       const count = line.quantity || 1;
       // A measure is booked in the title only if both readings gave its unit.
       const titles = [title, bookedLineTitle(line)].map(foldTitle);
-      const at = items.findIndex(
-        (item) =>
-          titles.includes(foldTitle(item.title)) &&
-          amount !== null &&
-          item.amount !== null &&
-          centsOf(amount) === centsOf(item.amount) &&
-          (item.quantity ?? count) === count,
+      const matches = (item: RecordedLine) =>
+        titles.includes(foldTitle(item.title)) &&
+        amount !== null &&
+        item.amount !== null &&
+        centsOf(amount) === centsOf(item.amount);
+      const exact = items.findIndex(
+        (item) => item.quantity === count && matches(item),
       );
+      const at =
+        exact >= 0
+          ? exact
+          : items.findIndex((item) => item.quantity === null && matches(item));
       return at >= 0 && items.splice(at, 1).length === 1;
     })
   );

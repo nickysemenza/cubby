@@ -8,7 +8,7 @@ import {
   purchaseShortcode,
 } from "@cubby/schemas/identifiers";
 import type { SettlementAllocationDraft } from "@cubby/schemas/purchase";
-import { cents, dollars } from "@cubby/schemas/values/money";
+import { cents, dollars, moneyToMinor } from "@cubby/schemas/values/money";
 
 import { formatCurrency } from "~/lib/number-format";
 
@@ -124,18 +124,21 @@ export function checkSettlementAllocationDraft(
       return;
     }
     const purchaseId = code.data;
-    const amount = Number(row.amount);
-    const amountCents = cents(amount);
-    if (
-      !row.amount.trim() ||
-      !Number.isSafeInteger(amountCents) ||
-      amountCents === 0
-    ) {
-      refuse(`${rowLabel(index)}: enter a non-zero amount.`);
+    const amount = row.amount.trim();
+    if (amount && !/^[+-]?(?:\d+(?:\.\d{0,2})?|\.\d{1,2})$/u.test(amount)) {
+      refuse(`${rowLabel(index)}: enter a decimal amount in whole cents.`);
       return;
     }
-    if (Math.abs(amount * 100 - amountCents) > 0.000001) {
-      refuse(`${rowLabel(index)}: amounts are whole cents.`);
+    let amountCents: number;
+    try {
+      amountCents = Number(moneyToMinor(Number(amount)));
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      refuse(`${rowLabel(index)}: enter an amount within the supported range.`);
+      return;
+    }
+    if (amountCents === 0) {
+      refuse(`${rowLabel(index)}: enter a non-zero amount.`);
       return;
     }
     if (

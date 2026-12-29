@@ -32,6 +32,8 @@ type DialogRequestFor<
   O extends "create" | "update",
 > = Omit<EntityEditRequest<E, O>, "surface"> & {
   intent: TypedEntityEditIntent<E, O>;
+  /** Project initial values from the baseline the editor actually opens. */
+  recordSeed?: (record: EntityEditRecord) => EntityEditValueBag;
 };
 
 type SupportedEntityEditDialogRequest = {
@@ -116,7 +118,16 @@ export function EntityEditDialog<E extends EditableEntity>(
         )
       }
     >
-      <OpenEntityEditDialog {...props} />
+      <OpenEntityEditDialog
+        key={JSON.stringify([
+          props.request.entity,
+          props.request.operation,
+          props.request.record?.id,
+          props.request.intent,
+          props.request.fieldScope,
+        ])}
+        {...props}
+      />
     </Suspense>
   );
 }
@@ -215,11 +226,18 @@ function EntityEditDialogBaseline<E extends EditableEntity>(
     if (
       !baseline &&
       query.isSuccess &&
+      !query.isPlaceholderData &&
       query.fetchStatus === "idle" &&
       query.data
     )
       setBaseline(baselineSchema.parse(query.data));
-  }, [baseline, query.isSuccess, query.fetchStatus, query.data]);
+  }, [
+    baseline,
+    query.isSuccess,
+    query.isPlaceholderData,
+    query.fetchStatus,
+    query.data,
+  ]);
   if (baseline)
     return <DeferredEntityEditDialogContent {...props} baseline={baseline} />;
   const body = query.error ? (

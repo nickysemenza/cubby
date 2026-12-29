@@ -902,9 +902,10 @@ function FinancialsMode({
   model: ScheduleModel | null;
   analytics: ExpenseAnalyticsOut | undefined;
 }) {
-  const [axis, setAxis] = useState<BreakdownAxis>(
+  const [selectedAxis, setAxis] = useState<BreakdownAxis>(
     model && model.subProjects.length > 0 ? "phase" : "costType",
   );
+  const axis = model ? selectedAxis : "costType";
   const [basis, setBasis] = useState<SpendBasis>("actual");
   const [highlighted, setHighlighted] = useState<string | null>(null);
   const segments = useMemo(() => {
@@ -992,7 +993,9 @@ function FinancialsMode({
             value={axis}
             onChange={setAxis}
             options={[
-              { value: "phase", label: "By phase" },
+              ...(model
+                ? [{ value: "phase" as const, label: "By phase" }]
+                : []),
               { value: "costType", label: "By cost type" },
             ]}
           />
@@ -1327,14 +1330,17 @@ export const ProjectReportSlot: DetailSlotComponent<"project"> = ({
         vendors={
           paid.isError ? (
             <QueryError query={paid} title="vendor spend" />
-          ) : paid.data && paid.data.byVendor.length > 0 ? (
+          ) : paid.data &&
+            (paid.data.byVendor.length > 0 || paid.data.summary.net !== 0) ? (
             <VendorRows analytics={paid.data} />
           ) : null
         }
         funding={
           contribution.isError ? (
             <QueryError query={contribution} title="household funding" />
-          ) : contribution.data && contribution.data.funders.length > 0 ? (
+          ) : contribution.data &&
+            (contribution.data.funders.length > 0 ||
+              contribution.data.unattributedInitialFunding > 0) ? (
             <FundedSplit data={contribution.data} />
           ) : null
         }

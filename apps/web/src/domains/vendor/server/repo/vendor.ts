@@ -115,6 +115,7 @@ import { actualExpense } from "~/server/db/computed/expense-aggregate-sql";
 import { externalSource } from "~/server/db/external-identifier-tables";
 import {
   getDb,
+  runAfterCommit,
   databaseForTransaction,
   isTransaction,
   unwrapDb,
@@ -1156,48 +1157,48 @@ export const updateVendor = defineMutationWriter({
   ) => {
     const id = await resolveOrThrow(db, "vendor", shortcode);
 
-    const defaultSpendingCategoryId =
-      data.defaultSpendingCategoryId === undefined
-        ? undefined
-        : data.defaultSpendingCategoryId === null
-          ? null
-          : await resolveOrThrow(
-              db,
-              "spendingCategory",
-              data.defaultSpendingCategoryId,
-            );
-    await assertAssignableSpendingCategory(db, defaultSpendingCategoryId);
-    let reclassifies = false;
-    if (
-      data.spendingProfile !== undefined ||
-      defaultSpendingCategoryId !== undefined
-    ) {
-      const [current] = await getDb(db)
-        .select({
-          profile: vendor.spendingProfile,
-          target: vendor.defaultSpendingCategoryId,
-        })
-        .from(vendor)
-        .where(and(eq(vendor.id, id), notDeleted(vendor)))
-        .limit(1);
-      if (!current) throw new Error("Vendor not found");
+    await withMoneyLockTransaction(db, async (tx) => {
+      const defaultSpendingCategoryId =
+        data.defaultSpendingCategoryId === undefined
+          ? undefined
+          : data.defaultSpendingCategoryId === null
+            ? null
+            : await resolveOrThrow(
+                tx,
+                "spendingCategory",
+                data.defaultSpendingCategoryId,
+              );
+      await assertAssignableSpendingCategory(tx, defaultSpendingCategoryId);
+      let reclassifies = false;
       if (
-        (data.spendingProfile ?? current.profile) !== current.profile ||
-        (defaultSpendingCategoryId === undefined
-          ? current.target
-          : defaultSpendingCategoryId) !== current.target
+        data.spendingProfile !== undefined ||
+        defaultSpendingCategoryId !== undefined
       ) {
-        const affected = await getDb(db).execute(
-          sql`SELECT 1 FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" WHERE ${notDeleted("e")} AND ${notDeleted("p")} AND p."vendorId"=${id}::uuid LIMIT 1`,
-          "objects",
-        );
-        if (affected.length) {
-          assertReviewedSpendingClassification(db, "vendor");
-          reclassifies = true;
+        const [current] = await tx
+          .select({
+            profile: vendor.spendingProfile,
+            target: vendor.defaultSpendingCategoryId,
+          })
+          .from(vendor)
+          .where(and(eq(vendor.id, id), notDeleted(vendor)))
+          .limit(1);
+        if (!current) throw new Error("Vendor not found");
+        if (
+          (data.spendingProfile ?? current.profile) !== current.profile ||
+          (defaultSpendingCategoryId === undefined
+            ? current.target
+            : defaultSpendingCategoryId) !== current.target
+        ) {
+          const affected = await tx.execute(
+            sql`SELECT 1 FROM "Expense" e JOIN "Purchase" p ON p.id=e."purchaseId" WHERE ${notDeleted("e")} AND ${notDeleted("p")} AND p."vendorId"=${id}::uuid LIMIT 1`,
+            "objects",
+          );
+          if (affected.length) {
+            assertReviewedSpendingClassification(tx, "vendor");
+            reclassifies = true;
+          }
         }
       }
-    }
-    await withMoneyLockTransaction(db, async (tx) => {
       const senderBefore =
         data.orderEmailSenders === undefined
           ? undefined
@@ -1281,64 +1282,57 @@ export const replaceVendorLogo = async (
     image: Omit<typeof image.$inferInsert, "id" | "status" | "shortcode">;
   },
   actor: ActorContext,
-): Promise<{
-  output: RawVendorOut;
-  entityId: VendorId;
-  detachedImageKeys: string[];
-}> => {
-  const { entityId, detachedImageKeys } = await withTransaction(
-    db,
-    async (tx) => {
-      const entityId = await resolveOrThrow(tx, "vendor", input.id);
-      const [before] = await tx
-        .select({ website: vendor.website })
-        .from(vendor)
-        .where(and(eq(vendor.id, entityId), notDeleted(vendor)))
-        .for("update");
-      if (!before) {
-        throw createAppError(
-          "VENDOR_NOT_FOUND",
-          `Vendor not found: ${input.id}`,
-        );
-      }
-      if (before.website !== input.expectedWebsite) {
-        throw createAppError(
-          "VENDOR_STALE",
-          "Vendor website changed while its logo was being fetched. Try again.",
-        );
-      }
-
-      const created = await insertWithShortcode(tx, "image", {
-        ...input.image,
-        status: "UPLOADED",
-      });
-      const { previousImageId } = await replaceSingularAttachment(
-        tx,
-        entityId,
-        "logo",
-        created.id,
+  storage: {
+    onReadyToCommit: () => void;
+    deleteDetachedObjects: (keys: string[]) => Promise<void>;
+  },
+): Promise<VendorId> => {
+  return withTransaction(db, async (tx) => {
+    const entityId = await resolveOrThrow(tx, "vendor", input.id);
+    const [before] = await tx
+      .select({ website: vendor.website })
+      .from(vendor)
+      .where(and(eq(vendor.id, entityId), notDeleted(vendor)))
+      .for("update");
+    if (!before) {
+      throw createAppError("VENDOR_NOT_FOUND", `Vendor not found: ${input.id}`);
+    }
+    if (before.website !== input.expectedWebsite) {
+      throw createAppError(
+        "VENDOR_STALE",
+        "Vendor website changed while its logo was being fetched. Try again.",
       );
-      await logAuditEntry(tx, actor, {
-        entityKind: "vendor",
-        entityId,
-        action: "update",
-        changes: {
-          logoImageId: { from: previousImageId, to: created.shortcode },
-        },
-      });
+    }
 
-      const detachedImageKeys = previousImageId
-        ? (await reapUnreferencedImages(tx, [previousImageId])).deletedKeys
-        : [];
-      return { entityId, detachedImageKeys };
-    },
-  );
+    const created = await insertWithShortcode(tx, "image", {
+      ...input.image,
+      status: "UPLOADED",
+    });
+    const { previousImageId } = await replaceSingularAttachment(
+      tx,
+      entityId,
+      "logo",
+      created.id,
+    );
+    await logAuditEntry(tx, actor, {
+      entityKind: "vendor",
+      entityId,
+      action: "update",
+      changes: {
+        logoImageId: { from: previousImageId, to: created.shortcode },
+      },
+    });
 
-  return {
-    output: await readVendorById(db, entityId),
-    entityId,
-    detachedImageKeys,
-  };
+    const detachedImageKeys = previousImageId
+      ? (await reapUnreferencedImages(tx, [previousImageId])).deletedKeys
+      : [];
+    if (detachedImageKeys.length)
+      await runAfterCommit(tx, () =>
+        storage.deleteDetachedObjects(detachedImageKeys),
+      );
+    storage.onReadyToCommit();
+    return entityId;
+  });
 };
 
 type VendorMergePlan = {
@@ -1973,7 +1967,7 @@ export const mergeVendors = async (
         seen.add(key);
         return true;
       });
-      if (aliases.length !== keeperNamed.aliases.length) {
+      if (JSON.stringify(aliases) !== JSON.stringify(keeperNamed.aliases)) {
         await tx.update(vendor).set({ aliases }).where(eq(vendor.id, keepId));
         aliasChange = { from: keeperNamed.aliases, to: aliases };
       }

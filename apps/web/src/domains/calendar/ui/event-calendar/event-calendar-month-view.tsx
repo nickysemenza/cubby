@@ -28,11 +28,7 @@ import {
   useEventCalendarSettings,
   useEventCalendarWeek,
 } from "~/domains/calendar/ui/event-calendar/event-calendar-context";
-import {
-  useEventCalendarDrop,
-  wasRecentChipPress,
-  wasRecentDrag,
-} from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
+import { useEventCalendarDrop } from "~/domains/calendar/ui/event-calendar/event-calendar-dnd";
 import {
   EVENT_CALENDAR_GHOST,
   EventCalendarDropPlaceholder,
@@ -1029,7 +1025,7 @@ function EventCalendarMonthCell({
         outside && "bg-well",
       )}
       onClick={(e) => {
-        if (wasRecentDrag() || wasRecentChipPress()) return;
+        if (e.defaultPrevented) return;
         if (dayCell) dayCell.onClick(e);
         else settings.onSlotClick?.({ date: day, allDay: true, period }, e);
       }}

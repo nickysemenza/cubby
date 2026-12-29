@@ -235,10 +235,7 @@ describe("a charge beside an order without a total", () => {
           },
         },
       ],
-    }).then(
-      ({ committed }) => committed.items[0]!.outcome,
-      (error: Error) => error.message,
-    );
+    }).then(({ committed }) => committed.items[0]!.outcome);
   };
 
   /** Purchases whose source review the member can open from the work queue. */
@@ -1254,8 +1251,11 @@ describe("a charge beside an order without a total", () => {
       await openGroupedDuplicateSettlementReview(ctx.db, order.id);
       const [refreshedCard] = await openQuestions();
       expect(refreshedCard!.id).toBe(initialCard!.id);
+      const initialReviewKey =
+        initialCard!.metadata?.duplicateSettlementReviewKey;
+      expect(initialReviewKey).toMatch(/\S/u);
       expect(refreshedCard!.metadata?.duplicateSettlementReviewKey).toBe(
-        initialCard!.metadata?.duplicateSettlementReviewKey,
+        initialReviewKey,
       );
       expect(refreshedCard!.actions).toHaveLength(3);
 
@@ -1806,6 +1806,24 @@ describe("a charge beside an order without a total", () => {
       // into the itemized order; the bank purchase stays live with its expense.
       expect(dupReSettled?.purchaseId).toBe(dupInitialSettled?.purchaseId);
       expect(await liveExpenseCents(ctx.db, dupBank.id)).toEqual([3300]);
+      const q = getDb(ctx.db);
+      const [liveBank] = await q
+        .select({ id: purchase.id })
+        .from(purchase)
+        .where(and(eq(purchase.id, dupBank.id), notDeleted(purchase)));
+      expect(liveBank?.id).toBe(dupBank.id);
+      const [beneficiary] = await q
+        .select({ weight: expenseAttribution.weight })
+        .from(expenseAttribution)
+        .where(
+          and(
+            eq(expenseAttribution.expenseId, dupBankExpense!.id),
+            eq(expenseAttribution.ledgerPartyId, w.party.id),
+            eq(expenseAttribution.role, "beneficiary"),
+            notDeleted(expenseAttribution),
+          ),
+        );
+      expect(beneficiary?.weight).toBe(1);
     });
 
     it.each<
@@ -2187,9 +2205,10 @@ describe("a charge beside an order without a total", () => {
         orders.push(order);
       }
       const broken = orders.map(({ id }) => id).toSorted()[2]!;
+      // The rehearsed identity decision sorts the order and donor UUIDs.
       await getDb(ctx.db).execute(
         sql.raw(`ALTER TABLE "Decision" ADD CONSTRAINT synthetic_failure
-          CHECK (subject <> 'purchase:${broken}') NOT VALID`),
+          CHECK (subject <> 'purchase:${broken}' AND other <> 'purchase:${broken}') NOT VALID`),
       );
       let cursor: Parameters<typeof discoverPurchases>[1] = {
         phase: "finance_duplicates",
@@ -2479,7 +2498,9 @@ describe("a charge beside an order without a total", () => {
     const order = await w.order("SYNTH-OPEN-1");
     const paid = await w.charge();
     await w.reconcile(paid);
-    expect(await printLater(w, 42, true, "EUR")).toContain("ask the member");
+    await expect(printLater(w, 42, true, "EUR")).rejects.toThrow(
+      "ask the member",
+    );
     expect(await liveExpenseCents(ctx.db, order.id)).toEqual([4200]);
   });
 

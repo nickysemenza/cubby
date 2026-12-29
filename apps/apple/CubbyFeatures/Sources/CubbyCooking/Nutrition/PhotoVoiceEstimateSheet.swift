@@ -42,7 +42,9 @@ struct PhotoVoiceEstimateSheet: View {
     @State private var spokenText = ""
 
     // Shared review & correction items
-    @State private var isEstimating = false
+    @State private var acceptsCapture = false
+    @State private var estimateID: UUID?
+    private var isEstimating: Bool { estimateID != nil }
     @State private var items: [EditableFoodEstimateItem] = []
     @State private var estimateNote: String?
     @State private var isSaving = false
@@ -72,15 +74,12 @@ struct PhotoVoiceEstimateSheet: View {
         items.filter { $0.included && $0.isValid }
     }
 
+    private var hasInvalidNumbers: Bool { items.contains { $0.included && $0.hasInvalidNumbers } }
+
     /// Every included item, keeping a figure left blank as missing rather than zero.
     private var selectedPortion: MacroRollup {
         includedValidItems.reduce(into: MacroRollup()) { total, item in
-            let nutrients = [
-                "kcal": item.calories, "protein": item.protein, "carbs": item.carbs, "fat": item.fat,
-                "fiber": item.fiber,
-            ]
-            total =
-                total + MacroRollup(manual: nutrients.compactMapValues { $0 }, isEstimate: true)
+            total = total + MacroRollup(manual: item.nutrientsDictionary, isEstimate: true)
         }
     }
 
@@ -143,8 +142,14 @@ struct PhotoVoiceEstimateSheet: View {
                 }
 
                 reviewAndCorrectionSection
+                    .disabled(isEstimating || isSaving)
 
-                if !previewImpacts.isEmpty {
+                if hasInvalidNumbers {
+                    NutritionWarningLine(
+                        message: "Enter nonnegative nutrient values and a positive quantity with a unit.")
+                }
+
+                if !hasInvalidNumbers, !previewImpacts.isEmpty {
                     Section {
                         BothBudgetsImpactCard(impacts: previewImpacts)
                     }
@@ -157,6 +162,8 @@ struct PhotoVoiceEstimateSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
+                        acceptsCapture = false
+                        estimateID = nil
                         voiceController.stop()
                         dismiss()
                     }
@@ -165,7 +172,9 @@ struct PhotoVoiceEstimateSheet: View {
                     Button("Save \(includedValidItems.count)") {
                         Task { await saveAll() }
                     }
-                    .disabled(includedValidItems.isEmpty || isSaving || selectedPersonID.isEmpty)
+                    .disabled(
+                        includedValidItems.isEmpty || hasInvalidNumbers || isEstimating || isSaving
+                            || selectedPersonID.isEmpty)
                 }
             }
             .sheet(item: $picking) { request in AppHooks.photoPicker(request.mode) }
@@ -174,7 +183,14 @@ struct PhotoVoiceEstimateSheet: View {
                     spokenText = next
                 }
             }
+            .onChange(of: mode) {
+                estimateID = nil
+                voiceController.stop()
+            }
+            .onAppear { acceptsCapture = true }
             .onDisappear {
+                acceptsCapture = false
+                estimateID = nil
                 voiceController.stop()
             }
         }
@@ -233,7 +249,10 @@ struct PhotoVoiceEstimateSheet: View {
                     icon: voiceController.isRecording ? .stop : .activity,
                     role: voiceController.isRecording ? .destructive : .secondary
                 ) {
-                    Task { await voiceController.toggleRecording() }
+                    Task {
+                        guard acceptsCapture, mode == .voice else { return }
+                        await voiceController.toggleRecording()
+                    }
                 }
                 if voiceController.isRecording {
                     StatusPill(text: "Listening", tone: .warning, symbol: .activity)
@@ -327,6 +346,7 @@ struct PhotoVoiceEstimateSheet: View {
                         compactMacroField("C (g)", text: $item.carbsText)
                         compactMacroField("F (g)", text: $item.fatText)
                     }
+                    compactMacroField("Fiber (g)", text: $item.fiberText)
                 }
                 .opacity(item.included ? 1 : 0.45)
                 .padding(.vertical, CubbyTokens.Space.xs)
@@ -366,40 +386,60 @@ struct PhotoVoiceEstimateSheet: View {
 
     // MARK: - Actions
 
-    private func loadPickedPhoto(_ item: PhotoSelectionItem) async {
+    private func beginEstimate(replacingInput: Bool = true) -> UUID {
+        let id = UUID()
+        estimateID = id
         errorMessage = nil
+        if replacingInput { items = [] }
+        estimateNote = nil
+        return id
+    }
+
+    private func loadPickedPhoto(_ item: PhotoSelectionItem) async {
+        guard acceptsCapture, mode == .photo, !isSaving else { return }
+        let id = beginEstimate()
+        selectedCGImage = nil
+        let hint = photoHint
+        defer { if estimateID == id { estimateID = nil } }
         do {
             let file = try await item.materialize()
             let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: file.url) }
                 .value
+            guard estimateID == id, mode == .photo else { return }
             guard let cgImage = FoodEstimateEngine.downscaleForVision(data) else {
                 errorMessage = "Could not decode the selected image."
                 return
             }
             selectedCGImage = cgImage
-            await estimateFromSelectedPhoto()
+            await estimatePhoto(cgImage, hint: hint, id: id)
         } catch {
-            // device-error-ok: the on-device model
+            guard estimateID == id, mode == .photo else { return }
+            // device-error-ok: selected photo materialization
             errorMessage = error.localizedDescription
         }
     }
 
     private func estimateFromSelectedPhoto() async {
-        guard let cgImage = selectedCGImage else { return }
-        errorMessage = nil
-        isEstimating = true
-        defer { isEstimating = false }
+        guard acceptsCapture, let cgImage = selectedCGImage, mode == .photo, !isSaving else { return }
+        let id = beginEstimate(replacingInput: false)
+        defer { if estimateID == id { estimateID = nil } }
+        await estimatePhoto(cgImage, hint: photoHint, id: id)
+    }
+
+    private func estimatePhoto(_ image: CGImage, hint: String, id: UUID) async {
         do {
-            let result = try await FoodEstimateEngine.estimateFromPhoto(cgImage, contextNote: photoHint)
+            let result = try await FoodEstimateEngine.estimateFromPhoto(image, contextNote: hint)
+            guard estimateID == id, mode == .photo else { return }
             items = result.items
             estimateNote = result.summaryNote ?? "Review each estimated food and tweak portions or macros."
         } catch {
+            guard estimateID == id, mode == .photo else { return }
             // device-error-ok: the on-device model
-            estimateNote = error.localizedDescription
+            errorMessage = error.localizedDescription
             if items.isEmpty {
                 items = [
                     EditableFoodEstimateItem(
-                        name: photoHint.isEmpty ? "Meal from photo" : photoHint,
+                        name: hint.isEmpty ? "Meal from photo" : hint,
                         amountValue: 1, amountUnit: "serving",
                         calories: nil, protein: nil, carbs: nil, fat: nil)
                 ]
@@ -408,17 +448,19 @@ struct PhotoVoiceEstimateSheet: View {
     }
 
     private func estimateFromSpokenText() async {
-        errorMessage = nil
-        isEstimating = true
-        defer { isEstimating = false }
+        guard acceptsCapture, mode == .voice, !isSaving else { return }
+        let id = beginEstimate()
+        defer { if estimateID == id { estimateID = nil } }
         let result = await FoodEstimateEngine.estimateFromDescription(spokenText)
+        guard estimateID == id, mode == .voice else { return }
         items = result.items
         estimateNote = result.summaryNote
     }
 
     private func saveAll() async {
         let toSave = includedValidItems
-        guard !toSave.isEmpty, !selectedPersonID.isEmpty else { return }
+        guard !toSave.isEmpty, !hasInvalidNumbers, !isEstimating, !isSaving, !selectedPersonID.isEmpty
+        else { return }
         errorMessage = nil
         isSaving = true
         defer { isSaving = false }
@@ -431,18 +473,22 @@ struct PhotoVoiceEstimateSheet: View {
                 ]
                 if logForBoth, let other = otherPerson {
                     let scaledAmount = item.parsedAmount.map {
-                        (
-                            value: max(0.01, ($0.value * secondPersonScale * 10).rounded() / 10),
-                            unit: $0.unit
-                        )
+                        let scaled = $0.value * secondPersonScale
+                        let rounded = scaled < Double(Int.max) ? (scaled * 10).rounded() / 10 : scaled
+                        return (value: max(0.01, rounded), unit: $0.unit)
                     }
                     assignments.append((other.id, scaledAmount, secondPersonScale))
                 }
                 for (personID, amount, scale) in assignments {
+                    let nutrients = item.nutrientsDictionary.mapValues { $0 * scale }
+                    guard nutrients.values.allSatisfy(\.isFinite), amount?.value.isFinite != false else {
+                        errorMessage = "Enter smaller portions or nutrient amounts before saving."
+                        return
+                    }
                     var entry: [String: JSONValue] = [
                         "ledgerPartyId": .string(personID),
                         "sourceKind": .string("manual"), "name": .string(name), "isEstimate": .bool(true),
-                        "nutrients": .object(item.nutrientsDictionary.mapValues { .number($0 * scale) }),
+                        "nutrients": .object(nutrients.mapValues { .number($0) }),
                     ]
                     if let amount {
                         entry["amount"] = .object([

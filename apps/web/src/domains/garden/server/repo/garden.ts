@@ -143,8 +143,14 @@ const validatePlantingSource = async (
         notDeleted(product),
       ),
     )
+    // A Product update checks dependent plantings after updating its row.
+    .for("share")
     .limit(1);
-  if (!source) return;
+  if (!source)
+    throw createAppError(
+      "REFERENCED_RECORD_MISSING",
+      "The selected planting source Product no longer exists.",
+    );
   if (
     !isPlantingSourceFeature(await getCategoryFeature(db, source.categoryId))
   ) {
@@ -571,6 +577,7 @@ export const updatePlanting = defineMutationWriter({
         .select()
         .from(planting)
         .where(and(eq(planting.id, id), notDeleted(planting)))
+        .for("update")
         .limit(1);
       if (!before) {
         throw createAppError(
@@ -600,13 +607,15 @@ export const updatePlanting = defineMutationWriter({
             ? await required(tx, data.taskId, "task")
             : null
           : undefined;
-      await validatePlantingSource(
-        tx,
-        plantId === undefined ? before.plantId : plantId,
-        sourceProductId === undefined
-          ? before.sourceProductId
-          : sourceProductId,
-      );
+      if (plantId !== undefined || sourceProductId !== undefined) {
+        await validatePlantingSource(
+          tx,
+          plantId === undefined ? before.plantId : plantId,
+          sourceProductId === undefined
+            ? before.sourceProductId
+            : sourceProductId,
+        );
+      }
       const values = buildPartialUpdateValues({
         plantId,
         sourceProductId,
@@ -692,6 +701,7 @@ export const updateGardenEntry = defineMutationWriter({
         .select()
         .from(gardenEntry)
         .where(and(eq(gardenEntry.id, id), notDeleted(gardenEntry)))
+        .for("update")
         .limit(1);
       if (!before) {
         throw createAppError(

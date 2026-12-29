@@ -53,15 +53,21 @@ package struct CubbyPhotoPicker: View {
 
     package var body: some View {
         content
-            .overlay(alignment: .bottom) {
-                if model.mode.attachTarget != nil, let message = model.message,
-                    !library.hasFullAccess || model.mode.commitsOnTap
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if let message = model.message,
+                    !library.hasFullAccess || model.mode.commitsOnTap || model.selection.isEmpty
+                        || cameraPreparation.pendingData != nil
                 {
-                    Text(message)
-                        .font(.callout)
-                        .padding(CubbyTokens.Space.md)
-                        .background(.regularMaterial, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
-                        .padding(CubbyTokens.Space.md)
+                    VStack(spacing: CubbyTokens.Space.sm) {
+                        Text(message)
+                            .font(.callout)
+                        if let data = cameraPreparation.pendingData {
+                            Button("Retry camera photo") { receiveCamera(data) }
+                                .disabled(model.isPreparing)
+                        }
+                    }
+                    .padding(CubbyTokens.Space.md)
+                    .background(.regularMaterial, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
                 }
             }
             .navigationTitle(title)
@@ -80,7 +86,8 @@ package struct CubbyPhotoPicker: View {
             .onDisappear {
                 // A record attach still resolving its destination must not hand off after the
                 // picker is gone.
-                if !model.mode.isLibrary { model.cancelPreparation() }
+                model.cancelPreparation()
+                cameraPreparation.pendingData = nil
                 if ownsLibrarySession { library.deactivate(session) }
                 ownsLibrarySession = false
                 model.actions.stop()
@@ -114,7 +121,7 @@ package struct CubbyPhotoPicker: View {
                 if !review.items.isEmpty {
                     Button(review.skipsPhotos ? "Add Remaining Photos" : "Continue") {
                         model.removeFromSelection(review.skippedIDs)
-                        model.run {
+                        model.run(context: "photos.picker.attach") {
                             await attach(review.items, target: review.target, title: review.title)
                         }
                     }
@@ -159,7 +166,7 @@ package struct CubbyPhotoPicker: View {
             PhotoAccessEmptyState(
                 onTakePhoto: PhotoCameraAccess.isAvailable ? { openCamera() } : nil,
                 onChooseFiles: { showsFiles = true },
-                onChoosePhotos: model.mode.attachTarget == nil ? nil : { showsSystemPhotos = true })
+                onChoosePhotos: model.mode.isLibrary ? nil : { showsSystemPhotos = true })
         }
     }
 
@@ -420,7 +427,7 @@ package struct CubbyPhotoPicker: View {
 
     /// Where chosen photos go, by mode. Camera and Files arrive here too.
     private func deliver(_ items: [PhotoSelectionItem]) async {
-        guard !items.isEmpty else { return }
+        guard !items.isEmpty, !Task.isCancelled else { return }
         switch model.mode {
         case .library:
             assignBatch = PhotoSelectionBatch(items: items, appModel: appModel)
@@ -428,6 +435,7 @@ package struct CubbyPhotoPicker: View {
             do {
                 let checked = try await PhotoAttachMatchCheck.check(
                     items, target: target, client: appModel.client, matches: matches)
+                try Task.checkCancellation()
                 let review = PhotoAttachReview(selections: checked, target: target, title: title)
                 if review.message.isEmpty {
                     await attach(review.items, target: target, title: title)
@@ -436,6 +444,7 @@ package struct CubbyPhotoPicker: View {
                 }
             } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled else { return }
                 model.message = error.userMessage
             }
         case .selectOnly(_, _, let onSelect):
@@ -520,43 +529,25 @@ package struct CubbyPhotoPicker: View {
     }
 
     private func receiveCamera(_ data: Data) {
-        model.run {
-            do {
-                let item = try await cameraPreparation.prepare(data)
-                await deliver([item])
-            } catch {
-                model.message = error.userMessage
-                Diagnostics.report(error, context: "photos.picker.camera")
-            }
+        model.run(context: "photos.picker.camera") {
+            let item = try await cameraPreparation.prepare(data)
+            await deliver([item])
         }
     }
 
     private func receiveSystemPhotos(_ chosen: [PhotosPickerItem]) {
-        model.run {
-            do {
-                await deliver(try await PhotoSystemPickerImport.selections(from: chosen))
-            } catch is CancellationError {
-            } catch {
-                model.message = error.userMessage
-            }
+        model.run(context: "photos.picker.system") {
+            await deliver(try await PhotoSystemPickerImport.selections(from: chosen))
         }
     }
 
     private func receiveFiles(_ urls: [URL]) {
         let urls = Array(urls.prefix(model.mode.limit))
         guard !urls.isEmpty else { return }
-        model.run {
-            do {
-                await deliver(try await PhotoFileImport.selections(from: urls))
-            } catch is CancellationError {
-            } catch {
-                model.message = error.userMessage
-                Diagnostics.report(error, context: "photos.picker.files")
-            }
+        model.run(context: "photos.picker.files") {
+            await deliver(try await PhotoFileImport.selections(from: urls))
         }
     }
-
-    // MARK: Presentations
 
     private var presentations: PhotoPickerPresentations {
         PhotoPickerPresentations(

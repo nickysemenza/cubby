@@ -171,7 +171,7 @@ export interface IngredientMergeCandidate {
 }
 
 /**
- * One batched SQL query for Stage 1 deterministic ingredient matching:
+ * Bounded SQL batches for Stage 1 deterministic ingredient matching:
  * returns live ingredients matching any requested name/canonical key
  * on exact lowercased `name`/`aliases` OR via English-stemmed FTS (so stored
  * plurals like "scallions" are fetched alongside exact matches for JS-side
@@ -186,35 +186,36 @@ export const findExactIngredientCandidatesBatch = async (
   ];
   if (uniqueNames.length === 0) return [];
 
-  const exactPredicate = nameOrAliasSql({
-    name: ingredient.name,
-    aliases: ingredient.aliases,
-    names: uniqueNames,
-  });
-
-  const stemmedTerms = uniqueNames.slice(0, 200);
-  const stemmedOrQuery = sql.join(
-    stemmedTerms.map((term) => sql`plainto_tsquery('english', ${term})`),
-    sql` || `,
-  );
-  const stemmedPredicate = sql`to_tsvector('english', ${ingredient.name}) @@ (${stemmedOrQuery})`;
-
-  const rows = await unwrapDb(db)
-    .select({
-      id: ingredient.id,
-      shortcode: ingredient.shortcode,
+  const matches = new Map<IngredientId, ExactIngredientMatch>();
+  for (let offset = 0; offset < uniqueNames.length; offset += 200) {
+    const terms = uniqueNames.slice(offset, offset + 200);
+    const exactPredicate = nameOrAliasSql({
       name: ingredient.name,
       aliases: ingredient.aliases,
-    })
-    .from(ingredient)
-    .where(and(notDeleted(ingredient), or(exactPredicate, stemmedPredicate)));
-
-  return rows.map((row) => ({
-    id: row.id,
-    shortcode: parseShortcodeFor("ingredient", row.shortcode),
-    name: row.name,
-    aliases: row.aliases,
-  }));
+      names: terms,
+    });
+    const stemmedOrQuery = sql.join(
+      terms.map((term) => sql`plainto_tsquery('english', ${term})`),
+      sql` || `,
+    );
+    const stemmedPredicate = sql`to_tsvector('english', ${ingredient.name}) @@ (${stemmedOrQuery})`;
+    const rows = await unwrapDb(db)
+      .select({
+        id: ingredient.id,
+        shortcode: ingredient.shortcode,
+        name: ingredient.name,
+        aliases: ingredient.aliases,
+      })
+      .from(ingredient)
+      .where(and(notDeleted(ingredient), or(exactPredicate, stemmedPredicate)));
+    for (const row of rows) {
+      matches.set(row.id, {
+        ...row,
+        shortcode: parseShortcodeFor("ingredient", row.shortcode),
+      });
+    }
+  }
+  return [...matches.values()];
 };
 
 const LEXICAL_INGREDIENT_BATCH_CHUNK = 40;

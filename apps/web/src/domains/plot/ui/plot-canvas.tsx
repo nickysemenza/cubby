@@ -1277,6 +1277,13 @@ function usePlotScaleAndTrendState({
   };
 }
 
+function primaryPlotUnit(
+  plotted: PlotQueryOutput["series"],
+  all: PlotQueryOutput["series"],
+) {
+  return plotted[0]?.unit ?? all[0]?.unit ?? "count";
+}
+
 function PlotCanvasBody({
   data,
   periods,
@@ -1375,7 +1382,7 @@ function PlotCanvasBody({
     requestedBreakdownMode === "percent" && !shareAllowed
       ? "amount"
       : requestedBreakdownMode;
-  const primaryUnit = plotted[0]?.unit ?? data.series[0]?.unit ?? "count";
+  const primaryUnit = primaryPlotUnit(plotted, data.series);
   const singleUnit = plotted.every((s) => s.unit === primaryUnit);
   const rollup = useMemo(
     () => rollupForPlotted(plotted, rollups),
@@ -1487,17 +1494,12 @@ function PlotCanvasBody({
       onBucketClick,
     });
 
-  const summaryRows = useMemo(
-    () =>
-      buildPlotSummaryRows({
-        series: plotted,
-        styles,
-        singleUnit,
-        onSelect: interactive ? (s) => select(s, null) : undefined,
-      }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- select reads the latest props
-    [interactive, plotted, singleUnit, styles],
-  );
+  const summaryRows = buildPlotSummaryRows({
+    series: plotted,
+    styles,
+    singleUnit,
+    onSelect: interactive ? (s) => select(s, null) : undefined,
+  });
 
   const mainOption = useMemo<EChartsCoreOption | null>(() => {
     if (effectiveLayout === "lanes" || effectiveLayout === "scatter") {

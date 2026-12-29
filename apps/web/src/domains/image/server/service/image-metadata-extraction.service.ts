@@ -99,18 +99,20 @@ async function produceImageMetadata(
     "getBytes" | "extract"
   > = productionExtractImageMetadataPorts,
 ): Promise<{ missing: boolean; metadata: StoredImageEmbeddedMetadata | null }> {
-  // Bounded storage retries; a caller re-runs a failed extraction later.
+  // Retry transient storage reads. Inspection and serialization are one attempt.
+  let bytes: Awaited<ReturnType<typeof ports.getBytes>>;
   for (let attempt = 1; ; attempt++) {
     try {
-      const bytes = await ports.getBytes(input.key, MAX_METADATA_FETCH_BYTES);
-      return bytes === null
-        ? { missing: true, metadata: null }
-        : {
-            missing: false,
-            metadata: toStoredMetadata(ports.extract(bytes, input.contentType)),
-          };
+      bytes = await ports.getBytes(input.key, MAX_METADATA_FETCH_BYTES);
+      break;
     } catch (error) {
       if (attempt >= 3) throw error;
     }
   }
+  return bytes === null
+    ? { missing: true, metadata: null }
+    : {
+        missing: false,
+        metadata: toStoredMetadata(ports.extract(bytes, input.contentType)),
+      };
 }

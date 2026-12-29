@@ -80,7 +80,13 @@ const sourceInputText = (minor: number, currency: string): string =>
  * malformed text is null — a foreign part always needs its amount.
  */
 const parseSourceMinor = (raw: string, currency: string): number | null => {
-  const text = raw.trim().replaceAll(",", "");
+  const trimmed = raw.trim();
+  if (
+    trimmed.includes(",") &&
+    !/^-?\d{1,3}(?:,\d{3})+(?:\.\d*)?$/u.test(trimmed)
+  )
+    return null;
+  const text = trimmed.replaceAll(",", "");
   if (text === "") return null;
   const digits = currencyMinorDigits(currency);
   const pattern =
@@ -240,8 +246,9 @@ export function checkSplitDraft(
     refuse(
       `This expense was stated in ${original.sourceCurrency}; split it in that currency so each part keeps its ${original.sourceCurrency} amount.`,
     );
+  if (parts.length < 2) refuse("A split needs at least 2 parts.");
   const source =
-    sourceCurrency === null
+    sourceCurrency === null || parts.length < 2
       ? null
       : checkSourceParts(original, parts, sourceCurrency, refuse);
   const costs = source
@@ -259,7 +266,6 @@ export function checkSplitDraft(
     refuse(
       "Imported Expenses cannot be split because one external source row cannot identify multiple replacement Expenses.",
     );
-  if (parts.length < 2) refuse("A split needs at least 2 parts.");
   if (parts.length > MAX_SPLIT_EXPENSE_PARTS)
     refuse(`A split can contain at most ${MAX_SPLIT_EXPENSE_PARTS} parts.`);
 

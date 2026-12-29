@@ -361,6 +361,17 @@ describe("public mail tool", () => {
     expect(await getDb(ctx.db).select().from(shipmentObservation)).toHaveLength(
       3,
     );
+    const retired = packages.find(
+      ({ trackingNumber }) => trackingNumber === "SYN-PARCEL-B",
+    );
+    expect(retired).toBeDefined();
+    await getDb(ctx.db)
+      .update(shipment)
+      .set({ deletedAt: new Date() })
+      .where(eq(shipment.id, retired!.id));
+    await expect(resolveMail(ctx.db, input, ctx.actor)).rejects.toThrow(
+      /source package was retired/,
+    );
   });
 
   it("keeps reviewed refund associations explaining every refunded Purchase link, with or without a settlement", async () => {
@@ -2580,6 +2591,43 @@ describe("public mail tool", () => {
         ).toHaveLength(identity === "current" ? 1 : 2);
       },
     );
+
+    it("requires the current Email state for a new resolution after disposal", async () => {
+      const f = await fixture();
+      await getDb(ctx.db)
+        .update(emailTable)
+        .set({
+          status: "completed",
+          classification: "unrelated",
+          orderMailId: null,
+          contentClearedAt: new Date(),
+        })
+        .where(eq(emailTable.id, f.source.emailId));
+      await expect(
+        resolveMail(
+          ctx.db,
+          {
+            mailboxId,
+            messageId: f.source.messageId,
+            checksum: f.source.rawChecksum,
+            expected: {
+              status: "pending",
+              outcome: null,
+              runId: null,
+              revision: null,
+            },
+            _runExecution: { operationId: "synthetic-stale-disposed" },
+            disposition: {
+              kind: "unrelated",
+              reason: "Synthetic stale judgment",
+            },
+          },
+          ctx.actor,
+          f.storage,
+        ),
+      ).rejects.toMatchObject({ reason: "MAIL_EVIDENCE_STALE" });
+      expect(f.deleted).toEqual([]);
+    });
 
     it("keeps an original a reviewed Purchase link still uses", async () => {
       const f = await fixture();

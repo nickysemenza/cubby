@@ -247,7 +247,10 @@ function RecipeImportCardImpl({
             />
           )}
         </Row>
-        <CopyImportRecipeParseButton recipe={recipe} />
+        <CopyImportRecipeParseButton
+          recipe={recipe}
+          parsedLines={parsedLines}
+        />
         <CopyJsonButton
           value={recipe}
           title="Copy the full extracted recipe as JSON (for an ingredient-parser session)"

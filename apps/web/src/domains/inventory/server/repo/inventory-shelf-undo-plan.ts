@@ -11,6 +11,7 @@ export const inventoryShelfUndoPlan = z.object({
   productRevision: z.string(),
   versions: z.array(z.tuple([z.uuid(), z.string()])),
   changeKind: z.enum(["tags", "notes", "reminder", "correction", "discard"]),
+  noOp: z.literal(true).optional(),
   care: inventoryShelfCare.nullable(),
   reminders: z.array(inventoryShelfReminderInverse),
   correction: inventoryShelfCorrectionInverse.nullable(),

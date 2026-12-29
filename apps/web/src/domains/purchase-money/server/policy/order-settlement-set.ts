@@ -3,6 +3,7 @@ import {
   sumMinor,
 } from "~/domains/purchase-money/server/policy/order-match";
 import {
+  completeAssignment,
   completePaymentMatches,
   matchesPaymentCharge,
   uniquePaymentAssignment,
@@ -533,7 +534,11 @@ function hasDistinctUnitEvidence(
   const cardSet = new Set(legs.map((leg) => leg.cardLastFour ?? ""));
   if (!cardSet.has("") && cardSet.size === legs.length) return true;
   const dateSet = new Set(
-    legs.map((leg) => leg.chargedAt?.toISOString().slice(0, 10) ?? ""),
+    legs.map((leg) =>
+      leg.hasExplicitChargedAt
+        ? (leg.chargedAt?.toISOString().slice(0, 10) ?? "")
+        : "",
+    ),
   );
   if (!dateSet.has("") && dateSet.size === legs.length) return true;
   // Otherwise, require amount-scoped billed units on the order matching this equal-amount group.
@@ -624,38 +629,34 @@ function partitionSettlementCandidates(
 function selectLegsToMatchWithStoredValue(
   payments: readonly SettlementPaymentLeg[],
   combinedPool: readonly ChargeMatchRead[],
-): {
-  legsToMatch: SettlementPaymentLeg[];
-  unbackedStoredValueLegs: SettlementPaymentLeg[];
-} {
-  const storedValueCharges = combinedPool.filter((c) => c.storedValue);
-  const availableCountByAmount = new Map<bigint, number>();
-  for (const charge of storedValueCharges) {
-    availableCountByAmount.set(
-      charge.amountMinor,
-      (availableCountByAmount.get(charge.amountMinor) ?? 0) + 1,
-    );
-  }
-
+) {
   const legsToMatch: SettlementPaymentLeg[] = [];
   const unbackedStoredValueLegs: SettlementPaymentLeg[] = [];
+  const storedValueEligibility: string[][] = [];
+  const storedValueCharges = combinedPool.filter(
+    (charge) => charge.storedValue,
+  );
   for (const leg of payments) {
     if (leg.tender !== "stored_value") {
       legsToMatch.push(leg);
       continue;
     }
-    const available = availableCountByAmount.get(leg.amountMinor) ?? 0;
-    const hasMatch =
-      available > 0 &&
-      storedValueCharges.some((c) => matchesPaymentCharge(leg, c));
-    if (hasMatch) {
-      availableCountByAmount.set(leg.amountMinor, available - 1);
+    const eligible = storedValueCharges
+      .filter((charge) => matchesPaymentCharge(leg, charge))
+      .map((charge) => charge.id);
+    if (eligible.length) {
+      storedValueEligibility.push(eligible);
       legsToMatch.push(leg);
     } else {
       unbackedStoredValueLegs.push(leg);
     }
   }
-  return { legsToMatch, unbackedStoredValueLegs };
+  // An unmatched leg with plausible postings cannot safely be treated as
+  // unbacked: an eligible posting may belong to more than one printed leg.
+  const competingStoredValueIds = completeAssignment(storedValueEligibility)
+    ? []
+    : [...new Set(storedValueEligibility.flat())];
+  return { legsToMatch, unbackedStoredValueLegs, competingStoredValueIds };
 }
 
 function validateMatchedProviderIdentities(
@@ -958,8 +959,17 @@ export function planOrderSettlementSet(
     ...ownershipCompatiblePool.map((c) => ({ ...c, existing: false })),
   ];
 
-  const { legsToMatch, unbackedStoredValueLegs } =
+  const { legsToMatch, unbackedStoredValueLegs, competingStoredValueIds } =
     selectLegsToMatchWithStoredValue(order.payments, combinedPool);
+  if (competingStoredValueIds.length) {
+    return {
+      kind: "ambiguous",
+      reason: "multiple_matching_assignments",
+      candidateTransactionIds: competingStoredValueIds.filter(
+        (id) => !existingTxIds.has(id),
+      ),
+    };
+  }
   if (legsToMatch.length === 0) {
     return { kind: "incomplete", reason: "missing_matching_charges" };
   }

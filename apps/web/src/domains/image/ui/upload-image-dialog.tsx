@@ -100,7 +100,6 @@ export function UploadImageDialog({
     try {
       const result = await uploadFile(draft.file, draft.uploadedImage);
       if (result.state === "complete") {
-        if (removedDraftIdsRef.current.has(draft.id)) return;
         setDrafts((items) => {
           const completed = items.find((item) => item.id === draft.id);
           if (completed) URL.revokeObjectURL(completed.url);
@@ -140,6 +139,7 @@ export function UploadImageDialog({
   };
 
   const removeDraft = (id: string) => {
+    if (inFlightDraftIdsRef.current.has(id)) return;
     removedDraftIdsRef.current.add(id);
     setViewingDraftIndex(null);
     setDrafts((items) => {
@@ -180,6 +180,7 @@ export function UploadImageDialog({
     >
       <div
         onPaste={(event) => {
+          if (busy) return;
           const files = Array.from(event.clipboardData?.files ?? []).filter(
             (file) => file.type.startsWith("image/"),
           );
@@ -232,6 +233,7 @@ export function UploadImageDialog({
                         className="size-6"
                         aria-label={`Remove ${draft.filename}`}
                         onClick={() => removeDraft(draft.id)}
+                        disabled={draft.state === "uploading"}
                       />
                     </div>
                   </div>

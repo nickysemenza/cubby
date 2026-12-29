@@ -47,7 +47,7 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
-import { acquireMoneyLock } from "~/server/db/money-lock";
+import { acquireMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   financialAccount,
@@ -435,68 +435,74 @@ export async function backfillOpenSourceRecordAccountIds(
   db: Database,
   accountId?: string,
 ): Promise<{ updated: number }> {
-  const q = repositoryQueries(db);
-  const { rows } = await q.execute<{
-    id: string;
-    source: string;
-    descriptor: string;
-    provider: string | null;
-    providerData: unknown;
-    date: string;
-  }>(sql`
-    SELECT o.id, r.source, r."accountDescriptor" AS descriptor,
-      r."providerAccountId" AS provider, r."providerData" AS "providerData",
-      r."statementDate"::text AS date
-    -- includes-deleted: anchor event lifecycle uses retiredAt.
-    FROM "SourceTransactionRecord" o
-    JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId"
-      AND r."eventId" = o.id AND ${notDeleted("r")}
-    WHERE o.id = o."eventId" AND o."retiredAt" IS NULL
-      AND o."accountId" IS NULL AND o."acceptedTransactionId" IS NULL
-      AND o.disposition = ${"open"}
-      AND NOT EXISTS (SELECT 1 FROM "Decision" d
-        WHERE d.subject IN ('bank:' || o.id, 'sourceTransactionRecord:' || o.id)
-          AND d.channel = ${"assignment"} AND d.slot = 'accountId')`);
-  if (!rows.length) return { updated: 0 };
-  const accounts = await loadLiveEnrichedAccounts(db);
-  const resolved = rows.flatMap((row) => {
-    const match = matchStatementAccount(
-      {
-        source: row.source,
-        descriptor: row.descriptor,
-        providerAccountId: statementProviderAccountId(
-          row.source,
-          row.provider,
-          row.providerData,
-        ),
-        date: row.date,
-      },
-      accounts,
+  return withMoneyLock(db, async (tx) => {
+    const q = repositoryQueries(tx);
+    const { rows } = await q.execute<{
+      id: string;
+      source: string;
+      descriptor: string;
+      provider: string | null;
+      providerData: unknown;
+      date: string;
+    }>(sql`
+      SELECT o.id, r.source, r."accountDescriptor" AS descriptor,
+        r."providerAccountId" AS provider, r."providerData" AS "providerData",
+        r."statementDate"::text AS date
+      -- includes-deleted: anchor event lifecycle uses retiredAt.
+      FROM "SourceTransactionRecord" o
+      JOIN "SourceTransactionRecord" r ON r.id = o."currentObservationId"
+        AND r."eventId" = o.id AND ${notDeleted("r")}
+      WHERE o.id = o."eventId" AND o."retiredAt" IS NULL
+        AND o."accountId" IS NULL AND o."acceptedTransactionId" IS NULL
+        AND o.disposition = ${"open"}
+        AND NOT EXISTS (SELECT 1 FROM "Decision" d
+          WHERE d.subject IN (
+            'bank:' || o.id,
+            'sourceTransactionRecord:' || o.id,
+            'sourceTransactionRecord:' || r.id
+          )
+            AND d.channel = ${"assignment"} AND d.slot = 'accountId')`);
+    if (!rows.length) return { updated: 0 };
+    const accounts = await loadLiveEnrichedAccounts(tx);
+    const resolved = rows.flatMap((row) => {
+      const match = matchStatementAccount(
+        {
+          source: row.source,
+          descriptor: row.descriptor,
+          providerAccountId: statementProviderAccountId(
+            row.source,
+            row.provider,
+            row.providerData,
+          ),
+          date: row.date,
+        },
+        accounts,
+      );
+      return match.kind === "matched" &&
+        (accountId === undefined || match.account.id === accountId)
+        ? [{ id: row.id, account_id: match.account.id }]
+        : [];
+    });
+    if (!resolved.length) return { updated: 0 };
+    const change = requestedRows(
+      resolved,
+      { id: "uuid", account_id: "uuid" },
+      "change",
     );
-    return match.kind === "matched" &&
-      (accountId === undefined || match.account.id === accountId)
-      ? [{ id: row.id, account_id: match.account.id }]
-      : [];
+    const updated = await q
+      .update(sourceTransactionRecord)
+      .set({ accountId: sql`change.account_id` })
+      .from(change.from)
+      .where(
+        and(
+          eq(sourceTransactionRecord.id, sql`change.id`),
+          sql`${sourceTransactionRecord.id} = ${sourceTransactionRecord.eventId}`,
+          sql`${sourceTransactionRecord.accountId} IS NULL`,
+        ),
+      )
+      .returning({ id: sourceTransactionRecord.id });
+    return { updated: updated.length };
   });
-  if (!resolved.length) return { updated: 0 };
-  const change = requestedRows(
-    resolved,
-    { id: "uuid", account_id: "uuid" },
-    "change",
-  );
-  const updated = await q
-    .update(sourceTransactionRecord)
-    .set({ accountId: sql`change.account_id` })
-    .from(change.from)
-    .where(
-      and(
-        eq(sourceTransactionRecord.id, sql`change.id`),
-        sql`${sourceTransactionRecord.id} = ${sourceTransactionRecord.eventId}`,
-        sql`${sourceTransactionRecord.accountId} IS NULL`,
-      ),
-    )
-    .returning({ id: sourceTransactionRecord.id });
-  return { updated: updated.length };
 }
 
 export const createFinancialAccount = defineMutationWriter({

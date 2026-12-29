@@ -6,6 +6,7 @@ import {
   type ParcelStatusOut,
   type ParcelSyncSummaryOut,
 } from "@cubby/schemas/parcel";
+import { sql } from "drizzle-orm";
 
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { releaseTrackingRegistrationsForAccount } from "~/domains/shipment/server/repo/tracking-registrations";
@@ -18,6 +19,7 @@ import {
   readParcelMeta,
 } from "~/domains/shipment/server/service/parcel/client";
 import type { Database } from "~/server/db";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { createAppError } from "~/server/errors/app-error";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type {
@@ -187,32 +189,34 @@ export async function connectParcel(
       "PARCEL_KEY_REFUSED",
       `Parcel didn't accept this API key: ${probe.detail}`,
     );
-  const stored = await account.setCredentials({
-    provider: "parcel",
-    credentials: { apiKey: connect.apiKey },
-    ...(connect.accountLabel !== undefined && {
-      accountLabel: connect.accountLabel,
-    }),
+  await withParcelConnectionLock(db, input.ledgerPartyId, async (tx) => {
+    const stored = await account.setCredentials({
+      provider: "parcel",
+      credentials: { apiKey: connect.apiKey },
+      ...(connect.accountLabel !== undefined && {
+        accountLabel: connect.accountLabel,
+      }),
+    });
+    await patchParcelMeta(account, {
+      recentDeliveryCount: probe.deliveries.length + probe.malformed,
+      capReachedAtMs: null,
+      lastSyncedAtMs: null,
+    });
+    await releaseTrackingRegistrationsForAccount(tx, {
+      provider: "parcel",
+      ledgerPartyId: input.ledgerPartyId,
+      at: new Date(),
+      beforeGeneration: readParcelMeta(stored).connectionGeneration ?? 0,
+      reason: "The Parcel key changed; the new key's account reconciles it.",
+    });
+    const gate = await account.gateState();
+    if (gate.retryAt && Date.parse(gate.retryAt) > Date.now())
+      await account.clearRateLimit();
+    if (connect.isHouseholdDefault === true)
+      await householdDefault.set(input.ledgerPartyId);
+    else if (connect.isHouseholdDefault === false)
+      await householdDefault.clearIf(input.ledgerPartyId);
   });
-  await patchParcelMeta(account, {
-    recentDeliveryCount: probe.deliveries.length,
-    capReachedAtMs: null,
-    lastSyncedAtMs: null,
-  });
-  await releaseTrackingRegistrationsForAccount(db, {
-    provider: "parcel",
-    ledgerPartyId: input.ledgerPartyId,
-    at: new Date(),
-    exceptGeneration: readParcelMeta(stored).connectionGeneration ?? 0,
-    reason: "The Parcel key changed; the new key's account reconciles it.",
-  });
-  const gate = await account.gateState();
-  if (gate.retryAt && Date.parse(gate.retryAt) > Date.now())
-    await account.clearRateLimit();
-  if (connect.isHouseholdDefault === true)
-    await householdDefault.set(input.ledgerPartyId);
-  else if (connect.isHouseholdDefault === false)
-    await householdDefault.clearIf(input.ledgerPartyId);
   return memberParcelStatus(account, input.ledgerPartyId, householdDefault);
 }
 
@@ -250,18 +254,39 @@ export async function disconnectParcel(
   input: { ledgerPartyId: string; account: ParcelAccountHandle },
   householdDefault: ParcelHouseholdDefault = cronGateParcelHouseholdDefault,
 ): Promise<ParcelStatusOut> {
-  await input.account.disconnect();
-  await householdDefault.clearIf(input.ledgerPartyId);
-  await releaseTrackingRegistrationsForAccount(db, {
-    provider: "parcel",
-    ledgerPartyId: input.ledgerPartyId,
-    at: new Date(),
+  await withParcelConnectionLock(db, input.ledgerPartyId, async (tx) => {
+    const disconnected = await input.account.disconnect();
+    await householdDefault.clearIf(input.ledgerPartyId);
+    await releaseTrackingRegistrationsForAccount(tx, {
+      provider: "parcel",
+      ledgerPartyId: input.ledgerPartyId,
+      beforeGeneration: readParcelMeta(disconnected).connectionGeneration ?? 0,
+      at: new Date(),
+    });
   });
   return memberParcelStatus(
     input.account,
     input.ledgerPartyId,
     householdDefault,
   );
+}
+
+/**
+ * Settings and delayed Parcel responses share this lock. Only hold it around
+ * local writes and account RPCs, never during the provider request.
+ */
+export function withParcelConnectionLock<T>(
+  db: Database,
+  ledgerPartyId: string,
+  write: (tx: Database) => Promise<T>,
+): Promise<T> {
+  return withTransactionDatabase(db, async (tx) => {
+    const lockKey = `parcel-connection:${ledgerPartyId}`;
+    await getDb(tx).execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`,
+    );
+    return write(tx);
+  });
 }
 
 /** A sync summary named by the member's shortcode instead of storage ids. */

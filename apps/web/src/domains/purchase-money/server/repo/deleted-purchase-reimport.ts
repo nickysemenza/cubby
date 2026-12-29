@@ -95,6 +95,7 @@ export async function prepareDeletedPurchaseReimport(
     .orderBy(desc(decision.at), desc(decision.id));
 
   const reimportOwnersByObs = new Map<string, PurchaseId[]>();
+  const seenLineRecords = new Set<string>();
   const lineRecordByScope = new Map<string, Map<string, string>>();
   for (const row of scopeDecisions) {
     if (row.field === "reimport-purchase" && row.kind === "set") {
@@ -105,19 +106,17 @@ export async function prepareDeletedPurchaseReimport(
         reimportOwnersByObs.set(parsed.observationId, list);
       }
     } else if (row.field?.startsWith("line-record:")) {
+      const key = JSON.stringify([row.subject, row.field]);
+      if (seenLineRecords.has(key)) continue;
+      seenLineRecords.add(key);
+      if (row.kind !== "set" || typeof row.value !== "string") continue;
       const scopeKey = row.subject.slice("purchaseEvent:".length);
       let map = lineRecordByScope.get(scopeKey);
       if (!map) {
         map = new Map();
         lineRecordByScope.set(scopeKey, map);
       }
-      if (
-        !map.has(row.field) &&
-        row.kind === "set" &&
-        typeof row.value === "string"
-      ) {
-        map.set(row.field, row.value);
-      }
+      map.set(row.field, row.value);
     }
   }
 

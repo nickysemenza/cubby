@@ -11,18 +11,39 @@ import SwiftUI
 package final class RecordSelectionResolver {
     package init() {}
 
-    /// Rows any resolver has read or a picker has chosen, so a just-picked record and the same
-    /// selection on another surface name themselves without another read.
-    private static var known: [String: EntityRow] = [:]
+    fileprivate struct Selection {
+        var rows: [String: EntityRow] = [:]
+        var missing: Set<String> = []
+        var errors: [String: String] = [:]
+    }
 
-    package private(set) var rows: [String: EntityRow] = [:]
-    package private(set) var missing: Set<String> = []
-    package private(set) var errors: [String: String] = [:]
+    private weak var client: CubbyClient?
+    private var hasBoundClient = false
+    private var entity: EntityKey?
+    private var bindingGeneration = 0
+    private var selections: [EntityKey: Selection] = [:]
+
+    package var rows: [String: EntityRow] { activeSelection.rows }
+    package var missing: Set<String> { activeSelection.missing }
+    package var errors: [String: String] { activeSelection.errors }
+
+    private var activeSelection: Selection {
+        entity.map(selection(for:)) ?? Selection()
+    }
+
+    fileprivate func selection(for entity: EntityKey) -> Selection {
+        selections[entity] ?? Selection()
+    }
+
+    fileprivate func isBound(to client: CubbyClient) -> Bool {
+        self.client === client
+    }
 
     package func title(_ id: String, descriptor: EntityDescriptor) -> String {
-        if missing.contains(id) { return "Missing \(descriptor.singular.lowercased())" }
-        if errors[id] != nil { return "Unavailable \(descriptor.singular)" }
-        guard let row = rows[id] else { return "Loading \(descriptor.singular.lowercased())…" }
+        let selection = selection(for: descriptor.key)
+        if selection.missing.contains(id) { return "Missing \(descriptor.singular.lowercased())" }
+        if selection.errors[id] != nil { return "Unavailable \(descriptor.singular)" }
+        guard let row = selection.rows[id] else { return "Loading \(descriptor.singular.lowercased())…" }
         guard row.title != id, !row.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else {
             return "Unnamed \(descriptor.singular)"
@@ -30,11 +51,11 @@ package final class RecordSelectionResolver {
         return row.title
     }
 
-    package func remember(_ row: EntityRow) {
-        Self.known[row.id] = row
-        rows[row.id] = row
-        missing.remove(row.id)
-        errors[row.id] = nil
+    package func remember(_ row: EntityRow, entity: EntityKey) {
+        if self.entity == nil { self.entity = entity }
+        selections[entity, default: Selection()].rows[row.id] = row
+        selections[entity, default: Selection()].missing.remove(row.id)
+        selections[entity, default: Selection()].errors[row.id] = nil
     }
 
     package func resolve(
@@ -42,20 +63,33 @@ package final class RecordSelectionResolver {
     )
         async
     {
+        guard !Task.isCancelled else { return }
+        let entity = descriptor.key
+        if self.client !== client {
+            if hasBoundClient { selections.removeAll() }
+            self.client = client
+            hasBoundClient = true
+            bindingGeneration += 1
+        }
+        if self.entity != entity {
+            self.entity = entity
+            bindingGeneration += 1
+        }
+        let generation = bindingGeneration
+        let stored = selection(for: entity)
         var seen = Set<String>()
         let unread = ids.filter { id in
             guard seen.insert(id).inserted else { return false }
-            if !retry, rows[id] == nil, let known = Self.known[id] { remember(known) }
             // A failed read is read again whenever its surface re-runs this task.
-            return retry || (rows[id] == nil && !missing.contains(id))
+            return retry || (stored.rows[id] == nil && !stored.missing.contains(id))
         }
         guard !unread.isEmpty else { return }
         let batch = descriptor.key.nativeReadKind == .kernel && descriptor.key.httpActions.contains(.list)
         let limit = batch ? 100 : 1
         for start in stride(from: 0, to: unread.count, by: limit) {
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, generation == bindingGeneration else { return }
             let chunk = Array(unread[start..<min(start + limit, unread.count)])
-            for id in chunk { errors[id] = nil }
+            for id in chunk { selections[entity, default: Selection()].errors[id] = nil }
             do {
                 let fetched: [EntityRow]
                 if batch {
@@ -66,13 +100,16 @@ package final class RecordSelectionResolver {
                     fetched = try await client.row(descriptor, id: chunk[0]).map { [$0] } ?? []
                 }
                 try Task.checkCancellation()
+                guard generation == bindingGeneration else { return }
                 let found = Set(fetched.map(\.id))
-                for row in fetched { remember(row) }
-                for id in chunk where !found.contains(id) { missing.insert(id) }
+                for row in fetched { remember(row, entity: entity) }
+                for id in chunk where !found.contains(id) {
+                    selections[entity, default: Selection()].missing.insert(id)
+                }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, generation == bindingGeneration else { return }
                 Diagnostics.report(error, context: "picker.selection")
-                for id in chunk { errors[id] = error.userMessage }
+                for id in chunk { selections[entity, default: Selection()].errors[id] = error.userMessage }
             }
         }
     }
@@ -96,7 +133,8 @@ package struct RecordSelectionIdentity: View {
     }
 
     package var body: some View {
-        if let row = resolver.rows[id] {
+        let selection = resolver.selection(for: descriptor.key)
+        if let row = selection.rows[id] {
             HStack(spacing: CubbyTokens.Space.sm) {
                 Thumb(
                     url: row.imageURL, size: RecordRowMetrics.thumbnail,
@@ -105,10 +143,10 @@ package struct RecordSelectionIdentity: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
             }
-        } else if resolver.missing.contains(id) {
+        } else if selection.missing.contains(id) {
             Label(resolver.title(id, descriptor: descriptor), icon: .unfiled)
                 .foregroundStyle(.secondary)
-        } else if let message = resolver.errors[id] {
+        } else if let message = selection.errors[id] {
             if let retry {
                 InlineLoadFailure(message: message, retry: retry)
             } else {
@@ -135,14 +173,25 @@ package struct StoredRecordSelection: View {
         self.entity = entity
     }
 
+    private struct Read: Hashable {
+        let id: String
+        let entity: EntityKey
+        let client: ObjectIdentifier
+    }
+
     package var body: some View {
         let descriptor = EntityCatalog[entity]
+        let client = appModel.client
         // The stack keeps one `.task` identity while the content changes state.
         HStack {
-            RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolver)
+            if resolver.isBound(to: client) {
+                RecordSelectionIdentity(id: id, descriptor: descriptor, resolver: resolver)
+            } else {
+                LoadingIndicator(label: "Loading selection")
+            }
         }
-        .task(id: id) {
-            await resolver.resolve([id], descriptor: descriptor, client: appModel.client)
+        .task(id: Read(id: id, entity: entity, client: ObjectIdentifier(client))) {
+            await resolver.resolve([id], descriptor: descriptor, client: client)
         }
     }
 }

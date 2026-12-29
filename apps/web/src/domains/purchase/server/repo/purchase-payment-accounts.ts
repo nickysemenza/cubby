@@ -254,6 +254,7 @@ async function detachPaymentAccounts(
 ): Promise<RelationMutationOut> {
   const unique = uniq(accountIds);
   return withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     const before = await linkedAccountShortcodes(tx, purchaseId);
     const removed = await tx
       .update(entityLink)

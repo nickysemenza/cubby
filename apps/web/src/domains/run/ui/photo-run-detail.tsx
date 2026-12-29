@@ -464,7 +464,7 @@ function PhotoRunGroupingControl({
       run.status !== "running" ||
       run.dispatch?.eventId ||
       !pending ||
-      review.isPending ||
+      !review.isSuccess ||
       analyzing ||
       hasProposals
     )
@@ -476,8 +476,8 @@ function PhotoRunGroupingControl({
     run.status,
     run.dispatch?.eventId,
     pending,
-    review.isPending,
-    review.data?.lifecycle.processor,
+    review.isSuccess,
+    review.data?.lifecycle?.processor,
     analyzing,
     hasProposals,
     start,
@@ -529,7 +529,7 @@ function PhotoRunGroupingControl({
     <>
       <Button
         type="button"
-        disabled={!pending || analyzing || start.isPending}
+        disabled={!review.isSuccess || !pending || analyzing || start.isPending}
         onClick={() => start.mutate({ runId: run.publicId })}
         className="min-h-11"
       >

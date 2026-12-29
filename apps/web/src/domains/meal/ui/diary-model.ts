@@ -430,20 +430,10 @@ function normalizeUnit(raw: string): string {
 }
 
 function parseNumberToken(text: string): number | null {
-  const mixed = text.match(/^(\d+)\s+(\d+)\/(\d+)$/);
-  if (mixed) {
-    const whole = Number(mixed[1]);
-    const num = Number(mixed[2]);
-    const den = Number(mixed[3]);
-    return den > 0 ? whole + num / den : null;
-  }
-  const frac = text.match(/^(\d+)\/(\d+)$/);
-  if (frac) {
-    const num = Number(frac[1]);
-    const den = Number(frac[2]);
-    return den > 0 ? num / den : null;
-  }
-  const n = Number(text);
+  const fraction = text.match(/^(?:(\d+)\s+)?(\d+)\/(\d+)$/);
+  const n = fraction
+    ? Number(fraction[1] ?? 0) + Number(fraction[2]) / Number(fraction[3])
+    : Number(text);
   return Number.isFinite(n) && n > 0 ? n : null;
 }
 
@@ -495,25 +485,25 @@ export function parseVoiceOrTextFoodEstimate(
       },
     );
     extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?protein|p\b)/iu,
+      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?protein\b(?!-)|p\b)/iu,
       (v) => {
         protein = v;
       },
     );
     extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?carbs?|carbohydrates?|c\b)/iu,
+      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:(?:g(?:rams?)?\s*(?:of\s+)?)?(?:carbs?|carbohydrates?)\b(?!-)|c\b)/iu,
       (v) => {
         carbs = v;
       },
     );
     extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fat|f\b)/iu,
+      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fat\b(?!-)|f\b)/iu,
       (v) => {
         fat = v;
       },
     );
     extract(
-      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fiber)/iu,
+      /(?:~|about\s+)?(\d+(?:\.\d+)?)\s*(?:g(?:rams?)?\s*(?:of\s+)?fiber\b(?!-))/iu,
       (v) => {
         fiber = v;
       },

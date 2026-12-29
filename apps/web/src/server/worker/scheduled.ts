@@ -8,6 +8,7 @@ import {
 } from "~/lib/household-date";
 import { refreshAiModelPricingSnapshot } from "~/server/ai/pricing";
 import { withCfEnv } from "~/server/cf-env";
+import type { Database } from "~/server/db";
 import { isMaintenanceMode } from "~/server/http/maintenance";
 import { retryDoCall } from "~/server/lib/do-retry";
 import type { CronGateTickResult } from "~/server/machinery/cron-gate/rpc";
@@ -26,6 +27,30 @@ const cronLog = createLogger("cron");
 
 type ScheduledController = { scheduledTime: number; cron: string };
 
+type FundingDiscoveryServices = {
+  db: Database;
+  withInvocationDb(
+    connectionString: string,
+    work: () => Promise<number>,
+  ): Promise<number>;
+  retryReleasedFundingDiscovery(db: Database): Promise<number>;
+};
+
+type ScheduledServices = {
+  loadFundingDiscovery(): Promise<FundingDiscoveryServices>;
+  refreshPricing(): Promise<unknown>;
+};
+
+const scheduledServices: ScheduledServices = {
+  async loadFundingDiscovery() {
+    const { db, withInvocationDb } = await import("~/server/db");
+    const { retryReleasedFundingDiscovery } =
+      await import("~/domains/run/server/repo/execution-context");
+    return { db, withInvocationDb, retryReleasedFundingDiscovery };
+  },
+  refreshPricing: refreshAiModelPricingSnapshot,
+};
+
 export async function handleScheduledInvocation(
   controller: ScheduledController,
   env: Env,
@@ -43,11 +68,12 @@ export async function runPlacedScheduled(
   return new Response(null, { status: 204 });
 }
 
-async function runScheduledInvocation(
+export async function runScheduledInvocation(
   controller: ScheduledController,
   env: Env,
   placed: boolean,
   forwardId?: string,
+  services: ScheduledServices = scheduledServices,
 ) {
   const workload = placed ? "scheduled.placed" : "scheduled";
   Sentry.setTags({
@@ -89,6 +115,21 @@ async function runScheduledInvocation(
               { maxAttempts: 2 },
             );
             if (tickResult.skipped === "quiet_hours") return;
+            const connectionString =
+              env.HYPERDRIVE_BACKGROUND?.connectionString;
+            if (connectionString) {
+              try {
+                const { db, withInvocationDb, retryReleasedFundingDiscovery } =
+                  await services.loadFundingDiscovery();
+                await withInvocationDb(connectionString, () =>
+                  retryReleasedFundingDiscovery(db),
+                );
+              } catch (error) {
+                cronLog.warn("funding discovery retry failed", {
+                  error: getErrorMessage(error),
+                });
+              }
+            }
             // Daily admissions land at the first daytime tick; each job's
             // stagger spreads the 07:00 PT burst across the following 45 minutes.
             for (const jobKey of tickResult.dueJobs) {
@@ -120,7 +161,7 @@ async function runScheduledInvocation(
             // Refresh the projected <5 KB models.dev pricing snapshot out of
             // band on the hourly daytime cron so cold isolates read from
             // caches.default / CronGateDO instead of downloading 7 MB.
-            await refreshAiModelPricingSnapshot().catch((error) => {
+            await services.refreshPricing().catch((error) => {
               cronLog.warn("ai model pricing refresh failed", {
                 error: getErrorMessage(error),
               });

@@ -52,13 +52,13 @@ function sourceChoicesFor(
       .flatMap((target) =>
         target.recipes
           .filter((recipe) => recipe.closedAt == null)
-          .map((recipe, index) => {
+          .map((recipe, index, openRecipes) => {
             const duplicate =
-              target.recipes.filter(
+              openRecipes.filter(
                 (candidate) => candidate.recipeId === recipe.recipeId,
               ).length > 1;
             const ordinal = duplicate
-              ? target.recipes.filter(
+              ? openRecipes.filter(
                   (candidate, candidateIndex) =>
                     candidate.recipeId === recipe.recipeId &&
                     candidateIndex < index,
@@ -97,6 +97,7 @@ export function useMealPreparationController({
   onSaved?: () => void;
 }) {
   const [openMealRecipeId, setOpenMealRecipeId] = useState<string | null>(null);
+  const [sourceOpenError, setSourceOpenError] = useState<string | null>(null);
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
   const [sourceSelectionId, setSourceSelectionId] = useState<string | null>(
     null,
@@ -190,6 +191,7 @@ export function useMealPreparationController({
       onSuccess: () => {
         setOpenMealRecipeId(null);
         setSourceSelectionId(null);
+        setDecisionReview(null);
         void preparationQuery.refetch();
         void sourcePreparationQuery.refetch();
         invalidate();
@@ -219,20 +221,53 @@ export function useMealPreparationController({
     selectedPreparation,
     sourcePickerOpen,
     isLoadingSourceChoices: sourceMealsQuery.isLoading,
+    sourceChoicesError: sourceMealsQuery.error,
+    refetchSourceChoices: () => sourceMealsQuery.refetch(),
+    sourceOpenError,
+    isLoadingSourcePreparation: sourcePreparationQuery.isFetching,
     openMealRecipeId,
     isSaving: savePreparationMutation.isPending,
     isUpdatingDecisions: updateDecisionsMutation.isPending,
-    decisionReview,
+    decisionReview:
+      decisionReview?.mealRecipeId === selectedPreparation?.mealRecipeId
+        ? decisionReview
+        : null,
     setDecisionReview,
     setSourcePickerOpen,
-    setSourceSelectionId,
+    setSourceSelectionId: (value: string | null) => {
+      setSourceOpenError(null);
+      setSourceSelectionId(value);
+    },
     openCurrentPreparation: (id: string) => {
       setSourceSelectionId(null);
       setOpenMealRecipeId(id);
     },
-    beginAddPreparedPortion: () => setSourcePickerOpen(true),
-    chooseSource: () => {
+    beginAddPreparedPortion: () => {
+      setSourceOpenError(null);
+      setSourcePickerOpen(true);
+    },
+    chooseSource: async () => {
       if (!selectedSourceChoice) return;
+      setSourceOpenError(null);
+      const latest =
+        sourcePreparationQuery.isError || !sourcePreparationQuery.data
+          ? await sourcePreparationQuery.refetch()
+          : sourcePreparationQuery;
+      if (latest.isError) {
+        setSourceOpenError("Could not load this batch. Try Continue again.");
+        return;
+      }
+      if (
+        !latest.data?.preparations.some(
+          (batch) => batch.mealRecipeId === selectedSourceChoice.mealRecipeId,
+        )
+      ) {
+        setSourceOpenError(
+          "This batch is unavailable. Choose another prepared recipe.",
+        );
+        return;
+      }
+      setDecisionReview(null);
       setSourcePickerOpen(false);
       setOpenMealRecipeId(selectedSourceChoice.mealRecipeId);
     },
@@ -267,16 +302,20 @@ export function useMealPreparationController({
       | undefined;
     sourcePickerOpen: boolean;
     isLoadingSourceChoices: boolean;
+    sourceChoicesError: typeof sourceMealsQuery.error;
+    refetchSourceChoices: () => ReturnType<typeof sourceMealsQuery.refetch>;
+    sourceOpenError: string | null;
+    isLoadingSourcePreparation: boolean;
     openMealRecipeId: string | null;
     isSaving: boolean;
     isUpdatingDecisions: boolean;
     decisionReview: PreparationDecisionReview | null;
     setDecisionReview: typeof setDecisionReview;
     setSourcePickerOpen: typeof setSourcePickerOpen;
-    setSourceSelectionId: typeof setSourceSelectionId;
+    setSourceSelectionId: (value: string | null) => void;
     openCurrentPreparation: (id: string) => void;
     beginAddPreparedPortion: () => void;
-    chooseSource: () => void;
+    chooseSource: () => Promise<void>;
     closePreparation: () => void;
     save: (request: PreparationSaveRequest) => Promise<void>;
     saveDecisions: (

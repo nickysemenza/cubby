@@ -447,6 +447,7 @@ export function ShopConnection() {
     mutate: poll,
     isPending: polling,
     isError: pollFailed,
+    reset: resetPoll,
   } = useMutation(shop.pollDevice.mutationOptions({ onSuccess }));
   const sync = useMutation(
     shop.syncNow.mutationOptions({
@@ -483,10 +484,13 @@ export function ShopConnection() {
     delay > 0 || (Number.isFinite(waitingUntilMs) && waitingUntilMs > 0),
   );
   useEffect(() => {
-    if (!delay) return;
-    const timer = setTimeout(() => void refetch(), delay);
+    if (!retryAtMs) return;
+    const timer = setTimeout(
+      () => void refetch(),
+      Math.max(0, retryAtMs - Date.now()),
+    );
     return () => clearTimeout(timer);
-  }, [delay, refetch]);
+  }, [retryAtMs, refetch]);
 
   if (status.isPending)
     return <StatusText>Checking Shop connection…</StatusText>;
@@ -540,7 +544,13 @@ export function ShopConnection() {
 
       {!device && !data.connected && (
         <Row align="center" gap="sm" wrap>
-          <Button disabled={start.isPending} onClick={() => start.mutate()}>
+          <Button
+            disabled={start.isPending || polling}
+            onClick={() => {
+              resetPoll();
+              start.mutate();
+            }}
+          >
             Connect Shop
           </Button>
         </Row>

@@ -58,6 +58,7 @@ export interface EntityEditorMediaInput {
   pendingImages: readonly PendingImage[];
   /** The selected image field — the gallery the shell already shows. */
   existingImages: readonly PendingImage[];
+  onDocumentsPendingChange?: (pending: boolean) => void;
 }
 
 export interface EntityEditorMediaOutput {

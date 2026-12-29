@@ -82,61 +82,53 @@ export async function patchEntityRows<T extends PatchTable>(
   // `fields` columns are decisions the kernel applies per record.
   const fieldsPlan = fieldsPlanOf(definition.entity);
   const values = buildPartialUpdateValues(patch);
-  const writesColumns = Object.keys(values).length > 0;
   return withTransactionOn(db, async (tx) => {
     const { table } = definition;
-    const select = () =>
-      tx
-        .select(getTableColumns(table))
-        .from(table)
-        .$dynamic()
-        .where(and(inArray(table.id, [...ids]), notDeleted(table)));
-    // SAFETY: The query projects getTableColumns(table); PatchTable requires
-    // its id to be a non-null string, preserving this generic row shape.
-    const before = (await select()) as (InferSelectModel<T> & {
-      id: string;
-    })[];
-    const changes = before.flatMap((row) => {
-      const audit = computeChanges(row, { ...row, ...values }, [
-        ...definition.fields,
-      ]);
-      return audit ? [{ row, audit }] : [];
-    });
-    if (changes.length === 0) return [];
-
     // Widen only the builder's table metadata; the same table instance owns
-    // both the patch and RETURNING projection.
+    // both the patch and the row projections.
     const updateTable: PgTable = table;
-    if (writesColumns && isMoneyEntity(definition.entity))
-      await acquireMoneyLock(tx);
-    const updateWhere = and(
-      inArray(
-        table.id,
-        changes.map(({ row }) => row.id),
-      ),
-      notDeleted(table),
-    );
-    const updated = writesColumns
-      ? await writeRowsWithIdentityGuard(tx, {
-          table,
-          change: { op: "update", where: updateWhere, patch: values },
-          loadGuards: loadShipmentIdentityGuard,
-          write: (target) =>
-            tx.update(updateTable).set(values).where(target).returning(),
-        })
-      : changes.map(({ row }) => row);
+    if (isMoneyEntity(definition.entity)) await acquireMoneyLock(tx);
+    const where = and(inArray(table.id, [...ids]), notDeleted(table));
+    const fields = [...definition.fields];
+    const changes = new Map<
+      string,
+      NonNullable<ReturnType<typeof computeChanges>>
+    >();
+    const updated = await writeRowsWithIdentityGuard(tx, {
+      table,
+      change: { op: "update", where, patch: values },
+      loadGuards: loadShipmentIdentityGuard,
+      write: async (target) => {
+        // The Shipment guard takes its statement lock before row locks.
+        // Read here so the audit and no-op check see the locked row.
+        // SAFETY: PatchTable requires a non-null string id on this projection.
+        const before = (await tx
+          .select(getTableColumns(updateTable))
+          .from(updateTable)
+          .where(target)
+          .orderBy(table.id)
+          .for("no key update")) as (InferSelectModel<T> & { id: string })[];
+        for (const row of before) {
+          const audit = computeChanges(row, { ...row, ...values }, fields);
+          if (audit) changes.set(row.id, audit);
+        }
+        if (changes.size === 0) return [];
+        return tx
+          .update(updateTable)
+          .set(values)
+          .where(and(target, inArray(table.id, [...changes.keys()])))
+          .returning();
+      },
+    });
     // SAFETY: RETURNING projects the same table columns and non-null id as
     // the pre-update query.
     const rows = updated as (InferSelectModel<T> & { id: string })[];
-    if (writesColumns && definition.entity === "purchase" && rows.length > 0) {
+    if (definition.entity === "purchase" && rows.length > 0) {
       const {
         deferPurchaseVendorOrderIdentity,
         purchasePatchTouchesOrderIdentity,
       } = await loadPurchaseOrderIdentityGuard();
       if (purchasePatchTouchesOrderIdentity(values)) {
-        // `before` in `patchEntityRows` was read before `acquireMoneyLock`
-        // without a row lock; omit `before` so validation is never skipped on a
-        // potentially stale snapshot.
         await deferPurchaseVendorOrderIdentity(
           tx,
           rows.map((row) => ({
@@ -150,20 +142,20 @@ export async function patchEntityRows<T extends PatchTable>(
     await logAuditEntries(
       tx,
       actor,
-      changes
-        .filter(({ row, audit }) => audit && written.has(row.id))
-        .map(({ row, audit }) => ({
+      [...changes]
+        .filter(([id]) => written.has(id))
+        .map(([id, audit]) => ({
           entityKind: definition.entity,
-          entityId: row.id,
+          entityId: id,
           action: "update",
-          changes: audit ?? undefined,
+          changes: audit,
         })),
     );
     if (fieldsPlan) {
       const database = databaseForTransaction(tx);
-      for (const { row, audit } of changes)
-        if (written.has(row.id))
-          await settleFieldEdits(database, actor, fieldsPlan, row.id, audit);
+      for (const [id, audit] of changes)
+        if (written.has(id))
+          await settleFieldEdits(database, actor, fieldsPlan, id, audit);
     }
     return rows;
   });

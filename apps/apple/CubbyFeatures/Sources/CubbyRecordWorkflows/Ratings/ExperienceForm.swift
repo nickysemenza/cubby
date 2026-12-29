@@ -151,6 +151,7 @@ struct ExperienceForm: View {
                 || people != Set(experience.participants.map(\.ledgerPartyId))
         case .correct(let experience):
             facts.normalized != ProductFactsDraft(experience.product).normalized
+                || (corrected == .one && categoryId != model.scope.filing(for: experience.product))
         }
     }
 

@@ -132,6 +132,36 @@ describe("runAttachFileBatch", () => {
     expect(outcomes?.[3]).toBeUndefined();
   });
 
+  it("refuses duplicate singular slots before a batch with session receipts can publish either", async () => {
+    const cookbook = testShortcode("cookbook", "batch-cover");
+    const { context, runs } = harness(
+      new Headers({ "idempotency-key": "session" }),
+    );
+    const outcomes = await runAttachFileBatch(
+      [
+        {
+          entityId: cookbook,
+          idempotencyKey: "first",
+          url: "https://images.example/1.png",
+        },
+        { entityId: product, url: "https://images.example/2.png" },
+        {
+          entityId: cookbook,
+          idempotencyKey: "second",
+          url: "https://images.example/3.png",
+        },
+      ],
+      context,
+    );
+    expect(outcomes?.map((outcome) => outcome?.ok)).toEqual([
+      false,
+      undefined,
+      false,
+    ]);
+    expect(runs()).toBe(0);
+    expect(attachFilesToEntities).not.toHaveBeenCalled();
+  });
+
   it("leaves money targets and late count preconditions on the per-item path", async () => {
     attachFilesToEntities.mockImplementation(async (_db, inputs: unknown[]) =>
       inputs.map((_, position) => ({

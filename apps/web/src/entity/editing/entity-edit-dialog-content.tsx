@@ -8,6 +8,7 @@ import {
   type RefObject,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -38,6 +39,7 @@ import {
 import { useDockedEditorHost } from "./docked-editor-guard";
 import { editorSpreads } from "./editor-columns";
 import { getEntityEditorPresentation } from "./editor-presentations";
+import { dialogSessionRequest } from "./editor-requests";
 import type { EntityEditDialogProps } from "./entity-edit-dialog";
 import {
   EntityEditFieldScopeProvider,
@@ -46,11 +48,7 @@ import {
 import { fieldEditConsequence } from "./field-edit-policy";
 import { useHostedDraft } from "./hosted-draft";
 import { isResolvedEntityEdit, resolveEntityEdit } from "./kernel";
-import type {
-  EditableEntity,
-  EntityEditRecord,
-  RuntimeEntityEditRequest,
-} from "./types";
+import type { EditableEntity, EntityEditRecord } from "./types";
 import {
   entityEditBannerIssues,
   useEntityEditSession,
@@ -232,6 +230,7 @@ function DockedEditorFrame({
   title,
   descriptionNote,
   pending,
+  mediaPending,
   formId,
   submitLabel,
   pendingLabel,
@@ -245,6 +244,7 @@ function DockedEditorFrame({
   title: string;
   descriptionNote: string;
   pending: boolean;
+  mediaPending: boolean;
   formId: string;
   submitLabel: string;
   pendingLabel: string;
@@ -288,7 +288,12 @@ function DockedEditorFrame({
           >
             Cancel
           </Button>
-          <Button type="submit" form={formId} size="sm" disabled={pending}>
+          <Button
+            type="submit"
+            form={formId}
+            size="sm"
+            disabled={pending || mediaPending}
+          >
             {pending ? <Spinner size="sm" aria-hidden="true" /> : null}
             {pending ? pendingLabel : submitLabel}
           </Button>
@@ -325,13 +330,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   presentation: surfacePresentation = "dialog",
 }: EntityEditDialogProps<E> & { baseline?: EntityEditRecord }) {
   const queryClient = useQueryClient();
-  const sessionRequest = useMemo<RuntimeEntityEditRequest<E>>(
-    () => ({
-      ...request,
-      record: baseline ?? request.record,
-      surface: "dialog",
-    }),
-    [request, baseline],
+  const record = baseline ?? request.record;
+  const sessionRequest = useMemo(
+    () => dialogSessionRequest(request, record),
+    [request, record],
   );
   const session = useEntityEditSession(sessionRequest, { mutationPort });
   const resetSession = session.reset;
@@ -340,7 +342,6 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     [queryClient, request],
   );
   const context = request.context ?? {};
-  const record = baseline ?? request.record;
   const resolved = useMemo(
     () => resolveEntityEdit(queryClient, sessionRequest),
     [queryClient, sessionRequest],
@@ -361,10 +362,10 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   // A roster with `pendingImagePurposes` (attachment roles) sends the role
   // of each pending image and any role correction on an existing one.
   const showPendingImageUpload = intentFields.includes("pendingImageIds");
-  const showImageRemoval =
-    request.operation === "update" && intentFields.includes("removeImageIds");
-  const showImageReorder =
-    request.operation === "update" && intentFields.includes("imageOrder");
+  const updateFields =
+    request.operation === "update" ? intentFields : NO_FIELDS;
+  const showImageRemoval = updateFields.includes("removeImageIds");
+  const showImageReorder = updateFields.includes("imageOrder");
   const showImagePurposes = intentFields.includes("pendingImagePurposes");
   // SAFETY: `EditableEntity` (this dialog's `E`) excludes only
   // image/usda-food/cookbook, and every entity with the standard
@@ -391,10 +392,11 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   preloadEntityFieldExtensions(activeFieldModels);
   if (needsSuggestions) warmLazyModule(loadDialogFieldSuggestionProvider);
   if (showPendingImageUpload) warmLazyModule(loadEntityEditorImages);
-  // A failure after the submit itself succeeded (the shell's own invariant,
-  // a caller's `onSuccess`) still has to be seen; it joins the banner.
   const formId = useId();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [imagesPending, setImagesPending] = useState(false);
+  const [documentsPending, setDocumentsPending] = useState(false);
+  const mediaPending = imagesPending || documentsPending;
   const pending = isSubmitting || session.isPending;
   const [shellError, setShellError] = useState<string | null>(null);
   const error = [
@@ -409,7 +411,16 @@ export function EntityEditDialogContent<E extends EditableEntity>({
     }
   }, [open, resetSession]);
 
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   const close = () => {
+    if (!mounted.current) return;
     setShellError(null);
     setDiscarding(false);
     resetSession();
@@ -426,7 +437,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
   const descriptionNote = presentation.description({ context, record });
   const [discarding, setDiscarding] = useState(false);
   const changedFields = Object.keys(session.form.formState.dirtyFields);
-  const dirty = changedFields.length > 0;
+  const dirty = changedFields.length > 0 || mediaPending;
   useHostedDraft({
     open,
     dirty,
@@ -500,6 +511,8 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       withRemoval={showImageRemoval}
       withReorder={showImageReorder}
       withPurposes={showImagePurposes}
+      onImagesPendingChange={setImagesPending}
+      onDocumentsPendingChange={setDocumentsPending}
     />
   ) : null;
   const fieldsNode = (
@@ -529,6 +542,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
       hideActions={!anchored}
       onSubmittingChange={setIsSubmitting}
       onSubmit={async () => {
+        if (mediaPending) return;
         setShellError(null);
         if (onSubmitOverride) {
           try {
@@ -550,25 +564,27 @@ export function EntityEditDialogContent<E extends EditableEntity>({
               recoverFailureFocus();
               return;
             }
-            await onSubmitted?.();
-            if (!result.changed) {
-              close();
-              return;
-            }
-            if (!result.result) {
-              throw new Error(
-                `${request.entity} ${request.operation} returned no entity result.`,
-              );
-            }
-            toast.success(presentation.successMessage(result.result));
-            toastMutationWarnings(result.result.sideEffects);
-            // Success before close: a create-from-picker caller resolves its
-            // pending selection in `onSuccess`, and closing first rejects
-            // that pending selection as a cancel.
+            if (!mounted.current) return;
             try {
-              await onSuccess?.(result.result);
+              await onSubmitted?.();
             } catch (error) {
               showErrorToast(error, "Saved, but follow-up work failed");
+            }
+            if (!mounted.current) return;
+            if (result.changed) {
+              try {
+                if (!result.result) {
+                  throw new Error(
+                    `${request.entity} ${request.operation} returned no entity result.`,
+                  );
+                }
+                toast.success(presentation.successMessage(result.result));
+                toastMutationWarnings(result.result.sideEffects);
+                // A picker resolves its pending selection before closing.
+                await onSuccess?.(result.result);
+              } catch (error) {
+                showErrorToast(error, "Saved, but follow-up work failed");
+              }
             }
             close();
           })
@@ -577,7 +593,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
             recoverFailureFocus();
           });
       }}
-      isPending={pending}
+      isPending={pending || (anchored && mediaPending)}
       error={error}
       onCancel={() => requestOpenChange(false)}
       submitButtonText={presentation.submitLabel ?? "Create"}
@@ -667,6 +683,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         title={title}
         descriptionNote={descriptionNote}
         pending={pending}
+        mediaPending={mediaPending}
         formId={formId}
         submitLabel={submitLabel}
         pendingLabel={pendingLabel}
@@ -701,6 +718,7 @@ export function EntityEditDialogContent<E extends EditableEntity>({
         pending={pending}
         primary={{
           label: submitLabel,
+          disabled: mediaPending,
           pendingLabel,
           form: formId,
         }}

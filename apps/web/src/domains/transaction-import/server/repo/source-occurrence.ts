@@ -117,8 +117,41 @@ export async function updateSourceObservationJudgments(
         "A replacement observation must be live and belong to the same source.",
       );
     if (successor) {
-      const chain = await replacementDecisionClosure(tx, [successor.id]);
-      if (selected.some((row) => chain.some((member) => member.id === row.id)))
+      const restoresVersion = selected.some(
+        (row) => row.eventId === successor.eventId,
+      );
+      // Choosing a version releases its outgoing observation and owner replacements.
+      const chain = restoresVersion
+        ? []
+        : await replacementDecisionClosure(tx, [successor.id]);
+      const crossOwnerIds = new Set(
+        selected.flatMap((row) =>
+          row.eventId === successor.eventId ? [] : [row.eventId],
+        ),
+      );
+      // Follow persisted owner edges independently of per-observation annotations.
+      const ownerChain =
+        !restoresVersion && crossOwnerIds.size
+          ? await q.execute<{ id: SourceTransactionRecordId }>(
+              sql`
+            WITH RECURSIVE owners(id) AS (
+              SELECT ${successor.eventId}::uuid
+              UNION
+              SELECT r."supersededByEventId"
+              FROM ${sourceTransactionRecord} r JOIN owners ON owners.id = r.id
+              WHERE r."supersededByEventId" IS NOT NULL
+            ) SELECT id FROM owners`,
+              "objects",
+            )
+          : [];
+      if (
+        selected.some(
+          (row) =>
+            row.id === successor.id ||
+            chain.some((member) => member.id === row.id),
+        ) ||
+        ownerChain.some(({ id }) => crossOwnerIds.has(id))
+      )
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           "Source replacement cannot link to itself or form a cycle.",
@@ -277,6 +310,8 @@ export async function updateSourceObservationJudgments(
             ? same
               ? {
                   currentObservationId: successor.id,
+                  supersededByEventId: null,
+                  replacementObservationId: null,
                   reviewState:
                     owner.reviewState === "revision_order_unknown"
                       ? "ready"

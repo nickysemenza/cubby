@@ -12,7 +12,6 @@ import {
   mailLifecycleEvent,
 } from "~/domains/purchase-import/server/policy/mail-lifecycle";
 import {
-  bareWord,
   isMailIdentifier,
   printsOrderNumber,
 } from "~/domains/purchase-import/server/policy/mail-order-proof";
@@ -35,6 +34,7 @@ import { repositoryQueries as getDb } from "~/server/db/repository-access.bounda
 import { ledgerParty } from "~/server/db/retained-tables";
 import { createAppError } from "~/server/errors/app-error";
 
+import { printedTrackingNumbers } from "./carrier-email-parsers";
 import { originalChecksum } from "./checksum";
 import { normalizeMessage } from "./normalize";
 import { gmailProviderForUser } from "./provider";
@@ -256,14 +256,11 @@ function matches(
   if (anchor.kind === "order")
     return printsOrderNumber(normalizeOrderKey(anchor.value), text, []);
   const key = shipmentTrackingComparisonKey(anchor.value);
+  if (!key) return false;
   return (
-    text
-      .split(/\s+/u)
-      .some(
-        (word) =>
-          bareWord(word) === bareWord(anchor.value) ||
-          bareWord(word) === bareWord(key),
-      ) ||
+    printedTrackingNumbers(text).some(
+      (number) => shipmentTrackingComparisonKey(number) === key,
+    ) ||
     links.some(({ href }) =>
       trackingNumbersInUrl(href).some(
         (number) => shipmentTrackingComparisonKey(number) === key,

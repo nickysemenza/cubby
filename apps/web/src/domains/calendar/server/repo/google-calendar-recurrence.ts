@@ -12,8 +12,8 @@ import { UID_DOMAIN } from "./contracts";
  *
  * - All-day events never touch a time zone: plain dates in, plain dates out.
  * - Timed events expand in the event's own zone (`startTimeZone`, else the
- *   calendar's, else the household's). A UTC `UNTIL` becomes that zone's
- *   wall-clock, so a split series' UTC `UNTIL` never repeats the split day.
+ *   calendar's, else the household's). A UTC `UNTIL` bounds slot instants
+ *   exactly, including within a repeated hour.
  *   `EXDATE` and `RDATE` values with an explicit instant (`Z`, or another
  *   zone's `TZID`) stay exact instants: an `EXDATE` matches the slot that
  *   starts at that instant and an `RDATE` starts at it, even inside a
@@ -149,7 +149,7 @@ const isValidZone = (zone: string) => {
 };
 
 /** The first valid IANA zone of the candidates, else the household zone. */
-const resolveTimeZone = (
+export const resolveTimeZone = (
   ...candidates: (string | null | undefined)[]
 ): string =>
   candidates.find((zone): zone is string => !!zone && isValidZone(zone)) ??
@@ -199,11 +199,9 @@ export function householdDaysOfInstants(
   const startDate = wallDate(start);
   if (endAt.getTime() <= startAt.getTime())
     return { startDate, endDateExclusive: shiftPlainDate(startDate, 1) };
-  const end = instantToWall(endAt.getTime(), householdTimeZone);
-  const atMidnight = end.hour === 0 && end.minute === 0 && end.second === 0;
-  const lastDay = atMidnight
-    ? shiftPlainDate(wallDate(end), -1)
-    : wallDate(end);
+  const lastDay = wallDate(
+    instantToWall(endAt.getTime() - 1, householdTimeZone),
+  );
   return {
     startDate,
     endDateExclusive: shiftPlainDate(
@@ -323,7 +321,29 @@ const prepareRule = (
     .filter((part) => {
       const [key = "", value = ""] = part.split("=");
       if (key.toUpperCase() !== "UNTIL") return true;
-      until = parseIcalValue(value, null);
+      const raw = value.trim();
+      const parsed = parseIcalValue(raw, null);
+      // UNTIL cannot be a period, a normalized invalid calendar date or a
+      // second limit on the same rule.
+      const iso =
+        parsed?.kind === "utc"
+          ? new Date(parsed.ms).toISOString().slice(0, 19)
+          : parsed?.kind === "local"
+            ? wallKey(parsed.wall)
+            : parsed?.date;
+      const normalized =
+        iso && new Date(`${iso}${iso.includes("T") ? "Z" : "T00:00:00Z"}`);
+      if (
+        until ||
+        !iso ||
+        !normalized ||
+        !Number.isFinite(normalized.getTime()) ||
+        normalized.toISOString().slice(0, iso.length) !== iso ||
+        iso.replaceAll("-", "").replaceAll(":", "") !== raw.replace(/Z$/, "")
+      ) {
+        throw new Error("Invalid Google Calendar recurrence UNTIL");
+      }
+      until = parsed;
       return false;
     });
   const keys = new Set(parts.map((part) => part.split("=")[0]?.toUpperCase()));
@@ -495,11 +515,15 @@ function* allDaySlots(
       canSkipExpiredRule(recur)
     )
       continue;
-    for (let i = 0; i < MAX_ITERATIONS; i += 1) {
+    for (let i = 0; ; i += 1) {
       const next = iterator.next();
       if (!next) break;
       const date = `${pad(next.year, 4)}-${pad(next.month)}-${pad(next.day)}`;
       if (date >= stopBefore || (untilDate !== null && date > untilDate)) break;
+      if (i >= MAX_ITERATIONS)
+        throw new Error(
+          "Google Calendar recurrence expansion exceeded its occurrence limit",
+        );
       yield* emit(date);
     }
   }
@@ -571,8 +595,13 @@ function* timedSlots(
   if (!lines.rrules.length) yield* emit({ wall: startWall, ms: startMs });
   for (const rule of lines.rrules) {
     const { recur, until } = prepareRule(rule, startWall);
+    const untilMs = until?.kind === "utc" ? until.ms : null;
+    // Wall times are monotone, but mapped instants can go backwards at a
+    // forward clock change. Only stop when no later wall time can qualify.
+    const instantStopKey =
+      untilMs === null ? null : wallKey(wallFromMs(untilMs + 2 * MS_PER_DAY));
     const untilKey = (() => {
-      if (!until) return null;
+      if (!until || until.kind === "utc") return null;
       const wall = valueToWall(until, zone);
       return typeof wall === "string" ? `${wall}T23:59:59` : wallKey(wall);
     })();
@@ -581,13 +610,13 @@ function* timedSlots(
     );
     if (
       expiresBeforeKey &&
-      untilKey &&
-      untilKey < expiresBeforeKey &&
+      (untilKey ?? instantStopKey) !== null &&
+      (untilKey ?? instantStopKey)! < expiresBeforeKey &&
       startWall.year >= 100 &&
       canSkipExpiredRule(recur)
     )
       continue;
-    for (let i = 0; i < MAX_ITERATIONS; i += 1) {
+    for (let i = 0; ; i += 1) {
       const next = iterator.next();
       if (!next) break;
       const wall: Wall = {
@@ -599,8 +628,18 @@ function* timedSlots(
         second: next.second,
       };
       const key = wallKey(wall);
-      if (key > stopAfterKey || (untilKey !== null && key > untilKey)) break;
-      yield* emit(atWall(wall));
+      if (
+        key > stopAfterKey ||
+        (untilKey !== null && key > untilKey) ||
+        (instantStopKey !== null && key > instantStopKey)
+      )
+        break;
+      const slot = atWall(wall);
+      if (i >= MAX_ITERATIONS)
+        throw new Error(
+          "Google Calendar recurrence expansion exceeded its occurrence limit",
+        );
+      if (untilMs === null || slot.ms <= untilMs) yield* emit(slot);
     }
   }
   for (const value of lines.rdates) {

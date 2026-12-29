@@ -13,11 +13,14 @@ final class LocationPhotoPassModel {
 
     private enum ReadError: LocalizedError {
         case imagesUnavailable(String)
+        case scopeUnavailable
 
         var errorDescription: String? {
             switch self {
             case .imagesUnavailable(let name):
                 "Image evidence for \(name) is unavailable. Refresh and try again."
+            case .scopeUnavailable:
+                "The location for this photo pass is unavailable."
             }
         }
     }
@@ -38,7 +41,8 @@ final class LocationPhotoPassModel {
     private(set) var skipped = 0
     var scanCode = ""
     var scanError: String?
-    var scannedStop: LocationCode?
+    private(set) var scannedStop: LocationCode?
+    private(set) var visitID = UUID()
 
     private let client: CubbyClient
     private let scope: LocationCode?
@@ -64,8 +68,18 @@ final class LocationPhotoPassModel {
 
     func load(restart: Bool = false) async {
         phase = .loading
+        visitID = UUID()
+        let visit = visitID
         do {
             let fresh = try await client.locationTree()
+            guard visitID == visit, !Task.isCancelled else { return }
+            let roots: [LocationTreeNode]
+            if let scope {
+                guard let root = fresh[scope] else { throw ReadError.scopeUnavailable }
+                roots = [root]
+            } else {
+                roots = fresh.roots
+            }
             tree = fresh
             let saved =
                 restart
@@ -73,10 +87,15 @@ final class LocationPhotoPassModel {
                 : storageKey.flatMap { UserDefaults.standard.data(forKey: $0) }
                     .flatMap { try? JSONDecoder().decode(SavedPass.self, from: $0) }
             if let saved {
+                func isAvailable(_ id: LocationCode) -> Bool {
+                    guard fresh[id] != nil else { return false }
+                    guard let scope else { return true }
+                    return id == scope || fresh.breadcrumb(of: id).contains { $0.id == scope }
+                }
                 let finished = saved.ids.prefix(saved.cursor)
-                    .map { LocationCode($0) }.filter { fresh[$0] != nil }
+                    .map { LocationCode($0) }.filter(isAvailable)
                 let pending = saved.ids.dropFirst(saved.cursor)
-                    .map { LocationCode($0) }.filter { fresh[$0] != nil }
+                    .map { LocationCode($0) }.filter(isAvailable)
                 stops = finished + pending
                 cursor = finished.count
                 completed = saved.completed
@@ -85,7 +104,6 @@ final class LocationPhotoPassModel {
                     fresh[$0] == nil ? nil : $0
                 }
             } else {
-                let roots = scope.flatMap { fresh[$0] }.map { [$0] } ?? fresh.roots
                 var queue: [LocationCode] = []
                 func visit(_ node: LocationTreeNode) throws {
                     let raw = try JSONValue(encoding: node.fields.images)
@@ -109,6 +127,7 @@ final class LocationPhotoPassModel {
             }
             phase = .ready
         } catch {
+            guard visitID == visit, !Task.isCancelled else { return }
             phase = .failed(error.userMessage)
             Diagnostics.report(error, context: "Location photo pass")
         }
@@ -122,7 +141,9 @@ final class LocationPhotoPassModel {
             scanError = "Scan a location label in this house."
             return
         }
-        scannedStop = LocationCode(label.code)
+        let scanned = LocationCode(label.code)
+        if scannedStop != scanned { visitID = UUID() }
+        scannedStop = scanned
         scanCode = ""
         scanError = nil
         save()
@@ -131,12 +152,13 @@ final class LocationPhotoPassModel {
     /// Settles `stop` once its photo is queued. The attach finishes asynchronously, so it only
     /// advances when that stop is still the one on screen; a late completion for a stop the
     /// member has since skipped or scanned past never moves the pass.
-    func markPhotographed(_ stop: LocationCode) {
-        guard current?.id == stop else { return }
+    func markPhotographed(_ stop: LocationCode, visit: UUID) {
+        guard phase == .ready, visitID == visit, current?.id == stop else { return }
         advance(photoAdded: true)
     }
 
     func advance(photoAdded: Bool) {
+        visitID = UUID()
         if scannedStop != nil {
             if photoAdded { completed += 1 }
             self.scannedStop = nil
@@ -247,11 +269,12 @@ package struct LocationPhotoPassView: View {
                         }
                         Button("Add photo", systemImage: CubbyIcon.addPhoto.systemName) {
                             let stopID = stop.id
+                            let visit = pass.visitID
                             picker = PhotoPickerRequest(
                                 mode: .attach(
                                     to: EntityRef(entity: .location, id: stopID.rawValue), title: stop.name,
                                     referenceDate: nil, limit: 20,
-                                    onAttach: { _ in pass.markPhotographed(stopID) }))
+                                    onAttach: { _ in pass.markPhotographed(stopID, visit: visit) }))
                         }
                         .buttonStyle(.cubbyPrimary)
                         .accessibilityIdentifier("photoPass.addPhoto")

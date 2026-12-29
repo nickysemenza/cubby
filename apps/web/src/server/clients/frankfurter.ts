@@ -139,7 +139,7 @@ export async function fetchFrankfurterRate(
     if (!response.ok) return null;
 
     const parsed = frankfurterResponseSchema.safeParse(await response.json());
-    if (!parsed.success) return null;
+    if (!parsed.success || parsed.data.base !== baseCurrency) return null;
 
     const rate = parsed.data.rates[quoteCurrency];
     if (rate === undefined || !Number.isFinite(rate) || rate <= 0) {

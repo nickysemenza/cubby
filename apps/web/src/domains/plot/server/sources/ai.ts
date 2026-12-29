@@ -384,7 +384,9 @@ export function buildAiPlotResult(params: {
       .filter(
         (node) =>
           node.path[depth]!.key !== FILTER_NONE &&
-          hasNonZero(node.values, node.total),
+          (node.count > 0 ||
+            node.unpricedCount > 0 ||
+            hasNonZero(node.values, node.total)),
       )
       .sort(
         (a, b) =>
@@ -503,10 +505,16 @@ export function buildAiPlotResult(params: {
 
     const foldedCount = foldedNamed.length;
     const hasCurrentOther =
-      foldedCount > 0 || hasNonZero(otherValues, otherTotal);
+      foldedCount > 0 ||
+      otherCount > 0 ||
+      otherUnpricedCount > 0 ||
+      hasNonZero(otherValues, otherTotal);
     const hasPreviousOther =
       priorOtherValues !== null &&
-      hasNonZero(priorOtherValues, priorOtherTotal ?? 0);
+      (previousOtherNodes.some(
+        (node) => node.count > 0 || node.unpricedCount > 0,
+      ) ||
+        hasNonZero(priorOtherValues, priorOtherTotal ?? 0));
 
     if (hasCurrentOther || hasPreviousOther) {
       const otherLabel =

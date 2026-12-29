@@ -1,11 +1,12 @@
 import type { MealRecipeId } from "@cubby/schemas/identifiers";
 import type { ShoppingListDecisionNode } from "@cubby/schemas/meal";
+import { mealScale } from "@cubby/schemas/meal-shared";
 import { hasKnownEstimate } from "@cubby/schemas/nutrition";
 import type { RecipeDecisions } from "@cubby/schemas/recipe-shared";
 import { countLabel } from "@cubby/schemas/values/pluralize";
 import { type ExpandedState, flexRender } from "@tanstack/react-table";
 import { cn } from "cn";
-import { Fragment, useEffect, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   EntityRefLink,
@@ -16,6 +17,7 @@ import { formatCalendarDay } from "~/lib/date-format";
 import { useIsMobile } from "~/lib/hooks/use-mobile";
 import type { UnitSystemPreference } from "~/lib/quantity-presentation";
 import { hasRecipeProductChoices } from "~/lib/recipe-decisions";
+import { blockReasonText } from "~/lib/sub-recipe-reason";
 import { DualCostCell } from "~/ui/data-ink/dual-cost-display";
 import {
   PackageBuyDisplay,
@@ -74,14 +76,6 @@ const getRowId = (row: MealTreeRow) => row.id;
 const getSubRows = (row: MealTreeRow) =>
   row.subRows.length > 0 ? row.subRows : undefined;
 
-const UNEXPANDED_REASON_LABELS: Record<string, string> = {
-  missingYield: "Missing yield",
-  unconvertibleYield: "Unconvertible yield",
-  missingAmount: "Missing amount",
-  cycle: "Cycle",
-  missingRecipe: "Missing recipe",
-};
-
 function InlineScaleControl({
   scale,
   disabled,
@@ -93,6 +87,7 @@ function InlineScaleControl({
   recipeName: string;
   onCommit: (next: number) => void;
 }) {
+  const cancelCommit = useRef(false);
   const [draft, setDraft] = useState(String(scale));
   const [draftScale, setDraftScale] = useState(scale);
   if (draftScale !== scale) {
@@ -103,8 +98,8 @@ function InlineScaleControl({
   const commitValue = (next: number | null) => {
     if (
       next != null &&
-      Number.isFinite(next) &&
-      next >= 0.01 &&
+      !cancelCommit.current &&
+      mealScale.safeParse(next).success &&
       next !== scale
     ) {
       onCommit(next);
@@ -121,19 +116,24 @@ function InlineScaleControl({
         align="right"
         endAdornment="×"
         step={0.25}
-        min={0.25}
+        min={mealScale.minValue ?? undefined}
+        max={mealScale.maxValue ?? undefined}
         value={draftNumber(draft)}
         disabled={disabled}
         className="w-26 max-md:min-h-11"
         onClick={(e) => e.stopPropagation()}
         onValueChange={(value) => setDraft(numberDraft(value))}
         onValueCommitted={commitValue}
+        onFocus={() => {
+          cancelCommit.current = false;
+        }}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
-            commitValue(draftNumber(draft));
             e.currentTarget.blur();
           } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancelCommit.current = true;
             setDraft(String(scale));
             e.currentTarget.blur();
           }
@@ -563,14 +563,10 @@ export function MealDependencyTree({
                         {row.unexpandedReason ? (
                           <span
                             className="inline-flex items-center gap-1 text-2xs text-warning-ink"
-                            title={
-                              UNEXPANDED_REASON_LABELS[row.unexpandedReason] ??
-                              row.unexpandedReason
-                            }
+                            title={blockReasonText(row.unexpandedReason)}
                           >
                             <WarningIcon className="size-3 shrink-0" />
-                            {UNEXPANDED_REASON_LABELS[row.unexpandedReason] ??
-                              row.unexpandedReason}
+                            {blockReasonText(row.unexpandedReason)}
                           </span>
                         ) : null}
                       </Row>
@@ -706,6 +702,7 @@ export function MealDependencyTree({
                 return (
                   <QuantityDisplay
                     value={row.contributionNeedValue}
+                    upperValue={row.contributionNeedUpperValue}
                     basisUnit={row.basisUnit}
                     presentation={row.presentation}
                     preference={preference}

@@ -14,7 +14,7 @@ import {
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import { parseShortcodeFor } from "@cubby/schemas/values/shortcode";
-import { eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { z } from "zod";
 
 import {
@@ -766,12 +766,7 @@ export function reevaluateAssumedBooking(
   return { action: "keep" };
 }
 
-/**
- * Re-reads up to {@link ASSUMED_REVIEW_LIMIT} live `assumed` bookings: a row a
- * deterministic rule now classifies becomes `proven` (closing its
- * best-guess cards and pairing a money move), and an inflow still assumed
- * trades its `large_assumed_charge` alert for the quiet missing fact.
- */
+/** Revisit all assumed bookings in bounded id pages, including past kept rows. */
 async function reconcileAssumedTransactions(
   tx: Database,
   actor: ActorContext,
@@ -779,19 +774,20 @@ async function reconcileAssumedTransactions(
   const q = repositoryQueries(tx);
   const open = sqlEnumConstant(needsYouQuestionStatus, "open");
   const dismissed = sqlEnumConstant(needsYouQuestionStatus, "dismissed");
-  const rows = await q.execute<{
-    id: string;
-    shortcode: string;
-    kind: FinancialTransactionKind;
-    amount: string;
-    accountId: string;
-    sourceCategory: string | null;
-    rawDescription: string | null;
-    merchant: string | null;
-    hasKindDecision: boolean;
-    hasDownstream: boolean;
-    hasOpenAlert: boolean;
-  }>(sql`
+  const loadPage = (after: string | null) =>
+    q.execute<{
+      id: string;
+      shortcode: string;
+      kind: FinancialTransactionKind;
+      amount: string;
+      accountId: string;
+      sourceCategory: string | null;
+      rawDescription: string | null;
+      merchant: string | null;
+      hasKindDecision: boolean;
+      hasDownstream: boolean;
+      hasOpenAlert: boolean;
+    }>(sql`
     SELECT ft.id, ft.shortcode, ft.kind, ft."amountMinor"::text AS amount,
       ft."accountId" AS "accountId",
       coalesce(src."sourceCategory", ft."sourceCategory") AS "sourceCategory",
@@ -828,20 +824,32 @@ async function reconcileAssumedTransactions(
     ) src ON true
     WHERE ft."proofTier" = ${sqlEnumConstant(financialTransactionProofTier, "assumed")} AND ${notDeleted("ft")}
       AND ft.status <> ${sqlEnumConstant(financialTransactionStatus, "void")}
+      ${after ? sql`AND ft.id > ${after}::uuid` : sql``}
     ORDER BY ft.id
     LIMIT ${ASSUMED_REVIEW_LIMIT}`);
-  if (!rows.rows.length) return { assumedUpgraded: 0, alertsDowngraded: 0 };
+  const firstPage = (await loadPage(null)).rows;
+  if (!firstPage.length) return { assumedUpgraded: 0, alertsDowngraded: 0 };
+
+  async function* assumedRows() {
+    let page = firstPage;
+    while (page.length) {
+      yield* page;
+      if (page.length < ASSUMED_REVIEW_LIMIT) break;
+      page = (await loadPage(page.at(-1)!.id)).rows;
+    }
+  }
 
   const accounts = new Map<string, EnrichedAccount>(
     (await loadLiveEnrichedAccounts(tx)).map((a) => [a.id, a]),
   );
   const closeCards = (dedupeKeys: string[]) =>
-    q.execute(sql`
+    q.execute<{ id: string }>(sql`
       UPDATE "NeedsYouQuestion" SET status = ${dismissed}, "updatedAt" = now()
-      WHERE status = ${open} AND "dedupeKey" = ANY(${textArrayParam(dedupeKeys)})`);
+      WHERE status = ${open} AND "dedupeKey" = ANY(${textArrayParam(dedupeKeys)})
+      RETURNING id`);
   let assumedUpgraded = 0;
   let alertsDowngraded = 0;
-  for (const row of rows.rows) {
+  for await (const row of assumedRows()) {
     const account = accounts.get(row.accountId);
     if (!account) continue;
     const amount = BigInt(row.amount);
@@ -852,15 +860,24 @@ async function reconcileAssumedTransactions(
     });
     if (verdict.action === "keep") continue;
     if (verdict.action === "promote") {
-      await q
+      const [promoted] = await q
         .update(financialTransaction)
         .set({ proofTier: "proven", kind: verdict.kind, updatedAt: new Date() })
         .where(
-          eq(
-            financialTransaction.id,
-            parseEntityId("financialTransaction", row.id),
+          and(
+            eq(
+              financialTransaction.id,
+              parseEntityId("financialTransaction", row.id),
+            ),
+            // Pairing an earlier row can promote this leg while the page is in memory.
+            eq(financialTransaction.proofTier, "assumed"),
+            verdict.kind === row.kind
+              ? undefined
+              : isNull(financialTransaction.ledgerTransferId),
           ),
-        );
+        )
+        .returning({ id: financialTransaction.id });
+      if (!promoted) continue;
       await logAuditEntry(tx, actor, {
         entityKind: "financialTransaction",
         entityId: row.id,
@@ -885,7 +902,8 @@ async function reconcileAssumedTransactions(
       continue;
     }
     // An unexplained deposit no longer alerts; its missing fact takes over.
-    await closeCards([`anomaly:large_assumed_charge:${row.id}`]);
+    const closed = await closeCards([`anomaly:large_assumed_charge:${row.id}`]);
+    if (!closed.rows.length) continue;
     const names = [
       account.name,
       ...account.institutions,

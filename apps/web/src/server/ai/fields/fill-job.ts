@@ -7,7 +7,7 @@ import {
 } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
 import { measuredProductColorFamily } from "@cubby/schemas/product-color";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -38,6 +38,7 @@ import { findErrorCause } from "~/lib/error-diagnostics";
  * it exactly as it read a kernel apply.
  */
 import { findFundingWait } from "~/server/ai/budget";
+import { backfillLocationDescription } from "~/server/ai/enrichment/location-vision";
 import {
   prepareFieldQuestions,
   produceFieldAnswer,
@@ -56,7 +57,6 @@ import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import {
   FIELD_SUGGESTION_FEATURE,
   SELECTION_OVERFLOW_FEATURE,
-  LOCATION_DESCRIPTION_FEATURE,
   RUN_SUMMARY_FEATURE,
 } from "~/server/ai/policy/features";
 import {
@@ -68,21 +68,12 @@ import {
 import { runProduce } from "~/server/ai/produce-ledger";
 import { insertAnswer } from "~/server/ai/repo/model-answer";
 import { runStructuredFeature } from "~/server/ai/run-feature";
-import { getR2PublicUrl } from "~/server/clients/r2-public-url";
 import type { Database } from "~/server/db";
 import { withTransactionDatabase } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { withEntityWrite } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import {
-  auditLog,
-  entityAttachment,
-  image,
-  location,
-  product,
-  run,
-  runStep,
-} from "~/server/db/schema";
+import { auditLog, product, run, runStep } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { answer } from "~/server/db/tables/field-provenance";
 import { loadShipmentIdentityGuard } from "~/server/entity-kernel/plugins";
@@ -98,11 +89,7 @@ import {
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 
-import {
-  locationDescriptionInput,
-  runSummaryInput,
-  summarizesRun,
-} from "./analysis";
+import { runSummaryInput, summarizesRun } from "./analysis";
 import type { FieldAskInput } from "./field-question";
 import {
   fieldAnswer,
@@ -532,6 +519,11 @@ async function writeFieldValue(
 ): Promise<WriteResult> {
   const subject = recordScopeKey(plan.entity, recordId);
   return withEntityWrite(db, plan.entity, async (tx) => {
+    if (runId && (await fieldWorkStopped(tx, runEntityId.parse(runId), true)))
+      return {
+        kind: "skipped",
+        reason: "The requesting run was cancelled or retired",
+      };
     const row = await readLiveRow(tx, plan, recordId, true);
     if (!row) return { kind: "skipped", reason: "The record is gone" };
     const current = fieldJson(row[field.key]);
@@ -675,6 +667,7 @@ async function refreshGarmentSwatch(
   targets: readonly FieldPlan[],
   recordId: string,
   row: FieldsRow,
+  runId: string | null,
 ) {
   const family = row.colorFamily;
   if (
@@ -690,6 +683,8 @@ async function refreshGarmentSwatch(
   if (!shade) return;
   const productId = parseEntityId("product", recordId);
   await withEntityWrite(db, "product", async (tx) => {
+    if (runId && (await fieldWorkStopped(tx, runEntityId.parse(runId), true)))
+      return;
     const row = await readLiveRow(tx, plan, recordId, true);
     if (
       !row ||
@@ -750,7 +745,7 @@ export async function runFieldFillJob(
   if (!targets.length) return [];
   const row = await readLiveRow(db, plan, recordId);
   if (!row) return [];
-  await refreshGarmentSwatch(db, plan, targets, recordId, row);
+  await refreshGarmentSwatch(db, plan, targets, recordId, row, runId);
   const subject = recordScopeKey(plan.entity, recordId);
   // A reviewed field is never written, so neither its past values nor another
   // record's hold on it can change the verdict.
@@ -938,60 +933,18 @@ export type RecordAnalysisJobInput = {
   recordId: string;
 };
 
-/** The analysis question for a Location's photos or an ended Run, or null. */
-async function analysisQuestion(db: Database, input: RecordAnalysisJobInput) {
+/** The analysis question for an ended Run, or null. */
+async function runAnalysisQuestion(db: Database, recordId: string) {
   const q = repositoryQueries(db);
-  if (input.entity === "location") {
-    const [row] = await q
-      .select({ name: location.name, deletedAt: location.deletedAt })
-      .from(location)
-      .where(sql`${location.id} = ${input.recordId}::uuid`);
-    if (!row || row.deletedAt) return null;
-    const photos = await q
-      .select({
-        shortcode: image.shortcode,
-        key: image.key,
-        updatedAt: image.updatedAt,
-      })
-      .from(entityAttachment)
-      .innerJoin(image, eq(image.id, entityAttachment.imageId))
-      .where(
-        and(
-          eq(entityAttachment.entityKind, "location"),
-          eq(entityAttachment.entityId, input.recordId),
-          isNull(entityAttachment.deletedAt),
-          isNull(image.deletedAt),
-        ),
-      )
-      .orderBy(asc(entityAttachment.sortOrder))
-      .limit(5);
-    if (!photos.length) return null;
-    const name = row.name ?? "this location";
-    const live = photos.map((photo) => ({
-      id: photo.shortcode,
-      url: getR2PublicUrl(photo.key),
-      updatedAt: photo.updatedAt,
-    }));
-    const ordered = [...live].sort((a, b) => a.id.localeCompare(b.id));
-    return {
-      feature: LOCATION_DESCRIPTION_FEATURE,
-      input: locationDescriptionInput(name, live),
-      request: LOCATION_DESCRIPTION_FEATURE.request(
-        ordered.map((photo) => photo.url),
-        name,
-      ),
-      value: (output: unknown) => output,
-    };
-  }
   const [row] = await q
     .select()
     .from(run)
-    .where(sql`${run.id} = ${input.recordId}::uuid`);
+    .where(sql`${run.id} = ${recordId}::uuid`);
   if (!row || !summarizesRun(row)) return null;
   const steps = await q
     .select()
     .from(runStep)
-    .where(sql`${runStep.runId} = ${input.recordId}::uuid`);
+    .where(sql`${runStep.runId} = ${recordId}::uuid`);
   const generation = row.endedAt.toISOString();
   const modelInput = runSummaryInput(row, steps);
   if (modelInput.kind !== "structured")
@@ -1018,7 +971,25 @@ export async function runRecordAnalysisJob(
   input: RecordAnalysisJobInput,
 ): Promise<{ inputHash: string | null; produced: boolean }> {
   const recordId = z.uuid().parse(input.recordId);
-  const question = await analysisQuestion(db, { ...input, recordId });
+  if (input.entity === "location") {
+    try {
+      return await backfillLocationDescription(
+        db,
+        parseEntityId("location", recordId),
+      );
+    } catch (error) {
+      const wait = findFundingWait(error);
+      if (!wait) throw error;
+      await deferPrediction(wait, {
+        version: 4,
+        kind: "record_analysis",
+        entity: "location",
+        recordId,
+      });
+      return { inputHash: null, produced: false };
+    }
+  }
+  const question = await runAnalysisQuestion(db, recordId);
   if (!question) return { inputHash: null, produced: false };
   const { feature } = question;
   const inputHash = await fieldAnswerHash(
@@ -1031,25 +1002,20 @@ export async function runRecordAnalysisJob(
   let model: string | null = null;
   let tier: string = feature.tier;
   const produced = await runProduce(() =>
-    runStructuredFeature<unknown>(
-      // SAFETY: both analysis features answer a structured object.
-      feature as Parameters<typeof runStructuredFeature<unknown>>[0],
-      question.request,
-      {
-        ...aiRunOwner(null),
-        db,
-        operation: feature.feature,
-        funding: "included",
-        entity: { entityKind: input.entity, entityId: recordId },
-        applicationCache: false,
-        onAnswered: (answered) => {
-          model = answered;
-        },
-        onProduced: (answered) => {
-          tier = answered.tier;
-        },
+    runStructuredFeature<unknown>(feature, question.request, {
+      ...aiRunOwner(null),
+      db,
+      operation: feature.feature,
+      funding: "included",
+      entity: { entityKind: input.entity, entityId: recordId },
+      applicationCache: false,
+      onAnswered: (answered) => {
+        model = answered;
       },
-    ),
+      onProduced: (answered) => {
+        tier = answered.tier;
+      },
+    }),
   );
   if (produced.status === "failed") {
     const wait = findFundingWait(produced.error);

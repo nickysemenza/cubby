@@ -90,14 +90,60 @@ export const recipeInstructionInput = z.object({
   id: id.optional(),
 });
 
+const sectionIngredientsInput = z.array(recipeIngredientInput);
+const sectionInstructionsInput = z.array(recipeInstructionInput);
+
 export const recipeSectionInput = z.object({
   name: z.string().min(2).nullable().optional(),
-  ingredients: z.array(recipeIngredientInput).min(1).optional(),
-  instructions: z.array(recipeInstructionInput).min(1).optional(),
+  ingredients: sectionIngredientsInput.min(1).optional(),
+  instructions: sectionInstructionsInput.min(1).optional(),
   id: id.optional(),
 });
 
 export const recipeSectionsInput = z.array(recipeSectionInput);
+
+const recipeSectionUpdateInput = recipeSectionInput
+  .extend({
+    ingredients: sectionIngredientsInput
+      .optional()
+      .describe(
+        "Omit to keep existing ingredients. Pass an empty array to clear them on a section identified by id.",
+      ),
+    instructions: sectionInstructionsInput
+      .optional()
+      .describe(
+        "Omit to keep existing instructions. Pass an empty array to clear them on a section identified by id.",
+      ),
+  })
+  .superRefine((section, ctx) => {
+    if (section.id !== undefined) return;
+    for (const key of ["ingredients", "instructions"] as const) {
+      if (section[key]?.length === 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: [key],
+          message: `Provide at least one item when specifying ${key} for a new section`,
+        });
+      }
+    }
+  });
+
+export const recipeSectionsUpdateInput = z
+  .array(recipeSectionUpdateInput)
+  .superRefine((sections, ctx) => {
+    const seenIds = new Set<string>();
+    for (const [index, section] of sections.entries()) {
+      if (section.id === undefined) continue;
+      if (seenIds.has(section.id)) {
+        ctx.addIssue({
+          code: "custom",
+          path: [index, "id"],
+          message: "Each existing recipe section can appear only once",
+        });
+      }
+      seenIds.add(section.id);
+    }
+  });
 
 const sectionIngredientRef = z.object({
   id: ingredientShortcode,

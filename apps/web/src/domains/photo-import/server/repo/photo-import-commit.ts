@@ -33,6 +33,7 @@ import {
   uploadToS3,
 } from "~/server/clients/s3";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { runAfterCommit } from "~/server/db/helpers/core";
 import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { registerLocationImageChange } from "~/server/entity-kernel/repo/mutation-side-effects";
 import { createAppError } from "~/server/errors/app-error";
@@ -237,11 +238,17 @@ const verifyPendingStagedImage = async (
     );
   }
   const boundKey = ports.generateKey(row.filename);
-  await ports.upload({
-    key: boundKey,
-    body: bytes,
-    contentType: row.contentType,
-  });
+  try {
+    await ports.upload({
+      key: boundKey,
+      body: bytes,
+      contentType: row.contentType,
+    });
+  } catch (error) {
+    // A failed response can arrive after storage has accepted the bytes.
+    await deleteStoredObjects([boundKey], ports.deleteObject);
+    throw error;
+  }
   return {
     row,
     integrity: { ...integrity, width: item.width, height: item.height },
@@ -258,29 +265,62 @@ const boundKeys = (verified: readonly VerifiedStagedImage[]) =>
  * staged bytes stay where a corrected resubmission reads them again.
  */
 export async function withBoundStagedImages<T>(
+  db: Database,
   verified: readonly VerifiedStagedImage[],
-  ports: Pick<PhotoImportCommitPorts, "deleteObject">,
+  ports: Pick<
+    PhotoImportCommitPorts,
+    "deleteObject" | "lockImages" | "withTransaction"
+  >,
   write: () => Promise<T>,
 ): Promise<T> {
+  const bound = verified.filter((entry) => entry.boundKey !== undefined);
   let result: T;
   try {
     result = await write();
   } catch (error) {
-    await deleteStoredObjects(boundKeys(verified), ports.deleteObject);
+    if (bound.length) {
+      // A failed commit response or after-commit effect can follow a durable
+      // activation. Wait on the same row locks before treating copies as unused.
+      const current = await ports
+        .withTransaction(db, (transactionDb) =>
+          ports.lockImages(
+            transactionDb,
+            bound.map(({ row }) => row.shortcode),
+          ),
+        )
+        .catch(() => null);
+      if (current) {
+        const retained = new Set(current.map(({ key }) => key));
+        await deleteStoredObjects(
+          boundKeys(bound).filter((key) => !retained.has(key)),
+          ports.deleteObject,
+        );
+      }
+    }
     throw error;
   }
-  await deleteStoredObjects(
-    verified.flatMap(({ row, boundKey }) => (boundKey ? [row.key] : [])),
-    ports.deleteObject,
-  );
+  if (bound.length)
+    await runAfterCommit(db, () =>
+      deleteStoredObjects(
+        bound.map(({ row }) => row.key),
+        ports.deleteObject,
+      ),
+    );
   return result;
 }
 
-/** The row the transaction locked is still the one verification bound. */
+/** The locked source still matches what verification copied or reused. */
 export const sameStagedRow = (
-  locked: Pick<ImportImageRow, "status" | "key">,
-  verified: Pick<ImportImageRow, "status" | "key">,
-): boolean => locked.status === verified.status && locked.key === verified.key;
+  locked: ImportImageRow,
+  verified: ImportImageRow,
+): boolean =>
+  locked.status === verified.status &&
+  locked.key === verified.key &&
+  (locked.status !== "UPLOADED" ||
+    (locked.sha256 === verified.sha256 &&
+      locked.storageStatus === "available" &&
+      (locked.renderStatus === "verified" ||
+        locked.renderStatus === "unverified")));
 
 /**
  * Verify a flat set of staged/reused image selections against their rows:
@@ -385,75 +425,82 @@ async function verifyCommitImages(
     { reuseAllowed: true },
     ports,
   );
-  return staged.map(({ row, integrity, boundKey }): VerifiedImportImage => {
-    const candidates = itemsByImageId.get(row.shortcode) ?? [];
-    const suggestionSnapshot = candidates.find(
-      (candidate) => candidate.suggestionSnapshot,
-    )?.suggestionSnapshot;
-    const provenance = {
-      sightings: candidates.flatMap(({ library }) =>
-        library ? [library] : [],
-      ),
-      ownDeviceProvenance: candidates.some(({ analysis }) =>
-        isOwnDeviceProvenance(analysis.provenance.source),
-      ),
-    };
-    if (row.status === "UPLOADED") {
-      if (candidates.some((item) => item.duplicateDecision !== "reuse")) {
-        throw createAppError(
-          "IMAGE_PRECONDITION_FAILED",
-          `Existing image ${row.shortcode} was not approved for reuse`,
+  try {
+    return staged.map(({ row, integrity, boundKey }): VerifiedImportImage => {
+      const candidates = itemsByImageId.get(row.shortcode) ?? [];
+      const suggestionSnapshot = candidates.find(
+        (candidate) => candidate.suggestionSnapshot,
+      )?.suggestionSnapshot;
+      const provenance = {
+        sightings: candidates.flatMap(({ library }) =>
+          library ? [library] : [],
+        ),
+        ownDeviceProvenance: candidates.some(({ analysis }) =>
+          isOwnDeviceProvenance(analysis.provenance.source),
+        ),
+      };
+      if (row.status === "UPLOADED") {
+        if (candidates.some((item) => item.duplicateDecision !== "reuse")) {
+          throw createAppError(
+            "IMAGE_PRECONDITION_FAILED",
+            `Existing image ${row.shortcode} was not approved for reuse`,
+          );
+        }
+        const exactItems = candidates.filter(
+          (item) => row.sha256 === item.analysis.sha256,
         );
+        const exactAnalysis = exactItems[0]?.analysis ?? null;
+        if (
+          exactAnalysis &&
+          exactItems.some(
+            (item) => !analysesMatch(item.analysis, exactAnalysis),
+          )
+        ) {
+          throw createAppError(
+            "CONSTRAINT_VIOLATION",
+            `Reused image ${row.shortcode} has conflicting exact-match analysis`,
+          );
+        }
+        // A reused active image is already durable. It receives associations and
+        // this assignment's suggestion snapshot only;
+        // local analysis belongs to newly staged rows in this commit — but every
+        // library block still becomes a sighting (the partner-copy case).
+        return {
+          row,
+          integrity,
+          analysis: null,
+          suggestionSnapshot,
+          reusedAnalysis: exactAnalysis,
+          ...provenance,
+        };
       }
-      const exactItems = candidates.filter(
-        (item) => row.sha256 === item.analysis.sha256,
-      );
-      const exactAnalysis = exactItems[0]?.analysis ?? null;
+      const item = candidates[0];
+      if (!item) {
+        throw new Error(`Validated image ${row.shortcode} has no selection`);
+      }
       if (
-        exactAnalysis &&
-        exactItems.some((item) => !analysesMatch(item.analysis, exactAnalysis))
+        candidates.some(
+          (candidate) => !analysesMatch(candidate.analysis, item.analysis),
+        )
       ) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
-          `Reused image ${row.shortcode} has conflicting exact-match analysis`,
+          `Staged image ${row.shortcode} has conflicting local analysis`,
         );
       }
-      // A reused active image is already durable. It receives associations and
-      // this assignment's suggestion snapshot only;
-      // local analysis belongs to newly staged rows in this commit — but every
-      // library block still becomes a sighting (the partner-copy case).
       return {
         row,
         integrity,
-        analysis: null,
+        boundKey,
+        analysis: item.analysis,
         suggestionSnapshot,
-        reusedAnalysis: exactAnalysis,
         ...provenance,
       };
-    }
-    const item = candidates[0];
-    if (!item) {
-      throw new Error(`Validated image ${row.shortcode} has no selection`);
-    }
-    if (
-      candidates.some(
-        (candidate) => !analysesMatch(candidate.analysis, item.analysis),
-      )
-    ) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        `Staged image ${row.shortcode} has conflicting local analysis`,
-      );
-    }
-    return {
-      row,
-      integrity,
-      boundKey,
-      analysis: item.analysis,
-      suggestionSnapshot,
-      ...provenance,
-    };
-  });
+    });
+  } catch (error) {
+    await deleteStoredObjects(boundKeys(staged), ports.deleteObject);
+    throw error;
+  }
 }
 
 /**
@@ -515,12 +562,11 @@ export async function commitPhotoImport(
   // transaction compares the locked row status and key with this snapshot before any route
   // write, so only one request can consume a PENDING image.
   const verified = await verifyCommitImages(context, input, ports);
-  const imageCodes = verified.map(({ row }) =>
-    parseShortcodeFor("image", row.shortcode),
-  );
-
-  const result = await withBoundStagedImages(verified, ports, () =>
+  const result = await withBoundStagedImages(context.db, verified, ports, () =>
     ports.withTransaction(context.db, async (transactionDb) => {
+      const imageCodes = verified.map(({ row }) =>
+        parseShortcodeFor("image", row.shortcode),
+      );
       // Lock all rows before validating or writing the route plan. The
       // preflight above intentionally remains outside the transaction so R2
       // failures never hold database locks.

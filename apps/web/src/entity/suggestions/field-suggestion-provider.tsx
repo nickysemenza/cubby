@@ -76,7 +76,7 @@ export interface FieldSuggestionContextValue {
    * real value rejoins the basis. */
   clearAutoFilled: (field: string) => void;
   /** Whether `field` currently holds this provider's own untouched write. */
-  isAutoFilled: (field: string) => boolean;
+  isAutoFilled: (field: string, value: string | null) => boolean;
   readonly applyFinanceCategory: ReturnType<
     typeof useFinanceCategoryApply
   >["apply"];
@@ -284,7 +284,8 @@ export function FieldSuggestionProvider({
     autoFilledRef.current.delete(field);
   }, []);
   const isAutoFilled = useCallback(
-    (field: string) => autoFilledRef.current.has(field),
+    (field: string, value: string | null) =>
+      autoFilledRef.current.get(field) === value,
     [],
   );
   const rawBasis = useMemo(() => {

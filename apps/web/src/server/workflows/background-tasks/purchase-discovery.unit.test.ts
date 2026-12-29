@@ -32,7 +32,15 @@ const {
   admitDaily,
   discoverPurchases,
 } = vi.hoisted(() => ({
-  admitStart: vi.fn(async () => 0),
+  admitStart: vi.fn(
+    async (
+      _db: unknown,
+      _after: string | null,
+    ): Promise<{ changed: number; next: string | null }> => ({
+      changed: 0,
+      next: null,
+    }),
+  ),
   admitRetained: vi.fn(async () => {}),
   admitReceipts: vi.fn(async () => {}),
   admitDaily: vi.fn(async () => false),
@@ -47,7 +55,7 @@ const {
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- the ownership tests time a walk's first admissions without a database.
 vi.mock("~/domains/fx/server/repo/fx-snap", () => ({
-  snapUnsettledForeignPurchasesFx: admitStart,
+  snapUnsettledForeignPurchasesFxPage: admitStart,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock(
@@ -135,7 +143,7 @@ function simulate(
     const ms = firstPageMs;
     firstPageMs = PAGE_MS;
     await work(ms);
-    return 0;
+    return { changed: 0, next: null };
   });
   discoverPurchases.mockImplementation(async (_db, raw, claim) => {
     const cursor = (raw ?? {}) as {
@@ -300,13 +308,35 @@ afterEach(() => {
 });
 
 describe("purchase discovery ownership", () => {
+  it("carries the stable FX position over a failed continuation send", async () => {
+    const sim = simulate({ pages: 1 });
+    const firstPage = "00000000-0000-4000-8000-000000000001";
+    const positions: Array<string | null> = [];
+    admitStart.mockImplementation(async (_db, after) => {
+      positions.push(after);
+      if (after === null) {
+        await sleep(11_000);
+        return { changed: 0, next: firstPage };
+      }
+      return { changed: 0, next: null };
+    });
+    sim.failSends(1);
+    sim.send(START());
+    await sim.minutes(5);
+
+    expect(positions).toEqual([null, null, firstPage]);
+    expect(sim.walks).toEqual([[0]]);
+    expect(sim.deadLettered).toEqual([]);
+    await sim.idle();
+  });
+
   it("attributes the initial admissions to distinct phases of the queue job", async () => {
     const writeDataPoint = vi.fn<AnalyticsEngineWriter["writeDataPoint"]>();
     const sim = simulate({ pages: 1, telemetry: { writeDataPoint } });
     const query = async () => beginDatabaseQuery(0, 0, "SELECT 'synthetic'")(1);
     admitStart.mockImplementationOnce(async () => {
       await query();
-      return 2;
+      return { changed: 2, next: null };
     });
     admitRetained.mockImplementationOnce(query);
     admitReceipts.mockImplementationOnce(query);

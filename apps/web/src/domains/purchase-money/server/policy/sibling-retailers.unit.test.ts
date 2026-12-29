@@ -49,7 +49,7 @@ describe("sibling retailers", () => {
   });
 
   describe("siblingDomainFromMailEvidence", () => {
-    it("proves Whole Foods Market from ALM storefront brand id, subject, or seller footer", () => {
+    it("proves Whole Foods Market from subject, seller footer, or a wrapped detail URL", () => {
       expect(
         siblingDomainFromMailEvidence(
           {
@@ -57,6 +57,21 @@ describe("sibling retailers", () => {
             text: "Order Details: 111-0000001-0000001",
             links: [
               "https://www.amazon.com/gp/r.html?U=https%3A%2F%2Fwww.amazon.com%2Falm%2Fstorefront%3FalmBrandId%3DVUZHIFdob2xlIEZvb2Rz",
+            ],
+          },
+          amazon,
+        ),
+      ).toBe("wholefoodsmarket.com");
+
+      const detailUrl =
+        "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000001-0000001&almBrandId=VUZHIFdob2xlIEZvb2Rz";
+      expect(
+        siblingDomainFromMailEvidence(
+          {
+            subject: "Order update",
+            text: "",
+            links: [
+              `https://www.amazon.com/gp/r.html?U=${encodeURIComponent(detailUrl)}`,
             ],
           },
           amazon,
@@ -188,7 +203,7 @@ describe("sibling retailers", () => {
             subject: "Order update",
             text: "",
             links: [
-              "https://evil.example.test/alm/storefront?almBrandId=VUZHIFdob2xlIEZvb2Rz",
+              "https://evil.example.test/uff/your-account/order-details?orderID=111-0000001-0000001&almBrandId=VUZHIFdob2xlIEZvb2Rz",
             ],
           },
           amazon,
@@ -235,30 +250,36 @@ describe("sibling retailers", () => {
   });
 
   describe("siblingDomainFromPageEvidence", () => {
-    it("proves Whole Foods Market from an order-detail page heading or pre-items header", () => {
-      expect(
-        siblingDomainFromPageEvidence(
-          {
-            orderId: "111-0000001-0000001",
-            pages: [
-              {
-                finalUrl:
-                  "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000001-0000001",
-                headings: ["Whole Foods Market delivery", "Order summary"],
-                text: "Order Details\nWhole Foods Market delivery\nOrder #: 111-0000001-0000001\nItems in your order",
-              },
-              {
-                finalUrl:
-                  "https://www.amazon.com/uff/your-account/order-details/printable?orderID=111-0000001-0000001",
-                headings: ["Order Details", "Order summary"],
-                text: "Order Details\nOrder #: 111-0000001-0000001\nItems in your order",
-              },
-            ],
-          },
-          amazon,
-        ),
-      ).toBe("wholefoodsmarket.com");
-    });
+    it.each([
+      { headings: ["Whole Foods Market delivery"], text: "Order Details" },
+      { headings: ["Order Details"], text: "Whole Foods Market delivery" },
+    ])(
+      "proves Whole Foods Market from a detail page via $headings / $text",
+      ({ headings, text }) => {
+        expect(
+          siblingDomainFromPageEvidence(
+            {
+              orderId: "111-0000001-0000001",
+              pages: [
+                {
+                  finalUrl:
+                    "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000001-0000001",
+                  headings,
+                  text: `${text}\nOrder #: 111-0000001-0000001\nItems in your order`,
+                },
+                {
+                  finalUrl:
+                    "https://www.amazon.com/uff/your-account/order-details/printable?orderID=111-0000001-0000001",
+                  headings: ["Order Details", "Order summary"],
+                  text: "Order Details\nOrder #: 111-0000001-0000001\nItems in your order",
+                },
+              ],
+            },
+            amazon,
+          ),
+        ).toBe("wholefoodsmarket.com");
+      },
+    );
 
     it("rejects multi-order history pages, Amazon Counter pickups, Amazon Fresh, and other orders", () => {
       // Multi-order history list page must never prove a single order's seller.
@@ -305,7 +326,7 @@ describe("sibling retailers", () => {
               {
                 finalUrl:
                   "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000003-0000003",
-                headings: ["Amazon Fresh delivery", "Order summary"],
+                headings: ["Whole Foods Market delivery", "Order summary"],
                 text: "Order Details\nAmazon Fresh delivery\nOrder #: 111-0000003-0000003\nItems in your order\n365 by Whole Foods Market Beans",
               },
             ],
@@ -325,6 +346,24 @@ describe("sibling retailers", () => {
                   "https://www.amazon.com/uff/your-account/order-details?orderID=111-9999999-9999999",
                 headings: ["Whole Foods Market delivery"],
                 text: "Order Details\nWhole Foods Market delivery\nOrder #: 111-9999999-9999999\nRelated order 111-0000004-0000004",
+              },
+            ],
+          },
+          amazon,
+        ),
+      ).toBeNull();
+
+      expect(
+        siblingDomainFromPageEvidence(
+          {
+            orderId: "111-0000004-0000004",
+            pages: [
+              {
+                url: "https://www.amazon.com/uff/your-account/order-details?orderID=111-0000004-0000004",
+                finalUrl:
+                  "https://www.amazon.com/uff/your-account/order-details",
+                headings: ["Whole Foods Market delivery"],
+                text: "Order #: 111-9999999-9999999",
               },
             ],
           },

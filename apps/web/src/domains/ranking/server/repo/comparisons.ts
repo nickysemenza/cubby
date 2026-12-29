@@ -335,6 +335,7 @@ export async function recordRankingComparison(
   const createdAt = input.createdAt ?? now;
   assertNotFuture("createdAt", createdAt, now);
   const voidedAt = input.voidedAt ?? null;
+  if (voidedAt !== null) assertNotFuture("voidedAt", voidedAt, now);
   if (voidedAt !== null && voidedAt.getTime() < createdAt.getTime())
     throw createAppError(
       "CONSTRAINT_VIOLATION",

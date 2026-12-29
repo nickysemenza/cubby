@@ -2,7 +2,7 @@ import {
   shipmentEventKind,
   shipmentTimeBasis,
 } from "@cubby/schemas/shipment-evidence";
-import { and, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, gt, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { alias, type PgColumn } from "drizzle-orm/pg-core";
 
 import { carrierFamilyName } from "~/domains/shipment/server/repo/carrier-recognition";
@@ -103,67 +103,72 @@ export async function trackinglessShipmentCandidates(
   const day = householdLocalDate(asOf);
   const since = shiftPlainDate(day, -ACTIVE_WINDOW_DAYS);
   const until = shiftPlainDate(day, LATE_EVIDENCE_DAYS);
-  const rows = await getDb(db)
-    .select({
-      shortcode: shipment.shortcode,
-      carrier: carrier.name,
-    })
-    .from(shipment)
-    .leftJoin(carrier, eq(carrier.id, shipment.carrierId))
-    .leftJoin(
-      purchase,
-      and(eq(purchase.id, shipment.purchaseId), isNull(purchase.deletedAt)),
-    )
-    .leftJoin(seller, eq(seller.id, purchase.vendorId))
-    .where(
-      and(
-        isNull(shipment.deletedAt),
-        inArray(shipment.purpose, ["incoming", "unknown"]),
-        sql`coalesce(
+  const family = input.carrierName
+    ? carrierFamilyName(input.carrierName)
+    : null;
+  const candidateLimit = 20;
+  const pageSize = 200;
+  const matches: string[] = [];
+  let cursor: typeof shipment.$inferSelect.id | null = null;
+  for (;;) {
+    const rows = await getDb(db)
+      .select({
+        id: shipment.id,
+        shortcode: shipment.shortcode,
+        carrier: carrier.name,
+      })
+      .from(shipment)
+      .leftJoin(carrier, eq(carrier.id, shipment.carrierId))
+      .leftJoin(
+        purchase,
+        and(eq(purchase.id, shipment.purchaseId), isNull(purchase.deletedAt)),
+      )
+      .leftJoin(seller, eq(seller.id, purchase.vendorId))
+      .where(
+        and(
+          isNull(shipment.deletedAt),
+          cursor ? gt(shipment.id, cursor) : undefined,
+          inArray(shipment.purpose, ["incoming", "unknown"]),
+          sql`coalesce(
           (SELECT w.first_day FROM LATERAL ${shipmentIdentityWindowSql(shipment.id)} w),
           (${shipment.createdAt} AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date
         ) BETWEEN ${since}::date AND ${until}::date`,
-        sql`NOT EXISTS (
+          sql`NOT EXISTS (
           SELECT 1 FROM "ShipmentObservation" o
           WHERE o."shipmentId" = ${shipment.id} AND o."supersededById" IS NULL
             AND o.event->>'kind' IN (${event.delivered}, ${event.returned}, ${event.cancelled})
             AND coalesce(o.event->>'timeBasis', '') <> ${shipmentTimeBasis.enum.estimate}
             AND coalesce(${shipmentEventDaySql(sql`o.event`)}, (o."firstSeenAt" AT TIME ZONE 'UTC' AT TIME ZONE ${HOUSEHOLD_TIMEZONE})::date) < ${day}::date
         )`,
-        or(
-          input.orderId ? eq(shipment.orderId, input.orderId) : undefined,
-          input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
-          printed
-            ? input.orderId
-              ? and(
-                  sellerNamed(seller.name, seller.aliases, printed),
-                  isNull(shipment.orderId),
-                  isNull(purchase.orderId),
-                )
-              : sellerNamed(seller.name, seller.aliases, printed)
-            : undefined,
-          printed && !input.orderId && wordsOf(printed).length >= 3
-            ? shipmentEvidenceNames(shipment.id, printed)
-            : undefined,
+          or(
+            input.orderId ? eq(shipment.orderId, input.orderId) : undefined,
+            input.orderId ? eq(purchase.orderId, input.orderId) : undefined,
+            printed
+              ? input.orderId
+                ? and(
+                    sellerNamed(seller.name, seller.aliases, printed),
+                    isNull(shipment.orderId),
+                    isNull(purchase.orderId),
+                  )
+                : sellerNamed(seller.name, seller.aliases, printed)
+              : undefined,
+            printed && !input.orderId && wordsOf(printed).length >= 3
+              ? shipmentEvidenceNames(shipment.id, printed)
+              : undefined,
+          ),
         ),
-      ),
-    )
-    .limit(20);
-  const family = input.carrierName
-    ? carrierFamilyName(input.carrierName)
-    : null;
-  return [
-    ...new Set(
-      rows
-        .filter(
-          (row) =>
-            !family ||
-            !row.carrier ||
-            carrierFamilyName(row.carrier) === family,
-        )
-        .map((row) => row.shortcode),
-    ),
-  ];
+      )
+      .orderBy(shipment.id)
+      .limit(pageSize);
+    for (const row of rows) {
+      if (!family || !row.carrier || carrierFamilyName(row.carrier) === family)
+        matches.push(row.shortcode);
+    }
+    // A full page can hide a competing candidate after the carrier check.
+    if (matches.length >= candidateLimit || rows.length < pageSize)
+      return matches.slice(0, candidateLimit);
+    cursor = rows.at(-1)!.id;
+  }
 }
 
 /**

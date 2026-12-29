@@ -23,7 +23,11 @@ import { InlineLoadFailure } from "~/ui/primitives/error-display";
 import { LoadingLine } from "~/ui/primitives/loading-line";
 import { Overlay } from "~/ui/surfaces/overlay";
 
-import { mealChoiceLabel, sortMealsChronologically } from "./diary-model";
+import {
+  mealChoiceLabel,
+  repeatFoodEvidence,
+  sortMealsChronologically,
+} from "./diary-model";
 import { useInvalidateMeals } from "./use-meal-mutations";
 
 export function DiaryTransferDialog({
@@ -51,8 +55,11 @@ export function DiaryTransferDialog({
       ),
     [mealType, targets.data?.meals],
   );
-  const safeTargetId =
-    targetId ?? (targetMeals.length === 1 ? targetMeals[0]?.id : undefined);
+  const safeTargetId = targetMeals.some((entry) => entry.id === targetId)
+    ? targetId
+    : targetMeals.length === 1
+      ? targetMeals[0]?.id
+      : undefined;
   const move = useMutation(diary.move.mutationOptions());
   const copy = useMutation(diary.log.mutationOptions());
   const [busy, setBusy] = useState(false);
@@ -94,13 +101,19 @@ export function DiaryTransferDialog({
         const common = {
           ledgerPartyId: memberId,
           isEstimate: food.isEstimate,
+          evidence: repeatFoodEvidence(food.evidence, true),
         };
         const entry: DiaryFoodDraft | null =
           food.sourceKind === "manual"
             ? {
                 ...common,
                 sourceKind: "manual",
-                ...(food.usda ? { fdcId: food.usda.food.fdcId } : {}),
+                ...(food.usda
+                  ? {
+                      fdcId: food.usda.food.fdcId,
+                      portionDescription: food.usda.portionDescription,
+                    }
+                  : {}),
                 amount: food.amount,
                 name: food.name,
                 nutrients: food.nutrients,

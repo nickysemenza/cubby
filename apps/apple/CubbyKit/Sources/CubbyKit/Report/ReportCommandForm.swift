@@ -77,7 +77,10 @@ public struct ReportCommandForm: Equatable, Sendable {
 
     public mutating func setNumber(_ key: String, _ value: Double?) {
         numbers[key] = value
-        numberTexts[key] = value.map { $0 == $0.rounded() ? String(Int($0)) : String($0) } ?? ""
+        numberTexts[key] =
+            value.map { number in
+                Int(exactly: number).map { String($0) } ?? String(number)
+            } ?? ""
     }
 
     /// The text typed into a number field.

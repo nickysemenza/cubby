@@ -3,7 +3,7 @@ import type {
   CookbookRecipe,
 } from "@cubby/schemas/cookbook";
 import { entityRefKey } from "@cubby/schemas/entity";
-import { testShortcode } from "@cubby/schemas/testing";
+import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import { wasm } from "~/lib/wasm";
@@ -12,8 +12,30 @@ import * as shortcodeResolver from "~/server/generic/shortcode/repo/shortcode-re
 
 import {
   type CookbookImportContext,
-  cookbookRecipeToRecipeInput,
+  indexCookbookRecipeSources,
+  cookbookRecipeToRecipeInput as convertBookRecipe,
 } from "./import-recipe-convert";
+
+const cookbookRecipeToRecipeInput = (
+  item: Parameters<typeof convertBookRecipe>[0],
+  chapter: Parameters<typeof convertBookRecipe>[1],
+  db: Database,
+  context: CookbookImportContext,
+  options: Parameters<typeof convertBookRecipe>[4] = {},
+) =>
+  convertBookRecipe(item, chapter, db, context, {
+    deterministicLookups: {
+      findRecipes: async () => [],
+      findIngredients: async () =>
+        Array.from(context.ingredientIdByName, ([name, shortcode]) => ({
+          id: testEntityId("ingredient", name),
+          shortcode,
+          name,
+          aliases: [],
+        })),
+    },
+    ...options,
+  });
 
 function syntheticCookbookRecipe(
   rawLines: string[],
@@ -213,6 +235,63 @@ describe("cookbookRecipeToRecipeInput", () => {
         type: "recipe",
         recipeId: subRecipeCode,
         options: [{ type: "ingredient", ingredientId: pantrySpiceCode }],
+      });
+    } finally {
+      lookupSpy.mockRestore();
+    }
+  });
+
+  it("uses the cookbook source ID even when normalized titles collide", async () => {
+    const first = syntheticCookbookRecipe(["1 tsp cumin"]);
+    first.id = "r-first";
+    first.name = "Spice Blend";
+    const second = syntheticCookbookRecipe(["1 tsp pepper"]);
+    second.id = "r-second";
+    second.name = " SPICE BLEND ";
+    const parent = syntheticCookbookRecipe(["1 tbsp spice blend"], {
+      0: [
+        {
+          target_id: second.id,
+          text: "spice blend",
+          kind: "ingredient",
+          method: "title",
+        },
+      ],
+    });
+    const extraction = {
+      chapters: [{ title: "Spices", items: [first, second, parent] }],
+    } as unknown as CookbookExtraction;
+    const firstId = testEntityId("recipe", "first-spice-blend");
+    const secondId = testEntityId("recipe", "second-spice-blend");
+    const secondCode = testShortcode("recipe", "second-spice-blend");
+    const sourceToId = indexCookbookRecipeSources(extraction, [
+      { id: secondId, name: second.name, sourceRecipeId: second.id },
+      { id: firstId, name: first.name, sourceRecipeId: first.id },
+    ]);
+    expect(
+      indexCookbookRecipeSources(extraction, [
+        { id: firstId, name: first.name, sourceRecipeId: null },
+      ]),
+    ).toEqual(new Map());
+    const lookupSpy = vi
+      .spyOn(shortcodeResolver, "lookupShortcodes")
+      .mockResolvedValueOnce(
+        new Map([[entityRefKey("recipe", secondId), secondCode]]),
+      );
+    try {
+      const result = await cookbookRecipeToRecipeInput(
+        parent,
+        "Spices",
+        {} as Database,
+        {
+          sourceToId,
+          extraction,
+          ingredientIdByName: new Map(),
+        },
+      );
+      expect(result.sections[0]?.ingredients?.[0]).toMatchObject({
+        type: "recipe",
+        recipeId: secondCode,
       });
     } finally {
       lookupSpy.mockRestore();
