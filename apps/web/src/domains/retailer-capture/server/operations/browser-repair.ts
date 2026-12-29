@@ -3505,7 +3505,9 @@ export async function listSettledPurchaseRepairSignals(
   db: Database,
   runId: RunId,
 ) {
-  const loaded = await loadActivePurchaseRepairRun(db, runId);
+  const loaded = await loadActivePurchaseRepairRun(db, runId, () =>
+    memoryCheckpoint("executor.settledRepairSignals.first_read", {}, runId),
+  );
   if (
     !loaded ||
     loaded.run.status !== "running" ||

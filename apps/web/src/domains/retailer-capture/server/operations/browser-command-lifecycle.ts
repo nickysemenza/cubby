@@ -902,8 +902,13 @@ export async function loadRepairRun(db: Database, runId: RunId) {
 }
 
 /** A live repair Run that may still read, send, store and write. */
-export async function loadActivePurchaseRepairRun(db: Database, runId: RunId) {
+export async function loadActivePurchaseRepairRun(
+  db: Database,
+  runId: RunId,
+  afterFirstRead?: () => void,
+) {
   const loaded = await loadRepairRun(db, runId);
+  afterFirstRead?.();
   return loaded && (await mayContinue(db, loaded)) ? loaded : null;
 }
 
