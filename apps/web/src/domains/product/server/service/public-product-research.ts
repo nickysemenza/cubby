@@ -243,7 +243,11 @@ function listingLabel(
   };
 }
 
-function observedFacts(listing: Listing, citation: Citation): Fact[] {
+function observedFacts(
+  listing: Listing,
+  citation: Citation,
+  markdown: string,
+): Fact[] {
   const fields = [
     ["brand", listing.brand],
     ["model", listing.mpn],
@@ -252,7 +256,7 @@ function observedFacts(listing: Listing, citation: Citation): Fact[] {
     const value = raw?.trim();
     return value &&
       value.length <= 48 &&
-      exactFieldQuote(field, value, citation.excerpt)
+      exactFieldQuote(field, value, citation.excerpt, markdown)
       ? [{ ...citation, field, value }]
       : [];
   });
@@ -316,7 +320,9 @@ function verifyCitation(
       gtin,
       ...(label && { label }),
     },
-    facts: expected.unattended ? observedFacts(listing, citation) : [],
+    facts: expected.unattended
+      ? observedFacts(listing, citation, page.markdown)
+      : [],
   };
 }
 
@@ -407,18 +413,36 @@ function exactFieldQuote(
   field: "brand" | "model",
   value: string,
   quote: string,
+  markdown: string,
 ) {
   const labelled =
     field === "brand"
       ? /\bbrand\s*:\s*/giu
-      : /\bmodel(?:\s+(?:no\.?|number))?\s*[:#]?\s+/giu;
+      : /\bmodel(?:\s+(?:no\.?|number))?(?:\s*[:#]\s*|\s+)/giu;
   const [entry, second] = [...quote.matchAll(labelled)];
   if (!entry || second) return false;
   const printed = quote.slice(entry.index + entry[0].length);
+  if (!printed.startsWith(value)) return false;
+  const separator = /^\s*(?:[,;·|]|(?:brand|model)\s*:)/iu;
+  if (printed.length > value.length)
+    return separator.test(printed.slice(value.length));
+
+  // The answer can end its quote in the middle of a longer printed value.
+  // Check every occurrence against the page, retaining its line boundaries.
+  const literal = quote.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const matches = [
+    ...markdown.matchAll(new RegExp(literal.replaceAll(" ", "\\s+"), "gu")),
+  ];
   return (
-    printed === value ||
-    (printed.startsWith(value) &&
-      /^\s*(?:[,;·|]|(?:brand|model)\s*:)/iu.test(printed.slice(value.length)))
+    matches.length > 0 &&
+    matches.every((match) => {
+      const rest = markdown.slice(match.index + match[0].length);
+      return (
+        /^\s*$/u.test(rest) ||
+        /^[ \t]*[\r\n]/u.test(rest) ||
+        separator.test(rest)
+      );
+    })
   );
 }
 

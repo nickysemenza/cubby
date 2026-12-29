@@ -7,7 +7,7 @@ import {
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -18,7 +18,7 @@ import { unattendedEnabled } from "~/domains/retailer-capture/server/repo/itemiz
 import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { quietHoursEnd } from "~/lib/household-date";
-import type { Database } from "~/server/db";
+import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   actualExpense,
   expenseAcquisitionSql,
@@ -29,10 +29,18 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { expense, product, purchase, run, vendor } from "~/server/db/schema";
-import { catalogResearchDoesNotApply } from "~/server/generic/data-quality/repo/checks/product";
+import {
+  catalogResearchDoesNotApply,
+  orderCatalogChecks,
+} from "~/server/generic/data-quality/repo/checks/product";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import {
+  liveQualityGap,
+  liveWaiver,
+} from "~/server/generic/data-quality/repo/sql";
 
 export const PRODUCT_RESEARCH_PREFIX = "product-research:";
+const RESEARCH_WRITE_PREFIX = "product-research-write:";
 
 type Candidate = {
   id: ProductId;
@@ -47,7 +55,7 @@ type Candidate = {
 
 const PAGE_SIZE = 32;
 const scanPosition = z.object({ after: z.uuid() });
-const { gap, waived } = entityQualityCheckState.enum;
+const { gap } = entityQualityCheckState.enum;
 const productKind = entitySchema.enum.product;
 
 /**
@@ -55,11 +63,7 @@ const productKind = entitySchema.enum.product;
  * quantity or settlement don't authorize another public search. Owner
  * access and the quality gate are checked separately on every admission.
  */
-function candidateRows(
-  db: Database,
-  member: CaptureMember,
-  { only, after }: { only?: ProductId; after?: string },
-) {
+function researchEvidenceKey() {
   const identity = sql`jsonb_build_array(1, ${product.id}, ${product.name}, ${vendor.name},
     ${product.model}, ${product.size}, ${product.color}, (
       SELECT array_agg(DISTINCT code."externalId" ORDER BY code."externalId")
@@ -68,12 +72,46 @@ function candidateRows(
         AND (code.kind = ${GTIN_KIND} OR code.source = ${GTIN_SOURCE})
         AND ${notDeleted("code")}
     ))`;
+  return sql<string>`${PRODUCT_RESEARCH_PREFIX} || encode(sha256(convert_to(${identity}::text, 'UTF8')), 'hex')`;
+}
+
+const liveBrand = and(eq(vendor.id, product.brandId), notDeleted(vendor));
+const recentCatalog = orderCatalogChecks();
+const unwaivedGap = (
+  check:
+    | "product_brand"
+    | "product_external_id"
+    | "product_category"
+    | "product_nutrition",
+) =>
+  sql`${recentCatalog[check]} = ${gap} AND NOT ${liveWaiver(productKind, check, product)}`;
+
+/** A Product fact writer consumes the identity it just produced. This must
+ * commit with the fact so the scheduler never sees it as new outside evidence. */
+export async function recordProductResearchEvidenceKey(
+  tx: DrizzleTransaction,
+  productId: ProductId,
+): Promise<void> {
+  await tx.execute(sql`
+    INSERT INTO ${observabilitySnapshot} ("key", "payload")
+    SELECT ${RESEARCH_WRITE_PREFIX} || ${researchEvidenceKey()}, '{}'::jsonb
+    FROM ${product} LEFT JOIN ${vendor} ON ${liveBrand}
+    WHERE ${product.id} = ${productId} AND ${notDeleted(product)}
+    ON CONFLICT ("key") DO NOTHING
+  `);
+}
+
+function candidateRows(
+  db: Database,
+  member: CaptureMember,
+  { only, after }: { only?: ProductId; after?: string },
+) {
   return repositoryQueries(db).execute<Candidate>(sql`
     SELECT ${product.id} AS id, ${product.shortcode} AS shortcode,
       ${product.name} AS name, ${vendor.name} AS brand, ${product.model} AS model,
       ${product.size} AS size, ${product.color} AS color, research.key AS "clientKey"
     FROM ${product}
-    LEFT JOIN ${vendor} ON ${vendor.id} = ${product.brandId} AND ${notDeleted(vendor)}
+    LEFT JOIN ${vendor} ON ${liveBrand}
     LEFT JOIN "QualitySnapshot" quality
       ON quality."entityId" = ${product.id} AND quality.kind = ${productKind}
       AND quality."rulesVersion" = ${storedEntryFor("product").rulesVersion}
@@ -91,7 +129,7 @@ function candidateRows(
         AND ${ownedByReceipt(member)}
     ) acquisition
     CROSS JOIN LATERAL (
-      SELECT ${PRODUCT_RESEARCH_PREFIX} || encode(sha256(convert_to(${identity}::text, 'UTF8')), 'hex') AS key
+      SELECT ${researchEvidenceKey()} AS key
     ) research
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
@@ -99,25 +137,25 @@ function candidateRows(
       AND NOT (${catalogResearchDoesNotApply(product)})
       AND char_length(${product.name}) <= 120
       AND acquisition.owned
+      AND NOT EXISTS (
+        SELECT FROM ${observabilitySnapshot} written
+        WHERE written.key = ${RESEARCH_WRITE_PREFIX} || research.key
+      )
       AND (
-        quality.checks->>'product_brand' = ${gap}
-        OR quality.checks->>'product_external_id' = ${gap}
-        OR quality.checks->>'product_category' = ${gap}
-        OR quality.checks->>'product_nutrition' = ${gap}
+        CASE WHEN quality.checks->>'product_brand' = ${gap}
+          THEN ${liveQualityGap(productKind, "product_brand", product) ?? sql`false`} ELSE false END
+        OR CASE WHEN quality.checks->>'product_external_id' = ${gap}
+          THEN ${liveQualityGap(productKind, "product_external_id", product) ?? sql`false`} ELSE false END
+        OR CASE WHEN quality.checks->>'product_category' = ${gap}
+          THEN ${liveQualityGap(productKind, "product_category", product) ?? sql`false`} ELSE false END
+        OR CASE WHEN quality.checks->>'product_nutrition' = ${gap}
+          THEN ${unwaivedGap("product_nutrition")} ELSE false END
         OR (
           acquisition."latestItemization" >= now() - interval '7 days'
           AND (
-            (${product.brandId} IS NULL AND quality.checks->>'product_brand' IS DISTINCT FROM ${waived})
-            OR (${product.categoryId} IS NULL AND quality.checks->>'product_category' IS DISTINCT FROM ${waived})
-            OR (
-              ${product.model} IS NULL
-              AND quality.checks->>'product_external_id' IS DISTINCT FROM ${waived}
-              AND NOT EXISTS (
-                SELECT 1 FROM ${entityExternalId} identifier
-                WHERE identifier."entityId" = ${product.id} AND identifier."entityKind" = ${productKind}
-                  AND ${notDeleted("identifier")}
-              )
-            )
+            (${unwaivedGap("product_brand")})
+            OR (${unwaivedGap("product_category")})
+            OR (${unwaivedGap("product_external_id")})
           )
         )
       )
@@ -184,9 +222,17 @@ export async function scheduledProductResearchAllowed(
     if (
       (await lockLiveGrant(tx, member, scope.grantId)) ||
       !(await unattendedEnabled(tx, member.ledgerPartyId)) ||
-      !(await findActivePurchaseAgentGrant(tx, member.userId))
+      !(await findActivePurchaseAgentGrant(tx, member.userId, undefined, {
+        lock: true,
+      }))
     )
       return false;
+    const [target] = await repositoryQueries(tx)
+      .select({ id: product.id })
+      .from(product)
+      .where(and(eq(product.id, scope.productId), notDeleted(product)))
+      .for("no key update");
+    if (!target) return false;
     const selected = await nextUnattendedProductResearch(
       tx,
       member,

@@ -24,17 +24,19 @@ function page({
   text = quote,
   competingVariant = false,
   model = "MODEL-4",
+  brand = "Synthetic Brand",
 }: {
   code?: string;
   text?: string;
   competingVariant?: boolean;
   model?: string;
+  brand?: string;
 } = {}) {
   const item = {
     "@type": "Product",
     name,
     gtin14: code,
-    brand: "Synthetic Brand",
+    brand,
     mpn: model,
   };
   const products = competingVariant
@@ -229,6 +231,59 @@ describe("public Product research", () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  const privateTerms = [
+    "Embroidered Hat for Jamie Doe",
+    "Mug 123 Test St Apt 4",
+    "Kettle shop.example/p/ABCD",
+    "Kettle 19.99USD",
+    "Kettle ORD-AB12345",
+  ];
+  const catalogFields = ["name", "brand", "model", "size", "color"] as const;
+  it.each(
+    catalogFields.flatMap((field) =>
+      privateTerms.map((text) => [field, text] as const),
+    ),
+  )("blocks private catalog %s before asking about %s", async (field, text) => {
+    const { service, ask, target, fetcher } = fixture();
+    target[field] = text;
+    target.unattended = true;
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "no_safe_search_terms",
+    });
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each(["Synthetic Road Helmet for Adults", "Synthetic Embroidered Hat"])(
+    "keeps the catalog name %s with an audience or product descriptor",
+    async (catalogName) => {
+      const { service, ask, target } = fixture();
+      Object.assign(target, {
+        unattended: true,
+        name: catalogName,
+        brand: "St. Ives",
+        model: "AX-10",
+        size: "10.25 in",
+        color: "Ash Gray",
+      });
+      await researchPublicProduct(service, call, ask);
+      expect(ask).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining(
+          JSON.stringify({
+            name: target.name,
+            brand: target.brand,
+            model: target.model,
+            size: target.size,
+            color: target.color,
+          }),
+        ),
+        call.generation,
+      );
+    },
+  );
+
   it("keeps known GTINs local and independently checks a visible model", async () => {
     const modelQuote = `${quote} Model: MODEL-4`;
     const { service, target, fetcher } = fixture(
@@ -257,6 +312,40 @@ describe("public Product research", () => {
     expect(JSON.stringify(ask.mock.calls)).not.toContain(gtin);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { field: "model", label: "Model", supplied: "AX-1", visible: "AX-10" },
+    { field: "model", label: "Model", supplied: "AX-1", visible: "AX-1-B" },
+    {
+      field: "brand",
+      label: "Brand",
+      supplied: "Synthetic",
+      visible: "Synthetic Brand",
+    },
+  ] as const)(
+    "rejects the shortened $field $supplied when the listing prints $visible",
+    async ({ field, label, supplied, visible }) => {
+      const excerpt = `${quote} ${label}: ${supplied}`;
+      const { service, target } = fixture(
+        vi.fn(async () =>
+          page({
+            [field]: supplied,
+            text: `${quote} ${label}: ${visible}`,
+          }),
+        ),
+      );
+      target.unattended = true;
+      target[field] = null;
+      const result = await researchPublicProduct(service, call, async () => ({
+        text: JSON.stringify({
+          answer: supplied,
+          sources: [{ url, title: name, quote: excerpt }],
+        }),
+      }));
+      expect(result.status).toBe("verified");
+      expect(result).not.toHaveProperty("facts");
+    },
+  );
 
   it("keeps mixed variants out of no-barcode previews", async () => {
     const { service, ask, target } = fixture(
