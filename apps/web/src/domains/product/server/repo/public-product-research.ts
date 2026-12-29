@@ -2,6 +2,7 @@ import {
   purchaseRepairRunInput,
   type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
+import { normalizeGtin } from "@cubby/schemas/external-id";
 import { parseEntityId, type RunId } from "@cubby/schemas/identifiers";
 import {
   productResearchFocus,
@@ -23,19 +24,18 @@ import {
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import {
-  ledgerParty,
-  product,
-  run,
-  runOperation,
-  vendor,
-} from "~/server/db/schema";
+import { withMoneyLock } from "~/server/db/money-lock";
+import { ledgerParty, run, runOperation } from "~/server/db/schema";
 
 import type {
   PublicProductResearchAttempt,
   PublicProductResearchHost,
 } from "../service/public-product-research";
-import { loadAllGtins } from "./gtin";
+import {
+  applyProductResearchFacts,
+  lockProductResearchTarget,
+  type ProvenProductResearchFact,
+} from "./product-research-facts";
 import { scheduledProductResearchAllowed } from "./unattended-product-research";
 
 const operationKind = "public_product_research";
@@ -47,8 +47,11 @@ const storedAttempt = z.object({
   grantId: z.string(),
   productId: z.uuid(),
   revision: z.string(),
+  writeRevision: z.string().optional(),
   result: productResearchResult.nullable(),
 });
+
+class StaleProductResearch extends Error {}
 
 export function publicResearchScope(scope: PurchaseRepairRunInput | undefined) {
   return scope?.targetKind === "product" &&
@@ -198,6 +201,7 @@ function attemptLedger(
   tx: DrizzleTransaction,
   productId: string,
   runId: RunId,
+  writeRevision: string,
 ) {
   const productAttempts = (condition: ReturnType<typeof sql>, limit: number) =>
     tx
@@ -253,7 +257,11 @@ function attemptLedger(
       );
     },
     async insert(attempt: PublicProductResearchAttempt) {
-      const record = storedAttempt.parse({ ...attempt, productId });
+      const record = storedAttempt.parse({
+        ...attempt,
+        productId,
+        writeRevision,
+      });
       await insertOperation(tx, {
         ...key(record.callId),
         kind: operationKind,
@@ -262,12 +270,13 @@ function attemptLedger(
       });
     },
     async complete(attempt: Omit<z.input<typeof storedAttempt>, "productId">) {
-      await completeOperation(
+      const updated = await completeOperation(
         tx,
         key(attempt.callId),
         storedAttempt.parse({ ...attempt, productId }),
         attempt.revision,
       );
+      if (!updated) throw new StaleProductResearch();
     },
   };
 }
@@ -279,8 +288,8 @@ export function publicProductResearchHost(
   fence: (db: Database, generation: string) => Promise<void>,
 ): PublicProductResearchHost {
   return {
-    withTarget(generation, operation) {
-      return withTransaction(database, async (tx) => {
+    async withTarget(generation, operation) {
+      const check = async (tx: DrizzleTransaction) => {
         const [owner] = await tx
           .select({
             input: run.input,
@@ -306,6 +315,10 @@ export function publicProductResearchHost(
           )
           .for("no key update");
         if (!owner?.userId || !owner.partyId) return null;
+        const member = {
+          userId: owner.userId,
+          ledgerPartyId: owner.partyId,
+        };
         const scope = publicResearchScope(
           purchaseRepairRunInput.safeParse(owner.input).data,
         );
@@ -328,18 +341,7 @@ export function publicProductResearchHost(
             return null;
         } else if (researchGrantId) return null;
 
-        const [target] = await tx
-          .select({
-            id: product.id,
-            name: product.name,
-            brandId: product.brandId,
-            model: product.model,
-            size: product.size,
-            color: product.color,
-          })
-          .from(product)
-          .where(and(eq(product.id, productId), notDeleted(product)))
-          .for("update");
+        const target = await lockProductResearchTarget(tx, productId);
         if (!target) return null;
         await fence(txDb, generation);
         const [party] = await tx
@@ -363,30 +365,90 @@ export function publicProductResearchHost(
         );
         if (!grant) return null;
 
-        const [brand] = target.brandId
-          ? await tx
-              .select({ name: vendor.name })
-              .from(vendor)
-              .where(and(eq(vendor.id, target.brandId), notDeleted(vendor)))
-              .for("share")
-          : [];
-        const gtins =
-          (await loadAllGtins(tx, [productId])).get(productId) ?? [];
+        const ledger = attemptLedger(tx, productId, runId, target.revision);
         return operation({
           ownerRunId: runId,
           grantId: grant.id,
           target: {
             id: productId,
-            gtins,
-            brand: brand?.name ?? null,
+            gtins: target.gtins,
+            brand: target.brand,
             model: target.model,
             name: target.name,
             size: target.size,
             color: target.color,
             unattended: owner.trigger === "scheduled",
           },
-          ...attemptLedger(tx, productId, runId),
+          ...ledger,
+          async complete(
+            attempt,
+            provenFacts?: readonly ProvenProductResearchFact[],
+          ) {
+            const stored = await ledger.findCall(attempt.callId);
+            if (
+              !stored ||
+              stored.ownerRunId !== runId ||
+              stored.result ||
+              stored.generation !== generation ||
+              stored.focus !== attempt.focus ||
+              stored.grantId !== grant.id ||
+              stored.revision !== attempt.revision
+            )
+              throw new StaleProductResearch();
+            if (owner.trigger === "scheduled" && stored.writeRevision) {
+              if (stored.writeRevision !== target.revision)
+                throw new StaleProductResearch();
+              const { result } = attempt;
+              const gtins = new Set(target.gtins.map(normalizeGtin));
+              const verifiedGtin =
+                result.status === "verified"
+                  ? normalizeGtin(result.gtin)
+                  : null;
+              const existingVerifiedFacts =
+                result.status === "verified" &&
+                verifiedGtin &&
+                gtins.size === 1 &&
+                gtins.has(verifiedGtin)
+                  ? (result.facts ?? []).map((fact) => ({
+                      ...fact,
+                      proof: "exact_variant" as const,
+                    }))
+                  : [];
+              const conflicts = new Set<ProvenProductResearchFact["field"]>(
+                result.status === "verified"
+                  ? result.conflictingFacts?.map(({ field }) => field)
+                  : [],
+              );
+              const facts = [
+                ...existingVerifiedFacts,
+                ...(provenFacts ?? []),
+              ].filter(({ field }) => !conflicts.has(field));
+              if (facts.length) {
+                const writes = await applyProductResearchFacts(tx, {
+                  runId,
+                  generation,
+                  member,
+                  target,
+                  expectedRevision: stored.writeRevision,
+                  source: "public",
+                  sourceRef: `${runId}:${attempt.callId}`,
+                  facts,
+                });
+                if (!writes) throw new StaleProductResearch();
+              }
+            }
+            await ledger.complete({
+              ...attempt,
+              writeRevision: stored.writeRevision,
+            });
+          },
         });
+      };
+      return withMoneyLock(database, (locked) =>
+        withTransaction(locked, check),
+      ).catch((error: unknown) => {
+        if (error instanceof StaleProductResearch) return null;
+        throw error;
       });
     },
   };

@@ -1440,11 +1440,13 @@ export function RepairChangesSection({
                     ? "Added a store page to"
                     : write.kind === "link_products"
                       ? "Linked"
-                      : write.kind === "save_product_cover"
-                        ? "Added a cover photo to"
-                        : write.kind === "save_order_page"
-                          ? "Saved the order page of"
-                          : `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`}
+                      : write.kind === "save_product_fact"
+                        ? `Saved ${write.field} “${write.value}” on`
+                        : write.kind === "save_product_cover"
+                          ? "Added a cover photo to"
+                          : write.kind === "save_order_page"
+                            ? "Saved the order page of"
+                            : `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`}
                 </span>
                 {!("pageOnly" in write) && write.kind === "link_products" ? (
                   <>

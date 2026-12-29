@@ -1,4 +1,4 @@
-import type { RunRepairWrite } from "@cubby/schemas/browser-repair";
+import type { PurchaseRunRepairWrite } from "@cubby/schemas/browser-repair";
 import {
   parseShortcodeFor,
   type PurchaseShortcode,
@@ -75,7 +75,7 @@ type UndoWords = {
   keep: string;
 };
 
-const WRITES: Record<RunRepairWrite["kind"] | "store_page", UndoWords> = {
+const WRITES = {
   fill_from_billing: {
     button: "Undo billing details",
     effect:
@@ -114,11 +114,11 @@ const WRITES: Record<RunRepairWrite["kind"] | "store_page", UndoWords> = {
     confirm: "Remove cover",
     keep: "Keep cover",
   },
-};
+} satisfies Record<PurchaseRunRepairWrite["kind"] | "store_page", UndoWords>;
 
 /** One change Cubby made from a page. The server decides whether it can still
  * be undone and says why not. */
-function RepairWriteUndo({ write }: { write: RunRepairWrite }) {
+function RepairWriteUndo({ write }: { write: PurchaseRunRepairWrite }) {
   const undo = useMutation(run.undoRepairWrite.mutationOptions());
   const { receiptRef, purchaseShortcode } = write;
   return (

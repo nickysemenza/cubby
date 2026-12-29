@@ -1,6 +1,7 @@
 import {
   browserRepairUndoRecord,
   repairWritesLabel,
+  type PurchaseRunRepairWrite,
   type RunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -21,6 +22,7 @@ import {
 import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import { readRunProductResearchWrites } from "~/domains/product/server/repo/product-research-facts";
 import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -284,10 +286,11 @@ export async function readRunRepairWrites(
       .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
     if (!own) return [];
   }
-  const [receipts, itemizations, writes] = await Promise.all([
+  const [receipts, itemizations, writes, facts] = await Promise.all([
     readReceiptRepairs(db, { parentRunId: runId }),
     readRunItemizations(db, runId),
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
+    readRunProductResearchWrites(db, runId),
   ]);
   return [
     // Its Mail Run booked these, but the member started this one.
@@ -300,6 +303,7 @@ export async function readRunRepairWrites(
     })),
     ...itemizations,
     ...writes.map(shownWrite),
+    ...facts,
   ];
 }
 
@@ -323,7 +327,7 @@ export async function readUndoableWrites(
   db: Database,
   ledgerPartyId: LedgerPartyId,
   code: PurchaseShortcode,
-): Promise<RunRepairWrite[]> {
+): Promise<PurchaseRunRepairWrite[]> {
   const [own] = await repositoryQueries(db)
     .select({ id: purchase.id })
     .from(purchase)
@@ -361,7 +365,7 @@ function shownWrite({
 }: {
   receipt: RepairWrite;
   undone: boolean;
-}): RunRepairWrite {
+}): PurchaseRunRepairWrite {
   const { kind, receiptRef, undo } = receipt;
   const shared = {
     receiptRef,
@@ -395,12 +399,13 @@ export async function repairLeftWork(
   generation: string,
   { asks = true } = {},
 ) {
-  const [items, writes, asked] = await Promise.all([
+  const [items, writes, asked, facts] = await Promise.all([
     readRunItemizations(tx, runId, generation),
     findRepairWrites(tx, { runId, generation }),
     asks ? readRunAsks(tx, runId, generation) : [],
+    readRunProductResearchWrites(tx, runId, generation),
   ]);
-  return items.length + writes.length + asked.length > 0;
+  return items.length + writes.length + asked.length + facts.length > 0;
 }
 
 export const productOf = ({ undo }: RepairWrite) =>

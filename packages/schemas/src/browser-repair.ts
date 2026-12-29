@@ -205,8 +205,17 @@ export const repairRequestKey = z
     "Reuse on retry of this action. The same key returns its first receipt. Each action keeps its own keys.",
   );
 
+export const productResearchField = z.enum([
+  "brand",
+  "category",
+  "model",
+  "size",
+  "color",
+  "identifier",
+]);
+
 /** One change a Run made directly. `undone` once the member took it back. */
-export const runRepairWrite = z.discriminatedUnion("kind", [
+export const purchaseRunRepairWrite = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("itemize_purchase"),
     receiptRef: itemizationRef,
@@ -246,6 +255,22 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
     undone: z.boolean(),
   }),
 ]);
+export type PurchaseRunRepairWrite = z.infer<typeof purchaseRunRepairWrite>;
+
+export const runRepairWrite = z.discriminatedUnion("kind", [
+  ...purchaseRunRepairWrite.options,
+  z.object({
+    kind: z.literal("save_product_fact"),
+    receiptRef: repairWriteRef,
+    productShortcode,
+    field: productResearchField,
+    value: z.string(),
+    sourceUrl: z.string(),
+    observedAt: z.iso.datetime(),
+    evidenceHash: z.string(),
+    undone: z.boolean(),
+  }),
+]);
 export type RunRepairWrite = z.infer<typeof runRepairWrite>;
 
 /** What a Run's changes and questions amount to now, or null when it left
@@ -267,6 +292,7 @@ export function repairWritesLabel(
     ["Added", pages, "store page"],
     ["Saved", count("save_order_page"), "order page"],
     ["Added", count("save_product_cover"), "cover photo"],
+    ["Saved", count("save_product_fact"), "Product fact"],
     ["Asked you about", asked, "thing"],
   ] as const;
   return (

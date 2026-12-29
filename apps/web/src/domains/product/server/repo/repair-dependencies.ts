@@ -21,6 +21,39 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { product } from "~/server/generated/identity-storage-tables.gen";
+import { sha256CanonicalJson } from "~/server/lib/canonical-json";
+
+/** Bind a fact's inverse to the Product's live uses, including rows that do
+ * not change Product.updatedAt. Recomputable projections and the Product's
+ * other independently reversible identifiers do not count as uses. */
+export async function repairProductUsesDigest(db: Database, id: ProductId) {
+  const references = Object.entries(INCOMING_EDGES.product).flatMap(
+    ([key, edge]) => {
+      if (
+        key === "ProductConversionCoverage.productId" ||
+        key === "ProductCatalogEntry.productId" ||
+        key === "EntityExternalId.entityId"
+      )
+        return [];
+      const table = getColumnTable(edge.column);
+      if (!is(table, PgTable))
+        throw new Error("Cannot verify Product dependency " + key);
+      return [
+        sql`SELECT ${key}::text AS edge,
+        encode(sha256(convert_to(to_jsonb(${table})::text, 'UTF8')), 'hex') AS digest
+        FROM ${table} WHERE ${and(eq(edge.column, id), edgeScopeWhere(edge), notDeleted(table))}`,
+      ];
+    },
+  );
+  references.push(sql`SELECT 'merged identity'::text AS edge,
+    ${entityIdentity.id}::text AS digest FROM ${entityIdentity}
+    WHERE ${entityIdentity.mergedIntoId} = ${id}`);
+  const { rows } = await repositoryQueries(db).execute<{
+    edge: string;
+    digest: string;
+  }>(sql`${sql.join(references, sql` UNION ALL `)} ORDER BY edge, digest`);
+  return sha256CanonicalJson(rows);
+}
 
 // Undo owns the original Expense link and its verified cover. A regular
 // Product deletion may detach or cascade other rows. Keep the Product if
