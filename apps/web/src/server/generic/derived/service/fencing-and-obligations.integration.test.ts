@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
@@ -27,7 +28,14 @@ import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
+  captureSourceRevisionFence,
+  deleteCapturedWrites,
   DERIVED_SOURCE_LOCK_PREFIX,
+  DrainLeaseLost,
+  drainLeaseRemainingMs,
+  groupCapturedWrites,
+  isSourceRevisionFresh,
+  readBroadSentinelVersions,
   readCapturedWrites,
   releaseDrainLease,
   renewDrainLease,
@@ -39,7 +47,10 @@ import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
-import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
+import {
+  refreshDerivedForWrite,
+  sweepDerivedTargetPage,
+} from "~/server/generic/derived/service/refresh";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   executeBackgroundJobV4,
@@ -314,6 +325,106 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       estimate: 400,
       stale: false,
     });
+  });
+
+  it.each(["captured row", "broad sentinel"] as const)(
+    "refuses a batch whose %s advanced before it started without preparing it, and still proves the lease",
+    async (advanced) => {
+      const item = await project(`stale before start ${advanced}`);
+      await drainAll();
+      await updateProjectCost(item.id, 200);
+      const capturedRows = await readCapturedWrites(ctx.db, 100);
+      const broadBaseline = await readBroadSentinelVersions(ctx.db);
+
+      const fresh = await captureSourceRevisionFence(
+        ctx.db,
+        ["Project"],
+        capturedRows,
+        broadBaseline,
+      );
+      expect(fresh.staleAtCapture).toBe(false);
+      await withDatabaseOperationMetrics(async (metrics) => {
+        expect(await isSourceRevisionFresh(ctx.db, fresh)).toBe(true);
+        expect(metrics.queryCount).toBe(1);
+      });
+
+      if (advanced === "captured row") await updateProjectCost(item.id, 300);
+      else
+        await requestDerivedRefresh(ctx.db, {
+          table: "Project",
+          ids: [DERIVED_BROAD_ENTITY_ID],
+        });
+      expect(await isSourceRevisionFresh(ctx.db, fresh)).toBe(false);
+      const stale = await captureSourceRevisionFence(
+        ctx.db,
+        ["Project"],
+        capturedRows,
+        broadBaseline,
+      );
+      expect(stale.staleAtCapture).toBe(true);
+      expect(await isSourceRevisionFresh(ctx.db, stale)).toBe(false);
+
+      let prepared = 0;
+      const computes = {
+        ...testComputes,
+        "project.rollups": async () => {
+          prepared += 1;
+          return new Map();
+        },
+      };
+      const refresh = (holder: string) =>
+        refreshDerivedForWrite(
+          ctx.db,
+          computes,
+          groupCapturedWrites(capturedRows),
+          {
+            fence: (tx) => renewDrainLease(tx, holder, 60_000),
+            capturedRows,
+            broadBaseline,
+          },
+        );
+
+      const holder = crypto.randomUUID();
+      expect(await acquireDrainLease(ctx.db, holder, 10_000)).toBe(true);
+      try {
+        const outcome = await refresh(holder);
+        expect(outcome.fenced).toContain("project.rollups");
+        expect(outcome.fencedTables).toContain("Project");
+        expect(outcome.refreshed).toBe(0);
+        expect(await drainLeaseRemainingMs(ctx.db)).toBeGreaterThan(10_000);
+        await expect(refresh(crypto.randomUUID())).rejects.toBeInstanceOf(
+          DrainLeaseLost,
+        );
+        expect(prepared).toBe(0);
+      } finally {
+        await releaseDrainLease(ctx.db, holder);
+      }
+
+      await drainDerivedWrites(ctx.db, testComputes);
+      await queue.drain(ctx.db, { maxTasks: 1000 });
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: advanced === "captured row" ? 300 : 200,
+        stale: false,
+      });
+    },
+  );
+
+  it("refuses a fence once its captured row is deleted, and after it is written again", async () => {
+    const item = await project("deleted and rewritten");
+    await drainAll();
+    await updateProjectCost(item.id, 200);
+    const capturedRows = await readCapturedWrites(ctx.db, 100);
+    const fence = await captureSourceRevisionFence(
+      ctx.db,
+      ["Project"],
+      capturedRows,
+      await readBroadSentinelVersions(ctx.db),
+    );
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(true);
+    await deleteCapturedWrites(ctx.db, capturedRows, async () => {});
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+    await updateProjectCost(item.id, 300);
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
   });
 
   it("fences out-of-order sequence commits where a lower version commits after a higher version was captured", async () => {

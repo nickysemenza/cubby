@@ -137,6 +137,12 @@ async function refreshDeclaration(
       sourceRevision?.broadBaseline,
       { mode: options.fenceMode },
     );
+    if (revisionFence.staleAtCapture) {
+      // The publication this skips would still have proved and renewed the lease.
+      await fence?.(db);
+      fenced = true;
+      break;
+    }
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
       let published: boolean;
