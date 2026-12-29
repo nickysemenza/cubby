@@ -352,6 +352,9 @@ describe("wardrobe history", () => {
     await expect(
       setWardrobeProductFit(ctx.db, ctx.actor, fitInput),
     ).rejects.toThrow(/action ID/);
+    await expect(
+      logWardrobeProductUse(ctx.db, ctx.actor, request),
+    ).rejects.toThrow(/action ID/);
     expect(await liveUses()).toMatchObject([
       {
         memberId: first.id,

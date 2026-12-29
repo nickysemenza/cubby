@@ -296,15 +296,16 @@ export async function logWardrobeProductUse(
   input: z.output<typeof wardrobe.logProductUseInput>,
 ) {
   const codes = [...new Set(input.productIds)].sort();
-  const fingerprint = await sha256CanonicalJson(
-    jsonSnapshot.parse({
-      kind: "wardrobeUse",
-      codes,
-      localDate: input.localDate,
-    }),
-  );
   return withTransaction(db, async (tx) => {
     const member = await requireWardrobeMember(tx, actor);
+    const fingerprint = await sha256CanonicalJson(
+      jsonSnapshot.parse({
+        kind: "wardrobeUse",
+        memberId: member.id,
+        codes,
+        localDate: input.localDate,
+      }),
+    );
     const receipt = await readReceipt(tx, actor, input.actionId, fingerprint);
     if (receipt) return wardrobe.logProductUseOut.parse(receipt.result);
     const products = await exactProducts(tx, codes);
