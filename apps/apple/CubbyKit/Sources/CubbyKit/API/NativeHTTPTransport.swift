@@ -102,15 +102,23 @@ struct NativeHTTPTransport: Sendable {
 
     /// Sends up to `maxBatchSize` queries as one `batch~` request. Each item settles on its own:
     /// one refusal never fails its siblings, and `result[i]` answers `items[i]`.
-    func sendBatch(_ items: [OperationBatchItem]) async throws -> [OperationBatchOutcome] {
+    func sendBatch(
+        _ items: [OperationBatchItem],
+        onOutcome: (@Sendable (Int, OperationBatchOutcome) async -> Void)? = nil
+    ) async throws -> [OperationBatchOutcome] {
         let results = try await mappingHTTPFailure {
-            try await http.sendBatch(items.map { ($0.operationID, $0.input, $0.nullInput) })
-        }
-        return results.map { result in
-            switch result {
-            case .success(let data): .success(data)
-            case .failure(let failure): .failure(Self.apiError(failure))
+            try await http.sendBatch(items.map { ($0.operationID, $0.input, $0.nullInput) }) {
+                index, result in
+                await onOutcome?(index, Self.batchOutcome(result))
             }
+        }
+        return results.map(Self.batchOutcome)
+    }
+
+    private static func batchOutcome(_ result: OperationHTTPClient.BatchOutcome) -> OperationBatchOutcome {
+        switch result {
+        case .success(let data): .success(data)
+        case .failure(let failure): .failure(Self.apiError(failure))
         }
     }
 

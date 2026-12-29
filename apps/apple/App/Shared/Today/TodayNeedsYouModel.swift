@@ -23,7 +23,7 @@ final class TodayNeedsYouModel {
     private(set) var nextOffset = 0
     private(set) var hasMore = false
     private var loadingMore = false
-    private var revision = 0
+    @ObservationIgnored private(set) var revision = 0
     private let client: CubbyClient
     private let scope: Scope
     private static let pageSize = 50

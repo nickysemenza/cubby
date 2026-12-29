@@ -20,7 +20,7 @@ package actor PlotCatalogCache {
     private let now: @Sendable () -> ContinuousClock.Instant
     private var entries: [String?: Entry] = [:]
     private var inFlight: [String?: (id: UUID, task: Task<PlotCatalogOutput, any Error>)] = [:]
-    private var revision = 0
+    package private(set) var revision = 0
 
     package init(
         ttl: Duration = defaultTTL,
@@ -35,7 +35,8 @@ package actor PlotCatalogCache {
         return now() - entry.storedAt < ttl
     }
 
-    package func seed(_ output: PlotCatalogOutput, for member: String?) {
+    package func seed(_ output: PlotCatalogOutput, for member: String?, ifRevision expected: Int? = nil) {
+        if let expected, expected != revision || Task.isCancelled { return }
         entries[member] = Entry(value: output, storedAt: now())
     }
 
@@ -102,6 +103,14 @@ extension CubbyClient {
         await plotCatalogCache.seed(output, for: input.member)
     }
 
+    package nonisolated func plotCatalogRevision() async -> Int {
+        await plotCatalogCache.revision
+    }
+
+    package nonisolated func seedPlotCatalog(_ output: PlotCatalogOutput, ifRevision revision: Int) async {
+        await plotCatalogCache.seed(output, for: nil, ifRevision: revision)
+    }
+
     /// Clears all cached `plot.catalog` entries (call on sign-out, new sign-in, or Health connect/
     /// disconnect). Host switches replace `CubbyClient` and start with an empty cache.
     public func invalidatePlotCatalogCache() async {
@@ -112,6 +121,15 @@ extension CubbyClient {
     /// item settles independently in input order.
     public nonisolated func sendBatch(_ items: [OperationBatchItem]) async throws -> [OperationBatchOutcome] {
         try await nativeTransport.sendBatch(items)
+    }
+
+    /// Reports validated items in arrival order, even if the response later throws.
+    /// Missing or malformed items appear only in the final array on a clean response.
+    package nonisolated func sendBatch(
+        _ items: [OperationBatchItem],
+        onOutcome: @escaping @Sendable (Int, OperationBatchOutcome) async -> Void
+    ) async throws -> [OperationBatchOutcome] {
+        try await nativeTransport.sendBatch(items, onOutcome: onOutcome)
     }
 
     /// Encodes a typed input body into one `OperationBatchItem`.
