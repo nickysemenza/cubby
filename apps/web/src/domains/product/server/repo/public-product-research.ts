@@ -42,6 +42,7 @@ import { scheduledProductResearchAllowed } from "./unattended-product-research";
 
 const operationKind = "public_product_research";
 const reuseKind = "public_product_research_reuse";
+const publicResearchResultKinds = [operationKind, reuseKind];
 const storedAttempt = z.object({
   disputedFields: z.array(productResearchField).optional(),
   callId: z.string(),
@@ -113,7 +114,7 @@ export async function readResearchOutcomes(
     .where(
       and(
         inArray(runOperation.runId, [...targets.keys()]),
-        inArray(runOperation.kind, [operationKind, reuseKind]),
+        inArray(runOperation.kind, publicResearchResultKinds),
         eq(runOperation.state, "completed"),
       ),
     );
@@ -191,7 +192,7 @@ export async function hasPublicResearchResult(
     .where(
       and(
         eq(runOperation.runId, runId),
-        inArray(runOperation.kind, [operationKind, reuseKind]),
+        inArray(runOperation.kind, publicResearchResultKinds),
         sql`${runOperation.result}->>'generation'=${generation}`,
         sql`${runOperation.result}->>'result' is not null`,
       ),
@@ -199,6 +200,16 @@ export async function hasPublicResearchResult(
     .limit(1);
   return !!storedAttempt.safeParse(row?.result).data?.result;
 }
+
+export const completedPublicResearchResultForRun = sql`EXISTS (
+  SELECT 1 FROM ${runOperation}
+  WHERE ${runOperation.runId} = ${run.id}
+    AND ${inArray(runOperation.kind, publicResearchResultKinds)}
+    AND ${runOperation.state} = ${"completed"}
+    AND ${runOperation.result}->>'generation' = ${run.dispatchEventId}::text
+    AND ${runOperation.result}->>'productId' = ${run.input}->>'productId'
+    AND ${runOperation.result}->'result'->>'status' IS NOT NULL
+)`;
 
 function attemptLedger(
   tx: DrizzleTransaction,

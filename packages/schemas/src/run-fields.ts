@@ -7,6 +7,7 @@ import {
   aiRefreshRunInput,
 } from "./ai-evaluation";
 import type { MailReclassificationCheckpoint } from "./email-actions.js";
+import type { ProductCaptureInput } from "./product-capture-research";
 import { z } from "zod";
 import { entityIdSchema, sha256HexSchema } from "./identifier-fields";
 import {
@@ -686,6 +687,7 @@ export type RunInput =
   | AiRefreshRunInput
   | PhotoInventoryRunInput
   | PurchaseRepairRunInput
+  | ProductCaptureInput
   | BrowserEvidenceRunInput;
 type ShopSyncRunProgress = {
   attempt: number;

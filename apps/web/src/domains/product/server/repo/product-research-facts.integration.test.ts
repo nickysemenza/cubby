@@ -1,5 +1,6 @@
+import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import { fromPartial } from "@total-typescript/shoehorn";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -87,9 +88,30 @@ describe("applying Product research facts", () => {
       name: "Synthetic kettles",
     });
     const generation = crypto.randomUUID();
+    const url = "https://store.example.test/orders/synthetic";
     const run = await insert(ctx.db, "run", {
       purpose: "product_enrichment",
-      input: { kind: "product_capture_research", productId: row.id },
+      input: productCaptureInput.parse({
+        kind: "product_capture_research",
+        productId: row.id,
+        revision: "a".repeat(64),
+        publicRunId: crypto.randomUUID(),
+        targetGrantId: crypto.randomUUID(),
+        accountId: crypto.randomUUID(),
+        vendorId: crypto.randomUUID(),
+        binding: {
+          purchaseId: crypto.randomUUID(),
+          expenseId: crypto.randomUUID(),
+          observationId: crypto.randomUUID(),
+          lineKey: "synthetic-line",
+        },
+        evidenceKey: "b".repeat(64),
+        orderNumber: "SYNTHETIC",
+        historyUrl: null,
+        directUrl: url,
+        visit: { id: crypto.randomUUID(), kind: "order", url },
+        visitedHistory: [],
+      }),
       status: "running",
       trigger: "scheduled",
       cause: "scheduled",
@@ -156,7 +178,7 @@ describe("applying Product research facts", () => {
     ]) {
       await q()
         .update(runTable)
-        .set({ input })
+        .set({ input: sql`${JSON.stringify(input)}::jsonb` })
         .where(eq(runTable.id, f.run.id));
       expect(await f.apply([model])).toBeNull();
     }

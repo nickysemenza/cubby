@@ -5,6 +5,7 @@ import {
   runTargetDeviceWorkState,
   storedPhotoRunInput,
 } from "@cubby/schemas/photo-import-run";
+import { productCaptureInput } from "@cubby/schemas/product-capture-research";
 import {
   runTargetState,
   RUN_TARGET_BUCKET,
@@ -223,7 +224,9 @@ function frozenTargetTotal(
     case "mail_import":
       return observed;
     case "product_enrichment":
-      return productResearchRunInput.safeParse(input).data?.products.length;
+      return productCaptureInput.safeParse(input).success
+        ? 1
+        : productResearchRunInput.safeParse(input).data?.products.length;
     case "purchase_validation":
       return purchaseValidationResearchRunInput.safeParse(input).data?.purchases
         .length;

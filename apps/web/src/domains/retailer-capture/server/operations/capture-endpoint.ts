@@ -165,9 +165,13 @@ export type CaptureEndpointDeps = {
   claimAgentCommand?(
     grant: ActiveGrant,
     skipImages?: boolean,
+    productResearch?: boolean,
   ): Promise<BrowserAgentCommandClaimOut>;
-  /** Start one purchase's own repair Run when this browser has nothing else. */
-  admitPurchaseGap?(grant: ActiveGrant): Promise<void>;
+  /** Start a repair or Product research Run when this browser has nothing else. */
+  admitPurchaseGap?(
+    grant: ActiveGrant,
+    productResearch?: boolean,
+  ): Promise<void>;
   browserEvidence?(
     grant: ActiveGrant,
     request: BrowserEvidenceRequest,
@@ -759,6 +763,13 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
     async (grant, input, request, headers) => {
       const skipImages = input?.skipImages;
       const evidence = input?.evidence;
+      const chrome = request.headers
+        .get("origin")
+        ?.startsWith("chrome-extension://");
+      const productResearch =
+        input?.productResearch === true &&
+        chrome === true &&
+        request.headers.get(BROWSER_GRANT_HEADER) === grant.grantId;
       if (
         evidence &&
         request.headers.get(BROWSER_GRANT_HEADER) !== grant.grantId
@@ -769,12 +780,16 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
           headers,
         );
       const pending = (!evidence?.resumeParcel &&
-        (await deps.claimAgentCommand?.(grant, skipImages))) || {
+        (await deps.claimAgentCommand?.(
+          grant,
+          skipImages,
+          productResearch,
+        ))) || {
         command: null,
         pendingCount: 0,
       };
       if (pending.command || !evidence || !deps.browserEvidence) return pending;
-      if (!request.headers.get("origin")?.startsWith("chrome-extension://"))
+      if (!chrome)
         return refuse(
           "origin_forbidden",
           "Only Chrome can claim browser evidence.",
@@ -797,7 +812,7 @@ export function createCaptureHandlers(deps: CaptureEndpointDeps) {
         !response.claim &&
         !response.busy
       )
-        await deps.admitPurchaseGap?.(grant);
+        await deps.admitPurchaseGap?.(grant, productResearch);
       return { ...pending, evidence: response };
     },
   );

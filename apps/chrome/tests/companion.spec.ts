@@ -746,6 +746,7 @@ function pageIndependent(call: Call) {
     body: {
       evidence: { version: 1, action: "claim" },
       skipImages: true,
+      productResearch: true,
     },
   });
   return true;

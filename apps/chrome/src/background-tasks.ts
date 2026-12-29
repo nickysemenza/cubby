@@ -493,18 +493,28 @@ async function keepAgentTab(
 const signInKey = (site: string) => SIGN_IN_TAB + siteOf(site);
 
 /** The tab left at a site's sign-in page. `landed` hands over the agent tab. */
-async function signInTab(site: string, landed?: string) {
+async function signInTab(
+  site: string,
+  landed?: string,
+  expectedGrantId?: string,
+) {
+  const state = await readState();
+  const grantId = state.connection && activeGrantId(state.connection, state);
+  if (!grantId || (expectedGrantId && grantId !== expectedGrantId)) return;
   const key = signInKey(site);
   const hash = (url: string) => sha256Hex(url.replace(/[?#].*/u, ""));
   const { [key]: saved } = await chrome.storage.session.get(key);
-  const [id, page] = (saved ?? []) as [number, string] | [];
-  const tab = id && (await chrome.tabs.get(id).catch(() => null));
+  const [id, page, owner] = (saved ?? []) as [number, string, string] | [];
+  const tab =
+    id && owner === grantId && (await chrome.tabs.get(id).catch(() => null));
   const at = tab && (tab.pendingUrl || tab.url);
   if (at && (await hash(at)) === page) return id;
   if (!landed || !agentTab) return;
-  if (isCubbyOrigin(landed, (await readState()).connection)) return;
+  if (isCubbyOrigin(landed, state.connection)) return;
   const left = agentTab;
-  await chrome.storage.session.set({ [key]: [left, await hash(landed)] });
+  await chrome.storage.session.set({
+    [key]: [left, await hash(landed), grantId],
+  });
   agentTab = undefined;
   await writeRunnerSession(null);
   return left;
@@ -1821,14 +1831,25 @@ async function permittedGallery(
  * opened, or takes those that an earlier try already `pressed`.
  */
 async function prepareHiddenPage(
-  { tabId, settledTab }: Extract<GuardedTabOutcome, { ok: true }>,
-  documentId: string,
+  {
+    tabId,
+    settledTab,
+    documentId: grantedDocumentId,
+  }: Extract<GuardedTabOutcome, { ok: true }>,
+  documentId: string | undefined,
   command: ClaimedAgentCommand,
   pressed: string[] | undefined,
   stillOurs: () => Promise<boolean>,
 ) {
   const { url } = settledTab;
-  if (!url || settledTab.active) return undefined;
+  if (
+    !documentId ||
+    grantedDocumentId ||
+    command.productResearch ||
+    !url ||
+    settledTab.active
+  )
+    return undefined;
   const panels = pressed
     ? { opened: pressed, left: false }
     : await showPanels(tabId, documentId, url, stillOurs);
@@ -1866,9 +1887,9 @@ async function observeAgentPage(
     const [errorCode, errorMessage] =
       typeof why === "string" ? pageFailures[why] : why;
     if (errorCode === "captcha" || errorCode === "login_required") {
-      const tabId = await signInTab(command.url, url);
+      const tabId = await signInTab(command.url, url, initiatingGrantId);
       const { runShortcode: run, url: page } = command;
-      if (tabId)
+      if (tabId && !command.productResearch)
         await mayWait({
           run,
           grantId: initiatingGrantId,
@@ -1896,7 +1917,7 @@ async function observeAgentPage(
       read,
       command,
       taskId: `agent:${command.id}`,
-      homepageDiscovery: command.kind === "read",
+      homepageDiscovery: command.kind === "read" && !command.productResearch,
       claimToken,
       grantId: initiatingGrantId,
       maxWaitMs: BROWSER_TARGET === "safari" ? 6_000 : 8_500,
@@ -1917,19 +1938,16 @@ async function observeAgentPage(
         : (guarded.observed ?? (await currentDocument(guarded.tabId)));
     const readStart = performance.now();
     const documentId = guarded.documentId ?? observed?.documentId;
-    const panels =
-      documentId && !guarded.documentId
-        ? await prepareHiddenPage(
-            guarded,
-            documentId,
-            command,
-            pressed,
-            async () =>
-              (await stillBound(command.url)) &&
-              !read.stopped &&
-              agentTab === guarded.tabId,
-          )
-        : undefined;
+    const panels = await prepareHiddenPage(
+      guarded,
+      documentId,
+      command,
+      pressed,
+      async () =>
+        (await stillBound(command.url)) &&
+        !read.stopped &&
+        agentTab === guarded.tabId,
+    );
     if (panels?.left && agentTab === guarded.tabId) {
       await read.end();
       return read.stopped
@@ -1972,9 +1990,10 @@ async function observeAgentPage(
     const imagePhases: NonNullable<BrowserCaptureMs["imagePhases"]> = {};
     const imageStart = performance.now();
     const inspection = await inspectBundle(bundle);
-    const rawImages = command.skipImages
-      ? []
-      : observationImages(bundle, inspection);
+    const rawImages =
+      command.skipImages || command.productResearch
+        ? []
+        : observationImages(bundle, inspection);
     const stagedKeys = await stageObservedImages(
       inspection,
       connection,
@@ -2692,7 +2711,11 @@ export async function runAgentCommands(
             {
               method: "POST",
               // Without skipImages Cubby hands out only what a member asked for.
-              body: { ...(slot !== undefined && body), skipImages: true },
+              body: {
+                ...(slot !== undefined && body),
+                skipImages: true,
+                ...(supportsBrowserEvidence && { productResearch: true }),
+              },
               expectedGrantId: grantId,
             },
           ).catch(() => null);

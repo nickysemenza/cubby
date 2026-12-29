@@ -123,6 +123,10 @@ import { lookupContext, matchProduct } from "./context-lookup";
 import { fillCharges } from "./fill-charges";
 import { clipPurchaseOf, clipVendorOf, readOrderMemory } from "./known-order";
 import { phaseLog } from "./phase-log";
+import {
+  admitProductCaptureResearch,
+  readProductCaptureStatus,
+} from "./product-capture-research";
 import { addRecipeCover, queueRecipeCover } from "./recipe-cover";
 import { savedOrderPage } from "./saved-order-page";
 import { attachStagedMedia, kernelContext, kernelCreate } from "./staged-media";
@@ -751,7 +755,8 @@ export function captureDepsForDatabase(
     context: (grant, input) => lookupContext(db, grant.member, input),
     investigate: (grant, input) =>
       startBrowserInvestigateFromGrant(db, grant, input),
-    runStatus: (grant, shortcode) =>
+    runStatus: async (grant, shortcode) =>
+      (await readProductCaptureStatus(db, grant, shortcode)) ??
       readBrowserRunStatusForGrant(db, grant, shortcode),
     runIntervention: (grant, shortcode, input) =>
       respondBrowserInterventionForGrant(db, grant, shortcode, input),
@@ -1134,10 +1139,18 @@ export function captureDepsForDatabase(
             },
           ),
       ),
-    claimAgentCommand: (grant, skipImages) =>
-      claimNextBrowserCommand(db, grant, undefined, skipImages),
-    admitPurchaseGap: (grant) =>
-      admitPurchaseGap(db, grant).then(
+    claimAgentCommand: (grant, skipImages, productResearch) =>
+      claimNextBrowserCommand(
+        db,
+        grant,
+        undefined,
+        skipImages,
+        productResearch,
+      ),
+    admitPurchaseGap: (grant, productResearch) =>
+      (async () =>
+        (productResearch && (await admitProductCaptureResearch(db, grant))) ||
+        (await admitPurchaseGap(db, grant)))().then(
         () => undefined,
         // The poll already has its answer. The next one tries again.
         (error: unknown) => gapLog.warn("admission failed", { error }),

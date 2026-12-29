@@ -795,6 +795,8 @@ export const browserAgentCommandClaimInput = z
     evidence: evidenceClaimRequest.optional(),
     /** This build leaves pictures alone when a command says so. */
     skipImages: z.literal(true).optional(),
+    /** This Chrome build can execute read-only Product research commands. */
+    productResearch: z.literal(true).optional(),
   })
   .optional();
 

@@ -446,7 +446,7 @@ export const runContract = defineContract(
     }),
     setRepairWrites: mutation({
       description:
-        "Members only. Stop or resume automatic repairs for the household. Stopping takes effect at once. Undo and member reads keep working. Unattended work applies only to the member who enables it. Cubby can read that member's approved store pages and use included credits and plan for public Product search. Public search sends only cleaned catalog name, brand, model, size and color.",
+        "Members only. Stop or resume automatic repairs for the household. Stopping takes effect at once. Undo and member reads keep working. Unattended work applies only to the member who enables it. Public Product search uses included credits and plan and sends only cleaned catalog name, brand, model, size and color. For gaps left after public search, Chrome can read the member's authorized store history, the exact order and its linked listing after proving the signed-in account. If a store requires sign-in, the member can choose when to sign in.",
       input: repairWritesSwitch,
       output: repairWritesSwitch,
       invalidates: ["runOnly"],

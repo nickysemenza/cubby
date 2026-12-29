@@ -783,12 +783,30 @@ describe("capture browser evidence protocol", () => {
     expect(claimAgentCommand).toHaveBeenLastCalledWith(
       expect.anything(),
       undefined,
+      false,
     );
 
     expect((await poll({}, current)).status).toBe(200);
-    expect(claimAgentCommand).toHaveBeenLastCalledWith(expect.anything(), true);
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+      false,
+    );
     expect(admitPurchaseGap).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ grantId: GRANT_ID, member }),
+      false,
+    );
+    expect((await poll({}, { ...current, productResearch: true })).status).toBe(
+      200,
+    );
+    expect(claimAgentCommand).toHaveBeenLastCalledWith(
+      expect.anything(),
+      true,
+      true,
+    );
+    expect(admitPurchaseGap).toHaveBeenLastCalledWith(
+      expect.objectContaining({ grantId: GRANT_ID, member }),
+      true,
     );
   });
 

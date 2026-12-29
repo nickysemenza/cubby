@@ -69,9 +69,10 @@ const RUN_PURPOSE_POLICY = {
   // Retired purposes (ADR 0010) keep readable history and authorize nothing.
   account_sync: authorizesNothing,
   purchase_validation: authorizesNothing,
-  product_enrichment: authorizesNothing,
   agent_work: authorizesNothing,
   member_session: authorizesNothing,
+  // Capture owns deterministic Product visits and does not use Pi authority.
+  product_enrichment: authorizesNothing,
   // Runs that only group AI work never authorize purchase-agent writes.
   ai_refresh: authorizesNothing,
   ai_suggest: authorizesNothing,

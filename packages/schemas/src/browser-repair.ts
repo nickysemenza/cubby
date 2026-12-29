@@ -364,6 +364,8 @@ const browserAgentCommandClaim = z.object({
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
   skipImages: z.literal(true).optional(),
+  /** Never press page controls, fetch images, or act on a sign-in page. */
+  productResearch: z.literal(true).optional(),
   /** What the Run works on, for a browser that did not start it. */
   target: z
     .object({

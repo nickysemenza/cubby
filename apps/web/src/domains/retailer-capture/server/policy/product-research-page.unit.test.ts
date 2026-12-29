@@ -1,0 +1,183 @@
+import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  exactListingFacts,
+  orderedProductListing,
+  productHistoryLead,
+} from "./product-research-page";
+
+const home = "https://store.example";
+const history = home + "/orders";
+const listing = home + "/products/kettle";
+const order = home + "/orders/SYN-22";
+const title = "Synthetic Trail Kettle";
+const gtin = "00036000291452";
+const observedAt = "2026-08-11T18:00:00.000Z";
+const ordered = { title, color: "Steel", size: "2 L", sku: null, gtin: null };
+
+function page(
+  url: string,
+  fields: Partial<BrowserCommandObservation> = {},
+): BrowserCommandObservation {
+  return {
+    url,
+    finalUrl: url,
+    origin: home,
+    title,
+    kind: "product",
+    headings: [title],
+    text: "",
+    tables: [],
+    identifiers: {},
+    links: [],
+    images: [],
+    challenge: { detected: false },
+    truncated: false,
+    observedAt,
+    ...fields,
+  };
+}
+
+const node = {
+  "@type": "Product",
+  name: title,
+  brand: { name: "Synthetic Gear" },
+  sku: "SKU-2",
+  color: "Steel",
+  size: "2 L",
+  gtin14: gtin,
+  model: "K-2",
+};
+const proofText = [
+  "Brand: Synthetic Gear",
+  "Color: Steel",
+  "Size: 2 L",
+  "GTIN: " + gtin,
+  "Model: K-2",
+].join("\n");
+
+describe("Capture Product evidence", () => {
+  it("takes only the exact history row and only forward pagination when it is absent", () => {
+    const first = page(history, {
+      kind: "order_list",
+      links: [
+        { ref: "l1", label: "Next", href: history + "?page=2", kind: "other" },
+        {
+          ref: "l2",
+          label: "Order SYN-221",
+          href: home + "/orders/SYN-221",
+          kind: "order",
+        },
+        { ref: "l3", label: "Shop", href: listing, kind: "product" },
+      ],
+      visibleOrders: [{ orderId: "SYN-221", linkRef: "l2" }],
+    });
+    expect(productHistoryLead(first, history, "SYN-22", [history])).toEqual({
+      kind: "history",
+      url: history + "?page=2",
+    });
+    const matching = {
+      ...first,
+      visibleOrders: [{ orderId: "SYN-22", linkRef: "l4" }],
+      links: [
+        ...first.links,
+        {
+          ref: "l4",
+          label: "Order SYN-22",
+          href: order,
+          kind: "order" as const,
+        },
+      ],
+    };
+    expect(productHistoryLead(matching, history, "SYN-22", [history])).toEqual({
+      kind: "order",
+      url: order,
+    });
+    matching.visibleOrders.push({ orderId: "SYN-22", linkRef: "l2" });
+    expect(
+      productHistoryLead(matching, history, "SYN-22", [history]),
+    ).toBeNull();
+  });
+
+  it("requires a listing linked by only this purchased line on the same storefront", () => {
+    const link = {
+      ref: "1",
+      label: title,
+      href: listing,
+      kind: "product" as const,
+    };
+    expect(
+      orderedProductListing(page(order, { links: [link] }), title, [
+        "Synthetic Mug",
+      ]),
+    ).toBe(listing);
+    expect(
+      orderedProductListing(page(order, { links: [link] }), title, [title]),
+    ).toBeNull();
+    const foreign = { ...link, href: "https://other.example/products/kettle" };
+    expect(
+      orderedProductListing(page(order, { links: [foreign] }), title, []),
+    ).toBeNull();
+  });
+
+  it("holds default variant facts even when the page repeats the purchased color", () => {
+    const observed = page(listing, {
+      text: proofText,
+      jsonLdSummary: JSON.stringify(node),
+    });
+    expect(exactListingFacts(observed, listing, ordered)).toEqual([
+      {
+        field: "brand",
+        proof: "product_family",
+        value: "Synthetic Gear",
+        excerpt: "Brand: Synthetic Gear",
+        sourceUrl: listing,
+        observedAt,
+      },
+    ]);
+    expect(
+      exactListingFacts(observed, listing, { ...ordered, color: "Red" }),
+    ).toEqual([]);
+  });
+
+  it("records only independently printed fields of one exact structured variant", () => {
+    const observed = page(listing, {
+      text: proofText,
+      jsonLdSummary: JSON.stringify(node),
+    });
+    const facts = exactListingFacts(observed, listing, {
+      ...ordered,
+      sku: "SKU-2",
+    });
+    expect(facts.map(({ field, proof }) => [field, proof])).toEqual(
+      ["brand", "model", "size", "color", "identifier"].map((field) => [
+        field,
+        "exact_variant",
+      ]),
+    );
+    expect(facts.at(-1)).toMatchObject({
+      value: { source: "gtin", kind: "gtin_14", externalId: gtin },
+      sourceUrl: listing,
+      observedAt,
+    });
+    const ambiguous = {
+      ...observed,
+      text: proofText + "\nColor: Copper",
+      jsonLdSummary: JSON.stringify(node),
+    };
+    expect(
+      exactListingFacts(ambiguous, listing, { ...ordered, sku: "SKU-2" }),
+    ).not.toContainEqual(expect.objectContaining({ field: "color" }));
+    expect(
+      exactListingFacts(
+        {
+          ...observed,
+          jsonLdSummary: JSON.stringify([node, { ...node, color: "Copper" }]),
+        },
+        listing,
+        { ...ordered, sku: "SKU-2" },
+      ),
+    ).toEqual([]);
+  });
+});

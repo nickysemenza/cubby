@@ -2191,7 +2191,7 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
     const resumePolls = mock.callsTo("commands/next").slice(pollsBeforeResume);
     expect(resumePolls.length).toBeGreaterThanOrEqual(1);
     for (const call of resumePolls)
-      expect(call.body).toEqual({ skipImages: true });
+      expect(call.body).toEqual({ skipImages: true, productResearch: true });
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -3267,6 +3267,66 @@ test("a read nobody asked for leaves the page's pictures alone", async () => {
     // Every poll says so, also one that looks for commands only.
     for (const poll of mock.callsTo("commands/next"))
       expect(poll.body).toMatchObject({ skipImages: true });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Product research observes without opening panels or staging photos", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/SYN-71007";
+    const actions: string[] = [];
+    await harness.context.route(
+      "https://store.example/changed",
+      async (route) => {
+        actions.push(route.request().url());
+        await route.fulfill({ status: 200, body: "" });
+      },
+    );
+    await harness.serve(
+      url,
+      `<title>Order SYN-71007</title><main>
+      <h1>Order SYN-71007</h1><p>Order placed March 2, 2026</p>
+      <a href="/products/kettle">Synthetic Kettle</a>
+      <details ontoggle="if (event.target.open) fetch('/changed')">
+        <summary>Order details</summary>
+        <p>A closed section containing another item.</p>
+      </details>
+      <p>Order total $50.00</p>
+    </main>`,
+    );
+    queueRead(mock, url, "store.example", {
+      productResearch: true,
+      skipImages: true,
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "completed",
+      observation: {
+        kind: "order",
+        links: expect.arrayContaining([
+          expect.objectContaining({
+            href: "https://store.example/products/kettle",
+          }),
+        ]),
+        images: [],
+      },
+    });
+    const [result] = mock.results;
+    if (result?.outcome !== "completed")
+      throw new Error("Expected the Capture observation");
+    expect(result.observation.opened).toBeUndefined();
+    expect(actions).toEqual([]);
+    expect(mock.callsTo("media-upload")).toHaveLength(0);
+    expect(mock.callsTo("commands/next")[0]?.body).toMatchObject({
+      productResearch: true,
+    });
   } finally {
     await harness.cleanup();
   }
