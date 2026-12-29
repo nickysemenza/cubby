@@ -20,11 +20,25 @@ describe("field suggestion apply policy", () => {
     const offerFields = policies.filter((policy) => policy.apply === "offer");
     const reviewFields = policies.filter((policy) => policy.apply === "review");
 
-    expect(autoFields).toEqual([]);
+    expect(
+      autoFields.map(({ entity, field, mode }) => [entity, field, mode]),
+    ).toEqual([
+      ["product", "colorFamily", "fill"],
+      ["product", "secondaryColorFamily", "fill"],
+      ["product", "garmentType", "fill"],
+    ]);
+    for (const { field } of autoFields) {
+      const model = entityFieldModels.product.fields.find(
+        ({ key }) => key === field,
+      );
+      expect(model?.control?.suggest?.fillOnly).toBe(true);
+    }
     expect(
       offerFields.map((policy) => `${policy.entity}.${policy.field}`),
     ).toEqual(["expense.projectId", "expense.productId"]);
-    expect(reviewFields).toHaveLength(policies.length - offerFields.length);
+    expect(reviewFields).toHaveLength(
+      policies.length - offerFields.length - autoFields.length,
+    );
     expect(
       reviewFields.filter((policy) => policy.mode === "fill"),
     ).toHaveLength(39);
