@@ -8,6 +8,7 @@ import { INCLUDED_DECISION_MODEL } from "@cubby/schemas/values/ai/models";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -25,6 +26,7 @@ import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/f
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  expense,
   financialTransactionAllocation,
   spendingCategory,
   vendor,
@@ -45,6 +47,10 @@ import { settleFieldEdits } from "./repo/field-decisions";
 import { readFieldGuess } from "./repo/field-origin";
 import { fieldsPlanOf, namedFieldsPlanOf } from "./repo/plan";
 import { readFieldPrecedents } from "./repo/precedents";
+import {
+  savedRecordContext,
+  savedSuggestionContext,
+} from "./repo/saved-context";
 import { readResearchBasis } from "./research-record";
 import { suggestFields } from "./suggest";
 
@@ -720,4 +726,106 @@ describe("scoped itemization reviews", () => {
         ).rejects.toThrow(/not a suggested field/);
     },
   );
+});
+
+// Failure modes: a seller edit refills every line of its orders, and each job
+// rereads its own shortcode and past values; reading fewer facts changes the
+// question, hides a removed record, or misses an edit.
+describe("expense fills after a bulk seller edit", () => {
+  const ctx = withTestDb();
+  const fields = ["spendingCategoryId"];
+
+  async function fixture() {
+    const category = await insertWithShortcode(ctx.db, "spendingCategory", {
+      name: "Synthetic goods",
+    });
+    const seller = await insertWithShortcode(ctx.db, "vendor", {
+      name: "Synthetic shop",
+    });
+    const order = await insertWithShortcode(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-09-01",
+    });
+    const line = await insertWithShortcode(ctx.db, "expense", {
+      name: "Synthetic item",
+      purchaseId: order.id,
+      date: "2026-09-01",
+      cost: 1000n,
+      costType: "materials",
+      trade: "other",
+      lineKind: "principal",
+    });
+    const produce = vi.fn(async () => ({
+      proposal: {
+        value: category.id,
+        label: null,
+        confidence: 0.99,
+        runnerUp: null,
+      },
+      outcome: "pick",
+    }));
+    const fill = () =>
+      runFieldFillJob(
+        ctx.db,
+        { entity: "expense", recordId: line.id, fields },
+        { produce },
+      );
+    return { category, seller, line, produce, fill };
+  }
+
+  it("reuses an answer within budget until the evidence or its holder changes", async () => {
+    const f = await fixture();
+    const [first] = await expectStatementBudget(f.fill, {
+      statements: 14,
+      parameters: 30,
+    });
+    expect(first).toMatchObject({ result: "review" });
+    expect(
+      await expectStatementBudget(f.fill, { statements: 10, parameters: 30 }),
+    ).toEqual([first]);
+    expect(f.produce).toHaveBeenCalledTimes(1);
+
+    await getDb(ctx.db)
+      .update(vendor)
+      .set({ name: "Synthetic renamed shop" })
+      .where(eq(vendor.id, f.seller.id));
+    const [renamed] = await f.fill();
+    expect(renamed).toMatchObject({ result: "review" });
+    expect(renamed?.inputHash).not.toBe(first?.inputHash);
+    expect(f.produce).toHaveBeenCalledTimes(2);
+
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ spendingCategoryId: f.category.id })
+      .where(eq(expense.id, f.line.id));
+    expect(await f.fill()).toEqual([
+      {
+        field: "spendingCategoryId",
+        inputHash: renamed?.inputHash,
+        result: "kept",
+        reason: "A person holds this value",
+      },
+    ]);
+    expect(f.produce).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads the same evidence, and the same refusal, as a read by code", async () => {
+    const { line } = await fixture();
+    const record = { id: line.id, code: line.shortcode };
+    const byRecord = () =>
+      savedRecordContext(ctx.db, "expense", record, fields);
+    const byCode = () =>
+      savedSuggestionContext(ctx.db, "expense", line.shortcode, fields);
+    expect(JSON.stringify(await byRecord())).toBe(
+      JSON.stringify(await byCode()),
+    );
+    // Removed after the job read its row.
+    await getDb(ctx.db)
+      .update(expense)
+      .set({ deletedAt: new Date() })
+      .where(eq(expense.id, line.id));
+    const refusal = await byCode().catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(Error);
+    await expect(byRecord()).rejects.toEqual(refusal);
+  });
 });

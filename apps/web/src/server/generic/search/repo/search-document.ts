@@ -705,6 +705,10 @@ async function getSearchDocumentSources(
   });
 }
 
+const DEFAULT_SEARCH_DOCUMENT_PAGE_SIZE = 250;
+const MAX_SEARCH_DOCUMENT_PAGE_SIZE = 500;
+const MAX_PROJECTED_ORPHAN_CHECK_BATCH = 250;
+
 async function getSearchDocumentPage(
   db: Database | DrizzleTransaction,
   options: SearchSourcePage = {},
@@ -712,7 +716,13 @@ async function getSearchDocumentPage(
   refs: Array<{ entityKind: SearchableEntity; entityId: string }>;
   nextCursor: SearchDocumentCursor | null;
 }> {
-  const pageSize = Math.min(Math.max(options.pageSize ?? 250, 1), 250);
+  const pageSize = Math.min(
+    Math.max(
+      Math.trunc(options.pageSize ?? DEFAULT_SEARCH_DOCUMENT_PAGE_SIZE),
+      1,
+    ),
+    MAX_SEARCH_DOCUMENT_PAGE_SIZE,
+  );
   const cursor = options.cursor
     ? sql`AND ("entityKind", "entityId") > (${options.cursor.entityKind}, ${options.cursor.entityId}::uuid)`
     : sql``;
@@ -770,39 +780,68 @@ export async function getOrphanedSearchDocumentRefs(
   refs: ReadonlyArray<{ entityKind: SearchableEntity; entityId: string }>,
 ): Promise<Array<{ entityKind: SearchableEntity; entityId: string }>> {
   if (refs.length === 0) return [];
-  const idsByType = new Map<SearchableEntity, string[]>();
-  for (const ref of refs)
-    idsByType.set(ref.entityKind, [
-      ...(idsByType.get(ref.entityKind) ?? []),
-      ref.entityId,
-    ]);
+  const idsByType = new Map<SearchableEntity, Set<string>>();
+  for (const ref of refs) {
+    const ids = idsByType.get(ref.entityKind);
+    if (ids) ids.add(ref.entityId);
+    else idsByType.set(ref.entityKind, new Set([ref.entityId]));
+  }
   // A kind with a `liveIds` probe answers without building its projections.
   const kernelScaffold = await loadKernelScaffoldLookup();
   const liveRefs = new Set<string>();
-  const projected = new Map<SearchableEntity, string[]>();
-  for (const [entityKind, ids] of idsByType) {
+  const projectedEntries: Array<{
+    entityKind: SearchableEntity;
+    entityId: string;
+  }> = [];
+  for (const [entityKind, idSet] of idsByType) {
+    const ids = [...idSet];
     const port = kernelScaffold(entityKind)?.search;
     if (!port?.liveIds) {
-      projected.set(entityKind, ids);
+      for (const entityId of ids)
+        projectedEntries.push({ entityKind, entityId });
       continue;
     }
-    for (const id of await port.liveIds(db, ids))
-      liveRefs.add(entityRefKey(entityKind, id));
+    for (
+      let offset = 0;
+      offset < ids.length;
+      offset += MAX_SEARCH_DOCUMENT_PAGE_SIZE
+    ) {
+      const slice = ids.slice(offset, offset + MAX_SEARCH_DOCUMENT_PAGE_SIZE);
+      for (const id of await port.liveIds(db, slice))
+        liveRefs.add(entityRefKey(entityKind, id));
+    }
   }
-  const [sources, texts] = await Promise.all([
-    getSearchDocumentSources(
-      db,
-      [...projected.keys()],
-      [...projected.values()].flat(),
-    ),
-    getEmbeddingTextsForRefs(db, projected),
-  ]);
-  const textRefs = new Set(
-    texts.map((text) => entityRefKey(text.entityKind, text.entityId)),
-  );
-  for (const source of sources) {
-    const key = entityRefKey(source.entityKind, source.entityId);
-    if (textRefs.has(key)) liveRefs.add(key);
+  // Keep projection-based fallback reads bounded even when callers scan larger pages.
+  for (
+    let offset = 0;
+    offset < projectedEntries.length;
+    offset += MAX_PROJECTED_ORPHAN_CHECK_BATCH
+  ) {
+    const chunk = projectedEntries.slice(
+      offset,
+      offset + MAX_PROJECTED_ORPHAN_CHECK_BATCH,
+    );
+    const chunkByType = new Map<SearchableEntity, string[]>();
+    for (const entry of chunk) {
+      const ids = chunkByType.get(entry.entityKind);
+      if (ids) ids.push(entry.entityId);
+      else chunkByType.set(entry.entityKind, [entry.entityId]);
+    }
+    const [sources, texts] = await Promise.all([
+      getSearchDocumentSources(
+        db,
+        [...chunkByType.keys()],
+        chunk.map((entry) => entry.entityId),
+      ),
+      getEmbeddingTextsForRefs(db, chunkByType),
+    ]);
+    const textRefs = new Set(
+      texts.map((text) => entityRefKey(text.entityKind, text.entityId)),
+    );
+    for (const source of sources) {
+      const key = entityRefKey(source.entityKind, source.entityId);
+      if (textRefs.has(key)) liveRefs.add(key);
+    }
   }
   return refs.filter(
     (ref) => !liveRefs.has(entityRefKey(ref.entityKind, ref.entityId)),

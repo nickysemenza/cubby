@@ -17,6 +17,15 @@ import { enqueueBackgroundJobs } from "~/server/worker/background-jobs";
 import type { PurchaseEventTable } from "./purchase-event-records";
 
 const log = createLogger("spending-predictions");
+const nonZero = (sets: Record<string, ReadonlySet<string>>) =>
+  Object.fromEntries(
+    Object.entries(sets).flatMap(([k, s]) => (s.size ? [[k, s.size]] : [])),
+  );
+const sourceCounts = (changes: readonly Change[]) => {
+  const seen: Record<string, Set<string>> = {};
+  for (const { entity, id } of changes) (seen[entity] ??= new Set()).add(id);
+  return nonZero(seen);
+};
 type Change = {
   entity:
     | PurchaseEventTable
@@ -242,7 +251,14 @@ async function publish(db: Database, changes: Change[]) {
             ],
     })),
   );
-  if (jobs.length) await enqueueBackgroundJobs(jobs);
+  if (jobs.length && (await enqueueBackgroundJobs(jobs)) && jobs.length >= 10)
+    log.info("field_fill_batch_enqueued", {
+      producer: "spending_predictions",
+      queued: jobs.length,
+      sources: sourceCounts(changes),
+      targets: nonZero(targets),
+      ...nonZero({ vendorSellers: sellers, vendorBrands: brands, corrections }),
+    });
 }
 
 async function schedule(db: Database | DrizzleTransaction, items: Change[]) {

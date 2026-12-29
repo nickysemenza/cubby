@@ -171,13 +171,17 @@ export async function drainDerivedWrites(
       );
     let refreshed = 0;
     let broad: string[] = [];
-    let fenced: string[] = [];
-    let fencedTables = new Set<string>();
+    const fenced: string[] = [];
+    const fencedTables = new Set<string>();
     let refreshFailure: unknown;
 
     try {
       const refresh = await refreshDerivedForWrite(db, computes, writes, {
         fence,
+        onFenced: (target, tables) => {
+          fenced.push(target);
+          for (const table of tables) fencedTables.add(table);
+        },
         reconcilers: options.reconcilers,
         capturedRows: rows,
         broadBaseline,
@@ -186,8 +190,6 @@ export async function drainDerivedWrites(
         await handOff(target, ids);
       refreshed = refresh.refreshed;
       broad = refresh.broad;
-      fenced = refresh.fenced;
-      fencedTables = new Set(refresh.fencedTables);
     } catch (error) {
       // A successor holds the work now; leave its rows to it.
       if (error instanceof DrainLeaseLost) throw error;

@@ -12,7 +12,9 @@ import {
 } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { Client } from "pg";
 import { createRepoEntity } from "tooling/factories/repo";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 import { z } from "zod";
@@ -115,6 +117,17 @@ import {
   MAIL_TRANSIENT_RETRIES_PER_REVISION,
 } from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
+
+// A client binds `query` when it connects, so watch before the pool opens.
+let onStatement: ((text: string) => void) | undefined;
+const query = Client.prototype.query;
+Object.assign(Client.prototype, {
+  query(this: Client, ...args: unknown[]) {
+    const statement = z.object({ text: z.string() }).safeParse(args[0]).data;
+    if (statement) onStatement?.(statement.text);
+    return Reflect.apply(query, this, args);
+  },
+});
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
@@ -714,6 +727,146 @@ describe("mail research admission", () => {
       checksum: mail.rawChecksum,
     };
   }
+
+  const newestDone = {
+    receivedAt: null,
+    afterId: null,
+    skipped: [],
+    done: true,
+  };
+
+  // Separate read transactions took 61 statements for this page.
+  it("rechecks an unchanged page in few statements", async () => {
+    const w = await waitingMail("SYN-QUIET-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    const page = await expectStatementBudget(
+      () =>
+        importPendingEmails(ctx.db, {
+          pending: newestDone,
+          learnSenders: true,
+        }),
+      { statements: 22, parameters: 110 },
+    );
+    expect(page).toMatchObject({ errors: [], resume: null });
+  });
+
+  // One read transaction still stops, and resumes, where separate ones did.
+  it.each([
+    {
+      during: "the newest-first pass reads a held-back mailbox's switch",
+      statement: '"AppSettings"',
+      newest: true,
+      heldBack: true,
+      expected: { pending: { done: false }, resume: null },
+    },
+    {
+      during: "the recheck reads a held-back mailbox's switch",
+      statement: '"AppSettings"',
+      heldBack: true,
+      expected: { resume: { stage: 0 } },
+    },
+    {
+      during: "the page is read",
+      statement: '"Email"."orderMailId" is not null',
+      expected: { resume: { mailbox: null, stage: 0 } },
+    },
+    {
+      during: "the page has no first admission",
+      statement: '"EmailRetrievalFailure"',
+      expected: { resume: { stage: 0 } },
+    },
+    {
+      during: "the last read of a page without a verified sender",
+      statement: '"Run"."skillRevision" <>',
+      expected: { resume: null },
+    },
+    {
+      during: "the sender recheck finds no order number",
+      statement: 'select "orderMailId", "orderKeys"',
+      verified: true,
+      expected: { resume: { stage: 4 } },
+    },
+  ])(
+    "keeps its place when time runs out while $during",
+    async ({ statement, newest, heldBack, verified, expected }) => {
+      const w = await waitingMail(verified ? "" : "SYN-EDGE-1");
+      if (verified)
+        await getDb(ctx.db)
+          .update(vendor)
+          .set({ orderEmailSenders: ["receipts@shop.example"] })
+          .where(eq(vendor.id, w.awaited.id));
+      await w.admit();
+      await w.wait(null, {
+        kind: "unresolved",
+        reason: "Synthetic gap.",
+        category: "missing_evidence",
+      });
+      // After a member's cancel, a known sender alone readmits nothing.
+      if (heldBack || verified)
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            status: "failed",
+            failureCode: heldBack ? "agent_transient" : "user_cancelled",
+          })
+          .where(eq(run.purpose, "mail_import"));
+      let expired = false;
+      const late: string[] = [];
+      const deadline = new Date();
+      deadline.getTime = () => (expired ? 0 : Number.MAX_SAFE_INTEGER);
+      onStatement = (text) => {
+        if (expired) late.push(text);
+        else expired = text.includes(statement);
+      };
+      try {
+        const page = await importPendingEmails(ctx.db, {
+          pending: newest ? undefined : newestDone,
+          claim: { deadline },
+        });
+        expect(expired).toBe(true);
+        expect(page).toMatchObject({ errors: [], ...expected });
+        // No sender attribution starts once time is out.
+        expect(late.filter((text) => text.includes("scoped_emails"))).toEqual(
+          [],
+        );
+      } finally {
+        onStatement = undefined;
+      }
+    },
+  );
+
+  it("admits once when a page keeps running out of time and resuming", async () => {
+    const w = await waitingMail("SYN-CUT-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: w.awaited.id,
+      vendorAccountId: w.awaited.accountId,
+      orderId: "SYN-CUT-1",
+    });
+    const stages: number[] = [];
+    let page: Awaited<ReturnType<typeof importPendingEmails>> | undefined;
+    // Each call may check the clock once more than the one before it.
+    for (let checks = 1; !page || page.resume; checks++) {
+      if (checks > 40) throw new Error("The page never finished");
+      let left = checks;
+      const deadline = new Date();
+      deadline.getTime = () => (left-- > 0 ? Number.MAX_SAFE_INTEGER : 0);
+      page = await importPendingEmails(ctx.db, {
+        pending: newestDone,
+        after: page?.after ?? null,
+        resume: page?.resume ?? null,
+        claim: { deadline },
+      });
+      expect(page.errors).toEqual([]);
+      if (page.resume) stages.push(page.resume.stage);
+    }
+    expect(stages).toEqual([...stages].sort((a, b) => a - b));
+    expect(new Set(stages).size).toBeGreaterThan(1);
+    // The first admission and the one its order caused.
+    expect(await dispatches()).toHaveLength(2);
+  });
 
   it.each([
     { order: "older", decided: "nothing", wakes: true },

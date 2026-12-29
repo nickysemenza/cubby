@@ -847,9 +847,18 @@ export async function convergeShipmentsPage(
   const hasMore = rows.length > size;
   const page = hasMore ? rows.slice(0, size) : rows;
   const unlinkedIds = page.map((row) => row.id);
+  const linked = await linkResolvableShipments(db, unlinkedIds);
+  return { after: hasMore ? page.at(-1)!.id : null, linked };
+}
+
+/** Links the unlinked, unreviewed Shipments whose sources now resolve, locking only for those. */
+async function linkResolvableShipments(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<boolean> {
   let linked = false;
-  for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
-    const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
+  for (let start = 0; start < shipmentIds.length; start += CONVERGE_CHUNK) {
+    const chunk = shipmentIds.slice(start, start + CONVERGE_CHUNK);
     const matched = await preflightUnlinkedShipments(db, chunk);
     if (!matched.length) continue;
     await withMoneyLock(
@@ -861,7 +870,39 @@ export async function convergeShipmentsPage(
       { label: "shipment.converge_unlinked" },
     );
   }
-  return { after: hasMore ? page.at(-1)!.id : null, linked };
+  return linked;
+}
+
+/**
+ * What an evidence write does after its observations, for Shipments whose
+ * evidence only repeated: other sources may have made one linkable, or
+ * delivered its order, since the last poll.
+ */
+export async function convergeRepeatedShipments(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<void> {
+  if (!shipmentIds.length) return;
+  await linkResolvableShipments(db, shipmentIds);
+  const linked = await getDb(db)
+    .selectDistinct({ purchaseId: shipment.purchaseId })
+    .from(shipment)
+    .where(
+      and(
+        inArray(shipment.id, [...shipmentIds]),
+        isNotNull(shipment.purchaseId),
+        notDeleted(shipment),
+      ),
+    );
+  try {
+    await convergeDeliveredOrderMail(db, {
+      purchaseIds: linked.flatMap((row) =>
+        row.purchaseId ? [row.purchaseId] : [],
+      ),
+    });
+  } catch {
+    // SILENT: as after an evidence write, background mail convergence retries idempotently.
+  }
 }
 
 /**
