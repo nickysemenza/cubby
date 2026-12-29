@@ -130,10 +130,10 @@ export const productionWorker = defineWorker({
       storeId: secretsStoreId,
       secretName: "cubby_auth_secret",
     }),
-    // Also queries the Analytics Engine SQL API.
-    AI_GATEWAY_TOKEN: bindings.secretsStoreSecret({
+    // Runs AI Gateway and Workers AI, and queries Analytics Engine.
+    CLOUDFLARE_TOKEN: bindings.secretsStoreSecret({
       storeId: secretsStoreId,
-      secretName: "cubby_ai_gateway_token",
+      secretName: "cubby_cloudflare_token",
     }),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.

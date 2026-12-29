@@ -6,8 +6,6 @@ import { jwks } from "~/server/db/auth.schema";
 const STORE_URL =
   "https://api.cloudflare.com/client/v4/accounts/9f10f078d35d86c78dedece2300a6b88/secrets_store/stores/8cda2c64bc934e8089ef63b295c9a945/secrets";
 
-export const COPY_SECRETS_PATH = "/__internal/copy-secrets";
-
 /**
  * Temporary: copies this Worker's own secrets into the account's Secrets
  * Store, because Cloudflare never returns a stored Worker secret. The caller's

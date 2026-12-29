@@ -6,10 +6,6 @@ import {
   workerSentryOptions,
 } from "~/server/observability/worker-sentry";
 import { withStoreSecrets } from "~/server/store-secrets";
-import {
-  COPY_SECRETS_PATH,
-  copyWorkerSecrets,
-} from "~/server/worker/copy-secrets";
 import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -34,8 +30,12 @@ registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
   fetch: async (request, bindings, ctx) => {
-    if (new URL(request.url).pathname === COPY_SECRETS_PATH)
+    if (new URL(request.url).pathname === "/__internal/copy-secrets") {
+      const { copyWorkerSecrets } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a one-time route keeps its database code out of every isolate's entry.
+        await import("~/server/worker/copy-secrets");
       return copyWorkerSecrets(request, bindings);
+    }
     return handleHttpRequest(request, await withStoreSecrets(bindings), ctx);
   },
   queue: async (batch, env, ctx) =>

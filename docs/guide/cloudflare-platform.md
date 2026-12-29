@@ -4,7 +4,7 @@ Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neo
 
 ### Shared secrets
 
-The auth signing secret (`AUTH_SECRET`) and the Cloudflare AI token (`AI_GATEWAY_TOKEN`) live in the account's [Secrets Store](https://developers.cloudflare.com/secrets-store/), so any Cubby Worker can bind them. `src/server/store-secrets.ts` reads them once per Worker version. An isolate keeps the values it read, so deploy again after changing one. The deploy token needs **Account Secrets Store Edit** to bind them.
+The auth signing secret (`AUTH_SECRET`) and the Cloudflare API token (`CLOUDFLARE_TOKEN`) live in the account's [Secrets Store](https://developers.cloudflare.com/secrets-store/), so any Cubby Worker can bind them. `src/server/store-secrets.ts` reads them once per Worker version. An isolate keeps the values it read, so deploy again after changing one. The deploy token needs **Account Secrets Store Edit** to bind them.
 
 Local and test Workers have no Secrets Store and use plain `BETTER_AUTH_SECRET` and `AI_GATEWAY_API_KEY` values.
 
@@ -203,7 +203,7 @@ flowchart LR
   Pgss["Daytime tracking-link-poll<br/>pg_stat_statements check"] -- "writeDataPoint<br/>index1 = expensive_query" --> AE
   Ops -- "logs + 5% traces" --> O11y[("Workers Observability<br/>+ Grafana sink")]
   Pi["Hosted Pi +<br/>single-shot pi-ai"] -- "env.OTLP<br/>GenAI spans" --> AgentO11y[("Cloudflare Agent Tracing<br/>cf o11y agents traces")]
-  AE -- "Analytics Engine SQL API<br/>(AI_GATEWAY_TOKEN)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
+  AE -- "Analytics Engine SQL API<br/>(CLOUDFLARE_TOKEN)" --> Usage["mcp.usageDashboard<br/>mcp.usageActivity"]
   Usage --> UI(["Web app<br/>/system/infra?view=usage"])
 
   classDef client fill:#eef6ff,stroke:#5b8def
