@@ -1,4 +1,3 @@
-import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   expenseLineBasisSchema,
   expenseLineKindSchema,
@@ -11,8 +10,7 @@ import { purchaseLifecycleDisposition } from "@cubby/schemas/purchase-fields";
 import { runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
-import { effectiveExpenseSpendingCategorySql } from "~/domains/expense/server/repo/expense-category-resolution";
-import { effectiveExpenseProjectSql } from "~/domains/expense/server/repo/expense-inheritance";
+import { expenseJointAllocationSql } from "~/domains/expense/server/repo/expense-project-allocation";
 import { ASLEEP_STAGE_KEYS } from "~/domains/plot/sleep-stages";
 import { workRunVisibleTo } from "~/domains/run/server/repo/work-owners";
 import { salePrincipalLinesSql } from "~/domains/shipment/server/repo/sales-evidence";
@@ -34,12 +32,16 @@ import type { AttendedSet, Visit } from "./attendance";
 export type Viewer = { db: Database; party: LedgerPartyId; user: UserId };
 type Dated = { day: string };
 type Named = Dated & { id: string; label: string };
-export type Expense = Named & {
+export type ExpenseShare = Named & {
   cents: number | null;
   category: string | null;
   categoryName: string | null;
   project: string | null;
   projectName: string | null;
+};
+export type Expense = Named & {
+  cents: number | null;
+  shares: Omit<ExpenseShare, keyof Named>[];
   product: string | null;
   productName: string | null;
   order: string | null;
@@ -83,6 +85,12 @@ export { healthTypes };
 
 function scoping({ party, user }: Viewer) {
   const { ctes, visiblePurchase } = catalogEvidence(party);
+  const expenseVisible = (row: SQL) => sql`
+    ${visiblePurchase.expense(sql`${row}."purchaseId"`, sql`${row}."bookingTransactionCode"`)}
+    AND (${row}."offsetsExpenseId" IS NULL OR EXISTS (
+      SELECT FROM "Expense" original WHERE original.id = ${row}."offsetsExpenseId"
+        AND ${notDeleted("original")} AND ${visiblePurchase.expense(sql`original."purchaseId"`, sql`original."bookingTransactionCode"`)}
+    ))`;
   const visitOwner = (outing: SQL) => sql`EXISTS (
     SELECT FROM "OutingAttendance" a WHERE a."outingId" = ${outing}
       AND ${notDeleted("a")} AND a."ledgerPartyId" = ${party}
@@ -107,13 +115,8 @@ function scoping({ party, user }: Viewer) {
               AND ${workRunVisibleTo(sql`own_run`, user)})
             OR (SELECT by_purchase FROM work_accepted_order_owners)->p.id::text @> jsonb_build_array(${party}::text)
           )))`,
-    expenses: sql` ${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))}
-      AND e."economicRole" = ${expenseEconomicRoleSchema.enum.vendor}
-      AND ${visiblePurchase.expense(sql`e."purchaseId"`, sql`e."bookingTransactionCode"`)}
-      AND (e."offsetsExpenseId" IS NULL OR EXISTS (
-        SELECT FROM "Expense" original WHERE original.id = e."offsetsExpenseId"
-          AND ${notDeleted("original")} AND ${visiblePurchase.expense(sql`original."purchaseId"`, sql`original."bookingTransactionCode"`)}
-      ))`,
+    expenseVisible,
+    expenses: sql`${notDeleted("e")} AND ${sql.raw(actualExpenseSql("e"))} AND ${expenseVisible(sql`e`)}`,
     sets: sql`FROM "OutingSetAttendance" a JOIN "OutingSet" s ON s.id = a."outingSetId" AND ${notDeleted("s")}
       JOIN "Outing" o ON o.id = s."outingId" AND ${notDeleted("o")}`,
     setOwner: sql`${notDeleted("a")} AND a."ledgerPartyId" = ${party}`,
@@ -218,7 +221,7 @@ export async function readAttendance(viewer: Viewer, range: DateRange) {
 }
 
 export async function readMoney(viewer: Viewer, range: DateRange) {
-  const { ctes, orders, expenses } = scoping(viewer);
+  const { ctes, orders, expenses, expenseVisible } = scoping(viewer);
   const db = repositoryQueries(viewer.db);
   const orderRows = await db.execute<Order>(sql`
     WITH ${ctes}
@@ -227,27 +230,48 @@ export async function readMoney(viewer: Viewer, range: DateRange) {
       p."lifecycleDisposition" AS disposition
     ${orders} AND ${between(sql`p.date`, range)}
   `);
+  // The allocator weighs live siblings. Withhold dimensions if any sibling is
+  // outside this viewer's scope, but keep the visible expense in the ledger sum.
   const ledger = await db.execute<Expense>(sql`
     WITH ${ctes}, personal_orders AS MATERIALIZED (SELECT p.id ${orders}), scoped AS MATERIALIZED (
       SELECT e.* FROM "Expense" e WHERE ${expenses} AND ${between(sql`e.date`, range)}
+    ), allocatable AS MATERIALIZED (
+      SELECT e.id FROM scoped e WHERE NOT EXISTS (
+        SELECT FROM "Expense" sibling WHERE sibling."purchaseId" = e."purchaseId"
+          AND ${notDeleted("sibling")} AND NOT (${expenseVisible(sql`sibling`)})
+      )
+    ), attributed AS (
+      SELECT a."expenseId", jsonb_agg(jsonb_build_object(
+        'cents', a."attributedCents"::float8, 'category', a."spendingCategoryShortcode",
+        'categoryName', a."spendingCategoryName", 'project', a."projectShortcode", 'projectName', a."projectName"
+      )) AS shares
+      FROM (${expenseJointAllocationSql(
+        { select: sql`SELECT id FROM allocatable` },
+        undefined,
+        {
+          productCategories: false,
+          trades: false,
+          principals: false,
+        },
+      )}) a GROUP BY a."expenseId"
     )
     SELECT e.shortcode AS id, e.date::text AS day, e.name AS label, e."costMinor"::float8 AS cents,
-      category.shortcode AS category, category.name AS "categoryName",
-      project.shortcode AS project, project.name AS "projectName",
+      coalesce(attributed.shares, jsonb_build_array(jsonb_build_object(
+        'cents', e."costMinor"::float8, 'category', NULL, 'categoryName', NULL, 'project', NULL, 'projectName', NULL
+      ))) AS shares,
       product.shortcode AS product, product.name AS "productName",
       p.shortcode AS "order", merchant.shortcode AS vendor, EXISTS (SELECT FROM personal_orders own WHERE own.id = p.id) AS "personalOrder", (${sql.raw(expenseSignedPackCountSql("e"))})::float8 AS quantity, e."offsetsExpenseId" IS NOT NULL AS offset,
       booking.kind AS "bookingKind", coalesce(sale.hit, false) AS sale,
       e."lineKind" = ${expenseLineKindSchema.enum.principal} AND e."lineBasis" = ${expenseLineBasisSchema.enum.item_line} AS principal
     FROM scoped e
+    LEFT JOIN attributed ON attributed."expenseId" = e.id
     LEFT JOIN "Purchase" p ON p.id = e."purchaseId" AND ${notDeleted("p")}
     LEFT JOIN "FinancialTransaction" booking ON booking.shortcode = e."bookingTransactionCode" AND ${notDeleted("booking")}
     LEFT JOIN "Vendor" merchant ON merchant.id = coalesce(p."vendorId", booking."merchantVendorId") AND ${notDeleted("merchant")}
     LEFT JOIN "Product" product ON product.id = e."productId" AND ${notDeleted("product")}
-    LEFT JOIN "SpendingCategory" category ON category.id = ${effectiveExpenseSpendingCategorySql("e")} AND ${notDeleted("category")}
-    LEFT JOIN "Project" project ON project.id = ${effectiveExpenseProjectSql("e")} AND ${notDeleted("project")}
     LEFT JOIN LATERAL (
       SELECT true AS hit FROM (${salePrincipalLinesSql(sql`e."purchaseId"`)}) eligible
-      WHERE eligible.id = e.id LIMIT 1
+      WHERE eligible.id = e.id AND e.id IN (SELECT id FROM allocatable) LIMIT 1
     ) sale ON e."costMinor" < 0 AND e."purchaseId" IS NOT NULL
   `);
   return { orders: orderRows.rows, expenses: ledger.rows };

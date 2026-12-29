@@ -24,6 +24,7 @@ import {
 } from "./attendance";
 import type {
   Expense,
+  ExpenseShare,
   Garden,
   Meal,
   Order,
@@ -495,7 +496,7 @@ export function summarizeHealth(
   };
 }
 
-function expenseEvidence(row: Expense) {
+function expenseEvidence(row: Pick<Expense, "id" | "day" | "label" | "cents">) {
   return evidence(
     "expense",
     row,
@@ -503,7 +504,10 @@ function expenseEvidence(row: Expense) {
   );
 }
 
-function cash(label: string, rows: Expense[]) {
+function cash(
+  label: string,
+  rows: Pick<Expense, "id" | "day" | "label" | "cents">[],
+) {
   const priced = rows.filter(({ cents }) => cents !== null);
   return measure(
     label,
@@ -537,8 +541,11 @@ export function summarizeMoney({
   expenses: Expense[];
 }) {
   const priced = expenses.filter(({ cents }) => cents !== null);
+  const shares = priced.flatMap(({ id, day, label, shares }) =>
+    shares.map((share): ExpenseShare => ({ id, day, label, ...share })),
+  );
   const categories = groups(
-    priced,
+    shares,
     ({ category }) => category ?? "unclassified",
   );
   const personal = expenses.filter(({ personalOrder }) => personalOrder);
@@ -586,12 +593,12 @@ export function summarizeMoney({
         /\bsubscription\b/iu.test(productName ?? ""),
     ),
   );
-  const projectCosts = groups(priced, ({ project }) => project);
+  const projectCosts = groups(shares, ({ project }) => project);
   return {
     projectCosts,
     spending: chapter(
       [
-        cash("Net booked vendor expenses", priced),
+        cash("Net recorded expenses", priced),
         count("Priced expense lines", priced.map(expenseEvidence)),
       ],
       [
@@ -619,7 +626,7 @@ export function summarizeMoney({
             ...cash(rows[0]!.productName ?? rows[0]!.label, rows),
             key,
           })),
-          "Subscription labels come from the booked item or product. The records shown establish charges.",
+          "Subscription labels come from the recorded item or product. The records shown establish charges.",
         ),
       ],
     ),
@@ -636,8 +643,8 @@ export function summarizeMoney({
             return orders.length >= 2 ? [expenseEvidence(orders[0]!)] : [];
           }),
         ),
-        count("Booked return lines", returns.map(expenseEvidence)),
-        cash("Booked refunds", refunds),
+        count("Recorded return lines", returns.map(expenseEvidence)),
+        cash("Recorded refunds", refunds),
         cash(
           "Booked resale proceeds",
           resales.map((row) => ({ ...row, cents: -(row.cents ?? 0) })),
@@ -691,7 +698,7 @@ export function summarizeMoney({
             ),
             count("Resale lines", resales.map(expenseEvidence)),
           ],
-          "Return lines establish a quantity exit. A return can also have a booked refund.",
+          "Return lines establish a quantity exit. A return can also have a recorded refund.",
         ),
       ],
     ),
@@ -704,7 +711,7 @@ export function summarizeHousehold(
     garden,
     projects,
   }: { meals: Meal[]; garden: Garden[]; projects: ProjectActivity[] },
-  projectCosts: Map<string, Expense[]>,
+  projectCosts: Map<string, ExpenseShare[]>,
 ) {
   const mealsOnce = distinct(meals, ({ id }) => id);
   const recipes = groups(meals, ({ recipe }) => recipe);

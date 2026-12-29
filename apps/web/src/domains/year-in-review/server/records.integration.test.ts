@@ -2,6 +2,7 @@ import { userId } from "@cubby/schemas/identifiers";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
 import {
@@ -21,6 +22,7 @@ import {
   readSleepSamples,
   recordedYears,
 } from "./records.server";
+import { summarizeMoney } from "./summarize";
 
 describe("year in review record scope", () => {
   const ctx = withTestDb();
@@ -130,5 +132,117 @@ describe("year in review record scope", () => {
       garden: [],
       projects: [],
     });
+  });
+  it("allocates tax and shipping across mixed purchases without repeating expense or order totals", async () => {
+    const viewer = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Viewer",
+    });
+    const scope = {
+      db: ctx.db,
+      party: viewer.id,
+      user: userId.parse(crypto.randomUUID()),
+    };
+    const vendor = await insertFieldsFixture(ctx.db, "vendor", {
+      name: "Example supply store",
+    });
+    const day = "2024-06-01";
+    const order = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      date: day,
+      purchaserOverrideId: viewer.id,
+    });
+    for (const [label, cents] of [
+      ["Floor", 6000n],
+      ["Wall", 4000n],
+    ] as const) {
+      const project = await insertFieldsFixture(ctx.db, "project", {
+        name: label,
+      });
+      const category = await insertFieldsFixture(ctx.db, "spendingCategory", {
+        name: label,
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: `${label} material`,
+        date: day,
+        cost: cents,
+        costType: "materials",
+        lineKind: "principal",
+        purchaseId: order.id,
+        projectId: project.id,
+        spendingCategoryId: category.id,
+      });
+    }
+    for (const [lineKind, cost] of [
+      ["tax", 805n],
+      ["shipping", 500n],
+    ] as const) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: lineKind,
+        date: day,
+        cost,
+        costType: "materials",
+        lineKind,
+        purchaseId: order.id,
+      });
+    }
+    const money = await readMoney(scope, { from: day, to: day });
+    expect(money.expenses).toHaveLength(4);
+    const { spending, purchases, projectCosts } = summarizeMoney(money);
+    expect(spending.measures[0]).toMatchObject({ value: 113.05 });
+    expect(spending.measures[1]).toMatchObject({ value: 4 });
+    expect(purchases.measures[0]).toMatchObject({ value: 1 });
+    expect(
+      spending.sections[0]?.rows.map(({ label, value }) => [label, value]),
+    ).toEqual([
+      ["Floor", 67.83],
+      ["Wall", 45.22],
+    ]);
+    expect(
+      [...projectCosts.values()]
+        .map((shares) => [
+          shares[0]?.projectName,
+          shares.reduce((sum, { cents }) => sum + (cents ?? 0), 0),
+        ])
+        .sort(([a], [b]) => String(a).localeCompare(String(b))),
+    ).toEqual([
+      ["Floor", 6783],
+      ["Wall", 4522],
+    ]);
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      kind: "member",
+      name: "Other member",
+    });
+    const bank = await insertFieldsFixture(ctx.db, "financialAccount", {
+      name: "Other account",
+      identity: { kind: "bank_account", accountType: "checking" },
+      ledgerPartyId: other.id,
+    });
+    const charge = await seedBankTransaction(ctx.db, {
+      accountId: bank.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 3000n,
+      postedDate: day,
+      transactionDate: day,
+      merchant: "Example supply store",
+    });
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Other member's line",
+      date: day,
+      cost: 3000n,
+      costType: "materials",
+      lineKind: "principal",
+      purchaseId: order.id,
+      bookingTransactionCode: charge.shortcode,
+    });
+    const visible = await readMoney(scope, { from: day, to: day });
+    const recap = summarizeMoney(visible);
+    expect(visible.expenses).toHaveLength(4);
+    expect(recap.spending.measures[0]).toMatchObject({ value: 113.05 });
+    expect(recap.spending.sections[0]?.rows).toMatchObject([
+      { label: "Unclassified", value: 113.05 },
+    ]);
+    expect(recap.projectCosts.size).toBe(0);
   });
 });
