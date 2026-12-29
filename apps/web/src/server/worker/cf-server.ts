@@ -5,6 +5,11 @@ import {
   registerWorkerSentryLogObserver,
   workerSentryOptions,
 } from "~/server/observability/worker-sentry";
+import { withStoreSecrets } from "~/server/store-secrets";
+import {
+  COPY_SECRETS_PATH,
+  copyWorkerSecrets,
+} from "~/server/worker/copy-secrets";
 import { handleHttpRequest } from "~/server/worker/http";
 import { handleQueueInvocation } from "~/server/worker/queue";
 import { handleScheduledInvocation } from "~/server/worker/scheduled";
@@ -28,9 +33,15 @@ registerMediaBlobStorage();
 registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
-  fetch: handleHttpRequest,
-  queue: handleQueueInvocation,
-  scheduled: handleScheduledInvocation,
+  fetch: async (request, bindings, ctx) => {
+    if (new URL(request.url).pathname === COPY_SECRETS_PATH)
+      return copyWorkerSecrets(request, bindings);
+    return handleHttpRequest(request, await withStoreSecrets(bindings), ctx);
+  },
+  queue: async (batch, env, ctx) =>
+    handleQueueInvocation(batch, await withStoreSecrets(env), ctx),
+  scheduled: async (controller, env) =>
+    handleScheduledInvocation(controller, await withStoreSecrets(env)),
 });
 
 export { AiGatewayEgressDurableObject } from "~/server/ai/gateway-egress-durable-object";

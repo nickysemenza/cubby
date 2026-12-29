@@ -730,7 +730,7 @@ describe("shared Gateway admission", () => {
         expect(cancellationFailed).toBe(true);
         runtime.AI_GATEWAY_API_KEY = "";
         await expect(instance.fetch(request())).rejects.toThrow(
-          "Paid third-party AI requires the AI_GATEWAY_API_KEY Worker secret",
+          "Paid third-party AI requires the AI Gateway token",
         );
         for (let i = 0; i < 4; i++)
           expect((await instance.admit("unified")).kind).toBe("admitted");

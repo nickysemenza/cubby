@@ -45,6 +45,9 @@ declare module "cloudflare:workers" {
 }
 
 interface Env {
+  /** Filled from Secrets Store by `store-secrets.ts`; plain values locally. */
+  AI_GATEWAY_API_KEY: string;
+  BETTER_AUTH_SECRET: string;
   PUBLIC_MANUAL_RUNNER_TOKEN?: string;
   PUBLIC_MANUAL_CATALOG_BASE?: string;
   PUBLIC_MANUAL_CATALOG_KEY?: string;

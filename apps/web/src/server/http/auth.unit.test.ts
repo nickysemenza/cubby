@@ -4,8 +4,14 @@ import { shouldSuppressBetterAuthLog } from "./auth";
 
 describe("shouldSuppressBetterAuthLog", () => {
   it.each([
-    "[better-auth] Warning: your BETTER_AUTH_SECRET should be at least 32 characters long for adequate security. Generate one with `npx auth secret` or `openssl rand -base64 32`.",
+    "[better-auth] Warning: the current secret (version 1) should be at least 32 characters long for adequate security.",
+    "[better-auth] Warning: the current secret appears low-entropy. Use a randomly generated secret for production.",
     "[better-auth] Warning: your BETTER_AUTH_SECRET appears low-entropy. Use a randomly generated secret for production.",
+  ])("reports a weak secret: %s", (message) => {
+    expect(shouldSuppressBetterAuthLog("warn", message, [])).toBe(false);
+  });
+
+  it.each([
     "[better-auth] Base URL is not set. Set the baseURL option or BETTER_AUTH_URL env, or use a dynamic baseURL with allowedHosts for multi-host setups. Without it the origin is derived from the incoming request, and callbacks and redirects may not work correctly.",
   ])("suppresses known startup warning: %s", (message) => {
     expect(shouldSuppressBetterAuthLog("warn", message, [])).toBe(true);
@@ -23,13 +29,6 @@ describe("shouldSuppressBetterAuthLog", () => {
       shouldSuppressBetterAuthLog(
         "error",
         "[better-auth] Base URL is not set.",
-        [],
-      ),
-    ).toBe(false);
-    expect(
-      shouldSuppressBetterAuthLog(
-        "error",
-        "[better-auth] Warning: your BETTER_AUTH_SECRET appears low-entropy.",
         [],
       ),
     ).toBe(false);
