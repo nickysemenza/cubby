@@ -551,7 +551,7 @@ describe("order-line enrichment", () => {
           entityId,
           kind: "product" as const,
           rulesVersion: storedEntryFor("product").rulesVersion,
-          checks: { product_external_id: "gap" },
+          checks: { product_external_id: "gap" as const },
         })),
       );
     const sweep = await runDirectProductCoverLookup(ctx.db, {
