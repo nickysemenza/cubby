@@ -24,7 +24,10 @@ import {
   sql,
 } from "drizzle-orm";
 
-import { AUTHORIZATION_DESCRIPTOR } from "~/domains/financial-transaction/server/policy/bank-status";
+import {
+  AUTHORIZATION_DESCRIPTOR,
+  DESCRIPTION_TRIM_CHARACTERS,
+} from "~/domains/financial-transaction/server/policy/bank-status";
 import { minorToDollarsSql } from "~/server/db/computed/money";
 import {
   sourceOccurrenceHasUnresolvedHistory,
@@ -293,7 +296,7 @@ const observationPayload = sql`r."providerData"::jsonb`;
 const observationProviderId = sql`to_jsonb(r."providerTransactionId")`;
 const nonblankPayloadText = (value: SQL) =>
   sql`CASE WHEN jsonb_typeof(${value}) = 'string'
-    THEN NULLIF(regexp_replace(${value} #>> '{}', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') END`;
+    THEN NULLIF(btrim(${value} #>> '{}', ${DESCRIPTION_TRIM_CHARACTERS}), '') END`;
 
 // Apply the same transaction and account checks as the intake policy before
 // reading an original from an immutable row's retained Monarch payload.

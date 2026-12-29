@@ -566,6 +566,33 @@ describe("statement revisions", () => {
       await assertNotBooked(id);
     }
 
+    const blankOriginalId = "blank-original-tab-hold";
+    await record(
+      collection(
+        blankOriginalId,
+        [
+          row({
+            providerTransactionId: blankOriginalId,
+            rawDescription: "\tUBER * PENDING",
+            providerData: providerData(blankOriginalId, {
+              original_description: "\ufeff",
+            }),
+          }),
+        ],
+        at(1),
+      ),
+    );
+    await assertNotBooked(blankOriginalId);
+    const preview = await acceptStatementHistory(ctx.db, ctx.actor, {
+      accounts: "all",
+      preview: true,
+    });
+    expect(
+      Object.values(preview.preview!.accounts).every(
+        (entry) => entry.wouldAccept === 0,
+      ),
+    ).toBe(true);
+
     const retainedId = "retained-cleansed-hold";
     const retained = await retainAsSubmitted(retainedId, "Uber", {
       providerData: providerData(retainedId, { original_description: hold }),
