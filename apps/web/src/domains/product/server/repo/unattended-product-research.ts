@@ -4,10 +4,19 @@ import {
   expenseLineBasisSchema,
   expenseLineKindSchema,
 } from "@cubby/schemas/expense-line-kind";
-import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import type { ProductId } from "@cubby/schemas/identifiers";
+import {
+  GTIN_KIND,
+  GTIN_SOURCE,
+  externalIdKind,
+  storedExternalIdUrl,
+  type ExternalIdKind,
+} from "@cubby/schemas/external-id";
+import type { LedgerPartyId, ProductId } from "@cubby/schemas/identifiers";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
-import { and, eq, sql } from "drizzle-orm";
+import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { and, eq, inArray, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -19,12 +28,16 @@ import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { quietHoursEnd } from "~/lib/household-date";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { browserProductEvidence } from "~/server/db/browser-companion-schema";
 import {
   actualExpense,
   expenseAcquisitionSql,
 } from "~/server/db/computed/expense-aggregate-sql";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  withTransactionDatabase,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -50,7 +63,7 @@ type Candidate = {
   model: string | null;
   size: string | null;
   color: string | null;
-  clientKey: string;
+  baseKey: string;
 };
 
 const PAGE_SIZE = 32;
@@ -63,7 +76,7 @@ const productKind = entitySchema.enum.product;
  * quantity or settlement don't authorize another public search. Owner
  * access and the quality gate are checked separately on every admission.
  */
-function researchEvidenceKey() {
+function baseResearchEvidenceKey() {
   const identity = sql`jsonb_build_array(1, ${product.id}, ${product.name}, ${vendor.name},
     ${product.model}, ${product.size}, ${product.color}, (
       SELECT array_agg(DISTINCT code."externalId" ORDER BY code."externalId")
@@ -75,7 +88,7 @@ function researchEvidenceKey() {
   return sql<string>`${PRODUCT_RESEARCH_PREFIX} || encode(sha256(convert_to(${identity}::text, 'UTF8')), 'hex')`;
 }
 
-const liveBrand = and(eq(vendor.id, product.brandId), notDeleted(vendor));
+const liveBrand = sql`${vendor.id} = ${product.brandId} AND ${notDeleted(vendor)}`;
 const recentCatalog = orderCatalogChecks();
 const unwaivedGap = (
   check:
@@ -86,19 +99,112 @@ const unwaivedGap = (
 ) =>
   sql`${recentCatalog[check]} = ${gap} AND NOT ${liveWaiver(productKind, check, product)}`;
 
+const extendKey = async (key: string, evidence: readonly unknown[]) =>
+  evidence.length
+    ? PRODUCT_RESEARCH_PREFIX +
+      (await sha256Hex(JSON.stringify([key, evidence])))
+    : key;
+
+type CatalogListing = {
+  source: string;
+  kind: ExternalIdKind;
+  code: string;
+  url: string | null;
+};
+
+async function catalogEvidence(db: Database, products: ProductId[]) {
+  const rows = await repositoryQueries(db)
+    .select({
+      productId: entityExternalId.entityId,
+      source: entityExternalId.source,
+      kind: entityExternalId.kind,
+      code: entityExternalId.externalId,
+      url: entityExternalId.url,
+    })
+    .from(entityExternalId)
+    .where(
+      and(
+        inArray(entityExternalId.entityId, products),
+        eq(entityExternalId.entityKind, productKind),
+        notDeleted(entityExternalId),
+      ),
+    )
+    .orderBy(
+      entityExternalId.source,
+      entityExternalId.kind,
+      entityExternalId.externalId,
+    );
+  return groupBy(
+    rows.flatMap(({ kind: rawKind, url: raw, ...row }) => {
+      const kind = externalIdKind.safeParse(rawKind);
+      if (!kind.success) return [];
+      const url = storedExternalIdUrl({ ...row, kind: kind.data, url: raw });
+      const verifiedUrl = url ? verifiedPageUrl(url) : null;
+      // The base key already represents canonical barcodes with no listing URL.
+      if (kind.data === GTIN_KIND && row.source === GTIN_SOURCE && !verifiedUrl)
+        return [];
+      return [{ ...row, kind: kind.data, url: verifiedUrl }];
+    }),
+    (row) => row.productId,
+  );
+}
+
+function catalogKey(baseKey: string, evidence: readonly CatalogListing[]) {
+  return extendKey(
+    baseKey,
+    evidence.map(({ source, kind, code, url }) => [source, kind, code, url]),
+  );
+}
+
+async function receiptEvidence(
+  db: Database,
+  member: LedgerPartyId,
+  products: ProductId[],
+) {
+  const rows = await repositoryQueries(db)
+    .select({
+      productId: browserProductEvidence.productId,
+      vendorId: browserProductEvidence.vendorId,
+      url: browserProductEvidence.url,
+      sku: browserProductEvidence.sku,
+      observedAt: browserProductEvidence.observedAt,
+    })
+    .from(browserProductEvidence)
+    .where(
+      and(
+        eq(browserProductEvidence.ledgerPartyId, member),
+        inArray(browserProductEvidence.productId, products),
+      ),
+    )
+    .orderBy(browserProductEvidence.vendorId, browserProductEvidence.url);
+  return groupBy(rows, (row) => row.productId);
+}
+
 /** A Product fact writer consumes the identity it just produced. This must
  * commit with the fact so the scheduler never sees it as new outside evidence. */
 export async function recordProductResearchEvidenceKey(
   tx: DrizzleTransaction,
   productId: ProductId,
 ): Promise<void> {
-  await tx.execute(sql`
-    INSERT INTO ${observabilitySnapshot} ("key", "payload")
-    SELECT ${RESEARCH_WRITE_PREFIX} || ${researchEvidenceKey()}, '{}'::jsonb
-    FROM ${product} LEFT JOIN ${vendor} ON ${liveBrand}
-    WHERE ${product.id} = ${productId} AND ${notDeleted(product)}
-    ON CONFLICT ("key") DO NOTHING
-  `);
+  const [target] = await tx
+    .select({ baseKey: baseResearchEvidenceKey() })
+    .from(product)
+    .leftJoin(vendor, liveBrand)
+    .where(and(eq(product.id, productId), notDeleted(product)));
+  if (!target) return;
+  const catalog = await catalogEvidence(databaseForTransaction(tx), [
+    productId,
+  ]);
+  const key =
+    RESEARCH_WRITE_PREFIX +
+    (await catalogKey(target.baseKey, catalog[productId] ?? []));
+  await tx
+    .insert(observabilitySnapshot)
+    .values({ key, payload: {}, computedAt: sql`clock_timestamp()` })
+    .onConflictDoUpdate({
+      target: observabilitySnapshot.key,
+      set: { computedAt: sql`clock_timestamp()` },
+    });
 }
 
 function candidateRows(
@@ -106,10 +212,11 @@ function candidateRows(
   member: CaptureMember,
   { only, after }: { only?: ProductId; after?: string },
 ) {
+  const baseKey = baseResearchEvidenceKey();
   return repositoryQueries(db).execute<Candidate>(sql`
     SELECT ${product.id} AS id, ${product.shortcode} AS shortcode,
       ${product.name} AS name, ${vendor.name} AS brand, ${product.model} AS model,
-      ${product.size} AS size, ${product.color} AS color, research.key AS "clientKey"
+      ${product.size} AS size, ${product.color} AS color, ${baseKey} AS "baseKey"
     FROM ${product}
     LEFT JOIN ${vendor} ON ${liveBrand}
     LEFT JOIN "QualitySnapshot" quality
@@ -128,19 +235,12 @@ function candidateRows(
         AND ${actualExpense()} AND ${sql.raw(expenseAcquisitionSql('"Expense"'))}
         AND ${ownedByReceipt(member)}
     ) acquisition
-    CROSS JOIN LATERAL (
-      SELECT ${researchEvidenceKey()} AS key
-    ) research
     WHERE ${notDeleted(product)}
       AND ${only ? sql`${product.id} = ${only}` : sql`true`}
       AND ${after ? sql`${product.id} > ${after}` : sql`true`}
       AND NOT (${catalogResearchDoesNotApply(product)})
       AND char_length(${product.name}) <= 120
       AND acquisition.owned
-      AND NOT EXISTS (
-        SELECT FROM ${observabilitySnapshot} written
-        WHERE written.key = ${RESEARCH_WRITE_PREFIX} || research.key
-      )
       AND (
         CASE WHEN quality.checks->>'product_brand' = ${gap}
           THEN ${liveQualityGap(productKind, "product_brand", product) ?? sql`false`} ELSE false END
@@ -163,13 +263,102 @@ function candidateRows(
         only
           ? sql``
           : sql`
-        -- includes-deleted: removing a Run does not restore the Product's search allowance.
-        AND NOT EXISTS (SELECT 1 FROM ${run} WHERE ${run.clientKey} = research.key)
+        -- includes-deleted: removing a Run does not restore its search allowance.
+        AND (NOT EXISTS (SELECT FROM ${run} WHERE ${run.clientKey} = ${baseKey})
+          OR EXISTS (
+            SELECT FROM ${entityExternalId} listing
+            WHERE listing."entityId" = ${product.id} AND listing."entityKind" = ${productKind}
+              AND ${notDeleted("listing")}
+              AND (listing.source <> ${GTIN_SOURCE} OR listing.kind <> ${GTIN_KIND} OR listing.url IS NOT NULL)
+          )
+          OR EXISTS (
+            SELECT FROM ${browserProductEvidence} receipt
+            WHERE receipt."ledgerPartyId" = ${member.ledgerPartyId} AND receipt."productId" = ${product.id}
+          )
+        )
       `
       }
     ORDER BY ${product.id}
     LIMIT ${only ? 1 : PAGE_SIZE}
   `);
+}
+
+async function firstEligibleCandidate(
+  db: Database,
+  member: CaptureMember,
+  rows: readonly Candidate[],
+  allowSpent: boolean,
+) {
+  const safe = rows.filter((row) => cleanPublicProductTerms(row));
+  if (!safe.length) return null;
+  const ids = safe.map(({ id }) => id);
+  const [catalog, receipts] = await Promise.all([
+    catalogEvidence(db, ids),
+    receiptEvidence(db, member.ledgerPartyId, ids),
+  ]);
+  const candidates = await Promise.all(
+    safe.map(async ({ baseKey, ...row }) => {
+      const evidence = catalog[row.id] ?? [];
+      const key = await catalogKey(baseKey, evidence);
+      const listings = (receipts[row.id] ?? []).filter(
+        ({ url, sku }) =>
+          !evidence.some(
+            (identifier) =>
+              identifier.url === url &&
+              (sku === null || sku === identifier.code),
+          ),
+      );
+      return {
+        candidate: {
+          ...row,
+          clientKey: await extendKey(
+            key,
+            listings.map(({ vendorId, url, sku }) => [vendorId, url, sku]),
+          ),
+        },
+        markerKey: RESEARCH_WRITE_PREFIX + key,
+        listings,
+      };
+    }),
+  );
+  const q = repositoryQueries(db);
+  const [markers, spent] = await Promise.all([
+    q
+      .select({
+        key: observabilitySnapshot.key,
+        at: observabilitySnapshot.computedAt,
+      })
+      .from(observabilitySnapshot)
+      .where(
+        inArray(
+          observabilitySnapshot.key,
+          candidates.map(({ markerKey }) => markerKey),
+        ),
+      ),
+    // includes-deleted: removing a Run does not restore its search allowance.
+    allowSpent
+      ? []
+      : q
+          .select({ key: run.clientKey })
+          .from(run)
+          .where(
+            inArray(
+              run.clientKey,
+              candidates.map(({ candidate }) => candidate.clientKey),
+            ),
+          ),
+  ]);
+  const writtenAt = new Map(markers.map(({ key, at }) => [key, at]));
+  const spentKeys = new Set(spent.map(({ key }) => key));
+  return (
+    candidates.find(({ candidate, markerKey, listings }) => {
+      const written = writtenAt.get(markerKey);
+      return (
+        !spentKeys.has(candidate.clientKey) &&
+        (!written || listings.some(({ observedAt }) => observedAt > written))
+      );
+    })?.candidate ?? null
+  );
 }
 
 export async function nextUnattendedProductResearch(
@@ -179,7 +368,7 @@ export async function nextUnattendedProductResearch(
 ) {
   if (only) {
     const { rows } = await candidateRows(db, member, { only });
-    return rows.find((row) => cleanPublicProductTerms(row)) ?? null;
+    return firstEligibleCandidate(db, member, rows, true);
   }
   const q = repositoryQueries(db);
   const key = `product-research-scan:${member.ledgerPartyId}`;
@@ -189,10 +378,10 @@ export async function nextUnattendedProductResearch(
     .where(eq(observabilitySnapshot.key, key));
   const after = scanPosition.safeParse(stored?.payload).data?.after;
   const { rows } = await candidateRows(db, member, { after });
-  const candidate = rows.find((row) => cleanPublicProductTerms(row));
+  const candidate = await firstEligibleCandidate(db, member, rows, false);
   if (candidate) return candidate;
-  // Move past a full page of private-looking names without creating Runs or
-  // sending those terms. Wrap on the following poll so new evidence can enter.
+  // Move past a full page of spent or unusable Products. Wrap on the
+  // following poll so new evidence can enter.
   const last = rows.length === PAGE_SIZE ? rows.at(-1) : undefined;
   if (last || after) {
     const payload = last ? { after: last.id } : {};

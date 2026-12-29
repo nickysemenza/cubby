@@ -22,9 +22,14 @@ import {
 } from "~/domains/purchase-import/server/operations/agent-services";
 import { authorizePurchaseAgent } from "~/domains/purchase-import/server/repo/purchase-agent-workerd.fixtures";
 import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/execution-transport";
+import { recordProductEvidence } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
 import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
+import {
+  entityExternalId,
+  externalSource,
+} from "~/server/db/external-identifier-tables";
 import { withTransaction } from "~/server/db/helpers/core";
 import { qualitySnapshot } from "~/server/db/quality-snapshot-schema";
 import { dataExceptionRecord, expense, product, run } from "~/server/db/schema";
@@ -80,6 +85,13 @@ describe("unattended public Product research", () => {
     });
     await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
     return { home, good, line };
+  }
+
+  async function complete(id: Awaited<ReturnType<typeof load>>["id"]) {
+    await q()
+      .update(run)
+      .set({ status: "completed", createdAt: new Date(Date.now() - 3_600_000) })
+      .where(eq(run.id, id));
   }
 
   const publishGap = (
@@ -206,11 +218,14 @@ describe("unattended public Product research", () => {
     expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
     setClock(daytime);
     const started = await load(await admitPurchaseGap(ctx.db, home.primary));
-    await qdb
-      .update(run)
-      .set({ status: "completed", createdAt: new Date(Date.now() - 3_600_000) })
-      .where(eq(run.id, started.id));
+    await complete(started.id);
     expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
+    await recordProductEvidence(ctx.db, home.primary.member, {
+      productId: good.id,
+      vendorId: home.vendor.id,
+      url: "https://store.example/products/synthetic-kettle",
+      sku: "SYN-AX-10",
+    });
     await withTransaction(ctx.db, async (tx) => {
       await tx
         .update(product)
@@ -222,12 +237,126 @@ describe("unattended public Product research", () => {
       await nextUnattendedProductResearch(ctx.db, home.primary.member, good.id),
     ).toBeNull();
     expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
+    await recordProductEvidence(ctx.db, home.primary.member, {
+      productId: good.id,
+      vendorId: home.vendor.id,
+      url: "https://store.example/products/synthetic-kettle?variant=21",
+      sku: "SYN-AX-10B",
+    });
+    const newListing = await load(await admitPurchaseGap(ctx.db, home.primary));
+    expect(newListing.clientKey).not.toBe(started.clientKey);
+    await complete(newListing.id);
     await qdb
       .update(product)
       .set({ color: "Blue" })
       .where(eq(product.id, good.id));
     const changed = await load(await admitPurchaseGap(ctx.db, home.primary));
-    expect(changed.clientKey).not.toBe(started.clientKey);
+    expect(changed.clientKey).not.toBe(newListing.clientKey);
+  });
+
+  it("reopens spent terms for new catalog identifiers and verified variant URLs", async () => {
+    const { home, good } = await item();
+    const admit = () => admitPurchaseGap(ctx.db, home.primary);
+    const first = await load(await admit());
+    await q()
+      .insert(externalSource)
+      .values({ slug: "synthetic-shop", label: "Synthetic Catalog" });
+    const [identifier] = await q()
+      .insert(entityExternalId)
+      .values({
+        entityId: good.id,
+        entityKind: "product",
+        source: "synthetic-shop",
+        kind: "retailer_sku",
+        externalId: "SYN-416",
+        url: "https://store.example/products/synthetic-kettle?token=test",
+        isPrimary: true,
+      })
+      .returning({ id: entityExternalId.id });
+    if (!identifier) throw new Error("Expected the synthetic identifier");
+    const patch = (values: Partial<typeof entityExternalId.$inferInsert>) =>
+      q()
+        .update(entityExternalId)
+        .set(values)
+        .where(eq(entityExternalId.id, identifier.id));
+    await expect(
+      assertCoordinatorSend(ctx.db, first.id, "included_search"),
+    ).rejects.toThrow("access or evidence changed");
+    await complete(first.id);
+    const withSku = await load(await admit());
+    expect(withSku.clientKey).not.toBe(first.clientKey);
+    await complete(withSku.id);
+    await patch({
+      url: "https://store.example/products/synthetic-kettle?token=other",
+    });
+    expect(await admit()).toBeNull();
+    const url = "https://store.example/products/synthetic-kettle?variant=21";
+    await patch({ url });
+    const withUrl = await load(await admit());
+    expect(withUrl.clientKey).not.toBe(withSku.clientKey);
+    await complete(withUrl.id);
+    await patch({ url: url + "#details" });
+    expect(await admit()).toBeNull();
+    await patch({ url: url.replace("21", "22") });
+    const withVariant = await load(await admit());
+    expect(withVariant.clientKey).not.toBe(withUrl.clientKey);
+    await complete(withVariant.id);
+    await q()
+      .insert(externalSource)
+      .values({ slug: "synthetic-supplier", label: "Synthetic Supplier" });
+    await patch({ source: "synthetic-supplier" });
+    const withSupplier = await load(await admit());
+    expect(withSupplier.clientKey).not.toBe(withVariant.clientKey);
+    await complete(withSupplier.id);
+    await patch({ externalId: "SYN-417" });
+    const withNewCode = await load(await admit());
+    expect(withNewCode.clientKey).not.toBe(withSupplier.clientKey);
+    await complete(withNewCode.id);
+    await patch({ kind: "item_number" });
+    const withNewKind = await load(await admit());
+    expect(withNewKind.clientKey).not.toBe(withNewCode.clientKey);
+  });
+
+  it("keys receipt listings to the observing member and ignores repeat purchases", async () => {
+    const { home, good } = await item();
+    const peer = await partnerOf(home);
+    const admit = () => admitPurchaseGap(ctx.db, home.primary);
+    const first = await load(await admit());
+    await complete(first.id);
+    const listing = {
+      productId: good.id,
+      vendorId: home.vendor.id,
+      url: "https://store.example/products/synthetic-kettle?variant=25",
+      sku: "SYN-PRIVATE-LISTING",
+    };
+    expect(
+      await recordProductEvidence(ctx.db, peer.primary.member, listing),
+    ).toBe(true);
+    expect(await admit()).toBeNull();
+    expect(
+      await recordProductEvidence(ctx.db, home.primary.member, listing),
+    ).toBe(true);
+    const afterListing = await load(await admit());
+    expect(afterListing.clientKey).not.toBe(first.clientKey);
+    expect(afterListing.clientKey).toMatch(/^product-research:[a-f0-9]{64}$/);
+    expect(JSON.stringify(afterListing.input)).not.toContain(listing.sku);
+    expect(JSON.stringify(afterListing.input)).not.toContain(listing.url);
+    await complete(afterListing.id);
+    const repeat = await home.order("SYN-CATALOG-REPEAT");
+    await insert(ctx.db, "expense", {
+      purchaseId: repeat.id,
+      productId: good.id,
+      name: "Synthetic repeat item",
+      date: repeat.date,
+      lineBasis: "item_line",
+      lineKind: "principal",
+      costType: "materials",
+      trade: "other",
+    });
+    expect(
+      await recordProductEvidence(ctx.db, home.primary.member, listing),
+    ).toBe(false);
+    expect(await admit()).toBeNull();
   });
 
   it.each([
