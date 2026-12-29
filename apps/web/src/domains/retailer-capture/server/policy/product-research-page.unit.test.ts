@@ -208,4 +208,53 @@ describe("Capture Product evidence", () => {
       [],
     );
   });
+
+  it("holds a matching SKU when a visible UPC contradicts the order without a structured GTIN", () => {
+    const structured = { ...node, gtin14: undefined };
+    const sku = { sku: "SKU-2" };
+    const expected = { ...ordered, ...sku, gtin };
+    const observed = page(listing, {
+      text: proofText.replace("036000291452", "012345678905"),
+      jsonLdSummary: JSON.stringify(structured),
+    });
+    expect(exactListingFacts(observed, listing, expected, sku)).toEqual([]);
+    expect(
+      exactListingFacts(
+        { ...observed, text: proofText },
+        listing,
+        expected,
+        sku,
+      ),
+    ).toContainEqual(
+      expect.objectContaining({ field: "model", proof: "exact_variant" }),
+    );
+  });
+
+  it("requires a listing to agree with the Product’s confirmed variant when the order omits it", () => {
+    const sku = { sku: "SKU-2" };
+    const expected = { ...ordered, ...sku, color: null };
+    const confirmed = { color: "Blue", size: null, gtins: [] };
+    const red = page(listing, {
+      text: proofText.replace("Color: Steel", "Color: Red"),
+      jsonLdSummary: JSON.stringify({ ...node, color: "Red" }),
+    });
+    expect(
+      exactListingFacts(red, listing, expected, sku, {}, confirmed),
+    ).toEqual([]);
+    const unspecified = {
+      ...red,
+      text: proofText.replace("Color: Steel\n", ""),
+      jsonLdSummary: JSON.stringify({ ...node, color: undefined }),
+    };
+    expect(
+      exactListingFacts(unspecified, listing, expected, sku, {}, confirmed),
+    ).not.toContainEqual(expect.objectContaining({ proof: "exact_variant" }));
+    const blue = page(listing, {
+      text: proofText.replace("Color: Steel", "Color: Blue"),
+      jsonLdSummary: JSON.stringify({ ...node, color: "Blue" }),
+    });
+    expect(
+      exactListingFacts(blue, listing, expected, sku, {}, confirmed),
+    ).toContainEqual(expect.objectContaining({ field: "identifier" }));
+  });
 });

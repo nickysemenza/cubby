@@ -78,6 +78,7 @@ import {
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { outer } from "~/server/db/helpers/related";
+import { withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
@@ -131,6 +132,7 @@ import { resolveStoreVendor } from "../repo/store-resolver";
 import type { ActiveGrant } from "./capture-endpoint";
 import {
   PRODUCT_CAPTURE_COMMAND,
+  hasPendingProductCapture,
   isProductCaptureCommand,
   productCaptureClaimAllowed,
   reportProductCaptureCommand,
@@ -1718,7 +1720,11 @@ export async function claimNextBrowserCommand(
 ): Promise<BrowserAgentCommandClaimOut> {
   const startedAt = Date.now();
   let pickupMs = 0;
-  const result = await withGrantFence(db, grant, async (tx) => {
+  const captureReady =
+    productResearch &&
+    skipImages &&
+    (await hasPendingProductCapture(db, grant, now));
+  const claim = async (tx: Database): Promise<BrowserAgentCommandClaimOut> => {
     await lockMemberCommands(tx, grant.member.ledgerPartyId);
     const q = repositoryQueries(tx);
 
@@ -1786,7 +1792,7 @@ export async function claimNextBrowserCommand(
           eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
           eq(browserAgentCommand.userId, grant.member.userId),
           eq(browserAgentCommand.status, "pending"),
-          productResearch
+          captureReady
             ? undefined
             : sql`NOT starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
           gt(browserAgentCommand.expiresAt, now),
@@ -1796,7 +1802,7 @@ export async function claimNextBrowserCommand(
           ),
           or(
             eq(runTable.purpose, runPurpose.enum.purchase_repair),
-            productResearch
+            captureReady
               ? and(
                   eq(runTable.purpose, runPurpose.enum.product_enrichment),
                   sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
@@ -1993,7 +1999,13 @@ export async function claimNextBrowserCommand(
       },
       pendingCount: Math.max(0, valid.length - 1 + waiting),
     };
-  });
+  };
+  // Capture validates its Product under the same lock order as admission and
+  // reporting. Ordinary polls and polls racing a newly queued page stay cheap.
+  const claimForGrant = (db: Database) => withGrantFence(db, grant, claim);
+  const result = await (captureReady
+    ? withMoneyLock(db, claimForGrant)
+    : claimForGrant(db));
   if (result.command) {
     commandLog.info("Capture command claimed", {
       commandId: result.command.id,

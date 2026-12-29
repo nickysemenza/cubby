@@ -286,19 +286,21 @@ function printedField(
     : null;
 }
 
-function listingGtin(listing: Catalogue) {
-  const codes = [
+function listingGtinValues(listing: Catalogue) {
+  return [
     listing.gtin,
     listing.gtin8,
     listing.gtin12,
     listing.gtin13,
     listing.gtin14,
   ].filter((code): code is string => typeof code === "string");
-  const normalized = new Set(codes.map(normalizeGtin));
-  return normalized.size === 1 && codes.length
-    ? normalizeGtin(codes[0] ?? "")
-    : null;
 }
+
+type ProductVariant = {
+  size: string | null;
+  color: string | null;
+  gtins: readonly string[];
+};
 
 export function exactListingFacts(
   page: BrowserCommandObservation,
@@ -306,6 +308,7 @@ export function exactListingFacts(
   ordered: OrderedProduct,
   axes: OrderedAxes = {},
   hints: OrderVariantHints = {},
+  knownVariant?: ProductVariant,
 ): CapturedProductFact[] {
   if (
     !sameAddress(page.finalUrl, address) ||
@@ -327,36 +330,44 @@ export function exactListingFacts(
   )
     return [];
   const axesDisagree = (["size", "color", "sku"] as const).some((field) => {
-    const expected = [ordered[field], hints[field]].filter(Boolean);
+    const expected = [ordered[field], hints[field]];
+    if (field !== "sku") expected.push(knownVariant?.[field]);
     const value = listing[field];
     const values = printedFields(page, axisLabels[field]).map(
       ({ printed }) => printed,
     );
     if (value) values.push(value);
-    const all = [...expected, ...values];
-    const first = all[0];
-    return !!first && all.some((other) => !!other && !match(first, other));
+    const present = [...expected, ...values].filter(
+      (one): one is string => !!one,
+    );
+    const first = present[0];
+    return !!first && present.some((other) => !match(first, other));
   });
   if (axesDisagree) return [];
-  const gtin = listingGtin(listing);
-  if (
-    (ordered.gtin && gtin && ordered.gtin !== gtin) ||
-    (ordered.sku && listing.sku && !match(ordered.sku, listing.sku))
-  )
-    return [];
+  const declaredCodes = listingGtinValues(listing);
   const visibleCodes = printedFields(page, axisLabels.gtin);
-  const printedCode = gtin && visibleCodes[0];
-  if (
-    printedCode &&
-    visibleCodes.some(({ printed }) => normalizeGtin(printed) !== gtin)
-  )
-    return [];
-  const sameGtin = Boolean(printedCode && gtin === ordered.gtin);
+  const codes = new Set(
+    [
+      ...declaredCodes,
+      ...visibleCodes.map(({ printed }) => printed),
+      ...(ordered.gtin ? [ordered.gtin] : []),
+      ...(knownVariant?.gtins ?? []),
+    ].map(normalizeGtin),
+  );
+  if (codes.has(null) || codes.size > 1) return [];
+  const printedCode = declaredCodes.length ? visibleCodes[0] : undefined;
+  const sameGtin = Boolean(
+    printedCode && (ordered.gtin || knownVariant?.gtins.length),
+  );
   const sameSku = Boolean(
     listing.sku &&
     axes.sku &&
     match(listing.sku, axes.sku) &&
-    printedField(page, axisLabels.sku, listing.sku),
+    printedField(page, axisLabels.sku, listing.sku) &&
+    (["color", "size"] as const).every((field) => {
+      const expected = knownVariant?.[field];
+      return !expected || printedField(page, axisLabels[field], expected);
+    }),
   );
   const exact = !family && !hints.ambiguous && (sameGtin || sameSku);
   const origin = { observedAt: page.observedAt, sourceUrl: address };

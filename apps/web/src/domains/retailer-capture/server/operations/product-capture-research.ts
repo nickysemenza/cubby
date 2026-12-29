@@ -27,7 +27,7 @@ import {
   runTargetOutcomeReceipt,
   runTrigger,
 } from "@cubby/schemas/run-fields";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 
 import {
   applyProductResearchFacts,
@@ -41,12 +41,13 @@ import { advisoryXactLock } from "~/server/db/advisory-lock";
 import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { notifyCaptureCommands } from "~/server/db/freshness/client";
 import {
+  boundTransaction,
   databaseForTransaction,
   runAfterCommit,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { withMoneyLock } from "~/server/db/money-lock";
+import { hasExclusiveMoneyLock, withMoneyLock } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { ledgerParty, run } from "~/server/db/schema";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -97,6 +98,9 @@ const LIVE = and(
 
 type Command = typeof browserAgentCommand.$inferSelect;
 type Source = NonNullable<Awaited<ReturnType<typeof liveProductCaptureSource>>>;
+type ResearchTarget = NonNullable<
+  Awaited<ReturnType<typeof lockProductResearchTarget>>
+>;
 type Result = NonNullable<ProductCaptureInput["result"]>;
 
 const memberScope = ({ member }: ActiveGrant) =>
@@ -321,6 +325,25 @@ export async function admitProductCaptureResearch(
   return null;
 }
 
+async function productCaptureScopeAllowed(
+  db: Database,
+  grant: ActiveGrant,
+  scope: ProductCaptureInput,
+  command: Command,
+  now: Date,
+) {
+  return (
+    !scope.result &&
+    scope.targetGrantId === grant.grantId &&
+    command.targetGrantId === grant.grantId &&
+    scope.visit.id === command.id &&
+    scope.visit.url === command.url &&
+    !quietHoursEndAt(now.getTime()) &&
+    (await unattendedEnabled(db, grant.member.ledgerPartyId)) &&
+    (await liveProductCaptureSource(db, grant.member, scope))
+  );
+}
+
 export async function productCaptureClaimAllowed(
   db: Database,
   grant: ActiveGrant,
@@ -329,29 +352,74 @@ export async function productCaptureClaimAllowed(
   now: Date,
 ) {
   const scope = productCaptureInput.safeParse(rawInput).data;
-  return (
-    !!scope &&
-    !scope.result &&
-    scope.targetGrantId === grant.grantId &&
-    command.targetGrantId === grant.grantId &&
-    scope.visit.id === command.id &&
-    scope.visit.url === command.url &&
-    !quietHoursEndAt(now.getTime()) &&
-    (await unattendedEnabled(db, grant.member.ledgerPartyId)) &&
-    !!(await liveProductCaptureSource(db, grant.member, scope))
+  const tx = boundTransaction(db);
+  if (
+    !scope ||
+    !tx ||
+    !hasExclusiveMoneyLock(db) ||
+    !(await productCaptureScopeAllowed(db, grant, scope, command, now))
+  )
+    return false;
+  const target = await lockProductResearchTarget(
+    tx,
+    parseEntityId("product", scope.productId),
   );
+  return target?.revision === scope.revision;
+}
+
+/** Only a poll with an eligible Product command needs the Product write fence. */
+export async function hasPendingProductCapture(
+  db: Database,
+  grant: ActiveGrant,
+  now: Date,
+) {
+  if (!grant.unattended || quietHoursEndAt(now.getTime())) return false;
+  const [pending] = await repositoryQueries(db)
+    .select({ id: browserAgentCommand.id })
+    .from(browserAgentCommand)
+    .where(
+      and(
+        eq(browserAgentCommand.ledgerPartyId, grant.member.ledgerPartyId),
+        eq(browserAgentCommand.userId, grant.member.userId),
+        eq(browserAgentCommand.targetGrantId, grant.grantId),
+        eq(browserAgentCommand.status, browserCommandStatus.enum.pending),
+        gt(browserAgentCommand.expiresAt, now),
+        sql`starts_with(${browserAgentCommand.piTaskId}, ${PRODUCT_CAPTURE_COMMAND})`,
+      ),
+    )
+    .limit(1);
+  return !!pending;
 }
 
 type NextCapture =
-  | { stop: Result; detail: string; errorCode?: string }
+  | { stop: Result; detail: string; errorCode?: string; loginProvedBy?: string }
   | { visit: CaptureProductVisit; patch: Partial<ProductCaptureInput> }
   | { facts: CapturedProductFact[] };
 
-const stop = (
-  result: Result,
-  detail: string,
-  errorCode?: string,
-): NextCapture => ({ stop: result, detail, errorCode });
+const stop = (result: Result, detail: string, errorCode?: string) => ({
+  stop: result,
+  detail,
+  errorCode,
+});
+
+/** Reuse the approved history once when its direct order address is stale. */
+function startHistoryAfterDirectOrder(scope: ProductCaptureInput) {
+  const { visit, directUrl, historyUrl, visitedHistory, orderFoundInHistory } =
+    scope;
+  if (
+    visit.kind !== "order" ||
+    !directUrl ||
+    !sameAddress(visit.url, directUrl) ||
+    !historyUrl ||
+    visitedHistory.length ||
+    orderFoundInHistory
+  )
+    return null;
+  return {
+    visit: captureVisit("history", historyUrl),
+    patch: { visitedHistory: [historyUrl] },
+  };
+}
 
 function browserStopped(errorCode: string): NextCapture {
   if (errorCode === "login_required")
@@ -381,13 +449,17 @@ async function nextCapture(
   scope: ProductCaptureInput,
   { account, line }: Source,
   page: BrowserCommandObservation,
-  registeredGtin: string | null,
+  target: ResearchTarget,
 ): Promise<NextCapture> {
   const { visit } = scope;
   if (page.challenge.detected)
     return browserStopped(page.challenge.reason ?? "login_required");
   if (page.incomplete)
-    return stop("unresolved", "The store did not show the requested page.");
+    return (
+      (sameAddress(page.finalUrl, visit.url) &&
+        startHistoryAfterDirectOrder(scope)) ||
+      stop("unresolved", "The store did not show the requested page.")
+    );
   if (!sameAddress(page.finalUrl, visit.url)) {
     if (
       visit.kind === "order" &&
@@ -437,11 +509,6 @@ async function nextCapture(
       "The store listing was not linked by a verified order.",
     );
   const axes = scope.orderedAxes ?? {};
-  if (axes.gtin && registeredGtin && axes.gtin !== registeredGtin)
-    return stop(
-      "unresolved",
-      "The ordered item's barcode conflicts with the recorded Product.",
-    );
   return {
     facts: exactListingFacts(
       page,
@@ -451,10 +518,11 @@ async function nextCapture(
         color: axes.color ?? line.color,
         size: axes.size ?? line.size,
         sku: axes.sku ?? line.sku,
-        gtin: axes.gtin ?? registeredGtin,
+        gtin: axes.gtin ?? null,
       },
       axes,
       scope.orderVariantHints,
+      target,
     ),
   };
 }
@@ -527,7 +595,11 @@ async function nextOrderListing(
     scope.orderNumber,
     new Set(page.links.map(({ label }) => foldTitle(label))),
   );
-  if (!proof.page) return stop("unresolved", proof.errorMessage);
+  if (!proof.page)
+    return (
+      startHistoryAfterDirectOrder(scope) ??
+      stop("unresolved", proof.errorMessage)
+    );
   const login = await productOrderAccountProof(
     db,
     member,
@@ -543,6 +615,7 @@ async function nextOrderListing(
     );
   if (login !== "proved")
     return stop("unresolved", "This order did not prove the member’s account.");
+  const loginProvedBy = scope.loginProvedBy ?? visit.id;
   const url = orderedProductListing(proof.page, line.title, others);
   const axes = orderedProductAxes(proof.page, line.title);
   const hints = orderVariantHints(proof.page);
@@ -554,21 +627,27 @@ async function nextOrderListing(
         axes[field]?.toLowerCase() !== line[field]?.toLowerCase(),
     )
   )
-    return stop(
-      "unresolved",
-      "The ordered options disagree with the accepted receipt.",
-    );
-  return url
-    ? {
-        visit: captureVisit("listing", url),
-        patch: {
-          orderProvedBy: visit.id,
-          loginProvedBy: scope.loginProvedBy ?? visit.id,
-          orderedAxes: axes,
-          orderVariantHints: hints,
-        },
-      }
-    : stop("unresolved", "The order did not link this item to one listing.");
+    return {
+      ...stop(
+        "unresolved",
+        "The ordered options disagree with the accepted receipt.",
+      ),
+      loginProvedBy,
+    };
+  if (!url)
+    return {
+      ...stop("unresolved", "The order did not link this item to one listing."),
+      loginProvedBy,
+    };
+  return {
+    visit: captureVisit("listing", url),
+    patch: {
+      orderProvedBy: visit.id,
+      loginProvedBy,
+      orderedAxes: axes,
+      orderVariantHints: hints,
+    },
+  };
 }
 
 export async function isProductCaptureCommand(
@@ -631,21 +710,20 @@ export function reportProductCaptureCommand(
         )
         .for("no key update");
       const scope = productCaptureInput.safeParse(owner?.input).data;
-      if (
-        !scope ||
-        !(await productCaptureClaimAllowed(current, grant, scope, command, now))
-      )
-        return await cancelProductCapture(tx, command, scope, now);
+      if (!scope) return await cancelProductCapture(tx, command, scope, now);
+      const source = await productCaptureScopeAllowed(
+        current,
+        grant,
+        scope,
+        command,
+        now,
+      );
+      if (!source) return await cancelProductCapture(tx, command, scope, now);
       const target = await lockProductResearchTarget(
         tx,
         parseEntityId("product", scope.productId),
       );
-      const source = await liveProductCaptureSource(
-        current,
-        grant.member,
-        scope,
-      );
-      if (!source || !target || target.revision !== scope.revision)
+      if (!target || target.revision !== scope.revision)
         return await cancelProductCapture(tx, command, scope, now);
 
       const page =
@@ -657,14 +735,7 @@ export function reportProductCaptureCommand(
             }
           : null;
       const next = page
-        ? await nextCapture(
-            current,
-            grant.member,
-            scope,
-            source,
-            page,
-            target.gtins.length === 1 ? (target.gtins[0] ?? null) : null,
-          )
+        ? await nextCapture(current, grant.member, scope, source, page, target)
         : browserStopped(
             report.outcome === "failed" ? report.errorCode : "unavailable",
           );
@@ -680,7 +751,10 @@ export function reportProductCaptureCommand(
         return await finishUnresolved(
           tx,
           command,
-          scope,
+          {
+            ...scope,
+            loginProvedBy: next.patch.loginProvedBy ?? scope.loginProvedBy,
+          },
           now,
           "The next store page is outside this account’s approved origins.",
         );
@@ -693,7 +767,10 @@ export function reportProductCaptureCommand(
         await finishCapture(
           tx,
           command.runId,
-          scope,
+          {
+            ...scope,
+            loginProvedBy: next.loginProvedBy ?? scope.loginProvedBy,
+          },
           next.stop,
           now,
           next.detail,

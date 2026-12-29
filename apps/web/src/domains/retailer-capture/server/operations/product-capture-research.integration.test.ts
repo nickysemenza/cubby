@@ -86,11 +86,14 @@ describe("Capture Product research from a member’s accepted order", () => {
     setCfEnv(undefined);
   });
 
-  async function setup(firstTime = false) {
+  async function setup(firstTime = false, confirmedColor?: string) {
     const home = await household();
     const grant = { ...home.primary, unattended: true };
     const maker = await insert(ctx.db, "vendor", { name: "Synthetic Gear" });
-    const kettle = await insert(ctx.db, "product", { name: PRODUCT });
+    const kettle = await insert(ctx.db, "product", {
+      name: PRODUCT,
+      ...(confirmedColor && { color: confirmedColor }),
+    });
     const otherProduct = await insert(ctx.db, "product", {
       name: OTHER_PRODUCT,
     });
@@ -160,7 +163,7 @@ describe("Capture Product research from a member’s accepted order", () => {
               {
                 title: PRODUCT,
                 amount: 12,
-                color: "Steel",
+                ...(!confirmedColor && { color: "Steel" }),
                 quantity: 1,
                 costType: "tools",
               },
@@ -183,54 +186,58 @@ describe("Capture Product research from a member’s accepted order", () => {
         ],
       });
 
-    const generation = crypto.randomUUID();
-    const publicRun = await insert(ctx.db, "run", {
-      actorUserId: home.primary.member.userId,
-      actorName: home.primary.memberName,
-      actorEmail: "",
-      actorLedgerPartyShortcode: home.party.shortcode,
-      coordinatorModel: coordinatorModelFor("purchase_repair"),
-      ledgerPartyId: home.party.id,
-      purpose: "purchase_repair",
-      trigger: "scheduled",
-      cause: "scheduled",
-      status: "completed",
-      dispatchEventId: generation,
-      clientKey: PRODUCT_RESEARCH_PREFIX + digest,
-      endedAt: new Date(),
-      input: {
-        kind: "included_product_research",
-        targetKind: "product",
-        mode: "investigate",
-        productId: kettle.id,
-        productShortcode: kettle.shortcode,
-        productName: PRODUCT,
-        publicResearch: true,
-        vendorId: null,
-        initialUrl: null,
-        allowedOrigins: [],
-        researchGrantId: grant.grantId,
-      },
-    });
-    await withMoneyLock(ctx.db, (db) =>
-      withTransaction(db, async (tx) => {
-        const target = await lockProductResearchTarget(tx, kettle.id);
-        if (!target) throw new Error("Missing synthetic research target");
-        await insertOperation(tx, {
-          runId: publicRun.id,
-          operationId: "synthetic-public-research",
-          kind: "public_product_research",
-          state: "completed",
-          inputFingerprint: digest,
-          result: {
-            generation,
-            productId: kettle.id,
-            writeRevision: target.revision,
-            result: { status: "unverified", reason: "source_unverified" },
-          },
-        });
-      }),
-    );
+    async function recordPublicResult(targetProduct: typeof kettle) {
+      const generation = crypto.randomUUID();
+      const publicRun = await insert(ctx.db, "run", {
+        actorUserId: home.primary.member.userId,
+        actorName: home.primary.memberName,
+        actorEmail: "",
+        actorLedgerPartyShortcode: home.party.shortcode,
+        coordinatorModel: coordinatorModelFor("purchase_repair"),
+        ledgerPartyId: home.party.id,
+        purpose: "purchase_repair",
+        trigger: "scheduled",
+        cause: "scheduled",
+        status: "completed",
+        dispatchEventId: generation,
+        clientKey: PRODUCT_RESEARCH_PREFIX + generation,
+        endedAt: new Date(),
+        input: {
+          kind: "included_product_research",
+          targetKind: "product",
+          mode: "investigate",
+          productId: targetProduct.id,
+          productShortcode: targetProduct.shortcode,
+          productName: targetProduct.name,
+          publicResearch: true,
+          vendorId: null,
+          initialUrl: null,
+          allowedOrigins: [],
+          researchGrantId: grant.grantId,
+        },
+      });
+      await withMoneyLock(ctx.db, (db) =>
+        withTransaction(db, async (tx) => {
+          const target = await lockProductResearchTarget(tx, targetProduct.id);
+          if (!target) throw new Error("Missing synthetic research target");
+          await insertOperation(tx, {
+            runId: publicRun.id,
+            operationId: "synthetic-public-research",
+            kind: "public_product_research",
+            state: "completed",
+            inputFingerprint: digest,
+            result: {
+              generation,
+              productId: targetProduct.id,
+              writeRevision: target.revision,
+              result: { status: "unverified", reason: "source_unverified" },
+            },
+          });
+        }),
+      );
+      return publicRun;
+    }
+    const publicRun = await recordPublicResult(kettle);
 
     if (!firstTime)
       await q()
@@ -316,6 +323,8 @@ describe("Capture Product research from a member’s accepted order", () => {
       home,
       grant,
       publicRun,
+      otherProduct,
+      recordPublicResult,
       maker,
       kettle,
       known,
@@ -599,32 +608,155 @@ describe("Capture Product research from a member’s accepted order", () => {
     ).toBeNull();
   });
 
-  it("proves a first-time unpaid order through a template’s history redirect and its opaque exact link", async () => {
-    const { grant, itemOrder, next, read, maker, kettle } = await setup(true);
+  it.each(["redirect", "missing direct page"] as const)(
+    "proves a first-time unpaid order after a %s using the exact history link",
+    async (path) => {
+      const { grant, itemOrder, next, read, maker, kettle } = await setup(true);
+      await q()
+        .insert(externalSource)
+        .values({ slug: "gtin", label: "GTIN" })
+        .onConflictDoNothing();
+      const admitted = await load(
+        await admitProductCaptureResearch(ctx.db, grant),
+      );
+      const command = await next();
+      const opaque = TEMPLATE_HISTORY + "/detail/z4pq5";
+      const listing = SUBDOMAIN + "/products/kettle";
+      expect(command).toMatchObject({
+        url: TEMPLATE_HISTORY + "/" + ITEM_ORDER,
+        productResearchHistory: TEMPLATE_HISTORY,
+      });
+      if (path === "missing direct page") {
+        await read(command, {
+          kind: "page",
+          origin: SUBDOMAIN,
+          title: "Page not found",
+          text: "Page not found",
+        });
+      }
+      const history = path === "redirect" ? command : await next();
+      expect(history.url).toBe(
+        path === "redirect" ? command.url : TEMPLATE_HISTORY,
+      );
+      await read(history, {
+        kind: "order_list",
+        origin: SUBDOMAIN,
+        finalUrl: TEMPLATE_HISTORY,
+        visibleOrders: [{ orderId: ITEM_ORDER, linkRef: "exact" }],
+        links: [
+          { kind: "order", href: opaque, label: ITEM_ORDER, ref: "exact" },
+        ],
+      });
+      const exact = await next();
+      expect(exact.url).toBe(opaque);
+      await read(exact, {
+        origin: SUBDOMAIN,
+        text: `Order ${ITEM_ORDER}\nOrder placed ${itemOrder.date}\nAccount email: ${ACCOUNT_EMAIL}\nGrand total $20.00\n${PRODUCT}`,
+        tables: [
+          {
+            rows: [
+              ["Item", "SKU"],
+              [PRODUCT, "KETTLE-2L"],
+            ],
+          },
+        ],
+        links: [
+          { kind: "product", href: listing, label: PRODUCT, ref: "product" },
+        ],
+      });
+      const item = await next();
+      expect(item.url).toBe(listing);
+      await read(item, {
+        origin: SUBDOMAIN,
+        kind: "product",
+        title: PRODUCT,
+        headings: [PRODUCT],
+        text: "Brand: Synthetic Gear\nSKU: KETTLE-2L\nUPC: 036000291452",
+        jsonLdSummary: JSON.stringify({
+          "@type": "Product",
+          name: PRODUCT,
+          brand: "Synthetic Gear",
+          sku: "KETTLE-2L",
+          gtin12: "036000291452",
+        }),
+      });
+      const [updated] = await q()
+        .select({ brandId: product.brandId })
+        .from(product)
+        .where(eq(product.id, kettle.id));
+      expect(updated?.brandId).toBe(maker.id);
+      const identifiers = await q()
+        .select({ externalId: entityExternalId.externalId })
+        .from(entityExternalId)
+        .where(eq(entityExternalId.entityId, kettle.id));
+      expect(identifiers).toEqual([{ externalId: "00036000291452" }]);
+      const [completed] = await q()
+        .select({ input: run.input })
+        .from(run)
+        .where(eq(run.id, admitted.id));
+      expect(JSON.stringify(completed)).not.toContain(ACCOUNT_EMAIL);
+      const observations = await q()
+        .select({ observed: browserAgentCommand.observation })
+        .from(browserAgentCommand)
+        .where(eq(browserAgentCommand.runId, admitted.id));
+      expect(JSON.stringify(observations)).not.toContain(ACCOUNT_EMAIL);
+    },
+  );
+
+  it("unblocks the store when a resumed unpaid order proves the login but has no listing", async () => {
+    const { grant, itemOrder, next, read, otherProduct, recordPublicResult } =
+      await setup(true);
+    const waiting = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    const interrupted = await next();
+    await reportBrowserCommandResult(ctx.db, grant, interrupted.id, {
+      outcome: "failed",
+      claimToken: interrupted.claimToken,
+      errorCode: "login_required",
+      errorMessage: "Synthetic sign-in",
+    });
+    await recordPublicResult(otherProduct);
+    expect(await admitProductCaptureResearch(ctx.db, grant)).toBeNull();
+    expect(
+      await respondProductCaptureIntervention(
+        ctx.db,
+        grant,
+        waiting.shortcode,
+        {
+          interventionId: interrupted.id,
+          taskId: interrupted.id,
+          action: "continue",
+        },
+        true,
+      ),
+    ).toMatchObject({ accepted: true });
+    const proof = await next();
+    await read(proof, {
+      origin: SUBDOMAIN,
+      text: `Order ${ITEM_ORDER}\nOrder placed ${itemOrder.date}\nAccount email: ${ACCOUNT_EMAIL}\nGrand total $20.00\n${PRODUCT}`,
+    });
+    expect((await load(proof.runShortcode)).input).toMatchObject({
+      recoveryOf: waiting.id,
+      loginProvedBy: proof.id,
+      result: "unresolved",
+    });
+    const subsequent = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    expect(subsequent.input).toMatchObject({ productId: otherProduct.id });
+  });
+
+  it("holds a conflicting listing model and barcode against a confirmed Product color", async () => {
+    const { grant, itemOrder, kettle, next, read } = await setup(true, "Blue");
     await q()
       .insert(externalSource)
       .values({ slug: "gtin", label: "GTIN" })
       .onConflictDoNothing();
-    const admitted = await load(
-      await admitProductCaptureResearch(ctx.db, grant),
-    );
-    const command = await next();
-    const opaque = TEMPLATE_HISTORY + "/detail/z4pq5";
+    await load(await admitProductCaptureResearch(ctx.db, grant));
+    const order = await next();
     const listing = SUBDOMAIN + "/products/kettle";
-    expect(command).toMatchObject({
-      url: TEMPLATE_HISTORY + "/" + ITEM_ORDER,
-      productResearchHistory: TEMPLATE_HISTORY,
-    });
-    await read(command, {
-      kind: "order_list",
-      origin: SUBDOMAIN,
-      finalUrl: TEMPLATE_HISTORY,
-      visibleOrders: [{ orderId: ITEM_ORDER, linkRef: "exact" }],
-      links: [{ kind: "order", href: opaque, label: ITEM_ORDER, ref: "exact" }],
-    });
-    const exact = await next();
-    expect(exact.url).toBe(opaque);
-    await read(exact, {
+    await read(order, {
       origin: SUBDOMAIN,
       text: `Order ${ITEM_ORDER}\nOrder placed ${itemOrder.date}\nAccount email: ${ACCOUNT_EMAIL}\nGrand total $20.00\n${PRODUCT}`,
       tables: [
@@ -640,41 +772,54 @@ describe("Capture Product research from a member’s accepted order", () => {
       ],
     });
     const item = await next();
-    expect(item.url).toBe(listing);
     await read(item, {
-      origin: SUBDOMAIN,
       kind: "product",
-      title: PRODUCT,
+      origin: SUBDOMAIN,
       headings: [PRODUCT],
-      text: "Brand: Synthetic Gear\nSKU: KETTLE-2L\nUPC: 036000291452",
+      text: "Color: Red\nModel: K-2\nSKU: KETTLE-2L\nUPC: 036000291452",
       jsonLdSummary: JSON.stringify({
         "@type": "Product",
         name: PRODUCT,
-        brand: "Synthetic Gear",
+        color: "Red",
+        model: "K-2",
         sku: "KETTLE-2L",
         gtin12: "036000291452",
       }),
     });
-    const [updated] = await q()
-      .select({ brandId: product.brandId })
+    const [current] = await q()
+      .select({ color: product.color, model: product.model })
       .from(product)
       .where(eq(product.id, kettle.id));
-    expect(updated?.brandId).toBe(maker.id);
-    const identifiers = await q()
-      .select({ externalId: entityExternalId.externalId })
-      .from(entityExternalId)
-      .where(eq(entityExternalId.entityId, kettle.id));
-    expect(identifiers).toEqual([{ externalId: "00036000291452" }]);
-    const [completed] = await q()
-      .select({ input: run.input })
-      .from(run)
-      .where(eq(run.id, admitted.id));
-    expect(JSON.stringify(completed)).not.toContain(ACCOUNT_EMAIL);
-    const observations = await q()
-      .select({ observed: browserAgentCommand.observation })
+    expect(current).toEqual({ color: "Blue", model: null });
+    expect(
+      await q().$count(
+        entityExternalId,
+        eq(entityExternalId.entityId, kettle.id),
+      ),
+    ).toBe(0);
+  });
+
+  it("cancels a pending Capture visit when the Product changes after admission", async () => {
+    const { grant, kettle } = await setup(true);
+    const admitted = await load(
+      await admitProductCaptureResearch(ctx.db, grant),
+    );
+    await q()
+      .update(product)
+      .set({ model: "Member corrected model" })
+      .where(eq(product.id, kettle.id));
+    expect(
+      (await claimNextBrowserCommand(ctx.db, grant, undefined, true, true))
+        .command,
+    ).toBeNull();
+    const [command] = await q()
+      .select({
+        status: browserAgentCommand.status,
+        claimedBy: browserAgentCommand.claimedByGrantId,
+      })
       .from(browserAgentCommand)
       .where(eq(browserAgentCommand.runId, admitted.id));
-    expect(JSON.stringify(observations)).not.toContain(ACCOUNT_EMAIL);
+    expect(command).toEqual({ status: "cancelled", claimedBy: null });
   });
 
   it("stops a scope after unattended consent is revoked before the page returns", async () => {
