@@ -31,7 +31,10 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { buildOperatorBaseline } from "~/server/generic/entity-report/repo/operator-baseline";
-import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
+import {
+  insertManyWithShortcode,
+  insertWithShortcode,
+} from "~/server/generic/shortcode/repo/shortcode-utils";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
 const ctx = withTestDb();
@@ -223,6 +226,87 @@ async function insertOtherMember() {
 }
 
 describe("recordTrace hops and fieldHops", () => {
+  it("suppresses older research when a newer status can fall outside the read", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+    });
+    const older = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic older research",
+    });
+    const recent = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic recent research",
+    });
+    const boundary = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic research at the cutoff",
+    });
+    const unrelated = await insertFieldsFixture(ctx.db, "product", {
+      name: "Synthetic unrelated product",
+    });
+    for (const product of [older, boundary, recent]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic receipt line",
+        lineKind: "principal",
+        costType: "services",
+        purchaseId: purchase.id,
+        productId: product.id,
+      });
+    }
+
+    const start = Date.parse("2026-05-04T12:00:00Z");
+    const researchRun = (
+      product: Pick<typeof older, "id" | "name" | "shortcode">,
+      status: "failed" | "completed",
+      seconds: number,
+    ) => ({
+      purpose: "purchase_repair" as const,
+      trigger: "scheduled" as const,
+      actorName: "Cubby",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "sample@example.test",
+      ledgerPartyId: party.id,
+      actorLedgerPartyShortcode: party.shortcode,
+      coordinatorModel: "synthetic-pi",
+      createdAt: new Date(start + seconds * 1_000),
+      input: {
+        kind: "included_product_research" as const,
+        targetKind: "product" as const,
+        mode: "investigate" as const,
+        productId: product.id,
+        productShortcode: product.shortcode,
+        productName: product.name ?? "Synthetic product",
+        publicResearch: true as const,
+        vendorId: vendor.id,
+        initialUrl: null,
+        allowedOrigins: [],
+      },
+      status,
+    });
+    const [, , , latest] = await insertManyWithShortcode(ctx.db, "run", [
+      researchRun(older, "failed", 0),
+      researchRun(older, "completed", 1),
+      researchRun(boundary, "failed", 1),
+      researchRun(recent, "failed", 130),
+      ...Array.from({ length: 128 }, (_, index) =>
+        researchRun(unrelated, "completed", index + 2),
+      ),
+    ]);
+
+    const trace = await readRecordTrace(ctx.db, purchase.shortcode, party.id);
+    const catalog = trace.purchaseEvidence?.catalog ?? [];
+    expect(catalog).toHaveLength(3);
+    for (const product of [older, boundary]) {
+      expect(
+        catalog.find((entry) => entry.product.shortcode === product.shortcode)
+          ?.research,
+      ).toBeUndefined();
+    }
+    expect(
+      catalog.find((entry) => entry.product.shortcode === recent.shortcode)
+        ?.research?.run.shortcode,
+    ).toBe(latest!.shortcode);
+  });
+
   it("times only the original email identified by the purchase-specific commit item", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const at = (time: string) => new Date(`2026-05-04T${time}.000Z`);

@@ -22,7 +22,7 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 const productKind = entitySchema.enum.product;
 const captureResearchKind = "product_capture_research";
-// The live purpose/party/status index bounds each slice before inspecting input.
+// Read one extra row per slice to distinguish complete coverage from truncation.
 const recentRunsPerStatus = 128;
 const statuses = sql.join(
   runStatus.options.map((status) => sql`(${status}::text)`),
@@ -67,12 +67,21 @@ export function readPurchaseTraceCatalog(
         FROM "Run" r
         WHERE r.purpose=purposes.purpose AND r."ledgerPartyId"=${member}::uuid
           AND r.status=states.status AND ${notDeleted("r")} AND EXISTS (SELECT FROM products)
-        ORDER BY r."createdAt" DESC, r.id DESC LIMIT ${recentRunsPerStatus}
+        ORDER BY r."createdAt" DESC LIMIT ${recentRunsPerStatus + 1}
       ) r
+    ), research_coverage AS (
+      SELECT max(oldest) AS "cutoff"
+      FROM (
+        SELECT min("createdAt") AS oldest FROM recent_runs
+        GROUP BY purpose, status HAVING count(*) > ${recentRunsPerStatus}
+      ) truncated
     ), research AS (
       SELECT DISTINCT ON (p.id) p.id, r.shortcode, r.status, r."createdAt", r.kind
       FROM recent_runs r JOIN products p ON r.product=p.id::text
-      WHERE r.trigger=${runTrigger.enum.scheduled} AND (
+      CROSS JOIN research_coverage coverage
+      -- Any omitted Run can be as recent as the cutoff, including timestamp ties.
+      WHERE (coverage.cutoff IS NULL OR r."createdAt">coverage.cutoff)
+        AND r.trigger=${runTrigger.enum.scheduled} AND (
         (r.purpose=${runPurpose.enum.purchase_repair} AND r.target=${productKind}
           AND r.kind IN (${productRepairKind.enum.included_product_research}, ${productRepairKind.enum.public_product_research}))
         OR (r.purpose=${runPurpose.enum.product_enrichment} AND r.kind=${captureResearchKind})
