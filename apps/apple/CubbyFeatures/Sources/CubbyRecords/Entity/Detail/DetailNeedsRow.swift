@@ -54,7 +54,9 @@ struct DetailNeedsRow: View {
         opened = InspectionTrail.open(inspection, dock: dock)
     }
 
-    /// "Needs you" with its citron live count.
+    // A missing settlement can resolve with the next bank sync.
+    private var heading: String { descriptor.key == .purchase ? "Purchase checks" : "Needs you" }
+
     private var label: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
             Image(.task)
@@ -63,7 +65,7 @@ struct DetailNeedsRow: View {
                 .cubbyIconSlot(relativeTo: .footnote)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                Text("Needs you")
+                Text(heading)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(CubbyTokens.foreground)
                 if !summary.isEmpty {
@@ -80,7 +82,7 @@ struct DetailNeedsRow: View {
         .padding(.vertical, CubbyTokens.Space.xs)
         .frame(minHeight: CubbyTokens.touchTarget)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Needs you, \(count): \(summary)")
+        .accessibilityLabel("\(heading), \(count): \(summary)")
     }
 
     @ViewBuilder private var items: some View {
