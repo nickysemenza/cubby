@@ -16,8 +16,15 @@ import {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNotNull } from "drizzle-orm";
 
-import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import {
+  convergeRepeatedShipments,
+  recordShipmentEvidence,
+} from "~/domains/shipment/server/repo/evidence";
 import { unsupportedParcelCarrierReason } from "~/domains/shipment/server/repo/parcel-carrier-map";
+import {
+  recordRepeatedParcelDeliveries,
+  type RepeatedParcelDeliveries,
+} from "~/domains/shipment/server/repo/parcel-repeats";
 import {
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
@@ -96,6 +103,8 @@ export type ParcelSyncPorts = {
   fetch?: typeof fetch;
   telemetry?: ParcelFetchTelemetry;
   now?: () => Date;
+  /** Records the deliveries that repeat retained evidence; the rest take the full write. */
+  recordRepeats?: typeof recordRepeatedParcelDeliveries;
 };
 
 export type ParcelSyncSummary = Omit<ParcelSyncSummaryOut, "ledgerPartyId"> & {
@@ -111,6 +120,7 @@ type ConnectedAccount = {
   /** The connection this sync runs under; a newer key or disconnect stales it. */
   generation: number;
   provider: TrackingProvider;
+  recordRepeats: typeof recordRepeatedParcelDeliveries;
 };
 
 function defaultAccount(ledgerPartyId: string): ParcelSyncAccount | null {
@@ -203,6 +213,7 @@ async function discoverAccounts(
       meta,
       generation,
       provider: new ParcelTrackingProvider(client),
+      recordRepeats: ports.recordRepeats ?? recordRepeatedParcelDeliveries,
     });
   }
   try {
@@ -317,6 +328,36 @@ async function syncDelivery(
   return outcome;
 }
 
+/**
+ * Records what this pull only repeats. A failure leaves every delivery to the
+ * full write, which reports its own error.
+ */
+async function recordRepeats(
+  db: Database,
+  connected: ConnectedAccount,
+  deliveries: readonly NormalizedParcelDelivery[],
+  now: Date,
+): Promise<RepeatedParcelDeliveries> {
+  try {
+    return await connected.recordRepeats(
+      db,
+      {
+        ledgerPartyId: connected.ledgerPartyId,
+        connectionGeneration: connected.generation,
+        at: now,
+      },
+      deliveries,
+    );
+  } catch (error) {
+    // SILENT: the full write below covers every delivery this skipped.
+    // A failed query's message carries its parameters, so log only the kind.
+    log.warn("parcel_repeats_failed", {
+      kind: error instanceof Error ? error.name : "unknown",
+    });
+    return { recorded: new Set(), shipmentIds: [] };
+  }
+}
+
 const emptySummary = (
   ledgerPartyId: string,
   mode: ParcelSyncMode,
@@ -381,6 +422,12 @@ async function pullAccount(
   const today = householdLocalDate(now);
   const externalAccountKey = `parcel:${connected.ledgerPartyId}`;
   const errors: string[] = [];
+  const noteError = (error: unknown) =>
+    errors.push(getErrorMessage(error).slice(0, 200));
+  const deliveries: {
+    raw: ParcelDelivery;
+    delivery: NormalizedParcelDelivery;
+  }[] = [];
   for (const raw of pulled.deliveries) {
     try {
       // Normalizing sits inside the boundary: one malformed delivery never stops the rest.
@@ -394,6 +441,21 @@ async function pullAccount(
           (delivery.expectedDay !== null && delivery.expectedDay <= today))
       )
         summary.burst = true;
+      deliveries.push({ raw, delivery });
+    } catch (error) {
+      // SILENT: one unreadable delivery is reported on the receipt; the rest still sync.
+      noteError(error);
+    }
+  }
+  const repeats = await recordRepeats(
+    db,
+    connected,
+    deliveries.map(({ delivery }) => delivery),
+    now,
+  );
+  for (const { raw, delivery } of deliveries) {
+    if (repeats.recorded.has(delivery)) continue;
+    try {
       const outcome = await syncDelivery(db, connected, delivery, now);
       if (outcome === "standalone") summary.standaloneShipments++;
       else if (outcome === "updated") summary.updatedShipments++;
@@ -402,9 +464,16 @@ async function pullAccount(
           `Parcel marks ${describeDelivery(raw)} completed with no scans, and no Shipment carries it.`,
         );
     } catch (error) {
-      // SILENT: one unreadable delivery is reported on the receipt; the rest still sync.
-      errors.push(getErrorMessage(error).slice(0, 200));
+      // SILENT: one failed delivery is reported on the receipt; the rest still sync.
+      noteError(error);
     }
+  }
+  try {
+    // After the changed deliveries, so their new evidence can link a repeated one.
+    await convergeRepeatedShipments(db, repeats.shipmentIds);
+  } catch (error) {
+    // SILENT: reported on the receipt; the next poll and catch-up link again.
+    noteError(error);
   }
   if (pulled.malformed)
     addError(
