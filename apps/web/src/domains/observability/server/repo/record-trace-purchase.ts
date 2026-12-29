@@ -58,21 +58,24 @@ export function readPurchaseTraceCatalog(
       AND x."productId" IS NOT NULL
     ), recent_runs AS MATERIALIZED (
       SELECT r.* FROM (VALUES ${statuses}) AS states(status)
+      CROSS JOIN (VALUES
+        (${runPurpose.enum.purchase_repair}::text), (${runPurpose.enum.product_enrichment}::text)
+      ) AS purposes(purpose)
       CROSS JOIN LATERAL (
-        SELECT r.shortcode, r.id, r."createdAt", r.trigger, r.status,
+        SELECT r.shortcode, r.id, r."createdAt", r.trigger, r.status, r.purpose,
           r.input->>'kind' AS kind, r.input->>'targetKind' AS target, r.input->>'productId' AS product
         FROM "Run" r
-        WHERE r.purpose=${runPurpose.enum.purchase_repair} AND r."ledgerPartyId"=${member}::uuid
+        WHERE r.purpose=purposes.purpose AND r."ledgerPartyId"=${member}::uuid
           AND r.status=states.status AND ${notDeleted("r")} AND EXISTS (SELECT FROM products)
         ORDER BY r."createdAt" DESC, r.id DESC LIMIT ${recentRunsPerStatus}
       ) r
     ), research AS (
       SELECT DISTINCT ON (p.id) p.id, r.shortcode, r.status, r."createdAt", r.kind
       FROM recent_runs r JOIN products p ON r.product=p.id::text
-      WHERE r.trigger=${runTrigger.enum.scheduled} AND r.target=${productKind}
-        AND r.kind IN (
-          ${productRepairKind.enum.included_product_research}, ${productRepairKind.enum.public_product_research},
-          ${captureResearchKind}, ${productRepairKind.enum.purchase_repair}
+      WHERE r.trigger=${runTrigger.enum.scheduled} AND (
+        (r.purpose=${runPurpose.enum.purchase_repair} AND r.target=${productKind}
+          AND r.kind IN (${productRepairKind.enum.included_product_research}, ${productRepairKind.enum.public_product_research}))
+        OR (r.purpose=${runPurpose.enum.product_enrichment} AND r.kind=${captureResearchKind})
         )
       ORDER BY p.id, r."createdAt" DESC, r.id DESC
     )
@@ -243,10 +246,7 @@ export function buildPurchaseTraceEvidence(
     catalog: catalog.map((row) => {
       const state = catalogState(row);
       const route =
-        row.researchKind === captureResearchKind ||
-        row.researchKind === productRepairKind.enum.purchase_repair
-          ? "capture"
-          : "public";
+        row.researchKind === captureResearchKind ? "capture" : "public";
       const research =
         row.researchRun && row.researchStatus && row.researchAt
           ? ({

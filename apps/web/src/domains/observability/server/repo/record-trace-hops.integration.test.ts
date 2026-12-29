@@ -164,7 +164,11 @@ async function insertCommand(params: {
 }
 
 async function insertRun(params: {
-  purpose: "mail_import" | "purchase_repair" | "member_session";
+  purpose:
+    | "mail_import"
+    | "purchase_repair"
+    | "member_session"
+    | "product_enrichment";
   trigger: "scheduled" | "manual";
   cause?: "scheduled" | "member_request";
   actorName: string;
@@ -456,9 +460,10 @@ describe("recordTrace hops and fieldHops", () => {
       time: string,
       kind: string,
       trigger: "scheduled" | "manual",
+      purpose: "purchase_repair" | "product_enrichment" = "purchase_repair",
     ) =>
       insertRun({
-        purpose: "purchase_repair",
+        purpose,
         trigger,
         actorName: "Cubby",
         actorUserId: ctx.actor.userId,
@@ -467,7 +472,7 @@ describe("recordTrace hops and fieldHops", () => {
         createdAt: at(time),
         input: {
           kind,
-          targetKind: "product",
+          ...(purpose === "purchase_repair" ? { targetKind: "product" } : {}),
           productId: gapOnly!.id,
           privateText: "synthetic-private-research",
         },
@@ -483,6 +488,7 @@ describe("recordTrace hops and fieldHops", () => {
       "12:06:10",
       "product_capture_research",
       "scheduled",
+      "product_enrichment",
     );
     await addResearch(party, "12:06:20", "included_product_research", "manual");
     const otherResearch = await addResearch(
