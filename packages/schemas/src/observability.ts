@@ -651,7 +651,7 @@ const purchaseTraceMoment = z.object({
   at: z.iso.datetime(),
   record: traceRecord,
 });
-const purchaseTraceCatalog = z.object({
+export const purchaseTraceCatalog = z.object({
   product: traceRecord,
   state: z.enum([
     "no_lookup",

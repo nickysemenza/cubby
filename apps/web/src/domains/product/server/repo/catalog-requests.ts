@@ -1,4 +1,5 @@
 import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
+import { purchaseTraceCatalog } from "@cubby/schemas/observability";
 import { and, eq, gt, isNotNull, min, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -17,7 +18,8 @@ import {
 } from "~/server/worker/background-jobs";
 
 const MAX_CATALOG_ATTEMPTS = 5;
-const awaitingQuality = sql`${productCatalogLookup.outcome}->>'status' = 'awaiting_quality'`;
+const pendingStatus = purchaseTraceCatalog.shape.state.enum.awaiting_quality;
+const awaitingQuality = sql`${productCatalogLookup.outcome}->>'status' = ${pendingStatus}`;
 const currentQuality = () => sql`EXISTS(SELECT 1 FROM "QualitySnapshot" q
   WHERE q."entityId"=${productCatalogLookup.productId} AND q.kind=${"product"}
     AND q."rulesVersion"=${storedEntryFor("product").rulesVersion})`;
@@ -168,8 +170,8 @@ export async function claimCatalogLookups(db: Database, limit: number) {
       "requestId"=gen_random_uuid(),
       "nextAttemptAt"=CASE WHEN selected.published THEN now()+interval '15 minutes' END,
       outcome=CASE WHEN selected.expired THEN '{"status":"failed","reason":"attempt_interrupted"}'::jsonb
-        WHEN NOT selected.published THEN '{"status":"awaiting_quality"}'::jsonb
-        WHEN lookup.outcome->>'status' = 'awaiting_quality' THEN NULL ELSE lookup.outcome END
+        WHEN NOT selected.published THEN jsonb_build_object('status', ${pendingStatus}::text)
+        WHEN lookup.outcome->>'status' = ${pendingStatus} THEN NULL ELSE lookup.outcome END
     FROM selected WHERE selected."productId"=lookup."productId"
     RETURNING lookup."productId",lookup."requestId",lookup.attempts,selected.published,selected.expired`);
   return result.rows.map((row) => ({
