@@ -20,11 +20,14 @@ import {
   auditLog,
   financialTransactionAllocation,
   ledgerParty,
+  productCatalogLookup,
+  qualitySnapshot,
   sourceOrderObservation,
   sourceTransactionRecord,
   user,
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
+import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 import { buildOperatorBaseline } from "~/server/generic/entity-report/repo/operator-baseline";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
@@ -167,6 +170,7 @@ async function insertRun(params: {
   actorEmail: string;
   party: { id: typeof ledgerParty.$inferSelect.id; shortcode: string };
   coordinatorModel?: string | null;
+  createdAt?: Date;
   input?: Record<string, unknown>;
 }) {
   return insertFieldsFixture(ctx.db, "run", {
@@ -185,6 +189,7 @@ async function insertRun(params: {
           ? null
           : "synthetic-pi",
     input: params.input as never,
+    createdAt: params.createdAt,
     status: "completed",
   });
 }
@@ -210,6 +215,164 @@ async function insertOtherMember() {
 }
 
 describe("recordTrace hops and fieldHops", () => {
+  it("projects distinct intake times and safe catalog states for the purchase's visible lines", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const other = await insertOtherMember();
+    const at = (time: string) => new Date(`2026-05-04T${time}.000Z`);
+    const run = await insertRun({
+      purpose: "mail_import",
+      trigger: "scheduled",
+      actorName: "Cubby",
+      actorUserId: ctx.actor.userId,
+      actorEmail: "sample@example.test",
+      party,
+      createdAt: at("12:00:30"),
+    });
+    const orderEmail = await insertWithShortcode(ctx.db, "email", {
+      ledgerPartyId: party.id,
+      runId: run.id,
+      provider: "gmail",
+      mailboxId: "synthetic-receipt-mailbox",
+      messageId: "synthetic-intake-message",
+      checksum: "synthetic-intake-checksum",
+      status: "completed",
+      subject: "Synthetic private receipt",
+      receivedAt: at("12:00:10"),
+      createdAt: at("12:00:20"),
+    });
+    const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+      runId: run.id,
+      createdAt: at("12:00:40"),
+    });
+    await insertObservation({
+      purchaseId: purchase.id,
+      vendorId: vendor.id,
+      ledgerPartyId: party.id,
+      runId: run.id,
+      emailId: orderEmail.id,
+      externalKey: "synthetic-intake-observation",
+      createdAt: at("12:00:35"),
+    });
+    const [retry, waiting, gapOnly, unlinked] = await Promise.all(
+      ["Retry", "Waiting", "Gap only", "Unlinked"].map((name, index) =>
+        insertFieldsFixture(ctx.db, "product", {
+          name: `Synthetic ${name}`,
+          createdAt: at(`12:01:0${index}`),
+        }),
+      ),
+    );
+    for (const product of [retry!, retry!, waiting!, gapOnly!]) {
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic order line",
+        lineKind: "principal",
+        costType: "services",
+        purchaseId: purchase.id,
+        productId: product.id,
+      });
+    }
+    await insertFieldsFixture(ctx.db, "expense", {
+      name: "Synthetic retired line",
+      lineKind: "principal",
+      costType: "services",
+      purchaseId: purchase.id,
+      productId: unlinked!.id,
+      deletedAt: at("12:05:00"),
+    });
+    const q = repositoryQueries(ctx.db);
+    await q
+      .insert(qualitySnapshot)
+      .values(
+        [retry!, gapOnly!].map((product) => ({
+          entityId: product.id,
+          kind: "product",
+          rulesVersion: storedEntryFor("product").rulesVersion,
+          checks: { product_external_id: "gap" as const },
+        })),
+      )
+      .onConflictDoUpdate({
+        target: qualitySnapshot.entityId,
+        set: { checks: { product_external_id: "gap" } },
+      });
+    await q.insert(productCatalogLookup).values([
+      {
+        productId: retry!.id,
+        evidence: "synthetic-private-lookup-evidence",
+        attempts: 1,
+        requestedAt: at("12:02:00"),
+        attemptedAt: at("12:02:30"),
+        nextAttemptAt: at("12:17:30"),
+        outcome: {
+          status: "failed",
+          error: "synthetic-private-provider-error",
+        },
+      },
+      {
+        productId: waiting!.id,
+        evidence: "synthetic-private-lookup-evidence",
+        requestedAt: at("12:02:00"),
+        nextAttemptAt: at("12:03:00"),
+        outcome: { status: "awaiting_quality" },
+      },
+    ]);
+
+    const trace = await readRecordTrace(ctx.db, purchase.shortcode, party.id);
+    expect(
+      trace.purchaseEvidence?.intake.map(({ kind, at, record }) => [
+        kind,
+        at,
+        record.shortcode,
+      ]),
+    ).toEqual([
+      ["email_received", "2026-05-04T12:00:10.000Z", orderEmail.shortcode],
+      ["email_captured", "2026-05-04T12:00:20.000Z", orderEmail.shortcode],
+      ["run_created", "2026-05-04T12:00:30.000Z", run.shortcode],
+      ["purchase_booked", "2026-05-04T12:00:40.000Z", purchase.shortcode],
+    ]);
+    expect(trace.purchaseEvidence?.catalog).toMatchObject([
+      {
+        product: { shortcode: retry!.shortcode, label: "Synthetic Retry" },
+        state: "retry_due",
+        missingIdentifier: true,
+        reason: "Lookup failed",
+        attemptedAt: "2026-05-04T12:02:30.000Z",
+        dueAt: "2026-05-04T12:17:30.000Z",
+      },
+      {
+        product: { shortcode: waiting!.shortcode },
+        state: "awaiting_quality",
+        attemptedAt: null,
+        dueAt: null,
+      },
+      {
+        product: { shortcode: gapOnly!.shortcode },
+        state: "no_lookup",
+        missingIdentifier: true,
+        requestedAt: null,
+        attemptedAt: null,
+        dueAt: null,
+      },
+    ]);
+    expect(JSON.stringify(trace.purchaseEvidence)).not.toContain(
+      "synthetic-private-",
+    );
+    const otherTrace = await readRecordTrace(
+      ctx.db,
+      purchase.shortcode,
+      other.party.id,
+    );
+    expect(otherTrace.purchaseEvidence?.intake.map(({ kind }) => kind)).toEqual(
+      ["purchase_booked"],
+    );
+    expect(otherTrace.purchaseEvidence?.catalog).toEqual(
+      trace.purchaseEvidence?.catalog,
+    );
+    expect(
+      (await readRecordTrace(ctx.db, retry!.shortcode, party.id))
+        .purchaseEvidence,
+    ).toBeUndefined();
+  });
+
   it("builds mail import -> scheduled repair with admission email -> settlement -> member edit, plus Operator Origin and referencesOnly", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const projectA = await insertFieldsFixture(ctx.db, "project", {
@@ -501,6 +664,7 @@ describe("recordTrace hops and fieldHops", () => {
     );
     expect(compact.hops).toEqual([]);
     expect(compact.fieldHops).toEqual([]);
+    expect(compact.purchaseEvidence).toBeUndefined();
 
     // Operator Inspector includes Origin block and respects viewer privacy.
     const ownerReport = await buildOperatorBaseline(

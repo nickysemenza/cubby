@@ -358,4 +358,48 @@ struct RecordTraceModelTests {
         #expect(retrying.steps.count == 5)
         #expect(retrying.isVisible)
     }
+
+    @Test @MainActor func modelKeepsPurchaseEvidenceWithoutAuditHops() async throws {
+        let trace = try Self.decodeTrace(
+            """
+            {
+              "root":{"entity":"purchase","shortcode":"PUR-9A1B","label":"Synthetic receipt"},
+              "steps":[],
+              "hops":[],
+              "fieldHops":[],
+              "purchaseEvidence":{
+                "intake":[
+                  {"kind":"email_received","label":"Order email received","at":"2026-12-02T17:14:00Z",
+                   "record":{"entity":"email","shortcode":"EML-1A2B","label":"Synthetic email"}},
+                  {"kind":"email_captured","label":"Email captured by Cubby","at":"2026-12-02T17:14:19Z",
+                   "record":{"entity":"email","shortcode":"EML-1A2B","label":"Synthetic email"}}
+                ],
+                "catalog":[
+                  {"product":{"entity":"product","shortcode":"PRO-1A2B","label":"Synthetic coupling"},
+                   "state":"retry_due","label":"Retry due","missingIdentifier":true,"reason":"Lookup failed",
+                   "requestedAt":"2026-12-02T17:15:00Z","attemptedAt":"2026-12-02T17:15:30Z",
+                   "dueAt":"2026-12-02T17:30:30Z"},
+                  {"product":{"entity":"product","shortcode":"PRO-6C7D","label":"Synthetic washer"},
+                   "state":"awaiting_quality","label":"Awaiting quality checks","missingIdentifier":false,
+                   "reason":null,"requestedAt":"2026-12-02T17:16:00Z","attemptedAt":null,"dueAt":null}
+                ]
+              }
+            }
+            """)
+        let model = RecordTraceModel(
+            subject: EntityRef(entity: .purchase, id: "PUR-9A1B"),
+            fetcher: { _ in trace }
+        )
+        await model.loadIfNeeded()
+
+        #expect(model.isVisible)
+        #expect(model.steps.isEmpty)
+        let evidence = try #require(model.purchaseEvidence)
+        #expect(evidence.intake.map(\.kind) == [.emailReceived, .emailCaptured])
+        #expect(evidence.intake[1].at.timeIntervalSince(evidence.intake[0].at) == 19)
+        #expect(evidence.catalog.map(\.state) == [.retryDue, .awaitingQuality])
+        #expect(evidence.catalog.first?.missingIdentifier == true)
+        #expect(evidence.catalog.first?.dueAt != nil)
+        #expect(evidence.catalog.last?.dueAt == nil)
+    }
 }

@@ -34,6 +34,80 @@ const syntheticTrace: RecordTrace = {
     label: "Example Hardware",
   },
   steps: [],
+  purchaseEvidence: {
+    intake: [
+      {
+        kind: "email_received",
+        label: "Order email received",
+        at: "2026-12-02T17:14:00.000Z",
+        record: {
+          entity: "email",
+          shortcode: "EML-1A2B",
+          label: "Order #4012 confirmation",
+        },
+      },
+      {
+        kind: "email_captured",
+        label: "Email captured by Cubby",
+        at: "2026-12-02T17:14:19.000Z",
+        record: {
+          entity: "email",
+          shortcode: "EML-1A2B",
+          label: "Order #4012 confirmation",
+        },
+      },
+      {
+        kind: "run_created",
+        label: "Run created",
+        at: "2026-12-02T17:14:44.000Z",
+        record: {
+          entity: "run",
+          shortcode: "RUN-1A2B",
+          label: "Mail import run",
+        },
+      },
+      {
+        kind: "purchase_booked",
+        label: "Purchase booked",
+        at: "2026-12-02T17:15:00.000Z",
+        record: {
+          entity: "purchase",
+          shortcode: "PUR-9A1B",
+          label: "Example Hardware",
+        },
+      },
+    ],
+    catalog: [
+      {
+        product: {
+          entity: "product",
+          shortcode: "PRO-1A2B",
+          label: "Synthetic brass coupling",
+        },
+        state: "retry_due",
+        label: "Retry due",
+        missingIdentifier: true,
+        reason: "Lookup failed",
+        requestedAt: "2026-12-02T17:15:00.000Z",
+        attemptedAt: "2026-12-02T17:15:30.000Z",
+        dueAt: "2026-12-02T17:30:30.000Z",
+      },
+      {
+        product: {
+          entity: "product",
+          shortcode: "PRO-6C7D",
+          label: "Synthetic sealing washer",
+        },
+        state: "awaiting_quality",
+        label: "Awaiting quality checks",
+        missingIdentifier: false,
+        reason: null,
+        requestedAt: "2026-12-02T17:16:00.000Z",
+        attemptedAt: null,
+        dueAt: null,
+      },
+    ],
+  },
   hops: [
     {
       key: "h1",
@@ -327,6 +401,53 @@ it("stacks the Trace lens at 390px without clipping or horizontal overflow", asy
   assertNoClippedTextOrOverflow(
     container.querySelector<HTMLElement>("[data-preview-host]")!,
   );
+});
+
+it("shows receipt timing and catalog work when proof opens, with the composition lenses closed", async () => {
+  await page.viewport(390, 844);
+  document.documentElement.dataset.theme = "light";
+  harness = createBrowserTestHarness();
+  const query = observability.recordTrace.queryOptions({ id: "PUR-9A1B" });
+  const { container } = render(
+    <div className="bg-canvas p-3" data-preview-host>
+      <EntityProvenanceInspector
+        entity="purchase"
+        id="PUR-9A1B"
+        quality={syntheticQuality}
+      />
+    </div>,
+    { wrapper: harness.wrapper },
+  );
+  expect(screen.queryByRole("heading", { name: "Intake timing" })).toBeNull();
+  // The proof fold's trace strip owns this read and populates the shared query.
+  harness.queryClient.setQueryData(query.queryKey, syntheticTrace);
+  await screen.findByRole("heading", { name: "Intake timing" });
+  expect(screen.getByRole("button", { name: "Trace" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
+  expect(
+    screen
+      .getByText("Order email received")
+      .parentElement?.querySelector("time"),
+  ).toHaveAttribute("datetime", "2026-12-02T17:14:00.000Z");
+  expect(
+    screen
+      .getByText("Email captured by Cubby")
+      .parentElement?.querySelector("time"),
+  ).toHaveAttribute("datetime", "2026-12-02T17:14:19.000Z");
+  expect(
+    screen.getByRole("link", { name: "Synthetic brass coupling" }),
+  ).toBeVisible();
+  expect(screen.getByText("Awaiting quality checks")).toBeVisible();
+  expect(screen.getByText("Retry due · Catalog ID missing")).toBeVisible();
+  expect(screen.getAllByText("Due for lookup or recovery")).toHaveLength(1);
+  assertNoClippedTextOrOverflow(
+    container.querySelector<HTMLElement>("[data-preview-host]")!,
+  );
+  if (import.meta.env.VITE_RECEIPT_TRACE_CAPTURE) {
+    await page.screenshot({ path: ".vitest/receipt-trace-after.png" });
+  }
 });
 
 it("fits the RecordTraceStrip inside a 260px rail without clipping or overflow", async () => {
