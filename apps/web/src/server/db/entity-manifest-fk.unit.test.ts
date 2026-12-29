@@ -134,6 +134,18 @@ const NON_ENTITY_FK_TARGETS = {
  * once its edge becomes graph-visible.
  */
 const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
+  "InventoryStockCare.inventoryEntryId": {
+    classification: "ownership",
+    reason: "stock tags and notes belong to one inventory entry",
+  },
+  "InventoryTagTask.inventoryEntryId": {
+    classification: "ownership",
+    reason: "each task link belongs to a tag on one inventory entry",
+  },
+  "InventoryTagTask.taskId": {
+    classification: "metadata",
+    reason: "inventory presents an optional task linked to the applied tag",
+  },
   "ProjectReportDraft.projectId": {
     classification: "metadata",
     reason: "saved report outline and estimate revisions owned by one project",

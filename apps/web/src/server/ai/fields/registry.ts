@@ -590,6 +590,20 @@ const PRODUCT_CATEGORY_FEATURE =
 
 export const FIELD_SUGGEST_REGISTRY = {
   ...FIELD_SUGGEST_DECISIONS,
+  // These fields are filled from saved, corroborated photo observations.
+  // A free-text draft or a model asked to pick one enum is not that evidence.
+  "product.colorFamily": {
+    ...FIELD_SUGGEST_DECISIONS["product.colorFamily"],
+    candidates: async () => [],
+  },
+  "product.secondaryColorFamily": {
+    ...FIELD_SUGGEST_DECISIONS["product.secondaryColorFamily"],
+    candidates: async () => [],
+  },
+  "product.garmentType": {
+    ...FIELD_SUGGEST_DECISIONS["product.garmentType"],
+    candidates: async () => [],
+  },
   "financialAccount.network": {
     ...FIELD_SUGGEST_DECISIONS["financialAccount.network"],
     candidates: async (_db: Database, raw: RawBasis) =>

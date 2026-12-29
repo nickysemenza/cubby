@@ -26,6 +26,7 @@ import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/
 import {
   createInventoryEntry,
   deleteInventoryEntries,
+  updateInventoryEntry,
 } from "~/domains/inventory/server/repo/crud";
 import {
   loadEffectiveInventoryOwnershipById,
@@ -38,6 +39,7 @@ import {
   updateLedgerParty,
 } from "~/domains/ledger-party/server/repo/ledger-party";
 import { attachPurchaseProducts } from "~/domains/purchase/server/repo/purchase-products";
+import { createTask, deleteTasks } from "~/domains/task/server/repo/crud";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
@@ -47,6 +49,7 @@ import {
   expense,
   financialAccount,
   inventoryEntry,
+  inventoryTagTask,
   purchase,
   product,
   vendorAccount,
@@ -68,6 +71,11 @@ import {
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
 
+import {
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "./inventory-shelf-care";
 import {
   confirmInventoryExpenseBeneficiary,
   confirmInventoryOwnership,
@@ -876,6 +884,230 @@ describe("inventory ownership mutations", () => {
       source: "explicit",
       effectiveOwner: { id: owner.output.id, kind: "guest" },
     });
+  });
+
+  const createStockReminder = async (name: string) => {
+    const dueDate = "2027-02-07";
+    const task = await createTask(
+      ctx.db,
+      {
+        name,
+        status: "not_started",
+        trade: "crafts",
+        assigneeId: null,
+        projectId: null,
+        parentTaskId: null,
+        subjectProductId: null,
+        sortOrder: null,
+        due: { start: dueDate, end: null },
+      },
+      TEST_ACTOR,
+    );
+    return {
+      taskId: task.entityId,
+      reminder: {
+        id: parseShortcodeFor("task", task.output.id),
+        tag: "Needs repair",
+        dueDate,
+        done: false,
+      },
+    };
+  };
+
+  it.each(["notes", "reminder"] as const)(
+    "keeps household %s visible when inheritance cannot determine an owner",
+    async (detail) => {
+      const subject = await createSubject(`Household ${detail}`);
+      const tag = "Needs repair";
+      const reminder =
+        detail === "reminder"
+          ? (await createStockReminder("Repair a shared item")).reminder
+          : null;
+      const care = {
+        ...emptyInventoryShelfCare,
+        notes: detail === "notes" ? "Check the shared item's fit" : null,
+        groups: [{ tags: [tag], quantity: 1 }],
+        reminders: reminder ? [reminder] : [],
+      };
+      await expect(
+        saveInventoryShelfCare(ctx.db, subject.entryId, care),
+      ).rejects.toThrow("Confirm the stock owner");
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [subject.entryId])).has(
+          subject.entryId,
+        ),
+      ).toBe(false);
+
+      await setInventoryOwnership(
+        ctx.db,
+        subject.entryId,
+        { mode: "explicit", ownerId: null },
+        undefined,
+        TEST_ACTOR,
+      );
+      await saveInventoryShelfCare(ctx.db, subject.entryId, care);
+
+      const inherit = () =>
+        setInventoryOwnership(
+          ctx.db,
+          subject.entryId,
+          { mode: "inherit" },
+          undefined,
+          TEST_ACTOR,
+        );
+      await expect(inherit()).rejects.toThrow("Confirm the stock owner");
+      expect(
+        await loadEffectiveInventoryOwnershipById(ctx.db, subject.entryId),
+      ).toMatchObject({ source: "household", effectiveOwner: null });
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [subject.entryId])).get(
+          subject.entryId,
+        ),
+      ).toEqual(care);
+
+      await saveInventoryShelfCare(ctx.db, subject.entryId, {
+        ...care,
+        notes: null,
+        reminders: [],
+      });
+      await inherit();
+      expect(
+        await loadEffectiveInventoryOwnershipById(ctx.db, subject.entryId),
+      ).toMatchObject({ source: "unresolved", effectiveOwner: null });
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [subject.entryId])).get(
+          subject.entryId,
+        )?.groups,
+      ).toEqual(care.groups);
+    },
+  );
+
+  it("preserves an archived reminder until its tag is removed", async () => {
+    const subject = await createSubject("Archived reminder");
+    const { reminder, taskId } = await createStockReminder(
+      "Repair a shared item",
+    );
+    const setOwnership = (
+      selection: Parameters<typeof setInventoryOwnership>[2],
+    ) =>
+      setInventoryOwnership(
+        ctx.db,
+        subject.entryId,
+        selection,
+        undefined,
+        TEST_ACTOR,
+      );
+    await setOwnership({ mode: "explicit", ownerId: null });
+    const groups = [{ tags: [reminder.tag], quantity: 1 }];
+    const save = (care: Parameters<typeof saveInventoryShelfCare>[2]) =>
+      saveInventoryShelfCare(ctx.db, subject.entryId, care);
+    await save({ ...emptyInventoryShelfCare, groups, reminders: [reminder] });
+    await deleteTasks(ctx.db, [reminder.id], TEST_ACTOR);
+    await expect(setOwnership({ mode: "inherit" })).rejects.toThrow(
+      "Clear the archived reminder",
+    );
+
+    const notes = "Inspect the handle";
+    await save({ ...emptyInventoryShelfCare, groups, notes });
+    const replacement = await createStockReminder("Replacement reminder");
+    await expect(
+      save({
+        ...emptyInventoryShelfCare,
+        groups,
+        reminders: [replacement.reminder],
+      }),
+    ).rejects.toThrow("Restore the archived task");
+    const loadLinks = () =>
+      getDb(ctx.db)
+        .select({ taskId: inventoryTagTask.taskId })
+        .from(inventoryTagTask)
+        .where(eq(inventoryTagTask.inventoryEntryId, subject.entryId));
+    expect(await loadLinks()).toEqual([{ taskId }]);
+
+    await save({ ...emptyInventoryShelfCare, notes });
+    expect(await loadLinks()).toEqual([]);
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [subject.entryId])).get(
+        subject.entryId,
+      )?.notes,
+    ).toBe(notes);
+    await save(emptyInventoryShelfCare);
+    await setOwnership({ mode: "inherit" });
+  });
+
+  it("refuses to put private care on inherited stock that resolves to the same owner", async () => {
+    const owner = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic stock owner", kind: "member", notes: null },
+      TEST_ACTOR,
+    );
+    const subject = await createSubject("Confirmed stock", 2);
+    await addPurchase({
+      label: "Confirmed stock acquisition",
+      lines: [
+        {
+          name: "Confirmed stock acquisition",
+          ownerId: owner.output.id,
+          productId: subject.product.id,
+        },
+      ],
+    });
+    const inferred = await loadEffectiveInventoryOwnershipById(
+      ctx.db,
+      subject.entryId,
+    );
+    expect(inferred).toMatchObject({
+      source: "inherited_beneficiary",
+      effectiveOwner: { id: owner.output.id },
+    });
+    await confirmInventoryOwnership(
+      ctx.db,
+      subject.entryId,
+      inferred!.evidenceFingerprint,
+      undefined,
+      TEST_ACTOR,
+    );
+    const care = { ...emptyInventoryShelfCare, notes: "Synthetic stock notes" };
+    await saveInventoryShelfCare(ctx.db, subject.entryId, care);
+    await expect(
+      updateInventoryEntry(
+        ctx.db,
+        subject.entryId,
+        { ownershipMode: "inherit" },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow("Confirm the stock owner");
+
+    const transfer = (quantity?: number) =>
+      setInventoryOwnership(
+        ctx.db,
+        subject.entryId,
+        { mode: "inherit" },
+        quantity,
+        TEST_ACTOR,
+      );
+    await expect(transfer(1)).rejects.toThrow("Confirm the stock owner");
+    await createInventoryEntry(
+      ctx.db,
+      {
+        productId: subject.product.entityId,
+        locationId: subject.location.entityId,
+        amount: { value: 1, unit: "each" },
+      },
+      TEST_ACTOR,
+    );
+    await expect(transfer()).rejects.toThrow("Confirm the stock owner");
+    expect(
+      await loadEffectiveInventoryOwnershipById(ctx.db, subject.entryId),
+    ).toMatchObject({
+      mode: "explicit",
+      effectiveOwner: { id: owner.output.id },
+    });
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [subject.entryId])).get(
+        subject.entryId,
+      ),
+    ).toEqual(care);
   });
 
   it("resolves acquisition purchase coherently across list, detail, filters, and explanation", async () => {

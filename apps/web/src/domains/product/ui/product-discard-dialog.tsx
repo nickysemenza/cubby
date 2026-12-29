@@ -6,7 +6,6 @@ import type {
   ProductShortcode,
 } from "@cubby/schemas/identifiers";
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { tradeSchema } from "@cubby/schemas/task-fields";
 /**
  * ProductDiscardDialog — record that units were thrown away or written off.
  *
@@ -31,6 +30,7 @@ import { Controller, useForm, useWatch } from "react-hook-form";
 import { z } from "zod";
 
 import { DiscardLineFields } from "~/domains/inventory/ui/discard-line-fields";
+import { discardNeedsShelfChoice } from "~/domains/product/discard-shelf-choice";
 import { PickerField } from "~/entity/forms/picker-field";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { product as productOperations } from "~/integrations/tanstack-query/generated/domains/product.gen";
@@ -44,7 +44,6 @@ import { Row } from "~/ui/surfaces/row";
 import { Stack } from "~/ui/surfaces/stack";
 
 const formSchema = z.object({
-  trade: tradeSchema,
   quantity: z.number().positive(),
   date: z.string().nullable(),
   reason: z.string(),
@@ -152,26 +151,13 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     onOpenChange(nextOpen);
   };
 
-  const discard = useActionMutation({
-    mutationFn: productOperations.discard.mutationOptions,
-    success: (result) =>
-      // `inventory.removed` was dead payload until now: the server reports that
-      // it soft-deleted the shelf row and the toast said nothing about it.
-      `Discarded ${Math.abs(result.storedQuantity)} × ${product.name}${
-        result.inventory?.removed ? " — shelf entry removed" : ""
-      }`,
-    onSuccess: async () => {
-      await onComplete?.();
-      close(false);
-    },
-  });
-
   const entryOptions = useMemo(
     () =>
       entries.map((entry) => {
         const amount = fieldValueOf(entry.fields.amount);
         return {
           value: entry.id,
+          unit: amount?.unit ?? null,
           label: amount
             ? `${entry.location.name} — ${amount.value} ${amount.unit}`
             : entry.location.name,
@@ -180,9 +166,9 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     [entries],
   );
 
-  const [adjustInventory, inventoryEntryId, quantity, trade] = useWatch({
+  const [adjustInventory, inventoryEntryId, quantity] = useWatch({
     control: form.control,
-    name: ["adjustInventory", "inventoryEntryId", "quantity", "trade"],
+    name: ["adjustInventory", "inventoryEntryId", "quantity"],
   });
   const {
     selectedEntry,
@@ -197,11 +183,25 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
     requestedQuantity: defaultQuantity,
   });
 
-  // Only blocks when a choice is genuinely owed: several shelves, and the
-  // operator has asked for one of them to be decremented. The server enforces
-  // the same rule, so this is a convenience rather than the authority.
+  const units = entryOptions.map(({ unit }) => unit);
+  const mixedUnits = discardNeedsShelfChoice(units, false);
   const needsEntryChoice =
-    adjustInventory && entries.length > 1 && inventoryEntryId === "";
+    !inventoryEntryId && discardNeedsShelfChoice(units, adjustInventory);
+  const quantityUnit =
+    entryOptions.find(({ value }) => value === inventoryEntryId)?.unit ??
+    (mixedUnits ? null : (units[0] ?? null));
+  const measured = quantityUnit !== null && quantityUnit !== "each";
+  const discard = useActionMutation({
+    mutationFn: productOperations.discard.mutationOptions,
+    success: (result) =>
+      `Discarded ${Math.abs(result.storedQuantity)} ${measured ? `${quantityUnit} of` : "×"} ${product.name}${
+        result.inventory?.removed ? " — shelf entry removed" : ""
+      }`,
+    onSuccess: async () => {
+      await onComplete?.();
+      close(false);
+    },
+  });
 
   const quantityDirty = form.formState.dirtyFields.quantity === true;
   useEffect(() => {
@@ -215,13 +215,10 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
       productId: product.id,
       quantity: values.quantity,
       date: values.date,
-      trade: values.trade,
       reason: values.reason.trim() || null,
       adjustInventory: values.adjustInventory,
-      inventoryEntryId: values.adjustInventory
-        ? values.inventoryEntryId
-          ? parseShortcodeFor("inventory", values.inventoryEntryId)
-          : null
+      inventoryEntryId: values.inventoryEntryId
+        ? parseShortcodeFor("inventory", values.inventoryEntryId)
         : null,
     });
   });
@@ -247,10 +244,12 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
               {
                 key: "discard",
                 label: "What left?",
-                status: quantity > 0 && trade ? "done" : "needs_input",
+                status: quantity > 0 ? "done" : "needs_input",
                 summary:
                   quantity > 0
-                    ? `${countLabel(quantity, "unit")}${trade ? ` · ${trade}` : ""}`
+                    ? measured
+                      ? `${quantity} ${quantityUnit}`
+                      : countLabel(quantity, "unit")
                     : null,
                 action: "remove",
                 blockedReason: null,
@@ -283,15 +282,15 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
                 <NullableNumericField
                   form={form}
                   name="quantity"
-                  label="Units discarded"
+                  label={
+                    measured
+                      ? `Amount discarded (${quantityUnit})`
+                      : "Units discarded"
+                  }
                   placeholder="1"
                   fraction
                 />
-                <DiscardLineFields
-                  form={form}
-                  productId={product.id}
-                  productName={product.name}
-                />
+                <DiscardLineFields form={form} />
               </Stack>
             ) : entries.length === 0 ? (
               <Description>
@@ -323,12 +322,12 @@ export const ProductDiscardDialog: FC<ProductDiscardDialogProps> = ({
                     {selectedEntry.amount.unit}.
                   </Description>
                 ) : null}
-                {adjustInventory && entries.length > 1 ? (
+                {entries.length > 1 && (adjustInventory || mixedUnits) ? (
                   <PickerField
                     store="option"
                     form={form}
                     name="inventoryEntryId"
-                    label="Take from"
+                    label={adjustInventory ? "Take from" : "Use unit from"}
                     options={entryOptions}
                     placeholder="Pick a shelf…"
                   />

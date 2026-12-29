@@ -6,6 +6,7 @@
 import { supportedDecisionModelSchema } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
+import type { GarmentPhoto } from "~/domains/product/server/repo/garment-evidence";
 import { preparedQuestion } from "~/server/ai/evaluation-inputs";
 import { precedentSchema } from "~/server/ai/fields/repo/precedents";
 
@@ -27,6 +28,8 @@ export type FieldAskInput = z.infer<typeof fieldAskInput> & {
   savedContext?: SavedSuggestionContext;
   /** Saved facts of an itemization review, in place of `row`. */
   itemization?: ItemizationEvidence;
+  /** Current, server-loaded photo evidence. Never supplied by the client. */
+  garmentPhotos?: GarmentPhoto[];
 };
 
 /** One producer call's result, stored as the question's `Answer`. */

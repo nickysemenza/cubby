@@ -54,6 +54,7 @@ struct RecordPageContent: View {
     @State private var wide = false
     @State private var activeTab = RecordPageTabs.overview
     @State private var detailsExpanded = false
+    @State private var inventoryHistoryExpanded = false
     @State private var expandedFolds: Set<String> = []
     @State private var machineryExpanded = false
     @State private var rawExpanded = false
@@ -165,6 +166,14 @@ struct RecordPageContent: View {
         #endif
     }
 
+    private var usesCompactInventory: Bool {
+        #if os(iOS)
+            descriptor.key == .inventory && horizontalSizeClass == .compact && !wide
+        #else
+            false
+        #endif
+    }
+
     private func taskQuickAction(_ key: String) -> PlacedAction? {
         guard onAction != nil, let field = descriptor.field(key) else { return nil }
         return placement.actionBar.first { $0.kind == .quickField(key) }
@@ -173,7 +182,10 @@ struct RecordPageContent: View {
     }
 
     private func excludedFactKeys(for sectionID: String) -> Set<String> {
-        usesCompactTaskChecklist && sectionID == "about" ? ["due", "assigneeId"] : []
+        if usesCompactTaskChecklist && sectionID == "about" { return ["due", "assigneeId"] }
+        guard usesCompactInventory else { return [] }
+        let overviewKeys = compactInventoryOverviewFields.visibleFields.map(\.key)
+        return Set(overviewKeys).subtracting(missingChecks(for: sectionID).keys)
     }
 
     private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
@@ -275,7 +287,9 @@ struct RecordPageContent: View {
                 guard let choice else { return }
                 menu.choice = nil
                 switch choice {
-                case .tab(let id): activeTab = id
+                case .tab(let id):
+                    inventoryHistoryExpanded = true
+                    activeTab = id
                 case .add(let sectionID, let actions): add(actions, to: sectionID, in: plan)
                 }
             }
@@ -405,15 +419,20 @@ struct RecordPageContent: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
                         headerBlock
                         RecordPageNoticeStack(notices: effectiveNotices)
-                        if !usesSideColumn && !usesMacInspector {
-                            phoneFactsRegion(plan: plan)
-                        } else if usesMacInspector && !showsInspector {
-                            // Keep key figures and Needs you visible when the Mac Details column is hidden.
-                            figuresCards(plan: plan)
-                            needsCard
+                        if usesCompactInventory {
+                            compactInventoryOverview
+                            compactInventoryHistory(plan: plan)
+                        } else {
+                            if !usesSideColumn && !usesMacInspector {
+                                phoneFactsRegion(plan: plan)
+                            } else if usesMacInspector && !showsInspector {
+                                // Keep key figures and Needs you visible when the Mac Details column is hidden.
+                                figuresCards(plan: plan)
+                                needsCard
+                            }
+                            tabBar(plan: plan)
+                            mainColumnSections(plan: plan)
                         }
-                        tabBar(plan: plan)
-                        mainColumnSections(plan: plan)
                     }
                     .padding(CubbyTokens.Space.md)
                     .frame(maxWidth: usesSideColumn ? 860 : (usesMacInspector ? 920 : 780))
@@ -492,7 +511,9 @@ struct RecordPageContent: View {
                     row: row,
                     hidesStateReason: suppressesHeaderStateReason,
                     requestedID: requestedID,
-                    onAddPhoto: onAddPhoto
+                    onAddPhoto: onAddPhoto,
+                    title: usesCompactInventory ? row.raw.pathText("product.name") : nil,
+                    showsHeaderCaption: !usesCompactInventory
                 ) { EmptyView() }
             }
             if descriptor.key == .run {
@@ -515,6 +536,7 @@ struct RecordPageContent: View {
                         entity: descriptor.key,
                         actions: barActions,
                         busy: actionsBusy,
+                        primaryActionID: usesCompactInventory ? "moveTo" : nil,
                         perform: onAction
                     )
                 }
@@ -631,6 +653,65 @@ struct RecordPageContent: View {
 
     // MARK: Phone Facts (figures -> first 4 facts -> All details fold)
 
+    private var compactInventoryOverviewFields: FieldsSectionView {
+        var keys = ["amount"]
+        if let location = descriptor.field("locationId"),
+            let reference = EntityFieldValue.reference(in: row.raw, field: location),
+            !RecordBreadcrumb(row: row).links.contains(where: {
+                $0.entity == reference.entity && $0.id == reference.id
+            })
+        {
+            keys.append("locationId")
+        }
+        if let owner = descriptor.field("ownerLedgerPartyId") {
+            let envelope = FieldEnvelope.of(row.raw, field: owner)
+            let isExplicitHousehold = envelope?.decision?.outcome == .empty(.explicitNone)
+            if EntityFieldValue.reference(in: row.raw, field: owner) != nil || isExplicitHousehold {
+                keys.append(owner.key)
+            }
+        }
+        return FieldsSectionView(
+            descriptor: descriptor,
+            row: row,
+            keys: keys,
+            exactKeys: true,
+            showsUnrecordedSummary: false)
+    }
+
+    @ViewBuilder
+    private var compactInventoryOverview: some View {
+        let fields = compactInventoryOverviewFields
+        if fields.hasVisibleRows {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+                fields
+            }
+        }
+    }
+
+    private func compactInventoryHistory(plan: DetailPagePlanner.Plan) -> some View {
+        SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
+            DisclosureGroup(isExpanded: $inventoryHistoryExpanded) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+                    phoneFactsRegion(plan: plan)
+                    tabBar(plan: plan)
+                    mainColumnSections(plan: plan)
+                }
+                .padding(.top, CubbyTokens.Space.sm)
+            } label: {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text("Details & history")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.foreground)
+                    Text("Purchase, evidence, and activity")
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                .frame(minHeight: CubbyTokens.hitTarget, alignment: .leading)
+            }
+            .accessibilityIdentifier("detail.inventory.history")
+        }
+    }
+
     private func recordedFactCount(for section: DetailPagePlanner.PlannedSection) -> Int {
         switch section.body {
         case .custom:
@@ -652,14 +733,21 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func figuresCards(plan: DetailPagePlanner.Plan) -> some View {
+        let showsInventoryAmount =
+            usesCompactInventory
+            && compactInventoryOverviewFields.visibleFields.contains { $0.key == "amount" }
         ForEach(plan.side) { figSection in
             if case .figures(let items) = figSection.body {
+                let figures =
+                    showsInventoryAmount
+                    ? items.filter { $0.outputKey != "field:amount" || $0.jump != nil }
+                    : items
                 RecordPageFiguresView(
                     descriptor: descriptor,
                     row: row,
                     title: figSection.title,
                     retry: figSection.retry,
-                    figures: items,
+                    figures: figures,
                     loads: loads,
                     loadOf: load,
                     relationSections: relationSections,
@@ -964,6 +1052,7 @@ struct RecordPageContent: View {
         guard let target = plan.linkTargets[sectionID],
             let section = descriptor.presentation.page.sections.first(where: { $0.id == sectionID })
         else { return }
+        if usesCompactInventory { inventoryHistoryExpanded = true }
         if target.place == .hidden { revealedSectionID = sectionID }
         activeTab = RecordPageTabs.tab(
             showing: section,

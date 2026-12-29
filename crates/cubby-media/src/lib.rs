@@ -3,12 +3,16 @@
 //! Multi-Index Hashing linked by `cubby-ffi` (`photo_hash`).
 
 #[cfg(feature = "codecs")]
+mod garment_swatch;
+#[cfg(feature = "codecs")]
 mod image_inspect;
 #[cfg(feature = "codecs")]
 mod model_image;
 #[cfg(feature = "codecs")]
 mod render_probe;
 
+#[cfg(feature = "codecs")]
+pub use garment_swatch::*;
 #[cfg(feature = "codecs")]
 pub use image_inspect::*;
 #[cfg(feature = "codecs")]

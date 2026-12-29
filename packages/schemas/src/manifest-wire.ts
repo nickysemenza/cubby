@@ -496,6 +496,16 @@ export const manifestWire = {
     { key: "string", level: "integer?", bucket: "string?" },
     { defaults: { level: "nil", bucket: "nil" } },
   ),
+  InventoryPresentation: record(
+    {
+      layout: "string",
+      facets: "[string]",
+      cardFields: "[string]",
+      quickAction: "string?",
+      features: "[string]",
+    },
+    { defaults: { quickAction: "nil" } },
+  ),
   SavedView: record(
     {
       id: "string",
@@ -508,6 +518,7 @@ export const manifestWire = {
       view: "string~",
       groupBy: "[ListGroupDimension]",
       pin: "SavedViewPin~",
+      inventoryPresentation: "InventoryPresentation?",
     },
     { conformances: identifiable },
   ),

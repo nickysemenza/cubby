@@ -306,7 +306,9 @@ inheriting record. Scalar edits retain explicit-write meaning.
 - Task trade: own choice → nearest ancestor task trade while ancestors share
   the task's effective project → effective project default. Principal expense trade: own choice → purchase trade
   default → effective project default. Adjustment expense trade: own choice →
-  its principals' trades through the joint allocation. An unresolved required trade blocks writes;
+  its principals' trades through the joint allocation. An unresolved required
+  trade blocks writes. A completed principal Expense with a Product, zero cost,
+  a negative quantity, and no Purchase or Project assignment may omit trade.
   Other is available only as a deliberate classification.
 
 Equal-to-fallback overrides can be reset when the field declares that policy.
@@ -328,7 +330,7 @@ Derived project shares are neither new expenses nor settlement allocations.
 
 CalDAV task creation requires a valid `X-CUBBY-TRADE` property. Clients that cannot
 supply classification create the task in Cubby first; edits that omit trade preserve
-its existing assignment intent. Individual and bulk discard require an explicit trade.
+its existing assignment intent.
 
 ---
 
@@ -650,6 +652,26 @@ _Avoid_: derived, computed, default; "Use no value"
 **My stuff**:
 The Inventory entries whose Owner is the viewing member. Wardrobe narrows My stuff to the apparel category family. Books (`books` family) and Records (`music` family) include both the viewing member (`@me`) and explicitly shared stock (`@household`); another member's stuff is My stuff with that member as Owner.
 _Avoid_: my products, belongings
+
+**Inventory saved view**:
+A saved view selects stock and declares how to show it. Collections open as photo grids. Operational views such as Needs a home open as rows. Changing layouts keeps the same selection of stock.
+
+**Wardrobe**:
+The apparel saved view opens on the viewing member’s stock. A brand narrows the current results. Opening the full vendor leaves that scope. A change to the title, type, size, brand or colors applies to everyone who owns that exact Product. Fit notes stay with the Inventory entry.
+
+**Color family**:
+A searchable Product color. A patterned item can match two families. The maker’s shade stays on the Product. For apparel, two agreeing photo angles can fill an undecided family. A measured swatch can illustrate that family only while it agrees. A member’s correction or explicit None takes precedence.
+
+**Inventory tag**:
+A label on physical stock, visible to everyone who can see that entry. Product tags describe compatibility across copies. Inventory tags can describe a single copy. If one of three shirts needs both cleaning and tailoring, it counts once under each tag and the entry still holds three shirts. A tag on measured stock covers the whole entry. To discard leaves the item in stock until someone confirms disposal.
+
+**Tag preset**:
+A suggestion inherited through the Product Category tree. A member can pin or hide a tag on a category. The nearest choice wins. Changes to presets never change tags already on stock.
+
+**Linked task**:
+An optional Task for a tag on one Inventory entry. Clearing the tag detaches the Task and preserves its history. Completing the Task keeps the tag until someone clears it. Taking a coat to the tailor can be complete while the coat still needs work.
+
+Tags can follow stock whose owner comes from a purchase. Members confirm that ownership before adding notes or linking a Task, so a later purchase correction cannot move those details to someone else. On explicitly shared stock, household members can see and edit the notes and tags.
 
 **Background result alert**:
 An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.

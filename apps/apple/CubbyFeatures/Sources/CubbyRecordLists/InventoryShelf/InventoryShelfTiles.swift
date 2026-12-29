@@ -1,0 +1,250 @@
+#if os(iOS)
+    import CubbyDesignSystem
+    import CubbyKit
+    import SwiftUI
+
+    struct InventoryShelfTile<Action: View>: View {
+        let item: InventoryShelfItem
+        let layout: InventoryShelfLayout
+        let fields: [String]
+        let showGarmentFields: Bool
+        let showExtraOwner: Bool
+        let selectedTag: String?
+        let open: () -> Void
+        let filterMaker: (InventoryShelfMaker) -> Void
+        let editColor: () -> Void
+        @ViewBuilder let action: () -> Action
+
+        var body: some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: open) {
+                    if layout == .grid {
+                        VStack(alignment: .leading, spacing: 0) {
+                            InventoryShelfPhoto(item: item)
+                            recognition
+                                .padding(CubbyTokens.Space.sm)
+                        }
+                    } else {
+                        HStack(alignment: .center, spacing: CubbyTokens.Space.md) {
+                            InventoryShelfPhoto(item: item)
+                                .frame(width: 48, height: 48)
+                                .clipShape(.rect(cornerRadius: CubbyTokens.Radius.control))
+                            recognition
+                            Image(.chevronRight)
+                                .font(.caption)
+                                .foregroundStyle(CubbyTokens.foregroundSecondary)
+                                .accessibilityHidden(true)
+                        }
+                        .padding(CubbyTokens.Space.sm)
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityElement(children: .combine)
+
+                if showsMaker || showsColor {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: CubbyTokens.Space.xs) {
+                            makerPill.fixedSize(horizontal: true, vertical: false)
+                            colorPill.fixedSize(horizontal: true, vertical: false)
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            makerPill
+                            colorPill
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+                }
+                action()
+                    .padding(.horizontal, CubbyTokens.Space.sm)
+            }
+            .background(CubbyTokens.surface)
+            .clipShape(.rect(cornerRadius: CubbyTokens.Radius.sheet))
+            .overlay {
+                RoundedRectangle(cornerRadius: CubbyTokens.Radius.sheet)
+                    .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
+                    .allowsHitTesting(false)
+            }
+            .accessibilityElement(children: .contain)
+        }
+
+        private var recognition: some View {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(item.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.foreground)
+                    .lineLimit(layout == .grid ? 2 : nil)
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(layout == .grid ? 3 : nil)
+                }
+                if let tagSummary {
+                    Label(tagSummary, icon: .tags)
+                        .font(.caption)
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        .lineLimit(layout == .grid ? 2 : nil)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(.rect)
+        }
+
+        private var showsMaker: Bool { fields.contains("maker") && item.maker != nil }
+
+        private var canEditColor: Bool { item.isApparel && item.canEdit && item.owner != nil }
+
+        private var showsColor: Bool {
+            fields.contains("color") && (canEditColor || item.colorFamily != nil)
+        }
+
+        @ViewBuilder
+        private var makerPill: some View {
+            if showsMaker, let maker = item.maker {
+                Button {
+                    filterMaker(maker)
+                } label: {
+                    InventoryShelfPill(title: maker.name, selected: true, maxLines: 2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Filter by maker \(maker.name)")
+            }
+        }
+
+        @ViewBuilder
+        private var colorPill: some View {
+            if showsColor {
+                if canEditColor {
+                    Button(action: editColor) {
+                        InventoryShelfPill(
+                            title: item.colorFamily?.rawValue ?? "Color",
+                            swatchHex: item.colorSwatchHex,
+                            icon: .edit,
+                            maxLines: 2
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Edit color for \(item.title)")
+                    .accessibilityValue(item.colorFamily?.rawValue ?? "Unknown")
+                } else if let color = item.colorFamily?.rawValue {
+                    InventoryShelfPill(title: color, swatchHex: item.colorSwatchHex, maxLines: 2)
+                }
+            }
+        }
+
+        private var details: String {
+            var values = fields.compactMap { field -> String? in
+                switch field {
+                case "category": item.category?.name
+                case "location": item.location.name
+                case "quantity":
+                    selectedTag == nil ? inventoryShelfQuantity(item.quantity, unit: item.unit) : nil
+                case "artists": item.artists.joined(separator: ", ")
+                case "productTags": item.productTags.joined(separator: ", ")
+                case "owner": ownerLabel
+                default: nil
+                }
+            }
+            if showGarmentFields, let size = item.size {
+                values.insert(size, at: 0)
+            }
+            if showExtraOwner, !fields.contains("owner"), let ownerLabel {
+                values.append(ownerLabel)
+            }
+            return values.filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+
+        private var ownerLabel: String? { item.owner?.name ?? (item.canEdit ? "Shared" : nil) }
+
+        private var tagSummary: String? {
+            if let selectedTag {
+                let matching = inventoryShelfTaggedQuantity(in: item.care.groups, tag: selectedTag)
+                return "\(inventoryShelfQuantity(matching, unit: item.unit)) · \(selectedTag)"
+            }
+            let tags = Set(item.care.groups.flatMap(\.tags))
+                .sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            return tags.isEmpty ? nil : tags.joined(separator: " · ")
+        }
+    }
+
+    struct InventoryShelfPhoto: View {
+        let item: InventoryShelfItem
+
+        var body: some View {
+            GeometryReader { geometry in
+                Thumb(
+                    url: item.cover.flatMap { URL(string: $0.url) },
+                    size: min(geometry.size.width, geometry.size.height),
+                    width: geometry.size.width,
+                    height: geometry.size.height,
+                    symbol: item.isApparel ? .apparel : .product,
+                    contentMode: .fit
+                )
+            }
+            .aspectRatio(1, contentMode: .fit)
+        }
+    }
+
+    struct InventoryShelfPill: View {
+        let title: String
+        var selected = false
+        var swatchHex: String?
+        var icon: CubbyIcon?
+        var maxLines = 1
+
+        var body: some View {
+            HStack(spacing: CubbyTokens.Space.xs) {
+                if let swatchHex {
+                    InventoryShelfSwatch(hex: swatchHex)
+                }
+                Text(title)
+                    .lineLimit(maxLines)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let icon {
+                    Image(icon)
+                        .font(.caption2.weight(.semibold))
+                        .fixedSize()
+                        .accessibilityHidden(true)
+                }
+            }
+            .font(.caption.weight(.medium))
+            .foregroundStyle(selected ? CubbyTokens.interaction : CubbyTokens.foreground)
+            .padding(.horizontal, CubbyTokens.Space.sm)
+            .padding(.vertical, CubbyTokens.Space.xs)
+            .background(selected ? CubbyTokens.linkSurface : CubbyTokens.well, in: .capsule)
+            .frame(minWidth: CubbyTokens.touchTarget, minHeight: CubbyTokens.touchTarget)
+            .contentShape(.rect)
+        }
+    }
+
+    struct InventoryShelfSwatch: View {
+        let hex: String
+
+        var body: some View {
+            if let rgb = UInt32(hex.dropFirst(), radix: 16) {
+                Circle()
+                    .fill(
+                        Color(
+                            red: Double((rgb >> 16) & 255) / 255,
+                            green: Double((rgb >> 8) & 255) / 255,
+                            blue: Double(rgb & 255) / 255
+                        )
+                    )
+                    .overlay { Circle().strokeBorder(CubbyTokens.hairline) }
+                    .frame(width: 9, height: 9)
+                    .accessibilityHidden(true)
+            }
+        }
+    }
+
+    nonisolated func inventoryShelfQuantity(_ quantity: Double, unit: String) -> String {
+        if unit == "each" { return inventoryShelfPieceCount(quantity) }
+        return "\(quantity.formatted(.number.precision(.fractionLength(0...6)))) \(unit)"
+    }
+
+    nonisolated func inventoryShelfPieceCount(_ quantity: Double) -> String {
+        let amount = quantity.formatted(.number.precision(.fractionLength(0...2)))
+        return quantity == 1 ? "\(amount) piece" : "\(amount) pieces"
+    }
+#endif

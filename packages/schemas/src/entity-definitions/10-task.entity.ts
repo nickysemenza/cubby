@@ -100,6 +100,25 @@ const { definition, readSchemas } = defineEntityModel({
           "Image associations are soft-deleted with the task, and each file is\n      deleted too unless something else still references it.",
       },
     }),
+    fkEdge({
+      column: "InventoryTagTask.taskId",
+      from: "row:InventoryTagTask",
+      to: "task",
+      ownership: {
+        kind: "excluded",
+        reason: "Inventory transactions own tag task transfers and undo.",
+      },
+      toEnd: {
+        role: "reference",
+        label: "stock tag task link",
+        description: "A reminder task linked to an applied stock tag.",
+        liveness: {
+          kind: "allow-target-deleted",
+          reason:
+            "Inventory readers omit deleted tasks. Hard deletion removes the task link.",
+        },
+      },
+    }),
   ],
 
   names: { singular: "Task", plural: "Tasks" },

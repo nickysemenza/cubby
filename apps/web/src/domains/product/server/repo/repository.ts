@@ -56,7 +56,17 @@ async function linkedProductIngredientIds(db: Database, shortcodes: string[]) {
  */
 export const productRepository = defineRepository("product", {
   schemas: productSchemaBindings,
-  updatePolicy: { recordFields: ["price", "fdc_id", "labelNutrition", "kind"] },
+  updatePolicy: {
+    recordFields: [
+      "price",
+      "fdc_id",
+      "labelNutrition",
+      "kind",
+      "colorFamily",
+      "secondaryColorFamily",
+      "garmentType",
+    ],
+  },
   afterColumnUpdates: async (ctx, edits) => {
     const tx = boundTransaction(ctx.db);
     if (!tx) throw new Error("Product column updates require a transaction");

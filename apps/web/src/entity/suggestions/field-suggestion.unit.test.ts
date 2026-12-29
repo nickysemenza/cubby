@@ -3,9 +3,26 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createEditorTestQueryClient } from "#web/tests/editor-metadata.fixtures.ts";
 
-import { basisValueOf, suggestionRecordFieldValue } from "./field-suggestion";
+import {
+  basisValueOf,
+  fieldSuggestionBasisFromRecord,
+  suggestionRecordFieldValue,
+} from "./field-suggestion";
+import { suggestTargetsFor } from "./suggestion-targets";
 
 const queryClient = createEditorTestQueryClient(["product"]);
+
+it("includes numeric and boolean Expense context in saved Trade requests", () => {
+  const expenseQueryClient = createEditorTestQueryClient(["expense"]);
+  const targets = suggestTargetsFor(expenseQueryClient, "expense", ["trade"]);
+  expect(
+    fieldSuggestionBasisFromRecord(expenseQueryClient, "expense", targets, {
+      cost: 0,
+      productQuantity: -0.5,
+      future: false,
+    }),
+  ).toMatchObject({ cost: "0", productQuantity: "-0.5", future: "false" });
+});
 
 it("distinguishes deferred intent-only references from loaded empty projections", () => {
   expect(

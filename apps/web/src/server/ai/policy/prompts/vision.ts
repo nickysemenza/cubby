@@ -125,6 +125,7 @@ export function descriptionRequest(imageUrl: string) {
   return {
     systemPrompts: [
       "Describe this one image accurately for a household catalog. Return only what visual evidence supports. Claims must distinguish visible labels/OCR from visual inference. Never infer material composition from appearance. Mark cutout eligibility eligible only for one clearly isolated object; labels, documents, people, room scenes, and ambiguous groups are ineligible or review.",
+      "Set garment only when one standalone garment or a distinct matching pair is clearly visible. Report its view and choose its specific type and dominant fabric color from the supplied values when apparent. A second color must cover a substantial part of the garment, as in a large stripe or print. Ignore tiny trim, hardware, branding, hangers, and the background. Use null for an unknown type or color, and mark colorUncertain if lighting, shadows, reflections, isolation, or the pattern obscure the color. Do not estimate a hex value.",
     ],
     messages: [
       {

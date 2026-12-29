@@ -3336,8 +3336,11 @@ export const splitExpense = async (
       } of preparedParts) {
         await validateExpenseInheritance(tx, {
           lineKind,
+          cost: part.cost,
+          future: original.future,
           projectId,
           productId,
+          productQuantity: part.productQuantity,
           purchaseId: chargeId,
           trade: part.trade,
         });

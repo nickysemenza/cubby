@@ -57,9 +57,10 @@ public final class HeroActionModel: Identifiable {
     /// Whether the person has set any field; server defaults and seeds do not count.
     public var hasEdits: Bool { !edited.isEmpty }
 
-    /// Fields whose `showWhen` toggle is on (or that have none).
+    /// Show a shelf picker only when the preview supplies choices.
     public var visibleFields: [HeroActionField] {
         plan.fields.filter { field in
+            if field.kind == .shelf && shelfOptions.isEmpty { return false }
             guard let gate = field.showWhen else { return true }
             return values[gate]?.boolValue == true
         }

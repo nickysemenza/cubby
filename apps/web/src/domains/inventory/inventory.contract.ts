@@ -34,6 +34,14 @@ import {
   undoProductOwnerOut,
 } from "@cubby/schemas/inventory-ownership";
 import {
+  editInventoryShelfInput,
+  editInventoryShelfOut,
+  inventoryShelfInput,
+  inventoryShelfOut,
+  undoInventoryShelfInput,
+  undoInventoryShelfOut,
+} from "@cubby/schemas/inventory-shelf";
+import {
   resolveScanStraysInput,
   resolveScanStraysOut,
   scanAtLocationInput,
@@ -47,6 +55,40 @@ const inventoryItemsRead = z.array(inventoryFieldEnvelopeSchemas.detail);
 export const inventoryContract = defineContract(
   "inventory",
   {
+    inventoryShelf: query({
+      native: { method: "inventoryShelf" },
+      exposure: "view",
+      readPolicy: "strong",
+      input: inventoryShelfInput,
+      output: inventoryShelfOut,
+      cache: {
+        tags: [
+          ["inventory"],
+          ["product"],
+          ["productCategory"],
+          ["location"],
+          ["vendor"],
+          ["image"],
+          ["task"],
+        ],
+      },
+    }),
+    editInventoryShelf: mutation({
+      native: { method: "editInventoryShelf" },
+      exposure: "view",
+      note: "Inventory views present shared-product impact and require confirmation for physical disposal.",
+      input: editInventoryShelfInput,
+      output: editInventoryShelfOut,
+      invalidates: ["inventory", "product", "task", "expense"],
+    }),
+    undoInventoryShelf: mutation({
+      native: { method: "undoInventoryShelf" },
+      exposure: "view",
+      note: "Undo an inventory shelf edit using its undo token.",
+      input: undoInventoryShelfInput,
+      output: undoInventoryShelfOut,
+      invalidates: ["inventory", "product", "task", "expense"],
+    }),
     receiveExpense: mutation({
       native: { method: "receiveExpense" },
       description:

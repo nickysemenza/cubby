@@ -1,13 +1,17 @@
 import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { rawProductCategoryOut } from "@cubby/schemas/product-category-raw-read";
-import { testShortcode } from "@cubby/schemas/testing";
+import { testEntityId, testShortcode } from "@cubby/schemas/testing";
 import { eq, inArray, sql } from "drizzle-orm";
-import { taxonomyShortcode } from "tooling/test/product-category-fixtures";
+import {
+  taxonomyId,
+  taxonomyShortcode,
+} from "tooling/test/product-category-fixtures";
 import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { createExpense } from "~/domains/expense/server/repo/crud";
+import { effectiveInventoryTagPresets } from "~/domains/inventory/server/repo/tag-presets";
 import { createProductCategoryOptionsReader } from "~/server/ai/fields/registry";
 import { holdFieldsValues } from "~/server/ai/fields/repo/field-decisions";
 import { getDb } from "~/server/db/helpers/core";
@@ -38,6 +42,123 @@ import {
 const ctx = withTestDb();
 
 describe("product category hierarchy", () => {
+  it("persists stock tag decisions and resolves suggestions per descendant", async () => {
+    const apparel = taxonomyShortcode("apparel");
+    await updateProductCategory(
+      ctx.db,
+      apparel,
+      { inventoryTagPresets: ["Seasonal care", "For donation"] },
+      ctx.actor,
+    );
+    const createCategory = (
+      name: string,
+      parentId: ProductCategoryShortcode,
+      inventoryTagPresets: string[],
+      hiddenInventoryTagPresets: string[],
+    ) =>
+      createProductCategory(
+        ctx.db,
+        {
+          spendingCategoryId: null,
+          spendingCategoryMode: "inherit",
+          name,
+          aliases: [],
+          description: null,
+          parentId,
+          sortOrder: 0,
+          feature: null,
+          inventoryTagPresets,
+          hiddenInventoryTagPresets,
+        },
+        ctx.actor,
+      );
+    const group = await createCategory(
+      "Synthetic stock tag group",
+      apparel,
+      [" Check   seams ", "Check seams"],
+      ["Needs tailoring", "Seasonal care"],
+    );
+    const leaf = await createCategory(
+      "Synthetic stock tag leaf",
+      group.output.id,
+      ["Needs tailoring", "For donation"],
+      [" For  donation "],
+    );
+    expect(await readProductCategory(ctx.db, group.output.id)).toMatchObject({
+      inventoryTagPresets: ["Check seams"],
+      hiddenInventoryTagPresets: ["Needs tailoring", "Seasonal care"],
+    });
+
+    const apparelId = taxonomyId("apparel");
+    const booksId = taxonomyId("books");
+    const toolsId = taxonomyId("tools");
+    const missingId = testEntityId(
+      "productCategory",
+      "00000000-0000-4000-8000-000000000099",
+    );
+    const presets = await effectiveInventoryTagPresets(ctx.db, [
+      apparelId,
+      group.entityId,
+      leaf.entityId,
+      booksId,
+      toolsId,
+      missingId,
+    ]);
+    expect(presets.get(apparelId)).toEqual({
+      tagPresets: [
+        "Seasonal care",
+        "For donation",
+        "Needs tailoring",
+        "Needs cleaning",
+        "To discard",
+      ],
+      hiddenTagPresets: [],
+    });
+    expect(presets.get(group.entityId)).toEqual({
+      tagPresets: [
+        "Check seams",
+        "For donation",
+        "Needs cleaning",
+        "To discard",
+      ],
+      hiddenTagPresets: ["Needs tailoring", "Seasonal care"],
+    });
+    expect(presets.get(leaf.entityId)).toEqual({
+      tagPresets: [
+        "Needs tailoring",
+        "Check seams",
+        "Needs cleaning",
+        "To discard",
+      ],
+      hiddenTagPresets: ["For donation", "Seasonal care"],
+    });
+    expect(presets.get(booksId)).toEqual({
+      tagPresets: ["To read", "To lend", "To discard"],
+      hiddenTagPresets: [],
+    });
+    expect(presets.get(toolsId)).toEqual({
+      tagPresets: ["Needs repair", "To discard"],
+      hiddenTagPresets: [],
+    });
+    expect(presets.has(missingId)).toBe(false);
+
+    await updateProductCategory(
+      ctx.db,
+      leaf.output.id,
+      { inventoryTagPresets: [], hiddenInventoryTagPresets: [] },
+      ctx.actor,
+    );
+    expect(await readProductCategory(ctx.db, leaf.output.id)).toMatchObject({
+      inventoryTagPresets: [],
+      hiddenInventoryTagPresets: [],
+    });
+    expect(
+      (await effectiveInventoryTagPresets(ctx.db, [leaf.entityId])).get(
+        leaf.entityId,
+      ),
+    ).toEqual(presets.get(group.entityId));
+  });
+
   it("counts live products across a subtree and reports the inherited feature", async () => {
     const group = await createProductCategory(
       ctx.db,

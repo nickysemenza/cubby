@@ -1,6 +1,7 @@
 import { GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { EditInventoryShelfInput } from "@cubby/schemas/inventory-shelf";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
@@ -9,8 +10,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createPlanting } from "~/domains/garden/server/repo/garden";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
-import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import {
+  createInventoryEntry,
+  insertInventoryEntry,
+} from "~/domains/inventory/server/repo/crud";
+import {
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
+import { editInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-write";
+import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import { loadEffectiveInventoryOwnershipById } from "~/domains/inventory/server/repo/ownership";
 import { createLocation } from "~/domains/location/server/repo/crud";
+import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import {
   mergeProducts,
   previewMergeProducts,
@@ -22,17 +35,21 @@ import {
 } from "~/domains/product/server/repo/product-components";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityAttachment,
   entityExternalId,
   inventoryEntry,
+  inventoryStockCare,
+  inventoryTagTask,
   planting,
   product,
   productUnitMappings,
+  task,
 } from "~/server/db/schema";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -515,6 +532,177 @@ describe("mergeProducts", () => {
         .limit(1)
     )[0];
 
+  const garmentFacts = {
+    garmentType: "T-shirt",
+    colorFamily: "Blue",
+    secondaryColorFamily: "White",
+  } as const;
+  const blueShade = "#4779AB";
+
+  const garmentCases: Array<{
+    scenario: string;
+    keeperFacts: Partial<ProductRepoCreateInput>;
+    keeperShade?: string;
+    donorFacts: Partial<ProductRepoCreateInput>;
+    donorShade: string;
+    clear?: {
+      garmentType?: null;
+      colorFamily?: null;
+      secondaryColorFamily?: null;
+    };
+    expected: Pick<
+      typeof product.$inferSelect,
+      "garmentType" | "colorFamily" | "secondaryColorFamily" | "colorSwatchHex"
+    >;
+  }> = [
+    {
+      scenario: "compatible donor",
+      keeperFacts: {},
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: blueShade },
+    },
+    {
+      scenario: "swapped families",
+      keeperFacts: { colorFamily: "Blue" },
+      donorFacts: {
+        ...garmentFacts,
+        colorFamily: "White",
+        secondaryColorFamily: "Blue",
+      },
+      donorShade: "#FFFFFF",
+      expected: {
+        ...garmentFacts,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+    {
+      scenario: "conflicting secondary family",
+      keeperFacts: { colorFamily: "Blue", secondaryColorFamily: "White" },
+      donorFacts: { ...garmentFacts, secondaryColorFamily: "Green" },
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "shade that disagrees with its family",
+      keeperFacts: {},
+      donorFacts: garmentFacts,
+      donorShade: "#FFFFFF",
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "stale keeper shade",
+      keeperFacts: garmentFacts,
+      keeperShade: "#FFFFFF",
+      donorFacts: garmentFacts,
+      donorShade: "#FFFFFF",
+      expected: { ...garmentFacts, colorSwatchHex: null },
+    },
+    {
+      scenario: "valid keeper shade",
+      keeperFacts: garmentFacts,
+      keeperShade: "#386DA2",
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      expected: { ...garmentFacts, colorSwatchHex: "#386DA2" },
+    },
+    {
+      scenario: "explicit None",
+      keeperFacts: garmentFacts,
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      clear: {
+        garmentType: null,
+        colorFamily: null,
+        secondaryColorFamily: null,
+      },
+      expected: {
+        garmentType: null,
+        colorFamily: null,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+    {
+      scenario: "explicit None for secondary only",
+      keeperFacts: garmentFacts,
+      donorFacts: garmentFacts,
+      donorShade: blueShade,
+      clear: { secondaryColorFamily: null },
+      expected: {
+        ...garmentFacts,
+        secondaryColorFamily: null,
+        colorSwatchHex: null,
+      },
+    },
+  ];
+
+  it.each(garmentCases)(
+    "previews and merges garment facts for $scenario",
+    async ({
+      keeperFacts,
+      keeperShade,
+      donorFacts,
+      donorShade,
+      clear,
+      expected,
+    }) => {
+      const keeper = await seedProduct("Synthetic garment keeper", keeperFacts);
+      const donor = await seedProduct("Synthetic garment donor", donorFacts);
+      // The derived shade is read-only at the product write boundary.
+      if (keeperShade) {
+        await getDb(ctx.db)
+          .update(product)
+          .set({ colorSwatchHex: keeperShade })
+          .where(eq(product.id, keeper.id));
+      }
+      await getDb(ctx.db)
+        .update(product)
+        .set({ colorSwatchHex: donorShade })
+        .where(eq(product.id, donor.id));
+      if (clear) {
+        await executeEntity(kernelCtx(ctx), {
+          action: "update",
+          entity: "product",
+          id: keeper.shortcode,
+          data: clear,
+        });
+      }
+
+      const preview = await previewProductMergeDecisions(ctx.db, {
+        keepId: keeper.id,
+        mergeId: donor.id,
+      });
+      expect(
+        Object.fromEntries(
+          preview.decisions.map(({ field, result }) => [field, result]),
+        ),
+      ).toMatchObject({
+        "Garment type": expected.garmentType ?? "—",
+        "Color family": expected.colorFamily ?? "—",
+        "Secondary color family": expected.secondaryColorFamily ?? "—",
+        "Photo shade": expected.colorSwatchHex ?? "—",
+      });
+
+      await mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [donor.shortcode] },
+        TEST_ACTOR,
+      );
+      const [survivor] = await getDb(ctx.db)
+        .select({
+          garmentType: product.garmentType,
+          colorFamily: product.colorFamily,
+          secondaryColorFamily: product.secondaryColorFamily,
+          colorSwatchHex: product.colorSwatchHex,
+        })
+        .from(product)
+        .where(eq(product.id, keeper.id));
+      expect(survivor).toEqual(expected);
+    },
+  );
+
   it.each(["update", "bulkUpdate"] as const)(
     "leaves apparel facts a member emptied through %s empty after a merge",
     async (action) => {
@@ -940,6 +1128,193 @@ describe("mergeProducts", () => {
     expect(await liveEntries(loser.id)).toHaveLength(0);
   });
 
+  it("transfers a folded stock reminder and detaches it when the survivor loses its tag", async () => {
+    const shelf = await seedLocation("Synthetic equipment shelf");
+    const keeper = await seedProduct("Synthetic pump");
+    const loser = await seedProduct("Synthetic compressor");
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic stock owner",
+      kind: "member",
+      userId: TEST_ACTOR.userId,
+    });
+    const stock = (productId: ProductId) =>
+      insertInventoryEntry(
+        ctx.db,
+        {
+          productId,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: owner.id,
+        },
+        TEST_ACTOR,
+      );
+    const target = await stock(keeper.id);
+    const source = await stock(loser.id);
+    const edit = async (
+      entry: typeof source,
+      change: EditInventoryShelfInput["change"],
+    ) => {
+      const version = (
+        await loadInventoryShelfVersions(ctx.db, [entry.id])
+      ).get(entry.id);
+      if (!version) throw new Error("Missing synthetic stock version");
+      return editInventoryShelf(ctx.db, TEST_ACTOR, {
+        inventoryId: parseShortcodeFor("inventory", entry.shortcode),
+        version,
+        requestId: crypto.randomUUID(),
+        change,
+      });
+    };
+    const tag = "Needs service";
+    await edit(source, {
+      kind: "tags",
+      groups: [{ tags: [tag], quantity: 1 }],
+    });
+    await edit(source, { kind: "reminder", tag, dueDate: "2030-01-02" });
+    const original = (await loadInventoryShelfCare(ctx.db, [source.id])).get(
+      source.id,
+    );
+    const [reminder] = original?.reminders ?? [];
+    if (!original || !reminder) throw new Error("Missing synthetic reminder");
+
+    await expect(
+      mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
+        TEST_ACTOR,
+      ),
+    ).resolves.toMatchObject({ inventoryMerged: 1 });
+    const care = await loadInventoryShelfCare(ctx.db, [source.id, target.id]);
+    expect(care.get(target.id)).toEqual(original);
+    expect(care.get(source.id)).toEqual({ ...original, reminders: [] });
+    const archivedLinks = await getDb(ctx.db)
+      .select({ taskId: inventoryTagTask.taskId })
+      .from(inventoryTagTask)
+      .where(eq(inventoryTagTask.inventoryEntryId, source.id));
+    expect(archivedLinks).toEqual([]);
+
+    await edit(target, { kind: "tags", groups: [] });
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [target.id])).get(target.id),
+    ).toBeUndefined();
+    const [cleared] = await getDb(ctx.db)
+      .select({
+        deletedAt: task.deletedAt,
+        status: task.status,
+        dueDate: task.dueDate,
+      })
+      .from(task)
+      .where(eq(task.shortcode, reminder.id));
+    expect(cleared).toEqual({
+      deletedAt: null,
+      status: "not_started",
+      dueDate: reminder.dueDate,
+    });
+  });
+
+  it("holds a fold with legacy private care even when both entries inherit the same owner", async () => {
+    const shelf = await seedLocation("Synthetic shared shelf");
+    const keeper = await seedProduct("Synthetic jacket model");
+    const loser = await seedProduct("Synthetic coat model");
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic common owner",
+      kind: "member",
+    });
+    for (const item of [keeper, loser]) {
+      await createRepoEntity(ctx, "expense", {
+        name: "Synthetic garment acquisition",
+        date: "2026-01-10",
+        trade: "other",
+        cost: 5,
+        productId: item.shortcode,
+        productQuantity: 1,
+        beneficiaries: [
+          {
+            partyId: parseShortcodeFor("ledgerParty", owner.shortcode),
+            weight: 1,
+          },
+        ],
+      });
+      await insertInventoryEntry(
+        ctx.db,
+        {
+          productId: item.id,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+        },
+        TEST_ACTOR,
+      );
+    }
+    const [target] = await liveEntries(keeper.id);
+    const [source] = await liveEntries(loser.id);
+    if (!source || !target) throw new Error("Missing synthetic stock");
+    for (const row of [source, target]) {
+      expect(
+        await loadEffectiveInventoryOwnershipById(ctx.db, row.id),
+      ).toMatchObject({
+        mode: "inherit",
+        effectiveOwner: { id: owner.shortcode },
+      });
+    }
+    const dueDate = "2030-01-02";
+    const reminder = await insertFieldsFixture(ctx.db, "task", {
+      name: "Alter synthetic coat",
+      trade: "crafts",
+      dueDate,
+    });
+    const tag = "Needs tailoring";
+    const care = {
+      notes: "Synthetic private notes",
+      groups: [{ tags: [tag], quantity: 1 }],
+      reminders: [
+        {
+          id: parseShortcodeFor("task", reminder.shortcode),
+          tag,
+          dueDate,
+          done: false,
+        },
+      ],
+    };
+    // Model persisted stock from before the explicit ownership requirement.
+    await getDb(ctx.db).insert(inventoryStockCare).values({
+      inventoryEntryId: source.id,
+      groups: care.groups,
+      notes: care.notes,
+    });
+    await getDb(ctx.db).insert(inventoryTagTask).values({
+      inventoryEntryId: source.id,
+      tag,
+      taskId: reminder.id,
+    });
+
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: [loser.id],
+    });
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "block-inventory-shelf-care-conflict",
+        }),
+      ]),
+    );
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [loser.shortcode],
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(/Confirm ownership on stock/);
+    expect(await liveEntries(loser.id)).toEqual([source]);
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [source.id])).get(source.id),
+    ).toEqual(care);
+  });
+
   // Two losers on ONE shelf. Folding per-row reads the unmutated target each
   // pass, so the second write overwrites the first: 2 + 3 + 4 persists as 6 and
   // a quantity vanishes inside a destructive operation. `planSlotCollisions`
@@ -993,6 +1368,179 @@ describe("mergeProducts", () => {
       .where(eq(product.id, loser.id))
       .limit(1);
     expect(survivor?.deletedAt).toBeNull();
+  });
+
+  it("persists the same measured quantity for the stock and its tags when folding multiple rows", async () => {
+    const shelf = await seedLocation("Synthetic clay shelf");
+    const products = await Promise.all(
+      [1, 2, 3].map((number) => seedProduct(`Synthetic clay ${number}`)),
+    );
+    const tags = ["Keep covered"];
+    const rows = await Promise.all(
+      products.map(async ({ id }, index) => {
+        const value = [0.1, 0.2, 0.3][index]!;
+        return withTransactionDatabase(ctx.db, async (db) => {
+          const row = await insertInventoryEntry(
+            db,
+            {
+              productId: id,
+              locationId: shelf,
+              amount: { value, unit: "kg" },
+            },
+            TEST_ACTOR,
+          );
+          await saveInventoryShelfCare(db, row.id, {
+            ...emptyInventoryShelfCare,
+            groups: [{ tags, quantity: value }],
+          });
+          return row;
+        });
+      }),
+    );
+    const [keeper, ...losers] = products;
+    if (!keeper) throw new Error("Expected a synthetic keeper");
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: losers.map(({ id }) => id),
+    });
+    expect(preview.blockers).toEqual([]);
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: losers.map(({ shortcode }) => shortcode),
+        },
+        TEST_ACTOR,
+      ),
+    ).resolves.toMatchObject({ inventoryMerged: 2 });
+    const [survivor] = await liveEntries(keeper.id);
+    if (!survivor) throw new Error("Expected surviving measured stock");
+    expect(survivor.id).toBe(rows[0]?.id);
+    expect(survivor.amountValue).toBe(0.6);
+    const care = (await loadInventoryShelfCare(ctx.db, [survivor.id])).get(
+      survivor.id,
+    );
+    expect(care?.groups).toEqual([{ tags, quantity: survivor.amountValue }]);
+  });
+
+  it.each([
+    [0.7, 0.8],
+    [0.2, 0.3],
+  ])(
+    "can discard the entire measured stock after merging 0.1 kg with %s kg",
+    async (donorAmount, combined) => {
+      const shelf = await seedLocation("Synthetic clay shelf");
+      const keeper = await seedProduct("Synthetic clay A");
+      const donor = await seedProduct("Synthetic clay B");
+      const tags = ["Keep covered"];
+      for (const [productId, value] of [
+        [keeper.id, 0.1],
+        [donor.id, donorAmount],
+      ] as const) {
+        const row = await insertInventoryEntry(
+          ctx.db,
+          {
+            productId,
+            locationId: shelf,
+            amount: { value, unit: "kg" },
+          },
+          TEST_ACTOR,
+        );
+        await saveInventoryShelfCare(ctx.db, row.id, {
+          ...emptyInventoryShelfCare,
+          groups: [{ tags, quantity: value }],
+        });
+      }
+      await mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [donor.shortcode],
+        },
+        TEST_ACTOR,
+      );
+      const [survivor] = await liveEntries(keeper.id);
+      if (!survivor) throw new Error("Expected measured stock after the fold");
+      expect(survivor.amountValue).toBe(combined);
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [survivor.id])).get(survivor.id)
+          ?.groups,
+      ).toEqual([{ tags, quantity: combined }]);
+      const { items } = await discardFromInventoryEntries(
+        ctx.db,
+        {
+          date: "2026-01-02",
+          reason: null,
+          items: [{ inventoryEntryId: survivor.id, quantity: combined }],
+        },
+        TEST_ACTOR,
+      );
+      expect(items[0]?.inventory).toMatchObject({
+        removed: true,
+        remainingValue: null,
+      });
+      expect(await liveEntries(keeper.id)).toEqual([]);
+    },
+  );
+
+  it("previews and refuses an inventory fold over an archived task link", async () => {
+    const shelf = await seedLocation("Synthetic workshop shelf");
+    const keeper = await seedProduct("Synthetic saw A");
+    const donor = await seedProduct("Synthetic saw B");
+    const stock = (productId: ProductId) =>
+      insertInventoryEntry(
+        ctx.db,
+        {
+          productId,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: null,
+        },
+        TEST_ACTOR,
+      );
+    await stock(keeper.id);
+    const source = await stock(donor.id);
+    const tag = "Needs sharpening";
+    await saveInventoryShelfCare(ctx.db, source.id, {
+      ...emptyInventoryShelfCare,
+      groups: [{ tags: [tag], quantity: 1 }],
+    });
+    const archived = await insertFieldsFixture(ctx.db, "task", {
+      name: "Synthetic archived reminder",
+      trade: "crafts",
+      deletedAt: new Date(),
+    });
+    await getDb(ctx.db).insert(inventoryTagTask).values({
+      inventoryEntryId: source.id,
+      tag,
+      taskId: archived.id,
+    });
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: [donor.id],
+    });
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "block-inventory-shelf-care-conflict",
+        }),
+      ]),
+    );
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [donor.shortcode],
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(/restore the task before moving its link/);
+    expect(await liveEntries(donor.id)).toEqual([
+      expect.objectContaining({ id: source.id, amountValue: 1 }),
+    ]);
   });
 
   /**

@@ -3,6 +3,7 @@ import { computedFieldEnvelope, fieldEnvelope } from "./field-envelope";
 
 import { recordEmojiField } from "./emoji";
 import { productCategoryShortcode } from "./identifier-fields";
+import { inventoryTag } from "./inventory-tags";
 
 /**
  * A behavior namespace, not a second classification system. Descendants inherit
@@ -32,6 +33,10 @@ export const PRODUCT_CATEGORY_MAX_DEPTH = 3;
 
 export const productCategoryFeature = z.enum(productCategoryFeatureValues);
 export type ProductCategoryFeature = z.infer<typeof productCategoryFeature>;
+
+export const inventoryTagPresetList = z
+  .array(inventoryTag)
+  .overwrite((tags) => [...new Set(tags)]);
 
 /** Service charges buy access or usage; their quantities never accumulate stock. */
 export const SERVICE_PRODUCT_FEATURES: readonly ProductCategoryFeature[] = [

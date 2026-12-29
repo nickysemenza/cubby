@@ -4,7 +4,10 @@ import { type ReactNode, useMemo } from "react";
 
 import { fieldSuggestionBasisFromRecord } from "~/entity/suggestions/field-suggestion";
 import { FieldSuggestionProvider } from "~/entity/suggestions/field-suggestion-provider";
-import { suggestTargetsFor } from "~/entity/suggestions/suggestion-targets";
+import {
+  suggestionContextKeys,
+  suggestTargetsFor,
+} from "~/entity/suggestions/suggestion-targets";
 
 import type { EntityEditRecord } from "./types";
 
@@ -22,15 +25,16 @@ export function staticSuggestionBasisFor(
 ): Readonly<Record<string, string | null>> | undefined {
   if (!record) return undefined;
   const targets = suggestTargetsFor(queryClient, entity, intentFields);
-  const outside = targets.basisKeys.filter(
+  const outside = suggestionContextKeys(entity, targets).filter(
     (key) => !intentFields.includes(key),
   );
   if (outside.length === 0) return undefined;
   return fieldSuggestionBasisFromRecord(
     queryClient,
     entity,
-    { targets: targets.targets, basisKeys: outside },
+    targets,
     record,
+    outside,
   );
 }
 

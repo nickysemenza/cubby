@@ -40,6 +40,11 @@ import {
   inventoryInsights,
   inventoryLocationCategoryMatrix,
 } from "~/domains/inventory/server/repo/insights";
+import { readInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-read";
+import {
+  editInventoryShelf,
+  undoInventoryShelf,
+} from "~/domains/inventory/server/repo/inventory-shelf-write";
 import {
   setInventoryOwnership,
   confirmInventoryOwnership,
@@ -242,7 +247,6 @@ export async function bulkDiscardInventoryWorkflow(
           ),
           quantity: item.quantity,
         })),
-        trade: input.trade,
         date: input.date,
         reason: input.reason,
       },
@@ -517,6 +521,12 @@ export async function receiveExpenseInventoryWorkflow(
 }
 
 export const inventoryHandlers = implementOperationDomain(inventoryContract, {
+  inventoryShelf: (context, input) =>
+    readInventoryShelf(context.db, context.actorContext, input),
+  editInventoryShelf: (context, input) =>
+    editInventoryShelf(context.db, context.actorContext, input),
+  undoInventoryShelf: (context, input) =>
+    undoInventoryShelf(context.db, context.actorContext, input),
   receiveExpense: async (context, input) => {
     const result = await receiveExpenseInventoryWorkflow(
       context.db,

@@ -49,7 +49,12 @@ import {
   stockOnly,
 } from "~/server/db/computed/inventory-placement";
 import { declaredStoredSourceSql } from "~/server/db/derived-source-sql";
-import { getDb, unwrapDb, withTransaction } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  unwrapDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { updateLiveAndReturn } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam } from "~/server/db/helpers/query";
@@ -62,6 +67,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   inventoryEntry,
@@ -86,9 +92,17 @@ import {
 } from "~/server/generic/derived/repo/read";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
+import { enterRemovalGate } from "~/server/generic/removal/repo/kernel-writes";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import { assertLiveTargets, inventoryAuditRow } from "./helpers";
+import {
+  assertNoInventoryShelfRemindersForDeletion,
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+  inventoryShelfCareAfterRecount,
+} from "./inventory-shelf-care";
 import {
   inventoryDetailProduct,
   inventoryEntryOwnershipFields,
@@ -102,7 +116,10 @@ import {
   inventoryOwnerFilterSql,
   loadStoredInventoryOwnershipTraces,
 } from "./ownership";
-import { applyInventoryOwnershipInTransaction } from "./ownership-mutations";
+import {
+  applyInventoryOwnershipInTransaction,
+  assertInventoryShelfOwnerUnchanged,
+} from "./ownership-mutations";
 
 export const checkUniqueProductDuplicate = async (
   db: Database,
@@ -584,118 +601,163 @@ export const updateInventoryEntry = defineMutationWriter({
     data: UpdateInventoryEntryData,
     actor: ActorContext,
   ) => {
-    // Guard against re-pointing the entry at a soft-deleted product/location.
-    await assertLiveTargets(db, {
-      productId: data.productId,
-      locationId: data.locationId,
-    });
+    const ownershipOnly = isOwnershipOnlyUpdate(data);
+    const writesOwnership =
+      data.ownershipMode !== undefined || data.ownerLedgerPartyId !== undefined;
+    const receipt = await withTransaction(db, async (tx) => {
+      if (writesOwnership || data.productId !== undefined)
+        await acquireMoneyLock(tx);
+      if (writesOwnership) await enterRemovalGate(tx);
+      const txDb = databaseForTransaction(tx);
+      // Guard against re-pointing the entry at a soft-deleted product/location.
+      await assertLiveTargets(tx, {
+        productId: data.productId,
+        locationId: data.locationId,
+      });
 
-    const [before] = await getDb(db)
-      .select()
-      .from(inventoryEntry)
-      .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
-      .limit(1);
+      const [before] = await tx
+        .select()
+        .from(inventoryEntry)
+        .where(and(eq(inventoryEntry.id, id), notDeleted(inventoryEntry)))
+        .limit(1)
+        .for("update");
 
-    if (!before) {
-      throw createAppError(
-        "INVENTORY_NOT_FOUND",
-        `Inventory entry ${id} not found`,
-      );
-    }
-    const rawOwnership = resolveUpdatedOwnership(before, data);
-    await validateRawOwnership(db, rawOwnership);
+      if (!before) {
+        throw createAppError(
+          "INVENTORY_NOT_FOUND",
+          `Inventory entry ${id} not found`,
+        );
+      }
+      const rawOwnership = resolveUpdatedOwnership(before, data);
+      await validateRawOwnership(txDb, rawOwnership);
 
-    // An ownership-only patch (the shared Confirm / Use inherited / None
-    // actions) folds into an existing entry with that ownership instead of
-    // refusing the occupied slot, exactly as `setOwnership` does.
-    if (isOwnershipOnlyUpdate(data)) {
-      const [survivor] = await withTransaction(db, (tx) =>
-        applyInventoryOwnershipInTransaction(
+      // An ownership-only patch (the shared Confirm / Use inherited / None
+      // actions) folds into an existing entry with that ownership instead of
+      // refusing the occupied slot, exactly as `setOwnership` does.
+      if (ownershipOnly) {
+        const [survivor] = await applyInventoryOwnershipInTransaction(
           tx,
           id,
           rawOwnership,
           undefined,
           actor,
-        ),
-      );
-      if (!survivor)
-        throw createAppError(
-          "INVENTORY_NOT_FOUND",
-          `Inventory entry ${id} not found after update`,
         );
-      return readOutput({ entityId: survivor });
-    }
+        if (!survivor)
+          throw createAppError(
+            "INVENTORY_NOT_FOUND",
+            `Inventory entry ${id} not found after update`,
+          );
+        return { entityId: survivor };
+      }
 
-    // Pre-check the slot rather than letting the partial unique index raise a
-    // raw 23505 — nothing maps that to an AppError, so it would surface as an
-    // untranslated Postgres error. Same reasoning as the charge pre-check in
-    // `purchase.ts`.
-    //
-    // The slot is `(productId, locationId, placement)`, so ANY of the three can
-    // collide: re-pointing an entry at a product/location that already has one,
-    // or — newly reachable since placement joined the key — marking a stock row
-    // installed when an installed row of that product already sits in that room.
-    // That pair is legitimate, which is exactly why the key allows it, so this is
-    // reachable by design rather than a corrupt state.
-    if (changesInventorySlot(data)) {
-      await assertInventorySlotAvailable(
-        db,
-        {
+      // Pre-check the slot rather than letting the partial unique index raise a
+      // raw 23505 — nothing maps that to an AppError, so it would surface as an
+      // untranslated Postgres error. Same reasoning as the charge pre-check in
+      // `purchase.ts`.
+      //
+      // The slot is `(productId, locationId, placement)`, so ANY of the three can
+      // collide: re-pointing an entry at a product/location that already has one,
+      // or — newly reachable since placement joined the key — marking a stock row
+      // installed when an installed row of that product already sits in that room.
+      // That pair is legitimate, which is exactly why the key allows it, so this is
+      // reachable by design rather than a corrupt state.
+      if (changesInventorySlot(data)) {
+        await assertInventorySlotAvailable(
+          txDb,
+          {
+            productId: data.productId ?? before.productId,
+            locationId: data.locationId ?? before.locationId,
+            placement: data.placement ?? before.placement,
+            ownership: rawOwnership,
+            excludeId: id,
+          },
+          "Merge them by moving one onto the other instead.",
+        );
+      }
+
+      const changesProduct =
+        data.productId !== undefined && data.productId !== before.productId;
+      const changesPlacement =
+        data.placement !== undefined && data.placement !== before.placement;
+      if (changesProduct || changesPlacement) {
+        await assertNoInventoryShelfRemindersForDeletion(
+          tx,
+          { kind: "inventory", ids: [id] },
+          "changing the product or stock placement",
+        );
+      }
+      if (
+        changesProduct ||
+        rawOwnership.ownershipMode !== before.ownershipMode ||
+        rawOwnership.ownerLedgerPartyId !== before.ownerLedgerPartyId
+      ) {
+        await assertInventoryShelfOwnerUnchanged(tx, before, {
+          ...before,
+          ...rawOwnership,
           productId: data.productId ?? before.productId,
-          locationId: data.locationId ?? before.locationId,
-          placement: data.placement ?? before.placement,
-          ownership: rawOwnership,
-          excludeId: id,
-        },
-        "Merge them by moving one onto the other instead.",
+        });
+      }
+      const care =
+        data.amount === undefined
+          ? undefined
+          : (await loadInventoryShelfCare(tx, [id])).get(id);
+      const nextCare =
+        data.amount === undefined
+          ? care
+          : inventoryShelfCareAfterRecount(
+              care,
+              parseInventoryAmount(before),
+              data.amount,
+            );
+      const amountColumns =
+        data.amount === undefined ? undefined : amountToColumns(data.amount);
+      const updateValues = buildPartialUpdateValues({
+        amountValue: amountColumns?.amountValue,
+        amountUnit: amountColumns?.amountUnit,
+        productId: data.productId,
+        locationId: data.locationId,
+        // Flipping placement is how something becomes (or stops being) a fixture.
+        // It does NOT move the row — the dimmer stays in the kitchen, it just stops
+        // being counted, audited, and browsed.
+        placement: data.placement,
+        sourceExpenseId: data.sourceExpenseId,
+        sourcePurchaseId: data.sourcePurchaseId,
+        // Either ownership field writes both, so an owner picked alongside other
+        // edits still implies explicit (and a cleared one, inherit).
+        ...(writesOwnership ? rawOwnership : {}),
+      });
+
+      const updated = await updateLiveAndReturn(
+        tx,
+        inventoryEntry,
+        updateValues,
+        id,
       );
-    }
 
-    const amountColumns =
-      data.amount === undefined ? undefined : amountToColumns(data.amount);
-    const updateValues = buildPartialUpdateValues({
-      amountValue: amountColumns?.amountValue,
-      amountUnit: amountColumns?.amountUnit,
-      productId: data.productId,
-      locationId: data.locationId,
-      // Flipping placement is how something becomes (or stops being) a fixture.
-      // It does NOT move the row — the dimmer stays in the kitchen, it just stops
-      // being counted, audited, and browsed.
-      placement: data.placement,
-      sourceExpenseId: data.sourceExpenseId,
-      sourcePurchaseId: data.sourcePurchaseId,
-      // Either ownership field writes both, so an owner picked alongside other
-      // edits still implies explicit (and a cleared one, inherit).
-      ...(data.ownershipMode !== undefined ||
-      data.ownerLedgerPartyId !== undefined
-        ? rawOwnership
-        : {}),
-    });
-
-    const updated = await updateLiveAndReturn(
-      db,
-      inventoryEntry,
-      updateValues,
-      id,
-    );
-
-    if (before) {
+      if (nextCare !== care) {
+        await saveInventoryShelfCare(
+          tx,
+          id,
+          nextCare ?? emptyInventoryShelfCare,
+        );
+      }
       const changes = computeChanges(
         inventoryAuditRow(before),
         inventoryAuditRow(updated),
         [...entityFieldModels.inventory.audit],
       );
       if (changes) {
-        await logAuditEntry(db, actor, {
+        await logAuditEntry(tx, actor, {
           entityKind: "inventory",
           entityId: id,
           action: "update",
           changes,
         });
       }
-    }
 
-    return readOutput({ entityId: updated.id, shortcode: updated.shortcode });
+      return { entityId: updated.id, shortcode: updated.shortcode };
+    });
+    return readOutput(receipt);
   },
 });
 
@@ -853,4 +915,9 @@ export const deleteInventoryEntries = (
     entity: "inventory",
     ids,
     actor,
+    beforeDelete: (tx, ids) =>
+      assertNoInventoryShelfRemindersForDeletion(tx, {
+        kind: "inventory",
+        ids,
+      }),
   });

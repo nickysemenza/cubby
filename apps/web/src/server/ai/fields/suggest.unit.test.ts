@@ -33,6 +33,10 @@ import * as usageModule from "~/server/ai/usage";
 import * as cfEnv from "~/server/cf-env";
 import type { Database } from "~/server/db";
 
+import {
+  draftSuggestionResolvers,
+  resolveFieldSuggestionDraft,
+} from "./draft-policy";
 import type {
   ArrayPruneSuggestSpec,
   FieldSuggestSpec,
@@ -1271,6 +1275,90 @@ describe("suggestFields", () => {
       result: { kind: "live", decision: { provenance: { kind: "allocated" } } },
     });
     expect(decisionPort).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      basisMode: "suggested",
+      future: "false",
+      cost: "0.00",
+      quantity: "-0.5",
+      eligible: false,
+    },
+    {
+      basisMode: "provided",
+      future: "false",
+      cost: "0",
+      quantity: "-1",
+      eligible: false,
+    },
+    {
+      basisMode: "suggested",
+      future: "true",
+      cost: "0",
+      quantity: "-1",
+      eligible: true,
+    },
+    {
+      basisMode: "suggested",
+      future: "false",
+      cost: "0",
+      quantity: "1",
+      eligible: true,
+    },
+    {
+      basisMode: "suggested",
+      future: "false",
+      cost: null,
+      quantity: "-1",
+      eligible: true,
+    },
+  ] as const)(
+    "sets trade eligibility to $eligible in $basisMode mode with future=$future, cost=$cost and quantity=$quantity",
+    async ({ basisMode, future, cost, quantity, eligible }) => {
+      const decisionPort = decisionPortPicking("electrical:");
+      const result = await suggestFields(
+        fakeDb,
+        { runId: fixtureRunId },
+        {
+          basisMode,
+          entity: "expense",
+          targets: ["trade"],
+          basis: {
+            name: "Discard damaged cable",
+            lineKind: "auto",
+            productId: testShortcode("product", "discarded-cable"),
+            cost,
+            productQuantity: quantity,
+            future,
+          },
+        },
+        { decisionPort, resolveLabels: async () => new Map() },
+      );
+
+      expect(result.eligibleTargets).toEqual(eligible ? ["trade"] : []);
+      expect(decisionPort).toHaveBeenCalledTimes(eligible ? 1 : 0);
+      expect(result.suggestions.trade !== undefined).toBe(eligible);
+    },
+  );
+
+  it("passes typed Expense context to draft inheritance", async () => {
+    const resolveExpense = vi
+      .spyOn(draftSuggestionResolvers, "resolveExpense")
+      .mockResolvedValue({});
+    try {
+      await resolveFieldSuggestionDraft(fakeDb, {
+        entity: "expense",
+        draft: { cost: "0", productQuantity: "-0.5", future: "false" },
+      });
+      expect(resolveExpense).toHaveBeenCalledWith(fakeDb, {
+        cost: 0,
+        productQuantity: -0.5,
+        future: false,
+      });
+    } finally {
+      resolveExpense.mockRestore();
+    }
   });
 
   it("does not invent an empty allocation outcome before draft shares are evaluated", async () => {

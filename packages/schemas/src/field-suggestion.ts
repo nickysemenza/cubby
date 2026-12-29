@@ -8,7 +8,16 @@ import {
 } from "./field-envelope";
 
 const INHERITANCE_CONTEXT_KEYS = {
-  expense: ["lineKind", "purchaseId", "productId", "projectId", "trade"],
+  expense: [
+    "lineKind",
+    "purchaseId",
+    "productId",
+    "projectId",
+    "trade",
+    "cost",
+    "productQuantity",
+    "future",
+  ],
   task: [
     "parentTaskId",
     "projectId",
@@ -98,15 +107,21 @@ const basisArraySchema = z.array(z.json());
 /**
  * A basis value in the shape `ai.suggestFields` wants: a trimmed string, an
  * id pulled off a picker's `{ id }` value (`ComboboxItem`-shaped or a raw
- * `{id}`), a JSON-encoded array (a text-array field's current entries — a
- * prune target's own self-basis, or a sibling array field like `aliases`),
- * a JSON-encoded owned object or structured history, or `null` when the value carries nothing usable.
+ * `{id}`), or a JSON-encoded number, boolean, array, or owned object.
+ * Arrays include a prune target's current entries and sibling fields like
+ * `aliases`. An unusable value becomes `null`.
  */
 export function basisValueOf(value: unknown): string | null {
   const text = z.string().safeParse(value);
   if (text.success) {
     const trimmed = text.data.trim();
     return trimmed.length > 0 ? trimmed : null;
+  }
+  if (
+    typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value))
+  ) {
+    return JSON.stringify(value);
   }
   const withId = basisIdSchema.safeParse(value);
   if (withId.success) {
