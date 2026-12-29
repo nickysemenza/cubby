@@ -31,10 +31,14 @@ const boundListing = {
   identifier: null,
 } satisfies PublicProductListingBinding;
 
-function labelledListing(brand = "Synthetic Brand", sku?: string) {
-  const product = { "@type": "Product", name, brand, sku };
+function labelledListing(
+  brand = "Synthetic Brand",
+  sku?: string,
+  title = name,
+) {
+  const product = { "@type": "Product", name: title, brand, sku };
   return new Response(
-    `<html><head><script type="application/ld+json">${JSON.stringify(product)}</script></head><body><h1>${name}</h1><p>Brand: ${brand}</p><p>This public listing has ordinary store details and a description of the kettle's materials and construction.</p></body></html>`,
+    `<html><head><script type="application/ld+json">${JSON.stringify(product)}</script></head><body><h1>${title}</h1><p>Brand: ${brand}</p><p>This public listing has ordinary store details and a description of the kettle's materials and construction.</p></body></html>`,
     { headers: { "content-type": "text/html" } },
   );
 }
@@ -244,10 +248,11 @@ describe("public Product research", () => {
       listingBindings: [boundListing],
     });
     const result = await researchPublicProduct(service, call, ask);
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       status: "unverified",
       reason: "source_unverified",
       citationFailure: "identity",
+      preview: { sourceUrl: url, excerpt: quote },
     });
     expect(complete).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ result }),
@@ -275,6 +280,58 @@ describe("public Product research", () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(ask.mock.calls)).not.toContain("synthetic-old");
     expect(JSON.stringify(ask.mock.calls)).not.toContain("SYN-PRIVATE-SKU");
+  });
+
+  it("falls back to search when a bound URL now serves an unrelated Product", async () => {
+    const fetcher = vi.fn(async () => page());
+    fetcher.mockResolvedValueOnce(
+      labelledListing(
+        "Synthetic Brand",
+        undefined,
+        "Synthetic Replacement Tray",
+      ),
+    );
+    const { target, service, ask, complete } = fixture(fetcher);
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [{ ...boundListing, url: `${url}-old` }],
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toMatchObject({ preview: { sourceUrl: url } });
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0]?.[1]).toBeUndefined();
+  });
+
+  it("holds a disputed field when two bound listings prove different values", async () => {
+    const fetcher = vi.fn(async () => labelledListing());
+    fetcher.mockResolvedValueOnce(labelledListing("Synthetic Brand A"));
+    fetcher.mockResolvedValueOnce(labelledListing("Synthetic Brand B"));
+    const { target, service, ask, complete } = fixture(fetcher);
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      brand: null,
+      listingBindings: [
+        boundListing,
+        {
+          ...boundListing,
+          host: "store.example.com",
+          url: url.replace("example.com", "store.example.com"),
+        },
+      ],
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toMatchObject({
+      status: "unverified",
+      citationFailure: "identity",
+    });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result }),
+      undefined,
+    );
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(ask).not.toHaveBeenCalled();
   });
 
   it("rechecks live listing authority before completing a direct read", async () => {

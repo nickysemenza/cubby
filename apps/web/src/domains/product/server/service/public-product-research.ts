@@ -481,7 +481,7 @@ async function verifyBoundListings(
   urls: readonly URL[],
   ports?: WebFetchPorts,
 ): Promise<ResearchVerification | null> {
-  let readable = false;
+  let preview: Preview | undefined;
   const facts: ProvenProductResearchFact[] = [];
   for (const url of urls) {
     const { page: read } = await fetchCitation(
@@ -489,22 +489,24 @@ async function verifyBoundListings(
       { allowBrowser: false, boundListing: true },
       ports,
     );
-    if (
-      read?.page.status !== 200 ||
-      !read.page.structured?.jsonLdProducts.some(({ name }) => name)
-    )
-      continue;
-    readable = true;
-    if (read.page.structured.jsonLdProducts.some(hasConflictingListingGtin))
+    if (read?.page.status !== 200) continue;
+    if (read.page.structured?.jsonLdProducts.some(hasConflictingListingGtin))
       continue;
     facts.push(...provePublicListing(expected, url, read.page));
+    if (preview) continue;
+    const [heading, second] = read.page.markdown.matchAll(/^# (.+)$/gmu);
+    const excerpt = heading?.[1] && compact(heading[1]);
+    if (!excerpt || excerpt.length > 300 || second) continue;
+    const check = verifyCitation(expected, read, excerpt);
+    if ("failure" in check) preview = check.preview;
   }
-  if (!readable) return null;
+  if (!preview && !facts.length) return null;
   return listingVerification(
     {
       status: "unverified",
       reason: "source_unverified",
       citationFailure: "identity",
+      ...(preview && { preview }),
     },
     facts,
   );
