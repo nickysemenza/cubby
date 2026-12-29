@@ -107,6 +107,19 @@ private struct PurchaseTraceEvidenceView: View {
         if !evidence.intake.isEmpty {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 Text("Intake timing").font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                if let elapsed = evidence.elapsed {
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        if let ms = elapsed.emailToBookedMs {
+                            elapsedTime("Original email to booking", milliseconds: ms)
+                        }
+                        if let ms = elapsed.captureToBookedMs {
+                            elapsedTime("Capture to booking", milliseconds: ms)
+                        }
+                        link(
+                            entity: elapsed.email.entity, id: elapsed.email.shortcode,
+                            title: elapsed.email.label)
+                    }
+                }
                 ForEach(evidence.intake, id: \.self) { moment in
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         timestamp(moment.label, at: moment.at)
@@ -145,11 +158,23 @@ private struct PurchaseTraceEvidenceView: View {
                         if let at = entry.dueAt {
                             timestamp("Due for lookup or recovery", at: at)
                         }
+                        if let research = entry.research {
+                            Text("\(research.label) · \(research.status)").font(.caption.weight(.medium))
+                            timestamp("Run created", at: research.at)
+                            link(
+                                entity: research.run.entity, id: research.run.shortcode,
+                                title: research.run.label)
+                        }
                     }
                 }
             }
             .accessibilityIdentifier("detail.trace.catalog")
         }
+    }
+
+    private func elapsedTime(_ label: String, milliseconds: Int) -> some View {
+        let duration = RunFieldPresentation.formatDuration(seconds: Double(milliseconds) / 1000)
+        return Text("\(label) · \(duration)").font(.caption)
     }
 
     private func timestamp(_ label: String, at date: Date) -> some View {

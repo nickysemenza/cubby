@@ -1,6 +1,7 @@
 import type { RecordTrace } from "@cubby/schemas/observability";
 
 import { formatInstant } from "~/lib/date-format";
+import { formatDuration } from "~/lib/format-duration";
 
 import { TraceRecordLink } from "./trace-lens";
 
@@ -28,6 +29,26 @@ export function PurchaseTraceEvidence({
           className="grid min-w-0 gap-1 rounded-well border border-border bg-sheet p-3"
         >
           <h3 className="text-xs font-semibold">Intake timing</h3>
+          {evidence.elapsed ? (
+            <div className="grid justify-items-start gap-1 py-1 text-xs">
+              {evidence.elapsed.emailToBookedMs !== null ? (
+                <span>
+                  Original email to booking ·{" "}
+                  {formatDuration(evidence.elapsed.emailToBookedMs)}
+                </span>
+              ) : null}
+              {evidence.elapsed.captureToBookedMs !== null ? (
+                <span>
+                  Capture to booking ·{" "}
+                  {formatDuration(evidence.elapsed.captureToBookedMs)}
+                </span>
+              ) : null}
+              <TraceRecordLink
+                record={evidence.elapsed.email}
+                className="w-fit"
+              />
+            </div>
+          ) : null}
           <ul className="divide-y divide-border">
             {evidence.intake.map(({ kind, label, at, record }) => (
               <li
@@ -91,6 +112,20 @@ export function PurchaseTraceEvidence({
                         </div>
                       ) : null}
                     </dl>
+                  ) : null}
+                  {entry.research ? (
+                    <div className="grid justify-items-start gap-1 border-t border-border pt-1.5">
+                      <span>
+                        {entry.research.label} · {entry.research.status}
+                      </span>
+                      <span className="flex flex-wrap items-baseline gap-x-2 text-2xs text-muted-foreground">
+                        Run created <EvidenceTime at={entry.research.at} />
+                      </span>
+                      <TraceRecordLink
+                        record={entry.research.run}
+                        className="w-fit"
+                      />
+                    </div>
                   ) : null}
                 </li>
               );

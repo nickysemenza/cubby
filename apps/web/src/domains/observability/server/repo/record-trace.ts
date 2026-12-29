@@ -16,6 +16,7 @@ import {
   buildPurchaseTraceEvidence,
   readPurchaseTraceCatalog,
 } from "~/domains/observability/server/repo/record-trace-purchase";
+import { readPurchaseTraceImport } from "~/domains/observability/server/repo/record-trace-purchase-import";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
@@ -203,7 +204,8 @@ export async function readRecordTrace(
       "No unique visible record matches this reference.",
     );
   const rootRow = rows.find((row) => row.isRoot)!;
-  const [origin, catalog] = await Promise.all([
+  const fullPurchase = !referencesOnly && rootRow.entity === kind.purchase;
+  const [origin, catalog, imported] = await Promise.all([
     referencesOnly
       ? null
       : readRecordHops(
@@ -216,9 +218,8 @@ export async function readRecordTrace(
           member,
           { resolveLabels: false },
         ),
-    !referencesOnly && rootRow.entity === kind.purchase
-      ? readPurchaseTraceCatalog(db, rootRow.id, member)
-      : null,
+    fullPurchase ? readPurchaseTraceCatalog(db, rootRow.id, member) : null,
+    fullPurchase ? readPurchaseTraceImport(db, rootRow.id, member) : undefined,
   ]);
   const labels = referencesOnly
     ? undefined
@@ -241,7 +242,7 @@ export async function readRecordTrace(
   const steps = entries.map(({ step }) => step);
   const root = steps.find((step) => step.isRoot)!;
   const purchaseEvidence = catalog
-    ? buildPurchaseTraceEvidence(entries, origin?.hops ?? [], catalog)
+    ? buildPurchaseTraceEvidence(entries, origin?.hops ?? [], catalog, imported)
     : undefined;
   return {
     root: { entity: root.entity, shortcode: root.shortcode, label: root.label },

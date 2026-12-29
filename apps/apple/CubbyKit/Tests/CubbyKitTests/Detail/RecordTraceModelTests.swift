@@ -368,6 +368,10 @@ struct RecordTraceModelTests {
               "hops":[],
               "fieldHops":[],
               "purchaseEvidence":{
+                "elapsed":{
+                  "email":{"entity":"email","shortcode":"EML-1A2B","label":"Synthetic email"},
+                  "emailToBookedMs":60000,"captureToBookedMs":41000
+                },
                 "intake":[
                   {"kind":"email_received","label":"Order email received","at":"2026-12-02T17:14:00Z",
                    "record":{"entity":"email","shortcode":"EML-1A2B","label":"Synthetic email"}},
@@ -381,7 +385,10 @@ struct RecordTraceModelTests {
                    "dueAt":"2026-12-02T17:30:30Z"},
                   {"product":{"entity":"product","shortcode":"PRO-6C7D","label":"Synthetic washer"},
                    "state":"awaiting_quality","label":"Awaiting quality checks","missingIdentifier":false,
-                   "reason":null,"requestedAt":"2026-12-02T17:16:00Z","attemptedAt":null,"dueAt":null}
+                   "reason":null,"requestedAt":"2026-12-02T17:16:00Z","attemptedAt":null,"dueAt":null,
+                   "research":{"route":"capture","label":"Scheduled Capture research","status":"Completed",
+                     "at":"2026-12-02T17:35:00Z",
+                     "run":{"entity":"run","shortcode":"RUN-7B21","label":"Open research run"}}}
                 ]
               }
             }
@@ -397,9 +404,12 @@ struct RecordTraceModelTests {
         let evidence = try #require(model.purchaseEvidence)
         #expect(evidence.intake.map(\.kind) == [.emailReceived, .emailCaptured])
         #expect(evidence.intake[1].at.timeIntervalSince(evidence.intake[0].at) == 19)
+        #expect(evidence.elapsed?.emailToBookedMs == 60_000)
+        #expect(evidence.elapsed?.captureToBookedMs == 41_000)
         #expect(evidence.catalog.map(\.state) == [.retryDue, .awaitingQuality])
         #expect(evidence.catalog.first?.missingIdentifier == true)
         #expect(evidence.catalog.first?.dueAt != nil)
         #expect(evidence.catalog.last?.dueAt == nil)
+        #expect(evidence.catalog.last?.research?.run.shortcode == "RUN-7B21")
     }
 }

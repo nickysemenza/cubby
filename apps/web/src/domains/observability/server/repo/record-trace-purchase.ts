@@ -1,11 +1,19 @@
+import { productRepairKind } from "@cubby/schemas/browser-repair";
 import { entityQualityCheckState } from "@cubby/schemas/data-quality-shape";
 import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RecordTrace } from "@cubby/schemas/observability";
+import {
+  runPurpose,
+  runStatus,
+  runStatusLabel,
+  runTrigger,
+} from "@cubby/schemas/run-fields";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { reportRows } from "~/domains/observability/server/repo/query";
+import type { PurchaseTraceImport } from "~/domains/observability/server/repo/record-trace-purchase-import";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
@@ -13,6 +21,13 @@ import { memberVisibleEntitySql } from "~/server/entity-kernel/repo/member-visib
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 const productKind = entitySchema.enum.product;
+const captureResearchKind = "product_capture_research";
+// The live purpose/party/status index bounds each slice before inspecting input.
+const recentRunsPerStatus = 128;
+const statuses = sql.join(
+  runStatus.options.map((status) => sql`(${status}::text)`),
+  sql`,`,
+);
 const catalogRow = z.object({
   shortcode: z.string(),
   missingIdentifier: z.boolean(),
@@ -22,6 +37,10 @@ const catalogRow = z.object({
   outcome: z.string().nullable(),
   wait: z.string().nullable(),
   interrupted: z.boolean(),
+  researchRun: z.string().nullable(),
+  researchStatus: runStatus.nullable(),
+  researchAt: z.iso.datetime().nullable(),
+  researchKind: z.string().nullable(),
 });
 
 /** One indexed batch over the purchase's distinct live product links. */
@@ -33,10 +52,29 @@ export function readPurchaseTraceCatalog(
   return reportRows(
     db,
     catalogRow,
-    sql`WITH products AS (
+    sql`WITH products AS MATERIALIZED (
       SELECT DISTINCT x."productId" AS id FROM "Expense" x
       WHERE x."purchaseId"=${purchaseId}::uuid AND ${notDeleted("x")}
       AND x."productId" IS NOT NULL
+    ), recent_runs AS MATERIALIZED (
+      SELECT r.* FROM (VALUES ${statuses}) AS states(status)
+      CROSS JOIN LATERAL (
+        SELECT r.shortcode, r.id, r."createdAt", r.trigger, r.status,
+          r.input->>'kind' AS kind, r.input->>'targetKind' AS target, r.input->>'productId' AS product
+        FROM "Run" r
+        WHERE r.purpose=${runPurpose.enum.purchase_repair} AND r."ledgerPartyId"=${member}::uuid
+          AND r.status=states.status AND ${notDeleted("r")} AND EXISTS (SELECT FROM products)
+        ORDER BY r."createdAt" DESC, r.id DESC LIMIT ${recentRunsPerStatus}
+      ) r
+    ), research AS (
+      SELECT DISTINCT ON (p.id) p.id, r.shortcode, r.status, r."createdAt", r.kind
+      FROM recent_runs r JOIN products p ON r.product=p.id::text
+      WHERE r.trigger=${runTrigger.enum.scheduled} AND r.target=${productKind}
+        AND r.kind IN (
+          ${productRepairKind.enum.included_product_research}, ${productRepairKind.enum.public_product_research},
+          ${captureResearchKind}, ${productRepairKind.enum.purchase_repair}
+        )
+      ORDER BY p.id, r."createdAt" DESC, r.id DESC
     )
     SELECT e.shortcode,
       coalesce(q.checks->>'product_external_id' = ${entityQualityCheckState.enum.gap}, false) AS "missingIdentifier",
@@ -44,12 +82,15 @@ export function readPurchaseTraceCatalog(
       ${isoTimestampSql(sql`c."attemptedAt"`)} AS "attemptedAt",
       ${isoTimestampSql(sql`c."nextAttemptAt"`)} AS "dueAt",
       c.outcome->>'status' AS outcome, c.outcome#>>'{waits,0,reason}' AS wait,
-      coalesce(c.outcome->>'reason' = 'attempt_interrupted', false) AS interrupted
+      coalesce(c.outcome->>'reason' = 'attempt_interrupted', false) AS interrupted,
+      s.shortcode AS "researchRun", s.status AS "researchStatus",
+      ${isoTimestampSql(sql`s."createdAt"`)} AS "researchAt", s.kind AS "researchKind"
     FROM products p JOIN "Entity" e ON e.id=p.id AND e.kind=${productKind}
       AND ${notDeleted("e")} AND ${memberVisibleEntitySql(member)}
     LEFT JOIN "QualitySnapshot" q ON q."entityId"=e.id AND q.kind=e.kind
       AND q."rulesVersion"=${storedEntryFor("product").rulesVersion}
     LEFT JOIN "ProductCatalogLookup" c ON c."productId"=e.id
+    LEFT JOIN research s ON s.id=e.id
     ORDER BY e."createdAt", e.shortcode`,
   );
 }
@@ -64,6 +105,8 @@ const momentLabels = {
   email_captured: "Email captured by Cubby",
   run_created: "Run created",
   purchase_booked: "Purchase booked",
+  import_committed: "Purchase import committed",
+  import_run_completed: "Import run completed",
 } satisfies Record<Moment["kind"], string>;
 const momentRank = Object.keys(momentLabels);
 
@@ -110,6 +153,7 @@ export function buildPurchaseTraceEvidence(
   }[],
   hops: readonly RecordTrace["hops"][number][],
   catalog: readonly z.infer<typeof catalogRow>[],
+  imported?: PurchaseTraceImport,
 ): PurchaseEvidence {
   const fallbackByEmail = new Map(
     hops.flatMap((hop) =>
@@ -140,6 +184,52 @@ export function buildPurchaseTraceEvidence(
     if (receiptRun) add("run_created", step.at);
     if (step.isRoot) add("purchase_booked", step.at);
   }
+  let elapsed: PurchaseEvidence["elapsed"];
+  if (imported) {
+    const run = {
+      entity: "run",
+      shortcode: imported.run,
+      label: labels.get(imported.run) ?? imported.run,
+    };
+    intake.push({
+      kind: "import_committed",
+      label: momentLabels.import_committed,
+      at: imported.committedAt,
+      record: run,
+    });
+    if (imported.runCompletedAt)
+      intake.push({
+        kind: "import_run_completed",
+        label: momentLabels.import_run_completed,
+        at: imported.runCompletedAt,
+        record: run,
+      });
+    if (imported.email) {
+      const booked = Date.parse(imported.bookedAt);
+      const since = (start: string | null) =>
+        start && Date.parse(start) <= booked
+          ? booked - Date.parse(start)
+          : null;
+      const captureToBookedMs = since(imported.capturedAt);
+      const emailToBookedMs =
+        captureToBookedMs !== null &&
+        imported.receivedAt &&
+        imported.capturedAt &&
+        imported.receivedAt <= imported.capturedAt
+          ? since(imported.receivedAt)
+          : null;
+      if (emailToBookedMs !== null || captureToBookedMs !== null)
+        elapsed = {
+          email: {
+            entity: "email",
+            shortcode: imported.email,
+            label: labels.get(imported.email) ?? imported.email,
+          },
+          emailToBookedMs,
+          captureToBookedMs,
+        };
+    }
+  }
   intake.sort(
     (a, b) =>
       a.at.localeCompare(b.at) ||
@@ -149,8 +239,31 @@ export function buildPurchaseTraceEvidence(
 
   return {
     intake,
+    ...(elapsed ? { elapsed } : {}),
     catalog: catalog.map((row) => {
       const state = catalogState(row);
+      const route =
+        row.researchKind === captureResearchKind ||
+        row.researchKind === productRepairKind.enum.purchase_repair
+          ? "capture"
+          : "public";
+      const research =
+        row.researchRun && row.researchStatus && row.researchAt
+          ? ({
+              route,
+              label:
+                route === "capture"
+                  ? "Scheduled Capture research"
+                  : "Scheduled public research",
+              status: runStatusLabel(row.researchStatus),
+              at: row.researchAt,
+              run: {
+                entity: "run",
+                shortcode: row.researchRun,
+                label: "Open research run",
+              },
+            } as const)
+          : undefined;
       const reason = row.interrupted
         ? "An attempt was interrupted"
         : row.outcome === "waiting"
@@ -169,6 +282,7 @@ export function buildPurchaseTraceEvidence(
         requestedAt: row.requestedAt,
         attemptedAt: row.attemptedAt,
         dueAt: state === "awaiting_quality" ? null : row.dueAt,
+        ...(research ? { research } : {}),
       };
     }),
   };

@@ -644,6 +644,8 @@ const purchaseTraceMoment = z.object({
     "email_captured",
     "run_created",
     "purchase_booked",
+    "import_committed",
+    "import_run_completed",
   ]),
   label: z.string(),
   at: z.iso.datetime(),
@@ -667,6 +669,15 @@ const purchaseTraceCatalog = z.object({
   attemptedAt: stamp,
   /** Eligibility or claim recovery time, with no guarantee of execution at that time. */
   dueAt: stamp,
+  research: z
+    .object({
+      route: z.enum(["public", "capture"]),
+      label: z.string(),
+      status: z.string(),
+      at: z.iso.datetime(),
+      run: traceRecord,
+    })
+    .optional(),
 });
 export const recordTrace = z.object({
   root: traceRecord,
@@ -694,6 +705,14 @@ export const recordTrace = z.object({
     .object({
       intake: z.array(purchaseTraceMoment),
       catalog: z.array(purchaseTraceCatalog),
+      /** Timing from the uniquely identified original email to booking. */
+      elapsed: z
+        .object({
+          email: traceRecord,
+          emailToBookedMs: count.nullable(),
+          captureToBookedMs: count.nullable(),
+        })
+        .optional(),
     })
     .optional(),
 });

@@ -35,6 +35,15 @@ const syntheticTrace: RecordTrace = {
   },
   steps: [],
   purchaseEvidence: {
+    elapsed: {
+      email: {
+        entity: "email",
+        shortcode: "EML-1A2B",
+        label: "Order #4012 confirmation",
+      },
+      emailToBookedMs: 60_000,
+      captureToBookedMs: 41_000,
+    },
     intake: [
       {
         kind: "email_received",
@@ -76,6 +85,26 @@ const syntheticTrace: RecordTrace = {
           label: "Example Hardware",
         },
       },
+      {
+        kind: "import_committed",
+        label: "Purchase import committed",
+        at: "2026-12-02T17:15:02.000Z",
+        record: {
+          entity: "run",
+          shortcode: "RUN-1A2B",
+          label: "Mail import run",
+        },
+      },
+      {
+        kind: "import_run_completed",
+        label: "Import run completed",
+        at: "2026-12-02T17:16:00.000Z",
+        record: {
+          entity: "run",
+          shortcode: "RUN-1A2B",
+          label: "Mail import run",
+        },
+      },
     ],
     catalog: [
       {
@@ -105,6 +134,17 @@ const syntheticTrace: RecordTrace = {
         requestedAt: "2026-12-02T17:16:00.000Z",
         attemptedAt: null,
         dueAt: null,
+        research: {
+          route: "capture",
+          label: "Scheduled Capture research",
+          status: "Completed",
+          at: "2026-12-02T17:35:00.000Z",
+          run: {
+            entity: "run",
+            shortcode: "RUN-7B21",
+            label: "Open research run",
+          },
+        },
       },
     ],
   },
@@ -404,7 +444,7 @@ it("stacks the Trace lens at 390px without clipping or horizontal overflow", asy
 });
 
 it("shows receipt timing and catalog work when proof opens, with the composition lenses closed", async () => {
-  await page.viewport(390, 844);
+  await page.viewport(390, 1000);
   document.documentElement.dataset.theme = "light";
   harness = createBrowserTestHarness();
   const query = observability.recordTrace.queryOptions({ id: "PUR-9A1B" });
@@ -440,6 +480,14 @@ it("shows receipt timing and catalog work when proof opens, with the composition
     screen.getByRole("link", { name: "Synthetic brass coupling" }),
   ).toBeVisible();
   expect(screen.getByText("Awaiting quality checks")).toBeVisible();
+  expect(screen.getByText("Original email to booking · 1m 0s")).toBeVisible();
+  expect(screen.getByText("Capture to booking · 41.0s")).toBeVisible();
+  expect(screen.getByText("Purchase import committed")).toBeVisible();
+  expect(screen.getByText("Import run completed")).toBeVisible();
+  expect(
+    screen.getByText("Scheduled Capture research · Completed"),
+  ).toBeVisible();
+  expect(screen.getByRole("link", { name: "Open research run" })).toBeVisible();
   expect(screen.getByText("Retry due · Catalog ID missing")).toBeVisible();
   expect(screen.getAllByText("Due for lookup or recovery")).toHaveLength(1);
   assertNoClippedTextOrOverflow(
