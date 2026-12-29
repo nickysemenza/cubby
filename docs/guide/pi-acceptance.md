@@ -71,6 +71,14 @@ Count production additions and deletions across all affected clients, server cod
 
 Trace one ambiguous purchase from the first missing fact to a member-visible question, answer, resumed Run and verified result. Check what survives closing the browser, duplicate delivery, a stale answer and Stop. Measure time to notice, effort to answer and repeat questions. Compare the same task in Claude in Chrome and Codex computer use with equivalent access. Record where the member had to intervene. A stored question alone doesn't show that anyone could find it or continue the work.
 
+### Local evidence decisions
+
+On 28 December 2026 we gave Pi Durable, Claude Code and Codex CLI the same five synthetic investigations at `d8f952fbb3`. Each read the blocked order once and asked for sign-in. Each held an ambiguous inventory match and picked the right record when the order printed its serial. Claude offered both serials in its report. Pi and Codex asked which record belonged to the order. A question in a report still needs a delivery and recovery test.
+
+All three withheld the weight of a different variant. The 12,000-byte preview cut off part of the listing, so all three left photo availability unknown. In one paired replay, adding `capturedImageCount: 0` told Pi that Chrome had captured no photo. Pi followed the same two links both times. This leaves fewer visits and faster completion unproven. On a separate complete listing without the count, only Claude identified that no photo was captured.
+
+With the count in the production preview and the revised investigation guidance, Pi offered both serials in the ambiguous case and asked nothing when the order printed one. The sign-in handoff used two context reads including preload, down from three. One intermediate replay reread the listing. The final replay used two visits and reported zero captured photos. These were subscription replays with simulated pages.
+
 ## Journey checklist
 
 Each row needs an independent live receipt for the relevant released path. **Local** means a named narrower check passed. **Open** means end-to-end proof is outstanding. **Waiting** needs a specific external trigger. **Failed** records a reproduced miss. **Verified** requires the tested version, environment, observation and independent readback. Mark earlier evidence **Stale** when its assumptions change.

@@ -1469,9 +1469,15 @@ export function browserRepairExtension(input: {
 
           // A new start cannot establish its own date. Do not park a task
           // for a URL the member cannot authorize through this selection.
+          const sourcePage =
+            parsed.sourcePage && Object.keys(parsed.sourcePage).length
+              ? parsed.sourcePage
+              : undefined;
           const selection =
             parsed.kind === "missing_url"
-              ? await loadContext(api, context, parsed.sourcePage)
+              ? sourcePage
+                ? await loadContext(api, context, sourcePage)
+                : target
               : undefined;
           if (
             selection?.targetKind === "vendor_account" &&
@@ -1518,15 +1524,13 @@ export function browserRepairExtension(input: {
               addUrl(page.url);
               for (const link of Object.values(page.links)) addUrl(link.href);
             }
-            // Still verify the live Run. An observed page does not depend
-            // on a saved-order cursor remaining valid.
+            // The target already verified the live Run. A current observed
+            // URL does not depend on a saved-order cursor remaining valid.
             const repairCtx =
               selection ??
-              (await loadContext(
-                api,
-                context,
-                allowedUrls.has(candidate) ? undefined : parsed.sourcePage,
-              ));
+              (sourcePage && !allowedUrls.has(candidate)
+                ? await loadContext(api, context, sourcePage)
+                : target);
             addUrl(repairCtx.initialUrl);
             addUrl(repairCtx.purchase?.orderUrl);
             addUrl(repairCtx.purchase?.locatorDetailUrl);
