@@ -66,11 +66,13 @@ public struct EntityListSection: Identifiable, Sendable, Hashable {
                 return (1..<group.path.count).map { Array(group.path.prefix($0)) }
             })
 
+        let membershipsByPath = Dictionary(grouping: memberships, by: \.path)
         var loadedByLeafPath: [[String]: [EntityRow]] = [:]
         var keptLeafPaths = Set<[String]>()
         for group in groups where !parentPaths.contains(group.path) {
             var seen = Set<String>()
-            let loaded = memberships.filter { $0.path == group.path }.compactMap { membership -> EntityRow? in
+            let loaded = (membershipsByPath[group.path] ?? []).compactMap {
+                membership -> EntityRow? in
                 guard seen.insert(membership.id).inserted else { return nil }
                 return byID[membership.id]
             }
