@@ -15,7 +15,7 @@ import { Skeleton } from "~/ui/primitives/skeleton";
 import type { DetailRecordOf, GenericDetailEntity } from "../detail-record";
 import type { ReadLoad } from "../plan/plan-detail-page";
 import { RecordsFigure, ReportFigure, SpendFigure } from "../record-signals";
-import { purchaseHasUnpricedExpenses } from "./purchase-receipt";
+import { purchaseExpensePricing } from "./purchase-receipt";
 
 type Field = EntityFieldModel["fields"][number];
 
@@ -189,17 +189,19 @@ export function PageFigures<E extends GenericDetailEntity>({
       label={title}
       items={figures.map((figure) => {
         const { jump } = figure;
+        const pricing =
+          entity === "purchase" && figure.output === "field:expenseTotal"
+            ? purchaseExpensePricing(record)
+            : "priced";
         return {
           id: figure.output,
           label:
-            entity === "purchase" &&
-            figure.output === "field:expenseTotal" &&
-            purchaseHasUnpricedExpenses(record)
-              ? "Priced expense subtotal"
-              : figure.title,
+            pricing === "partial" ? "Priced expense subtotal" : figure.title,
           qualifier: figure.qualifier ?? undefined,
           onSelect: jump === null ? undefined : () => onJump(jump),
-          ...drawn(figure.output, figure.title),
+          ...(pricing === "unpriced"
+            ? { value: "—", context: "All expenses unpriced" }
+            : drawn(figure.output, figure.title)),
         };
       })}
     />

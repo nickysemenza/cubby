@@ -151,7 +151,7 @@ const relationReadProjection =
         ...fields,
         ...entityRowActionReadFields(entity),
         ...(plan.source === "purchase" && plan.relation === "expenses"
-          ? ["productQuantityUnit"]
+          ? ["productQuantityUnit", "future"]
           : []),
       ]),
     ].sort();
@@ -1144,7 +1144,14 @@ function RelationWorkbench({
           },
         }
       : list.workbench;
-  if (purchaseReceipt && !asTable && !model.isLoading && list.data.length > 0)
+  if (
+    purchaseReceipt &&
+    !asTable &&
+    !filtered &&
+    !model.isLoading &&
+    !model.infiniteScroll.isTransitioning &&
+    list.data.length > 0
+  )
     return (
       <PurchaseReceiptLines
         rows={list.workbench.table
@@ -1207,13 +1214,16 @@ function RelationWorkbench({
       })}
     />
   );
-  return purchaseReceipt && asTable ? (
+  return purchaseReceipt && (asTable || filtered) ? (
     <>
       <Button
         type="button"
         variant="ghost"
         size="sm"
-        onClick={() => setTableLimit(undefined)}
+        onClick={() => {
+          if (filtered) model.table.setColumnFilters([]);
+          setTableLimit(undefined);
+        }}
       >
         Show as receipt
       </Button>

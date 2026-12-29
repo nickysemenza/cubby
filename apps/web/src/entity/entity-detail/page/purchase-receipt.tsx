@@ -188,6 +188,8 @@ function ReceiptLine({
     readRecordField(row, "productQuantity", number);
   const unit = readRecordField(row, "productQuantityUnit", text);
   const cost = readRecordField(row, "cost", number);
+  const planned =
+    readRecordField(row, "future", z.boolean().nullish()) === true;
   const productGaps = productId
     ? gaps.filter(
         (gap) => gap.targetType === "product" && gap.targetId === productId,
@@ -217,6 +219,9 @@ function ReceiptLine({
             entity="product"
             id={productId}
             name={productName ?? "Linked product"}
+            shortLabel={
+              productName && productName === row.name ? "Product" : undefined
+            }
           />
         ) : null}
         {categories?.length ? (
@@ -258,13 +263,23 @@ function ReceiptLine({
           />
         ) : null}
       </div>
+      {planned ? (
+        <div className="col-span-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge variant="secondary">Planned</Badge>
+          <span>Excluded from expense total</span>
+        </div>
+      ) : null}
       {productGaps.length > 0 ? <ProductGaps gaps={productGaps} /> : null}
     </li>
   );
 }
 
-export function purchaseHasUnpricedExpenses(record: object) {
-  return (readRecordField(record, "unpricedExpenseCount", number) ?? 0) > 0;
+export function purchaseExpensePricing(record: object) {
+  const unpriced = readRecordField(record, "unpricedExpenseCount", number) ?? 0;
+  if (unpriced === 0) return "priced";
+  return unpriced === readRecordField(record, "expenseCount", number)
+    ? "unpriced"
+    : "partial";
 }
 
 export function PurchaseReceiptLines({
@@ -280,6 +295,7 @@ export function PurchaseReceiptLines({
 }) {
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
   const total = readRecordField(record, "expenseTotal", number);
+  const pricing = purchaseExpensePricing(record);
   const ordered = rows.map((row) => ({
     row,
     kind: readRecordField(row, "lineKind", expenseLineKindSchema.nullish()),
@@ -302,14 +318,18 @@ export function PurchaseReceiptLines({
           ))}
         </ul>
       </RecordPillHost>
-      {total == null ? null : (
+      {total == null && pricing !== "unpriced" ? null : (
         <div className="purchase-receipt-total">
           <span>
-            {purchaseHasUnpricedExpenses(record)
+            {pricing === "partial"
               ? "Priced expense subtotal"
               : "Expense total"}
           </span>
-          <ReceiptAmount value={total} />
+          {pricing === "unpriced" ? (
+            <span className="text-muted-foreground">All expenses unpriced</span>
+          ) : (
+            <ReceiptAmount value={total} />
+          )}
         </div>
       )}
       {paging.isFetchNextPageError || paging.hasNextPage ? (

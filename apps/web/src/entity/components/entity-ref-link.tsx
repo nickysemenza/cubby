@@ -43,6 +43,8 @@ type RecordLinkProps = {
   fallback?: ReactNode;
   bare?: boolean;
   className?: string;
+  /** Short visible label when the record name is already printed beside the link. */
+  shortLabel?: string;
 };
 
 /**

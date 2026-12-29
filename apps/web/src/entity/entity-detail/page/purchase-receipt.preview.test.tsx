@@ -1,3 +1,4 @@
+import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import { testShortcode } from "@cubby/schemas/testing";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { expect, it } from "vite-plus/test";
@@ -55,6 +56,7 @@ const purchaseRecord = (
   status: "pending" | "match" | "mismatch" | "partly_settled" | "unknown",
   count: number,
   linkedPending: boolean,
+  allUnpriced: boolean,
 ) =>
   mock(getEntityDetailOutputSchema("purchase"), {
     seed: 7,
@@ -64,7 +66,7 @@ const purchaseRecord = (
       orderId: "SYNTHETIC-1042",
       date: "2026-12-28",
       statedTotal: 36,
-      unpricedExpenseCount: count > 2 ? 1 : 0,
+      unpricedExpenseCount: allUnpriced ? count : count > 2 ? 1 : 0,
       createdAt: new Date("2026-12-29T15:03:00Z"),
       fields: {
         reconciliation: computed("match" as const),
@@ -72,7 +74,9 @@ const purchaseRecord = (
           ? { effectiveDeliveryStatus: computed("delivered" as const) }
           : {}),
         expenseCount: computed(count),
-        expenseTotal: computed(36),
+        expenseTotal: computed(
+          allUnpriced ? 0 : status === "mismatch" ? 32 : 36,
+        ),
         financialReconciliation: computed({
           ...settlement,
           status,
@@ -178,7 +182,14 @@ const rows = [
 ];
 
 const expenseRows = rows.map((overrides, index) => ({
-  ...mock(getEntityListItemSchema("expense"), { seed: index + 9, overrides }),
+  ...mock(getEntityListItemSchema("expense"), {
+    seed: index + 9,
+    overrides: {
+      ...overrides,
+      future: false,
+      fields: { ...overrides.fields, lineKind: computed(overrides.lineKind) },
+    },
+  }),
   actions: [],
 }));
 
@@ -193,6 +204,8 @@ it.each([
   "renders the synthetic purchase at %ipx in %s",
   async (width, theme, status, paymentLabel) => {
     const manyRows = status === "partly_settled";
+    const allUnpriced = status === "unknown";
+    const planned = status === "mismatch";
     const incompleteTax = {
       ...expenseRows[1]!,
       spendingCategoryAllocations: [
@@ -227,24 +240,48 @@ it.each([
             },
           },
         ]
-      : expenseRows;
+      : expenseRows.map((row, index) => ({
+          ...row,
+          cost: allUnpriced ? null : row.cost,
+          future: planned && index === 1,
+          productName: allUnpriced && index === 0 ? row.name : row.productName,
+          spendingCategoryAllocations: allUnpriced
+            ? row.spendingCategoryAllocations?.map((allocation) => ({
+                ...allocation,
+                amount: null,
+              }))
+            : row.spendingCategoryAllocations,
+        }));
     const record = purchaseRecord(
       status,
       allExpenses.length,
       paymentLabel === "Awaiting bank posting",
+      allUnpriced,
     );
     const harness = createEditorBrowserTestHarness();
     const unsubscribe = harness.router.history.subscribe(
       () => void harness.router.load(),
     );
+    let taxFilterRequested = false;
     const restore = overrideOperationDispatch(async (operation, input) => {
       if (operation === "entity.list") {
-        const { entity, fields, pagination } = input as {
+        const { entity, fields, filters, pagination } = input as {
           entity: string;
           fields?: string[];
+          filters?: { lineKind?: string | string[] };
           pagination: { pageIndex: number; pageSize: number };
         };
-        const rows = entity === "expense" ? allExpenses : [];
+        const kinds = filters?.lineKind;
+        if (entity === "expense" && kinds?.includes("tax"))
+          taxFilterRequested = true;
+        const rows =
+          entity === "expense"
+            ? kinds
+              ? allExpenses.filter((row) =>
+                  kinds.includes(fieldValueOf(row.fields.lineKind) ?? ""),
+                )
+              : allExpenses
+            : [];
         const start = pagination.pageIndex * pagination.pageSize;
         const end = start + pagination.pageSize;
         const items = rows.slice(start, end);
@@ -386,16 +423,47 @@ it.each([
       expect(screen.getByText("Receipt reconciles")).toBeVisible();
       expect(within(coupling).getByText("Suggested")).toBeVisible();
       expect(
-        within(coupling).getByRole("link", { name: productName }),
+        within(coupling).getByRole("link", {
+          name: allUnpriced ? `Product: ${expenseName}` : productName,
+        }),
       ).toBeVisible();
-      expect(within(coupling).getByText("$32.00")).toBeVisible();
+      expect(Boolean(within(coupling).queryByText("$32.00"))).toBe(
+        !allUnpriced,
+      );
+      expect(Boolean(within(coupling).queryByLabelText("Price unknown"))).toBe(
+        allUnpriced,
+      );
+      expect(Boolean(within(tax).queryByText("Planned"))).toBe(planned);
+      expect(
+        Boolean(within(tax).queryByText("Excluded from expense total")),
+      ).toBe(planned);
+      expect(
+        Boolean(
+          document
+            .querySelector(".purchase-receipt-total")
+            ?.textContent?.includes("$32.00"),
+        ),
+      ).toBe(planned);
+      expect(screen.queryAllByText("All expenses unpriced")).toHaveLength(
+        allUnpriced ? 2 : 0,
+      );
+      expect(
+        Boolean(
+          document
+            .querySelector(".purchase-receipt-total")
+            ?.textContent?.includes("$0.00"),
+        ),
+      ).toBe(false);
+      expect(screen.queryByText(/^\$0(?:\.00)?$/u)).toBeNull();
       expect(
         within(tax).getByRole("link", { name: "Synthetic repairs" }),
       ).toBeVisible();
       expect(
-        within(tax).getAllByText(manyRows ? "$4.00" : "$3.00"),
-      ).toHaveLength(manyRows ? 2 : 1);
-      expect(Boolean(within(tax).queryByText("$1.00"))).toBe(!manyRows);
+        within(tax).queryAllByText(manyRows ? "$4.00" : "$3.00"),
+      ).toHaveLength(allUnpriced ? 0 : manyRows ? 2 : 1);
+      expect(Boolean(within(tax).queryByText("$1.00"))).toBe(
+        !manyRows && !allUnpriced,
+      );
       expect(Boolean(within(tax).queryByText("Uncategorized"))).toBe(!manyRows);
       expect(within(tax).getAllByText("Incomplete allocation")).toHaveLength(
         manyRows ? 1 : 2,
@@ -482,6 +550,47 @@ it.each([
         expect(
           Boolean(
             screen.queryByRole("button", { name: "Missing · identifier" }),
+          ),
+        ).toBe(manyRows),
+      );
+      if (manyRows) {
+        await userEvent.click(
+          screen.getByRole("button", { name: "Show as table" }),
+        );
+        (
+          await screen.findByRole("button", { name: "Line kind column menu" })
+        ).focus();
+        await userEvent.keyboard("{Enter}");
+        await userEvent.click(
+          await screen.findByRole("menuitem", { name: "Filter…" }),
+        );
+        await userEvent.click(
+          await screen.findByRole("option", { name: "Tax" }),
+        );
+        await waitFor(() => {
+          if (
+            !taxFilterRequested ||
+            screen.queryByRole("link", { name: expenseName })
+          )
+            throw new Error("Waiting for the tax-only list");
+        });
+        await userEvent.keyboard("{Escape}");
+        await userEvent.click(
+          screen.getByRole("button", { name: "Show as receipt" }),
+        );
+      }
+      await waitFor(() =>
+        expect(
+          Boolean(screen.queryByRole("list", { name: "Receipt lines" })),
+        ).toBe(manyRows),
+      );
+      expect(taxFilterRequested).toBe(manyRows);
+      await waitFor(() =>
+        expect(
+          Boolean(
+            screen
+              .queryByRole("list", { name: "Receipt lines" })
+              ?.textContent?.includes(expenseName),
           ),
         ).toBe(manyRows),
       );
