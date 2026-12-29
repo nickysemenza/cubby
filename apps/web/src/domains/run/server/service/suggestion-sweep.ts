@@ -13,11 +13,13 @@ import type { EntityKernelContext } from "~/server/entity-kernel/adapter";
 import { entityCommandSchema } from "~/server/entity-kernel/contracts";
 import { executeEntity } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcodes } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { createLogger } from "~/server/observability/log";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJobs,
 } from "~/server/worker/background-jobs";
 
+const log = createLogger("suggestion-sweep");
 const SUGGESTION_SWEEP_PAGE_SIZE = 100;
 
 const sweepListRowSchema = z.object({ id: z.string() });
@@ -121,6 +123,13 @@ export async function rosterSuggestionTargetsPage(
   });
   if (jobs.length && !(await enqueueBackgroundJobs(jobs)))
     throw new Error("The field sweep queue is unavailable");
+  if (jobs.length >= 10)
+    log.info("field_fill_batch_enqueued", {
+      producer: "suggestion_sweep",
+      queued: jobs.length,
+      sources: { [input.entity]: listed.length },
+      targets: { [input.entity]: jobs.length },
+    });
   return {
     queued: jobs.reduce((count, job) => count + job.fields.length, 0),
     rowsSeen,
