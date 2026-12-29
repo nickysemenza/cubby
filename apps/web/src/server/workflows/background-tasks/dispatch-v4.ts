@@ -155,17 +155,17 @@ async function dispatchProductCoverLookup(
   options: {
     wakeToken?: string;
     overdueRecheck?: boolean;
-    redelivery?: boolean;
   } = {},
 ) {
-  const { wakeToken, overdueRecheck, redelivery } = options;
+  const { wakeToken, overdueRecheck } = options;
   const gate = getCronGateStub();
   if (gate && wakeToken) {
     const taken = await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
       ifCurrent: wakeToken,
     });
-    // The queue can redeliver a timer whose worker exited after consuming it.
-    if (!taken.applied && !(redelivery && taken.value === null)) return;
+    // The clear may already have committed before an RPC retry or redelivery.
+    // An empty reservation still permits a bounded page.
+    if (!taken.applied && taken.value !== null) return;
   }
   const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
     skipOverdueWhenIdle: overdueRecheck === true,
@@ -177,7 +177,8 @@ async function dispatchProductCoverLookup(
     (nextAt.getTime() > now && quietHoursEnd(nextAt))
   )
     return;
-  const idleOverdue = claimed === 0 && nextAt.getTime() <= now;
+  const idleOverdue =
+    !overdueRecheck && claimed === 0 && nextAt.getTime() <= now;
   const delaySeconds = Math.min(
     MAX_QUEUE_DELAY_SECONDS,
     Math.max(
@@ -1374,7 +1375,6 @@ async function runBackgroundJobV4(
       await dispatchProductCoverLookup(db, {
         wakeToken: message.wakeToken,
         overdueRecheck: message.overdueRecheck,
-        redelivery: attempts > 1,
       });
       return;
     }

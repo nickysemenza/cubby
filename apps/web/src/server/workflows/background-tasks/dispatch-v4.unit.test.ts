@@ -136,6 +136,7 @@ afterEach(() => {
 
 function makeCronGateEnv(options?: {
   activeSlots?: number;
+  loseClearReply?: boolean;
   send?: ReturnType<typeof vi.fn>;
 }) {
   const send =
@@ -149,8 +150,11 @@ function makeCronGateEnv(options?: {
   ) => {
     const applied = options?.ifCurrent === setting;
     if (applied) setting = value;
+    if (applied && value === null && options?.ifCurrent && loseClearReply)
+      return { applied: false, value: null };
     return { applied, value: setting };
   };
+  const loseClearReply = options?.loseClearReply;
   const activeSlotCount = vi.fn(async () => options?.activeSlots ?? 0);
   const acquireSlot = vi.fn(async () => ({
     acquired: true as const,
@@ -344,6 +348,26 @@ it("recovers a consumed timer when its successor send fails", async () => {
   );
 });
 
+it("runs a first delivery when the timer clear committed before the RPC retry", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv({ loseClearReply: true });
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 1,
+    failures: [],
+    nextAt: new Date(Date.now() + 300_000),
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  runDirectProductCoverLookup.mockClear();
+  await withCfEnv(env, () => executeBackgroundJobV4(db, timer, 1));
+  expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
+    skipOverdueWhenIdle: false,
+  });
+});
+
 it("rechecks an overdue locked row once, then looks only for future work when idle", async () => {
   vi.useFakeTimers();
   vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
@@ -368,6 +392,32 @@ it("rechecks an overdue locked row once, then looks only for future work when id
     skipOverdueWhenIdle: true,
   });
   expect(send).not.toHaveBeenCalled();
+});
+
+it("immediately continues when an unrelated retry became due during the overdue recheck", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 0,
+    failures: [],
+    nextAt: new Date(Date.now() - 1),
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
+  send.mockClear();
+  runDirectProductCoverLookup.mockImplementationOnce(async () => {
+    const due = Date.now() + 50;
+    vi.setSystemTime(new Date(due + 50));
+    return { claimed: 0, failures: [], nextAt: new Date(due) };
+  });
+  await withCfEnv(env, () => executeBackgroundJobV4(db, timer));
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    { ...job, wakeToken: expect.any(String) },
+    undefined,
+  );
 });
 
 it("recovers a pending retry at the morning sweep", async () => {

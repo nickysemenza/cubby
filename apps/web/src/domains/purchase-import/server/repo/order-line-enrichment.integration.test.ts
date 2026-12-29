@@ -3,7 +3,7 @@ import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { ingestRetailerCaptureInput } from "@cubby/schemas/retailer-capture";
 import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateExpense } from "~/domains/expense/server/repo/crud";
 import {
@@ -640,6 +640,50 @@ describe("order-line enrichment", () => {
         (row) => row.attempts,
       ),
     ).toEqual(Array.from({ length: 11 }, () => 1));
+  });
+
+  it("keeps a retry that becomes due after the overdue recheck starts", async () => {
+    const ids = [];
+    for (const name of [
+      "Synthetic overdue catalog item",
+      "Synthetic newly due catalog item",
+    ]) {
+      const row = await insertWithShortcode(ctx.db, "product", { name });
+      ids.push(parseEntityId("product", row.id));
+    }
+    await requestCatalogLookups(ctx.db, ids, "synthetic evidence");
+    const cutoff = Date.now() - 60_000;
+    const newlyDue = new Date(cutoff + 50);
+    await q()
+      .update(productCatalogLookup)
+      .set({ nextAttemptAt: new Date(cutoff - 50) })
+      .where(eq(productCatalogLookup.productId, ids[0]!));
+    await q()
+      .update(productCatalogLookup)
+      .set({ nextAttemptAt: newlyDue })
+      .where(eq(productCatalogLookup.productId, ids[1]!));
+    const locked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const locker = repositoryTransactionDatabase(ctx.db, async (tx) => {
+      await repositoryQueries(tx).execute(
+        sql`SELECT 1 FROM "ProductCatalogLookup" FOR UPDATE`,
+      );
+      locked.resolve();
+      await release.promise;
+    });
+    await Promise.race([locked.promise, locker]);
+    vi.useFakeTimers({ toFake: ["Date"], now: cutoff });
+    try {
+      expect(
+        await runDirectProductCoverLookup(ctx.db, {
+          skipOverdueWhenIdle: true,
+        }),
+      ).toMatchObject({ claimed: 0, nextAt: newlyDue });
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await locker;
+    }
   });
 
   it("rejects a late result after the final catalog lease expires", async () => {

@@ -361,7 +361,7 @@ export async function claimDueProductCoverLookups(db: Database, limit: number) {
 /** The earliest pending retry, so the Pass can ask to be woken then. */
 export async function nextProductCoverLookupAt(
   db: Database,
-  futureOnly = false,
+  after?: Date,
 ): Promise<Date | null> {
   const [row] = await repositoryQueries(db)
     .select({ at: min(productCoverLookup.nextAttemptAt) })
@@ -369,8 +369,8 @@ export async function nextProductCoverLookupAt(
     .where(
       and(
         eq(productCoverLookup.status, "pending"),
-        futureOnly
-          ? gt(productCoverLookup.nextAttemptAt, sql`now()`)
+        after
+          ? gt(productCoverLookup.nextAttemptAt, after)
           : isNotNull(productCoverLookup.nextAttemptAt),
       ),
     );

@@ -120,7 +120,7 @@ export async function wakeCatalogOnQualityPublication(
 
 export async function nextCatalogLookupAt(
   db: Database,
-  futureOnly = false,
+  after?: Date,
 ): Promise<Date | null> {
   const [row] = await repositoryQueries(db)
     .select({ at: min(productCatalogLookup.nextAttemptAt) })
@@ -128,8 +128,8 @@ export async function nextCatalogLookupAt(
     .where(
       and(
         sql`(${awaitingQuality}) IS NOT TRUE`,
-        futureOnly
-          ? gt(productCatalogLookup.nextAttemptAt, sql`now()`)
+        after
+          ? gt(productCatalogLookup.nextAttemptAt, after)
           : isNotNull(productCatalogLookup.nextAttemptAt),
       ),
     );

@@ -210,6 +210,7 @@ export async function runDirectProductCoverLookup(
   db: Database,
   options: { skipOverdueWhenIdle?: boolean } = {},
 ): Promise<Omit<ProductCoverLookupPage, "more" | "retired">> {
+  const claimCutoff = new Date();
   const catalogClaimed = await runCatalogPage(db);
   const page = await runProductCoverLookupPage(
     db,
@@ -218,14 +219,13 @@ export async function runDirectProductCoverLookup(
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
   const claimed = page.claimed + page.retired + catalogClaimed;
-  const futureOnly = claimed === 0 && options.skipOverdueWhenIdle;
+  const after =
+    claimed === 0 && options.skipOverdueWhenIdle ? claimCutoff : undefined;
   const [catalogAt, coverAt] = await Promise.all([
     catalogClaimed === CATALOG_LOOKUP_PAGE_SIZE
       ? new Date()
-      : nextCatalogLookupAt(db, futureOnly),
-    page.more || futureOnly
-      ? nextProductCoverLookupAt(db, futureOnly)
-      : page.nextAt,
+      : nextCatalogLookupAt(db, after),
+    page.more || after ? nextProductCoverLookupAt(db, after) : page.nextAt,
   ]);
   const nextAt =
     catalogAt && coverAt
