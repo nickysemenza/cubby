@@ -238,12 +238,6 @@
         }
     }
 
-    nonisolated func inventoryShelfTaggedQuantity(in groups: [InventoryTagGroup], tag: String) -> Double {
-        groups.reduce(0) { quantity, group in
-            group.tags.contains(tag) ? quantity + group.quantity : quantity
-        }
-    }
-
     nonisolated func inventoryShelfQuantity(_ quantity: Double, unit: String) -> String {
         if unit == "each" { return inventoryShelfPieceCount(quantity) }
         return "\(quantity.formatted(.number.precision(.fractionLength(0...6)))) \(unit)"

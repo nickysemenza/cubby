@@ -40,6 +40,7 @@ import {
   emptyInventoryShelfCare,
   loadInventoryShelfCare,
 } from "./inventory-shelf-care";
+import { isPieceStock } from "./inventory-shelf-care-plan";
 import {
   type InventoryShelfDescriptorDecisions,
   legacyInventoryShelfColor,
@@ -286,8 +287,9 @@ async function readInventoryShelfSnapshot(
     readDescriptorDecisions(db, [
       ...new Set(
         scoped.flatMap(({ row }) =>
-          row.category?.feature === "apparel" &&
-          (row.type === null || row.color === null)
+          (row.category?.feature === "apparel" &&
+            (row.type === null || row.color === null)) ||
+          (selection.text && row.color === null)
             ? [row.productId]
             : [],
         ),
@@ -325,7 +327,7 @@ async function readInventoryShelfSnapshot(
           (row.ownershipMode === "explicit" &&
             row.ownerLedgerPartyId === null)),
       isApparel,
-      isPieceStock: row.unit === "each" && Number.isSafeInteger(row.quantity),
+      isPieceStock: isPieceStock(row.quantity, row.unit),
       category: row.category
         ? { id: row.category.id, name: row.category.name }
         : null,
@@ -361,10 +363,9 @@ async function readInventoryShelfSnapshot(
       categoryNames: categoryPath.map(({ name }) => name),
       catalog: {
         isApparel,
-        fields: [
-          item.id,
-          item.productId,
-          row.model,
+        identifiers: [item.id, item.productId],
+        model: row.model,
+        descriptions: [
           ...(row.aliases ?? []),
           ...item.productTags,
           ...(searchArtists?.get(row.productId) ?? []),
@@ -445,12 +446,17 @@ async function readInventoryShelfSnapshot(
       return {
         ...item,
         version,
-        care: item.canEdit
-          ? (care.get(source.id) ?? emptyInventoryShelfCare)
-          : {
-              ...emptyInventoryShelfCare,
-              groups: care.get(source.id)?.groups ?? [],
-            },
+        ownershipEvidenceFingerprint:
+          item.canEdit && source.ownershipMode !== "explicit"
+            ? ownership.evidenceFingerprint
+            : undefined,
+        care:
+          item.canEdit && source.ownershipMode === "explicit"
+            ? (care.get(source.id) ?? emptyInventoryShelfCare)
+            : {
+                ...emptyInventoryShelfCare,
+                groups: care.get(source.id)?.groups ?? [],
+              },
         tagPresets: tagPresets?.tagPresets ?? [],
         hiddenTagPresets: tagPresets?.hiddenTagPresets ?? [],
         artists: artists.get(source.productId) ?? [],

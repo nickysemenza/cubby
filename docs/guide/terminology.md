@@ -671,6 +671,8 @@ A suggestion inherited through the Product Category tree. A member can pin or hi
 **Linked task**:
 An optional Task for a tag on one Inventory entry. Clearing the tag detaches the Task and preserves its history. Completing the Task keeps the tag until someone clears it. Taking a coat to the tailor can be complete while the coat still needs work.
 
+Tags can follow stock whose owner comes from a purchase. Members confirm that ownership before adding notes or linking a Task, so a later purchase correction cannot move those details to someone else. On explicitly shared stock, household members can see and edit the notes and tags.
+
 **Background result alert**:
 An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.
 _Avoid_: change notification, review request

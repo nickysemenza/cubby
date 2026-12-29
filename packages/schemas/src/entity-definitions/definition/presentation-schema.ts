@@ -30,9 +30,7 @@ const inventoryPresentationSchema = z.strictObject({
       "owner",
     ]),
   ),
-  quickAction: z
-    .enum(["moveTo", "adjustAmount", "confirmOwner", "verify"])
-    .optional(),
+  quickAction: z.enum(["moveTo", "adjustAmount"]).optional(),
   features: z.array(z.enum(["outfits", "garment"])),
 });
 

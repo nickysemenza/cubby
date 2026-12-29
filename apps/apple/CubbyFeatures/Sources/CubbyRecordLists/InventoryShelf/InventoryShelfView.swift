@@ -30,7 +30,9 @@
         @State private var loadingAction = false
         @State private var creating = false
         @State private var showingOutfits = false
-        @State private var showingFullList = false
+        @State private var fullListFilters: EntityFilterState?
+        @State private var pendingFullList: InventoryShelfFullList?
+        @State private var selectedMaker: InventoryShelfMaker?
 
         private struct DetailDestination: Hashable {
             let item: InventoryShelfItem
@@ -117,8 +119,24 @@
             .navigationDestination(isPresented: $showingOutfits) {
                 WardrobeOutfitView()
             }
-            .navigationDestination(isPresented: $showingFullList) {
-                EntityListView(key: .inventory, savedViewID: savedView?.id, usesInventoryShelf: false)
+            .navigationDestination(item: $fullListFilters) { filters in
+                fullListDestination(filters: filters)
+            }
+            .confirmationDialog(
+                "Open full list?",
+                isPresented: Binding(
+                    get: { pendingFullList != nil },
+                    set: { if !$0 { pendingFullList = nil } }
+                ),
+                titleVisibility: .visible,
+                presenting: pendingFullList
+            ) { request in
+                Button("Open full list") { fullListFilters = request.filters }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                Text(
+                    "The full list will omit filters for \(request.omitted.formatted(.list(type: .and)))."
+                )
             }
             .sheet(item: $edit) { request in
                 InventoryShelfEditorSheet(request: request, writes: writes, choices: summary?.choices)
@@ -337,13 +355,12 @@
                     }
                     ForEach(InventoryShelfFacet.allCases) { facet in
                         if let value = query[keyPath: facet.selection] {
-                            let label = facet.choices(in: summary).dropFirst().first { $0.value == value }?
-                                .label
+                            let label = facetLabel(facet, value: value, summary: summary)
                             let hex =
                                 facet == .color
                                 ? visibleItems.first { $0.colorFamily?.rawValue == value }?.colorSwatchHex
                                 : nil
-                            removeFilter(label ?? (facet == .tag ? value : facet.title), hex: hex) {
+                            removeFilter(label, hex: hex) {
                                 $0[keyPath: facet.selection] = nil
                                 if facet == .color { $0.includeNearbyColors = false }
                             }
@@ -355,6 +372,18 @@
                 }
             }
             .scrollIndicators(.hidden)
+        }
+
+        private func facetLabel(_ facet: InventoryShelfFacet, value: String, summary: InventoryShelfOut)
+            -> String
+        {
+            if let choice = facet.choices(in: summary).dropFirst().first(where: { $0.value == value }) {
+                return choice.label
+            }
+            if facet == .maker, let selectedMaker, selectedMaker.id == value {
+                return selectedMaker.name
+            }
+            return facet == .tag ? value : facet.title
         }
 
         private func removeFilter(
@@ -535,8 +564,7 @@
                         }
                     }
                     Button("Open full list", systemImage: CubbyIcon.list.systemName) {
-                        searchFocused = false
-                        showingFullList = true
+                        openFullList()
                     }
                 } label: {
                     Label("Inventory controls", icon: .more)
@@ -550,6 +578,35 @@
                 .accessibilityHint("Opens the camera to scan, count, or photograph")
                 .accessibilityIdentifier("capture.toolbar")
             }
+        }
+
+        private func openFullList() {
+            searchFocused = false
+            var current = query
+            current.text = normalizedSearch(searchText)
+            let request = current.fullList(savedView: savedView)
+            if request.omitted.isEmpty {
+                fullListFilters = request.filters
+            } else {
+                pendingFullList = request
+            }
+        }
+
+        private func fullListDestination(filters: EntityFilterState) -> some View {
+            let descriptor = EntityCatalog[.inventory]
+            let model = GenericEntityListModel(
+                descriptor: descriptor, client: appModel.client,
+                sort: savedView?.sortParameter,
+                filters: filters,
+                view: savedView?.listView(in: descriptor) ?? descriptor.presentation.listViews.first
+                    ?? .table,
+                groupDimensions: savedView?.groupBy
+            )
+            model.catchUp.images = appModel.imageChanges.revision
+            return EntityListView(
+                key: .inventory, filters: filters, savedViewID: savedView?.id, model: model,
+                usesInventoryShelf: false
+            )
         }
 
         private func openView(_ id: String?) {
@@ -601,6 +658,7 @@
         }
 
         private func applyMaker(_ maker: InventoryShelfMaker) {
+            selectedMaker = maker
             setFacet(.maker, to: maker.id)
         }
 
@@ -613,8 +671,11 @@
         }
 
         private func updateSearch(_ value: String) {
-            let text = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
-            updateQuery { $0.text = text }
+            updateQuery { $0.text = normalizedSearch(value) }
+        }
+
+        private func normalizedSearch(_ value: String) -> String {
+            String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
         }
 
         private func queryBinding<Value>(_ keyPath: WritableKeyPath<InventoryShelfQuery, Value>) -> Binding<

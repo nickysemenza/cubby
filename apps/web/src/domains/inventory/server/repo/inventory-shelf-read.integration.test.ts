@@ -73,6 +73,8 @@ describe("Inventory shelf reads", () => {
       }),
       insertFieldsFixture(ctx.db, "product", {
         name: "Z Synthetic Camisole",
+        aliases: ["The Voyager Navy Raincoat"],
+        model: "X-742",
         categoryId: category.id,
         brandId: maker.id,
         size: "M",
@@ -258,6 +260,25 @@ describe("Inventory shelf reads", () => {
       expect(await wardrobe({ text: `qfield ${text}` })).toMatchObject({
         count: 0,
       });
+    }
+    for (const text of [
+      "the voyager",
+      "q field x-742",
+      stock.shortcode,
+      variant.shortcode,
+    ]) {
+      expect(await wardrobe({ text })).toMatchObject({
+        count: 1,
+        items: [{ id: stock.shortcode }],
+      });
+    }
+    for (const text of [
+      "voyager navy",
+      "voyager raincoat",
+      "x-743",
+      stock.otherStock.shortcode,
+    ]) {
+      expect(await wardrobe({ text })).toMatchObject({ count: 0, items: [] });
     }
     await undoInventoryShelf(ctx.db, ctx.actor, {
       undoToken: saved.undoToken,
@@ -535,6 +556,12 @@ describe("Inventory shelf reads", () => {
       items: [{ canEdit: false, care: { notes: null, reminders: [] } }],
     });
     expect(await ids("my-stuff")).toEqual([entries.inherited.shortcode]);
+    const visible = (await read({})).items;
+    expect(
+      visible
+        .filter((item) => item.ownershipEvidenceFingerprint)
+        .map((item) => item.id),
+    ).toEqual([entries.inherited.shortcode]);
     expect(await ids("unconfirmed-owner")).toEqual([
       entries.inherited.shortcode,
     ]);
@@ -552,6 +579,7 @@ describe("Inventory shelf reads", () => {
     expect(await ids("never-verified")).not.toContain(
       entries.measured.shortcode,
     );
+    expect(await read({})).toMatchObject({ scope: "all", count: 5 });
     const all = inventoryShelfOut.parse(await read({ tag: "Lend" }));
     expect(all).toMatchObject({
       scope: "all",

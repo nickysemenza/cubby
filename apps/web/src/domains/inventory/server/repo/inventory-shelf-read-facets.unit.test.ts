@@ -154,6 +154,67 @@ describe("wardrobe search", () => {
     ).toBe(false);
   });
 
+  it("keeps useful aliases and codes after apparel descriptors are corrected or cleared", () => {
+    const catalog = {
+      ...garment,
+      type: "T-shirt" as const,
+      catalog: {
+        isApparel: true,
+        descriptions: ["The Zephyr Navy Raincoat", "Inventory batch 4444"],
+        identifiers: ["INV-2222", "PRD-3333"],
+        model: "X-742",
+      },
+    };
+    const cleared = {
+      ...catalog,
+      colorFamily: null,
+      secondaryColorFamily: null,
+      type: null,
+    };
+    const decisions = { primaryColor: true, secondaryColor: true, type: true };
+    for (const text of [
+      "the zephyr",
+      "q field zephyr",
+      "x 742",
+      "qfield x-742",
+      "inv-2222",
+      "prd-3333",
+      "p-3333",
+    ]) {
+      const matches = inventoryShelfTextFilter(text);
+      expect(matches(catalog)).toBe(true);
+      expect(matches(cleared, decisions)).toBe(true);
+    }
+    expect(inventoryShelfTextFilter("zephyr t shirt")(catalog)).toBe(true);
+    expect(inventoryShelfTextFilter("zephyr t shirt")(cleared, decisions)).toBe(
+      false,
+    );
+    for (const text of [
+      "navy",
+      "raincoat",
+      "more zephyr",
+      "x",
+      "x-743",
+      "INV-4444",
+      "PRD-2222",
+    ]) {
+      const matches = inventoryShelfTextFilter(text);
+      expect(matches(catalog)).toBe(false);
+      expect(matches(cleared, decisions)).toBe(false);
+    }
+
+    const colorCodedModel = {
+      ...cleared,
+      catalog: { ...cleared.catalog, model: "Navy-742" },
+    };
+    expect(
+      inventoryShelfTextFilter("navy-742")(colorCodedModel, decisions),
+    ).toBe(true);
+    expect(inventoryShelfTextFilter("navy")(colorCodedModel, decisions)).toBe(
+      false,
+    );
+  });
+
   it("can join a garment term with an initial without matching all shirts", () => {
     const tShirt = { ...garment, type: "T-shirt" as const };
     expect(inventoryShelfTextFilter("t shirt")(tShirt)).toBe(true);

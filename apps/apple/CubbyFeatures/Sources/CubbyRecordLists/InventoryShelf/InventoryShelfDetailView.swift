@@ -30,6 +30,9 @@
         @State private var stockActions = RecordActionPresenter(entity: .inventory)
         @State private var pendingClear: EditInventoryShelfInput?
         @State private var clearError: ErrorDiagnostic?
+        @State private var ownershipConfirmation: InventoryShelfEditorRequest?
+        @State private var isConfirmingOwnership = false
+        @State private var ownershipError: ErrorDiagnostic?
 
         init(
             initial: InventoryShelfItem, choices: InventoryShelfOutChoices?, scope: InventoryShelfScope,
@@ -46,7 +49,8 @@
         }
 
         private var canEdit: Bool {
-            item.canEdit && isAvailable && !isRefreshing && loadError == nil && !writes.isWriting
+            item.canEdit && isAvailable && !isRefreshing && loadError == nil
+                && !writes.isWriting && !isConfirmingOwnership
         }
 
         private var tagSelection: InventoryShelfMarkerSelection {
@@ -56,6 +60,12 @@
         private var canEditHiddenColor: Bool {
             !item.isApparel && colorDescription.isEmpty && item.colorway == nil
                 && canEdit && InventoryShelfEditSection.color.isEditable(for: item)
+        }
+
+        private var canEditCategoryPresets: Bool { canEdit && item.category != nil }
+
+        private var canDiscard: Bool {
+            canEdit && InventoryShelfEditSection.discard.isEditable(for: item)
         }
 
         private var colorDescription: String {
@@ -72,6 +82,8 @@
                             await refresh()
                         }
                     }
+                    if isConfirmingOwnership { LoadingIndicator.spinner(label: "Confirming ownership") }
+                    if let ownershipError { DiagnosticMessage(diagnostic: ownershipError) }
                     if isAvailable {
                         if !item.isApparel { stockLocation }
                         attributes
@@ -90,12 +102,20 @@
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: .title)
             .toolbar {
-                if canEditHiddenColor {
+                if canEditHiddenColor || canEditCategoryPresets || canDiscard {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu("More", systemImage: CubbyIcon.more.systemName) {
-                            Button("Edit color", systemImage: CubbyIcon.edit.systemName) {
-                                edit = InventoryShelfEditorRequest(item: item, section: .color)
+                            if canEditHiddenColor {
+                                Button("Edit color", systemImage: CubbyIcon.edit.systemName) {
+                                    edit = InventoryShelfEditorRequest(item: item, section: .color)
+                                }
                             }
+                            if canEditCategoryPresets {
+                                Button("Edit category tag presets", systemImage: CubbyIcon.tags.systemName) {
+                                    showingCategoryPresets = true
+                                }
+                            }
+                            if canDiscard { discardButton }
                         }
                     }
                 }
@@ -114,6 +134,21 @@
                     }
                 }
                 await refresh()
+            }
+            .alert(
+                "Confirm ownership",
+                isPresented: Binding(
+                    get: { ownershipConfirmation != nil },
+                    set: { if !$0 { ownershipConfirmation = nil } }
+                ),
+                presenting: ownershipConfirmation
+            ) { request in
+                Button("Cancel", role: .cancel) {}
+                Button("Confirm this is mine") {
+                    Task { await confirmOwnership(for: request) }
+                }
+            } message: { _ in
+                Text("Cubby inferred that this stock belongs to you. Confirm your ownership to continue.")
             }
             .sheet(item: $edit) { request in
                 InventoryShelfEditorSheet(request: request, writes: writes, choices: choices)
@@ -298,29 +333,23 @@
                         Divider()
                         tagOverlaps
                     }
-                    if item.category != nil && canEdit {
-                        Divider()
-                        Button("Edit category tag presets", systemImage: CubbyIcon.edit.systemName) {
-                            showingCategoryPresets = true
-                        }
-                        .frame(minHeight: CubbyTokens.touchTarget)
-                    }
                     if !item.isApparel {
                         Divider()
                         editRow("Stock notes", value: item.care.notes, section: .notes)
                     }
-                    if canEdit, InventoryShelfEditSection.discard.isEditable(for: item) {
+                    if canDiscard, tagSelection.quantity(tag: "To discard") > 0 {
                         Divider()
-                        Button(
-                            "Mark as discarded", systemImage: CubbyIcon.delete.systemName, role: .destructive
-                        ) {
-                            edit = InventoryShelfEditorRequest(item: item, section: .discard)
-                        }
-                        .frame(minHeight: CubbyTokens.touchTarget)
+                        discardButton.frame(minHeight: CubbyTokens.touchTarget)
                     }
                 }
                 .padding(.horizontal, CubbyTokens.Space.md)
                 .background(CubbyTokens.surface, in: .rect(cornerRadius: CubbyTokens.Radius.sheet))
+            }
+        }
+
+        private var discardButton: some View {
+            Button("Mark as discarded", systemImage: CubbyIcon.delete.systemName, role: .destructive) {
+                edit = InventoryShelfEditorRequest(item: item, section: .discard)
             }
         }
 
@@ -338,7 +367,7 @@
                     } label: {
                         Label(
                             reminderLabel(reminder),
-                            systemImage: reminder.done ? "checkmark.circle" : "calendar")
+                            icon: reminder.done ? .approve : .calendar)
                     }
                     .accessibilityHint("Opens the linked task")
                     .frame(minHeight: CubbyTokens.touchTarget)
@@ -349,7 +378,7 @@
                                 .frame(minHeight: CubbyTokens.touchTarget)
                         }
                         reminderButton(
-                            item.owner != nil && !reminder.done && reminder.dueDate != nil
+                            InventoryShelfEditSection.canProposeReminderDate(reminder)
                                 ? "Edit reminder" : "Detach reminder", tag: tag)
                     }
                 } else if canEdit {
@@ -360,11 +389,9 @@
         }
 
         private func reminderButton(_ title: String, tag: String) -> some View {
-            Button(title) {
-                edit = InventoryShelfEditorRequest(item: item, section: .reminder(tag: tag))
-            }
-            .accessibilityLabel("\(title) for \(tag)")
-            .frame(minHeight: CubbyTokens.touchTarget)
+            Button(title) { beginEditing(.reminder(tag: tag)) }
+                .accessibilityLabel("\(title) for \(tag)")
+                .frame(minHeight: CubbyTokens.touchTarget)
         }
 
         private func reminderLabel(_ reminder: InventoryShelfReminder) -> String {
@@ -471,7 +498,7 @@
             .contentShape(.rect)
             if editable {
                 Button {
-                    edit = InventoryShelfEditorRequest(item: item, section: section)
+                    beginEditing(section)
                 } label: {
                     label
                 }
@@ -480,6 +507,65 @@
                 .accessibilityValue(display ?? "")
             } else {
                 label.accessibilityElement(children: .combine)
+            }
+        }
+
+        private func beginEditing(_ section: InventoryShelfEditSection) {
+            guard canEdit, section.isEditable(for: item) else { return }
+            ownershipError = nil
+            let request = InventoryShelfEditorRequest(item: item, section: section)
+            if section.ownershipConfirmationFingerprint(for: item) != nil {
+                ownershipConfirmation = request
+            } else {
+                edit = request
+            }
+        }
+
+        private func confirmOwnership(for request: InventoryShelfEditorRequest) async {
+            guard !isConfirmingOwnership else { return }
+            let section = request.section
+            guard let fingerprint = section.ownershipConfirmationFingerprint(for: request.item),
+                isAvailable, !writes.isWriting, currentID == request.item.id,
+                request.matchesCareContext(item),
+                section.ownershipConfirmationFingerprint(for: item) == fingerprint
+            else {
+                ownershipError = .from(message: "Review the current stock before confirming ownership.")
+                return
+            }
+
+            isConfirmingOwnership = true
+            ownershipError = nil
+            defer { isConfirmingOwnership = false }
+            do {
+                let result = try await appModel.client.executeCommand(
+                    operation: "inventory.confirmOwnership",
+                    body: .object([
+                        "inventoryEntryId": .string(request.item.id.rawValue),
+                        "evidenceFingerprint": .string(fingerprint),
+                    ]))
+                defer { appModel.recordEntityMutation(keys: [.inventory]) }
+
+                let latest = try await appModel.client.inventoryShelf(
+                    InventoryShelfQuery.input(for: request.item.id, scope: request.refreshScope))
+                try Task.checkCancellation()
+                guard currentID == request.item.id else { return }
+                guard result["entries"]?.arrayValue?.contains(.string(request.item.id.rawValue)) == true,
+                    let confirmed = request.confirmedEditorItem(latest.items.first)
+                else {
+                    ownershipError = .from(message: "Stock changed. Reopen the item to continue editing.")
+                    return
+                }
+
+                item = confirmed
+                choices = latest.choices
+                loadError = nil
+                edit = InventoryShelfEditorRequest(item: confirmed, section: section)
+            } catch {
+                guard !Task.isCancelled, currentID == request.item.id else { return }
+                ownershipError =
+                    appModel.handleInlineError(error, context: "Confirm inventory ownership")
+                    ?? .from(message: error.userMessage)
+                await refresh()
             }
         }
 

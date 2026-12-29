@@ -240,15 +240,14 @@
                         .init(savedViewId: "wardrobe", scope: .me, offset: offset, limit: 100))
                     all.append(
                         contentsOf: page.items.map { item in
-                            let pendingDiscard = inventoryShelfTaggedQuantity(
-                                in: item.care.groups, tag: "To discard")
-                            return WardrobeOutfitPiece(
+                            WardrobeOutfitPiece(
                                 id: item.id.rawValue, productId: item.productId.rawValue, title: item.title,
                                 type: item.type?.rawValue,
                                 color: item.colorFamily?.rawValue,
                                 secondaryColor: item.secondaryColorFamily?.rawValue,
                                 imageURL: item.cover.flatMap { URL(string: $0.url) },
-                                availableQuantity: max(0, item.quantity - pendingDiscard))
+                                availableQuantity: WardrobeOutfitMatching.availableQuantity(
+                                    stock: item.quantity, groups: item.care.groups))
                         })
                     guard let next = page.nextOffset else { break }
                     guard next > offset else { throw LoadError.invalidPage }

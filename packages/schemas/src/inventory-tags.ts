@@ -11,7 +11,6 @@ export const inventoryTag = z
     (tag) => !/\p{Cc}/u.test(tag),
     "Tags cannot contain control characters.",
   );
-export type InventoryTag = z.infer<typeof inventoryTag>;
 
 export const inventoryTagGroup = z
   .object({

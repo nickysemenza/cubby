@@ -1,54 +1,124 @@
+import CubbyKit
+import Foundation
+
+nonisolated enum InventoryShelfEditSection: Equatable {
+    case identity, maker, color, size, notes, tags, reminder(tag: String), discard
+
+    var isCorrection: Bool {
+        switch self {
+        case .identity, .maker, .color, .size: true
+        case .notes, .tags, .reminder, .discard: false
+        }
+    }
+
+    func title(isApparel: Bool) -> String {
+        switch self {
+        case .identity: isApparel ? "Title & type" : "Title"
+        case .maker: "Maker"
+        case .color: "Color"
+        case .size: "Size"
+        case .notes: isApparel ? "Fit notes" : "Stock notes"
+        case .tags: "Stock tags"
+        case .reminder: "Tag reminder"
+        case .discard: "Mark as discarded"
+        }
+    }
+
+    func reminder(in item: InventoryShelfItem) -> InventoryShelfReminder? {
+        guard case .reminder(let tag) = self else { return nil }
+        return item.care.reminders.first { $0.tag == tag }
+    }
+
+    static func canProposeReminderDate(_ linked: InventoryShelfReminder?) -> Bool {
+        guard let linked else { return true }
+        // The write validates both the assignee and the actor's receipt for the linked Task's revision.
+        return !linked.done && linked.dueDate != nil
+    }
+
+    func canSeparate(_ item: InventoryShelfItem) -> Bool {
+        isCorrection && item.isApparel && item.isPieceStock
+            && Int(exactly: item.quantity) != nil
+            && (item.sharedImpact.otherOwnerQuantity > 0 || item.quantity > 1)
+            && item.care.groups.isEmpty && item.care.notes == nil && item.care.reminders.isEmpty
+    }
+
+    func ownershipConfirmationFingerprint(for item: InventoryShelfItem) -> String? {
+        switch self {
+        case .notes, .reminder:
+            return item.canEdit && item.owner != nil ? item.ownershipEvidenceFingerprint : nil
+        case .identity, .maker, .color, .size, .tags, .discard:
+            return nil
+        }
+    }
+
+    func canOpenEditor(for item: InventoryShelfItem) -> Bool {
+        isEditable(for: item) && ownershipConfirmationFingerprint(for: item) == nil
+    }
+
+    func isEditable(for item: InventoryShelfItem) -> Bool {
+        guard item.canEdit else { return false }
+        switch self {
+        case .identity, .maker, .color: return item.owner != nil
+        case .size: return item.owner != nil && item.isApparel
+        case .discard: return item.owner != nil && item.isPieceStock
+        case .notes, .tags, .reminder: return true
+        }
+    }
+}
+
+nonisolated struct InventoryShelfEditorRequest: Identifiable {
+    let id = UUID()
+    let item: InventoryShelfItem
+    let section: InventoryShelfEditSection
+
+    enum RefreshBlocker: Equatable {
+        case stockOrAccessChanged
+        case splitUnavailable
+
+        var message: String {
+            switch self {
+            case .stockOrAccessChanged: "This stock or your access changed. Reopen the item to continue."
+            case .splitUnavailable:
+                "This stock can no longer be split as requested. Reopen the item to review it."
+            }
+        }
+    }
+
+    var refreshScope: InventoryShelfScope { item.owner == nil ? .household : .me }
+
+    func refreshBlocker(updated: InventoryShelfItem?, splitQuantity: Int?) -> RefreshBlocker? {
+        guard let updated, updated.id == item.id, item.owner?.id == updated.owner?.id,
+            section.canOpenEditor(for: updated)
+        else { return .stockOrAccessChanged }
+        if let splitQuantity, !section.canSeparate(updated) || Double(splitQuantity) > updated.quantity {
+            return .splitUnavailable
+        }
+        return nil
+    }
+
+    func matchesCareContext(_ updated: InventoryShelfItem) -> Bool {
+        guard updated.id == item.id, updated.productId == item.productId, updated.owner?.id == item.owner?.id
+        else { return false }
+        if case .reminder(let tag) = section {
+            return updated.care.groups.contains { $0.tags.contains(tag) }
+                && section.reminder(in: item)?.id == section.reminder(in: updated)?.id
+        }
+        return true
+    }
+
+    func confirmedEditorItem(_ updated: InventoryShelfItem?) -> InventoryShelfItem? {
+        guard section.ownershipConfirmationFingerprint(for: item) != nil,
+            let updated, matchesCareContext(updated), section.canOpenEditor(for: updated)
+        else { return nil }
+        return updated
+    }
+}
+
 #if os(iOS)
     import CubbyAppCore
     import CubbyDesignSystem
-    import CubbyKit
     import CubbyRecordWorkflows
     import SwiftUI
-
-    enum InventoryShelfEditSection: Equatable {
-        case identity, maker, color, size, notes, tags, reminder(tag: String), discard
-
-        var isCorrection: Bool {
-            switch self {
-            case .identity, .maker, .color, .size: true
-            case .notes, .tags, .reminder, .discard: false
-            }
-        }
-
-        func title(isApparel: Bool) -> String {
-            switch self {
-            case .identity: isApparel ? "Title & type" : "Title"
-            case .maker: "Maker"
-            case .color: "Color"
-            case .size: "Size"
-            case .notes: isApparel ? "Fit notes" : "Stock notes"
-            case .tags: "Stock tags"
-            case .reminder: "Tag reminder"
-            case .discard: "Mark as discarded"
-            }
-        }
-
-        func reminder(in item: InventoryShelfItem) -> InventoryShelfReminder? {
-            guard case .reminder(let tag) = self else { return nil }
-            return item.care.reminders.first { $0.tag == tag }
-        }
-
-        func isEditable(for item: InventoryShelfItem) -> Bool {
-            guard item.canEdit else { return false }
-            switch self {
-            case .identity, .maker, .color: return item.owner != nil
-            case .size: return item.owner != nil && item.isApparel
-            case .discard: return item.owner != nil && item.isPieceStock
-            case .notes, .tags, .reminder: return true
-            }
-        }
-    }
-
-    struct InventoryShelfEditorRequest: Identifiable {
-        let id = UUID()
-        let item: InventoryShelfItem
-        let section: InventoryShelfEditSection
-    }
 
     struct InventoryShelfEditorSheet: View {
         @Environment(AppModel.self) private var appModel
@@ -69,6 +139,7 @@
         @State private var needsRefresh = false
         @State private var isRefreshing = false
         @State private var reviewedRefresh = false
+        @State private var requiresReopen = false
         @State private var selectedTag: String?
         @State private var customTag = ""
         @State private var customTags: Set<String> = []
@@ -119,27 +190,25 @@
         private var title: String { section.title(isApparel: current.isApparel) }
         private var linkedReminder: InventoryShelfReminder? { section.reminder(in: current) }
         private var canSetReminderDate: Bool {
-            guard let linkedReminder else { return true }
-            return current.owner != nil && !linkedReminder.done && linkedReminder.dueDate != nil
+            InventoryShelfEditSection.canProposeReminderDate(linkedReminder)
         }
         private var quantity: Int { Int(exactly: current.quantity) ?? 0 }
+        private var editsTagCounts: Bool { current.isPieceStock && quantity > 1 }
         private var cleanTitle: String { draft.title.trimmingCharacters(in: .whitespacesAndNewlines) }
         private var cleanSize: String { draft.size.trimmingCharacters(in: .whitespacesAndNewlines) }
         private var cleanNotes: String { draft.notes.trimmingCharacters(in: .whitespacesAndNewlines) }
         private var separateTitle: String {
             draft.separateTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        private var canSeparate: Bool {
-            current.isApparel && (hasSharedImpact || quantity > 1) && current.isPieceStock
-                && current.care.groups.isEmpty && current.care.notes == nil && current.care.reminders.isEmpty
-        }
+        private var canSeparate: Bool { section.canSeparate(current) }
         private var hasSharedImpact: Bool {
             section.isCorrection && current.sharedImpact.otherOwnerQuantity > 0
         }
         private var needsSharedConfirmation: Bool { hasSharedImpact && !draft.separate }
         private var isSaving: Bool { writes.isWriting || isRefreshing }
         private var canSave: Bool {
-            section.isEditable(for: current) && !needsRefresh && !isSaving && change() != nil
+            section.canOpenEditor(for: current) && !requiresReopen && !needsRefresh && !isSaving
+                && change() != nil
         }
         private var dirty: Bool {
             if section.isCorrection && draft.separate { return true }
@@ -166,17 +235,23 @@
             NavigationStack {
                 Form {
                     if let failure { failureSection(failure) }
-                    if reviewedRefresh { reviewedValues }
-                    fields
-                    if section.isCorrection, canSeparate || hasSharedImpact { impactSection }
+                    if !requiresReopen {
+                        if reviewedRefresh { reviewedValues }
+                        fields
+                        if section.isCorrection, canSeparate || hasSharedImpact { impactSection }
+                    }
                 }
                 .navigationTitle(title)
                 .navigationBarTitleDisplayMode(.inline)
                 .defaultFocus($textFocused, section == .identity || section == .size || section == .notes)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
-                        Button("Cancel") {
-                            dismissal.request(isDirty: dirty, isSaving: isSaving, dismiss: dismiss)
+                        Button(requiresReopen ? "Close" : "Cancel") {
+                            if requiresReopen {
+                                dismiss()
+                            } else {
+                                dismissal.request(isDirty: dirty, isSaving: isSaving, dismiss: dismiss)
+                            }
                         }
                         .disabled(isSaving)
                     }
@@ -184,7 +259,7 @@
                         if isSaving {
                             LoadingIndicator.spinner(
                                 label: isRefreshing ? "Refreshing stock" : "Saving changes")
-                        } else {
+                        } else if !requiresReopen {
                             Button(
                                 saveLabel,
                                 role: section == .discard ? .destructive : nil
@@ -214,7 +289,8 @@
                     Text(impactText)
                 }
                 .draftDismissal(
-                    $dismissal, isDirty: dirty, isSaving: isSaving, confirmInteractiveDismissal: true
+                    $dismissal, isDirty: dirty && !requiresReopen, isSaving: isSaving,
+                    confirmInteractiveDismissal: true
                 ) { dismiss() }
             }
         }
@@ -334,91 +410,116 @@
         }
 
         private var tagFields: some View {
-            let applied = draft.tags.tags
-            let presets = current.tagPresets.filter { !applied.contains($0) }
-            let custom = customTags.union(tags(of: current).tags).subtracting(applied).subtracting(presets)
-                .sorted()
+            let saved = tags(of: current).tags
+            let suggestions = current.tagPresets.filter { !saved.contains($0) }
+            let custom = customTags.subtracting(saved).subtracting(suggestions).sorted()
+            let available = saved + suggestions + custom
             let normalized = InventoryShelfMarkerSelection.normalizedTag(customTag)
-            let detaching = current.care.reminders.filter { !applied.contains($0.tag) }.map(\.tag)
+            let detaching = current.care.reminders.map(\.tag).filter { draft.tags.quantity(tag: $0) == 0 }
             return Group {
-                Section {
-                    Picker("Tag", selection: $selectedTag) {
-                        Text("Choose a tag").tag(nil as String?)
-                        if !applied.isEmpty {
-                            Section("Applied") {
-                                ForEach(applied, id: \.self) { tag in
-                                    let count = Int(exactly: draft.tags.quantity(tag: tag)) ?? 0
-                                    Text(current.isPieceStock && quantity > 1 ? "\(tag) (\(count))" : tag)
-                                        .tag(String?.some(tag))
-                                }
-                            }
-                        }
-                        if !presets.isEmpty {
-                            Section("Presets") {
-                                ForEach(presets, id: \.self) { Text($0).tag(String?.some($0)) }
-                            }
-                        }
-                        if !custom.isEmpty {
-                            Section("Other tags") {
-                                ForEach(custom, id: \.self) { Text($0).tag(String?.some($0)) }
-                            }
-                        }
-                    }
-                    TextField("Custom tag", text: $customTag)
-                        .submitLabel(.done)
-                        .onSubmit { selectCustomTag(normalized) }
-                    Button("Use custom tag") { selectCustomTag(normalized) }
-                        .disabled(normalized.isEmpty || normalized.utf16.count > 120)
-                }
-                if let selectedTag {
+                if !available.isEmpty {
                     Section {
-                        if current.isPieceStock && quantity > 1 {
-                            ForEach(draft.tags.overlaps(for: selectedTag)) { overlap in
-                                if let count = Int(exactly: overlap.taggedQuantity),
-                                    let total = Int(exactly: overlap.totalQuantity), total > 0
-                                {
-                                    let peers =
-                                        overlap.otherTags.isEmpty
-                                        ? "No other tags"
-                                        : overlap.otherTags.formatted(.list(type: .and))
-                                    Stepper(value: tagQuantity(selectedTag, overlap: overlap), in: 0...total)
-                                    {
-                                        LabeledContent(peers, value: "\(count) of \(total)")
-                                    }
-                                    .accessibilityValue("\(count) of \(total) tagged")
-                                }
+                        ForEach(available, id: \.self) { tag in
+                            if editsTagCounts {
+                                countedTagRow(tag)
+                            } else {
+                                wholeEntryTagRow(tag)
                             }
-                        } else {
-                            Toggle(
-                                "Apply to this entry",
-                                isOn: Binding(
-                                    get: { draft.tags.quantity(tag: selectedTag) > 0 },
-                                    set: { draft.tags.setWholeEntry($0, tag: selectedTag) }
-                                ))
                         }
-                    } header: {
-                        Text(selectedTag)
                     } footer: {
-                        if !detaching.isEmpty {
-                            Text(
-                                "Clearing \(detaching.formatted(.list(type: .and))) detaches the linked tasks. The tasks stay in Tasks."
-                            )
-                        } else if current.isPieceStock && quantity > 1 {
-                            Text("Choose how many pieces in each group carry this tag.")
+                        if let first = detaching.first {
+                            if detaching.count == 1 {
+                                Text("Clearing \(first) detaches its reminder. The task stays in Tasks.")
+                            } else {
+                                Text(
+                                    "Clearing \(detaching.formatted(.list(type: .and))) detaches their reminders. The tasks stay in Tasks."
+                                )
+                            }
                         } else if !current.isPieceStock {
                             Text("Tags apply to the full measured amount.")
                         }
                     }
                 }
+                Section {
+                    HStack(spacing: CubbyTokens.Space.sm) {
+                        TextField("Custom tag", text: $customTag)
+                            .focused($textFocused)
+                            .submitLabel(.done)
+                            .onSubmit { addCustomTag(normalized) }
+                        Button {
+                            addCustomTag(normalized)
+                        } label: {
+                            Label("Add", icon: .add)
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(normalized.isEmpty || normalized.utf16.count > 120)
+                    }
+                }
+            }
+            .disabled(isSaving)
+        }
+
+        private func wholeEntryTagRow(_ tag: String) -> some View {
+            let applied = draft.tags.quantity(tag: tag) > 0
+            return Button {
+                draft.tags.setWholeEntry(!applied, tag: tag)
+            } label: {
+                HStack {
+                    Text(tag).foregroundStyle(CubbyTokens.foreground)
+                    Spacer(minLength: CubbyTokens.Space.sm)
+                    Image(applied ? .checkboxChecked : .checkbox)
+                        .foregroundStyle(applied ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(.rect)
+            }
+            .accessibilityAddTraits(applied ? .isSelected : [])
+        }
+
+        private func countedTagRow(_ tag: String) -> some View {
+            let count = Int(exactly: draft.tags.quantity(tag: tag)) ?? 0
+            return DisclosureGroup(
+                isExpanded: Binding(
+                    get: { selectedTag == tag },
+                    set: { expanded in
+                        if expanded {
+                            selectedTag = tag
+                        } else if selectedTag == tag {
+                            selectedTag = nil
+                        }
+                    }
+                )
+            ) {
+                ForEach(draft.tags.overlaps(for: tag)) { overlap in
+                    if let tagged = Int(exactly: overlap.taggedQuantity),
+                        let total = Int(exactly: overlap.totalQuantity), total > 0
+                    {
+                        let peers =
+                            overlap.otherTags.isEmpty
+                            ? "No other tags"
+                            : overlap.otherTags.formatted(.list(type: .and))
+                        Stepper(value: tagQuantity(tag, overlap: overlap), in: 0...total) {
+                            LabeledContent(peers, value: "\(tagged) of \(total)")
+                        }
+                        .accessibilityValue("\(tagged) of \(total) tagged")
+                    }
+                }
+            } label: {
+                LabeledContent(tag, value: "\(count) of \(quantity)")
+                    .accessibilityValue("\(count) of \(quantity) tagged")
             }
         }
 
-        private func selectCustomTag(_ tag: String) {
+        private func addCustomTag(_ tag: String) {
             guard !tag.isEmpty, tag.utf16.count <= 120 else { return }
             customTags.insert(tag)
-            selectedTag = tag
-            if !current.isPieceStock || quantity == 1 { draft.tags.setWholeEntry(true, tag: tag) }
+            if editsTagCounts {
+                selectedTag = tag
+            } else {
+                draft.tags.setWholeEntry(true, tag: tag)
+            }
             customTag = ""
+            textFocused = false
         }
 
         private func tagQuantity(
@@ -470,7 +571,7 @@
                 Label("Couldn’t save \(title.lowercased())", icon: .warning)
                     .foregroundStyle(CubbyTokens.warningInk)
                 DiagnosticMessage(diagnostic: diagnostic)
-                if needsRefresh {
+                if needsRefresh && !requiresReopen {
                     Button("Refresh stock") { Task { await reload() } }
                         .disabled(isSaving)
                 }
@@ -612,7 +713,7 @@
         }
 
         private func save(confirmedShared: Bool) async {
-            guard section.isEditable(for: current), !needsRefresh, !isSaving,
+            guard section.canOpenEditor(for: current), !requiresReopen, !needsRefresh, !isSaving,
                 let change = change(confirmedShared: confirmedShared)
             else { return }
             let previous = pending
@@ -644,20 +745,22 @@
         }
 
         private func reload() async {
-            guard !isSaving else { return }
+            guard !requiresReopen, !isSaving else { return }
             isRefreshing = true
             defer { isRefreshing = false }
             do {
                 let latest = try await appModel.client.inventoryShelf(
-                    InventoryShelfQuery.input(for: current.id, scope: .all))
-                guard let updated = latest.items.first else {
-                    failure = .from(message: "This item is no longer in stock.")
+                    InventoryShelfQuery.input(for: current.id, scope: request.refreshScope))
+                let updated = latest.items.first
+                if let blocker = request.refreshBlocker(
+                    updated: updated, splitQuantity: draft.separate ? draft.quantity : nil)
+                {
+                    failure = .from(message: blocker.message)
+                    pending = nil
+                    requiresReopen = true
                     return
                 }
-                guard section.isEditable(for: updated) else {
-                    failure = .from(message: "You no longer have permission to make this edit.")
-                    return
-                }
+                guard let updated else { return }
                 current = updated
                 pending = nil
                 draft.quantity = min(draft.quantity, max(1, quantity))
@@ -667,7 +770,6 @@
                     draft.hasReminder = latestDraft.hasReminder
                     draft.reminder = latestDraft.reminder
                 }
-                if !canSeparate { draft.separate = false }
                 failure = nil
                 needsRefresh = false
                 reviewedRefresh = true

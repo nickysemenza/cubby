@@ -12,6 +12,7 @@ import {
   nearbyProductColors,
   productColorFamily,
 } from "@cubby/schemas/product-color";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
 
 const UNKNOWN = "@unknown";
 const ALL = "@all";
@@ -151,7 +152,8 @@ export function selectInventoryShelfRows<Row extends FacetItem>(
       if (selected !== undefined && !options.has(selected)) {
         options.set(selected, {
           value: selected,
-          label: selectedLabel ?? selected,
+          label:
+            selectedLabel ?? (field === "maker" ? "Selected maker" : selected),
           count: 0,
           quantity: 0,
           unit: "",
@@ -293,7 +295,9 @@ type SearchableItem = Pick<
   categoryNames: string[];
   catalog?: {
     isApparel: boolean;
-    fields: readonly (string | null)[];
+    identifiers: readonly string[];
+    model: string | null;
+    descriptions: readonly string[];
   };
 };
 
@@ -305,23 +309,35 @@ export type InventoryShelfDescriptorDecisions = {
 
 export function inventoryShelfTextFilter(text: string | undefined) {
   const query = normalizedWords(text ?? "");
+  const code = text ? parseShortcode(text) : null;
+  const identity =
+    code?.type === "inventory" || code?.type === "product"
+      ? code.shortcode
+      : null;
   return (
     row: SearchableItem,
     decisions?: InventoryShelfDescriptorDecisions,
     fallback?: Partial<Pick<SearchableItem, "colorFamily" | "type">>,
   ) => {
     if (query.length === 0) return true;
+    if (identity) return row.catalog?.identifiers.includes(identity) ?? false;
+
+    const hasPrimaryColorDecision =
+      (row.colorFamily !== null && !fallback?.colorFamily) ||
+      decisions?.primaryColor;
 
     if (row.catalog && !row.catalog.isApparel) {
       const indexed = [
         ...indexWords([
           row.title,
           row.maker?.name,
-          row.colorway,
+          hasPrimaryColorDecision ? null : row.colorway,
           row.colorFamily,
           row.secondaryColorFamily,
           ...row.categoryNames,
-          ...row.catalog.fields,
+          row.catalog.model,
+          ...row.catalog.identifiers,
+          ...row.catalog.descriptions,
         ]),
         ...makerKeys(row.maker?.name),
       ];
@@ -330,25 +346,43 @@ export function inventoryShelfTextFilter(text: string | undefined) {
       );
     }
 
-    const hasPrimaryColorDecision =
-      (row.colorFamily !== null && !fallback?.colorFamily) ||
-      decisions?.primaryColor;
     const hasTypeDecision =
       (row.type !== null && !fallback?.type) || decisions?.type;
-    // Catalog title, taxonomy and retailer colorway can predate a correction.
-    // Keep their useful text and let current structured fields supply descriptors.
-    let title = normalize(row.title);
-    if (
+    // Catalog text can predate a correction. Let the current structured
+    // fields supply descriptors while retaining the rest of the catalog text.
+    const hasColorDecision =
       hasPrimaryColorDecision ||
       row.secondaryColorFamily !== null ||
-      decisions?.secondaryColor
+      decisions?.secondaryColor;
+    const currentDescription = (text: string) => {
+      const normalized = normalize(text);
+      const withoutColor = hasColorDecision
+        ? normalized.replace(colorDescriptors, " ")
+        : normalized;
+      return hasTypeDecision
+        ? withoutColor.replace(typeDescriptors, " ")
+        : withoutColor;
+    };
+    const model = row.catalog?.model;
+    // A complete model code is searchable even if one segment is a garment
+    // descriptor. That segment alone should follow the descriptor decision.
+    if (
+      model &&
+      /^(?=\S*\d)\S+$/u.test(model) &&
+      query.join("") === normalizedWords(model).join("")
     )
-      title = title.replace(colorDescriptors, " ");
-    if (hasTypeDecision) title = title.replace(typeDescriptors, " ");
+      return true;
+    const identifiers = [
+      ...(row.catalog?.identifiers ?? []),
+      ...(model ? [currentDescription(model)] : []),
+    ];
+    const identifierKeys = identifiers.map((identifier) =>
+      normalizedWords(identifier).join(""),
+    );
     const makers = makerKeys(row.maker?.name);
     const indexed = [
       ...indexWords([
-        title,
+        currentDescription(row.title),
         row.maker?.name,
         row.size,
         row.colorFamily,
@@ -356,9 +390,10 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         hasPrimaryColorDecision ? null : row.colorway,
         ...(row.type ? (termsByType.get(row.type) ?? []) : []),
         ...(hasTypeDecision ? [] : row.categoryNames),
+        ...(row.catalog?.descriptions.map(currentDescription) ?? []),
+        ...identifiers,
       ]),
       ...makers,
-      ...indexWords(row.catalog?.fields ?? []),
     ];
     const sizes = normalizedWords(row.size ?? "");
 
@@ -371,7 +406,7 @@ export function inventoryShelfTextFilter(text: string | undefined) {
       if (sizes.includes(term)) continue;
 
       // An isolated letter must match a real size. Initials can also join
-      // into a maker name or a garment term such as T-shirt.
+      // into a maker name, a model code or a garment term such as T-shirt.
       let end = start + 1;
       while (end < query.length && singleLetter.test(query[end]!)) end++;
       const joined = query.slice(start, end + 1).join("");
@@ -380,7 +415,9 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         indexed.some((token) => token.startsWith(joined));
       if (
         joined.length < 2 ||
-        (!knownType && !makers.some((key) => key.startsWith(joined)))
+        (!knownType &&
+          !makers.some((key) => key.startsWith(joined)) &&
+          !identifierKeys.some((key) => key.startsWith(joined)))
       )
         return false;
       start = end;

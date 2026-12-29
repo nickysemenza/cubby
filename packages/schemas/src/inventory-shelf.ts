@@ -51,7 +51,7 @@ export const inventoryShelfInput = z.object({
 });
 export type InventoryShelfInput = z.infer<typeof inventoryShelfInput>;
 
-export const inventoryShelfReminder = z
+const inventoryShelfReminder = z
   .object({
     tag: inventoryTag,
     id: taskShortcode,
@@ -103,6 +103,7 @@ const item = z
     cover: z.object({ id: imageShortcode, url: z.url() }).nullable(),
     location: z.object({ id: locationShortcode, name: z.string() }),
     owner: owner.nullable(),
+    ownershipEvidenceFingerprint: z.string().optional(),
     sharedImpact,
     quantity,
     unit: z.string(),
