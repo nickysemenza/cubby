@@ -1,4 +1,8 @@
-import { PDF_CONTENT_TYPE } from "@cubby/schemas/image";
+import {
+  PDF_CONTENT_TYPE,
+  type ImageRenderStatus,
+  type ImageStorageStatus,
+} from "@cubby/schemas/image";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 
 import { createAppError } from "~/server/errors/app-error";
@@ -24,8 +28,8 @@ export type InspectedImageFile = {
   height: number | null;
   detectedContentType: string;
   sha256: string;
-  renderStatus: "verified" | "unverified" | "failed";
-  storageStatus: "available";
+  renderStatus: ImageRenderStatus;
+  storageStatus: Extract<ImageStorageStatus, "available">;
   verifiedAt: Date;
 };
 

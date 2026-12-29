@@ -7,6 +7,7 @@ import {
   type EntityId,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
+import type { PaymentTender } from "@cubby/schemas/purchase-import";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 
 import { allocationSetViolation } from "~/domains/financial-transaction/server/policy/allocation-set";
@@ -326,7 +327,7 @@ export function matchBankTransactionToPurchases(
 export type ProvedChargeAnchor = {
   date: string;
   amountMinor: bigint;
-  tender: "card" | "stored_value" | "unknown";
+  tender: PaymentTender;
 };
 
 export type OrderMatchInput = {

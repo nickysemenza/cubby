@@ -2,7 +2,11 @@ import type { CoachingDailyStateOut } from "@cubby/schemas/coaching";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
+  COACHING_PLOT_METRIC_IDS,
+  expensePlotDimensionSchema,
+  expensePlotMetricIdSchema,
   plotExpenseRowsFiltersSchema,
+  type CoachingPlotMetricId,
   SHIPMENT_TIMING_METRIC_BY_ID,
   PLOT_METRIC_BY_ID,
   UNKNOWN_CARRIER_KEY,
@@ -51,26 +55,10 @@ const DIRECT_PARENT_BUCKET = "__direct__";
 
 export type ShipmentTimingBasis = PlotShipmentRowsInput["basis"];
 
-const EXPENSE_METRIC_IDS = new Set<string>([
-  "expense.spending_net",
-  "expense.spending_gross",
-  "expense.spending_credits",
-  "expense.spending_cumulative",
-  "expense.spending_count",
-]);
-
-const EXPENSE_DIMENSIONS = new Set<string>([
-  "spendingCategory",
-  "vendor",
-  "project",
-  "costType",
-  "trade",
-  "beneficiary",
-  "funder",
-]);
+const EXPENSE_METRIC_IDS = new Set<string>(expensePlotMetricIdSchema.options);
+const EXPENSE_DIMENSIONS = new Set<string>(expensePlotDimensionSchema.options);
 
 type HealthPlotMetricId = Extract<PlotMetricId, `health.${string}`>;
-export type CoachingPlotMetricId = Extract<PlotMetricId, `coaching.${string}`>;
 
 const HEALTH_METRIC_TO_HK_TYPE: Record<HealthPlotMetricId, string> = {
   "health.sleep_duration": "HKCategoryTypeIdentifierSleepAnalysis",
@@ -99,16 +87,7 @@ const HEALTH_HK_TYPE_LABELS: Record<string, string> = {
   HKQuantityTypeIdentifierLeanBodyMass: "Lean body mass",
 };
 
-const COACHING_METRIC_IDS = new Set<string>([
-  "coaching.trend_weight",
-  "coaching.scale_weight",
-  "coaching.expenditure",
-  "coaching.intake",
-  "coaching.protein",
-  "coaching.carbs",
-  "coaching.fat",
-  "coaching.fiber",
-]);
+const COACHING_METRIC_IDS = new Set<string>(COACHING_PLOT_METRIC_IDS);
 
 const MAX_COACHING_EVIDENCE_DAYS = 3650;
 

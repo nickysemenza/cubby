@@ -9,7 +9,7 @@ import { contributionRole } from "./ledger-party-fields";
 import { MAX_PAGE_SIZE, sortDirection } from "./pagination";
 import { plotDateSchema, plotGranularitySchema } from "./plot-primitives";
 
-const expensePlotMetricIdSchema = z.enum([
+export const expensePlotMetricIdSchema = z.enum([
   "expense.spending_net",
   "expense.spending_gross",
   "expense.spending_credits",
@@ -18,7 +18,7 @@ const expensePlotMetricIdSchema = z.enum([
 ]);
 export type ExpensePlotMetricId = z.infer<typeof expensePlotMetricIdSchema>;
 
-const expensePlotDimensionSchema = z.enum([
+export const expensePlotDimensionSchema = z.enum([
   "spendingCategory",
   "vendor",
   "project",

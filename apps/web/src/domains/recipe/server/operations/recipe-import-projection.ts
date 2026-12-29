@@ -3,22 +3,15 @@ import {
   type RecipeId,
   type RecipeShortcode,
 } from "@cubby/schemas/identifiers";
+import type { CookbookImportItemResult } from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 
 import type { UpsertedRecipe } from "~/domains/recipe/server/repo/crud";
 
-type CookbookImportEvent =
-  | {
-      readonly sourceRecipeId: string;
-      readonly ok: true;
-      readonly id: RecipeShortcode;
-      readonly hasImage: boolean;
-    }
-  | {
-      readonly sourceRecipeId: string;
-      readonly ok: false;
-      readonly error: string;
-    };
+type CookbookImportEvent = Readonly<
+  | (Extract<CookbookImportItemResult, { ok: true }> & { id: RecipeShortcode })
+  | Extract<CookbookImportItemResult, { ok: false }>
+>;
 export type CookbookImportProjection = {
   readonly recipeId: RecipeId;
   readonly event: CookbookImportEvent;

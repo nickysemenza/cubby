@@ -8,6 +8,7 @@ import {
 import {
   COOKBOOK_COMMAND_CHUNK,
   cookbookBundleMetadataSchema,
+  type CookbookImportSummary,
 } from "@cubby/schemas/import-recipe";
 import type {
   attachCookbookRecipePhotoInput,
@@ -466,7 +467,6 @@ export async function attachCookbookRecipePhotoWorkflow(
 
 const COOKBOOK_IMPORT_CONCURRENCY = 4;
 
-type ImportSummary = { succeeded: number; failed: number };
 type CookbookImportItem = {
   readonly sourceRecipeId: string;
   readonly recipe:
@@ -486,7 +486,7 @@ export async function* importCookbookWorkflow(
   input: z.output<typeof importCookbookStreamInput>,
   signal?: AbortSignal,
 ): AsyncGenerator<
-  BulkProgressEvent<CookbookImportProjection["event"], ImportSummary>,
+  BulkProgressEvent<CookbookImportProjection["event"], CookbookImportSummary>,
   void
 > {
   const checkAborted = () => {
@@ -672,7 +672,7 @@ export async function* importCookbookWorkflow(
     }
   }
 
-  const runFinalize = async (): Promise<ImportSummary> => {
+  const runFinalize = async (): Promise<CookbookImportSummary> => {
     finalized = true;
     const recipeIds = succeeded.map(({ result }) => result.recipeId);
     if (recipeIds.length > 0) {

@@ -15,6 +15,7 @@ import {
 import { contributionRole } from "./ledger-party-fields";
 import { outingKindSchema } from "./outing-fields";
 import { partyFilter } from "./pagination";
+import { expensePlotMetricIdSchema } from "./plot-expense-rows";
 import {
   PLOT_FORMULA_MAX_FORMULAS,
   plotFormulaRequestSchema,
@@ -163,27 +164,95 @@ export const SHIPMENT_TIMING_METRIC_BY_ID: ReadonlyMap<
   ShipmentTimingMetric
 > = new Map(SHIPMENT_TIMING_METRICS.map((metric) => [metric.id, metric]));
 
+const LOGGED_NUTRITION_ELIGIBILITY =
+  "Complete or fasting coaching days only. Partial and unlogged days stay blank. Replay covers up to 3,650 days.";
+
+const COACHING_METRICS = [
+  {
+    id: "coaching.trend_weight",
+    label: "Trend weight",
+    shortLabel: "Trend wt",
+    description:
+      "Adaptive smoothed trend weight from live coaching replay (lb).",
+    unit: "pounds",
+    defaultChart: "line",
+  },
+  {
+    id: "coaching.scale_weight",
+    label: "Scale weight",
+    shortLabel: "Scale wt",
+    description: "Measured scale weigh-ins (lb). Missing days remain blank.",
+    unit: "pounds",
+    defaultChart: "line",
+    countNoun: ["weigh-in", "weigh-ins"] satisfies [string, string],
+  },
+  {
+    id: "coaching.expenditure",
+    label: "Adaptive expenditure",
+    shortLabel: "Expenditure",
+    description: "Estimated daily energy expenditure (kcal/day).",
+    unit: "kcal",
+    defaultChart: "line",
+  },
+  {
+    id: "coaching.intake",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
+    label: "Logged calorie intake",
+    shortLabel: "Calories in",
+    description: "Complete and fasting daily calorie intake (kcal/day).",
+    unit: "kcal",
+  },
+  {
+    id: "coaching.protein",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
+    label: "Protein intake",
+    shortLabel: "Protein",
+    description: "Daily logged protein (grams).",
+    unit: "grams",
+    supportsCompare: false,
+  },
+  {
+    id: "coaching.carbs",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
+    label: "Carbohydrate intake",
+    shortLabel: "Carbs",
+    description: "Daily logged carbohydrates (grams).",
+    unit: "grams",
+    supportsCompare: false,
+  },
+  {
+    id: "coaching.fat",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
+    label: "Fat intake",
+    shortLabel: "Fat",
+    description: "Daily logged fat (grams).",
+    unit: "grams",
+    supportsCompare: false,
+  },
+  {
+    id: "coaching.fiber",
+    eligibility: LOGGED_NUTRITION_ELIGIBILITY,
+    label: "Fiber intake",
+    shortLabel: "Fiber",
+    description: "Daily logged fiber (grams).",
+    unit: "grams",
+    supportsCompare: false,
+  },
+] as const;
+
+export type CoachingPlotMetricId = (typeof COACHING_METRICS)[number]["id"];
+export const COACHING_PLOT_METRIC_IDS = COACHING_METRICS.map(({ id }) => id);
+
 /** @public Stable names for Swift plot models. */
 export { plotSemanticToneSchema, plotSeriesRoleSchema, plotUnitSchema };
 
 export const plotMetricIdSchema = z.enum([
   // Finance (backed exclusively by Expense derived reads)
-  "expense.spending_net",
-  "expense.spending_gross",
-  "expense.spending_credits",
-  "expense.spending_cumulative",
-  "expense.spending_count",
+  ...expensePlotMetricIdSchema.options,
   "expense.purchased_weight",
   "expense.purchased_weight_unknown_count",
   // Coaching (backed by live coaching replay)
-  "coaching.trend_weight",
-  "coaching.scale_weight",
-  "coaching.expenditure",
-  "coaching.intake",
-  "coaching.protein",
-  "coaching.carbs",
-  "coaching.fat",
-  "coaching.fiber",
+  ...COACHING_PLOT_METRIC_IDS,
   // HealthKit (backed by health archive + sleep interval union)
   "health.sleep_duration",
   "health.sleep_stages",
@@ -733,8 +802,6 @@ const ENTITY_PLOT_METRICS: readonly PlotMetricDescriptor[] =
     supportsCompare: measure.supportsCompare,
   }));
 
-const LOGGED_NUTRITION_ELIGIBILITY =
-  "Complete or fasting coaching days only. Partial and unlogged days stay blank. Replay covers up to 3,650 days.";
 /** Fields a metric family shares; a metric overrides only what differs. */
 type PlotMetricFamily = Pick<
   PlotMetricDescriptor,
@@ -913,78 +980,10 @@ const RAW_PLOT_METRICS: readonly PlotMetricDescriptor[] = [
     },
   ]),
   // Coaching provider
-  ...metrics({ ...MEMBER_DAY_METRIC, source: "coaching", domain: "coaching" }, [
-    {
-      id: "coaching.trend_weight",
-      label: "Trend weight",
-      shortLabel: "Trend wt",
-      description:
-        "Adaptive smoothed trend weight from live coaching replay (lb).",
-      unit: "pounds",
-      defaultChart: "line",
-    },
-    {
-      id: "coaching.scale_weight",
-      label: "Scale weight",
-      shortLabel: "Scale wt",
-      description: "Measured scale weigh-ins (lb). Missing days remain blank.",
-      unit: "pounds",
-      defaultChart: "line",
-      countNoun: ["weigh-in", "weigh-ins"],
-    },
-    {
-      id: "coaching.expenditure",
-      label: "Adaptive expenditure",
-      shortLabel: "Expenditure",
-      description: "Estimated daily energy expenditure (kcal/day).",
-      unit: "kcal",
-      defaultChart: "line",
-    },
-    {
-      id: "coaching.intake",
-      eligibility: LOGGED_NUTRITION_ELIGIBILITY,
-      label: "Logged calorie intake",
-      shortLabel: "Calories in",
-      description: "Complete and fasting daily calorie intake (kcal/day).",
-      unit: "kcal",
-    },
-    {
-      id: "coaching.protein",
-      eligibility: LOGGED_NUTRITION_ELIGIBILITY,
-      label: "Protein intake",
-      shortLabel: "Protein",
-      description: "Daily logged protein (grams).",
-      unit: "grams",
-      supportsCompare: false,
-    },
-    {
-      id: "coaching.carbs",
-      eligibility: LOGGED_NUTRITION_ELIGIBILITY,
-      label: "Carbohydrate intake",
-      shortLabel: "Carbs",
-      description: "Daily logged carbohydrates (grams).",
-      unit: "grams",
-      supportsCompare: false,
-    },
-    {
-      id: "coaching.fat",
-      eligibility: LOGGED_NUTRITION_ELIGIBILITY,
-      label: "Fat intake",
-      shortLabel: "Fat",
-      description: "Daily logged fat (grams).",
-      unit: "grams",
-      supportsCompare: false,
-    },
-    {
-      id: "coaching.fiber",
-      eligibility: LOGGED_NUTRITION_ELIGIBILITY,
-      label: "Fiber intake",
-      shortLabel: "Fiber",
-      description: "Daily logged fiber (grams).",
-      unit: "grams",
-      supportsCompare: false,
-    },
-  ]),
+  ...metrics(
+    { ...MEMBER_DAY_METRIC, source: "coaching", domain: "coaching" },
+    COACHING_METRICS,
+  ),
   // Utilities provider
   ...metrics(UTILITY_METRIC, [
     {

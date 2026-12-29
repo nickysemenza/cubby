@@ -3,6 +3,7 @@ import { retainedMailContent } from "@cubby/schemas/mailbox-research";
 import { runPurpose, runStatus } from "@cubby/schemas/run-fields";
 import { ENDED_RUN_STATUSES } from "@cubby/schemas/run-work-progress";
 import { and, asc, eq, isNull, isNotNull, or, sql } from "drizzle-orm";
+import { z } from "zod";
 
 import { PURCHASE_AGENT_TURN_FEATURE } from "~/domains/run/server/repo/run-work-retirement";
 import {
@@ -79,23 +80,6 @@ const RETENTION_PAGE_BUDGET_MS = 5_000;
 export type RetentionBatchOutcome = {
   affected: number;
   more: boolean;
-};
-
-/** Retention drains one phase at a time, in this order. */
-export type MachineryRetentionPhase =
-  | "answers"
-  | "answerRaw"
-  | "aiUsage"
-  | "runInputs"
-  | "runProgress"
-  | "runLiveProgress"
-  | "runOperations"
-  | "mailHandlingReceipts"
-  | "emailClassificationObservations"
-  | "shipmentSourceCaptures";
-
-export type MachineryRetentionCursor = {
-  phase: MachineryRetentionPhase;
 };
 
 type RetentionCounts = {
@@ -759,11 +743,7 @@ async function pruneSupersededClassificationObservations(
 }
 
 /** Retention drains each phase before the next starts. */
-const RETENTION_PHASES: readonly {
-  phase: MachineryRetentionPhase;
-  count: keyof RetentionCounts;
-  batch: (db: Database, now: Date) => Promise<RetentionBatchOutcome>;
-}[] = [
+const RETENTION_PHASES = [
   {
     phase: "answers",
     count: "answersPruned",
@@ -815,7 +795,17 @@ const RETENTION_PHASES: readonly {
     count: "shipmentCapturesOffloaded",
     batch: (db) => offloadLegacyShipmentSourceCaptures(db),
   },
-];
+] as const satisfies readonly {
+  phase: string;
+  count: keyof RetentionCounts;
+  batch: (db: Database, now: Date) => Promise<RetentionBatchOutcome>;
+}[];
+
+export const machineryRetentionCursor = z.object({
+  phase: z.enum(RETENTION_PHASES.map(({ phase }) => phase)),
+});
+type MachineryRetentionCursor = z.output<typeof machineryRetentionCursor>;
+export type MachineryRetentionPhase = MachineryRetentionCursor["phase"];
 
 /**
  * Run one bounded retention page across Answer, AiUsage, Run, RunOperation,

@@ -13,7 +13,11 @@ import {
   ALLOWED_IMAGE_TYPES,
   type AllowedImageType,
 } from "@cubby/schemas/image";
-import { cookbookBundleManifestSchema } from "@cubby/schemas/import-recipe";
+import {
+  cookbookBundleManifestSchema,
+  type CookbookImportItemResult,
+  type CookbookImportSummary,
+} from "@cubby/schemas/import-recipe";
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -153,9 +157,8 @@ export function CookbookImport({
   // tree item id so each card maps to its result. `start` is referentially
   // stable, so destructure it for the importBook callback's deps.
   const { start: startCookbookImport } = useBulkStream<
-    | { sourceRecipeId: string; ok: true; id: string; hasImage: boolean }
-    | { sourceRecipeId: string; ok: false; error: string },
-    { succeeded: number; failed: number }
+    CookbookImportItemResult,
+    CookbookImportSummary
   >();
   const uploadImageMut = useMutation(imageUpload.uploadImage.mutationOptions());
 

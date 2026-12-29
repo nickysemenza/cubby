@@ -3,7 +3,6 @@ import {
   parseEntityId,
   type ImageId,
 } from "@cubby/schemas/identifiers";
-import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import type { RunStepError, RunStepMeta } from "@cubby/schemas/run-step";
 import { searchableEntitySchema } from "@cubby/schemas/search";
 import { z } from "zod";
@@ -25,8 +24,8 @@ import {
   type ExtractImageMetadataPorts,
 } from "~/domains/image/server/service/image-metadata-extraction.service";
 import {
+  machineryRetentionCursor,
   runMachineryRetentionPage,
-  type MachineryRetentionCursor,
   type MachineryRetentionPhase,
 } from "~/domains/maintenance/server/repo/machinery-retention";
 import { advanceWaitingPhotoRuns } from "~/domains/photo-import/server/repo/run/lifecycle";
@@ -336,27 +335,12 @@ const RETENTION_ACTIONS = {
   shipmentSourceCaptures: "Offloading legacy shipment capture HTML to R2",
 } as const satisfies Record<MachineryRetentionPhase, string>;
 
-const retentionCursor = z.object({
-  phase: z.enum([
-    "answers",
-    "answerRaw",
-    "aiUsage",
-    "runInputs",
-    "runProgress",
-    "runLiveProgress",
-    "runOperations",
-    "mailHandlingReceipts",
-    "emailClassificationObservations",
-    "shipmentSourceCaptures",
-  ] satisfies MachineryRetentionPhase[]),
-}) satisfies ParseableSchema<MachineryRetentionCursor>;
-
 const runsStepCursor = z
   .object({
     phase: z.enum(["expire", "reconcile", "retention"]),
     expireAfter: expireRunsCursor.nullable().default(null),
     /** Where retention resumes; a retired Ask phase restarts at the first. */
-    retention: retentionCursor.nullable().catch(null).default(null),
+    retention: machineryRetentionCursor.nullable().catch(null).default(null),
     expired: z.number().int().nonnegative().default(0),
     reconciled: z.number().int().nonnegative().default(0),
     answersPruned: z.number().int().nonnegative().default(0),

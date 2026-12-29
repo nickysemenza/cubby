@@ -1,6 +1,7 @@
 import { expenseLineKindSchema } from "@cubby/schemas/expense-line-kind";
 import { FILTER_NONE } from "@cubby/schemas/filter-sentinel-fields";
 import type {
+  ExpensePlotDimension,
   ExpensePlotMetricId,
   PlotDrillFilter,
   PlotDrillTarget,
@@ -20,16 +21,7 @@ import {
 } from "./money-reconcile";
 import type { PlotSourceContext } from "./types";
 
-export type { ExpensePlotMetricId };
-
-export type ExpensePlotDimension =
-  | "spendingCategory"
-  | "vendor"
-  | "project"
-  | "costType"
-  | "trade"
-  | "beneficiary"
-  | "funder";
+export type { ExpensePlotDimension, ExpensePlotMetricId };
 
 export interface ExpensePivotPathSegment {
   dimension: ExpensePlotDimension;

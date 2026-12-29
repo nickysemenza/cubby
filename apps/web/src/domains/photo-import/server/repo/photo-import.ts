@@ -11,7 +11,12 @@ import {
 import type { RunId } from "@cubby/schemas/identifiers";
 import type { ImageId } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import type { ImageSuggestionSnapshot } from "@cubby/schemas/image";
+import type {
+  ImageRenderStatus,
+  ImageStatus,
+  ImageStorageStatus,
+  ImageSuggestionSnapshot,
+} from "@cubby/schemas/image";
 import {
   and,
   desc,
@@ -24,6 +29,7 @@ import {
 import { z } from "zod";
 
 import { scheduleAutomaticSubjectLiftIfEligible } from "~/domains/image-processing/server/repo/image-processing-submission";
+import type { InspectedImageFile } from "~/domains/image/server/repo/image-integrity";
 import { persistVerifiedUpload } from "~/domains/image/server/repo/verified-upload";
 import {
   localPhotoAnalysisSchema,
@@ -71,17 +77,12 @@ export interface ImportImageRow {
   filename: string;
   contentType: string;
   size: number;
-  status: "PENDING" | "UPLOADED" | "FAILED";
+  status: ImageStatus;
   sha256: string | null;
   width: number | null;
   height: number | null;
-  renderStatus: "unverified" | "verified" | "failed" | null;
-  storageStatus:
-    | "unverified"
-    | "available"
-    | "missing"
-    | "metadata_mismatch"
-    | null;
+  renderStatus: ImageRenderStatus | null;
+  storageStatus: ImageStorageStatus | null;
 }
 
 /**
@@ -228,15 +229,7 @@ export async function activateImportImages(
   db: Database,
   staged: readonly {
     row: ImportImageRow;
-    integrity: {
-      width: number | null;
-      height: number | null;
-      detectedContentType: string;
-      sha256: string;
-      renderStatus: "verified" | "unverified" | "failed";
-      storageStatus: "available";
-      verifiedAt: Date;
-    };
+    integrity: Omit<InspectedImageFile, "contentType">;
     /** Server-owned copy of the verified bytes; the row moves onto it. */
     boundKey?: string;
   }[],
