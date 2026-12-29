@@ -11,6 +11,7 @@ import { normalizeSearchText } from "~/lib/search-normalization";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { sourceTransactionRecord as searchTablesourceTransactionRecord } from "~/server/db/schema";
 import { sourceTransactionRecord } from "~/server/db/schema";
 import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
@@ -79,16 +80,14 @@ export const sourceTransactionRecordSearch = {
   // Observation facts add only joins that cannot drop a record (`eventId` is a
   // required reference), so soft deletion alone decides existence.
   liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
     const rows = await unwrapDb(db)
       .select({ id: sourceTransactionRecord.id })
       .from(sourceTransactionRecord)
       .where(
         and(
           notDeleted(sourceTransactionRecord),
-          inArray(
-            sourceTransactionRecord.id,
-            ids.map((id) => parseEntityId("sourceTransactionRecord", id)),
-          ),
+          sql`${sourceTransactionRecord.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("sourceTransactionRecord", id)))})`,
         ),
       );
     return rows.map((row) => row.id);

@@ -8,6 +8,7 @@ import { solePurchaseForTransaction } from "~/domains/financial-transaction/serv
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   financialAccount as searchTablefinancialAccount,
   financialTransaction as searchTablefinancialTransaction,
@@ -100,4 +101,25 @@ export const financialTransactionSearch = {
       FROM "FinancialTransaction" ft JOIN "FinancialAccount" fa ON fa."id" = ft."accountId" AND ${notDeleted(alias(searchTablefinancialAccount, "fa"))}
       WHERE ${notDeleted(alias(searchTablefinancialTransaction, "ft"))} AND ${entitySchema.enum.financialTransaction} IN (${types}) AND ${requested?.match({ entity: "financialTransaction", id: sql`ft."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ft."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Matches the inner join to a live FinancialAccount in both `document` and `embedding`.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: financialTransaction.id })
+      .from(financialTransaction)
+      .innerJoin(
+        financialAccount,
+        and(
+          eq(financialTransaction.accountId, financialAccount.id),
+          notDeleted(financialAccount),
+        ),
+      )
+      .where(
+        and(
+          notDeleted(financialTransaction),
+          sql`${financialTransaction.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("financialTransaction", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;
