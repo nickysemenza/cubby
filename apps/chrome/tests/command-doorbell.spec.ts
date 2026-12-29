@@ -884,3 +884,83 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     await harness.cleanup();
   }
 });
+
+test("a pending-only drain with carriers disabled leaves discovery due", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    const carrier = "https://carrier.example";
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+      config.trackingSites = [{ origin: carrier, label: "Example Carrier" }];
+    });
+    await harness.serve(ORDER_ONE, orderHtml("501234"));
+    await harness.context.route(ORDER_ONE, (route) => {
+      // The first claim advertised more work, but that work is gone by the drain.
+      mock.commands.length = 0;
+      return route.fallback();
+    });
+    const options = await connect(harness);
+    await expect.poll(() => mock.doorbell.connections.length).toBe(1);
+    await expect
+      .poll(() => mock.callsTo("commands/next").length)
+      .toBeGreaterThan(0);
+    await waitForIdleRunner(harness);
+    await disableTasksAlarm(harness);
+    await options.close();
+
+    const grantId = mock.config.grant.id;
+    const pollKey = lastCommandPollKey(grantId);
+    const trackingKey = `lastTracking:${grantId}`;
+    const choiceKey = `trackingChoice:${carrier}`;
+    const seeded = Date.now() - DOORBELL_FALLBACK_POLL_MS - 1000;
+    await harness.worker.evaluate(
+      ({ pollKey, trackingKey, choiceKey, seeded }) =>
+        chrome.storage.local.set({
+          [pollKey]: seeded,
+          [trackingKey]: seeded,
+          [choiceKey]: "off",
+        }),
+      { pollKey, trackingKey, choiceKey, seeded },
+    );
+
+    const evidencePolls: unknown[] = [];
+    mock.setEvidence((request) => {
+      evidencePolls.push(request);
+      return { action: "claim", version: 1, claim: null };
+    });
+    queueReadCommand(mock, ORDER_ONE);
+    queueReadCommand(mock, ORDER_TWO);
+    await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]?.outcome).toBe("completed");
+    await expect
+      .poll(() => evidencePolls[0])
+      .toMatchObject({ pendingOnly: true });
+    await waitForIdleRunner(harness);
+    expect(
+      await harness.worker.evaluate(
+        async (key) => (await chrome.storage.local.get(key))[key],
+        pollKey,
+      ),
+    ).toBe(seeded);
+
+    await harness.worker.evaluate(
+      (key) => chrome.storage.local.set({ [key]: "on" }),
+      choiceKey,
+    );
+    await expect
+      .poll(
+        async () => {
+          if (evidencePolls.length === 1)
+            await fireAlarm(harness, "cubby-tasks");
+          return evidencePolls[1];
+        },
+        { intervals: [250, 500, 1000] },
+      )
+      .toMatchObject({ trackingOrigins: [carrier] });
+    expect(evidencePolls[1]).not.toHaveProperty("pendingOnly");
+  } finally {
+    await harness.cleanup();
+  }
+});
