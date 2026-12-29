@@ -25,14 +25,27 @@ import { assertCoordinatorSend } from "~/domains/purchase-import/server/service/
 import { recordProductEvidence } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
-import { browserCompanionGrant } from "~/server/db/browser-companion-schema";
+import {
+  browserAgentCommand,
+  browserCompanionGrant,
+} from "~/server/db/browser-companion-schema";
 import {
   entityExternalId,
   externalSource,
 } from "~/server/db/external-identifier-tables";
 import { withTransaction } from "~/server/db/helpers/core";
 import { qualitySnapshot } from "~/server/db/quality-snapshot-schema";
-import { dataExceptionRecord, expense, product, run } from "~/server/db/schema";
+import {
+  dataExceptionRecord,
+  expense,
+  expenseAttribution,
+  inventoryEntry,
+  ledgerParty,
+  location,
+  product,
+  purchase,
+  run,
+} from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { admitPurchaseGap } from "./admit-purchase-gap";
@@ -110,6 +123,154 @@ describe("unattended public Product research", () => {
         target: qualitySnapshot.entityId,
         set: { checks: { [check]: "gap" } },
       });
+
+  async function inventoryItem() {
+    const home = await household();
+    const good = await insert(ctx.db, "product", {
+      name: "Synthetic stock kettle",
+    });
+    const shelf = await insert(ctx.db, "location", {
+      name: "Synthetic shelf",
+      type: "room",
+    });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    await publishGap(good.id, "product_category");
+    const stock = (values: Partial<typeof inventoryEntry.$inferInsert>) =>
+      insert(ctx.db, "inventory", {
+        productId: good.id,
+        locationId: shelf.id,
+        amountValue: 1,
+        amountUnit: "each",
+        ...values,
+      });
+    async function recordStandaloneAcquisition() {
+      const line = await insert(ctx.db, "expense", {
+        productId: good.id,
+        name: "Synthetic standalone acquisition",
+        date: "2026-08-10",
+        costType: "materials",
+        trade: "other",
+        lineBasis: "item_line",
+        lineKind: "principal",
+      });
+      await q().insert(expenseAttribution).values({
+        expenseId: line.id,
+        role: "beneficiary",
+        ledgerPartyId: home.party.id,
+        weight: 100,
+      });
+    }
+    return { home, good, shelf, stock, recordStandaloneAcquisition };
+  }
+
+  it.each(["member", "household", "inherited"] as const)(
+    "admits a public-only Product Run from %s inventory without a Purchase",
+    async (owner) => {
+      const { home, good, stock, recordStandaloneAcquisition } =
+        await inventoryItem();
+      if (owner === "inherited") {
+        await recordStandaloneAcquisition();
+        await stock({ ownershipMode: "inherit" });
+      } else {
+        await stock({
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: owner === "member" ? home.party.id : null,
+          placement: owner === "household" ? "installed" : "stock",
+        });
+      }
+      expect(await q().$count(purchase)).toBe(0);
+      const started = await load(await admitPurchaseGap(ctx.db, home.primary));
+      expect(started.input).toMatchObject({
+        kind: "included_product_research",
+        targetKind: "product",
+        productId: good.id,
+        allowedOrigins: [],
+        initialUrl: null,
+      });
+      expect(started.input).not.toHaveProperty("targetGrantId");
+      expect(await q().$count(browserAgentCommand)).toBe(0);
+      await expect(
+        assertCoordinatorSend(ctx.db, started.id, "included_search"),
+      ).resolves.toBeUndefined();
+    },
+  );
+
+  it.each([
+    "unattributed catalog",
+    "unresolved owner",
+    "other member",
+    "deleted owner",
+    "deleted inventory",
+    "deleted location",
+    "zero inventory",
+  ] as const)("holds a Product with %s", async (scenario) => {
+    const { home, shelf, stock } = await inventoryItem();
+    if (scenario === "unresolved owner")
+      await stock({ ownershipMode: "inherit" });
+    else if (scenario === "other member" || scenario === "deleted owner") {
+      const peer = await partnerOf(home);
+      await stock({
+        ownershipMode: "explicit",
+        ownerLedgerPartyId: peer.party.id,
+      });
+      if (scenario === "deleted owner")
+        await q()
+          .update(ledgerParty)
+          .set({ deletedAt: new Date() })
+          .where(eq(ledgerParty.id, peer.party.id));
+    } else if (scenario !== "unattributed catalog") {
+      await stock({
+        ownershipMode: "explicit",
+        ...(scenario === "deleted inventory" && { deletedAt: new Date() }),
+        ...(scenario === "zero inventory" && { amountValue: 0 }),
+      });
+      if (scenario === "deleted location")
+        await q()
+          .update(location)
+          .set({ deletedAt: new Date() })
+          .where(eq(location.id, shelf.id));
+    }
+    expect(await admitPurchaseGap(ctx.db, home.primary)).toBeNull();
+  });
+
+  it("fences a reserved inventory search after an explicit transfer", async () => {
+    const { home, stock, recordStandaloneAcquisition } = await inventoryItem();
+    const peer = await partnerOf(home);
+    await recordStandaloneAcquisition();
+    const entry = await stock({ ownershipMode: "inherit" });
+    const started = await load(await admitPurchaseGap(ctx.db, home.primary));
+    const generation = started.dispatchEventId;
+    if (!generation) throw new Error("Expected the scheduled Run generation");
+    const service = publicProductResearchService(
+      publicProductResearchHost(ctx.db, started.id, async () => {}),
+    );
+    const call = {
+      generation,
+      focus: "listing",
+      callId: "synthetic-stock",
+    } as const;
+    const reserved = await service.reserve(call);
+    if (reserved.kind !== "reserved") throw new Error("Expected a reservation");
+    await q()
+      .update(inventoryEntry)
+      .set({ ownershipMode: "explicit", ownerLedgerPartyId: peer.party.id })
+      .where(eq(inventoryEntry.id, entry.id));
+    await expect(
+      assertCoordinatorSend(ctx.db, started.id, "included_search"),
+    ).rejects.toThrow("access or evidence changed");
+    const stale = { status: "unverified", reason: "stale_target" };
+    expect(await service.reserve(call)).toEqual({
+      kind: "settled",
+      result: stale,
+    });
+    expect(
+      await service.verify({
+        ...call,
+        revision: reserved.revision,
+        sources: [],
+      }),
+    ).toEqual(stale);
+  });
 
   it("admits a newly itemized older order and fences hosted search on the browser grant", async () => {
     const { home, good } = await item();
