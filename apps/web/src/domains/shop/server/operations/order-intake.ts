@@ -652,6 +652,7 @@ export function intakeShopOrder(
         )[0]!
       : await insertWithShortcode(tx, "shopOrder", values);
     let shipmentPurchaseId = saved.linkedPurchaseId;
+    let aliasesRetainedFor: PurchaseId | null = null;
     const checksum = row.financialChecksum;
     if (candidate && checksum && vendorId) {
       if (
@@ -663,6 +664,7 @@ export function intakeShopOrder(
           previous.linkedPurchaseId,
           candidate.orderAliases,
         );
+        aliasesRetainedFor = previous.linkedPurchaseId;
         await healUnlinkedShopLines(
           tx,
           actorInRun(actor, runId),
@@ -829,14 +831,21 @@ export function intakeShopOrder(
           );
       }
     }
-    if (shipmentPurchaseId)
+    if (shipmentPurchaseId) {
       // Index Shop's identities on whichever Purchase this order converged
-      // onto, so mail citing the Shopify id or status token finds it too.
-      await retainUnclaimedOrderAliases(
-        tx,
-        shipmentPurchaseId,
-        shopifyOrderAliases(row),
+      // onto. The replay's strict check already retained matching aliases.
+      const aliases = shopifyOrderAliases(row).filter(
+        (alias) =>
+          shipmentPurchaseId !== aliasesRetainedFor ||
+          !candidate?.orderAliases?.some(
+            (retained) =>
+              retained.source === alias.source &&
+              retained.kind === alias.kind &&
+              retained.value === alias.value,
+          ),
       );
+      await retainUnclaimedOrderAliases(tx, shipmentPurchaseId, aliases);
+    }
     await auditShopOrderIntake(
       tx,
       actorInRun(actor, runId),
