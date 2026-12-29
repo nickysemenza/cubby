@@ -439,7 +439,7 @@ export function QualityTally() {
   if (!assessment || !tally) return null;
   const label = (
     <span className="inline-flex min-w-0 flex-wrap items-baseline gap-x-1.5">
-      Quality
+      {assessment.entity === "purchase" ? "Purchase quality" : "Quality"}
       {tally && (
         <span
           className={cn(
@@ -478,7 +478,9 @@ export function QualityTally() {
       id={assessment.id}
       surface="detail"
       field="dataQuality"
-      label="Quality checks"
+      label={
+        assessment.entity === "purchase" ? "Purchase quality" : "Quality checks"
+      }
       trigger={label}
       resolution={assessment.resolution}
       anchorFor={(key) => {
