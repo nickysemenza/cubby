@@ -1769,10 +1769,13 @@ export async function claimNextBrowserCommand(
       );
 
     const batchSize = 10;
-    const batch = (after?: { createdAt: Date; id: string }) =>
+    type Cursor = { cursorTime: string; command: { id: string } };
+    const batch = (after?: Cursor) =>
       q
         .select({
           command: browserAgentCommand,
+          // A JS Date loses microseconds and can shift a timestamp without time zone.
+          cursorTime: sql<string>`${browserAgentCommand.createdAt}::text`,
           runShortcode: runTable.shortcode,
           runStatus: runTable.status,
           runGeneration: runTable.dispatchEventId,
@@ -1810,7 +1813,7 @@ export async function claimNextBrowserCommand(
             isNull(runTable.retiredAt),
             after
               ? sql`(${browserAgentCommand.createdAt}, ${browserAgentCommand.id}) >
-                (${after.createdAt}, ${after.id})`
+                (${after.cursorTime}::timestamp, ${after.command.id}::uuid)`
               : undefined,
           ),
         )
@@ -1823,7 +1826,7 @@ export async function claimNextBrowserCommand(
     const valid: Awaited<ReturnType<typeof batch>> = [];
     const staleIds: string[] = [];
     let waiting = 0;
-    let after: { createdAt: Date; id: string } | undefined;
+    let after: Cursor | undefined;
     do {
       const candidates = await batch(after);
       for (const item of candidates) {
@@ -1873,10 +1876,7 @@ export async function claimNextBrowserCommand(
           valid.push(item);
         else staleIds.push(item.command.id);
       }
-      after =
-        candidates.length === batchSize
-          ? candidates.at(-1)!.command
-          : undefined;
+      after = candidates.length === batchSize ? candidates.at(-1) : undefined;
     } while (!valid.length && after);
     if (staleIds.length > 0) {
       await q
