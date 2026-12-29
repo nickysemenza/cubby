@@ -110,11 +110,6 @@ async function loadMcpIngress() {
   return { unauthorizedResponse, handleMcpHttpRequest, serveMcpWithPrincipal };
 }
 
-function loadMailClaimAuthorization() {
-  // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- receipt handoff authorization is only needed when claiming Mail work.
-  return import("../repo/receipt-repair-handoff");
-}
-
 /** Thrown when a coordinator dispatch fence observes a superseded or retired Run. */
 export class ClaimLapsedError extends WorkSupersededError {
   override name = "ClaimLapsedError";
@@ -799,24 +794,27 @@ export function runServicesFor(
       );
     },
 
-    mailAttempt: (input) => {
+    // Both load their Mail modules before the dispatch fence, so a slow load
+    // leaves no gap between the fence and the work it admits.
+    mailAttempt: async (input) => {
       const parsed = mailAttemptInput.parse(input);
-      return withAgentDatabase(async (db) => {
-        const { recordMailAttempt } =
-          // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load Mail attempt handling only when recording one.
-          await import("../repo/mail-attempts");
-        return recordMailAttempt(db, runId, parsed);
-      });
+      const { recordMailAttempt } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load Mail attempt handling only when recording one.
+        await import("../repo/mail-attempts");
+      return withAgentDatabase(async (db) =>
+        recordMailAttempt(db, runId, parsed),
+      );
     },
-    claimNextWork: (input) => {
+    claimNextWork: async (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
+      const {
+        loadReceiptRepairHandoff,
+        matchesReceiptRepairRef,
+        receiptRepairRefused,
+      } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a repair Run's first turn claims no work, so its host need not load the receipt handoff.
+        await import("../repo/receipt-repair-handoff");
       return withAgentDatabase(async (db, service, operation, scope) => {
-        const purpose = agentImportRunPurpose.parse(scope.public.purpose);
-        // Load before the lease can complete, so a load failure leaves new work retryable.
-        const mailAuthorization =
-          purpose === "mail_import"
-            ? await loadMailClaimAuthorization()
-            : undefined;
         const result = await operation.executeLeasedOperation(
           db,
           {
@@ -826,6 +824,7 @@ export function runServicesFor(
             payload: { runId, ...ref },
           },
           async () => {
+            const purpose = agentImportRunPurpose.parse(scope.public.purpose);
             // Load the claim implementation only for the Run that uses it.
             switch (purpose) {
               case "mail_import": {
@@ -861,12 +860,7 @@ export function runServicesFor(
         );
         // A leased operation can replay a previously disclosed original.
         // Check the current authorization even on that path.
-        if (result?.kind === "email") {
-          const {
-            loadReceiptRepairHandoff,
-            matchesReceiptRepairRef,
-            receiptRepairRefused,
-          } = mailAuthorization ?? (await loadMailClaimAuthorization());
+        if (result?.kind === "email")
           await withTransactionDatabase(db, async (tx) => {
             const repair = await loadReceiptRepairHandoff(tx, runId);
             if (!repair) return;
@@ -883,7 +877,6 @@ export function runServicesFor(
               repair.original.orderMailId,
             );
           });
-        }
         return result;
       });
     },
