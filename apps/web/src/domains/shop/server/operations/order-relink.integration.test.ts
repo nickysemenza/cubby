@@ -14,6 +14,10 @@ import { beforeEach, expect, it } from "vite-plus/test";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { syntheticRetainedMail } from "~/domains/purchase-import/server/service/gmail/retained-mail.fixtures";
+import {
+  findPurchaseForShopOrderViaShipment,
+  readShopOrderBridgeCandidates,
+} from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -356,60 +360,139 @@ it("resumes after the last order a page finished before its deadline", async () 
   ).toBeNull();
 });
 
-it("checks current evidence before linking and picks up late evidence", async () => {
-  const q = getDb(ctx.db);
-  const lead = await addOrder();
-  const leadPurchase = await addPurchase();
-  await attach(lead, await addParcel(leadPurchase));
-  const deleted = await addOrder();
-  const deletedPurchase = await addPurchase();
-  await attach(deleted, await addParcel(deletedPurchase));
-  const late = await addOrder();
-  const latePurchase = await addPurchase();
-  const lateParcel = await addParcel(null);
-  await attach(late, lateParcel);
+it("binds batch candidates to the requested party even for the same order id", async () => {
+  const order = await addOrder();
+  const target = await addPurchase();
+  await attach(order, await addParcel(target));
+  const otherParty = { ...order, ledgerPartyId: other };
+  const batch = await readShopOrderBridgeCandidates(ctx.db, [
+    order,
+    otherParty,
+  ]);
 
-  // Change the later orders' evidence while the page links its first order.
-  await q.execute(
-    sql.raw(`CREATE FUNCTION change_synthetic_evidence() RETURNS trigger
+  expect(await findPurchaseForShopOrderViaShipment(ctx.db, order, batch)).toBe(
+    target,
+  );
+  expect(
+    await findPurchaseForShopOrderViaShipment(ctx.db, otherParty, batch),
+  ).toBeNull();
+});
+
+it.each([
+  { timing: "with time to refresh", expires: false },
+  { timing: "at the deadline", expires: true },
+])(
+  "checks current evidence before linking and picks up late evidence $timing",
+  async ({ expires }) => {
+    const q = getDb(ctx.db);
+    const lead = await addOrder();
+    const leadPurchase = await addPurchase();
+    await attach(lead, await addParcel(leadPurchase));
+    const deleted = await addOrder();
+    const deletedPurchase = await addPurchase();
+    await attach(deleted, await addParcel(deletedPurchase));
+    const late = await addOrder();
+    const previousPurchase = await addPurchase();
+    await q
+      .update(shopOrder)
+      .set({ linkedPurchaseId: previousPurchase })
+      .where(eq(shopOrder.id, late.id));
+    await q
+      .update(purchase)
+      .set({ deletedAt: at })
+      .where(eq(purchase.id, previousPurchase));
+    const latePurchase = await addPurchase();
+    const lateParcel = await addParcel(null);
+    await attach(late, lateParcel);
+    const ambiguous = await addOrder();
+    const remainingPurchase = await addPurchase();
+    const withdrawnPurchase = await addPurchase();
+    await attach(ambiguous, await addParcel(remainingPurchase));
+    await attach(ambiguous, await addParcel(withdrawnPurchase));
+
+    // Change the later orders' evidence while the page links its first order.
+    await q.execute(
+      sql.raw(`CREATE FUNCTION change_synthetic_evidence() RETURNS trigger
       LANGUAGE plpgsql AS $$ BEGIN
-        UPDATE "Purchase" SET "deletedAt" = now() WHERE id = '${deletedPurchase}';
+        UPDATE "Purchase" SET "deletedAt" = now() WHERE id IN ('${deletedPurchase}', '${withdrawnPurchase}');
         UPDATE "Shipment" SET "purchaseId" = '${latePurchase}' WHERE id = '${lateParcel}';
         RETURN NEW;
       END $$`),
-  );
-  try {
-    await q.execute(
-      sql.raw(`CREATE TRIGGER change_synthetic_evidence
+    );
+    let after: ShopOrderId | null;
+    try {
+      await q.execute(
+        sql.raw(`CREATE TRIGGER change_synthetic_evidence
         AFTER UPDATE OF "linkedPurchaseId" ON "ShopOrder" FOR EACH ROW
         WHEN (NEW.id = '${lead.id}')
         EXECUTE FUNCTION change_synthetic_evidence()`),
+      );
+      after = await relinkUnlinkedShopOrdersPage(
+        ctx.db,
+        null,
+        expires ? deadlineAfter(3) : undefined,
+      );
+    } finally {
+      await q.execute(
+        sql.raw(`DROP FUNCTION change_synthetic_evidence() CASCADE`),
+      );
+    }
+    const firstPass = await links();
+    expect(firstPass.get(lead.id)).toBe(leadPurchase);
+    expect(firstPass.get(deleted.id)).toBeNull();
+    expect(after).toBe(expires ? deleted.id : null);
+    expect(firstPass.get(late.id)).toBe(
+      expires ? previousPurchase : latePurchase,
     );
-    await relinkUnlinkedShopOrdersPage(ctx.db, null);
-  } finally {
-    await q.execute(
-      sql.raw(`DROP FUNCTION change_synthetic_evidence() CASCADE`),
+    expect(firstPass.get(ambiguous.id)).toBe(
+      expires ? null : remainingPurchase,
     );
-  }
-  expect((await links()).get(lead.id)).toBe(leadPurchase);
-  expect((await links()).get(deleted.id)).toBeNull();
 
-  await relinkUnlinkedShopOrdersPage(ctx.db, null);
-  expect((await links()).get(deleted.id)).toBeNull();
-  expect((await links()).get(late.id)).toBe(latePurchase);
-});
+    expect(await relinkUnlinkedShopOrdersPage(ctx.db, after)).toBeNull();
+    const secondPass = await links();
+    expect(secondPass.get(deleted.id)).toBeNull();
+    expect(secondPass.get(late.id)).toBe(latePurchase);
+    expect(secondPass.get(ambiguous.id)).toBe(remainingPurchase);
+  },
+);
 
-it("reads shipment evidence once for a full page", async () => {
-  const orders: Order[] = [];
-  for (let i = 0; i < 25; i++) orders.push(await addOrder());
-  await attach(orders[0]!, await addParcel(await addPurchase()));
-  await attach(orders[0]!, await addParcel(await addPurchase()));
+it.each([
+  {
+    evidence: "ambiguity",
+    vendorMismatch: false,
+    statements: 3,
+    parameters: 3,
+  },
+  {
+    evidence: "a vendor mismatch",
+    vendorMismatch: true,
+    statements: 4,
+    parameters: 14,
+  },
+])(
+  "bounds shipment reads for a full page with $evidence",
+  async ({ vendorMismatch, statements, parameters }) => {
+    const before = await addOrder();
+    const orders: Order[] = [];
+    for (let i = 0; i < 25; i++) {
+      orders.push(
+        await addOrder({
+          vendorId: vendorMismatch && i === 1 ? storefront : seller,
+        }),
+      );
+    }
+    await attach(orders[0]!, await addParcel(await addPurchase()));
+    await attach(orders[0]!, await addParcel(await addPurchase()));
+    if (vendorMismatch) {
+      // One Email capture query with no tracking number. The refresh skips it.
+      await attach(orders[1]!, await addParcel(await addPurchase()));
+    }
 
-  // One statement for the page of orders and one for their evidence.
-  expect(
-    await expectStatementBudget(
-      () => relinkUnlinkedShopOrdersPage(ctx.db, null),
-      { statements: 2, parameters: 3 },
-    ),
-  ).toBe(orders.at(-1)!.id);
-});
+    expect(
+      await expectStatementBudget(
+        () => relinkUnlinkedShopOrdersPage(ctx.db, before.id),
+        { statements, parameters },
+      ),
+    ).toBe(orders.at(-1)!.id);
+  },
+);

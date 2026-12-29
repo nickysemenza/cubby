@@ -231,10 +231,44 @@ export interface ShopOrderShipmentBridgeInput {
   vendorId: VendorId | null;
 }
 
+type ShopOrderBridgeScope = Pick<
+  ShopOrderShipmentBridgeInput,
+  "id" | "ledgerPartyId"
+>;
+type ShopOrderBridgeKey = `${ShopOrderId}:${LedgerPartyId}`;
+
+const shopOrderBridgeKey = ({
+  id,
+  ledgerPartyId,
+}: ShopOrderBridgeScope): ShopOrderBridgeKey => `${id}:${ledgerPartyId}`;
+
 export type ShopOrderBridgeCandidates = ReadonlyMap<
-  ShopOrderId,
+  ShopOrderBridgeKey,
   readonly ShopOrderBridgeCandidate[]
 >;
+
+export function shopOrderBridgeCandidatesChanged(
+  order: ShopOrderBridgeScope,
+  before: ShopOrderBridgeCandidates,
+  after: ShopOrderBridgeCandidates,
+): boolean {
+  const key = shopOrderBridgeKey(order);
+  // Both reads return candidates in shipment ID order for this order and party.
+  const previous = before.get(key) ?? [];
+  const current = after.get(key) ?? [];
+  return (
+    previous.length !== current.length ||
+    previous.some((candidate, index) => {
+      const next = current[index]!;
+      return (
+        candidate.shipmentId !== next.shipmentId ||
+        candidate.purchaseId !== next.purchaseId ||
+        candidate.purchaseVendorId !== next.purchaseVendorId ||
+        candidate.trackingNumber !== next.trackingNumber
+      );
+    })
+  );
+}
 
 /**
  * Live Shipment -> Purchase candidates for each `ShopOrder`, before the vendor
@@ -244,12 +278,13 @@ export type ShopOrderBridgeCandidates = ReadonlyMap<
  */
 export async function readShopOrderBridgeCandidates(
   db: RepositoryQueryInput,
-  orders: readonly Pick<ShopOrderShipmentBridgeInput, "id" | "ledgerPartyId">[],
+  orders: readonly ShopOrderBridgeScope[],
 ): Promise<ShopOrderBridgeCandidates> {
-  const byOrder = new Map<ShopOrderId, ShopOrderBridgeCandidate[]>();
+  const byOrder = new Map<ShopOrderBridgeKey, ShopOrderBridgeCandidate[]>();
   if (orders.length === 0) return byOrder;
   const candidates = await repositoryQueries(db).execute<{
     shopOrderId: string;
+    ledgerPartyId: string;
     shipmentId: string;
     purchaseId: string;
     purchaseVendorId: string | null;
@@ -274,6 +309,7 @@ export async function readShopOrderBridgeCandidates(
     )
     SELECT DISTINCT
       requested.id AS "shopOrderId",
+      requested."ledgerPartyId",
       s.id AS "shipmentId",
       p.id AS "purchaseId",
       p."vendorId" AS "purchaseVendorId",
@@ -291,10 +327,14 @@ export async function readShopOrderBridgeCandidates(
         partyId: sql`requested."ledgerPartyId"`,
         mode: "allowUnowned",
       })}
+    ORDER BY "shopOrderId", "ledgerPartyId", "shipmentId"
   `);
   for (const row of candidates.rows) {
-    const shopOrderId = parseEntityId("shopOrder", row.shopOrderId);
-    const held = byOrder.get(shopOrderId) ?? [];
+    const key = shopOrderBridgeKey({
+      id: parseEntityId("shopOrder", row.shopOrderId),
+      ledgerPartyId: parseEntityId("ledgerParty", row.ledgerPartyId),
+    });
+    const held = byOrder.get(key) ?? [];
     held.push({
       shipmentId: parseEntityId("shipment", row.shipmentId),
       purchaseId: parseEntityId("purchase", row.purchaseId),
@@ -303,7 +343,7 @@ export async function readShopOrderBridgeCandidates(
         : null,
       trackingNumber: row.trackingNumber,
     });
-    byOrder.set(shopOrderId, held);
+    byOrder.set(key, held);
   }
   return byOrder;
 }
@@ -331,7 +371,7 @@ export async function findPurchaseForShopOrderViaShipment(
   const q = repositoryQueries(db);
   const parsedCandidates = (
     batch ?? (await readShopOrderBridgeCandidates(db, [shopOrderRow]))
-  ).get(shopOrderRow.id);
+  ).get(shopOrderBridgeKey(shopOrderRow));
   if (!parsedCandidates) return null;
 
   const initial = selectShopOrderBridgePurchase({
