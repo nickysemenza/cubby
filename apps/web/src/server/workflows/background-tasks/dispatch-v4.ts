@@ -138,6 +138,22 @@ const runDirectProductCoverLookup = lazyJob(
   () => import("~/domains/product/server/service/cover-lookup"),
   "runDirectProductCoverLookup",
 );
+
+async function dispatchProductCoverLookup(db: Database, scheduled = false) {
+  const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
+    scheduled,
+  });
+  // Routine queue wakes that find no work stop here. The scheduled sweep
+  // can recover a lost retry or a lease left by an interrupted worker.
+  if (!nextAt || (!scheduled && claimed === 0)) return;
+  const now = Date.now();
+  if (quietHoursEnd() || (nextAt.getTime() > now && quietHoursEnd(nextAt)))
+    return;
+  await enqueueBackgroundJob(
+    { version: 4, kind: "product_cover_lookup" },
+    { delaySeconds: (nextAt.getTime() - now) / 1_000 },
+  );
+}
 const runProductGroupJob = lazyJob(
   () => import("~/domains/product/server/service/product-groups"),
   "runProductGroupJob",
@@ -754,13 +770,7 @@ async function runScheduledJob(
         });
         break;
       case "product-cover-lookup": {
-        const page = await runDirectProductCoverLookup(db);
-        if (page.more) {
-          await enqueueBackgroundJob({
-            version: 4,
-            kind: "product_cover_lookup",
-          });
-        }
+        await dispatchProductCoverLookup(db, true);
         break;
       }
       case "daily-maintenance": {
@@ -1271,13 +1281,7 @@ async function runBackgroundJobV4(
       await dispatchDueCloudImageJobs(db, { wake: wakeCloudImageJobs });
       return;
     case "product_cover_lookup": {
-      const page = await runDirectProductCoverLookup(db);
-      if (page.more) {
-        await enqueueBackgroundJob({
-          version: 4,
-          kind: "product_cover_lookup",
-        });
-      }
+      await dispatchProductCoverLookup(db);
       return;
     }
     case "recipe_cover": {

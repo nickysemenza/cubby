@@ -23,6 +23,7 @@ const {
   drainDerivedWrites,
   recoverStrandedSweeps,
   compactEntityKindCounts,
+  runDirectProductCoverLookup,
 } = vi.hoisted(() => ({
   pollDueTrackingLinks: vi.fn(async () => {}),
   flagExpensiveQueries: vi.fn(async () => {}),
@@ -50,6 +51,13 @@ const {
   })),
   recoverStrandedSweeps: vi.fn(async () => [] as string[]),
   compactEntityKindCounts: vi.fn(async () => {}),
+  runDirectProductCoverLookup: vi.fn(
+    async (): Promise<{
+      claimed: number;
+      failures: Error[];
+      nextAt: Date | null;
+    }> => ({ claimed: 0, failures: [], nextAt: null }),
+  ),
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- dispatch-v4 imports each job directly; the spies prove bounds and multi-page looping.
 vi.mock("~/domains/shipment/server/service/tracking-links", () => ({
@@ -82,6 +90,10 @@ vi.mock("~/server/generic/derived/service/recompute-status", () => ({
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids DB query after drain completion in unit tests.
 vi.mock("~/domains/dashboard/server/repo/dashboard", () => ({
   compactEntityKindCounts,
+}));
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- drive queue timing and page results without a provider or database.
+vi.mock("~/domains/product/server/service/cover-lookup", () => ({
+  runDirectProductCoverLookup,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- avoids loading full domain compute graph in unit tests.
 vi.mock("~/server/workflows/derived-computes", () => ({
@@ -147,6 +159,71 @@ function makeCronGateEnv(options?: {
     recordJobOutcome,
   };
 }
+
+it("coalesces a catalog page into one retry wake and stops an empty delivery", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T20:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  const nextAt = new Date(Date.now() + 15 * 60_000);
+  runDirectProductCoverLookup
+    .mockResolvedValueOnce({ claimed: 10, failures: [], nextAt })
+    .mockResolvedValueOnce({ claimed: 0, failures: [], nextAt });
+
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  expect(send).toHaveBeenCalledExactlyOnceWith(job, { delaySeconds: 900 });
+  send.mockClear();
+  await withCfEnv(env, () => executeBackgroundJobV4(db, job));
+  expect(send).not.toHaveBeenCalled();
+});
+
+it("recovers a pending retry at the morning sweep", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T14:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const db = mockWhereDatabase();
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 0,
+    failures: [],
+    nextAt: new Date(Date.now() + 60_000),
+  });
+
+  await withCfEnv(env, () =>
+    executeBackgroundJobV4(db, {
+      version: 4,
+      kind: "scheduled_job",
+      jobKey: "product-cover-lookup",
+    }),
+  );
+  expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
+    scheduled: true,
+  });
+  expect(send).toHaveBeenCalledExactlyOnceWith(
+    { version: 4, kind: "product_cover_lookup" },
+    { delaySeconds: 60 },
+  );
+});
+
+it.each([
+  { hours: 9, expectedDelay: null },
+  { hours: 16, expectedDelay: 43_200 },
+])("bounds a retry due in $hours hours", async ({ hours, expectedDelay }) => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-06-15T22:00:00Z"));
+  const { env, send } = makeCronGateEnv();
+  const job = { version: 4, kind: "product_cover_lookup" } as const;
+  runDirectProductCoverLookup.mockResolvedValueOnce({
+    claimed: 1,
+    failures: [],
+    nextAt: new Date(Date.now() + hours * 3_600_000),
+  });
+
+  await withCfEnv(env, () => executeBackgroundJobV4(mockWhereDatabase(), job));
+  expect(send.mock.calls).toEqual(
+    expectedDelay === null ? [] : [[job, { delaySeconds: expectedDelay }]],
+  );
+});
 
 it("dispatches tracking-link polling with its own cron outcome and keeps the poll bounded", async () => {
   const message = backgroundJobMessageSchema.parse({

@@ -10,6 +10,12 @@ import {
   createImageStorageService,
   productionImageStoragePorts,
 } from "~/domains/image/server/repo/image-storage";
+import {
+  claimCatalogLookups,
+  finishCatalogLookup,
+  nextCatalogLookupAt,
+  requestCatalogLookups,
+} from "~/domains/product/server/repo/catalog-requests";
 import { ORDER_LINE_BINDING_CHANGED_MESSAGE } from "~/domains/product/server/repo/cover-lookup";
 import {
   runCatalogPage,
@@ -17,6 +23,7 @@ import {
   type CatalogVariant,
 } from "~/domains/product/server/service/catalog-identity";
 import {
+  runDirectProductCoverLookup,
   runProductCoverLookupPage,
   type ProductCoverLookupPorts,
 } from "~/domains/product/server/service/cover-lookup";
@@ -43,6 +50,8 @@ import {
   sourceOrderObservation,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
+import { captureBackgroundQueue } from "~/server/testing/background-queue";
 
 import { requestOrderLineEnrichment } from "./order-line-enrichment";
 
@@ -520,6 +529,83 @@ describe("order-line enrichment", () => {
     expect(await accountOf("SYN-ACC-2")).toBe(memberAccount.id);
   });
 
+  it("bounds the catalog page and recovers quality waits whose wake was lost", async () => {
+    const ids = [];
+    for (let i = 0; i < 11; i++) {
+      const row = await insertWithShortcode(ctx.db, "product", {
+        name: `Synthetic catalog product ${i}`,
+      });
+      ids.push(parseEntityId("product", row.id));
+    }
+    await requestCatalogLookups(ctx.db, ids, "synthetic evidence");
+    expect(await runCatalogPage(ctx.db)).toBe(10);
+    expect(await runCatalogPage(ctx.db)).toBe(1);
+    expect(await runCatalogPage(ctx.db)).toBe(0);
+    expect(await nextCatalogLookupAt(ctx.db)).toBeNull();
+
+    // Simulate a committed snapshot whose after-commit wake was lost.
+    await q()
+      .insert(qualitySnapshot)
+      .values(
+        ids.map((entityId) => ({
+          entityId,
+          kind: "product" as const,
+          rulesVersion: storedEntryFor("product").rulesVersion,
+          checks: { product_external_id: "gap" },
+        })),
+      );
+    const sweep = await runDirectProductCoverLookup(ctx.db, {
+      scheduled: true,
+    });
+    expect(sweep.claimed).toBe(10);
+    expect(sweep.nextAt).toBeInstanceOf(Date);
+    expect(await runDirectProductCoverLookup(ctx.db)).toMatchObject({
+      claimed: 1,
+      nextAt: null,
+    });
+    expect(
+      (await q().select().from(productCatalogLookup)).map(
+        (row) => row.attempts,
+      ),
+    ).toEqual(Array.from({ length: 11 }, () => 1));
+  });
+
+  it("rejects a late result after the final catalog lease expires", async () => {
+    const row = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic catalog product",
+    });
+    const id = parseEntityId("product", row.id);
+    await requestCatalogLookups(ctx.db, [id], "synthetic evidence");
+    await q()
+      .insert(qualitySnapshot)
+      .values({
+        entityId: id,
+        kind: "product",
+        rulesVersion: storedEntryFor("product").rulesVersion,
+        checks: { product_external_id: "gap" },
+      });
+    await q().update(productCatalogLookup).set({ attempts: 4 });
+    const [claim] = await claimCatalogLookups(ctx.db, 1);
+    expect(claim).toMatchObject({ productId: id, attempts: 5 });
+    expect((await nextCatalogLookupAt(ctx.db))!.getTime()).toBeGreaterThan(
+      Date.now(),
+    );
+
+    await q()
+      .update(productCatalogLookup)
+      .set({ nextAttemptAt: new Date(0) });
+    expect(await runCatalogPage(ctx.db)).toBe(0);
+    await finishCatalogLookup(ctx.db, claim!, { status: "no_match" });
+
+    expect(await q().select().from(productCatalogLookup)).toMatchObject([
+      {
+        attempts: 5,
+        nextAttemptAt: null,
+        outcome: { status: "failed", reason: "attempt_interrupted" },
+      },
+    ]);
+  });
+
   it("fills an absent GTIN only from one exact catalog variant and returns contradictions", async () => {
     const { member, retailer, product } = await world(ctx.actor);
     const stove = await product("Synthetic alcohol stove");
@@ -548,38 +634,68 @@ describe("order-line enrichment", () => {
       ]),
     ]);
     await settle("SYN-CAT-1");
+    let providerCalls = 0;
     const offline = {
       lookupVariants: async () => {
+        providerCalls++;
         throw new Error("Synthetic timeout");
       },
     };
-    await runCatalogPage(ctx.db, offline);
+    expect(await runCatalogPage(ctx.db, offline)).toBe(3);
+    for (let i = 0; i < 5; i++)
+      expect(await runCatalogPage(ctx.db, offline)).toBe(0);
+    expect(providerCalls).toBe(0);
     const pending = await q().select().from(productCatalogLookup);
     expect(pending).toHaveLength(3);
     for (const row of pending) {
       expect(row.outcome).toMatchObject({ status: "awaiting_quality" });
-      expect(row.nextAttemptAt).not.toBeNull();
+      expect(row.nextAttemptAt).toBeNull();
+      expect(row.attempts).toBe(0);
     }
-    for (const item of [stove, twin, hazy])
-      await q()
-        .insert(qualitySnapshot)
-        .values({
-          entityId: item.id,
-          kind: "product",
-          rulesVersion: storedEntryFor("product").rulesVersion,
-          checks: { product_external_id: "gap" },
-        });
+    expect(await nextCatalogLookupAt(ctx.db)).toBeNull();
+
+    const ids = [stove, twin, hazy].map((item) =>
+      parseEntityId("product", item.id),
+    );
+    const rows = ids.map((entityId) => ({
+      entityId,
+      kind: "product" as const,
+      rulesVersion: storedEntryFor("product").rulesVersion,
+      checks: { product_external_id: "gap" as const },
+    }));
+    const queue = captureBackgroundQueue();
+    try {
+      await repositoryTransactionDatabase(ctx.db, async (tx) => {
+        for (const row of rows)
+          await publishQualitySnapshots(tx, {
+            kind: "product",
+            ids: [row.entityId],
+            rows: [row],
+          });
+        expect(queue.messages).toEqual([]);
+      });
+      await publishQualitySnapshots(ctx.db, { kind: "product", ids, rows });
+      expect(queue.messages).toEqual([
+        { version: 4, kind: "product_cover_lookup" },
+      ]);
+    } finally {
+      queue.restore();
+    }
 
     const due = () =>
       q()
         .update(productCatalogLookup)
         .set({ nextAttemptAt: new Date(0) });
-    await due();
-    await runCatalogPage(ctx.db, offline);
+    expect(await runCatalogPage(ctx.db, offline)).toBe(3);
+    expect(providerCalls).toBe(1);
     for (const row of await q().select().from(productCatalogLookup)) {
       expect(row.outcome).toMatchObject({ status: "failed" });
       expect(row.nextAttemptAt).not.toBeNull();
+      expect(row.attempts).toBe(1);
     }
+    expect((await nextCatalogLookupAt(ctx.db))!.getTime()).toBeGreaterThan(
+      Date.now(),
+    );
     await due();
     const gtin = "012345678905";
     const asked: string[][] = [];
@@ -613,9 +729,6 @@ describe("order-line enrichment", () => {
         return variants;
       },
     };
-    const ids = [stove, twin, hazy].map((item) =>
-      parseEntityId("product", item.id),
-    );
     await runCatalogPage(ctx.db, ports);
     await runCatalogPage(ctx.db, ports);
     const outcomes = await q().select().from(productCatalogLookup);

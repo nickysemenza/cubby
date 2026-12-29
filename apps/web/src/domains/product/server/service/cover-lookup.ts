@@ -21,6 +21,10 @@ import {
   type StagedCatalogImage,
 } from "~/domains/image/server/repo/image-storage";
 import {
+  nextCatalogLookupAt,
+  resumeCatalogQualityWaits,
+} from "~/domains/product/server/repo/catalog-requests";
+import {
   cancelProductCoverLookup,
   claimDueProductCoverLookups,
   nextProductCoverLookupAt,
@@ -196,13 +200,29 @@ export async function runProductCoverLookupPage(
 /** Runs one bounded product cover lookup page directly (ADR 0036). */
 export async function runDirectProductCoverLookup(
   db: Database,
-): Promise<ProductCoverLookupPage> {
-  const catalogFull = await runCatalogPage(db);
+  options: { scheduled?: boolean } = {},
+): Promise<Omit<ProductCoverLookupPage, "more">> {
+  if (options.scheduled) await resumeCatalogQualityWaits(db);
+  const catalogClaimed = await runCatalogPage(db);
   const page = await runProductCoverLookupPage(
     db,
     productCoverLookupPorts(db),
     productCoverLookupFence(db),
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
-  return { ...page, more: page.more || catalogFull };
+  const [catalogAt, coverAt] = await Promise.all([
+    nextCatalogLookupAt(db),
+    page.more ? nextProductCoverLookupAt(db) : page.nextAt,
+  ]);
+  const nextAt =
+    catalogAt && coverAt
+      ? catalogAt <= coverAt
+        ? catalogAt
+        : coverAt
+      : (catalogAt ?? coverAt);
+  return {
+    claimed: page.claimed + catalogClaimed,
+    failures: page.failures,
+    nextAt,
+  };
 }

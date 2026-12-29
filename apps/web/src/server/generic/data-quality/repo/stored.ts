@@ -40,6 +40,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { loadProductQualityPublicationHooks } from "~/server/entity-kernel/plugins";
 import {
   isResearchOutcome,
   researchDuplicateReason,
@@ -816,6 +817,11 @@ export async function publishQualitySnapshots(
       ),
     );
   const changed = [...written, ...removed];
+  if (kind === "product" && written.length) {
+    const { wakeCatalogOnQualityPublication } =
+      await loadProductQualityPublicationHooks();
+    await wakeCatalogOnQualityPublication(db, written);
+  }
   if (changed.length)
     await repositoryAfterCommit(
       db,
