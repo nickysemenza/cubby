@@ -13,6 +13,7 @@ import {
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -707,6 +708,61 @@ describe("mail research admission", () => {
       checksum: mail.rawChecksum,
     };
   }
+
+  const newestDone = {
+    receivedAt: null,
+    afterId: null,
+    skipped: [],
+    done: true,
+  };
+
+  // Separate read transactions took 61 statements for this page.
+  it("rechecks an unchanged page in few statements", async () => {
+    const w = await waitingMail("SYN-QUIET-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    const page = await expectStatementBudget(
+      () =>
+        importPendingEmails(ctx.db, {
+          pending: newestDone,
+          learnSenders: true,
+        }),
+      { statements: 22, parameters: 110 },
+    );
+    expect(page).toMatchObject({ errors: [], resume: null });
+  });
+
+  it("admits once when a page keeps running out of time and resuming", async () => {
+    const w = await waitingMail("SYN-CUT-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: w.awaited.id,
+      vendorAccountId: w.awaited.accountId,
+      orderId: "SYN-CUT-1",
+    });
+    const stages: number[] = [];
+    let page: Awaited<ReturnType<typeof importPendingEmails>> | undefined;
+    // Each call may check the clock once more than the one before it.
+    for (let checks = 1; !page || page.resume; checks++) {
+      if (checks > 40) throw new Error("The page never finished");
+      let left = checks;
+      const deadline = new Date();
+      deadline.getTime = () => (left-- > 0 ? Number.MAX_SAFE_INTEGER : 0);
+      page = await importPendingEmails(ctx.db, {
+        pending: newestDone,
+        after: page?.after ?? null,
+        resume: page?.resume ?? null,
+        claim: { deadline },
+      });
+      expect(page.errors).toEqual([]);
+      if (page.resume) stages.push(page.resume.stage);
+    }
+    expect(stages).toEqual([...stages].sort((a, b) => a - b));
+    expect(new Set(stages).size).toBeGreaterThan(1);
+    // The first admission and the one its order caused.
+    expect(await dispatches()).toHaveLength(2);
+  });
 
   it.each([
     { order: "older", decided: "nothing", wakes: true },
