@@ -166,6 +166,45 @@ struct InventoryShelfStateTests {
         #expect(request.confirmedEditorItem(shared) == nil)
     }
 
+    @Test func mergedOwnershipFollowsTheReturnedItemForReviewWithoutReopeningAnEditor() throws {
+        var inferred = try inventoryItem()
+        inferred.ownershipEvidenceFingerprint = "sample-evidence"
+        let request = InventoryShelfEditorRequest(item: inferred, section: .notes)
+        let result: JSONValue = ["entries": ["INV-2C4D"]]
+        let destination = try #require(InventoryShelfEditorRequest.ownershipDestination(in: result))
+
+        var merged = inferred
+        merged.id = InventoryEntryCode("INV-2C4D")
+        merged.quantity = 7
+        merged.ownershipEvidenceFingerprint = nil
+        #expect(destination == merged.id)
+        #expect(request.confirmedOwnershipItem(merged, destination: destination) == merged)
+        #expect(request.confirmedEditorItem(merged) == nil)
+        #expect(request.confirmedOwnershipItem(nil, destination: destination) == nil)
+        #expect(request.confirmedOwnershipItem(inferred, destination: destination) == nil)
+
+        var otherLocation = merged
+        otherLocation.location.id = LocationCode("LOC-6F7G")
+        #expect(request.confirmedOwnershipItem(otherLocation, destination: destination) == nil)
+    }
+
+    @Test func ownershipConfirmationRejectsAnInvalidOrAmbiguousDestination() {
+        let invalid: [JSONValue] = [
+            [:],
+            ["entries": []],
+            ["entries": "INV-2C4D"],
+            ["entries": [7]],
+            ["entries": ["INV-2C4D", "INV-6F7G"]],
+            ["entries": ["PRD-2C4D"]],
+            ["entries": ["INV-"]],
+            ["entries": ["INV-2 C4D"]],
+        ]
+
+        for result in invalid {
+            #expect(InventoryShelfEditorRequest.ownershipDestination(in: result) == nil)
+        }
+    }
+
     @Test func outfitAvailabilityExcludesTailoringAndDiscardOverlapsOnce() {
         let groups = [
             InventoryTagGroup(tags: ["Needs tailoring"], quantity: 2),

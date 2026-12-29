@@ -229,7 +229,7 @@ const singleLetter = /^\p{L}$/u;
 function descriptorPattern(terms: readonly string[]) {
   const phrases = [
     ...new Set(
-      terms.map((term) => normalizedWords(term).join("[^\\p{L}\\p{N}]+")),
+      terms.map((term) => normalizedWords(term).join("[^\\p{L}\\p{N}]*")),
     ),
   ].sort((a, b) => b.length - a.length);
   return new RegExp(
@@ -239,13 +239,16 @@ function descriptorPattern(terms: readonly string[]) {
 }
 
 const colorDescriptors = descriptorPattern(productColorFamily.options);
-const termsByType = new Map(
-  garmentType.options.map((type) => [
+const typeTermsByGarment = garmentType.options.map(
+  (type) => [type, garmentSearchTerms(type).flatMap(garmentTermForms)] as const,
+);
+const typeTerms = typeTermsByGarment.flatMap(([, terms]) => terms);
+const typeSearchKeys = new Map(
+  typeTermsByGarment.map(([type, terms]) => [
     type,
-    garmentSearchTerms(type).flatMap(garmentTermForms),
+    [...terms, ...terms.map((term) => normalizedWords(term).join(""))],
   ]),
 );
-const typeTerms = [...termsByType.values()].flat();
 // The generated singular forms of Shorts and Tights are also common adjectives.
 const typeDescriptors = descriptorPattern(
   typeTerms.filter((term) => !["short", "tight"].includes(normalize(term))),
@@ -326,28 +329,9 @@ export function inventoryShelfTextFilter(text: string | undefined) {
       (row.colorFamily !== null && !fallback?.colorFamily) ||
       decisions?.primaryColor;
 
-    if (row.catalog && !row.catalog.isApparel) {
-      const indexed = [
-        ...indexWords([
-          row.title,
-          row.maker?.name,
-          hasPrimaryColorDecision ? null : row.colorway,
-          row.colorFamily,
-          row.secondaryColorFamily,
-          ...row.categoryNames,
-          row.catalog.model,
-          ...row.catalog.identifiers,
-          ...row.catalog.descriptions,
-        ]),
-        ...makerKeys(row.maker?.name),
-      ];
-      return query.every((term) =>
-        indexed.some((token) => token.startsWith(term)),
-      );
-    }
-
+    const isApparel = row.catalog?.isApparel ?? true;
     const hasTypeDecision =
-      (row.type !== null && !fallback?.type) || decisions?.type;
+      isApparel && ((row.type !== null && !fallback?.type) || decisions?.type);
     // Catalog text can predate a correction. Let the current structured
     // fields supply descriptors while retaining the rest of the catalog text.
     const hasColorDecision =
@@ -376,9 +360,6 @@ export function inventoryShelfTextFilter(text: string | undefined) {
       ...(row.catalog?.identifiers ?? []),
       ...(model ? [currentDescription(model)] : []),
     ];
-    const identifierKeys = identifiers.map((identifier) =>
-      normalizedWords(identifier).join(""),
-    );
     const makers = makerKeys(row.maker?.name);
     const indexed = [
       ...indexWords([
@@ -388,13 +369,22 @@ export function inventoryShelfTextFilter(text: string | undefined) {
         row.colorFamily,
         row.secondaryColorFamily,
         hasPrimaryColorDecision ? null : row.colorway,
-        ...(row.type ? (termsByType.get(row.type) ?? []) : []),
+        ...(isApparel && row.type ? (typeSearchKeys.get(row.type) ?? []) : []),
         ...(hasTypeDecision ? [] : row.categoryNames),
         ...(row.catalog?.descriptions.map(currentDescription) ?? []),
         ...identifiers,
       ]),
       ...makers,
     ];
+    if (!isApparel) {
+      return query.every((term) =>
+        indexed.some((token) => token.startsWith(term)),
+      );
+    }
+
+    const identifierKeys = identifiers.map((identifier) =>
+      normalizedWords(identifier).join(""),
+    );
     const sizes = normalizedWords(row.size ?? "");
 
     for (let start = 0; start < query.length; start++) {

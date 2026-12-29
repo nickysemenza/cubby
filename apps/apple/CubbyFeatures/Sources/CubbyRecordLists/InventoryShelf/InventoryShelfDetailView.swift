@@ -32,6 +32,7 @@
         @State private var clearError: ErrorDiagnostic?
         @State private var ownershipConfirmation: InventoryShelfEditorRequest?
         @State private var isConfirmingOwnership = false
+        @State private var showingMergedOwnership = false
         @State private var ownershipError: ErrorDiagnostic?
 
         init(
@@ -148,7 +149,16 @@
                     Task { await confirmOwnership(for: request) }
                 }
             } message: { _ in
-                Text("Cubby inferred that this stock belongs to you. Confirm your ownership to continue.")
+                Text(
+                    "A purchase suggests this item is yours. Confirm so later receipt changes won’t move your notes or reminders to someone else."
+                )
+            }
+            .alert("Ownership confirmed", isPresented: $showingMergedOwnership) {
+                Button("Review item", role: .cancel) {}
+            } message: {
+                Text(
+                    "Cubby combined this item with another one you own at the same location. Review the combined quantity before editing notes or reminders."
+                )
             }
             .sheet(item: $edit) { request in
                 InventoryShelfEditorSheet(request: request, writes: writes, choices: choices)
@@ -545,21 +555,46 @@
                     ]))
                 defer { appModel.recordEntityMutation(keys: [.inventory]) }
 
+                guard currentID == request.item.id else { return }
+                guard let destination = InventoryShelfEditorRequest.ownershipDestination(in: result) else {
+                    ownershipError = .from(
+                        message:
+                            "Ownership was confirmed. Reopen the item from the inventory list to continue.")
+                    return
+                }
                 let latest = try await appModel.client.inventoryShelf(
-                    InventoryShelfQuery.input(for: request.item.id, scope: request.refreshScope))
+                    InventoryShelfQuery.input(for: destination, scope: request.refreshScope))
                 try Task.checkCancellation()
                 guard currentID == request.item.id else { return }
-                guard result["entries"]?.arrayValue?.contains(.string(request.item.id.rawValue)) == true,
-                    let confirmed = request.confirmedEditorItem(latest.items.first)
+                guard
+                    let confirmed = request.confirmedOwnershipItem(
+                        latest.items.first, destination: destination)
                 else {
-                    ownershipError = .from(message: "Stock changed. Reopen the item to continue editing.")
+                    ownershipError = .from(
+                        message:
+                            "Ownership was confirmed. Reopen the item from the inventory list to continue.")
                     return
                 }
 
                 item = confirmed
                 choices = latest.choices
                 loadError = nil
-                edit = InventoryShelfEditorRequest(item: confirmed, section: section)
+                isAvailable = true
+                if destination != currentID {
+                    currentID = destination
+                    isRefreshing = false
+                    fullStockRow = nil
+                    stockActionsError = nil
+                    pendingClear = nil
+                    clearError = nil
+                    edit = nil
+                    showingMergedOwnership = true
+                } else if let editable = request.confirmedEditorItem(confirmed) {
+                    edit = InventoryShelfEditorRequest(item: editable, section: section)
+                } else {
+                    ownershipError = .from(
+                        message: "The item changed. Review it and choose what to edit again.")
+                }
             } catch {
                 guard !Task.isCancelled, currentID == request.item.id else { return }
                 ownershipError =

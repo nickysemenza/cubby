@@ -215,6 +215,55 @@ describe("wardrobe search", () => {
     );
   });
 
+  it.each(["title", "alias"])(
+    "suppresses joined garment terms from the %s after correction or clearing",
+    (source) => {
+      const original = {
+        ...garment,
+        title: source === "title" ? "Voyager Tshirt" : "Synthetic garment",
+        type: "T-shirt" as const,
+        catalog: {
+          isApparel: true,
+          descriptions: source === "alias" ? ["Voyager Tshirt"] : [],
+          identifiers: [],
+          model: null,
+        },
+      };
+      const corrected = { ...original, type: "Dress" as const };
+      const cleared = { ...original, type: null };
+      const decisions = {
+        type: true,
+        primaryColor: false,
+        secondaryColor: false,
+      };
+      for (const text of [
+        "voyager t-shirt",
+        "voyager tshirt",
+        "voyager shirt",
+      ]) {
+        const matches = inventoryShelfTextFilter(text);
+        expect(matches(original)).toBe(true);
+        expect(matches(corrected)).toBe(false);
+        expect(matches(cleared, decisions)).toBe(false);
+      }
+      expect(inventoryShelfTextFilter("voyager dress")(corrected)).toBe(true);
+      expect(inventoryShelfTextFilter("voyager")(cleared, decisions)).toBe(
+        true,
+      );
+    },
+  );
+
+  it("indexes joined spellings from the current multiword garment type", () => {
+    const polo = {
+      ...garment,
+      title: "Voyager Poloshirt",
+      type: "Polo shirt" as const,
+    };
+    const dress = { ...polo, type: "Dress" as const };
+    expect(inventoryShelfTextFilter("voyager poloshirt")(polo)).toBe(true);
+    expect(inventoryShelfTextFilter("voyager poloshirt")(dress)).toBe(false);
+  });
+
   it("can join a garment term with an initial without matching all shirts", () => {
     const tShirt = { ...garment, type: "T-shirt" as const };
     expect(inventoryShelfTextFilter("t shirt")(tShirt)).toBe(true);
@@ -248,6 +297,45 @@ describe("wardrobe search", () => {
     for (const text of ["dress", "dresses"])
       expect(inventoryShelfTextFilter(text)(skirt)).toBe(false);
   });
+});
+
+describe("non-apparel catalog search", () => {
+  it.each(["title", "alias"])(
+    "suppresses stale color from the %s after correction or clearing",
+    (source) => {
+      const original = {
+        title:
+          source === "title" ? "Voyager Navy Raincoat" : "Synthetic record",
+        maker: null,
+        type: null,
+        size: null,
+        colorFamily: null,
+        secondaryColorFamily: null,
+        colorway: "Navy",
+        categoryNames: ["Records"],
+        catalog: {
+          isApparel: false,
+          descriptions: source === "alias" ? ["Voyager Navy Raincoat"] : [],
+          identifiers: [],
+          model: null,
+        },
+      };
+      const corrected = { ...original, colorFamily: "Black" as const };
+      const decisions = {
+        type: false,
+        primaryColor: true,
+        secondaryColor: false,
+      };
+      const matchesOldColor = inventoryShelfTextFilter("voyager navy");
+      expect(matchesOldColor(original)).toBe(true);
+      expect(matchesOldColor(corrected)).toBe(false);
+      expect(matchesOldColor(original, decisions)).toBe(false);
+      expect(inventoryShelfTextFilter("voyager black")(corrected)).toBe(true);
+      expect(
+        inventoryShelfTextFilter("voyager raincoat")(original, decisions),
+      ).toBe(true);
+    },
+  );
 });
 
 describe("wardrobe facets", () => {

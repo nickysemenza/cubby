@@ -106,9 +106,31 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         return true
     }
 
+    static func ownershipDestination(in result: JSONValue) -> InventoryEntryCode? {
+        guard let entries = result["entries"]?.arrayValue, entries.count == 1,
+            let code = entries.first?.stringValue,
+            let prefix = EntityCatalog[.inventory].shortcodePrefix, code.hasPrefix(prefix)
+        else { return nil }
+        let body = code.dropFirst(prefix.count)
+        guard body.range(of: #"^[A-Z0-9]+$"#, options: .regularExpression) != nil else { return nil }
+        return InventoryEntryCode(code)
+    }
+
+    func confirmedOwnershipItem(_ updated: InventoryShelfItem?, destination: InventoryEntryCode)
+        -> InventoryShelfItem?
+    {
+        guard section.ownershipConfirmationFingerprint(for: item) != nil, let updated,
+            updated.id == destination, updated.productId == item.productId,
+            updated.owner?.id == item.owner?.id,
+            section.canOpenEditor(for: updated)
+        else { return nil }
+        if destination != item.id && updated.location.id != item.location.id { return nil }
+        return updated
+    }
+
     func confirmedEditorItem(_ updated: InventoryShelfItem?) -> InventoryShelfItem? {
-        guard section.ownershipConfirmationFingerprint(for: item) != nil,
-            let updated, matchesCareContext(updated), section.canOpenEditor(for: updated)
+        guard let updated = confirmedOwnershipItem(updated, destination: item.id),
+            matchesCareContext(updated)
         else { return nil }
         return updated
     }
