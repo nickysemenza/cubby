@@ -162,7 +162,9 @@ it("opens each list on exactly the records the shared rule calls Mine", async ()
       mine: await read(isMineSql(entity, sql`${table.id}`, who)),
       // The open list counts its own Mine filter's options.
       facets: await Promise.all(
-        opening.map(({ id }) => scaffold.countBy(ctx.db, {}, id)),
+        opening
+          .filter(({ value }) => value.includes(who))
+          .map(({ id }) => scaffold.countBy(ctx.db, {}, id)),
       ),
       all: await read(undefined),
     };
