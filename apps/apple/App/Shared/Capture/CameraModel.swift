@@ -81,10 +81,10 @@ final class CameraModel {
 
     init(
         client: CubbyClient, featurePrints: FeaturePrintIndex,
-        recountNamespace: @escaping @MainActor () -> String?
+        recountNamespace: @escaping @MainActor () -> String?, initialMode: CameraMode? = nil
     ) {
         self.client = client
-        mode = CameraMode.remembered()
+        mode = initialMode ?? CameraMode.remembered()
         capture = CaptureModel(client: client)
         identify = IdentifyModel(client: client, index: featurePrints)
         self.recountNamespace = recountNamespace

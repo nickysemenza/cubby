@@ -2,6 +2,54 @@ import { linkEdge } from "./edges";
 
 export const declaredLinkEdges = [
   linkEdge({
+    linkKind: "inventorySetProduct",
+    from: "inventorySet",
+    to: "product",
+    fromEnd: {
+      role: "association",
+      label: "pieces",
+      description: "The Product variants an author selected for a saved look.",
+    },
+    toEnd: {
+      role: "history",
+      label: "saved looks",
+      description:
+        "Looks that include this Product variant regardless of its current stock.",
+    },
+    policies: {
+      from: {
+        order: 0,
+        delete: {
+          code: "soft-delete-association",
+          effect: "soft-delete",
+          description: "Removing a set retires its membership links.",
+        },
+      },
+      to: {
+        order: 16,
+        delete: {
+          code: "block-live-inventory-set-product",
+          effect: "block",
+          description:
+            "Remove the Product from saved looks before deleting it.",
+          reason: "CONSTRAINT_VIOLATION",
+          label: "saved looks",
+          handler: {
+            module: "~/domains/product/server/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "EntityLink[inventorySetProduct].to",
+          },
+        },
+        merge: {
+          code: "hold-authored-set-product",
+          effect: "block",
+          description:
+            "Hold a merge that would change a saved look until the merge can be undone.",
+        },
+      },
+    },
+  }),
+  linkEdge({
     linkKind: "purchaseProduct",
     from: "purchase",
     to: "product",

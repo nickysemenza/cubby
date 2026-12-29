@@ -236,10 +236,13 @@ export async function readMoney(viewer: Viewer, range: DateRange) {
     WITH ${ctes}, personal_orders AS MATERIALIZED (SELECT p.id ${orders}), scoped AS MATERIALIZED (
       SELECT e.* FROM "Expense" e WHERE ${expenses} AND ${between(sql`e.date`, range)}
     ), allocatable AS MATERIALIZED (
-      SELECT e.id FROM scoped e WHERE NOT EXISTS (
-        SELECT FROM "Expense" sibling WHERE sibling."purchaseId" = e."purchaseId"
+      -- Keep visibility as a scalar check so the row estimate grows with the
+      -- ledger. An anti-join can estimate one row and repeat Purchase lookups.
+      SELECT e.id FROM scoped e WHERE (
+        SELECT true FROM "Expense" sibling WHERE sibling."purchaseId" = e."purchaseId"
           AND ${notDeleted("sibling")} AND NOT (${expenseVisible(sql`sibling`)})
-      )
+        LIMIT 1
+      ) IS NOT TRUE
     ), attributed AS (
       SELECT a."expenseId", jsonb_agg(jsonb_build_object(
         'cents', a."attributedCents"::float8, 'category', a."spendingCategoryShortcode",

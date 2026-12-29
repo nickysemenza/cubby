@@ -15,6 +15,7 @@ import { uniq } from "es-toolkit";
 
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { applyInventoryOwnershipInTransaction } from "~/domains/inventory/server/repo/ownership-mutations";
+import { assertWardrobeMemberMergeAllowed } from "~/domains/inventory/server/repo/wardrobe-merge";
 import { ledgerPartyRepositoryReadSchema } from "~/entity/generated/entity-schema-bindings.ledgerParty.gen";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
@@ -461,6 +462,7 @@ export async function mergeLedgerParties(
         "CONSTRAINT_VIOLATION",
         "Only ledger parties of one non-household kind can be merged.",
       );
+    await assertWardrobeMemberMergeAllowed(tx, loserIds);
     await assertNoAccountHistory(tx, [keepId, ...loserIds]);
     const previousNotes =
       parties.find((party) => party.id === keepId)?.notes ?? null;

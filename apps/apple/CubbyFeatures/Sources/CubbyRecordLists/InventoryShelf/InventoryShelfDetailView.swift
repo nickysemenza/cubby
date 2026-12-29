@@ -13,6 +13,7 @@
         let writes: InventoryShelfWriteModel
         let filterMaker: (InventoryShelfMaker) -> Void
         let scope: InventoryShelfScope
+        let showsWardrobeActions: Bool
         @State private var item: InventoryShelfItem
         @State private var currentID: InventoryEntryCode
         @State private var choices: InventoryShelfOutChoices?
@@ -38,11 +39,12 @@
         init(
             initial: InventoryShelfItem, choices: InventoryShelfOutChoices?, scope: InventoryShelfScope,
             writes: InventoryShelfWriteModel,
-            filterMaker: @escaping (InventoryShelfMaker) -> Void
+            filterMaker: @escaping (InventoryShelfMaker) -> Void, showsWardrobeActions: Bool = false
         ) {
             self.writes = writes
             self.filterMaker = filterMaker
             self.scope = scope
+            self.showsWardrobeActions = showsWardrobeActions
             _item = State(initialValue: initial)  // state-init-ok: navigation snapshot
             _currentID = State(initialValue: initial.id)  // state-init-ok: follows the record through a split
             _choices = State(initialValue: choices)  // state-init-ok: refreshed alongside the item
@@ -86,6 +88,9 @@
                     if isConfirmingOwnership { LoadingIndicator.spinner(label: "Confirming ownership") }
                     if let ownershipError { DiagnosticMessage(diagnostic: ownershipError) }
                     if isAvailable {
+                        if showsWardrobeActions, item.isApparel {
+                            WardrobeGarmentActions(item: item, isOwnScope: scope == .me)
+                        }
                         if !item.isApparel { stockLocation }
                         attributes
                         stock

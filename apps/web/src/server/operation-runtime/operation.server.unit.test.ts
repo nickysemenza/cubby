@@ -137,6 +137,32 @@ describe("executeOperation", () => {
     expect(inspections).toMatchObject([{ workload: "ui" }]);
   });
 
+  it("keeps a styling prompt and image out of session receipts even with an idempotency header", async () => {
+    const selectedRequest = request();
+    selectedRequest.headers.set("idempotency-key", "synthetic-preview");
+    const body = {
+      request: "Synthetic request",
+      inspirationImage: "Synthetic image",
+    };
+    const wire = z.object({
+      request: z.string(),
+      inspirationImage: z.string(),
+    });
+    const run = vi.fn(async () => ({ options: [] }));
+    const result = await executeOperation({
+      operation: "inventory.styleWardrobe",
+      type: "mutation",
+      input: body,
+      inputSchema: wire,
+      outputSchema: z.object({ options: z.array(z.string()) }),
+      request: { ...selectedRequest, modelBacked: true },
+      external: true,
+      run,
+    });
+    expect(result).toMatchObject({ ok: true });
+    expect(run).toHaveBeenCalledOnce();
+  });
+
   it("records freshness when a mutation handler fails after partial work", async () => {
     await expect(
       executeOperation({
@@ -752,6 +778,21 @@ it.each([
 });
 
 describe("operationStagesExternalMedia", () => {
+  it("stages external media only when a look shares a pending photo", () => {
+    expect(
+      operationStagesExternalMedia("inventory.saveWardrobeLook", {
+        shareInspirationImage: true,
+        inspirationImageId: "IMG-AAAAA",
+      }),
+    ).toBe(true);
+    expect(
+      operationStagesExternalMedia("inventory.saveWardrobeLook", {
+        shareInspirationImage: false,
+        inspirationImageId: "IMG-AAAAA",
+      }),
+    ).toBe(false);
+  });
+
   it("marks operations that stage R2 or external media before opening their write transaction", () => {
     expect(operationStagesExternalMedia("recipe.upsertCookbook", {})).toBe(
       true,

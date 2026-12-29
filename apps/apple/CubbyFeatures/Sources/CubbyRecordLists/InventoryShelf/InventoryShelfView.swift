@@ -30,6 +30,7 @@
         @State private var loadingAction = false
         @State private var creating = false
         @State private var showingOutfits = false
+        @State private var openedRecord: RecordSelection?
         @State private var fullListFilters: EntityFilterState?
         @State private var pendingFullList: InventoryShelfFullList?
         @State private var selectedMaker: InventoryShelfMaker?
@@ -49,9 +50,16 @@
 
         private let savedView: SavedView?
         private let presentation: InventoryPresentation
+        private let onReturn: (() -> Void)?
+        private let onCapture: (() -> Void)?
+        private var isCloset: Bool { onReturn != nil }
 
-        init(savedView: SavedView?) {
+        init(
+            savedView: SavedView?, onReturn: (() -> Void)? = nil, onCapture: (() -> Void)? = nil
+        ) {
             self.savedView = savedView
+            self.onReturn = onReturn
+            self.onCapture = onCapture
             let presentation = savedView?.inventoryPresentation ?? Self.defaultPresentation
             self.presentation = presentation
             _query = State(initialValue: .init(savedViewID: savedView?.id))  // state-init-ok
@@ -59,7 +67,9 @@
             _layout = State(initialValue: defaultLayout)  // state-init-ok
         }
 
-        private var title: String { savedView?.label ?? EntityCatalog[.inventory].plural }
+        private var title: String {
+            isCloset ? "Closet" : savedView?.label ?? EntityCatalog[.inventory].plural
+        }
         private var summary: InventoryShelfOut? { model.loadedQuery == query ? model.summary : nil }
         private var visibleItems: [InventoryShelfItem] { model.loadedQuery == query ? model.items : [] }
         private var supportsOutfits: Bool { presentation.features.contains("outfits") }
@@ -113,11 +123,15 @@
                     choices: destination.choices,
                     scope: destination.scope,
                     writes: writes,
-                    filterMaker: applyMaker
+                    filterMaker: applyMaker,
+                    showsWardrobeActions: showsGarmentFields
                 )
             }
             .navigationDestination(isPresented: $showingOutfits) {
-                WardrobeOutfitView()
+                WardrobePairingDestination()
+            }
+            .navigationDestination(item: $openedRecord) { record in
+                RouteDestinationView(route: .entityDetail(record.key, id: record.id), stack: .local)
             }
             .navigationDestination(item: $fullListFilters) { filters in
                 fullListDestination(filters: filters)
@@ -215,8 +229,9 @@
         private var filterMenu: some View {
             Menu {
                 Picker("Owner scope", selection: queryBinding(\.scope)) {
-                    Text("View default").tag(nil as InventoryShelfScope?)
-                    ForEach(InventoryShelfScope.allCases, id: \.self) { scope in
+                    Text(isCloset ? "My clothes" : "View default").tag(nil as InventoryShelfScope?)
+                    ForEach(InventoryShelfScope.allCases.filter { !isCloset || $0 != .me }, id: \.self) {
+                        scope in
                         Text(scope.inventoryShelfLabel).tag(Optional(scope))
                     }
                 }
@@ -313,18 +328,24 @@
         @ViewBuilder
         private var results: some View {
             if let summary {
-                if query.hasFilters || !query.text.isEmpty || query.scope != nil {
+                let filtered = query.hasFilters || !query.text.isEmpty || query.scope != nil
+                if isCloset || filtered {
                     HStack {
-                        Text(query.text.isEmpty ? "Filtered items" : "Search results")
-                            .font(.subheadline.weight(.semibold))
-                            .accessibilityAddTraits(.isHeader)
+                        Text(
+                            query.text.isEmpty
+                                ? (filtered ? "Filtered items" : "My clothes") : "Search results"
+                        )
+                        .font(.subheadline.weight(.semibold))
+                        .accessibilityAddTraits(.isHeader)
                         Spacer()
-                        Text(recordCount(summary.count))
-                            .font(.subheadline.monospacedDigit())
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
+                        Text(
+                            isCloset ? inventoryShelfPieceCount(summary.quantity) : recordCount(summary.count)
+                        )
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(CubbyTokens.foregroundSecondary)
                     }
                     .padding(.top, CubbyTokens.Space.sm)
-                    activeFilters(summary)
+                    if filtered { activeFilters(summary) }
                 }
                 if let error = model.loadError {
                     InlineLoadFailure(diagnostic: .from(message: error), isRetrying: model.isLoading) {
@@ -510,6 +531,65 @@
 
         @ToolbarContentBuilder
         private var toolbar: some ToolbarContent {
+            if let onReturn {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Cubby", systemImage: CubbyIcon.back.systemName, action: onReturn)
+                        .accessibilityIdentifier("wardrobe.return")
+                }
+            } else {
+                savedViewsToolbar
+            }
+            if !isCloset, EntityKey.inventory.nativeActions.contains(.create) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("New inventory item", systemImage: CubbyIcon.add.systemName) {
+                        searchFocused = false
+                        creating = true
+                    }
+                    .accessibilityIdentifier("browse.inventory.create")
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if isCloset {
+                        NavigationLink {
+                            WardrobeInsightsView()
+                        } label: {
+                            Label("Closet insights", icon: .insights)
+                        }
+                    }
+                    Picker("Layout", selection: $layout) {
+                        ForEach(InventoryShelfLayout.allCases) { choice in
+                            Label(choice.title, icon: choice.icon).tag(choice)
+                        }
+                    }
+                    if supportsOutfits {
+                        Button("Outfit ideas") {
+                            searchFocused = false
+                            showingOutfits = true
+                        }
+                    }
+                    Button("Open full list", systemImage: CubbyIcon.list.systemName) {
+                        openFullList()
+                    }
+                } label: {
+                    Label("Inventory controls", icon: .more)
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Capture", systemImage: CubbyIcon.camera.systemName) {
+                    searchFocused = false
+                    if let onCapture {
+                        onCapture()
+                    } else {
+                        appModel.navigator.openCamera(mode: nil)
+                    }
+                }
+                .accessibilityHint("Opens the camera to photograph or scan")
+                .accessibilityIdentifier("capture.toolbar")
+            }
+        }
+
+        private var savedViewsToolbar: some ToolbarContent {
             ToolbarItem(placement: .principal) {
                 Menu {
                     if savedView != nil {
@@ -540,43 +620,6 @@
                 .accessibilityLabel("Saved inventory views")
                 .accessibilityValue(title)
                 .accessibilityIdentifier("browse.inventory.saved-views")
-            }
-            if EntityKey.inventory.nativeActions.contains(.create) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("New inventory item", systemImage: CubbyIcon.add.systemName) {
-                        searchFocused = false
-                        creating = true
-                    }
-                    .accessibilityIdentifier("browse.inventory.create")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Picker("Layout", selection: $layout) {
-                        ForEach(InventoryShelfLayout.allCases) { choice in
-                            Label(choice.title, icon: choice.icon).tag(choice)
-                        }
-                    }
-                    if supportsOutfits {
-                        Button("Outfit ideas") {
-                            searchFocused = false
-                            showingOutfits = true
-                        }
-                    }
-                    Button("Open full list", systemImage: CubbyIcon.list.systemName) {
-                        openFullList()
-                    }
-                } label: {
-                    Label("Inventory controls", icon: .more)
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Capture", systemImage: CubbyIcon.camera.systemName) {
-                    searchFocused = false
-                    appModel.navigator.openCamera(mode: nil)
-                }
-                .accessibilityHint("Opens the camera to scan, count, or photograph")
-                .accessibilityIdentifier("capture.toolbar")
             }
         }
 
@@ -623,7 +666,11 @@
 
         private func openRecord(_ item: InventoryShelfItem) {
             searchFocused = false
-            appModel.navigator.push(.entityDetail(.inventory, id: item.id.rawValue))
+            if isCloset {
+                openedRecord = RecordSelection(key: .inventory, id: item.id.rawValue)
+            } else {
+                appModel.navigator.push(.entityDetail(.inventory, id: item.id.rawValue))
+            }
         }
 
         private func runQuickAction(_ plan: HeroActionPlan, on item: InventoryShelfItem) async {

@@ -178,6 +178,7 @@
     "./plot-primitives": "./src/plot-primitives.ts",
     "./plot-shipment-rows": "./src/plot-shipment-rows.ts",
     "./inventory": "./src/inventory.ts",
+    "./wardrobe": "./src/wardrobe.ts",
     "./inventory-shelf": "./src/inventory-shelf.ts",
     "./inventory-tags": "./src/inventory-tags.ts",
     "./inventory-fields": "./src/inventory-fields.ts",

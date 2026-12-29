@@ -81,7 +81,13 @@ export const ATTEMPT_ACTOR_HEADER = "x-cubby-attempt-actor";
 export function supportsSessionOperationReceipt(operation: string): boolean {
   const definition = operationDefinitionFor(operation);
   if (definition && definition.kind !== "mutation") return false;
-  return !operation.startsWith("health.") && !operation.startsWith("coaching.");
+  // The model sees a transient request and optional image. An idempotency
+  // header must never cause the session receipt to retain either.
+  return (
+    operation !== "inventory.styleWardrobe" &&
+    !operation.startsWith("health.") &&
+    !operation.startsWith("coaching.")
+  );
 }
 
 export const isOperationEntity = (

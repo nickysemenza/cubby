@@ -56,6 +56,8 @@ export interface GatewayCallOptions
   beforeIncludedRequest?: () => Promise<void>;
   metadata: GatewayMetadata;
   collectPayload?: boolean;
+  /** Suppress Cubby's own model completion payload tracing. */
+  privatePayload?: boolean;
   skipCache?: boolean;
   /**
    * Cache this call's response for this many seconds (gateway bounds:
@@ -165,6 +167,7 @@ export function gatewayFetch(
     metadata: outboundMetadata(opts.metadata),
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
+    privatePayload: opts.privatePayload,
   };
   return gatewayFetchThrough({
     provider,

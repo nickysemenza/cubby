@@ -13,6 +13,8 @@ struct CameraView: View {
     @State private var camera: CameraModel?
     @State private var loaded = false
 
+    var wardrobeCapture = false
+
     var body: some View {
         Group {
             if let camera {
@@ -40,7 +42,9 @@ struct CameraView: View {
             loaded = false
             let camera = CameraModel(
                 client: model.client, featurePrints: model.featurePrints,
-                recountNamespace: model.sessionDraftNamespace)
+                recountNamespace: model.sessionDraftNamespace,
+                initialMode: wardrobeCapture ? .photo : nil)
+            if wardrobeCapture { camera.captureTag = .wardrobe }
             self.camera = camera
             await camera.capture.loadLocations()
             loaded = true
@@ -54,7 +58,7 @@ struct CameraView: View {
     /// the load above. Opening a mode never writes: a recount resumes or loads its first bin, and
     /// a sweep still waits for the member to start it.
     private func applyPending() async {
-        guard let camera, loaded else { return }
+        guard let camera, loaded, !wardrobeCapture else { return }
         if let request = model.navigator.takeCameraRequest() {
             if let location = request.location { camera.capture.select(id: location) }
             if request.mode == .count, request.count == .recount {
@@ -70,7 +74,7 @@ struct CameraView: View {
     /// A code found elsewhere (Search) only ever seeds the sweep's field. It is never submitted
     /// for the caller: inventory must never change without an explicit tap.
     private func applyPendingCode() {
-        guard let camera, loaded else { return }
+        guard let camera, loaded, !wardrobeCapture else { return }
         if let code = model.navigator.takeCaptureCode() { camera.stockHere(code: code) }
     }
 }

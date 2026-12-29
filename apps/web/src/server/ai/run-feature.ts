@@ -152,7 +152,7 @@ export interface StructuredRunPlan {
 export function planStructuredRun<T = unknown>(
   spec: Pick<
     AiChatFeature,
-    "feature" | "model" | "tier" | "cache" | "collectPayload"
+    "feature" | "model" | "tier" | "cache" | "collectPayload" | "privatePayload"
   >,
   ctx: AiRunContext<T>,
 ): StructuredRunPlan {
@@ -177,10 +177,11 @@ export function planStructuredRun<T = unknown>(
     model: spec.model,
     policy,
     call: {
-      ...(spec.cache
+      ...(spec.cache && !spec.privatePayload
         ? cachedCall({ metadata, force: ctx.force })
         : { metadata, skipCache: true }),
-      collectPayload: spec.collectPayload,
+      collectPayload: spec.privatePayload ? false : spec.collectPayload,
+      ...(spec.privatePayload ? { privatePayload: true } : {}),
       // No member waits on automatic work, so it takes the half-price tier.
       flex: !ctx.interactive,
       requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
@@ -764,11 +765,34 @@ export function runStructuredFeature<T>(
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts = productionStructuredRunPorts,
 ): Promise<T> {
-  return traced(
+  return traceStructured(
+    spec,
     "ai.structured",
     { feature: spec.feature, operation: ctx.operation },
     () => structuredFeature(spec, request, ctx, ports),
   );
+}
+
+const PRIVATE_REQUEST_FAILURE = "Private structured AI request failed.";
+
+function traceStructured<T>(
+  spec: Pick<AiChatFeature, "privatePayload">,
+  name: string,
+  attributes: Record<string, string>,
+  work: () => Promise<T>,
+): Promise<T> {
+  return traced(name, attributes, async () => {
+    try {
+      return await work();
+    } catch (error) {
+      if (!spec.privatePayload) throw error;
+      // Provider and schema errors can echo request or response content.
+      const safeError = new Error(PRIVATE_REQUEST_FAILURE);
+      if (error instanceof Error && unusableAnswers.has(error))
+        unusableAnswers.add(safeError);
+      throw safeError;
+    }
+  });
 }
 
 async function structuredFeature<T>(
@@ -777,7 +801,7 @@ async function structuredFeature<T>(
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts,
 ): Promise<T> {
-  await captureAiInput(spec, ctx.operation, request);
+  if (!spec.privatePayload) await captureAiInput(spec, ctx.operation, request);
   if (preparingAiInputs()) {
     if (spec.feature !== "selection-overflow")
       throw new Error("Only field selection supports input-only preparation");
@@ -790,6 +814,7 @@ async function structuredFeature<T>(
   if (
     ctx.db &&
     !ctx.ownAsk &&
+    !spec.privatePayload &&
     !insideProduce() &&
     ports === productionStructuredRunPorts
   ) {
@@ -886,9 +911,11 @@ async function structuredFeature<T>(
       plan.policy.mode === "direct"
         ? undefined
         : async (refused, attemptOutcome) => {
-            const failure = responseFailure
-              ? describeResponseFailure(responseFailure)
-              : refused.errorMessage;
+            const failure = spec.privatePayload
+              ? undefined
+              : responseFailure
+                ? describeResponseFailure(responseFailure)
+                : refused.errorMessage;
             if (responseFailure) recoveredFailures.push(responseFailure);
             responseFailure = undefined;
             responseWire = undefined;
@@ -950,7 +977,8 @@ async function structuredFeature<T>(
           },
         );
       }
-      ctx.onProduced?.({ raw: JSON.stringify(message), tier: plan.tier });
+      if (!spec.privatePayload)
+        ctx.onProduced?.({ raw: JSON.stringify(message), tier: plan.tier });
       return { value, model: answeredModel };
     } catch (error) {
       const attemptOutcome = response
@@ -975,9 +1003,11 @@ async function structuredFeature<T>(
             refusal: attemptOutcome?.refusal,
             durationMs: Math.round(performance.now() - startedAt),
             status: "failed",
-            failure: responseFailure
-              ? describeResponseFailure(responseFailure)
-              : getErrorMessage(error),
+            failure: spec.privatePayload
+              ? undefined
+              : responseFailure
+                ? describeResponseFailure(responseFailure)
+                : getErrorMessage(error),
             ...(response
               ? messageUsage(response, gateway)
               : {
@@ -1021,7 +1051,11 @@ async function structuredFeature<T>(
               ? null
               : paidFundingRefusal(getErrorMessage(error));
       if (ctx.db && allowsFunding(ctx.funding, "paid") && terminalPaidRefusal)
-        throw await stopForFunding(ctx.db, ctx.runId, failure.message);
+        throw await stopForFunding(
+          ctx.db,
+          ctx.runId,
+          spec.privatePayload ? PRIVATE_REQUEST_FAILURE : failure.message,
+        );
       if (
         error instanceof z.ZodError ||
         error instanceof MissingForcedToolCallError
@@ -1042,6 +1076,7 @@ async function structuredFeature<T>(
   };
   const cached =
     spec.cache &&
+    !spec.privatePayload &&
     ports === productionStructuredRunPorts &&
     ctx.applicationCache !== false;
   const media = cached
@@ -1110,21 +1145,25 @@ async function structuredFeature<T>(
           index === 0 ? callContext : { ...callContext, force: true };
         let result: Answered<T>;
         try {
-          result = await traced("ai.call", { model: attempt.model, tier }, () =>
-            placeCall(
-              issues
-                ? {
-                    systemPrompts: media.sent.systemPrompts,
-                    messages: [
-                      ...media.sent.messages,
-                      buildRepairTurn(issues.list, issues.value),
-                    ],
-                  }
-                : media.sent,
-              planStructuredRun(attempt, attemptContext),
-              attemptContext,
-              keep,
-            ),
+          result = await traceStructured(
+            spec,
+            "ai.call",
+            { model: attempt.model, tier },
+            () =>
+              placeCall(
+                issues
+                  ? {
+                      systemPrompts: media.sent.systemPrompts,
+                      messages: [
+                        ...media.sent.messages,
+                        buildRepairTurn(issues.list, issues.value),
+                      ],
+                    }
+                  : media.sent,
+                planStructuredRun(attempt, attemptContext),
+                attemptContext,
+                keep,
+              ),
           );
         } catch (error) {
           if (last || !(error instanceof Error) || !unusableAnswers.has(error))

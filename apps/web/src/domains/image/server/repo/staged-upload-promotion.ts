@@ -1,3 +1,4 @@
+import type { UserId } from "@cubby/schemas/identifiers";
 import type { AttachableImageEntity } from "@cubby/schemas/image";
 import { and, eq, inArray } from "drizzle-orm";
 
@@ -21,6 +22,7 @@ type StagedUploadTarget = {
   entityKind?: AttachableImageEntity;
   /** Groups a bound document's key, as `image.attach_file` does. */
   folder: string;
+  wardrobeUploadUserId?: UserId;
 };
 
 /**

@@ -54,6 +54,7 @@ const DISPLAY_IMAGE_SUPPORTED = {
   cookbook: true,
   location: true,
   inventory: true,
+  inventorySet: false,
   meal: true,
   ledgerParty: true,
   ledgerTransfer: false,

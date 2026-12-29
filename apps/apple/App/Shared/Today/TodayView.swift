@@ -1162,12 +1162,10 @@ struct TodayContent: View {
     @ViewBuilder private var pinnedViewLinks: some View {
         ForEach(pinned) { item in
             VStack(alignment: .leading, spacing: 0) {
-                NavigationLink(value: Route.entityList(item.entity, savedView: item.savedView.id)) {
-                    TodayLinkLabel(title: item.savedView.label, symbol: EntityCatalog[item.entity].icon)
-                }
-                .todayRowStyle()
-                .accessibilityLabel("\(item.savedView.label), \(EntityCatalog[item.entity].plural)")
-                .accessibilityIdentifier("today.pinned.\(item.id)")
+                pinnedViewLink(item.entity, id: item.savedView.id, title: item.savedView.label)
+                    .todayRowStyle()
+                    .accessibilityLabel("\(item.savedView.label), \(EntityCatalog[item.entity].plural)")
+                    .accessibilityIdentifier("today.pinned.\(item.id)")
 
                 ForEach(item.savedView.pin?.links ?? [], id: \.self) { link in
                     let descriptor = EntityCatalog[link.entity]
@@ -1182,6 +1180,28 @@ struct TodayContent: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private func pinnedViewLink(_ entity: EntityKey, id: String, title: String) -> some View {
+        #if os(iOS)
+            if entity == .inventory, id == "wardrobe" {
+                Button {
+                    model.navigator.open(.wardrobe)
+                } label: {
+                    TodayLinkLabel(title: title, symbol: EntityCatalog[entity].icon)
+                }
+            } else {
+                pinnedListLink(entity, id: id, title: title)
+            }
+        #else
+            pinnedListLink(entity, id: id, title: title)
+        #endif
+    }
+
+    private func pinnedListLink(_ entity: EntityKey, id: String, title: String) -> some View {
+        NavigationLink(value: Route.entityList(entity, savedView: id)) {
+            TodayLinkLabel(title: title, symbol: EntityCatalog[entity].icon)
         }
     }
 

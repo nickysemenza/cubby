@@ -734,6 +734,12 @@ export function operationStagesExternalMedia(
   }
   if (!input || typeof input !== "object") return false;
   const record = input as Record<string, unknown>;
+  if (operation === "inventory.saveWardrobeLook") {
+    return (
+      record.shareInspirationImage === true &&
+      typeof record.inspirationImageId === "string"
+    );
+  }
   if (operation === "recipe.saveAsVariant") {
     const recipe = record.recipe;
     return (
