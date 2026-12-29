@@ -64,6 +64,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-utils";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { quietHoursEndAt } from "~/server/machinery/cron-gate/policy";
+import { createLogger } from "~/server/observability/log";
 
 import { foldTitle } from "../policy/order-item-evidence";
 import {
@@ -95,7 +96,7 @@ import {
   productCaptureBusy,
   productCaptureKey,
   productCapturePlans,
-  productCaptureWasStopped,
+  productCaptureAlreadySettled,
   productOrderAccountProof,
 } from "../repo/product-capture-target";
 import { latestProductCaptureStoreStop } from "../repo/store-stops";
@@ -105,9 +106,12 @@ export const PRODUCT_CAPTURE_COMMAND = "product-capture:";
 const SUMMARY = "Read store evidence for Product research";
 const MAX_HISTORY_PAGES = 20;
 const NAVIGATION = "private_product_capture_navigation";
+// Chrome waits 25 seconds for the report. Leave time to settle the lease.
+const CAPTURE_REPORT_INFERENCE_BUDGET_MS = 20_000;
+const navigationLog = createLogger("private-product-capture");
 const PRIVATE_CAPTURE_FEATURE = defineFeature({
   feature: "private-product-capture",
-  promptVersion: "2026-12-29.1",
+  promptVersion: "2026-12-29.2",
   tier: "fast",
   effort: "low",
   maxTokens: 300,
@@ -278,11 +282,19 @@ export async function admitProductCaptureResearch(
         const { purchaseId, expenseId, observationId, lineKey, productId } =
           plan.line;
         const binding = { purchaseId, expenseId, observationId, lineKey };
-        const continuation = plan.recoveryOf || plan.retryOf;
+        // A retry can carry the older sign-in stop's authority. Consume the
+        // timed-out Run's retry allowance, not the already-used sign-in action.
+        const continuation = plan.retryOf ?? plan.recoveryOf;
         const resumed = continuation
           ? await findProductCaptureResume(current, grant, now, continuation)
           : null;
-        if (continuation && resumed?.expectedEvidenceKey !== plan.evidenceKey)
+        if (
+          continuation &&
+          (!resumed ||
+            resumed.expectedEvidenceKey !== plan.evidenceKey ||
+            resumed.recoveryOf !== plan.recoveryOf ||
+            resumed.retryOf !== plan.retryOf)
+        )
           return null;
         const { value: again } = await productCapturePlans(current, grant, {
           productId,
@@ -308,11 +320,14 @@ export async function admitProductCaptureResearch(
         )
           return null;
         if (
-          (await productCaptureWasStopped(
+          (await productCaptureAlreadySettled(
             current,
             grant.member,
             productId,
             target.revision,
+            !continuation && again.publicRunId === null
+              ? again.evidenceKey
+              : undefined,
           )) ||
           !(await currentPublicCapturePrior(
             current,
@@ -503,6 +518,7 @@ type CaptureResolution =
     }
   | { facts: CapturedProductFact[] };
 type NextCapture = CaptureResolution | CaptureNavigation;
+type CaptureDecision = PrivateCaptureDecision | "unavailable";
 
 const stop = (result: Result, detail: string, errorCode?: string) => ({
   stop: result,
@@ -510,11 +526,10 @@ const stop = (result: Result, detail: string, errorCode?: string) => ({
   errorCode,
 });
 
-/** Offer the independently approved history after the direct order fails. */
+/** Read the independently approved history after the direct order fails. */
 function historyAfterDirectOrder(
   scope: ProductCaptureInput,
-  orderDate: string | null,
-): CaptureNavigation | null {
+): CaptureResolution | null {
   const { visit, directUrl, historyUrl, visitedHistory, orderFoundInHistory } =
     scope;
   if (
@@ -527,15 +542,8 @@ function historyAfterDirectOrder(
   )
     return null;
   return {
-    context: {
-      reason: "direct_order_unavailable",
-      orderDate,
-      currentView: null,
-      visitedViews: [],
-      steps: [{ action: "browser_read", ref: 0, view: {} }],
-    },
-    urls: [historyUrl],
-    visitedHistory,
+    visit: captureVisit("history", historyUrl),
+    patch: { visitedHistory: [historyUrl] },
   };
 }
 
@@ -575,7 +583,7 @@ async function nextCapture(
   if (page.incomplete)
     return (
       (sameAddress(page.finalUrl, visit.url) &&
-        historyAfterDirectOrder(scope, line.acceptedDay)) ||
+        historyAfterDirectOrder(scope)) ||
       stop("unresolved", "The store did not show the requested page.")
     );
   if (!sameAddress(page.finalUrl, visit.url)) {
@@ -732,10 +740,14 @@ async function nextCaptureHistory(
 
 function chosenCaptureStep(
   navigation: CaptureNavigation,
-  decision: PrivateCaptureDecision | null,
+  decision: CaptureDecision,
 ): CaptureResolution {
-  if (!decision)
-    return stop("unresolved", "Pi could not choose another store page.");
+  if (decision === "unavailable")
+    return stop(
+      "timeout",
+      "Pi was unavailable while choosing a store page.",
+      "timeout",
+    );
   if (decision.action === "stop" && decision.ref === null)
     return stop("unresolved", "Pi did not find another useful store page.");
   const step = navigation.context.steps.find(
@@ -746,7 +758,7 @@ function chosenCaptureStep(
     ? {
         visit: captureVisit("history", url),
         patch: { visitedHistory: [...navigation.visitedHistory, url] },
-        ...(step.action === "browser_follow" && { follow: true as const }),
+        follow: true,
       }
     : stop("unresolved", "Pi did not return an authorized store step.");
 }
@@ -768,8 +780,7 @@ async function nextOrderListing(
   );
   if (!proof.page)
     return (
-      historyAfterDirectOrder(scope, line.acceptedDay) ??
-      stop("unresolved", proof.errorMessage)
+      historyAfterDirectOrder(scope) ?? stop("unresolved", proof.errorMessage)
     );
   const login = await productOrderAccountProof(
     db,
@@ -864,8 +875,17 @@ export async function reportProductCaptureCommand(
       funding: "subscription",
       interactive: true,
       ownAsk: true,
+      requestDeadlineMs: started + CAPTURE_REPORT_INFERENCE_BUDGET_MS,
     },
-  ).catch(() => null);
+  ).catch(() => {
+    // A provider failure can contain private request or response fields.
+    navigationLog.warn("Store history decision unavailable", {
+      runId: first.runId,
+      commandId,
+      elapsedMs: Math.max(0, Date.now() - started),
+    });
+    return "unavailable" as const;
+  });
   return applyCaptureReport(
     db,
     grant,
@@ -882,7 +902,7 @@ function applyCaptureReport(
   commandId: string,
   report: BrowserAgentCommandResultInput,
   now: Date,
-  decision: PrivateCaptureDecision | null,
+  decision: CaptureDecision,
 ): Promise<BrowserAgentCommandResultOut>;
 function applyCaptureReport(
   db: Database,
@@ -897,7 +917,7 @@ function applyCaptureReport(
   commandId: string,
   report: BrowserAgentCommandResultInput,
   now: Date,
-  decision?: PrivateCaptureDecision | null,
+  decision?: CaptureDecision,
 ): Promise<BrowserAgentCommandResultOut | ReservedNavigation> {
   return withMoneyLock(db, (locked) =>
     withTransaction(locked, async (tx) => {
@@ -960,7 +980,7 @@ function applyCaptureReport(
       // still locate the order, once, without trusting the redirect target.
       const fallback =
         report.outcome === "failed" && report.errorCode === "host_changed"
-          ? historyAfterDirectOrder(scope, source.line.acceptedDay)
+          ? historyAfterDirectOrder(scope)
           : null;
       const resolution: NextCapture = page
         ? await nextCapture(current, grant.member, scope, source, page, target)
@@ -990,7 +1010,12 @@ function applyCaptureReport(
           inputFingerprint: command.id,
           state: "completed",
           result: {
-            result: "visit" in next ? (decision?.action ?? null) : "stopped",
+            result:
+              "visit" in next
+                ? "browser_follow"
+                : decision === "unavailable"
+                  ? "unavailable"
+                  : "stopped",
             offeredSteps: resolution.context.steps.length,
           },
         });

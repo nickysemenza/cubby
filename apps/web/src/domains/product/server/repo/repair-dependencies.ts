@@ -9,7 +9,7 @@ import {
   or,
   sql,
 } from "drizzle-orm";
-import { PgTable } from "drizzle-orm/pg-core";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 
 import type { Database } from "~/server/db/database";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
@@ -20,14 +20,14 @@ import {
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { expense } from "~/server/db/schema";
+import { entityLink } from "~/server/db/schema";
 import { product } from "~/server/generated/identity-storage-tables.gen";
 import { sha256CanonicalJson } from "~/server/lib/canonical-json";
 
-/** Bind a fact's inverse to the Product's live uses, including rows that do
- * not change Product.updatedAt. Recomputable projections and the Product's
- * other independently reversible identifiers do not count as uses. */
-export async function repairProductUsesDigest(db: Database, id: ProductId) {
+/** Bind a fact's inverse to the Product's live relationships. Ordinary edits
+ * to linked records leave those relationships intact. Recomputable projections
+ * and independently reversible identifiers do not count as uses. */
+export async function repairProductLinksDigest(db: Database, id: ProductId) {
   const references = Object.entries(INCOMING_EDGES.product).flatMap(
     ([key, edge]) => {
       if (
@@ -39,26 +39,36 @@ export async function repairProductUsesDigest(db: Database, id: ProductId) {
       const table = getColumnTable(edge.column);
       if (!is(table, PgTable))
         throw new Error("Cannot verify Product dependency " + key);
-      const row = sql`to_jsonb(${table})`;
-      // A line rename leaves its Product link and purchase evidence intact.
-      const dependency =
-        key === "Expense.productId"
-          ? sql`(${row} - ${expense.name.name}::text - ${expense.updatedAt.name}::text)`
-          : row;
+      const { columns, primaryKeys } = getTableConfig(table);
+      const identity = [
+        ...columns.filter((column) => column.primary),
+        ...primaryKeys.flatMap((primaryKey) => primaryKey.columns),
+      ];
+      if (!identity.length)
+        throw new Error("Cannot identify Product dependency " + key);
+      // An EntityLink can change its opposite endpoint or confirm an
+      // acquisition in place. Both change the relationship's evidence.
+      if (table === entityLink) {
+        identity.push(
+          entityLink.fromEntityId,
+          entityLink.toEntityId,
+          entityLink.acquisitionConfirmed,
+        );
+      }
       return [
         sql`SELECT ${key}::text AS edge,
-        encode(sha256(convert_to(${dependency}::text, 'UTF8')), 'hex') AS digest
+        jsonb_build_array(${sql.join(identity, sql`, `)})::text AS reference
         FROM ${table} WHERE ${and(eq(edge.column, id), edgeScopeWhere(edge), notDeleted(table))}`,
       ];
     },
   );
   references.push(sql`SELECT 'merged identity'::text AS edge,
-    ${entityIdentity.id}::text AS digest FROM ${entityIdentity}
+    ${entityIdentity.id}::text AS reference FROM ${entityIdentity}
     WHERE ${entityIdentity.mergedIntoId} = ${id}`);
   const { rows } = await repositoryQueries(db).execute<{
     edge: string;
-    digest: string;
-  }>(sql`${sql.join(references, sql` UNION ALL `)} ORDER BY edge, digest`);
+    reference: string;
+  }>(sql`${sql.join(references, sql` UNION ALL `)} ORDER BY edge, reference`);
   return sha256CanonicalJson(rows);
 }
 

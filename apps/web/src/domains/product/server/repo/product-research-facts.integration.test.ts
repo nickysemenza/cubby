@@ -7,6 +7,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import { updateExpenses } from "~/domains/expense/server/repo/crud";
 import {
+  insertInventoryEntry,
+  updateInventoryEntry,
+} from "~/domains/inventory/server/repo/crud";
+import {
   agentModelTurn,
   ClaimLapsedError,
   fenceDispatchOnDb,
@@ -29,6 +33,7 @@ import {
   entityExternalId,
   expense,
   externalSource,
+  inventoryEntry,
   ledgerParty,
   product,
   run as runTable,
@@ -559,16 +564,81 @@ describe("applying Product research facts", () => {
     );
   });
 
-  it("holds a fact inverse when an existing linked Expense is repriced", async () => {
+  it.each([{ cost: 12 }, { trade: "plumbing" }] as const)(
+    "undoes a model after a linked Expense edit %j",
+    async (data) => {
+      const f = await seed();
+      const line = await f.linkExpense();
+      const [saved] = (await f.apply([model])) ?? [];
+      if (!saved) throw new Error("Expected a model receipt");
+      await updateExpenses(ctx.db, [{ id: line.shortcode, data }], ctx.actor);
+
+      await expect(f.undo(saved.receiptRef)).resolves.toEqual({
+        replayed: false,
+      });
+      expect(await f.read()).toMatchObject({ model: null });
+      const [updated] = await q()
+        .select()
+        .from(expense)
+        .where(eq(expense.id, line.id));
+      expect(updated).toMatchObject({
+        productId: f.row.id,
+        ...("cost" in data ? { cost: 1200n } : data),
+      });
+    },
+  );
+
+  it("undoes a model after a linked Inventory entry is recounted", async () => {
+    const f = await seed();
+    const home = await insert(ctx.db, "location", {
+      name: "Synthetic home",
+      type: "room",
+    });
+    const location = await insert(ctx.db, "location", {
+      name: "Synthetic storage",
+      type: "room",
+      parentId: home.id,
+    });
+    const entry = await insertInventoryEntry(
+      ctx.db,
+      {
+        productId: f.row.id,
+        locationId: location.id,
+        amount: { value: 1, unit: "each" },
+      },
+      ctx.actor,
+    );
+    const [saved] = (await f.apply([model])) ?? [];
+    if (!saved) throw new Error("Expected a model receipt");
+    await updateInventoryEntry(
+      ctx.db,
+      entry.id,
+      { amount: { value: 2, unit: "each" } },
+      ctx.actor,
+    );
+
+    await expect(f.undo(saved.receiptRef)).resolves.toEqual({
+      replayed: false,
+    });
+    expect(await f.read()).toMatchObject({ model: null });
+    const [updated] = await q()
+      .select()
+      .from(inventoryEntry)
+      .where(eq(inventoryEntry.id, entry.id));
+    expect(updated).toMatchObject({ productId: f.row.id, amountValue: 2 });
+  });
+
+  it("holds a model inverse when a different Expense replaces a live link", async () => {
     const f = await seed();
     const line = await f.linkExpense();
     const [saved] = (await f.apply([model])) ?? [];
     if (!saved) throw new Error("Expected a model receipt");
     await updateExpenses(
       ctx.db,
-      [{ id: line.shortcode, data: { cost: 12 } }],
+      [{ id: line.shortcode, data: { productId: null } }],
       ctx.actor,
     );
+    await f.linkExpense();
 
     await expect(f.undo(saved.receiptRef)).rejects.toThrow(
       "dependencies changed",

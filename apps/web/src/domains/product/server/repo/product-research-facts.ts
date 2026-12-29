@@ -42,6 +42,10 @@ import {
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { withMoneyLock } from "~/server/db/money-lock";
 import {
+  repositoryQueries,
+  type RepositoryQueryClient,
+} from "~/server/db/repository-access.boundary";
+import {
   auditLog,
   dataExceptionRecord,
   decision,
@@ -62,7 +66,7 @@ import { jsonSnapshot, sha256CanonicalJson } from "~/server/lib/canonical-json";
 import { updateProduct, type ProductRepoUpdateData } from "./crud";
 import { lockProductIdentifierParents } from "./identifier-locks";
 import { trustedPublicCatalogBrand } from "./public-product-listing-bindings";
-import { repairProductUsesDigest } from "./repair-dependencies";
+import { repairProductLinksDigest } from "./repair-dependencies";
 import { recordProductResearchEvidenceKey } from "./unattended-product-research";
 
 const receiptSubject = "productResearchFact";
@@ -172,7 +176,7 @@ function assignmentScope(id: ProductId) {
   );
 }
 
-function decisionRows(tx: DrizzleTransaction, id: ProductId) {
+function decisionRows(tx: RepositoryQueryClient, id: ProductId) {
   return tx
     .select({
       id: decisionCurrentState.decisionId,
@@ -186,7 +190,7 @@ function decisionRows(tx: DrizzleTransaction, id: ProductId) {
     .orderBy(decisionCurrentState.slot, decisionCurrentState.channel);
 }
 
-const readIdentifiers = (tx: DrizzleTransaction, id: ProductId) =>
+const readIdentifiers = (tx: RepositoryQueryClient, id: ProductId) =>
   tx
     .select()
     .from(entityExternalId)
@@ -209,15 +213,28 @@ const targetIdentity = (
   attributes: target.attributes,
 });
 
+/** An admission hint. Writers must recompute the revision under lock. */
+export function readProductResearchTarget(db: Database, id: ProductId) {
+  return productResearchTarget(repositoryQueries(db), id);
+}
+
 /**
  * Hold the Product before reading the revision sent through a verifier.
  * Callers hold the repair money lock and fence the live Run, member and source.
  */
-export async function lockProductResearchTarget(
+export function lockProductResearchTarget(
   tx: DrizzleTransaction,
   id: ProductId,
 ) {
-  const [row] = await tx
+  return productResearchTarget(tx, id, tx);
+}
+
+async function productResearchTarget(
+  q: RepositoryQueryClient,
+  id: ProductId,
+  lock?: DrizzleTransaction,
+) {
+  const target = q
     .select({
       id: product.id,
       name: product.name,
@@ -232,14 +249,15 @@ export async function lockProductResearchTarget(
       updatedAt: product.updatedAt,
     })
     .from(product)
-    .where(and(eq(product.id, id), notDeleted(product)))
-    .for("update");
+    .where(and(eq(product.id, id), notDeleted(product)));
+  const [row] = await (lock ? target.for("update") : target);
   if (!row) return null;
-  await lockProductIdentifierParents(tx, [
-    { entityId: id, entityKind: "product" },
-  ]);
-  const [brand] = row.brandId
-    ? await tx
+  if (lock)
+    await lockProductIdentifierParents(lock, [
+      { entityId: id, entityKind: "product" },
+    ]);
+  const brandQuery = row.brandId
+    ? q
         .select({
           name: vendor.name,
           website: vendor.website,
@@ -247,12 +265,14 @@ export async function lockProductResearchTarget(
         })
         .from(vendor)
         .where(and(eq(vendor.id, row.brandId), notDeleted(vendor)))
-        .for("share")
+    : null;
+  const [brand] = brandQuery
+    ? await (lock ? brandQuery.for("share") : brandQuery)
     : [];
   const [identifiers, assignments, exceptions, receipts] = await Promise.all([
-    readIdentifiers(tx, id),
-    decisionRows(tx, id),
-    tx
+    readIdentifiers(q, id),
+    decisionRows(q, id),
+    q
       .select({
         check: dataExceptionRecord.check,
         reason: dataExceptionRecord.reason,
@@ -271,7 +291,7 @@ export async function lockProductResearchTarget(
         ),
       )
       .orderBy(dataExceptionRecord.check),
-    tx
+    q
       .select({
         id: decisionCurrentState.decisionId,
         kind: decisionCurrentState.kind,
@@ -753,7 +773,7 @@ export async function applyProductResearchFacts(
         const spDb = databaseForTransaction(sp);
         const write = await repairFieldPatch(sp, target, fact);
         if (!write) return null;
-        const useDigest = await repairProductUsesDigest(spDb, target.id);
+        const useDigest = await repairProductLinksDigest(spDb, target.id);
         await updateProduct(
           spDb,
           target.id,
@@ -880,6 +900,7 @@ export async function undoProductResearchFact(
       if (!target)
         constraintViolation("The Product changed after this fact was saved.");
       const { fact } = saved;
+      const txDb = databaseForTransaction(tx);
       const dependents = await dependentDecisions(
         tx,
         target,
@@ -888,8 +909,7 @@ export async function undoProductResearchFact(
       );
       const changed =
         saved.identityDigest !== (await hash(targetIdentity(target))) ||
-        saved.useDigest !==
-          (await repairProductUsesDigest(locked, target.id)) ||
+        saved.useDigest !== (await repairProductLinksDigest(txDb, target.id)) ||
         saved.assignmentDigest !==
           (await factPolicyDigest(target, fact.field)) ||
         (saved.dependentDecisionDigest
@@ -928,7 +948,6 @@ export async function undoProductResearchFact(
           constraintViolation("This Product fact changed after it was saved.");
         inverse = { [key]: saved.before };
       }
-      const txDb = databaseForTransaction(tx);
       const undoActor = { ...actor, writeSource: "repair_undo" as const };
       await updateProduct(
         txDb,

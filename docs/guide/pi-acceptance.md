@@ -294,13 +294,24 @@ model response selects `browser_follow` with reference `1`. The test checks
 which Chrome command is claimed, verifies the Product after the listing, and
 checks that exact evidence needed no further inference.
 
-The installed Chrome and live Pi comparison remains open. Local replay with
-scripted page observations can establish routing and write behavior. It cannot
-establish model accuracy, browser completion time or cost per verified result.
-A live replay can use the same frozen inputs on the existing connected
-ChatGPT subscription, record the model decision and elapsed time, then compare
-the visits and verified facts against the baseline. Repeat with an installed
-Chrome build on authorized stores to measure browser completion.
+29 December 2026 · At `b842a59291`, a local [subscription replay](../../apps/web/tooling/e2e/subscription-replay.ts)
+sent three synthetic `privateCaptureRequest` cases to `gpt-6.3-astra` with
+the [history instructions](../../apps/web/src/domains/purchase-agent/server/service/private-product-capture-workflow.md).
+The model matched all three choices specified before the run. It chose the
+matching year when listed second (4.77 s) and first (4.71 s). With that year
+already visited, it chose the next page (4.43 s).
+
+These times cover one decision each. The replay didn't exercise installed
+Chrome, account verification or saving facts. End-to-end completion time,
+cost per verified result and the comparison with the prior workflow remain open.
+
+The follow-up regression uses mixed-case history controls, replaces a stale
+direct order link with its one approved history read without adding a model
+call, and schedules one retry after a synthetic provider outage. A simulated
+structured request also exhausts a single deadline across two attempts. Capture
+budgets 20 seconds from report handling for the decision, leaving part of
+Chrome’s 25-second request window for settlement. The revised prompt and
+deadline still need an installed Chrome measurement.
 
 ### Repairs that start from an unlinked receipt · J1, G2
 

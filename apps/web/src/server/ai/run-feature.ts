@@ -149,6 +149,13 @@ export interface StructuredRunPlan {
   call: GatewayCallOptions;
 }
 
+function requestTimeRemaining(deadline: number) {
+  const remaining = deadline - Date.now();
+  if (remaining <= 0)
+    throw new Error("Structured AI request exceeded its deadline");
+  return remaining;
+}
+
 export function planStructuredRun<T = unknown>(
   spec: Pick<
     AiChatFeature,
@@ -171,6 +178,11 @@ export function planStructuredRun<T = unknown>(
       : ctx.funding !== undefined
         ? { mode: "pinned", funding: ctx.funding }
         : { mode: "direct" };
+  const defaultTimeout = ctx.ownAsk ? 30_000 : undefined;
+  const remaining =
+    ctx.requestDeadlineMs === undefined
+      ? undefined
+      : requestTimeRemaining(ctx.requestDeadlineMs);
 
   return {
     tier: spec.tier,
@@ -184,7 +196,10 @@ export function planStructuredRun<T = unknown>(
       ...(spec.privatePayload ? { privatePayload: true } : {}),
       // No member waits on automatic work, so it takes the half-price tier.
       flex: !ctx.interactive,
-      requestTimeoutMs: ctx.ownAsk ? 30_000 : undefined,
+      requestTimeoutMs:
+        remaining === undefined
+          ? defaultTimeout
+          : Math.min(remaining, defaultTimeout ?? Infinity),
       beforeIncludedRequest: ctx.beforeIncludedRequest,
       beforePaidRequest: ctx.beforePaidRequest,
       beforePlanRequest: withPlanAvailability(
@@ -694,6 +709,7 @@ async function placeStructuredCall<T>(args: {
   schema: z.ZodType<T>;
   maxTokens: number;
   effort?: OpenAiEffort;
+  signal?: AbortSignal;
   /** Receives the response before validation, which may still reject it. */
   onResponse: (message: AssistantMessage) => void;
 }): Promise<{ value: T; message: AssistantMessage }> {
@@ -714,9 +730,11 @@ async function placeStructuredCall<T>(args: {
     messages: await toPiMessages(args.request.messages, args.db),
     tools: [tool],
   };
+  args.signal?.throwIfAborted();
   const message = await target.complete(context, {
     maxTokens: args.maxTokens,
     structured: { toolName: tool.name, effort: args.effort },
+    ...(args.signal && { signal: args.signal }),
   });
   args.onResponse(message);
   if (message.stopReason === "error" || message.stopReason === "aborted") {
@@ -769,7 +787,33 @@ export function runStructuredFeature<T>(
     spec,
     "ai.structured",
     { feature: spec.feature, operation: ctx.operation },
-    () => structuredFeature(spec, request, ctx, ports),
+    async () => {
+      if (ctx.requestDeadlineMs === undefined)
+        return structuredFeature(spec, request, ctx, ports);
+
+      const remaining = requestTimeRemaining(ctx.requestDeadlineMs);
+      const controller = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const deadline = new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const failure = new Error(
+            "Structured AI request exceeded its deadline",
+          );
+          controller.abort(failure);
+          reject(failure);
+        }, remaining);
+      });
+      try {
+        const answer = await Promise.race([
+          structuredFeature(spec, request, ctx, ports, controller.signal),
+          deadline,
+        ]);
+        requestTimeRemaining(ctx.requestDeadlineMs);
+        return answer;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
   );
 }
 
@@ -800,6 +844,7 @@ async function structuredFeature<T>(
   request: AiChatRequest,
   ctx: AiRunContext<T>,
   ports: StructuredRunPorts,
+  signal?: AbortSignal,
 ): Promise<T> {
   if (!spec.privatePayload) await captureAiInput(spec, ctx.operation, request);
   if (preparingAiInputs()) {
@@ -879,6 +924,7 @@ async function structuredFeature<T>(
     },
     recordUsage: (usage: AiAvoidedUsage) => void,
   ): Promise<Answered<T>> => {
+    signal?.throwIfAborted();
     let responseFailure: GatewayResponseFailure | undefined;
     const recoveredFailures: GatewayResponseFailure[] = [];
     // Unknown until the transport selects itself before the request leaves.
@@ -954,6 +1000,7 @@ async function structuredFeature<T>(
         schema: spec.schema,
         maxTokens: spec.maxTokens,
         effort: spec.effort,
+        signal,
         onResponse: (message) => {
           response = message;
         },
@@ -1136,6 +1183,7 @@ async function structuredFeature<T>(
         return result;
       };
       for (const [index, tier] of ladder.entries()) {
+        signal?.throwIfAborted();
         const last = index === ladder.length - 1;
         const attempt =
           tier === spec.tier
@@ -1182,6 +1230,7 @@ async function structuredFeature<T>(
       throw new Error(`No model tier answered "${spec.feature}"`);
     },
   });
+  signal?.throwIfAborted();
   ctx.onAnswered?.(answer.model);
   if (reportedUsage) ctx.onUsage?.(reportedUsage);
   return answer.value;

@@ -34,6 +34,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 
+import { readProductResearchTarget } from "~/domains/product/server/repo/product-research-facts";
 import { completedPublicResearchResultForRun } from "~/domains/product/server/repo/public-product-research";
 import {
   PRODUCT_RESEARCH_PREFIX,
@@ -94,6 +95,20 @@ const captureFinishedResults = [
   productCaptureResult.enum.unresolved,
   productCaptureResult.enum.timeout,
 ];
+const captureRevision = sql<string>`${run.input}->>'revision'`;
+const captureEvidenceKey = sql<string>`${run.input}->>'evidenceKey'`;
+const captureWasStopped = eq(run.status, runStatus.enum.cancelled);
+const captureWasFinished = and(
+  eq(run.status, runStatus.enum.completed),
+  inArray(sql`${run.input}->>'result'`, captureFinishedResults),
+);
+const capturesForProduct = (member: CaptureMember, productId: string) =>
+  and(
+    recentCaptureRun,
+    eq(run.ledgerPartyId, member.ledgerPartyId),
+    eq(run.actorUserId, member.userId),
+    sql`${run.input}->>'productId' = ${productId}`,
+  );
 const CAPTURE_RETRY_DELAY_MS = 5 * 60_000;
 const RESUME_PAGE_SIZE = 12;
 const resumeCursor = z.object({ after: z.uuid() });
@@ -594,6 +609,56 @@ export async function* productCapturePlans(
   if (!only && !orderFirst) yield* orderOnlyCapturePlans(db, grant);
 }
 
+/** Settled work follows the accepted line and the Product revision. A newer
+ * order used only to prove login does not give that line another attempt. */
+async function unfinishedOrderLines(
+  db: Database,
+  member: CaptureMember,
+  productId: ProductId,
+  lines: CaptureLine[],
+) {
+  if (!lines.length) return lines;
+  const candidates = await Promise.all(
+    lines.map(async (line) => ({
+      line,
+      evidenceKey: await captureLineKey(line),
+    })),
+  );
+  // includes-deleted: removing the Run doesn't restore its attempt.
+  const past = await repositoryQueries(db)
+    .select({
+      revision: captureRevision,
+      evidenceKey: captureEvidenceKey,
+      stopped: sql<boolean>`${captureWasStopped}`,
+    })
+    .from(run)
+    .where(
+      and(
+        capturesForProduct(member, productId),
+        or(
+          captureWasStopped,
+          and(
+            captureWasFinished,
+            inArray(
+              captureEvidenceKey,
+              candidates.map(({ evidenceKey }) => evidenceKey),
+            ),
+          ),
+        ),
+      ),
+    );
+  if (!past.length) return lines;
+
+  const target = await readProductResearchTarget(db, productId);
+  if (!target) return [];
+  const current = past.filter(({ revision }) => revision === target.revision);
+  if (current.some(({ stopped }) => stopped)) return [];
+  const spent = new Set(current.map(({ evidenceKey }) => evidenceKey));
+  return candidates
+    .filter(({ evidenceKey }) => !spent.has(evidenceKey))
+    .map(({ line }) => line);
+}
+
 async function* orderOnlyCapturePlans(
   db: Database,
   grant: { member: CaptureMember; grantId: string },
@@ -612,7 +677,10 @@ async function* orderOnlyCapturePlans(
       candidate.id,
       only?.binding,
     );
-    for (const line of lines) {
+    const pending = only
+      ? lines
+      : await unfinishedOrderLines(db, grant.member, candidate.id, lines);
+    for (const line of pending) {
       const plan = await planLine(db, line, grant, null, {
         recent: candidate.recent,
         recoveryOf: only?.recoveryOf,
@@ -698,7 +766,7 @@ function resumeProductCapture({
     expectedRevision: saved.revision,
     expectedEvidenceKey: saved.evidenceKey,
     ...(saved.result === productCaptureResult.enum.timeout
-      ? { retryOf: id }
+      ? { retryOf: id, recoveryOf: saved.recoveryOf }
       : { recoveryOf: id }),
   };
 }
@@ -745,25 +813,29 @@ export async function* pendingProductCaptureResumes(
   }
 }
 
-/** An explicit member stop stays terminal for this Product revision across
- * browser grants, sign-in restoration and alternate accepted lines. */
-export async function productCaptureWasStopped(
+/** Recheck under the admission lock. A member stop covers the whole revision.
+ * A finished order-only attempt covers the exact accepted line, except when
+ * admission carries an independently verified continuation. */
+export async function productCaptureAlreadySettled(
   db: Database,
   member: CaptureMember,
   productId: string,
   revision: string,
+  orderEvidenceKey?: string,
 ) {
-  // includes-deleted: removing a stopped Run must not restore admittance.
+  // includes-deleted: removing the Run doesn't restore its attempt.
   return Boolean(
     await repositoryQueries(db).$count(
       run,
       and(
-        recentCaptureRun,
-        eq(run.ledgerPartyId, member.ledgerPartyId),
-        eq(run.actorUserId, member.userId),
-        eq(run.status, runStatus.enum.cancelled),
-        sql`${run.input}->>'productId' = ${productId}`,
-        sql`${run.input}->>'revision' = ${revision}`,
+        capturesForProduct(member, productId),
+        eq(captureRevision, revision),
+        or(
+          captureWasStopped,
+          orderEvidenceKey
+            ? and(captureWasFinished, eq(captureEvidenceKey, orderEvidenceKey))
+            : undefined,
+        ),
       ),
     ),
   );

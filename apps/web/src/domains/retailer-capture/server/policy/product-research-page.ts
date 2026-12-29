@@ -67,7 +67,10 @@ export function productHistoryView(url: string, historyUrl: string) {
   if (page.origin !== history.origin || page.pathname !== history.pathname)
     return null;
   const view: Record<string, string> = {};
-  for (const [key, value] of page.searchParams) {
+  for (const [name, rawValue] of page.searchParams) {
+    const key = name.toLowerCase();
+    const value = rawValue.toLowerCase();
+    if (Object.hasOwn(view, key)) return null;
     if (/^(?:page|year|month|offset|startindex)$/u.test(key)) {
       if (!/^\d{1,6}$/u.test(value)) return null;
     } else if (/^(?:period|range|timefilter)$/u.test(key)) {
@@ -235,6 +238,21 @@ type ProductVariant = {
   gtins: readonly string[];
 };
 
+function sameCapturedListingAddress(
+  raw: string | undefined,
+  source: URL,
+  family: boolean,
+) {
+  if (raw === undefined) return true;
+  const declared = URL.parse(raw, source);
+  if (!raw || !declared || !listingEvidenceUrl(declared.href)) return false;
+  if (!family) return sameAddress(declared.href, source.href);
+  const unselected = new URL(source);
+  unselected.search = "";
+  declared.search = "";
+  return sameAddress(declared.href, unselected.href);
+}
+
 function matchingCapturedListing(
   page: BrowserCommandObservation,
   address: string,
@@ -252,19 +270,11 @@ function matchingCapturedListing(
     return;
   const structure = readCapturedListingStructure(page.jsonLdSummary);
   if (!structure) return;
-  const { family, variants } = structure;
-  const listing = family ?? variants[0];
+  const { family, product } = structure;
+  const listing = product ?? family;
   if (!listing?.name) return;
-  if (listing.url !== undefined) {
-    const declared = URL.parse(listing.url, source);
-    if (!listing.url || !declared || !listingEvidenceUrl(declared.href)) return;
-    if (family) {
-      const unselected = new URL(source);
-      unselected.search = "";
-      declared.search = "";
-      if (!sameAddress(declared.href, unselected.href)) return;
-    } else if (!sameAddress(declared.href, source.href)) return;
-  }
+  if (!sameCapturedListingAddress(product?.url, source, false)) return;
+  if (!sameCapturedListingAddress(family?.url, source, true)) return;
   const targetTitle = foldTitle(title);
   if (
     !targetTitle ||
@@ -274,6 +284,18 @@ function matchingCapturedListing(
     return;
 
   return { ...structure, listing };
+}
+
+function capturedFamilyField(
+  {
+    family,
+    product,
+    variants,
+  }: NonNullable<ReturnType<typeof matchingCapturedListing>>,
+  field: (typeof listingFamilyFields)[number],
+) {
+  if (family?.[field]) return familyListingValue(field, family, variants);
+  if (field !== "model") return product?.[field];
 }
 
 export function exactListingFacts(
@@ -286,7 +308,7 @@ export function exactListingFacts(
 ): CapturedProductFact[] {
   const matched = matchingCapturedListing(page, address, ordered.title);
   if (!matched) return [];
-  const { family, variants, gtins, listing } = matched;
+  const { family, product, gtins, listing } = matched;
   const lines = printedLines(page);
   const visibleCodes = printedListingFields(lines, "gtin");
   const printedGtin = singleListingGtin(
@@ -312,7 +334,7 @@ export function exactListingFacts(
   const shown = (field: ListingField, value: string) =>
     visibleListingField(lines, field, value, { unique: false });
   const agrees =
-    !family &&
+    !!product &&
     !hints.ambiguous &&
     listingAxesAgree(listing, lines, ordered, axes, hints, knownVariant ?? {});
   const printedCode =
@@ -332,10 +354,8 @@ export function exactListingFacts(
   const origin = { observedAt: page.observedAt, sourceUrl: address };
   const facts: CapturedProductFact[] = [];
   for (const field of listingFamilyFields) {
-    if (field !== "brand" && !exact && !family) continue;
-    const value = family
-      ? familyListingValue(field, family, variants)
-      : listing[field];
+    const variantValue = exact ? listing[field] : undefined;
+    const value = variantValue ?? capturedFamilyField(matched, field);
     if (!value) continue;
     const excerpt = shown(field, value);
     if (excerpt)
@@ -343,7 +363,7 @@ export function exactListingFacts(
         ...origin,
         field,
         value,
-        proof: exact ? "exact_variant" : "product_family",
+        proof: variantValue ? "exact_variant" : "product_family",
         excerpt,
       });
   }

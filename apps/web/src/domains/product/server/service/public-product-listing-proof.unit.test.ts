@@ -103,6 +103,16 @@ const selectedPage = (jsonLd: unknown = group) =>
   );
 
 describe("public product listing proof", () => {
+  it("does not use a bare group reference as public listing proof", () => {
+    const page = selectedPage({
+      ...steel,
+      brand: group.brand,
+      isVariantOf: { "@id": url + "#group" },
+    });
+    const bindings = [{ ...binding, url: selectedUrl, sku: steel.sku }];
+    expect(proof(page, { bindings })).toEqual([]);
+  });
+
   it("rejects a conflicting GTIN anywhere in the structured family", () => {
     const page = defaultPage();
     const structured = page.structured!;

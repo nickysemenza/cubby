@@ -1,4 +1,5 @@
 import type { BrowserCommandObservation } from "@cubby/schemas/browser-repair";
+import { browserJsonLdSummary } from "@cubby/schemas/values/browser-order";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -76,7 +77,13 @@ describe("Capture Product evidence", () => {
         {
           ref: "l5",
           label: "2024",
-          href: history + "?timefilter=year-2024",
+          href: history + "?timeFilter=year-2024",
+          kind: "other",
+        },
+        {
+          ref: "l8",
+          label: "Next orders",
+          href: history + "?startIndex=10",
           kind: "other",
         },
         {
@@ -98,13 +105,14 @@ describe("Capture Product evidence", () => {
     expect(observedProductHistoryViews(first, history, [history])).toEqual([
       { url: history + "?page=2", view: { page: "2" } },
       {
-        url: history + "?timefilter=year-2024",
+        url: history + "?timeFilter=year-2024",
         view: { timefilter: "year-2024" },
       },
+      { url: history + "?startIndex=10", view: { startindex: "10" } },
     ]);
     expect(
       observedProductHistoryViews(first, history, [history + "?page=2"]),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       observedProductHistoryViews({ ...first, truncated: true }, history, []),
     ).toEqual([]);
@@ -181,6 +189,14 @@ describe("Capture Product evidence", () => {
       { gtin12: "invalid" },
       { url: "/products/other-kettle" },
       { url: { label: listing } },
+      { isVariantOf: { "@type": "Offer", name: title } },
+      {
+        isVariantOf: {
+          "@type": "ProductGroup",
+          name: title,
+          url: "/products/another-family",
+        },
+      },
     ]) {
       const observed = page(listing, {
         text: proofText,
@@ -223,6 +239,60 @@ describe("Capture Product evidence", () => {
     expect(
       exactListingFacts(observed, listing, { ...red, gtin: "4006381333931" }),
     ).toEqual([]);
+  });
+
+  it.each([
+    { "@type": "ProductGroup", productGroupID: "GROUP-2" },
+    { "@id": listing + "#group" },
+    listing + "#group",
+    undefined, // Capture drops an object reduced to its type and @id.
+    { name: title + " Family" },
+    { "@type": "ProductGroup", name: title + " Family" },
+  ])("proves the ordered Product when isVariantOf is %j", (isVariantOf) => {
+    const observed = page(listing, {
+      text: proofText + "\nCategory: Kettles",
+      jsonLdSummary: browserJsonLdSummary(
+        [{ ...node, category: "Kettles", isVariantOf }],
+        false,
+      ),
+    });
+    const sku = { sku: node.sku };
+    expect(
+      exactListingFacts(observed, listing, { ...ordered, ...sku }, sku),
+    ).toEqual(
+      expect.arrayContaining(
+        ["brand", "category", "model", "color"].map((field) =>
+          expect.objectContaining({ field, proof: "exact_variant" }),
+        ),
+      ),
+    );
+    expect(
+      exactListingFacts(
+        observed,
+        listing,
+        { ...ordered, ...sku, color: "Red" },
+        sku,
+      ),
+    ).not.toContainEqual(expect.objectContaining({ proof: "exact_variant" }));
+  });
+
+  it("keeps a plain Product's corroborated brand and category without an ordered SKU", () => {
+    const observed = page(listing, {
+      text: proofText + "\nCategory: Kettles",
+      jsonLdSummary: browserJsonLdSummary(
+        [{ ...node, category: "Kettles" }],
+        false,
+      ),
+    });
+    expect(
+      exactListingFacts(observed, listing, ordered).map(({ field, proof }) => [
+        field,
+        proof,
+      ]),
+    ).toEqual([
+      ["brand", "product_family"],
+      ["category", "product_family"],
+    ]);
   });
 
   it("records only independently printed fields of one exact structured variant", () => {

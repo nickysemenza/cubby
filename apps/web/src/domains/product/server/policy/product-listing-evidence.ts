@@ -305,7 +305,9 @@ export function readCapturedListingStructure(summary: string | undefined) {
   if (!summary) return null;
   const graph = inspectListingGraph([summary]);
   if (!graph) return null;
-  const structure = readProductListingStructure(graph);
+  const structure = readProductListingStructure(graph, {
+    allowFamilyReference: true,
+  });
   return structure ? { ...structure, gtins: [...graph.gtins.values()] } : null;
 }
 
@@ -347,7 +349,9 @@ export function readListingGtinEvidence(
 
 export function readProductListingStructure(
   graph: NonNullable<ReturnType<typeof inspectListingGraph>>,
+  { allowFamilyReference = false } = {},
 ): {
+  product: StructuredProductListing | null;
   family: StructuredProductListing | null;
   variants: readonly StructuredProductListing[];
 } | null {
@@ -371,23 +375,39 @@ export function readProductListingStructure(
     )
       return null;
     return {
+      product: null,
       family: productFields(root, gtins),
       variants: variants.map((variant) => productFields(variant, gtins)),
     };
   }
   if (Object.hasOwn(root, "hasVariant")) return null;
-  if (root.isVariantOf === undefined)
-    return { family: null, variants: [productFields(root, gtins)] };
+  const product = productFields(root, gtins);
   const group = root.isVariantOf;
+  // A Capture reference can describe a relation without supplying any group
+  // fields. It cannot add facts or resolve to another listing.
+  const reference =
+    typeof group === "string"
+      ? fullText(group, 2_048)
+      : isNode(group) &&
+        Object.keys(group).length === 1 &&
+        fullText(group["@id"], 2_048);
+  if (group === undefined || (allowFamilyReference && reference))
+    return { product, family: null, variants: [product] };
   if (
     !isNode(group) ||
-    !hasType(group, "ProductGroup") ||
+    (!hasType(group, "ProductGroup") &&
+      !(
+        allowFamilyReference &&
+        !Object.hasOwn(group, "@type") &&
+        (fullText(group.name) || fullText(group.productGroupID))
+      )) ||
     hasType(group, "Product") ||
     Object.hasOwn(group, "hasVariant")
   )
     return null;
   return {
+    product,
     family: productFields(group, gtins),
-    variants: [productFields(root, gtins)],
+    variants: [product],
   };
 }
