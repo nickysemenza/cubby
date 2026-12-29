@@ -123,6 +123,9 @@ describe("a repair Run that Cubby starts by itself", () => {
   beforeEach(() =>
     setCfEnv(
       fromPartial<Env>({
+        MEDIA_BUCKET: {
+          delete: async () => undefined,
+        },
         BACKGROUND_QUEUE: {
           send: async () => undefined,
           sendBatch: async () => undefined,
