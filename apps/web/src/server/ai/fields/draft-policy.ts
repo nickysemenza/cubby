@@ -19,6 +19,25 @@ export const draftSuggestionResolvers: DraftSuggestionResolvers = {
 };
 
 type Draft = Record<string, z.infer<typeof z.json>>;
+type SuggestionBasis = Readonly<Record<string, string | null>>;
+
+function numberFromBasis(value: string | null | undefined): number | null {
+  const number = value?.trim() ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : null;
+}
+
+function expenseDraftFromBasis(basis: SuggestionBasis): Draft {
+  const { cost, productQuantity, future, ...draft } = basis;
+  return {
+    ...draft,
+    cost: numberFromBasis(cost),
+    productQuantity: numberFromBasis(productQuantity),
+    ...(future != null && {
+      future: future === "true" ? true : future === "false" ? false : future,
+    }),
+  };
+}
+
 type DraftPolicy = {
   /** Saved fields beyond the declared suggestion bases that preview sends as context. */
   contextKeys: readonly string[];
@@ -120,12 +139,16 @@ export function resolveFieldSuggestionDraft(
   input: {
     entity: string;
     entityId?: string;
-    draft: Readonly<Record<string, string | null>>;
+    draft: SuggestionBasis;
   },
 ): Promise<FieldResolutions> {
-  const inheritance = resolveSuggestionDraft(db, input.entity, {
-    ...input.draft,
-  });
+  const inheritance = resolveSuggestionDraft(
+    db,
+    input.entity,
+    input.entity === "expense"
+      ? expenseDraftFromBasis(input.draft)
+      : input.draft,
+  );
   if (inheritance) return inheritance;
   if (isEvidenceEntity(input.entity))
     return resolveDraftEvidenceFields(db, {
@@ -159,4 +182,16 @@ export function allowsPreviewSuggestionTarget(
   draft: Draft,
 ): boolean {
   return policyFor(entity)?.previewTarget(field, draft) ?? true;
+}
+
+export function allowsLiveSuggestionTarget(
+  entity: string,
+  field: string,
+  basis: SuggestionBasis,
+): boolean {
+  return (
+    entity !== "expense" ||
+    field !== "trade" ||
+    policies.expense.previewTarget(field, expenseDraftFromBasis(basis))
+  );
 }

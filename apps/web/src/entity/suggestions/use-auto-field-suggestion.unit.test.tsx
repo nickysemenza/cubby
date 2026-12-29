@@ -449,6 +449,42 @@ describe("useAutoFieldSuggestion", () => {
     expect(after).not.toContain("trade");
   });
 
+  it("sends live Expense discard context and refreshes after a future status change", async () => {
+    let form!: UseFormReturn<FieldValues>;
+    render(
+      <Harness
+        entity="expense"
+        mode="create"
+        fieldKeys={["trade"]}
+        textFields={["name"]}
+        operations={operationsReturning(() => ({ suggestions: {} }))}
+        onReady={(ready) => {
+          form = ready;
+        }}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    act(() => {
+      form.setValue("name", "Discard damaged cable");
+      form.setValue("productId", "PRD-4K7M");
+      form.setValue("cost", 0);
+      form.setValue("productQuantity", -0.5);
+      form.setValue("future", false);
+    });
+    await waitFor(() =>
+      expect(calls.at(-1)?.basis).toMatchObject({
+        productId: "PRD-4K7M",
+        cost: "0",
+        productQuantity: "-0.5",
+        future: "false",
+      }),
+    );
+
+    act(() => form.setValue("future", true));
+    await waitFor(() => expect(calls.at(-1)?.basis.future).toBe("true"));
+  });
+
   it("keeps an explicit adjustment role renderable during a conflicting Product draft", async () => {
     let form!: UseFormReturn<FieldValues>;
     render(
