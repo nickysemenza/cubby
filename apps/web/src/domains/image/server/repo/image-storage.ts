@@ -282,6 +282,7 @@ const initiatePendingUpload = async <TDatabase>(
     sourcePageUrl?: string | null;
     sourceAssetUrl?: string | null;
     sourceName?: string | null;
+    wardrobeUploadUserId?: UserId;
   },
   key: string,
   shouldCullPending: () => boolean,
@@ -317,6 +318,7 @@ const initiatePendingUpload = async <TDatabase>(
     sourcePageUrl: input.sourcePageUrl,
     sourceAssetUrl: input.sourceAssetUrl,
     sourceName: input.sourceName,
+    wardrobeUploadUserId: input.wardrobeUploadUserId,
   });
   const uploadUrl = await ports.objectStorage.generatePresignedUploadUrl({
     key,
@@ -373,7 +375,7 @@ const allocateAttachmentDocumentKey = async <TDatabase>(
 const initiateImageUploadWithoutEntityWithPorts = async <TDatabase>(
   ports: ImageStoragePorts<TDatabase>,
   db: TDatabase,
-  input: InitiateUploadWithoutEntityInput,
+  input: InitiateUploadWithoutEntityInput & { wardrobeUploadUserId?: UserId },
   shouldCullPending: () => boolean,
 ) => {
   return initiatePendingUpload(
@@ -675,6 +677,7 @@ const checkStagedUpload = (
   staged: StagedUploadRow | undefined,
   /** Set only by the Browser Companion's reservation-consuming attach. */
   browserKey?: BrowserUploadKey,
+  wardrobeUploadUserId?: UserId,
 ): StagedUploadRow => {
   if (!staged)
     throw createAppError(
@@ -688,6 +691,11 @@ const checkStagedUpload = (
         "Pass the uploadId returned by image.create_file_upload, not an imageId from a previous image.attach_file.",
     );
   }
+  if ((staged.wardrobeUploadUserId ?? undefined) !== wardrobeUploadUserId)
+    throw createAppError(
+      "IMAGE_UPLOAD_RESERVED",
+      "This upload is reserved for a Wardrobe save.",
+    );
   // A Browser Companion upload belongs to the member and key it was
   // presigned for, under that companion's own size cap: a generic attach or
   // promotion never takes it, and the companion only through the same key
@@ -791,6 +799,7 @@ const readStagedUpload = async <TDatabase>(
   uploadId: string,
   /** Set only by the Browser Companion's reservation-consuming attach. */
   browserKey?: BrowserUploadKey,
+  wardrobeUploadUserId?: UserId,
 ): Promise<{
   bytes: Buffer;
   contentType: string;
@@ -799,7 +808,12 @@ const readStagedUpload = async <TDatabase>(
   stagedKey: string;
 }> => {
   const rows = await ports.repository.findStagedUploads(db, [uploadId]);
-  const staged = checkStagedUpload(uploadId, rows.get(uploadId), browserKey);
+  const staged = checkStagedUpload(
+    uploadId,
+    rows.get(uploadId),
+    browserKey,
+    wardrobeUploadUserId,
+  );
   const opened = await openStagedSource(ports, uploadId, staged);
   const source = await opened.read(MAX_IMAGE_UPLOAD_BYTES);
   return {
@@ -1879,6 +1893,7 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
       folder: string;
       /** The reserving browser key, for a Browser Companion upload only. */
       browserKey?: BrowserUploadKey;
+      wardrobeUploadUserId?: UserId;
     },
 ): Promise<BoundImageUpload> => {
   const source = await readStagedUpload(
@@ -1886,6 +1901,7 @@ const bindStagedImageUploadWithPorts = async <TDatabase>(
     db,
     uploadId,
     expected.browserKey,
+    expected.wardrobeUploadUserId,
   );
   const record = await reserveAttachmentFile(
     ports,
@@ -2035,7 +2051,9 @@ export function createImageStorageService<TDatabase>(
       ),
     initiateImageUploadWithoutEntity: (
       database: TDatabase,
-      input: InitiateUploadWithoutEntityInput,
+      input: InitiateUploadWithoutEntityInput & {
+        wardrobeUploadUserId?: UserId;
+      },
     ) =>
       initiateImageUploadWithoutEntityWithPorts(
         ports,

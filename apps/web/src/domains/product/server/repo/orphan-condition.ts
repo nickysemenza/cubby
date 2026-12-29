@@ -58,6 +58,14 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
     WHERE ${effectiveFieldSql("task", "subjectProductId", "dq_orphan_task")} = ${t.id}
       AND ${notDeleted("dq_orphan_task")}
   )`,
+  "ProductFit.productId": (t) => sql`NOT EXISTS (
+    SELECT 1 FROM "ProductFit" fit WHERE fit."productId" = ${t.id} AND ${notDeleted("fit")}
+  )`,
+  "ProductUse.productId": (t) => sql`NOT EXISTS (
+    SELECT 1 FROM "ProductUse" wear WHERE wear."productId" = ${t.id} AND ${notDeleted("wear")}
+  )`,
+  "EntityLink[inventorySetProduct].to": (t) =>
+    noLiveProductLink(t, "inventorySetProduct"),
   "EntityLink[projectTool].to": (t) => noLiveProductLink(t, "projectTool"),
   "EntityLink[purchaseProduct].to": (t) =>
     noLiveProductLink(t, "purchaseProduct"),

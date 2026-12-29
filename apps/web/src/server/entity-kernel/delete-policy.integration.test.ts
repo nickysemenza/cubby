@@ -147,8 +147,11 @@ import {
   outingSet,
   outingSetArtist,
   outingSetAttendance,
+  productCategory,
   productExperience,
   productExperienceParticipant,
+  productFit,
+  productUse,
   rankingComparison,
 } from "~/server/db/schema";
 import {
@@ -1525,6 +1528,46 @@ async function seedShipmentReferences(
   );
 }
 
+async function seedWardrobeRows(db: Database) {
+  const conn = getDb(db);
+  const { userId: authorUserId } = buildKernelContext(db).actorContext;
+  const [apparel] = await conn
+    .select({ id: productCategory.id })
+    .from(productCategory)
+    .where(eq(productCategory.feature, "apparel"));
+  if (!apparel) throw new Error("Delete policy apparel category missing");
+
+  // Dedicated targets let the matrix isolate the wardrobe blockers in its
+  // savepoints without also clearing unrelated references in the universe.
+  const member = await insertWithShortcode(db, "ledgerParty", {
+    name: "Synthetic wardrobe member",
+    kind: "member",
+    userId: authorUserId,
+  });
+  const shirt = await insertWithShortcode(db, "product", {
+    name: "Synthetic wardrobe shirt",
+    categoryId: apparel.id,
+    garmentType: "Shirt",
+  });
+  const inspiration = await createImageFixture(db, "delete-policy-look", {
+    wardrobeUploadUserId: authorUserId,
+  });
+  const look = await insertWithShortcode(db, "inventorySet", {
+    name: "Synthetic wardrobe look",
+    authorMemberId: member.id,
+    authorUserId,
+    inspirationImageId: inspiration.id,
+    revision: crypto.randomUUID(),
+  });
+  await conn
+    .insert(entityLink)
+    .values(linkValues("inventorySetProduct", look.id, shirt.id));
+
+  const history = { authorUserId, memberId: member.id, productId: shirt.id };
+  await conn.insert(productFit).values({ ...history, verdict: "fits" });
+  await conn.insert(productUse).values({ ...history, localDate: "2026-06-03" });
+}
+
 async function seedNutritionRows(
   db: Database,
   { ledgerPartyId: memberId, deviceInstallId: installId }: StagingIds,
@@ -1739,6 +1782,7 @@ async function seedDeletePolicyStagingRows(
   await seedSourceTransactionRecord(db, ids);
   await seedCookbookExpenseAttributionInventory(db, ids);
   await seedOutingAndRankingRows(db, shortcodeByPrefix, ids);
+  await seedWardrobeRows(db);
 
   // Everything below needs the import run seeded alongside the source claim.
   if (!runId) return;

@@ -48,6 +48,7 @@ import {
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { lockInventoryShelfReminders } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quantity";
+import { assertWardrobeProductMergeAllowed } from "~/domains/inventory/server/repo/wardrobe-merge";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
@@ -1610,6 +1611,7 @@ export const mergeProducts = async (
       })),
     );
 
+    await assertWardrobeProductMergeAllowed(tx, loserIds);
     const txDb = databaseForTransaction(tx);
     const keeperHeldFields = await loadKeeperHeldFields(txDb, keepId);
     // Rebuild after the locks: preview is advisory, while this is the plan the

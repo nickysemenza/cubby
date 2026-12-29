@@ -11,6 +11,32 @@ import Testing
 @MainActor
 @Suite("Navigation")
 struct NavigationTests {
+    #if os(iOS)
+        @Test func wardrobeOpensAndReturnsToTheExistingCubbyStack() throws {
+            let navigator = Navigator()
+            let path: [Route] = [.entityDetail(.product, id: "PRD-1234")]
+            navigator.section = .browse
+            navigator.paths[.browse] = path
+            #expect(navigator.wardrobeSession == nil)
+
+            navigator.open(.wardrobe)
+            let shortcut = try #require(navigator.wardrobeSession)
+            #expect(navigator.section == .browse)
+            #expect(navigator.paths[.browse] == path)
+
+            navigator.wardrobeSession = nil
+            navigator.openEntityList(.inventory, savedView: "wardrobe")
+            let savedView = try #require(navigator.wardrobeSession)
+            #expect(savedView.id != shortcut.id)
+            #expect(navigator.paths[.browse] == path)
+
+            navigator.open(.today)
+            #expect(navigator.wardrobeSession == nil)
+            #expect(navigator.section == .today)
+            #expect(navigator.paths[.browse] == path)
+        }
+    #endif
+
     #if os(macOS)
         /// Mac Settings is a separate window, so a section stored by an older build must not put
         /// Settings back in the main window.

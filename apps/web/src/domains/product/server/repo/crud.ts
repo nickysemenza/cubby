@@ -202,6 +202,8 @@ import {
   planting,
   product,
   productExperience,
+  productFit,
+  productUse,
   productCategory,
   productConversionCoverage,
   productUnitMappings,
@@ -2909,6 +2911,14 @@ const liveColumnDependents = <TTable extends PgTable>(
 };
 
 const PRODUCT_RETAINING_DEPENDENTS = {
+  "ProductFit.productId": liveColumnDependents(
+    productFit,
+    productFit.productId,
+  ),
+  "ProductUse.productId": liveColumnDependents(
+    productUse,
+    productUse.productId,
+  ),
   "ImportSourceProduct.productId": async (tx, ids) => {
     const retained = await tx.execute<{ productId: string }>(sql`
       SELECT DISTINCT original."productId" FROM ${originalProductReferencesSql} original
@@ -2927,6 +2937,9 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   ),
   "Expense.productId": liveColumnDependents(expense, expense.productId),
   "Task.subjectProductId": liveColumnDependents(task, task.subjectProductId),
+  "EntityLink[inventorySetProduct].to": liveLinksToProducts(
+    "inventorySetProduct",
+  ),
   "EntityLink[projectTool].to": liveLinksToProducts("projectTool"),
   "EntityLink[purchaseProduct].to": liveLinksToProducts("purchaseProduct"),
   "MealFoodEntry.productId": liveColumnDependents(

@@ -50,6 +50,15 @@ package final class Navigator {
     }
 
     #if os(iOS)
+        package var wardrobeSession: WardrobeSession?
+
+        /// Each entry starts a fresh Closet session while the regular tabs keep their paths.
+        package func openWardrobe() {
+            showsSearch = false
+            if section == .capture { section = sectionBeforeCapture }
+            wardrobeSession = WardrobeSession()
+        }
+
         /// Sidebar-only Settings becomes a pushed screen when an iPad window narrows.
         package func adaptSettingsToCompactNavigation() {
             guard section == .settings else { return }
@@ -133,6 +142,10 @@ package final class Navigator {
                 paths[.browse] = [.entityList(key, filters: filters, savedView: savedView)]
             }
         #else
+            if key == .inventory, savedView == "wardrobe", filters.isEmpty {
+                openWardrobe()
+                return
+            }
             showsSearch = false
             section = .browse
             paths[.browse] = [.entityList(key, filters: filters, savedView: savedView)]
@@ -240,6 +253,10 @@ package final class Navigator {
         #if os(macOS)
             paths[section, default: []].append(route)
         #else
+            if case .entityList(.inventory, let filters, "wardrobe") = route, filters.isEmpty {
+                openWardrobe()
+                return
+            }
             showsSearch = false
             let stack = iOSStackSection(fallback: .browse)
             paths[stack, default: []].append(route)
@@ -428,6 +445,9 @@ package final class Navigator {
 
     package func open(_ link: CubbyLink) {
         launchLinkApplied = true
+        #if os(iOS)
+            if link != .wardrobe { wardrobeSession = nil }
+        #endif
         switch link {
         case .entity(let key, let id):
             #if os(iOS)
@@ -464,6 +484,12 @@ package final class Navigator {
             #endif
             section = .today
             paths[.today] = []
+        case .wardrobe:
+            #if os(iOS)
+                openWardrobe()
+            #else
+                openEntityList(.inventory, savedView: "wardrobe")
+            #endif
         case .calendar(let period, let date):
             openCalendar(CalendarRequest(period: period, date: date))
         case .explore(let query):
@@ -606,6 +632,12 @@ package struct BrowserCompanionRequest: Hashable, Identifiable {
     package let token = UUID()
     package var id: UUID { token }
 }
+
+#if os(iOS)
+    package struct WardrobeSession: Identifiable {
+        package let id = UUID()
+    }
+#endif
 
 /// One request to show Camera: the mode (nil keeps the current one), Count's write mode, and
 /// the location the pill should hold.

@@ -170,6 +170,7 @@ import {
   aiAnalysis,
   entityAttachment,
   image,
+  inventorySet,
   imageSighting,
   importPreparedOrder,
   sourceOrderObservation,
@@ -455,6 +456,7 @@ export const attachExistingImageToEntity = async (
 };
 
 type PendingImageParams = {
+  wardrobeUploadUserId?: UserId;
   key: string;
   filename: string;
   contentType: string;
@@ -498,6 +500,7 @@ export const createPendingImageRecords = async (
         sourcePageUrl: record.sourcePageUrl,
         sourceAssetUrl: record.sourceAssetUrl,
         sourceName: record.sourceName,
+        wardrobeUploadUserId: record.wardrobeUploadUserId,
       })),
     );
     await recordChange(tx, {
@@ -1301,6 +1304,13 @@ const imageReferenceCondition = (
         .from(orderMailAttachment)
         .where(joinReferenceWhere(orderMailAttachment.imageId, sql`TRUE`)),
     ),
+    // includes-deleted: Restoring a deleted look still needs its shared photo.
+    "InventorySet.inspirationImageId": exists(
+      dbc
+        .select({ one: sql`1` })
+        .from(inventorySet)
+        .where(joinReferenceWhere(inventorySet.inspirationImageId, sql`TRUE`)),
+    ),
     // A removed experience can be restored, so its photo is kept too.
     "ProductExperience.imageId": exists(
       dbc
@@ -1915,7 +1925,7 @@ const imageEdgeOperations: ImageEdgeOperation[] = Object.entries(
   const property = Object.entries(columns).find(([, c]) => c === column)?.[0];
   if (!property) throw new Error(`No column property for image edge ${key}`);
   const live =
-    "deletedAt" in columns
+    disposition.effect !== "block" && "deletedAt" in columns
       ? // SAFETY: the `deletedAt` column was just found on this table.
         notDeleted(table)
       : undefined;
@@ -1924,6 +1934,16 @@ const imageEdgeOperations: ImageEdgeOperation[] = Object.entries(
     countsAsOwnership: !PROCESSING_EDGES.has(key),
     joinColumn: table === entityAttachment ? column : undefined,
     clear: async (tx, imageIds) => {
+      if (disposition.effect === "block") {
+        const [reference] = await tx
+          .select({ imageId: column })
+          .from(table)
+          .where(and(inArray(column, imageIds), edgeScopeWhere(edge)))
+          .limit(1);
+        if (reference)
+          throw createAppError("CONSTRAINT_VIOLATION", disposition.description);
+        return;
+      }
       if (disposition.effect === "hard-delete") {
         const removal = tx
           .delete(table)
@@ -3094,6 +3114,7 @@ export const createOrReuseAttachedImage = async (
 
 /** A staged upload as attachment checks it: identity, bytes, owners, reservation. */
 export type StagedUploadRow = {
+  wardrobeUploadUserId?: UserId | null;
   id: ImageId;
   key: string;
   filename: string;
@@ -3154,6 +3175,7 @@ export const findStagedUploads = async (
       contentType: image.contentType,
       status: image.status,
       attachedEntityKind: sql<string | null>`(${attachedEntityKind})`,
+      wardrobeUploadUserId: image.wardrobeUploadUserId,
       reservationUserId: browserMediaReservation.userId,
       reservationLedgerPartyId: browserMediaReservation.ledgerPartyId,
       reservationGrantId: browserMediaReservation.grantId,
@@ -3178,6 +3200,7 @@ export const findStagedUploads = async (
       contentType: row.contentType,
       status: row.status,
       attachedEntityKind: row.attachedEntityKind,
+      wardrobeUploadUserId: row.wardrobeUploadUserId,
       reservation:
         row.reservationUserId &&
         row.reservationLedgerPartyId &&

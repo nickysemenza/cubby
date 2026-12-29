@@ -80,6 +80,7 @@ const visibility = {
   artist: "shared",
   place: "shared",
   outing: "shared",
+  inventorySet: "inventorySet",
 } as const satisfies Record<
   ScoredEntity,
   | "shared"
@@ -272,9 +273,11 @@ export function qualityWorkSources(
         preserveReason: held,
         executor: planned
           ? "dynamic"
-          : held || entity === "deviceInstall"
-            ? "external"
-            : "agent",
+          : entity === "inventorySet"
+            ? "human"
+            : held || entity === "deviceInstall"
+              ? "external"
+              : "agent",
         ...(planned && { executors: ["agent", "external"] as const }),
         inputLabel: label + " quality checks",
         reasons: keys.map((check) => ({

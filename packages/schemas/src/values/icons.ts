@@ -50,6 +50,7 @@ export const ICONS = {
   },
   place: { iconify: "ph:map-pin-area", sfSymbol: "mappin.circle", emoji: "🏟️" },
   outing: { iconify: "ph:ticket", sfSymbol: "ticket", emoji: "🎟️" },
+  inventorySet: { iconify: "ph:coat-hanger", sfSymbol: "hanger", emoji: "👚" },
   device: { iconify: "ph:device-mobile", sfSymbol: "iphone", emoji: "📱" },
   deviceInstall: {
     iconify: "ph:app-window",

@@ -45,6 +45,7 @@ export const gatewayEgressInput = z.object({
     cacheTtl: z.number().optional(),
     requestTimeoutMs: z.number().positive().optional(),
     collectPayload: z.boolean().optional(),
+    privatePayload: z.boolean().optional(),
   }),
 });
 const gatewayAdmission = z.discriminatedUnion("kind", [

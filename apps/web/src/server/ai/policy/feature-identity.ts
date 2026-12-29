@@ -120,7 +120,11 @@ type AiRerankerFeatureTier = { tier: "reranker" };
 // is typed per family so a chat runner can only ever be handed a chat model.
 /** A feature placed over a chat route by `run-feature.ts`. */
 export type AiChatFeature = AiFeatureShared &
-  AiChatFeatureTier & { model: SupportedChatModel };
+  AiChatFeatureTier & {
+    model: SupportedChatModel;
+    /** Keep request and response content out of Cubby persistence and traces. */
+    privatePayload?: boolean;
+  };
 /** A feature placed as one closed-set choice by `ai/decision-model.ts`. */
 export type AiDecisionFeature = AiFeatureShared &
   AiDecisionFeatureTier & { model: SupportedDecisionModel };

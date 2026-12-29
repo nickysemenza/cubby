@@ -534,6 +534,8 @@ const { definition, readSchemas } = defineEntityModel(
       ],
       detail: {
         omitRelations: {
+          "inventory-sets":
+            "Connected records shows the saved looks that share this image.",
           "sighting-devices":
             "Connected records shows the witnessed reporting devices without a second table.",
           "sighting-members":
@@ -1163,7 +1165,16 @@ const { definition, readSchemas } = defineEntityModel(
       update: { module: "@cubby/schemas/image", export: "imageUpdateInput" },
     },
     storage: {
+      columns: [
+        {
+          key: "wardrobeUploadUserId",
+          kind: "text",
+          type: { module: "@cubby/schemas/identifiers", export: "UserId" },
+          reference: "user",
+        },
+      ],
       indexes: [
+        { on: ["wardrobeUploadUserId"] },
         { on: ["key"], unique: true, where: "{deletedAt} IS NULL" },
         { on: ["createdAt"] },
         { on: ["status"] },
