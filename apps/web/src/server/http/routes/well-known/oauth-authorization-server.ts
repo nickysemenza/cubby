@@ -1,7 +1,5 @@
-import {
-  authServerMetadataHandler,
-  preflightHandler,
-} from "~/server/http/oauth/metadata";
+import { authServerMetadataHandler } from "~/server/http/oauth/issuer-metadata";
+import { preflightHandler } from "~/server/http/oauth/metadata";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 // RFC 8414 discovery. Clients that treat the origin as the issuer probe this

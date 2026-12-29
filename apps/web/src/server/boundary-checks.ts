@@ -37,6 +37,10 @@ type EntityMetadataImpl =
 type GuardSessionBoundary = typeof import("#web/guard-session-boundary");
 type GuardSessionImpl = typeof import("~/server/http/guard-session.boundary");
 
+type RequestTracingBoundary = typeof import("#web/request-tracing-middleware");
+type RequestTracingImpl =
+  typeof import("~/server/operation-runtime/middleware/tracing");
+
 type SourceReleaseBoundary = typeof import("#web/source-release-boundary");
 type SourceReleaseImpl = typeof import("~/server/http/source-release.boundary");
 
@@ -63,6 +67,11 @@ export type VerifiedServerBoundaryModules = {
     GuardSessionBoundary,
     GuardSessionImpl,
     Parity<GuardSessionBoundary, GuardSessionImpl>
+  >;
+  "#web/request-tracing-middleware": Check<
+    RequestTracingBoundary,
+    RequestTracingImpl,
+    Parity<RequestTracingBoundary, RequestTracingImpl>
   >;
   "#web/source-release-boundary": Check<
     SourceReleaseBoundary,

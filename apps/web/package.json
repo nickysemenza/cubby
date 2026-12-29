@@ -19,6 +19,10 @@
       "types": "./src/lib/guard-session-boundary.d.ts",
       "default": "./src/server/http/guard-session.boundary.ts"
     },
+    "#web/request-tracing-middleware": {
+      "types": "./src/lib/request-tracing-middleware.d.ts",
+      "default": "./src/server/operation-runtime/middleware/tracing.ts"
+    },
     "#web/source-release-boundary": {
       "types": "./src/lib/source-release-boundary.d.ts",
       "default": "./src/server/http/source-release.boundary.ts"

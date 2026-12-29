@@ -1,7 +1,5 @@
-import {
-  openIdConfigHandler,
-  preflightHandler,
-} from "~/server/http/oauth/metadata";
+import { openIdConfigHandler } from "~/server/http/oauth/issuer-metadata";
+import { preflightHandler } from "~/server/http/oauth/metadata";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 // OIDC discovery at the origin root. The canonical path-appended location
