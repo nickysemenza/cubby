@@ -3,15 +3,25 @@ import {
   browserCommandStatus,
   browserEvidenceRefusal,
 } from "@cubby/schemas/browser-repair";
+import { entitySchema } from "@cubby/schemas/entity";
+import type { RunId } from "@cubby/schemas/identifiers";
+import {
+  CAPTURE_PRODUCT_KIND,
+  productCaptureResult,
+} from "@cubby/schemas/product-capture-research";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
 import { sql, type SQL } from "drizzle-orm";
 
+import type { Database } from "~/server/db";
 import {
   browserAgentCommand,
   browserCompanionGrant,
 } from "~/server/db/browser-companion-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run, vendor, vendorAccount } from "~/server/db/schema";
+
+import type { CaptureMember } from "./grants";
 
 /** The store that `alias` represents covers this host. */
 const atStore = (host: SQL, alias = "store") => {
@@ -40,7 +50,8 @@ export const memberStartedSince = (at: SQL, member: SQL, store: SQL) =>
       AND own."vendorId" = ${store} AND own."createdAt" > ${at})`;
 
 export type StoppedAccountScope = {
-  accountId: SQL | string;
+  accountId?: SQL | string;
+  vendorId?: SQL | string;
   ledgerPartyId?: SQL | string;
 };
 
@@ -67,10 +78,14 @@ export type StoppedAccountScope = {
 export const stoppedAccounts = (
   forListings = false,
   scope?: StoppedAccountScope,
+  includeClearedProductStops = false,
 ) => {
-  const listingFilter = sql`(${forListings} OR asked.trigger <> ${runTrigger.enum.scheduled}
-    OR asked.input->>'purchaseId' IS NULL
-    OR refused.url = asked.input->>'initialUrl')`;
+  const listingFilter = sql`(${forListings} OR (
+    asked.input->>'targetKind' IS DISTINCT FROM ${entitySchema.enum.product}
+    AND asked.input->>'productId' IS NULL
+    AND (asked.trigger <> ${runTrigger.enum.scheduled}
+      OR asked.input->>'purchaseId' IS NULL
+      OR refused.url = asked.input->>'initialUrl')))`;
   const scopePartyRefused = scope?.ledgerPartyId
     ? sql` AND refused."ledgerPartyId" = ${scope.ledgerPartyId}`
     : sql``;
@@ -84,13 +99,14 @@ export const stoppedAccounts = (
     FROM ${vendorAccount} account
     JOIN ${vendor} store ON store.id = account."vendorId"
     WHERE ${notDeleted("account")}
-      ${scope ? sql`AND account.id = ${scope.accountId}` : sql``}
+      ${scope?.accountId ? sql`AND account.id = ${scope.accountId}` : sql``}
+      ${scope?.vendorId ? sql`AND account."vendorId" = ${scope.vendorId}` : sql``}
       ${scope?.ledgerPartyId ? sql`AND account."ledgerPartyId" = ${scope.ledgerPartyId}` : sql``}
   ),
   candidate_stops AS (
     SELECT
       account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
-      account."browserDomains", account.website,
+      account."browserDomains", account.website, asked.id AS "runId", false AS product,
       coalesce(refused."completedAt",
         greatest((asked.input->>'challengedAt')::timestamptz,
           (asked.input->>'otherLoginAt')::timestamptz) AT TIME ZONE 'UTC',
@@ -107,7 +123,8 @@ export const stoppedAccounts = (
       ON asked.id = refused."runId"
       AND ${notDeleted("asked")}
       AND asked."ledgerPartyId" = account."ledgerPartyId"${scopePartyAsked}
-    WHERE ${listingFilter}
+    WHERE asked.input->>'kind' IS DISTINCT FROM ${CAPTURE_PRODUCT_KIND}
+      AND ${listingFilter}
       AND (account.id = asked."vendorAccountId" OR account.shortcode IN (
           asked.input->'admission'->>'vendorAccount',
           asked.input->'approval'->>'vendorAccount')
@@ -118,7 +135,7 @@ export const stoppedAccounts = (
     UNION ALL
     SELECT
       account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
-      account."browserDomains", account.website,
+      account."browserDomains", account.website, asked.id AS "runId", false AS product,
       coalesce(
         greatest((asked.input->>'challengedAt')::timestamptz,
           (asked.input->>'otherLoginAt')::timestamptz) AT TIME ZONE 'UTC',
@@ -143,10 +160,32 @@ export const stoppedAccounts = (
           AND refused."errorCode" IN (${asksMember})
           AND ${listingFilter}
       )
+    ${
+      forListings
+        ? sql`
+    UNION ALL
+    SELECT
+      account.id, account.shortcode, account."vendorId", account."ledgerPartyId",
+      account."browserDomains", account.website, asked.id, true,
+      asked."endedAt", asked.input->>'targetGrantId',
+      asked.input->>'result' = ${productCaptureResult.enum.identity}
+    FROM candidate_accounts account
+    JOIN ${run} asked ON asked."ledgerPartyId" = account."ledgerPartyId"
+      AND asked."vendorAccountId" = account.id
+      AND ${notDeleted("asked")} AND asked."retiredAt" IS NULL
+      AND asked.purpose = ${runPurpose.enum.product_enrichment}
+      AND asked.input->>'kind' = ${CAPTURE_PRODUCT_KIND}
+      AND asked.input->>'result' IN (
+        ${productCaptureResult.enum.sign_in}, ${productCaptureResult.enum.challenge},
+        ${productCaptureResult.enum.identity})
+      AND asked."endedAt" IS NOT NULL
+    `
+        : sql``
+    }
   )
-  SELECT stop.id, stop."vendorId", stop."ledgerPartyId"
-  FROM candidate_stops stop
-  WHERE NOT EXISTS (SELECT 1 FROM ${run} found
+  , current_stops AS (
+  SELECT stop.id, stop."vendorId", stop."ledgerPartyId", stop."runId", stop.at, stop.product,
+    NOT EXISTS (SELECT 1 FROM ${run} found
       WHERE ${notDeleted("found")}
         AND found.purpose = ${runPurpose.enum.background}
         AND found."ledgerPartyId" = stop."ledgerPartyId"
@@ -165,8 +204,52 @@ export const stoppedAccounts = (
         AND ${atStore(sql`substring(page.observation->>'finalUrl' from '^https://([^/:?#]+)')`, "stop")}
         AND page.observation->>'kind' IN (${kind.enum.order}, ${kind.enum.order_list})
         AND page.observation->'challenge'->>'detected' = 'false')
+    AND NOT EXISTS (
+      SELECT 1 FROM ${run} proved
+      WHERE stop.product
+        AND proved."ledgerPartyId" = stop."ledgerPartyId"
+        AND proved."vendorAccountId" = stop.id
+        AND ${notDeleted("proved")} AND proved."retiredAt" IS NULL
+        AND proved.input->>'kind' = ${CAPTURE_PRODUCT_KIND}
+        AND proved.input->>'targetGrantId' = stop.browser
+        AND proved.input->>'loginProvedBy' IS NOT NULL
+        AND proved."createdAt" > stop.at
+    )
     AND NOT (${memberStartedSince(sql`stop.at`, sql`stop."ledgerPartyId"`, sql`stop."vendorId"`)}
       AND (stop.other_login OR NOT EXISTS (SELECT 1 FROM ${browserCompanionGrant} met
-        WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL)))
+        WHERE met.id::text = stop.browser AND met."revokedAt" IS NULL))) AS active
+  FROM candidate_stops stop
+  )
+  SELECT * FROM current_stops WHERE active OR (${includeClearedProductStops} AND product)
 )`;
 };
+
+/** There is one optional Product prompt per member and store. A purchase
+ * stop takes precedence. An unrelated Product can never reopen either stop. */
+export async function latestProductCaptureStoreStop(
+  db: Database,
+  member: CaptureMember,
+  vendorId: string,
+  accountId?: string,
+  forPrompt = false,
+) {
+  const stops = stoppedAccounts(
+    true,
+    { ledgerPartyId: member.ledgerPartyId, vendorId, accountId },
+    !forPrompt,
+  );
+  const [latest] = await repositoryQueries(db)
+    .select({
+      id: sql<RunId>`stop."runId"`,
+      at: sql`stop.at`.mapWith(run.createdAt),
+      product: sql<boolean>`stop.product`,
+      active: sql<boolean>`stop.active`,
+    })
+    .from(sql`${stops} stop`)
+    .where(forPrompt ? undefined : sql`stop.product`)
+    .orderBy(
+      sql`${forPrompt ? sql`stop.product,` : sql``} stop.at DESC, stop."runId" DESC`,
+    )
+    .limit(1);
+  return latest?.product ? latest : null;
+}

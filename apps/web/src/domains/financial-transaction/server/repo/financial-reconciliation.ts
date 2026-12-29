@@ -73,6 +73,14 @@ const incurredExpenses = (purchaseId: SQL) =>
     actualExpense(e.future),
   );
 
+export const incurredExpenseCount = (purchaseId: SQL) =>
+  incurredExpenses(purchaseId).count();
+
+export const unpricedIncurredExpenseCount = (purchaseId: SQL) =>
+  incurredExpenses(purchaseId)
+    .where((e) => isNull(e.cost))
+    .count();
+
 export const settleableExpenseTotal = (purchaseId: SQL) =>
   incurredExpenses(purchaseId).sum((e) => vendorExpenseCost(e.cost));
 

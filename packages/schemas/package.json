@@ -157,6 +157,7 @@
     "./product-raw-read": "./src/product-raw-read.ts",
     "./product-read-fields": "./src/product-read-fields.ts",
     "./product-capture": "./src/product-capture.ts",
+    "./product-capture-research": "./src/product-capture-research.ts",
     "./product-fields": "./src/product-fields.ts",
     "./garment": "./src/garment.ts",
     "./product-color": "./src/product-color.ts",

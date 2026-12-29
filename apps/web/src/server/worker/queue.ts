@@ -500,7 +500,7 @@ async function runQueueInvocation(
               const { handleZeroDbBackgroundJob } =
                 await import("~/server/workflows/background-tasks/dispatch-v4");
               const quietEnd = quietHoursEnd();
-              const seenFreshSweeps = new Set<string>();
+              const freshSweepIndexes = new Map<string, number>();
               for (const entry of partitioned.v4Jobs) {
                 if (quietEnd && quietHoursDrop(entry.job)) {
                   entry.message.ack();
@@ -521,19 +521,30 @@ async function runQueueInvocation(
                   entry.message.retry({ delaySeconds });
                   continue;
                 }
-                const sweepKey = isFreshSweepKickoff(entry.job);
-                if (sweepKey) {
-                  if (seenFreshSweeps.has(sweepKey)) {
-                    entry.message.ack();
-                    continue;
-                  }
-                  seenFreshSweeps.add(sweepKey);
-                }
                 if (
                   await handleZeroDbBackgroundJob(entry.job, entry.message.id)
                 ) {
                   entry.message.ack();
                   continue;
+                }
+                const sweepKey = isFreshSweepKickoff(entry.job);
+                if (sweepKey) {
+                  const index = freshSweepIndexes.get(sweepKey);
+                  if (index !== undefined) {
+                    const retained = dbV4Jobs[index]!;
+                    // The retry can owe follow-up work even if the fresh sweep finds nothing.
+                    if (
+                      (entry.message.attempts ?? 1) >
+                      (retained.message.attempts ?? 1)
+                    ) {
+                      retained.message.ack();
+                      dbV4Jobs[index] = entry;
+                    } else {
+                      entry.message.ack();
+                    }
+                    continue;
+                  }
+                  freshSweepIndexes.set(sweepKey, dbV4Jobs.length);
                 }
                 dbV4Jobs.push(entry);
               }
@@ -631,6 +642,7 @@ async function runQueueInvocation(
                                       db,
                                       entry.job,
                                       entry.message.id,
+                                      entry.message.attempts,
                                     ),
                                   "db_job",
                                 );

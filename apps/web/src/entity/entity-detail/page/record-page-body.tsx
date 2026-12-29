@@ -37,6 +37,7 @@ import {
   type MoreItem,
   planDetailPage,
   type PlannedSection,
+  type ReadLoad,
 } from "../plan/plan-detail-page";
 import {
   aiSummaryOf,
@@ -61,6 +62,7 @@ import { PageNoticeProvider } from "./page-notice";
 import type { PageOperations } from "./page-operations";
 import { PageSection } from "./page-section";
 import { PageTargetProvider } from "./page-target";
+import { PurchaseReceiptStatus } from "./purchase-receipt";
 import {
   type RecordTab,
   RecordTabs,
@@ -212,7 +214,7 @@ function MachineryFold<E extends GenericDetailEntity>({
               <div
                 id={domId("provenance")}
                 tabIndex={-1}
-                className="outline-none"
+                className="section-frame-anchor outline-none"
               >
                 <EntityProvenanceInspector
                   entity={entity}
@@ -223,7 +225,11 @@ function MachineryFold<E extends GenericDetailEntity>({
                 />
               </div>
             ) : null}
-            <div id={domId("operator")} tabIndex={-1} className="outline-none">
+            <div
+              id={domId("operator")}
+              tabIndex={-1}
+              className="section-frame-anchor outline-none"
+            >
               <OperatorSection entity={entity} id={id} />
             </div>
           </>
@@ -427,6 +433,77 @@ function useWidenedSections(
     how?: { focus?: boolean; replace?: boolean },
   ) => open(fullViewTarget(sectionId, widened[sectionId]), how);
   return { widened, widen, openFull };
+}
+
+function renderMainSections({
+  entity,
+  surface,
+  sections,
+  record,
+  overview,
+  shipmentLoad,
+  draw,
+}: {
+  entity: GenericDetailEntity;
+  surface: PageSurface;
+  sections: readonly DrawnSection[];
+  record: object;
+  overview: boolean;
+  shipmentLoad: ReadLoad | undefined;
+  draw: (section: DrawnSection, place: "main") => ReactNode;
+}) {
+  const render = (section: DrawnSection) => draw(section, "main");
+  if (entity !== "purchase" || surface !== "page") return sections.map(render);
+
+  const count =
+    shipmentLoad?.state === "ready" ? shipmentLoad.count : undefined;
+  const hasShipments =
+    count === undefined
+      ? shipmentLoad?.state === "empty"
+        ? false
+        : undefined
+      : count > 0;
+  const lines = [];
+  const delivery = [];
+  const rest = [];
+  let payment: DrawnSection | undefined;
+  for (const item of sections) {
+    switch (item.section.id) {
+      case "expenses":
+      case "reconciliation":
+        lines.push(item);
+        break;
+      case "financial-settlement":
+        payment = item;
+        break;
+      case "shipments":
+      case "receiving":
+      case "inventory":
+        delivery.push(item);
+        break;
+      default:
+        rest.push(item);
+    }
+  }
+  const showsDelivery = delivery.some(({ hidden }) => !hidden);
+  return (
+    <>
+      {overview ? (
+        <PurchaseReceiptStatus record={record} hasShipments={hasShipments} />
+      ) : null}
+      {lines.map(render)}
+      <div
+        className="purchase-receipt-fulfillment"
+        hidden={(!payment || payment.hidden) && !showsDelivery}
+      >
+        {payment ? render(payment) : null}
+        <div className="min-w-0" hidden={!showsDelivery}>
+          {delivery.map(render)}
+        </div>
+      </div>
+      {rest.map(render)}
+    </>
+  );
 }
 
 function PageSheet<E extends GenericDetailEntity>({
@@ -665,7 +742,6 @@ function PageSheet<E extends GenericDetailEntity>({
     view,
     keeps,
   });
-  const mainSections = placed.main.map((drawn) => draw(drawn, "main"));
   const figures = plan.side.flatMap(({ id: key, title, body }) =>
     body.kind === "figures" ? [{ id: key, title, figures: body.figures }] : [],
   );
@@ -727,6 +803,7 @@ function PageSheet<E extends GenericDetailEntity>({
         <div
           ref={workspaceRef}
           data-record-workspace
+          data-record-entity={entity}
           data-record-page-body={surface}
           className="record-workspace record-page @container/record"
         >
@@ -863,7 +940,15 @@ function PageSheet<E extends GenericDetailEntity>({
                       />
                     </div>
                   ) : null}
-                  {mainSections}
+                  {renderMainSections({
+                    entity,
+                    surface,
+                    sections: placed.main,
+                    record,
+                    overview: view === OVERVIEW,
+                    shipmentLoad: loadOf("relation:shipments"),
+                    draw,
+                  })}
                   {view === OVERVIEW ? (
                     <EmptyOverview
                       filled={summary !== null}

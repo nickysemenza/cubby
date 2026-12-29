@@ -20,6 +20,29 @@ transaction, or a manual entry, a person can reach **one well-identified
 Product** with the right evidence attached. The entry point and sequence do
 not change what the result means.
 
+## Research after an import
+
+Suppose a receipt lists a small navy shirt. The store opens the listing
+with black selected. If the listing proves the same brand across the
+whole family, Cubby can save the brand. The black shirt's barcode and
+photo still belong to the black shirt.
+
+Cubby checks new items, due retries and older purchases with gaps. If
+the Product checks are still running, the lookup waits without using an
+attempt. Once the checks finish, the lookup can run even if the score
+stayed the same.
+
+For an authorized automatic search, Cubby can send the cleaned Product
+name, brand, model, size and color. Order numbers, prices, account details,
+personal messages and notes stay private. If public evidence leaves a gap,
+Capture can read the authorized store's order history, find the matching
+order and follow its product links. When access expires, the member gets
+one sign-in request for that store.
+
+Each saved fact needs its own evidence. Keep existing decisions and leave
+uncertain fields open until new evidence arrives. A receipt can reconcile
+while a Product still needs work.
+
 ## Photo capture and review
 
 A new belongings import on Apple defaults to owned items and the Run member.

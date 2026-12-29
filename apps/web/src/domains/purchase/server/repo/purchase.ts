@@ -116,6 +116,7 @@ import { allocationIntegrityDefectSql } from "~/domains/financial-transaction/se
 import {
   calculateFinancialReconciliation,
   hasPostedSettlementCharge,
+  incurredExpenseCount,
   outstandingSettlementSql,
   partialSettlementProofTotalSql,
   postedRefundPredicate,
@@ -123,6 +124,7 @@ import {
   purchaseFinancialMismatch,
   settleableExpenseTotal,
   settleableUnpricedExpenseCount,
+  unpricedIncurredExpenseCount,
   vendorExpenseAggregate,
   vendorExpenseTotal,
 } from "~/domains/financial-transaction/server/repo/financial-reconciliation";
@@ -1389,6 +1391,8 @@ export const purchaseScaffold = listScaffold("purchase", purchase, {
         string | null
       >`(SELECT name FROM "SpendingCategory" WHERE id = "Purchase"."spendingCategoryId" AND ${notDeleted("SpendingCategory")})`,
       unpricedExpenseCount: purchaseUnpricedExpenseCount,
+      incurredExpenseCount: incurredExpenseCount(purchaseId),
+      unpricedIncurredExpenseCount: unpricedIncurredExpenseCount(purchaseId),
       liveVendorName: purchaseVendorName,
       spendingCategoryShortcode: sql<
         string | null

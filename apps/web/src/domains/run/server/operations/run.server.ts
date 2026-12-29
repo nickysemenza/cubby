@@ -7,6 +7,7 @@ import { parseShortcode } from "@cubby/schemas/values/shortcode";
 import { and, eq, isNull } from "drizzle-orm";
 import type { z } from "zod";
 
+import { undoProductResearchFact } from "~/domains/product/server/repo/product-research-facts";
 import { loadMailAttachmentPdfMarkdown } from "~/domains/purchase-import/server/operations/mail-tool";
 import {
   previewImportUndo,
@@ -466,13 +467,21 @@ export const runHandlers = implementOperationDomain(runContract, {
   undoRepairWrite: async (context, input) => {
     requireMemberControl(context.actorContext);
     const party = await memberParty(context);
-    const { replayed } = await undoRepairWrite(
-      context.db,
-      { ...context.actorContext, writeSource: "repair_undo" },
-      party.id,
-      input,
-    );
-    return { ...input, replayed };
+    const undo =
+      "productShortcode" in input
+        ? await undoProductResearchFact(
+            context.db,
+            context.actorContext,
+            party.id,
+            input,
+          )
+        : await undoRepairWrite(
+            context.db,
+            { ...context.actorContext, writeSource: "repair_undo" },
+            party.id,
+            input,
+          );
+    return { ...input, replayed: undo.replayed };
   },
   setRepairWrites: async (context, input) => {
     requireMemberControl(context.actorContext);
@@ -754,8 +763,13 @@ export const runHandlers = implementOperationDomain(runContract, {
             })
           : undefined,
       repairWrites:
-        party && run.purpose === "purchase_repair"
-          ? await readRunRepairWrites(context.db, runId, context.auth.userId)
+        party &&
+        (run.purpose === "purchase_repair" ||
+          run.purpose === "product_enrichment")
+          ? await readRunRepairWrites(context.db, runId, {
+              userId: context.auth.userId,
+              ledgerPartyId: party.id,
+            })
           : undefined,
       publicManual:
         party && run.purpose === "background"

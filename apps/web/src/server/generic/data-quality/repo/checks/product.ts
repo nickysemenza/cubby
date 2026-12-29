@@ -230,7 +230,7 @@ const isService = (t: Product) => serviceCategorySql(outer(t.categoryId));
 // The Product's own flag, or a commodity category at or above its category.
 const isCommodity = (t: Product) =>
   sql<boolean>`(${t.commodity} OR ${commodityCategorySql(outer(t.categoryId))})`;
-const catalogResearchDoesNotApply = (t: Product) =>
+export const catalogResearchDoesNotApply = (t: Product) =>
   sql`${isCommodity(t)} OR ${isMiscCollection(t)} OR ${isService(t)}`;
 
 const isStockedOrTracked = (t: Product) =>

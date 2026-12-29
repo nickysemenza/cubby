@@ -637,6 +637,48 @@ const recordTraceFieldHop = z.object({
   /** `hop` supplied the earlier value; null when that step isn't recorded. */
   replaced: z.array(z.object({ hop: hopKey.nullable(), text: textOrNull })),
 });
+const purchaseTraceMoment = z.object({
+  kind: z.enum([
+    "email_received",
+    "email_evidence",
+    "email_captured",
+    "run_created",
+    "purchase_booked",
+    "import_committed",
+    "import_run_completed",
+  ]),
+  label: z.string(),
+  at: z.iso.datetime(),
+  record: traceRecord,
+});
+export const purchaseTraceCatalog = z.object({
+  product: traceRecord,
+  state: z.enum([
+    "no_lookup",
+    "awaiting_quality",
+    "lookup_due",
+    "retry_due",
+    "lookup_recorded",
+  ]),
+  label: z.string(),
+  /** True only when the current published product quality check has a gap. */
+  missingIdentifier: z.boolean(),
+  /** Curated explanation of the last recorded outcome. */
+  reason: textOrNull,
+  requestedAt: stamp,
+  attemptedAt: stamp,
+  /** Eligibility or claim recovery time, with no guarantee of execution at that time. */
+  dueAt: stamp,
+  research: z
+    .object({
+      route: z.enum(["public_research", "capture"]),
+      label: z.string(),
+      status: z.string(),
+      at: z.iso.datetime(),
+      run: traceRecord,
+    })
+    .optional(),
+});
 export const recordTrace = z.object({
   root: traceRecord,
   steps: z.array(
@@ -658,6 +700,21 @@ export const recordTrace = z.object({
   /** What happened to the root record, oldest first. */
   hops: z.array(recordTraceHop).default([]),
   fieldHops: z.array(recordTraceFieldHop).default([]),
+  /** Observed intake times and catalog evidence from the purchase's own lines. */
+  purchaseEvidence: z
+    .object({
+      intake: z.array(purchaseTraceMoment),
+      catalog: z.array(purchaseTraceCatalog),
+      /** Timing from the uniquely identified original email to booking. */
+      elapsed: z
+        .object({
+          email: traceRecord,
+          emailToBookedMs: count.nullable(),
+          captureToBookedMs: count.nullable(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export type HouseholdPulse = z.infer<typeof householdPulse>;

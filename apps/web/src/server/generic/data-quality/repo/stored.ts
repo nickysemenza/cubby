@@ -45,6 +45,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { dataExceptionRecord } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { loadProductQualityPublicationHooks } from "~/server/entity-kernel/plugins";
 import {
   isResearchOutcome,
   researchDuplicateReason,
@@ -737,6 +738,11 @@ export async function publishQualitySnapshots(
         db,
         publishedPage(rows, [], { ids: [], snapshot: null }),
       );
+    await wakeAfterProductQualityPublication(
+      db,
+      kind,
+      newer.map(({ id }) => id),
+    );
     if (measurePublication)
       await recordQualityPublicationAfterCommit(db, ids, 0);
     return [];
@@ -837,6 +843,11 @@ export async function publishQualitySnapshots(
       ),
     );
   const changed = [...written, ...removed];
+  await wakeAfterProductQualityPublication(
+    db,
+    kind,
+    rows.map(({ entityId }) => entityId),
+  );
   if (changed.length)
     await repositoryAfterCommit(
       db,
@@ -846,6 +857,17 @@ export async function publishQualitySnapshots(
   if (measurePublication)
     await recordQualityPublicationAfterCommit(db, ids, changed.length);
   return changed;
+}
+
+async function wakeAfterProductQualityPublication(
+  db: ReaderDb,
+  kind: ScoredEntity,
+  ids: readonly string[],
+) {
+  if (kind !== "product" || ids.length === 0) return;
+  const { wakeCatalogOnQualityPublication } =
+    await loadProductQualityPublicationHooks();
+  await wakeCatalogOnQualityPublication(db, ids);
 }
 
 /**

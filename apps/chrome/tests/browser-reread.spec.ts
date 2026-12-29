@@ -2191,7 +2191,7 @@ test("idle Run check resumes commands-only continuation after the 30s burst expi
     const resumePolls = mock.callsTo("commands/next").slice(pollsBeforeResume);
     expect(resumePolls.length).toBeGreaterThanOrEqual(1);
     for (const call of resumePolls)
-      expect(call.body).toEqual({ skipImages: true });
+      expect(call.body).toEqual({ skipImages: true, productResearch: true });
     await expect
       .poll(async () => (await runner())?.taskId)
       .toBe("between-turns");
@@ -3272,6 +3272,112 @@ test("a read nobody asked for leaves the page's pictures alone", async () => {
   }
 });
 
+test("Product research observes without opening panels or staging photos", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    const url = "https://store.example/orders/SYN-71007";
+    const actions: string[] = [];
+    await harness.context.route(
+      "https://store.example/changed",
+      async (route) => {
+        actions.push(route.request().url());
+        await route.fulfill({ status: 200, body: "" });
+      },
+    );
+    await harness.serve(
+      url,
+      `<title>Order SYN-71007</title><main>
+      <h1>Order SYN-71007</h1><p>Order placed March 2, 2026</p>
+      <a href="/products/kettle">Synthetic Kettle</a>
+      <details ontoggle="if (event.target.open) fetch('/changed')">
+        <summary>Order details</summary>
+        <p>A closed section containing another item.</p>
+      </details>
+      <p>Order total $50.00</p>
+    </main>`,
+    );
+    queueRead(mock, url, "store.example", {
+      productResearch: true,
+      skipImages: true,
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "completed",
+      observation: {
+        kind: "order",
+        links: expect.arrayContaining([
+          expect.objectContaining({
+            href: "https://store.example/products/kettle",
+          }),
+        ]),
+        images: [],
+      },
+    });
+    const [result] = mock.results;
+    if (result?.outcome !== "completed")
+      throw new Error("Expected the Capture observation");
+    expect(result.observation.opened).toBeUndefined();
+    expect(actions).toEqual([]);
+    expect(mock.callsTo("media-upload")).toHaveLength(0);
+    expect(mock.callsTo("commands/next")[0]?.body).toMatchObject({
+      productResearch: true,
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
+test("Product research reads the approved history redirect and its opaque order link", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const history = "https://store.example/account/orders";
+  const order = history + "/601234";
+  const detail = history + "/aabbccddeeff0123456789";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    await harness.serve(
+      order,
+      `<script>location.replace(${JSON.stringify(history)})</script>`,
+    );
+    await harness.serve(
+      history,
+      `<main><h1>Order History</h1><table>
+        <tr><td><a href="${detail}">#601234</a></td><td>Fulfilled $20.00</td></tr>
+        <tr><td><a href="${detail}2">#601235</a></td><td>Fulfilled $5.00</td></tr>
+      </table></main>`,
+    );
+    queueRead(mock, order, "store.example", {
+      productResearch: true,
+      productResearchHistory: history,
+      skipImages: true,
+    });
+    await connect(harness);
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({
+      outcome: "completed",
+      observation: {
+        finalUrl: history,
+        kind: "order_list",
+        links: expect.arrayContaining([
+          expect.objectContaining({ href: detail }),
+        ]),
+        visibleOrders: expect.arrayContaining([
+          expect.objectContaining({ orderId: "601234" }),
+        ]),
+      },
+    });
+  } finally {
+    await harness.cleanup();
+  }
+});
+
 test("repair keeps linked gallery labels past the preview without staging the whole page", async () => {
   const harness = await launch("consented");
   const { mock } = harness;
@@ -4114,6 +4220,72 @@ test("query order numbers require a complete printed identifier", async ({
 });
 
 const SIGN_IN = `<main><h1>Sign in</h1><p>${"Sign in to see your orders. ".repeat(30)}</p><input type="password"></main>`;
+
+test("Product research requests fresh proof after the member signs in normally", async () => {
+  const harness = await launch("consented");
+  const { mock } = harness;
+  const run = "RUN-AAAA" as MockCubby["commands"][number]["runShortcode"];
+  const history = "https://shop.example.com/account/orders";
+  const order = history + "/SYN-14";
+  try {
+    mock.setConfig((config) => {
+      config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+    });
+    mock.runStatuses.set(run, {
+      runShortcode: run,
+      status: "completed",
+      stage: null,
+      summary: "Sign in to continue Product research.",
+      steps: [],
+      pendingIntervention: {
+        interventionId: "synthetic-wait",
+        taskId: "synthetic-wait",
+        kind: "sign_in",
+        prompt: "Sign in to continue Product research.",
+        openUrl: null,
+      },
+      runUrl: `/runs/${run}`,
+    });
+    await harness.serve(order, SIGN_IN);
+    await harness.serve(
+      history,
+      "<main><h1>Order history</h1><p>No orders yet.</p></main>",
+    );
+    const popup = await connect(harness);
+    queueRead(mock, order, "shop.example.com", {
+      productResearch: true,
+      productResearchHistory: history,
+      skipImages: true,
+    });
+    if (mock.doorbell.ring() === 0) await fireAlarm(harness, "cubby-tasks");
+    await expect.poll(() => mock.results.length).toBe(1);
+    expect(mock.results[0]).toMatchObject({ errorCode: "login_required" });
+    const pending = () => mock.callsTo(`runs/${run}/intervention`);
+    expect(pending()).toHaveLength(0);
+    const opened = popup.evaluate(
+      (url) => chrome.runtime.sendMessage({ type: "open-url-tab", url }),
+      order,
+    );
+    expect(await opened).toBe(true);
+    await expect
+      .poll(() => harness.context.pages().map((page) => page.url()))
+      .toContain(order);
+    const signedIn = harness.context
+      .pages()
+      .find((page) => page.url() === order);
+    if (!signedIn) throw new Error("The sign-in tab should be left open");
+    await signedIn.goto(history);
+    await expect.poll(() => pending().length).toBe(1);
+    expect(pending()[0]?.body).toEqual({
+      action: "continue",
+      interventionId: "synthetic-wait",
+      taskId: "synthetic-wait",
+    });
+    expect(mock.callsTo("investigate")).toHaveLength(0);
+  } finally {
+    await harness.cleanup();
+  }
+});
 
 test("a sign-in page stays open for the member, one per site", async () => {
   const harness = await launch("consented");

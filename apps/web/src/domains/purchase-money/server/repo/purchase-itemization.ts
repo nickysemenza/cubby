@@ -1,6 +1,6 @@
 import {
   browserRepairUndoRecord,
-  type RunRepairWrite,
+  type PurchaseRunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
 import { emailImportOutcome } from "@cubby/schemas/email-fields";
@@ -646,7 +646,7 @@ export const readRunItemizations = async (
   db: Database,
   runId: RunId,
   generation?: string,
-): Promise<RunRepairWrite[]> =>
+): Promise<PurchaseRunRepairWrite[]> =>
   (await runItemizations(db, runId))
     .filter(
       ({ entry }) => !generation || entry.receipt.generation === generation,
@@ -657,7 +657,7 @@ export const readRunItemizations = async (
 export const itemizationWrite = (
   purchaseCode: string,
   { receipt, undone }: Awaited<ReturnType<typeof readItemizations>>[number],
-): RunRepairWrite => ({
+): PurchaseRunRepairWrite => ({
   kind: "itemize_purchase",
   receiptRef: receipt.receiptRef,
   purchaseShortcode: parseShortcodeFor("purchase", purchaseCode),

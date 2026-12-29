@@ -1,6 +1,7 @@
 import {
   browserRepairUndoRecord,
   repairWritesLabel,
+  type PurchaseRunRepairWrite,
   type RunRepairWrite,
 } from "@cubby/schemas/browser-repair";
 import type { ActorContext } from "@cubby/schemas/context";
@@ -16,11 +17,14 @@ import {
   type PurchaseId,
   type PurchaseShortcode,
   type RunId,
-  type UserId,
 } from "@cubby/schemas/identifiers";
-import { and, desc, eq, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  readRunProductResearchWrites,
+  scheduledProductCapture,
+} from "~/domains/product/server/repo/product-research-facts";
 import { readReceiptRepairs } from "~/domains/purchase-import/server/repo/receipt-repair-receipt";
 import { decisionActor } from "~/domains/purchase-money/server/repo/itemization-undo";
 import {
@@ -43,6 +47,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
+import type { CaptureMember } from "./grants";
 import { ownedByReceipt } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 
@@ -275,19 +280,27 @@ export async function readRepairWriteHistory(
 export async function readRunRepairWrites(
   db: Database,
   runId: RunId,
-  owner?: UserId,
+  owner?: CaptureMember,
 ): Promise<RunRepairWrite[]> {
   if (owner) {
     const [own] = await repositoryQueries(db)
       .select({ id: run.id })
       .from(run)
-      .where(and(eq(run.id, runId), eq(run.actorUserId, owner)));
+      .where(
+        and(
+          eq(run.id, runId),
+          eq(run.actorUserId, owner.userId),
+          eq(run.ledgerPartyId, owner.ledgerPartyId),
+          or(eq(run.purpose, "purchase_repair"), scheduledProductCapture()),
+        ),
+      );
     if (!own) return [];
   }
-  const [receipts, itemizations, writes] = await Promise.all([
+  const [receipts, itemizations, writes, facts] = await Promise.all([
     readReceiptRepairs(db, { parentRunId: runId }),
     readRunItemizations(db, runId),
     findRepairWrite(db, eq(decisionCurrentState.subjectKey, runId)),
+    readRunProductResearchWrites(db, runId),
   ]);
   return [
     // Its Mail Run booked these, but the member started this one.
@@ -300,6 +313,7 @@ export async function readRunRepairWrites(
     })),
     ...itemizations,
     ...writes.map(shownWrite),
+    ...facts,
   ];
 }
 
@@ -323,7 +337,7 @@ export async function readUndoableWrites(
   db: Database,
   ledgerPartyId: LedgerPartyId,
   code: PurchaseShortcode,
-): Promise<RunRepairWrite[]> {
+): Promise<PurchaseRunRepairWrite[]> {
   const [own] = await repositoryQueries(db)
     .select({ id: purchase.id })
     .from(purchase)
@@ -361,7 +375,7 @@ function shownWrite({
 }: {
   receipt: RepairWrite;
   undone: boolean;
-}): RunRepairWrite {
+}): PurchaseRunRepairWrite {
   const { kind, receiptRef, undo } = receipt;
   const shared = {
     receiptRef,
@@ -395,12 +409,13 @@ export async function repairLeftWork(
   generation: string,
   { asks = true } = {},
 ) {
-  const [items, writes, asked] = await Promise.all([
+  const [items, writes, asked, facts] = await Promise.all([
     readRunItemizations(tx, runId, generation),
     findRepairWrites(tx, { runId, generation }),
     asks ? readRunAsks(tx, runId, generation) : [],
+    readRunProductResearchWrites(tx, runId, generation),
   ]);
-  return items.length + writes.length + asked.length > 0;
+  return items.length + writes.length + asked.length + facts.length > 0;
 }
 
 export const productOf = ({ undo }: RepairWrite) =>

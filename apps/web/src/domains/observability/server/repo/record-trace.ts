@@ -12,6 +12,11 @@ import {
 } from "~/domains/email/server/repo/email-sql";
 import { reportRows } from "~/domains/observability/server/repo/query";
 import { readRecordHops } from "~/domains/observability/server/repo/record-trace-hops";
+import {
+  buildPurchaseTraceEvidence,
+  readPurchaseTraceCatalog,
+} from "~/domains/observability/server/repo/record-trace-purchase";
+import { readPurchaseTraceImport } from "~/domains/observability/server/repo/record-trace-purchase-import";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { isoTimestampSql } from "~/server/db/helpers/query";
@@ -68,6 +73,9 @@ export async function readRecordTrace(
     recordTrace.shape.steps.element.extend({
       id: z.guid(),
       entity: z.enum(shortcodeEntities),
+      receiptEmail: z.boolean(),
+      receiptEmailReceivedAt: z.iso.datetime().nullable(),
+      receiptRun: z.boolean(),
     }),
     sql`WITH
     visible AS NOT MATERIALIZED (SELECT e.* FROM "Entity" e WHERE ${notDeleted("e")} AND ${memberVisibleEntitySql(member)}),
@@ -153,8 +161,20 @@ export async function readRecordTrace(
       SELECT s.id FROM "Shipment" s JOIN orders o ON o.id=s."purchaseId" WHERE ${notDeleted("s")}
     ),
     captures AS (SELECT c.* FROM capture_edges c JOIN shipments s ON s.id=c."shipmentId"),
+    order_mail AS (
+      SELECT p.id AS "purchaseId", m.id, m."runId", m."receivedAt"
+      FROM orders p CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid
+    ),
+    receipt_mail AS (
+      SELECT m.id, m."runId", m."receivedAt" FROM order_mail m JOIN root r ON r.id=m."purchaseId"
+      WHERE NOT ${referencesOnly}
+    ),
+    receipt_runs AS (
+      SELECT "runId" FROM receipt_mail
+      UNION SELECT p."runId" FROM orders p JOIN root r ON r.id=p.id WHERE NOT ${referencesOnly}
+    ),
     mail AS (
-      SELECT m.id, m."runId" FROM orders p CROSS JOIN LATERAL (${purchaseAssociatedEmailsSql(sql`p.id`)}) m WHERE m."ledgerPartyId"=${member}::uuid
+      SELECT id, "runId" FROM order_mail
       UNION
       SELECT m.id, m."runId" FROM "Email" m JOIN root r ON r.id=m.id WHERE ${notDeleted("m")} AND m."ledgerPartyId"=${member}::uuid
       UNION
@@ -171,8 +191,12 @@ export async function readRecordTrace(
       UNION SELECT a."runId" FROM "AuditLog" a JOIN lines l ON l.id=a."entityId" WHERE a."entityKind"=${kind.expense}),
     words(kind,stage,relation,position) AS (VALUES ${values})
     SELECT e.id,e.kind AS entity,e.shortcode,e.shortcode AS label,coalesce(w.stage,${traceStages.catalog}) AS stage,${isoTimestampSql(sql`e."createdAt"`)} AS at,
-      CASE WHEN e.id IN (SELECT id FROM root) THEN ${"Selected record"} ELSE w.relation END AS relation,e.id IN (SELECT id FROM root) AS "isRoot"
-    FROM linked l JOIN visible e ON e.id=l.id LEFT JOIN words w ON w.kind=e.kind ORDER BY w.position,e."createdAt",e.shortcode`,
+      CASE WHEN e.id IN (SELECT id FROM root) THEN ${"Selected record"} ELSE w.relation END AS relation,e.id IN (SELECT id FROM root) AS "isRoot",
+      rm.id IS NOT NULL AS "receiptEmail", ${isoTimestampSql(sql`rm."receivedAt"`)} AS "receiptEmailReceivedAt",
+      EXISTS (SELECT 1 FROM receipt_runs rr WHERE rr."runId"=e.id) AS "receiptRun"
+    FROM linked l JOIN visible e ON e.id=l.id LEFT JOIN words w ON w.kind=e.kind
+    LEFT JOIN receipt_mail rm ON rm.id=e.id
+    ORDER BY w.position,e."createdAt",e.shortcode`,
   );
   if (rows.filter((row) => row.isRoot).length !== 1)
     throw createAppError(
@@ -180,18 +204,23 @@ export async function readRecordTrace(
       "No unique visible record matches this reference.",
     );
   const rootRow = rows.find((row) => row.isRoot)!;
-  const origin = referencesOnly
-    ? null
-    : await readRecordHops(
-        db,
-        {
-          entity: rootRow.entity,
-          id: rootRow.id,
-          shortcode: rootRow.shortcode,
-        },
-        member,
-        { resolveLabels: false },
-      );
+  const fullPurchase = !referencesOnly && rootRow.entity === kind.purchase;
+  const [origin, catalog, imported] = await Promise.all([
+    referencesOnly
+      ? null
+      : readRecordHops(
+          db,
+          {
+            entity: rootRow.entity,
+            id: rootRow.id,
+            shortcode: rootRow.shortcode,
+          },
+          member,
+          { resolveLabels: false },
+        ),
+    fullPurchase ? readPurchaseTraceCatalog(db, rootRow.id, member) : null,
+    fullPurchase ? readPurchaseTraceImport(db, rootRow.id, member) : undefined,
+  ]);
   const labels = referencesOnly
     ? undefined
     : await lookupEntityLabels(db, [
@@ -199,15 +228,27 @@ export async function readRecordTrace(
         ...(origin?.labelRefs ?? []),
       ]);
   if (labels && origin) origin.applyLabels(labels);
-  const steps = rows.map(({ id, ...step }) => ({
-    ...step,
-    label: labels?.get(entityRefKey(step.entity, id)) ?? step.shortcode,
-  }));
+  const entries = rows.map(
+    ({ id, receiptEmail, receiptEmailReceivedAt, receiptRun, ...step }) => ({
+      step: {
+        ...step,
+        label: labels?.get(entityRefKey(step.entity, id)) ?? step.shortcode,
+      },
+      receiptEmail,
+      receiptEmailReceivedAt,
+      receiptRun,
+    }),
+  );
+  const steps = entries.map(({ step }) => step);
   const root = steps.find((step) => step.isRoot)!;
+  const purchaseEvidence = catalog
+    ? buildPurchaseTraceEvidence(entries, origin?.hops ?? [], catalog, imported)
+    : undefined;
   return {
     root: { entity: root.entity, shortcode: root.shortcode, label: root.label },
     steps,
     hops: origin?.hops ?? [],
     fieldHops: origin?.fieldHops ?? [],
+    ...(purchaseEvidence ? { purchaseEvidence } : {}),
   };
 }

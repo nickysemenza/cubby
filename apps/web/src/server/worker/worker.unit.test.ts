@@ -799,6 +799,40 @@ describe("Worker event composition", () => {
     ]);
   });
 
+  it.each([
+    [1, 2],
+    [2, 1],
+  ])(
+    "retains the retried drain when a batch arrives in attempts %i, %i order",
+    async (first, second) => {
+      const messages = [first, second].map((attempts) => ({
+        attempts,
+        body: { version: 4, kind: "derived_drain" },
+        ack: vi.fn(),
+        retry: vi.fn(),
+      }));
+      const env = fromPartial<Env>({ CF_VERSION_METADATA: version });
+      Object.defineProperty(env, "HYPERDRIVE_BACKGROUND", {
+        get() {
+          throw new Error("Synthetic database setup failure");
+        },
+      });
+      await expect(
+        handleQueueInvocation(
+          { queue: "cubby-background", messages },
+          env,
+          context,
+        ),
+      ).rejects.toThrow("Synthetic database setup failure");
+      expect(
+        messages.find(({ attempts }) => attempts === 1)?.ack,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        messages.find(({ attempts }) => attempts === 2)?.ack,
+      ).not.toHaveBeenCalled();
+    },
+  );
+
   it("correlates caller and placed callee receipts end-to-end with echoed forward ID and per-message IDs", async () => {
     // 08:00 UTC is midnight Pacific (quiet hours), so a routine permit settles cleanly without DB.
     vi.useFakeTimers({

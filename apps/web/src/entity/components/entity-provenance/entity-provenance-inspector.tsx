@@ -35,6 +35,7 @@ import {
   type CompositionModel,
 } from "./composition-lenses";
 import { isProvenanceSupportedEntity } from "./provenance-helpers";
+import { PurchaseTraceEvidence } from "./purchase-trace-evidence";
 import { TraceLens } from "./trace-lens";
 
 type ExplainInput = Parameters<typeof fieldExplanation.explain.queryOptions>[0];
@@ -210,6 +211,11 @@ export function EntityProvenanceInspector({
       data-lens={lens ?? "closed"}
       className="grid min-w-0 gap-3"
     >
+      {/* The trace strip shares this query. Show receipt proof in the fold
+          without asking the member to open a second lens. */}
+      {entity === "purchase" && trace.data?.purchaseEvidence ? (
+        <PurchaseTraceEvidence evidence={trace.data.purchaseEvidence} />
+      ) : null}
       <section
         data-quality-strip
         aria-label="Record composition and quality"

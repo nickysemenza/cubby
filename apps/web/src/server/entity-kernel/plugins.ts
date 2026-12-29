@@ -754,6 +754,12 @@ export async function loadProductQualityCheckHooks() {
   };
 }
 
+export async function loadProductQualityPublicationHooks() {
+  const { wakeCatalogOnQualityPublication } =
+    await import("~/domains/product/server/repo/catalog-requests");
+  return { wakeCatalogOnQualityPublication };
+}
+
 export async function loadRunQualityCheckHooks() {
   const { acceptedOrderLinesForObservationsSql } =
     await import("~/domains/purchase-money/server/repo/accepted-order-read");

@@ -13,7 +13,7 @@ import { createLogger } from "~/server/observability/log";
 
 export const BACKGROUND_JOB_MESSAGE_VERSION = 4 as const;
 
-const MAX_QUEUE_DELAY_SECONDS = 43_200;
+export const MAX_QUEUE_DELAY_SECONDS = 43_200;
 
 export const hostedRunStepPurposeSchema = z.enum([
   "shop_sync",
@@ -111,6 +111,8 @@ const productCoverLookupJobSchema = z.strictObject({
   version: z.literal(BACKGROUND_JOB_MESSAGE_VERSION),
   kind: z.literal("product_cover_lookup"),
   productId: z.string().min(1).optional(),
+  wakeToken: z.string().optional(),
+  overdueRecheck: z.boolean().optional(),
 });
 
 /** A recipe saved from a web page still needs one of the page's photos. */

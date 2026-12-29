@@ -28,6 +28,7 @@ import {
 import {
   claimCatalogLookups,
   finishCatalogLookup,
+  resumeCatalogQualityWaits,
 } from "~/domains/product/server/repo/catalog-requests";
 import {
   routeCatalogProviders,
@@ -376,30 +377,31 @@ export async function fillProductIdentityFromCatalog(
 
 /** Only newly requested products are eligible. A scheduled cover pass also
  * drains these requests if the after-commit wake was lost. */
+export const CATALOG_LOOKUP_PAGE_SIZE = 10;
+
 export async function runCatalogPage(
   db: Database,
   ports?: CatalogIdentityPorts,
 ) {
-  const limit = 10;
-  const claims = await claimCatalogLookups(db, limit);
-  if (!claims.length) return false;
+  const claims = await claimCatalogLookups(db, CATALOG_LOOKUP_PAGE_SIZE);
+  const ready = claims.filter((row) => row.published);
+  const waiting = claims.filter((row) => !row.published && !row.expired);
+  await resumeCatalogQualityWaits(
+    db,
+    waiting.map((row) => row.productId),
+  );
+  if (!ready.length) return claims.length;
   const outcomes = await fillProductIdentityFromCatalog(
     db,
-    claims.filter((row) => row.published).map((row) => row.productId),
+    ready.map((row) => row.productId),
     {
       ports,
-      requestIds: new Map(claims.map((row) => [row.productId, row.requestId])),
+      requestIds: new Map(ready.map((row) => [row.productId, row.requestId])),
     },
   );
-  for (const claim of claims) {
+  for (const claim of ready) {
     const outcome = outcomes.find((row) => row.productId === claim.productId);
-    await finishCatalogLookup(
-      db,
-      claim,
-      outcome ?? {
-        status: claim.published ? "not_eligible" : "awaiting_quality",
-      },
-    );
+    await finishCatalogLookup(db, claim, outcome ?? { status: "not_eligible" });
   }
-  return claims.length === limit;
+  return claims.length;
 }

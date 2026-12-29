@@ -205,8 +205,17 @@ export const repairRequestKey = z
     "Reuse on retry of this action. The same key returns its first receipt. Each action keeps its own keys.",
   );
 
+export const productResearchField = z.enum([
+  "brand",
+  "category",
+  "model",
+  "size",
+  "color",
+  "identifier",
+]);
+
 /** One change a Run made directly. `undone` once the member took it back. */
-export const runRepairWrite = z.discriminatedUnion("kind", [
+export const purchaseRunRepairWrite = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("itemize_purchase"),
     receiptRef: itemizationRef,
@@ -246,6 +255,22 @@ export const runRepairWrite = z.discriminatedUnion("kind", [
     undone: z.boolean(),
   }),
 ]);
+export type PurchaseRunRepairWrite = z.infer<typeof purchaseRunRepairWrite>;
+
+export const runRepairWrite = z.discriminatedUnion("kind", [
+  ...purchaseRunRepairWrite.options,
+  z.object({
+    kind: z.literal("save_product_fact"),
+    receiptRef: repairWriteRef,
+    productShortcode,
+    field: productResearchField,
+    value: z.string(),
+    sourceUrl: z.string(),
+    observedAt: z.iso.datetime(),
+    evidenceHash: z.string(),
+    undone: z.boolean(),
+  }),
+]);
 export type RunRepairWrite = z.infer<typeof runRepairWrite>;
 
 /** What a Run's changes and questions amount to now, or null when it left
@@ -267,6 +292,7 @@ export function repairWritesLabel(
     ["Added", pages, "store page"],
     ["Saved", count("save_order_page"), "order page"],
     ["Added", count("save_product_cover"), "cover photo"],
+    ["Saved", count("save_product_fact"), "Product fact"],
     ["Asked you about", asked, "thing"],
   ] as const;
   return (
@@ -338,6 +364,10 @@ const browserAgentCommandClaim = z.object({
   claimExpiresAt: z.iso.datetime(),
   /** Nobody asked for this read: reveal, fetch and upload no pictures. */
   skipImages: z.literal(true).optional(),
+  /** Never press page controls, fetch images, or act on a sign-in page. */
+  productResearch: z.literal(true).optional(),
+  /** The exact same-origin order list a configured order address may redirect to. */
+  productResearchHistory: z.url().max(2_048).optional(),
   /** What the Run works on, for a browser that did not start it. */
   target: z
     .object({
@@ -874,6 +904,9 @@ export const purchaseRepairRunInput = z.union([
       productShortcode: productShortcode,
       productName: z.string().trim().min(1).max(300),
       publicResearch: z.literal(true).optional(),
+      /** Browser whose idle poll admitted included public research. It grants
+       * no permission for this Run to dispatch a browser command. */
+      researchGrantId: z.uuid().optional(),
       vendorId: z.uuid().nullable(),
       initialUrl: z.string().url().max(2_048).nullable(),
       allowedOrigins: z.array(z.string().min(1).max(255)).max(12),
@@ -885,8 +918,9 @@ export const purchaseRepairRunInput = z.union([
           input.mode === "investigate" &&
           !input.targetGrantId &&
           !input.initialUrl &&
-          input.allowedOrigins.length === 0
-        : !input.publicResearch,
+          input.allowedOrigins.length === 0 &&
+          (!input.researchGrantId || input.kind === "included_product_research")
+        : !input.publicResearch && !input.researchGrantId,
     ),
   savedPageRunInput,
   z.object({

@@ -37,6 +37,8 @@ export type MemberWait = {
   /** What alone shows that it is over: orders, for a site that answered with
    * its homepage, or this tab, for a bot check. */
   only?: "orders" | "tab";
+  /** Product research shares one optional notice for this store and grant. */
+  productResearch?: true;
   /** Set once the Run asks. Until then it may still go on without them. */
   ask?: { interventionId: string; taskId: string; kind: keyof typeof NEEDED };
   /** The tab is past the page, so the question has its answer. */
@@ -208,7 +210,8 @@ export const onWaitsChanged = (before?: MemberWait[], after?: MemberWait[]) =>
       // Runs that wait in one tab share its notice.
       if (inTab([...old, ...now.slice(0, index)], wait)) continue;
       void showWait(wait.tabId).catch(() => {});
-      const about = `${wait.run} ${siteOf(wait.url)}`;
+      const first = wait.productResearch ? wait.grantId : wait.run;
+      const about = `${first} ${siteOf(wait.url)}`;
       const noticed = await readList<string>(NOTICED);
       if (!chrome.notifications || noticed.includes(about)) continue;
       await chrome.storage.session.set({ [NOTICED]: [...noticed, about] });

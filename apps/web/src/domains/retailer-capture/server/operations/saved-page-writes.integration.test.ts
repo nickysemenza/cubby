@@ -350,9 +350,12 @@ describe("what a Run on a saved page may do", () => {
     const shown = async (runId: string) => {
       const { id, dispatchEventId } = await runRow(runId);
       return {
-        writes: (await readRunRepairWrites(ctx.db, id, ctx.actor.userId)).map(
-          (write) => [write.receiptRef, write.undone],
-        ),
+        writes: (
+          await readRunRepairWrites(ctx.db, id, {
+            userId: ctx.actor.userId,
+            ledgerPartyId: home.party.id,
+          })
+        ).map((write) => [write.receiptRef, write.undone]),
         left: await repairLeftWork(ctx.db, id, dispatchEventId!),
         stale: await repairLeftWork(ctx.db, id, crypto.randomUUID()),
       };
@@ -403,11 +406,10 @@ describe("what a Run on a saved page may do", () => {
     expect((await save(grant, { authority: "member" })).created).toBe(true);
     expect((await save(grant)).runId).toBe(passive.runId);
     expect(
-      await readRunRepairWrites(
-        ctx.db,
-        parseEntityId("run", second.runId),
-        userId.parse("someone-else"),
-      ),
+      await readRunRepairWrites(ctx.db, parseEntityId("run", second.runId), {
+        userId: userId.parse("someone-else"),
+        ledgerPartyId: home.party.id,
+      }),
     ).toEqual([]);
     await q()
       .update(run)

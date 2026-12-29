@@ -21,6 +21,7 @@ enum RecordPagePlace {
 struct RecordPageSectionFrame<Actions: View, Content: View>: View {
     let section: DetailPagePlanner.PlannedSection
     let place: RecordPagePlace
+    var displayTitle: String? = nil
     var countText: String? = nil
     var summaryLine: String? = nil
     var isExpanded: Binding<Bool>? = nil
@@ -64,7 +65,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
 
     private var headerRow: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Text(section.title)
+            Text(displayTitle ?? section.title)
                 .font(place == .side ? .subheadline.weight(.semibold) : .headline)
                 .foregroundStyle(CubbyTokens.foreground)
                 .accessibilityAddTraits(.isHeader)
@@ -91,7 +92,7 @@ struct RecordPageSectionFrame<Actions: View, Content: View>: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                            Text(section.title)
+                            Text(displayTitle ?? section.title)
                                 .font(place == .side ? .subheadline.weight(.semibold) : .headline)
                                 .foregroundStyle(CubbyTokens.foreground)
                             if let countText, !countText.isEmpty {
@@ -543,6 +544,7 @@ struct RecordPageSectionView: View {
     let row: EntityRow
     let section: DetailPagePlanner.PlannedSection
     let place: RecordPagePlace
+    var usesInlinePurchaseReceipt = false
     let loads: RecordPageLoadStore
     let relationSections: [RelationSectionModel]
     let connectedRecords: ConnectedRecordsPreviewModel?
@@ -854,10 +856,14 @@ struct RecordPageSectionView: View {
     @ViewBuilder
     private func relationSection(spec: RelationSectionSpec) -> some View {
         let model = relationSections.first { $0.id == section.id || $0.spec.relation == spec.relation }
+        let isReceipt = usesInlinePurchaseReceipt && section.id == "expenses"
+        let headingCount =
+            isReceipt ? model?.effectiveDirectCount.map { ValueFormat.count($0) } : model?.headingCountText
         RecordPageSectionFrame(
             section: section,
             place: place,
-            countText: model?.headingCountText ?? countText,
+            displayTitle: isReceipt ? "Receipt lines" : nil,
+            countText: headingCount ?? countText,
             summaryLine: summaryLine,
             isExpanded: isExpanded,
             failureMessage: failureMessage,
@@ -922,6 +928,11 @@ struct RecordPageSectionView: View {
                         )
                     }
                     relationRows(model: model)
+                    if isReceipt {
+                        SheetCardDivider(inset: 0)
+                        PurchaseReceiptTotals(row: row)
+                            .id("totals")
+                    }
                 }
             } else {
                 LoadingIndicator(label: "Loading \(section.title)")
@@ -938,6 +949,12 @@ struct RecordPageSectionView: View {
             onLoadedMore: { await model.loadConnectionEvidence() }
         ) { shownRows in
             let contextFields = model.suppliedContextFields
+            let receiptProducts =
+                usesInlinePurchaseReceipt && model.target.key == .expense
+                ? relationSections.first(where: { $0.id == "products" })?.list.rows ?? []
+                : []
+            let products = Dictionary(
+                receiptProducts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(shownRows.enumerated()), id: \.element.id) { index, item in
                     if index > 0 {
@@ -960,6 +977,20 @@ struct RecordPageSectionView: View {
                                 RecordPathView(paths: paths)
                             }
                         }
+                    } else if usesInlinePurchaseReceipt && model.target.key == .expense {
+                        HStack(alignment: .top, spacing: 0) {
+                            RelationRowCommand(entity: .expense, row: item) {
+                                Task { await model.refresh() }
+                            }
+                            PurchaseReceiptLine(
+                                row: item, columns: model.spec.columns, contextFields: contextFields,
+                                product: PurchaseReceipt.product(for: item).flatMap { products[$0.id] },
+                                purchase: row,
+                                showsFallbackImage: ActionPlacement(entity: model.target, row: item)
+                                    .rowCommand == nil
+                            )
+                        }
+                        .padding(.vertical, CubbyTokens.Space.xs)
                     } else {
                         let hasCommand = ActionPlacement(entity: model.target, row: item).rowCommand != nil
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
@@ -987,6 +1018,9 @@ struct RecordPageSectionView: View {
                                 !paths.isEmpty
                             {
                                 RecordPathView(paths: paths)
+                            }
+                            if usesInlinePurchaseReceipt && model.target.key == .product {
+                                PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
                             }
                         }
                         .padding(.vertical, CubbyTokens.Space.xs)

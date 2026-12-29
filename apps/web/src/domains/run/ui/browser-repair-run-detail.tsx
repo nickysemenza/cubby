@@ -1375,7 +1375,9 @@ export function RepairChangesSection({
   const { model, proposal, localOutcomesOverride, undoingKey, handleUndo } =
     controller;
   if (!model) return null;
-  const writes = browserState.repairWrites ?? [];
+  const writes = (browserState.repairWrites ?? []).filter(
+    (write) => write.kind !== "save_product_fact",
+  );
   const asked = browserState.repairAsked ?? [];
   const hasAnything =
     writes.length > 0 || asked.length > 0 || model.actions.length > 0;

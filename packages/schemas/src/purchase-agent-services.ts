@@ -939,6 +939,7 @@ export const productResearchFocus = z.enum(["listing", "specifications"]);
 
 export const productResearchRefusal = z.enum([
   "no_exact_identifier",
+  "no_safe_search_terms",
   "already_attempted",
   "call_conflict",
   "no_cited_source",
@@ -946,6 +947,14 @@ export const productResearchRefusal = z.enum([
   "source_unverified",
   "stale_target",
 ]);
+
+const publicProductFact = z.object({
+  field: z.enum(["brand", "model"]),
+  value: z.string().trim().min(1).max(48),
+  sourceUrl: z.string(),
+  observedAt: z.iso.datetime(),
+  excerpt: z.string().trim().max(300),
+});
 
 export const productResearchResult = z.discriminatedUnion("status", [
   z.object({
@@ -955,6 +964,8 @@ export const productResearchResult = z.discriminatedUnion("status", [
     excerpt: z.string(),
     publisherHost: z.string(),
     productName: z.string(),
+    facts: z.array(publicProductFact).max(2).optional(),
+    conflictingFacts: z.array(publicProductFact).max(4).optional(),
     label: z
       .object({
         servingGrams: z.number().positive(),
@@ -974,6 +985,7 @@ export const productResearchResult = z.discriminatedUnion("status", [
         sourceUrl: z.string(),
         excerpt: z.string(),
         observedAt: z.iso.datetime(),
+        matchBasis: z.literal("product_terms").optional(),
       })
       .optional(),
     // Optional so older stored results still replay. Never retain rejected URLs or page text.

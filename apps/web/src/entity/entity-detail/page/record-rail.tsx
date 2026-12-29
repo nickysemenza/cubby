@@ -478,6 +478,11 @@ export function RecordMachineryDetails<E extends GenericDetailEntity>({
   return (
     <div className="grid min-w-0 gap-4 pt-2">
       <QualityTally />
+      {entity === "purchase" ? (
+        <p className="text-xs text-muted-foreground">
+          Scores the checks on this purchase record only.
+        </p>
+      ) : null}
       <QualityBreakdown />
       {diagnostics}
       <RecordProvenance entity={entity} record={record} />

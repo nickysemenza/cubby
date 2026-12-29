@@ -6,10 +6,16 @@ import {
 import { runStatus } from "@cubby/schemas/run-fields";
 import { ACTIVE_RUN_STATUSES } from "@cubby/schemas/values/client-constants";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
+import {
+  nextUnattendedProductResearch,
+  PRODUCT_RESEARCH_PREFIX,
+  recordProductResearchTurn,
+} from "~/domains/product/server/repo/unattended-product-research";
 import { createSenderProofCache } from "~/domains/purchase-money/server/repo/sender-vendors";
+import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
 import { householdDateTime, householdLocalDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
 import { advisoryXactLock } from "~/server/db/advisory-lock";
@@ -33,6 +39,7 @@ import {
 } from "../repo/order-mail";
 import { soleCharge } from "../repo/recorded-payments";
 import { receiptsToRead, repairableOrders } from "../repo/repair-admission";
+import { openRun } from "../repo/repair-admission";
 import {
   KEY_PREFIX,
   repairsKeepStopping,
@@ -53,6 +60,8 @@ type Start = NonNullable<Parameters<typeof startPurchaseRepairRun>[4]>;
 type Candidate = {
   target: Parameters<typeof startPurchaseRepairRun>[3];
   scheduled: NonNullable<Start["scheduled"]>;
+  productId?: Parameters<typeof nextUnattendedProductResearch>[2];
+  recent?: boolean;
 };
 
 type ReceiptCandidate = Candidate & { purchaseId: PurchaseId };
@@ -82,12 +91,58 @@ export async function admitPurchaseGap(
     if (await isSentByStore(mail)) sent.add(mail.digest);
     return sent.has(mail.digest);
   });
-  if (!candidate) return null;
-  return start(db, grant, candidate, async (tx) =>
-    (await closed(tx, grant))
-      ? null
-      : nextCandidate(tx, grant, now, ({ digest }) => sent.has(digest)),
+  if (candidate)
+    return start(db, grant, candidate, async (tx) =>
+      (await closed(tx, grant))
+        ? null
+        : nextCandidate(tx, grant, now, ({ digest }) => sent.has(digest)),
+    );
+  const research = await nextResearch(db, grant, now);
+  if (!research) return null;
+  return start(db, grant, research, (tx) =>
+    nextResearch(tx, grant, now, research.productId),
   );
+}
+
+async function nextResearch(
+  db: Database,
+  grant: ActiveGrant,
+  now: Date,
+  only?: Candidate["productId"],
+): Promise<Candidate | null> {
+  if (
+    nearQuietHours(now) ||
+    !(await unattendedEnabled(db, grant.member.ledgerPartyId)) ||
+    !(await findActivePurchaseAgentGrant(db, grant.member.userId))
+  )
+    return null;
+  const q = repositoryQueries(db);
+  if (
+    await q.$count(
+      run,
+      and(
+        sql`starts_with(${run.clientKey}, ${PRODUCT_RESEARCH_PREFIX})`,
+        notDeleted(run),
+        isNull(run.retiredAt),
+        or(openRun, gte(run.createdAt, new Date(now.getTime() - TURN_MS))),
+      ),
+    )
+  )
+    return null;
+  const target = await nextUnattendedProductResearch(db, grant.member, only);
+  if (!target || (await q.$count(run, eq(run.clientKey, target.clientKey))))
+    return null;
+  return {
+    productId: target.id,
+    recent: target.recent,
+    target: {
+      productShortcode: parseShortcodeFor("product", target.shortcode),
+      mode: "investigate",
+      publicResearch: true,
+      includedOnly: true,
+    },
+    scheduled: { clientKey: target.clientKey, researchGrantId: grant.grantId },
+  };
 }
 
 /**
@@ -151,7 +206,10 @@ async function start(
       await resolveGrantParty(db, by),
       candidate.target,
       {
-        ...("grantId" in by && { targetGrantId: by.grantId }),
+        ...("grantId" in by &&
+          !candidate.scheduled.researchGrantId && {
+            targetGrantId: by.grantId,
+          }),
         scheduled: candidate.scheduled,
         beforeWrite: async (tx) => {
           if ("grantId" in by) await fenceGrant(tx, by);
@@ -165,6 +223,13 @@ async function start(
             throw new RepairNotAdmitted();
           // Saved as it was verified here, not as it was first read.
           candidate.scheduled.admission = locked.scheduled.admission;
+          if (locked.recent !== undefined)
+            await recordProductResearchTurn(
+              tx,
+              by.member,
+              "public",
+              locked.recent,
+            );
         },
       },
     );
