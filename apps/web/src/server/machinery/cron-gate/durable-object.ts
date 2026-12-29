@@ -15,6 +15,10 @@ import type {
   CronGateSlotResult,
   CronGateStatus,
   CronGateTickResult,
+  SweepClaimInput,
+  SweepClaimResult,
+  SweepHold,
+  SweepSettlement,
 } from "./rpc";
 
 /**
@@ -78,6 +82,31 @@ export class CronGateDurableObject
 
   async activeSlotCount(pool: string, nowMs?: number): Promise<number> {
     return this.impl.activeSlotCount(pool, nowMs);
+  }
+
+  async claimSweep(
+    pool: string,
+    input: SweepClaimInput,
+  ): Promise<SweepClaimResult> {
+    return this.impl.claimSweep(pool, input);
+  }
+
+  async renewSweep(
+    pool: string,
+    token: string,
+    leaseMs: number,
+    nowMs?: number,
+  ): Promise<SweepHold> {
+    return this.impl.renewSweep(pool, token, leaseMs, nowMs);
+  }
+
+  async settleSweep(
+    pool: string,
+    token: string,
+    outcome: { done: boolean; leaseMs: number },
+    nowMs?: number,
+  ): Promise<SweepSettlement> {
+    return this.impl.settleSweep(pool, token, outcome, nowMs);
   }
 
   async recordJobOutcome(

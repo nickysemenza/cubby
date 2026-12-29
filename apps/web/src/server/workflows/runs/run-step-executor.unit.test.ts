@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  freesImportSlot,
   heldCoordinatorRetry,
   isIsolateMemoryLimitError,
 } from "./run-step-executor";
@@ -30,6 +31,22 @@ describe("isIsolateMemoryLimitError", () => {
     ])
       expect(isIsolateMemoryLimitError(error)).toBe(false);
   });
+});
+
+it("looks for ready mail only after a step that ended its Run's hold on a slot", () => {
+  expect(freesImportSlot({ status: "terminal", runStatus: "failed" })).toBe(
+    true,
+  );
+  expect(freesImportSlot({ status: "paused", stoppedRunning: true })).toBe(
+    true,
+  );
+  for (const outcome of [
+    { status: "continued", detail: "checkpoint" },
+    { status: "waiting", detail: "waiting" },
+    { status: "skipped", detail: "interrupted" },
+    { status: "paused", detail: "idle" },
+  ] as const)
+    expect(freesImportSlot(outcome)).toBe(false);
 });
 
 it("retries a browser handoff once before the ordinary lease recovery probe", () => {

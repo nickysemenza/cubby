@@ -46,6 +46,7 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
+  wakePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
 import type {
   DirectPageClaim,
@@ -59,6 +60,8 @@ const ORPHAN_HOSTED_RUN_LIMIT = 50;
 /** Same ten-minute cap as before, with half the idle gap between waves. */
 const MAIL_CAPACITY_BACKOFF_MS = 15_000;
 const MAX_MAIL_CAPACITY_WAITS = 40;
+/** When mail that found no free slot is looked at again without a settled Run. */
+const MAIL_CAPACITY_RETRY_SECONDS = 30 * 60;
 /** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
 const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
@@ -303,6 +306,10 @@ const discoveryCursor = z.object({
   fullVerification: z.boolean().default(false),
   /** A gated phase refused or left a candidate, so the next sweep retries it. */
   incomplete: z.boolean().default(false),
+  /** Run the newest-first mail pass alone, then stop. */
+  mailOnly: z.boolean().default(false),
+  /** Mail of any age may be ready, such as after a Mail import slot freed up. */
+  mailWanted: z.boolean().default(false),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
@@ -328,6 +335,8 @@ const startPhase = (
   watermarkAt: sweep?.watermarkAt ?? null,
   fullVerification: sweep?.fullVerification ?? false,
   incomplete: sweep?.incomplete ?? false,
+  mailOnly: false,
+  mailWanted: sweep?.mailWanted ?? false,
 });
 
 type SweepMetadata = Pick<
@@ -337,6 +346,7 @@ type SweepMetadata = Pick<
   | "watermarkAt"
   | "fullVerification"
   | "incomplete"
+  | "mailWanted"
 >;
 
 const gatedPhase = z.enum([
@@ -560,6 +570,46 @@ async function runConvergencePhase(
 }
 
 /**
+ * One page of a fresh mail wake: the newest-first pass alone, waiting a while
+ * for a free Mail import slot. Every other phase is left to a full sweep.
+ */
+async function admitFreshMail(
+  db: Database,
+  cursor: DiscoveryCursor,
+  claim: DirectPageClaim,
+): Promise<
+  Pick<DirectPageResult, "availableAt"> & {
+    next: DiscoveryCursor | null;
+    errors: readonly unknown[];
+  }
+> {
+  if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db)))
+    return { next: null, errors: [] };
+  const mail = await importPendingEmails(db, {
+    pending: cursor.pending,
+    newestOnly: true,
+    claim,
+  });
+  const { errors, pending } = mail;
+  if (pending.done) return { next: null, errors };
+  if (!mail.capacityReached)
+    return { next: { ...cursor, pending, capacityWaits: 0 }, errors };
+  if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS) {
+    await wakePurchaseDiscovery(
+      "mail_capacity_full",
+      "mail",
+      MAIL_CAPACITY_RETRY_SECONDS,
+    );
+    return { next: null, errors };
+  }
+  return {
+    next: { ...cursor, pending, capacityWaits: cursor.capacityWaits + 1 },
+    availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+    errors,
+  };
+}
+
+/**
  * Mail import admission first (newest `pending` Emails, then the unsettled
  * recheck sweep), then the domain convergence passes. Each pass advances over
  * its records even when a page is ineligible. The domain convergence passes
@@ -592,6 +642,7 @@ export async function discoverPurchases(
     watermarkAt: cursor.watermarkAt,
     fullVerification: cursor.fullVerification,
     incomplete: cursor.incomplete,
+    mailWanted: cursor.mailWanted,
   };
   const errors: unknown[] = [];
   const page = (
@@ -610,18 +661,35 @@ export async function discoverPurchases(
         }
       : {}),
   });
-  // The wake an Email sends while this chain runs is dropped, so each page
-  // admits what was stored since the last newest-first pass. Mail deferred for
-  // an order a live Run holds waits for the next sweep once the overlap ends.
+  if (cursor.mailOnly) {
+    const mail = await admitFreshMail(db, cursor, claim);
+    errors.push(...mail.errors);
+    return page(mail.next, mail.availableAt ?? undefined);
+  }
+  // Each page admits what was stored since the last newest-first pass, so
+  // fresh mail never waits for the walk to end. A wake asks about older mail
+  // too. Mail deferred for an order a live Run holds waits for the wake that
+  // Run's end sends.
   const admitStoredMail = async () => {
-    if (!sweep.mailPassAt || !gmailOAuthConfigured()) return;
-    const since = Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS;
+    if (!gmailOAuthConfigured()) {
+      sweep.mailWanted = false;
+      return;
+    }
+    if (!sweep.mailWanted && !sweep.mailPassAt) return;
+    const since =
+      sweep.mailWanted || !sweep.mailPassAt
+        ? undefined
+        : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
     try {
-      if (!(await hasEmailReadyForMailImport(db, new Date(since)))) return;
+      if (!(await hasEmailReadyForMailImport(db, since))) {
+        sweep.mailWanted = false;
+        return;
+      }
       const startedAt = new Date().toISOString();
       const mail = await importPendingEmails(db, { newestOnly: true, claim });
       errors.push(...mail.errors);
       // Without a free slot or enough time, a later page tries again.
+      sweep.mailWanted = !mail.pending.done;
       if (mail.pending.done) sweep.mailPassAt = startedAt;
     } catch (error) {
       // An extra pass never ends the sweep.
@@ -630,9 +698,14 @@ export async function discoverPurchases(
   };
   let pageSteps = 0;
   for (;;) {
+    await claim.renew();
     if (cursor.phase !== "pending_emails" && !cursor.phaseFirst) {
       await admitStoredMail();
-      cursor = { ...cursor, mailPassAt: sweep.mailPassAt };
+      cursor = {
+        ...cursor,
+        mailPassAt: sweep.mailPassAt,
+        mailWanted: sweep.mailWanted,
+      };
       if (Date.now() >= claim.deadline.getTime())
         return page({ ...cursor, phaseFirst: true });
     }
@@ -729,9 +802,14 @@ export async function discoverPurchases(
             now,
           );
         }
-        // Last, so only the slot's release can still drop a wake.
+        // Mail stored after this look sends its own wake, which the gate keeps.
+        sweep.mailWanted ||= cursor.deferredMail;
         await admitStoredMail();
-        return page(null);
+        return page(
+          sweep.mailWanted
+            ? { ...startPhase("pending_emails"), mailOnly: true }
+            : null,
+        );
       }
       default: {
         const unreachable: never = cursor.phase;

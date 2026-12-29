@@ -11,7 +11,10 @@ import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descript
 import { withWorkerInvocation } from "~/server/observability/isolate-activity";
 import { createLogger, withLogContext } from "~/server/observability/log";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import {
+  enqueueBackgroundJob,
+  enqueuePurchaseDiscovery,
+} from "~/server/worker/background-jobs";
 
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
@@ -93,6 +96,9 @@ async function runScheduledInvocation(
                   : undefined,
               );
             }
+            // The wake takes over what the lost walk owed, mail or full.
+            if (tickResult.lostDiscovery)
+              await enqueuePurchaseDiscovery("mail");
             // Refresh the projected <5 KB models.dev pricing snapshot out of
             // band on the hourly daytime cron so cold isolates read from
             // caches.default / CronGateDO instead of downloading 7 MB.

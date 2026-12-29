@@ -1373,6 +1373,7 @@ async function acquireEligible(
               [
                 {
                   kind: "maintenance.purchase-discovery",
+                  wake: "mail",
                   requestedAt: new Date().toISOString(),
                 },
               ],
