@@ -17,6 +17,13 @@ Start with what the household still needs to know. Several Emails can describe
 one Purchase. One Purchase can have a complete receipt, an unidentified Product
 and a payment that has yet to post.
 
+On the web and iPhone, compare the expense lines with the stated total.
+Even when they match, check payment and delivery separately. Each item
+shows its category decision and any missing Product details. Open the
+evidence trail to see when Cubby received the source and recorded the order.
+The Purchase checks cover the receipt. A missing barcode can still leave
+[Product research](product-identity-journey.md#research-after-an-import) open.
+
 ```mermaid
 flowchart TD
   Mail["Confirmation email"] -->|Order number| Match{"Same seller<br/>and order?"}
