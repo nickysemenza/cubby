@@ -17,22 +17,16 @@ import {
 } from "./run-service-rpc";
 
 /** Load the first page's executor modules while the coordinator starts. */
-export function prepareRepairServices(): Promise<void> {
-  return withWorkerInvocation(
-    "run-service.prepareRepair",
-    async () => {
-      memoryCheckpoint("service.prepare.start");
-      await Promise.all([
-        import("./agent-services"),
-        import("~/server/http/authenticate"),
-        import("~/server/mcp/private-repair-read").then(
-          ({ prepareRepairContextRead }) => prepareRepairContextRead(),
-        ),
-      ]);
-      memoryCheckpoint("service.prepare.ready");
-    },
-    { "cubby.workload": "rpc" },
-  );
+export async function prepareRepairServices(): Promise<void> {
+  memoryCheckpoint("service.prepare.start");
+  await Promise.all([
+    import("./agent-services"),
+    import("~/server/http/authenticate"),
+    import("~/server/mcp/private-repair-read").then(
+      ({ prepareRepairContextRead }) => prepareRepairContextRead(),
+    ),
+  ]);
+  memoryCheckpoint("service.prepare.ready");
 }
 
 /** How long the coordinator has to confirm its claim before a call is refused. */

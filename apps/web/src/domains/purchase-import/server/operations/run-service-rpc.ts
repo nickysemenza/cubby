@@ -4,6 +4,8 @@
 
 /** The `RunServices` methods that execute in `PurchaseRunServices`. */
 export const REMOTE_RUN_SERVICES = [
+  "authorize",
+  "loadScope",
   "readRepair",
   "writeRepair",
   "receiptWork",
@@ -49,7 +51,6 @@ export type RunServiceCaller = {
 };
 
 export interface RunServiceRpc {
-  prepareRepair(): Promise<void>;
   call(
     turn: RunServiceTurn,
     method: RemoteRunService,
