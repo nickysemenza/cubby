@@ -2617,6 +2617,7 @@ function evidencePoll(
   const pendingOnly = !resumeParcel && !discover && (authorized || draining);
   return {
     discover,
+    pendingOnly,
     body: {
       ...(authorized && { trackingOrigins }),
       evidence: {
@@ -2718,16 +2719,14 @@ export async function runAgentCommands(
           poll === "normal" &&
           (requestedGrant === grantId ||
             Date.now() - lastTrackingAt >= EVIDENCE_DISCOVERY_INTERVAL_MS);
-        const { discover, body } = evidencePoll(
+        const { discover, pendingOnly, body } = evidencePoll(
           origins,
           resumeParcel,
           discoveryDue,
           i > 0,
         );
         const researchCursor =
-          slot !== undefined &&
-          !resumeParcel &&
-          !("pendingOnly" in body.evidence)
+          slot !== undefined && !resumeParcel && !pendingOnly
             ? (await chrome.storage.local.get(researchCursorKey))[
                 researchCursorKey
               ]
@@ -2758,8 +2757,13 @@ export async function runAgentCommands(
               [researchCursorKey]: res.body.productResearchCursor,
             });
           const polledAt = Date.now();
-          // Early polls and responses that served a command leave discovery due.
-          if (discoveryDue && !selectedEvidence && !res.body.command) {
+          // Early polls, pending-only drains and command responses leave discovery due.
+          if (
+            discoveryDue &&
+            !selectedEvidence &&
+            !pendingOnly &&
+            !res.body.command
+          ) {
             await chrome.storage.local.set({
               [lastCommandPollKey(grantId)]: polledAt,
             });

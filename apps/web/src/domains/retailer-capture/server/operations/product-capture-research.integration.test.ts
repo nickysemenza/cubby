@@ -48,6 +48,7 @@ import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 import { signedInSince } from "../repo/browser-evidence";
 import { CAPTURE_PRODUCT_EVIDENCE } from "../repo/product-capture-target";
+import { KEY_PREFIX } from "../repo/repair-retry";
 import {
   ORIGIN,
   pageOf,
@@ -1239,6 +1240,49 @@ describe("Capture Product research from a member’s accepted order", () => {
       });
     },
   );
+
+  it("serves reserved order-only Capture after three browser purchase repairs", async () => {
+    const { grant, home, kettle, publicRun, itemOrder } = await setup(true);
+    await q().delete(runOperation).where(eq(runOperation.runId, publicRun.id));
+    await q().delete(run).where(eq(run.id, publicRun.id));
+    await q()
+      .update(product)
+      .set({ name: "Canvas Tote Printed With Jamie Example" })
+      .where(eq(product.id, kettle.id));
+    for (let index = 0; index < 4; index++)
+      await home.order(`SYN-PENDING-REPAIR-${index}`);
+    await home.payAll();
+
+    const { admitPurchaseGap } = captureDepsForDatabase(ctx.db);
+    const nextStart = async () => {
+      await admitPurchaseGap?.(grant, true);
+      const started = await q()
+        .select()
+        .from(run)
+        .where(and(eq(run.trigger, "scheduled"), eq(run.status, "running")));
+      expect(started).toHaveLength(1);
+      const [first] = started;
+      if (!first) throw new Error("Expected one admission");
+      return first;
+    };
+
+    for (let index = 0; index < 3; index++) {
+      const repair = await nextStart();
+      expect(repair.clientKey?.startsWith(KEY_PREFIX)).toBe(true);
+      await q()
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, repair.id));
+    }
+
+    const reserved = await nextStart();
+    expect(reserved.clientKey?.startsWith(KEY_PREFIX)).toBe(false);
+    expect(productCaptureInput.parse(reserved.input)).toMatchObject({
+      publicRunId: null,
+      productId: kettle.id,
+      binding: { purchaseId: itemOrder.id },
+    });
+  });
 
   it("checks the authorized order with a local GTIN and no public query or listing", async () => {
     const { grant, kettle, publicRun, home, itemOrder, next } =

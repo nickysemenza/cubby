@@ -237,15 +237,16 @@ async function start(
           candidate.scheduled.search = locked.scheduled.search;
           // Saved as it was verified here, not as it was first read.
           candidate.scheduled.admission = locked.scheduled.admission;
-          if (locked.recent !== undefined) {
+          if (locked.recent !== undefined)
             await recordProductResearchTurn(
               tx,
               by.member,
               "public",
               locked.recent,
             );
+          // Mailbox itemization doesn't compete for a browser discovery turn.
+          if ("grantId" in by)
             await recordProductResearchTurn(tx, by.member, "capture", true);
-          }
         },
       },
     );
