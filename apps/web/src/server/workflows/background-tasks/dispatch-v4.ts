@@ -8,6 +8,10 @@ import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
+  hasActiveJobTelemetry,
+  recordDatabaseJobOutcomes,
+} from "~/server/db/db-observability";
+import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
@@ -38,6 +42,7 @@ import {
   enqueueBackgroundJob,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
+import { observeDatabasePhase } from "~/server/worker/db-operation-metric";
 import type {
   DirectPageClaim,
   DirectPageResult,
@@ -808,10 +813,29 @@ async function runPurchaseDiscovery(
   try {
     const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
       if (cursor === null) {
-        await snapUnsettledForeignPurchasesFx(db);
-        await admitRetainedMailClassification(db, claim.fenced);
-        await admitReceipts(db);
-        if (await admitDailyQuestions(db))
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "fx_snap",
+          async (report) => {
+            const changed = await snapUnsettledForeignPurchasesFx(db);
+            report({ counts: { changed } });
+          },
+        );
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "retained_classification",
+          () => admitRetainedMailClassification(db, claim.fenced),
+        );
+        await observeDatabasePhase("purchase_discovery", "receipts", () =>
+          admitReceipts(db),
+        );
+        if (
+          await observeDatabasePhase(
+            "purchase_discovery",
+            "daily_questions",
+            () => admitDailyQuestions(db),
+          )
+        )
           await enqueueBackgroundJob({ version: 4, kind: "push_deliver" });
       }
       const page = await discoverPurchases(db, cursor, claim);
@@ -1385,14 +1409,25 @@ async function runBackgroundJobV4(
       return;
     case "taxonomy_refresh":
       return refreshTaxonomyPredictions(db, message);
-    case "field_fill":
-      await runFieldFillJob(db, {
+    case "field_fill": {
+      const outcomes = await runFieldFillJob(db, {
         entity: shortcodeEntitySchema.parse(message.entity),
         recordId: message.recordId,
         fields: message.fields,
         runId: message.runId,
       });
+      if (hasActiveJobTelemetry()) {
+        const counts = { written: 0, review: 0, kept: 0, skipped: 0 };
+        for (const { result } of outcomes) counts[result]++;
+        recordDatabaseJobOutcomes({
+          fieldFillWritten: counts.written,
+          fieldFillReview: counts.review,
+          fieldFillKept: counts.kept,
+          fieldFillSkipped: counts.skipped,
+        });
+      }
       return;
+    }
     case "record_analysis":
       await runRecordAnalysisJob(db, {
         entity: message.entity,

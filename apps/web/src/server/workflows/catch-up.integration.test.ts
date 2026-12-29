@@ -6,6 +6,7 @@ import {
 import { emailStatus } from "@cubby/schemas/mailbox-research";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
+import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
@@ -27,6 +28,7 @@ import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-m
 import * as browserEvidence from "~/domains/retailer-capture/server/repo/browser-evidence";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { withCfEnv } from "~/server/cf-env";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
@@ -45,6 +47,8 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
+import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
+import { withInvocationDbOperationMetric } from "~/server/worker/db-operation-metric";
 
 import { discoverPurchases } from "./catch-up";
 
@@ -135,21 +139,77 @@ describe("purchase discovery sweep", () => {
         );
     });
 
+  const claim = (budgetMs = 25_000) => ({
+    deadline: new Date(Date.now() + budgetMs),
+    signal: new AbortController().signal,
+    fence: async () => {},
+    renew: async () => true,
+    fenced: async <T>(work: (db: typeof ctx.db) => Promise<T>) => work(ctx.db),
+  });
+
   const sweep = async () => {
     let cursor: Parameters<typeof discoverPurchases>[1] = null;
     for (let pages = 0; pages < 50; pages += 1) {
-      const page = await discoverPurchases(ctx.db, cursor, {
-        deadline: new Date(Date.now() + 25_000),
-        signal: new AbortController().signal,
-        fence: async () => {},
-        renew: async () => true,
-        fenced: async (work) => work(ctx.db),
-      });
+      const page = await discoverPurchases(ctx.db, cursor, claim());
       if (page.done) return;
       cursor = page.cursor;
     }
     throw new Error("The sweep did not end.");
   };
+
+  const measureDiscovery = async (work: () => Promise<unknown>) => {
+    const writeDataPoint = vi.fn<AnalyticsEngineWriter["writeDataPoint"]>();
+    const env = fromPartial<Env>({ TELEMETRY: { writeDataPoint } });
+    await withInvocationDbOperationMetric(
+      env,
+      { route: "scheduled_job:purchase-discovery", workload: "queue" },
+      work,
+      "db_job",
+    );
+    const points = writeDataPoint.mock.calls.map(([point]) => point);
+    const job = points.find((point) => point?.indexes?.[0] === "db_job");
+    const phases = points.filter((point) => point?.indexes?.[0] === "db_phase");
+    expect(new Set(phases.map((phase) => phase?.blobs?.[1])).size).toBe(
+      phases.length,
+    );
+    return {
+      job,
+      phases,
+      phase: (name: string) =>
+        phases.find((point) => point?.blobs?.[1] === name),
+    };
+  };
+
+  it("attributes the stored-mail readiness read separately and records a budget deferral without a page", async () => {
+    const env = fromPartial<Env>({
+      GOOGLE_CLIENT_ID: "synthetic-google-id",
+      GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+    });
+    const { job, phases, phase } = await withCfEnv(env, () =>
+      measureDiscovery(async () => {
+        const page = await discoverPurchases(
+          ctx.db,
+          { phase: "photo_duplicates", mailWanted: true },
+          claim(8_000),
+        );
+        expect(page).toMatchObject({
+          done: false,
+          cursor: { phase: "finance_duplicates" },
+        });
+      }),
+    );
+    const mail = phase("admit_stored_mail");
+    expect(mail?.blobs?.[2]).toBe("skipped");
+    expect(mail?.doubles?.[1]).toBe(1);
+    expect(mail?.doubles?.[13]).toBe(0);
+    const finance = phase("finance_duplicates");
+    expect(finance?.blobs?.[2]).toBe("deferred");
+    expect(finance?.doubles?.[1]).toBe(0);
+    expect(finance?.doubles?.[13]).toBe(0);
+    expect(job?.doubles?.[1]).toBe(
+      phases.reduce((sum, point) => sum + (point?.doubles?.[1] ?? 0), 0),
+    );
+  });
 
   const parcel = async (tracking: string, purchaseId: string | null) => {
     const { shipmentIds } = await recordShipmentEvidence(
@@ -525,7 +585,17 @@ describe("purchase discovery sweep", () => {
         const before = await startAfterSweep(full);
         // The first page refuses eight and the second books the rest, which
         // must not clear what the first one still owes.
-        await sweep();
+        const first = await measureDiscovery(sweep);
+        const refund = first.phase("refunds");
+        expect(refund?.blobs?.[2]).toBe("deferred");
+        expect(refund?.doubles?.slice(9)).toEqual([0, 2, 0, 8, 2, 0]);
+        expect(refund?.doubles?.[1]).toBeGreaterThan(0);
+        const counted = first.phases.reduce(
+          (sum, point) => sum + (point?.doubles?.[1] ?? 0),
+          0,
+        );
+        // A start read, a final read and a write account for the watermark.
+        expect(first.job?.doubles?.[1]).toBe(counted + 3);
         expect(phases.refunds.mock.calls.length).toBeGreaterThan(1);
         expect(await booked()).toBe(2);
         const held = await watermark();
@@ -542,8 +612,9 @@ describe("purchase discovery sweep", () => {
         // No table changed since, and it is refused again.
         await age();
         vi.clearAllMocks();
-        await sweep();
+        const retry = await measureDiscovery(sweep);
         expect(ran()).toEqual(["photo", "finance", "refunds"]);
+        expect(retry.phase("refunds")?.doubles?.[14]).toBe(1);
         expect(await watermark()).toMatchObject({ retry: ["refunds"] });
 
         refused.clear();
@@ -557,8 +628,14 @@ describe("purchase discovery sweep", () => {
         // Nothing is left to retry, so an idle sweep skips both credit phases.
         await age();
         vi.clearAllMocks();
-        await sweep();
+        const idle = await measureDiscovery(sweep);
         expect(ran()).toEqual(["photo", "finance"]);
+        for (const name of ["p2p_reimbursements", "refunds"]) {
+          const skipped = idle.phase(name);
+          expect(skipped?.blobs?.[2]).toBe("skipped");
+          expect(skipped?.doubles?.[1]).toBe(1);
+          expect(skipped?.doubles?.[13]).toBe(0);
+        }
         expect(await watermark()).toMatchObject({
           incomplete: false,
           retry: [],

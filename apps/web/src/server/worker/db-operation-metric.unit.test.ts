@@ -1,6 +1,8 @@
 import { fromPartial } from "@total-typescript/shoehorn";
 import { expect, it, vi } from "vite-plus/test";
 
+import type { FieldFillOutcome } from "~/server/ai/fields/fill-job";
+import { db } from "~/server/db";
 import {
   createDatabase,
   type DatabaseClient,
@@ -19,11 +21,25 @@ import {
 } from "~/server/db/helpers/core";
 import { publishQualitySnapshots } from "~/server/generic/data-quality/repo/stored";
 import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 
 import {
   observeDatabasePhase,
   withInvocationDbOperationMetric,
 } from "./db-operation-metric";
+
+// oxlint-disable-next-line vitest/no-restricted-vi-methods -- exercise dispatch without a field answer provider or database.
+vi.mock("~/server/ai/fields/fill-job", () => ({
+  runFieldFillJob: async (): Promise<FieldFillOutcome[]> =>
+    (["review", "written", "kept", "written", "skipped"] as const).map(
+      (result) => ({
+        result,
+        field: "private-field",
+        inputHash: "private-answer",
+        reason: "private-reason",
+      }),
+    ),
+}));
 
 const labels = { route: "synthetic", workload: "queue" };
 const id = "11111111-1111-4111-8111-111111111111";
@@ -244,4 +260,31 @@ it("flushes publication counters only after successful transaction boundaries", 
   expect(points().map((point) => point?.doubles?.slice(10))).toEqual([
     [2, 1, 3, 4, 1, 1],
   ]);
+});
+
+it("reports only outcome counts from the field fill dispatcher", async () => {
+  const { env, points } = telemetry();
+  await withInvocationDbOperationMetric(
+    env,
+    { route: "field_fill", workload: "queue" },
+    () =>
+      executeBackgroundJobV4(db, {
+        version: 4,
+        kind: "field_fill",
+        entity: "product",
+        recordId: id,
+        fields: ["private-field"],
+      }),
+    "db_job",
+  );
+
+  expect(points()).toHaveLength(1);
+  expect(points()[0]?.blobs).toEqual([
+    "field_fill",
+    "queue",
+    "ok",
+    "",
+    "abc1234",
+  ]);
+  expect(points()[0]?.doubles?.slice(10)).toEqual([2, 1, 1, 1, 0, 0]);
 });

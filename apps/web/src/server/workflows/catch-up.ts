@@ -36,6 +36,7 @@ import {
   isCloudflareRuntime,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import type { DatabasePhase } from "~/server/db/db-observability";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -47,6 +48,7 @@ import {
   hostedRunStepPurposeSchema,
   enqueuePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
+import { observeDatabasePhase } from "~/server/worker/db-operation-metric";
 import type {
   DirectPageClaim,
   DirectPageResult,
@@ -272,7 +274,7 @@ const discoveryPhase = z.enum([
   "p2p_reimbursements",
   "refunds",
   "browser_evidence",
-]);
+] satisfies Exclude<DatabasePhase, "control">[]);
 
 /**
  * `phase` names the running pass, `after` is that pass's record cursor, and
@@ -369,202 +371,196 @@ async function runConvergencePhase(
   claim: DirectPageClaim,
   pageSteps: number,
 ): Promise<StepOutcome> {
-  const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
-    shipments: "shipment_deliveries",
-    shipment_deliveries: "shop_orders",
-    shop_orders: "shipment_emails",
-    shipment_emails: "photo_proposals",
-    photo_proposals: "photo_duplicates",
-    photo_duplicates: "finance_duplicates",
-    finance_duplicates: "p2p_reimbursements",
-    p2p_reimbursements: "refunds",
-    refunds: "browser_evidence",
-  };
-  const nextPhase = nextPhaseMap[phase];
-  const gated = gatedPhase.safeParse(phase);
-  if (
-    gated.success &&
-    cursor.financeAfter === null &&
-    cursor.watermarkAt !== null &&
-    !sweep.retry.includes(gated.data)
-  ) {
-    const since = new Date(
-      Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
-    );
-    if (!(await hasGatedPhaseActivitySince(db, since))) {
-      return {
-        kind: "continue",
-        next: startPhase(nextPhase, cursor.deferredMail, sweep),
-      };
-    }
-  }
-
-  switch (phase) {
-    case "shipments": {
-      const page = await convergeShipmentsPage(
-        db,
-        cursor.after ? parseEntityId("shipment", cursor.after) : null,
+  return observeDatabasePhase("purchase_discovery", phase, async (report) => {
+    const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
+      shipments: "shipment_deliveries",
+      shipment_deliveries: "shop_orders",
+      shop_orders: "shipment_emails",
+      shipment_emails: "photo_proposals",
+      photo_proposals: "photo_duplicates",
+      photo_duplicates: "finance_duplicates",
+      finance_duplicates: "p2p_reimbursements",
+      p2p_reimbursements: "refunds",
+      refunds: "browser_evidence",
+    };
+    const nextPhase = nextPhaseMap[phase];
+    const gated = gatedPhase.safeParse(phase);
+    if (
+      gated.success &&
+      cursor.financeAfter === null &&
+      cursor.watermarkAt !== null &&
+      !sweep.retry.includes(gated.data)
+    ) {
+      const since = new Date(
+        Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
       );
-      const linked = cursor.shipmentLinked || page.linked;
-      const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
-      // A package can resolve only through a sibling linked after its turn, and
-      // a delivery must not settle on that sibling first: walk again.
-      return page.after || (linked && walks < MAX_SHIPMENT_LINK_WALKS)
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipments", cursor.deferredMail, sweep),
-              after: page.after,
-              shipmentLinked: page.after ? linked : false,
-              shipmentWalks: walks,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shipment_deliveries": {
-      const after = await convergeShipmentDeliveriesPage(
-        db,
-        cursor.after ? parseEntityId("shipment", cursor.after) : null,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipment_deliveries", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shop_orders": {
-      const after = await relinkUnlinkedShopOrdersPage(
-        db,
-        cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
-        claim,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shop_orders", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shipment_emails": {
-      const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
-        db,
-        cursor.after ? parseEntityId("email", cursor.after) : null,
-        { trackingRefsOnly: !sweep.fullVerification },
-      );
-      if (page.emailIds.length > 0) {
-        await reconcileEmails(db, page.emailIds);
-      }
-      const after = page.nextAfter;
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipment_emails", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "photo_proposals": {
-      const after = await convergeOpenPhotoProposalsPage(
-        db,
-        cursor.after ? parseEntityId("run", cursor.after) : null,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("photo_proposals", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "photo_duplicates": {
-      const converged = await convergePhotoPurchaseDuplicatesPage(db);
-      const more =
-        (converged.merged > 0 || converged.questionsOpened > 0) &&
-        converged.remaining > 0;
-      if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
-        sweep.incomplete = true;
-      return more
-        ? {
-            kind: "return",
-            next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "finance_duplicates":
-    case "p2p_reimbursements":
-    case "refunds": {
-      if (
-        pageSteps > 0 &&
-        claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
-      ) {
+      if (!(await hasGatedPhaseActivitySince(db, since))) {
+        report({ outcome: "skipped" });
         return {
-          kind: "return",
-          next: cursor,
+          kind: "continue",
+          next: startPhase(nextPhase, cursor.deferredMail, sweep),
         };
       }
-      if (cursor.financeAfter === null)
-        sweep.retry = sweep.retry.filter((owed) => owed !== phase);
-      const options = { claim, after: cursor.financeAfter };
-      const converged =
-        phase === "finance_duplicates"
-          ? await convergeFinanceDuplicatesPage(db, options)
-          : phase === "p2p_reimbursements"
-            ? await convergeP2pReimbursementsPage(db, options)
-            : await convergeRefundsPage(db, options);
-      if (
-        converged.skipped > 0 ||
-        ("questionsLeft" in converged && converged.questionsLeft)
-      ) {
-        sweep.incomplete = true;
-        if (gated.success && !sweep.retry.includes(gated.data))
-          sweep.retry = [...sweep.retry, gated.data];
-      }
-      const { next } = converged;
-      return next
+    }
+
+    if (
+      (phase === "finance_duplicates" || gated.success) &&
+      pageSteps > 0 &&
+      claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+    ) {
+      report({ outcome: "deferred" });
+      return { kind: "return", next: cursor };
+    }
+    report({ counts: { pages: 1 } });
+    const continueAfter = (after: string | null): StepOutcome =>
+      after
         ? {
             kind: "return",
-            next: {
-              ...cursor,
-              financeAfter: next,
-              incomplete: sweep.incomplete,
-              retry: sweep.retry,
-            },
+            next: { ...startPhase(phase, cursor.deferredMail, sweep), after },
           }
         : {
             kind: "continue",
             next: startPhase(nextPhase, cursor.deferredMail, sweep),
           };
+    switch (phase) {
+      case "shipments": {
+        const page = await convergeShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+        );
+        const linked = cursor.shipmentLinked || page.linked;
+        const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
+        // A package can resolve only through a sibling linked after its turn, and
+        // a delivery must not settle on that sibling first: walk again.
+        return page.after || (linked && walks < MAX_SHIPMENT_LINK_WALKS)
+          ? {
+              kind: "return",
+              next: {
+                ...startPhase("shipments", cursor.deferredMail, sweep),
+                after: page.after,
+                shipmentLinked: page.after ? linked : false,
+                shipmentWalks: walks,
+              },
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+      case "shipment_deliveries": {
+        const after = await convergeShipmentDeliveriesPage(
+          db,
+          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+        );
+        return continueAfter(after);
+      }
+      case "shop_orders": {
+        const after = await relinkUnlinkedShopOrdersPage(
+          db,
+          cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
+          claim,
+        );
+        return continueAfter(after);
+      }
+      case "shipment_emails": {
+        const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("email", cursor.after) : null,
+          { trackingRefsOnly: !sweep.fullVerification },
+        );
+        report({ counts: { candidates: page.emailIds.length } });
+        if (page.emailIds.length > 0) {
+          await reconcileEmails(db, page.emailIds);
+        }
+        return continueAfter(page.nextAfter);
+      }
+      case "photo_proposals": {
+        const after = await convergeOpenPhotoProposalsPage(
+          db,
+          cursor.after ? parseEntityId("run", cursor.after) : null,
+        );
+        return continueAfter(after);
+      }
+      case "photo_duplicates": {
+        const converged = await convergePhotoPurchaseDuplicatesPage(db);
+        const more =
+          (converged.merged > 0 || converged.questionsOpened > 0) &&
+          converged.remaining > 0;
+        report({
+          counts: {
+            candidates: converged.scanned,
+            changed: converged.merged + converged.questionsOpened,
+            skipped: converged.skippedBlocked + converged.skippedDistinct,
+          },
+        });
+        if (
+          converged.skippedBlocked > 0 ||
+          (converged.remaining > 0 && !more)
+        ) {
+          report({ outcome: "deferred" });
+          sweep.incomplete = true;
+        }
+        return more
+          ? {
+              kind: "return",
+              next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+      case "finance_duplicates":
+      case "p2p_reimbursements":
+      case "refunds": {
+        if (cursor.financeAfter === null) {
+          if (gated.success && sweep.retry.includes(gated.data))
+            report({ counts: { retries: 1 } });
+          sweep.retry = sweep.retry.filter((owed) => owed !== phase);
+        }
+        const options = { claim, after: cursor.financeAfter };
+        const converged =
+          phase === "finance_duplicates"
+            ? await convergeFinanceDuplicatesPage(db, options)
+            : phase === "p2p_reimbursements"
+              ? await convergeP2pReimbursementsPage(db, options)
+              : await convergeRefundsPage(db, options);
+        report({
+          counts: {
+            changed:
+              "booked" in converged
+                ? converged.booked
+                : converged.merged + converged.questionsOpened,
+            skipped: converged.skipped,
+          },
+        });
+        if (
+          converged.skipped > 0 ||
+          ("questionsLeft" in converged && converged.questionsLeft)
+        ) {
+          report({ outcome: "deferred" });
+          sweep.incomplete = true;
+          if (gated.success && !sweep.retry.includes(gated.data))
+            sweep.retry = [...sweep.retry, gated.data];
+        }
+        const { next } = converged;
+        return next
+          ? {
+              kind: "return",
+              next: {
+                ...cursor,
+                financeAfter: next,
+                incomplete: sweep.incomplete,
+                retry: sweep.retry,
+              },
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
     }
-  }
+  });
 }
 
 /**
@@ -593,13 +589,29 @@ async function admitFreshMail(
     errors: readonly unknown[];
   }
 > {
-  if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db)))
-    return { next: null, errors: [] };
-  const mail = await importPendingEmails(db, {
-    pending: cursor.pending,
-    newestOnly: true,
-    claim,
-  });
+  const mail = await observeDatabasePhase(
+    "purchase_discovery",
+    "pending_emails",
+    async (report) => {
+      if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db))) {
+        report({ outcome: "skipped" });
+        return null;
+      }
+      report({
+        counts: { pages: 1, retries: cursor.capacityWaits > 0 ? 1 : 0 },
+      });
+      const mail = await importPendingEmails(db, {
+        pending: cursor.pending,
+        newestOnly: true,
+        claim,
+      });
+      if (mail.errors.length) report({ outcome: "error" });
+      else if (!mail.pending.done)
+        report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
+      return mail;
+    },
+  );
+  if (!mail) return { next: null, errors: [] };
   const { errors, pending } = mail;
   if (pending.done) return { next: null, errors };
   if (!mail.capacityReached)
@@ -685,32 +697,47 @@ export async function discoverPurchases(
   // fresh mail never waits for the walk to end. A wake asks about older mail
   // too. Mail deferred for an order a live Run holds waits for the wake that
   // Run's end sends.
-  const admitStoredMail = async () => {
-    if (!gmailOAuthConfigured()) {
-      sweep.mailWanted = false;
-      return;
-    }
-    if (!sweep.mailWanted && !sweep.mailPassAt) return;
-    const since =
-      sweep.mailWanted || !sweep.mailPassAt
-        ? undefined
-        : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
-    try {
-      if (!(await hasEmailReadyForMailImport(db, since))) {
-        sweep.mailWanted = false;
-        return;
-      }
-      const startedAt = new Date().toISOString();
-      const mail = await importPendingEmails(db, { newestOnly: true, claim });
-      errors.push(...mail.errors);
-      // Without a free slot or enough time, a later page tries again.
-      sweep.mailWanted = !mail.pending.done;
-      if (mail.pending.done) sweep.mailPassAt = startedAt;
-    } catch (error) {
-      // An extra pass never ends the sweep.
-      errors.push(error);
-    }
-  };
+  const admitStoredMail = () =>
+    observeDatabasePhase(
+      "purchase_discovery",
+      "admit_stored_mail",
+      async (report) => {
+        if (!gmailOAuthConfigured()) {
+          sweep.mailWanted = false;
+          report({ outcome: "skipped" });
+          return;
+        }
+        if (!sweep.mailWanted && !sweep.mailPassAt) return;
+        const since =
+          sweep.mailWanted || !sweep.mailPassAt
+            ? undefined
+            : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
+        try {
+          if (!(await hasEmailReadyForMailImport(db, since))) {
+            sweep.mailWanted = false;
+            report({ outcome: "skipped" });
+            return;
+          }
+          const startedAt = new Date().toISOString();
+          report({ counts: { pages: 1 } });
+          const mail = await importPendingEmails(db, {
+            newestOnly: true,
+            claim,
+          });
+          errors.push(...mail.errors);
+          if (mail.errors.length) report({ outcome: "error" });
+          else if (!mail.pending.done)
+            report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
+          // Without a free slot or enough time, a later page tries again.
+          sweep.mailWanted = !mail.pending.done;
+          if (mail.pending.done) sweep.mailPassAt = startedAt;
+        } catch (error) {
+          // An extra pass never ends the sweep.
+          errors.push(error);
+          report({ outcome: "error" });
+        }
+      },
+    );
   let pageSteps = 0;
   for (;;) {
     await claim.renew();
@@ -728,18 +755,41 @@ export async function discoverPurchases(
     switch (cursor.phase) {
       case "pending_emails":
       case "unsettled_emails": {
-        if (!gmailOAuthConfigured()) {
+        const mail = await observeDatabasePhase(
+          "purchase_discovery",
+          cursor.phase,
+          async (report) => {
+            if (!gmailOAuthConfigured()) {
+              report({ outcome: "skipped" });
+              return null;
+            }
+            report({
+              counts: {
+                pages: 1,
+                retries: cursor.capacityWaits > 0 || cursor.retained ? 1 : 0,
+              },
+            });
+            // A page draining pending mail can also start the retained scan.
+            // Keep the combined repository call under its entry phase.
+            const mail = await importPendingEmails(db, {
+              pending: cursor.pending,
+              after: cursor.emailAfter,
+              resume: cursor.retained,
+              learnSenders: true,
+              claim,
+            });
+            if (mail.errors.length) report({ outcome: "error" });
+            else if (mail.capacityReached) report({ outcome: "waiting" });
+            else if (mail.resume || !mail.pending.done)
+              report({ outcome: "deferred" });
+            return mail;
+          },
+        );
+        if (!mail) {
           log.info("Gmail discovery skipped: Google OAuth is not configured");
           cursor = startPhase("shipments", false, sweep);
           break;
         }
-        const mail = await importPendingEmails(db, {
-          pending: cursor.pending,
-          after: cursor.emailAfter,
-          resume: cursor.retained,
-          learnSenders: true,
-          claim,
-        });
         errors.push(...mail.errors);
         const mailCursor: DiscoveryCursor = {
           ...startPhase(
@@ -792,7 +842,14 @@ export async function discoverPurchases(
         break;
       }
       case "browser_evidence": {
-        await expireBrowserEvidenceApprovals(db);
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "browser_evidence",
+          async (report) => {
+            report({ counts: { pages: 1 } });
+            await expireBrowserEvidenceApprovals(db);
+          },
+        );
         // The recheck stopped for want of a slot. It also covers mail tried
         // before, which no fresh mail wake looks at.
         if (cursor.deferredMail && gmailOAuthConfigured())

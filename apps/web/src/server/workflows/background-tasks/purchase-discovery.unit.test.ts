@@ -10,9 +10,11 @@ import {
 } from "vite-plus/test";
 
 import { quietHoursEnd } from "~/lib/household-date";
+import { beginDatabaseQuery } from "~/server/db/db-observability";
 import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
 import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import type { CronGateRpc } from "~/server/machinery/cron-gate/rpc";
+import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
 import {
   DISCOVERY_REPAIR_DELAY_SECONDS,
   type BackgroundJobMessage,
@@ -23,8 +25,17 @@ import type {
   DirectPageResult,
 } from "~/server/workflows/background-tasks/direct-page";
 
-const { admitStart, discoverPurchases } = vi.hoisted(() => ({
-  admitStart: vi.fn(async () => {}),
+const {
+  admitStart,
+  admitRetained,
+  admitReceipts,
+  admitDaily,
+  discoverPurchases,
+} = vi.hoisted(() => ({
+  admitStart: vi.fn(async () => 0),
+  admitRetained: vi.fn(async () => {}),
+  admitReceipts: vi.fn(async () => {}),
+  admitDaily: vi.fn(async () => false),
   discoverPurchases:
     vi.fn<
       (
@@ -41,16 +52,16 @@ vi.mock("~/domains/fx/server/repo/fx-snap", () => ({
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock(
   "~/domains/purchase-import/server/service/gmail/retained-classification-admission",
-  () => ({ admitRetainedMailClassification: vi.fn(async () => {}) }),
+  () => ({ admitRetainedMailClassification: admitRetained }),
 );
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock(
   "~/domains/retailer-capture/server/operations/admit-purchase-gap",
-  () => ({ admitReceipts: vi.fn(async () => {}) }),
+  () => ({ admitReceipts }),
 );
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- a walk's first admissions need a database.
 vi.mock("~/server/generic/push/repo/admission", () => ({
-  admitDailyQuestions: vi.fn(async () => false),
+  admitDailyQuestions: admitDaily,
 }));
 // oxlint-disable-next-line vitest/no-restricted-vi-methods -- scripted pages count duplicate and overlapping work.
 vi.mock("~/server/workflows/catch-up", () => ({ discoverPurchases }));
@@ -90,7 +101,13 @@ type Delivery = {
  * The real queue handler, dispatcher and gate SQL over a simulated queue:
  * at-least-once delivery and four attempts.
  */
-function simulate(options: { firstPageMs?: number; pages?: number } = {}) {
+function simulate(
+  options: {
+    firstPageMs?: number;
+    pages?: number;
+    telemetry?: AnalyticsEngineWriter;
+  } = {},
+) {
   const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
   const walks: number[][] = [];
   const mailPasses: number[] = [];
@@ -118,6 +135,7 @@ function simulate(options: { firstPageMs?: number; pages?: number } = {}) {
     const ms = firstPageMs;
     firstPageMs = PAGE_MS;
     await work(ms);
+    return 0;
   });
   discoverPurchases.mockImplementation(async (_db, raw, claim) => {
     const cursor = (raw ?? {}) as {
@@ -165,6 +183,7 @@ function simulate(options: { firstPageMs?: number; pages?: number } = {}) {
     };
     const env = fromPartial<Env>({
       CF_VERSION_METADATA: { id: "synthetic" },
+      TELEMETRY: options.telemetry,
       HYPERDRIVE_BACKGROUND: { connectionString: "postgres://synthetic" },
       CRON_GATE: {
         idFromName: () => fromPartial({}),
@@ -281,6 +300,45 @@ afterEach(() => {
 });
 
 describe("purchase discovery ownership", () => {
+  it("attributes the initial admissions to distinct phases of the queue job", async () => {
+    const writeDataPoint = vi.fn<AnalyticsEngineWriter["writeDataPoint"]>();
+    const sim = simulate({ pages: 1, telemetry: { writeDataPoint } });
+    const query = async () => beginDatabaseQuery(0, 0, "SELECT 'synthetic'")(1);
+    admitStart.mockImplementationOnce(async () => {
+      await query();
+      return 2;
+    });
+    admitRetained.mockImplementationOnce(query);
+    admitReceipts.mockImplementationOnce(query);
+    admitDaily.mockImplementationOnce(async () => {
+      await query();
+      return false;
+    });
+
+    sim.send(START());
+    await sim.minutes(1);
+
+    const points = writeDataPoint.mock.calls.map(([point]) => point);
+    expect(
+      points
+        .filter((point) => point?.indexes?.[0] === "db_phase")
+        .map((point) => [
+          point?.blobs?.[1],
+          point?.doubles?.[1],
+          point?.doubles?.[10],
+        ]),
+    ).toEqual([
+      ["fx_snap", 1, 2],
+      ["retained_classification", 1, 0],
+      ["receipts", 1, 0],
+      ["daily_questions", 1, 0],
+    ]);
+    expect(
+      points.find((point) => point?.indexes?.[0] === "db_job")?.doubles?.[1],
+    ).toBe(4);
+    await sim.idle();
+  });
+
   it("keeps one walk through a first page of 127s when mail arrives at 92s", async () => {
     const sim = simulate({ firstPageMs: 127_000 });
     sim.send(START());
