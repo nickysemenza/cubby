@@ -1,7 +1,6 @@
 import type { RunId } from "@cubby/schemas/identifiers";
 import { and, eq, inArray, or } from "drizzle-orm";
 
-import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
 import type { DrizzleTransaction } from "~/server/db";
 import { runAfterCommit, getDb } from "~/server/db/helpers/core";
 import { email } from "~/server/db/schema";
@@ -31,6 +30,10 @@ export async function reconcileReleasedMail(
         ),
       )
       .orderBy(email.id);
+    if (!stale.length) return;
+    const { reconcileEmail } =
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- every Run's host loads this file, and only a Mail release reconciles.
+      await import("~/domains/email/server/repo/reconcile-email");
     for (const row of stale) await reconcileEmail(db, row.id);
   });
 }

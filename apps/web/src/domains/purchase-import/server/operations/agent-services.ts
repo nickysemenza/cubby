@@ -79,13 +79,7 @@ import { purchaseAgentToolCatalog } from "~/server/mcp/agent-tool-catalog";
 import { startOrResumeRunActor } from "~/server/workflows/runs/lifecycle";
 import { forwardMemberRunStep } from "~/server/workflows/runs/member-run-step";
 
-import { recordMailAttempt } from "../repo/mail-attempts";
 import { assertMailRunMembership } from "../repo/mail-run-membership";
-import {
-  loadReceiptRepairHandoff,
-  matchesReceiptRepairRef,
-  receiptRepairRefused,
-} from "../repo/receipt-repair-handoff";
 import {
   assertRetirableLegacySession,
   coordinatorRetired,
@@ -800,14 +794,26 @@ export function runServicesFor(
       );
     },
 
-    mailAttempt: (input) => {
+    // Both load their Mail modules before the dispatch fence, so a slow load
+    // leaves no gap between the fence and the work it admits.
+    mailAttempt: async (input) => {
       const parsed = mailAttemptInput.parse(input);
+      const { recordMailAttempt } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- load Mail attempt handling only when recording one.
+        await import("../repo/mail-attempts");
       return withAgentDatabase(async (db) =>
         recordMailAttempt(db, runId, parsed),
       );
     },
-    claimNextWork: (input) => {
+    claimNextWork: async (input) => {
       const ref = purchaseAgentOperationRef.parse(input);
+      const {
+        loadReceiptRepairHandoff,
+        matchesReceiptRepairRef,
+        receiptRepairRefused,
+      } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- a repair Run's first turn claims no work, so its host need not load the receipt handoff.
+        await import("../repo/receipt-repair-handoff");
       return withAgentDatabase(async (db, service, operation, scope) => {
         const result = await operation.executeLeasedOperation(
           db,

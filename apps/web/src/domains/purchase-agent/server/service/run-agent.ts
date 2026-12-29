@@ -1657,8 +1657,18 @@ export class PurchaseImportRunAgent
       // A new coordinator starts only for a member who still authorizes the
       // agent; the host pauses the Run for authorization otherwise.
       await this.services().authorize();
+      this.agentEnv.memoryCheckpoint?.(
+        "agent.dispatch.authorized",
+        {},
+        identity.runId,
+      );
       if (identity.purpose === "purchase_repair") {
         const scope = await this.services().loadScope();
+        this.agentEnv.memoryCheckpoint?.(
+          "agent.dispatch.scope",
+          {},
+          identity.runId,
+        );
         if (scope.includedOnly) this.writeState(STATE_KEYS.includedOnly, "1");
         if (scope.unattended) this.writeState(STATE_KEYS.unattended, "1");
         if (scope.savedPage) this.writeState(STATE_KEYS.savedPage, "1");
@@ -1675,6 +1685,12 @@ export class PurchaseImportRunAgent
       this.writeState(STATE_KEYS.identity, JSON.stringify(identity));
     }
     await this.ensureRunReady(identity);
+    if (!stored)
+      this.agentEnv.memoryCheckpoint?.(
+        "agent.dispatch.run_ready",
+        {},
+        identity.runId,
+      );
     // Record a new event, and its submission as the newest, before pi
     // persists it: a submission that persists but fails to return is then
     // still the newest when the queue redelivers it, and gets its watcher. A

@@ -103,6 +103,7 @@ import { repairProductSources } from "~/domains/retailer-capture/server/repo/pro
 import { readUndoableWrites } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { recordRepairWrite } from "~/domains/retailer-capture/server/repo/repair-writes";
 import { findActivePurchaseAgentGrant } from "~/domains/run/server/repo/agent-auth";
+import { executeLeasedOperation } from "~/domains/run/server/repo/operation";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
@@ -10987,6 +10988,56 @@ ending with 4242`.replaceAll("\n", "\r\n"),
       claim.mockRestore();
     }
   }, 60_000);
+
+  it("rechecks the receipt handoff before replaying a retained Email claim", async () => {
+    const { party, env } = await services();
+    const owned = await startAgentRunFixture(ctx.db, {
+      ledgerPartyId: party.id,
+    });
+    const ref = { operationId: "synthetic-retained-claim" };
+    const retained = {
+      kind: "email",
+      email: {
+        mailboxId: "synthetic-mailbox",
+        messageId: "synthetic-receipt",
+        checksum: "0".repeat(64),
+      },
+    };
+    await executeLeasedOperation(
+      ctx.db,
+      {
+        runId: owned.id,
+        ...ref,
+        kind: "claim_next_work",
+        payload: { runId: owned.id, ...ref },
+      },
+      async () => retained,
+    );
+    const host = runServicesFor(env, testExecutionCtx, owned.id);
+    expect(await host.claimNextWork(ref)).toEqual(retained);
+    await getDb(ctx.db)
+      .update(run)
+      .set({
+        input: {
+          kind: "mail_research",
+          sources: [
+            {
+              orderMailId: crypto.randomUUID(),
+              checksum: retained.email.checksum,
+            },
+          ],
+          receiptRepair: {
+            generation: crypto.randomUUID(),
+            grantId: "synthetic-grant",
+            candidate: `mail_${"a".repeat(32)}`,
+          },
+        },
+      })
+      .where(eq(run.id, owned.id));
+    await expect(host.claimNextWork(ref)).rejects.toThrow(
+      "The Mail Run has no current, exact acquired receipt.",
+    );
+  });
 
   it("records coordinator progress for a Mail import agent Run", async () => {
     const { party, env } = await services();
