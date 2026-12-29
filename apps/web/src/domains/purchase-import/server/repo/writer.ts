@@ -11,12 +11,13 @@ import {
   type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
 import {
   type ExtractedPurchaseLine,
   type ImportWriterInput,
   type CommitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, ne, or, sql, desc } from "drizzle-orm";
+import { and, eq, or, sql, desc } from "drizzle-orm";
 
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
@@ -36,6 +37,7 @@ import {
   type IdentityGuardFacts,
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
+import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
 import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
@@ -332,13 +334,17 @@ function missingIdentityFieldsPatch(
 }
 
 /**
- * The Brand reference a Product named `name` may take: null when the Vendor
- * is gone or another live Product already holds `(name, brandId)`, which
- * would violate `Product_name_brandId_key` and abort the money commit.
+ * The Brand reference this Product may take: null when the Vendor is gone or
+ * another live Product already is this name, size and attributes under that
+ * Brand, which would abort the money commit on `Product_name_brandId_key`.
  */
 export async function writableBrand(
   tx: DrizzleTransaction,
-  name: string,
+  identity: {
+    name: string;
+    size?: string | null;
+    attributes?: ProductAttributes;
+  },
   brandId: string,
   exceptProductId?: ProductId,
 ): Promise<VendorShortcode | null> {
@@ -349,18 +355,16 @@ export async function writableBrand(
     .where(and(eq(vendor.id, id), notDeleted(vendor)))
     .limit(1);
   if (!brand) return null;
-  const [peer] = await tx
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(
-        notDeleted(product),
-        eq(product.name, name),
-        eq(product.brandId, id),
-        exceptProductId ? ne(product.id, exceptProductId) : undefined,
-      ),
-    )
-    .limit(1);
+  const peer = await findProductIdentityPeer(
+    tx,
+    {
+      name: identity.name,
+      brandId: id,
+      size: identity.size ?? null,
+      attributes: identity.attributes ?? {},
+    },
+    exceptProductId && [exceptProductId],
+  );
   return peer ? null : parseShortcodeFor("vendor", brand.shortcode);
 }
 
@@ -374,6 +378,7 @@ const identityColumns = {
   color: product.color,
   fit: product.fit,
   materialComposition: product.materialComposition,
+  attributes: product.attributes,
 };
 
 export type ResolverDecision = LineIdentityDecision;
@@ -417,7 +422,7 @@ export function lineProductResolver(
   let liveReviewed = new Map<string, string>();
   const liveIdentity = new Map<
     string,
-    ProductIdentityFields & { name: string }
+    ProductIdentityFields & { name: string; attributes: ProductAttributes }
   >();
   let seller: Promise<SellerVendorRef | null> | null = null;
   let started = false;
@@ -517,8 +522,8 @@ export function lineProductResolver(
 
   /**
    * Backfill only the identity fields the bound Product lacks. A field a
-   * person set or cleared stays theirs, and a Brand another live Product
-   * already pairs with this name is skipped rather than aborting the commit.
+   * person set or cleared stays theirs, and a Brand or size that would make it
+   * the same as another live Product is skipped rather than aborting the commit.
    */
   const fillMissingIdentityFields = async (
     productId: ProductId,
@@ -552,11 +557,28 @@ export function lineProductResolver(
       keys,
     );
     for (const key of keys) if (held.has(key)) delete patch[key];
-    const { brandId: patchBrandId, ...columns } = patch;
-    const brand = patchBrandId
-      ? await writableBrand(tx, current.name, patchBrandId, productId)
+    const identity = {
+      name: current.name,
+      size: patch.size ?? current.size ?? null,
+      attributes: current.attributes,
+    };
+    const brand = patch.brandId
+      ? await writableBrand(tx, identity, patch.brandId, productId)
       : null;
     if (!brand) delete patch.brandId;
+    if (
+      patch.size &&
+      current.brandId &&
+      (await findProductIdentityPeer(
+        tx,
+        { ...identity, brandId: parseEntityId("vendor", current.brandId) },
+        [productId],
+      ))
+    ) {
+      delete patch.size;
+      delete patch.sizeSystem;
+    }
+    const { brandId: _brandId, ...columns } = patch;
     if (!Object.keys(patch).length) return;
     await updateProduct(
       databaseForTransaction(tx),
@@ -819,10 +841,14 @@ export function lineProductResolver(
         options.bindingOnly
           ? {}
           : orderLineProductFields(line, await identityOf(line, source));
-      // A peer already holding (name, Brand) keeps this Product unbranded
+      // A peer that already is this Product keeps the new one unbranded
       // rather than aborting the money commit on Product_name_brandId_key.
       const brand = lineBrandId
-        ? await writableBrand(tx, line.title, lineBrandId)
+        ? await writableBrand(
+            tx,
+            { name: line.title, size: identityFields.size },
+            lineBrandId,
+          )
         : null;
       const created = await createProvenProduct(
         tx,
@@ -849,6 +875,7 @@ export function lineProductResolver(
         ...identityFields,
         brandId: created.brandId,
         name: line.title,
+        attributes: created.attributes,
       });
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);

@@ -44,6 +44,7 @@ import {
 } from "./product-rating-format";
 import {
   CandidateList,
+  knownTarget,
   type ProductTarget,
   ProductTargetFields,
   useProductTarget,
@@ -139,9 +140,15 @@ export function ExperienceLogDialog({
       },
     );
   };
-  const photo = useExperiencePhoto(null, (uploaded) => {
+  const photo = useExperiencePhoto(null, {
     // A Product already chosen needs nothing from its photo.
-    if (!target.chosenId) readPhoto(uploaded);
+    onUploaded: (uploaded) => {
+      if (!target.chosenId) readPhoto(uploaded);
+    },
+    onDiscarded: () => {
+      readingId.current = null;
+      identify.reset();
+    },
   });
   const reading =
     photo.value !== null && !target.chosenId && identify.isPending;
@@ -278,7 +285,7 @@ export function ExperienceLogDialog({
           onPick={({ id }) => {
             // Kept, so a failed save goes back to the form with this choice.
             target.choose(id);
-            submit({ productId: id });
+            submit(knownTarget(scope, id));
           }}
         />
       </Overlay>

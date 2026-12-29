@@ -65,6 +65,7 @@ describe("product ratings", () => {
     values: {
       ratingProfile?: "wine";
       parentId?: ProductCategoryShortcode;
+      groupOnly?: boolean;
     } = {},
   ) => {
     const { output } = await createProductCategory(
@@ -209,6 +210,10 @@ describe("product ratings", () => {
         { experienceIds, fromProductId: from, target } as never,
         TEST_ACTOR,
       );
+    const undo = (
+      input: { comparisonId?: string; categoryId?: ProductCategoryShortcode },
+      actor = alpha,
+    ) => undoRankingComparison(ctx.db, { scope: "products", ...input }, actor);
     const productId = (code: string) => resolveOrThrow(ctx.db, "product", code);
     const restate = async (code: string, attributes: Record<string, string>) =>
       updateProduct(ctx.db, await productId(code), { attributes }, TEST_ACTOR);
@@ -228,6 +233,7 @@ describe("product ratings", () => {
       match,
       edit,
       move,
+      undo,
       productId,
       restate,
     };
@@ -508,8 +514,14 @@ describe("product ratings", () => {
     const { scopes } = await productRatingScopes(ctx.db, {
       categoryId: child.shortcode,
     });
+    // One ranking under its owner's name, filing new Products in the child.
     expect(scopes).toMatchObject([
-      { categoryId: child.shortcode, profileKey: "wine" },
+      {
+        categoryId: t.rated.shortcode,
+        name: "Synthetic rated",
+        profileKey: "wine",
+        defaultCategoryId: child.shortcode,
+      },
     ]);
     const a = await t.tried(t.facts("Synthetic Red", "2019"));
     const b = await t.tried(
@@ -681,6 +693,262 @@ describe("product ratings", () => {
     expect(kept?.attributes).toEqual({
       vintage: "2019",
       region: "Synthetic Valley",
+    });
+  });
+
+  const merge = (keep: string, ...lose: string[]) =>
+    mergeProducts(
+      ctx.db,
+      {
+        keepId: parseShortcodeFor("product", keep),
+        mergeIds: lose.map((code) => parseShortcodeFor("product", code)),
+      },
+      TEST_ACTOR,
+    );
+
+  it("merges a Product into its bare namesake, but never into a third one's identity", async () => {
+    const t = await setup();
+    const wine = (vintage?: string, size?: string) =>
+      t.tried({
+        ...t.facts("Synthetic Red", vintage, { size }),
+        createNew: true,
+      });
+    const bare = await wine();
+    const stated = await wine("2019", "750 ml");
+    await merge(bare.product.id, stated.product.id);
+    const [kept] = await getDb(ctx.db)
+      .select({ size: product.size, attributes: product.attributes })
+      .from(product)
+      .where(eq(product.id, await t.productId(bare.product.id)));
+    expect(kept).toEqual({ size: "750 ml", attributes: { vintage: "2019" } });
+
+    // Together these two would be the Product just merged.
+    const sized = await wine(undefined, "750 ml");
+    const dated = await wine("2019");
+    await expect(merge(sized.product.id, dated.product.id)).rejects.toThrow(
+      bare.product.id,
+    );
+    await merge(bare.product.id, sized.product.id, dated.product.id);
+    expect((await t.board()).entries).toHaveLength(1);
+  });
+
+  it("brings back an experience removed before its Product was merged", async () => {
+    const t = await setup();
+    const kept = await t.tried(t.facts("Synthetic Red", "2019"));
+    const spare = await t.tried({
+      ...t.facts("Synthetic Red Reserve", "2019"),
+      createNew: true,
+    });
+    const white = await t.tried(t.facts("Synthetic White", "2020"));
+    await t.vote(spare.targetId, white.targetId);
+    await t.edit(spare.id, { removed: true });
+    await merge(kept.product.id, spare.product.id);
+    expect(await t.counted()).toBe(0);
+    expect(await t.edit(spare.id, { removed: false })).toMatchObject({
+      product: { id: kept.product.id },
+    });
+    expect(await t.counted()).toBe(1);
+  });
+
+  it("splits a year off an unknown one without offering where it already is", async () => {
+    const t = await setup();
+    const unknown = t.facts("Synthetic Red");
+    const a = await t.tried(unknown);
+    await t.tried(unknown);
+    await expect(t.move([a.id], a.product.id, unknown)).rejects.toThrow(
+      "already on that Product",
+    );
+    const moved = await t.move(
+      [a.id],
+      a.product.id,
+      t.facts("Synthetic Red", "2018"),
+    );
+    expect(moved).toMatchObject({
+      status: "saved",
+      experiences: [
+        {
+          product: { attributes: { vintage: "2018" } },
+          movedFrom: { id: a.product.id },
+        },
+      ],
+    });
+  });
+
+  it("names the categories a group-only ranking files Products in", async () => {
+    const group = await category("Synthetic group", {
+      ratingProfile: "wine",
+      groupOnly: true,
+    });
+    const scopesOf = async (categoryId?: ProductCategoryShortcode) =>
+      (await productRatingScopes(ctx.db, { categoryId })).scopes;
+    expect(await scopesOf(group.shortcode)).toMatchObject([
+      { assignableCategories: [], defaultCategoryId: null },
+    ]);
+    const red = await category("Synthetic reds", { parentId: group.shortcode });
+    expect(await scopesOf()).toMatchObject([
+      {
+        categoryId: group.shortcode,
+        assignableCategories: [{ categoryId: red.shortcode }],
+        defaultCategoryId: red.shortcode,
+      },
+    ]);
+    const white = await category("Synthetic whites", {
+      parentId: group.shortcode,
+    });
+    expect(await scopesOf()).toMatchObject([
+      {
+        categoryId: group.shortcode,
+        assignableCategories: [
+          { categoryId: red.shortcode },
+          { categoryId: white.shortcode },
+        ],
+        defaultCategoryId: null,
+      },
+    ]);
+    expect(await scopesOf(white.shortcode)).toMatchObject([
+      { categoryId: group.shortcode, defaultCategoryId: white.shortcode },
+    ]);
+  });
+
+  it("refuses a stored vote that names no experiences", async () => {
+    const t = await setup();
+    const a = await t.tried(t.facts("Synthetic Red", "2019"));
+    const b = await t.tried(t.facts("Synthetic White", "2020"));
+    const { id } = await t.vote(a.targetId, b.targetId);
+    for (const side of ["experienceAIds", "experienceBIds"] as const)
+      await expect(
+        getDb(ctx.db)
+          .update(rankingComparison)
+          .set({ [side]: null })
+          .where(eq(rankingComparison.id, id as never)),
+      ).rejects.toMatchObject({
+        cause: { constraint: "RankingComparison_scope_targets_check" },
+      });
+  });
+
+  it("undoes the latest vote that still counts, in its own category", async () => {
+    const t = await setup();
+    const jam = await category("Synthetic jam");
+    const a = await t.tried(t.facts("Synthetic Red", "2019"));
+    const magnum = await t.tried({
+      ...t.facts("Synthetic Red", "2018", { size: "1.5 L" }),
+      createNew: true,
+    });
+    const b = await t.tried(t.facts("Synthetic White", "2020"));
+    const c = await t.tried(t.facts("Synthetic Rose", "2020"));
+    const visible = await t.vote(a.targetId, b.targetId);
+    const collapsed = await t.vote(a.targetId, magnum.targetId);
+    const gone = await t.vote(b.targetId, c.targetId);
+    await t.restate(magnum.product.id, { vintage: "2019" });
+    await t.edit(c.id, { removed: true });
+    expect(await t.counted()).toBe(1);
+    await expect(
+      t.undo({ comparisonId: visible.id, categoryId: jam.shortcode }),
+    ).rejects.toMatchObject({ reason: "INVALID_INPUT" });
+    for (const { id } of [collapsed, gone])
+      await expect(
+        t.undo({ comparisonId: id, categoryId: t.rated.shortcode }),
+      ).rejects.toMatchObject({ reason: "INVALID_INPUT" });
+    expect(await t.undo({ categoryId: t.rated.shortcode })).toMatchObject({
+      id: visible.id,
+    });
+    await expect(
+      t.undo({ categoryId: t.rated.shortcode }),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+  });
+
+  it("never revives a removed experience's vote for a later one", async () => {
+    const t = await setup();
+    const a = await t.tried(t.facts("Synthetic Red", "2019"));
+    const b = await t.tried(t.facts("Synthetic White", "2020"));
+    await t.vote(a.targetId, b.targetId);
+    await t.edit(a.id, { removed: true });
+    await t.tried(t.facts("Synthetic Red", "2019"));
+    expect(await t.counted()).toBe(0);
+    await t.edit(a.id, { removed: false });
+    expect(await t.counted()).toBe(1);
+  });
+
+  it("takes only a Product that ranks in the category meant", async () => {
+    const t = await setup();
+    const jam = await category("Synthetic jam");
+    const child = await category("Synthetic child", {
+      parentId: t.rated.shortcode,
+    });
+    const red = await t.tried(t.facts("Synthetic Red", "2019"));
+    const plum = await t.tried(
+      t.facts("Synthetic plum", undefined, { categoryId: jam.shortcode }),
+    );
+    const known = (productId: string, categoryId?: string) => ({
+      productId,
+      categoryId,
+    });
+    await expect(
+      t.log(known(plum.product.id, t.rated.shortcode)),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    await expect(
+      t.move(
+        [red.id],
+        red.product.id,
+        known(plum.product.id, t.rated.shortcode),
+      ),
+    ).rejects.toMatchObject({ reason: "CONSTRAINT_VIOLATION" });
+    // A subcategory in the same ranking is fine, and so is naming none.
+    await t.tried(known(red.product.id, child.shortcode));
+    await t.tried(known(plum.product.id));
+
+    const {
+      experiences: [moved],
+    } = await t.move([red.id], red.product.id, known(plum.product.id));
+    await updateProduct(
+      ctx.db,
+      await t.productId(red.product.id),
+      { categoryId: null },
+      TEST_ACTOR,
+    );
+    await expect(t.log(known(red.product.id))).rejects.toThrow(
+      "has no category",
+    );
+    // Undo still puts it back where it was.
+    expect(
+      await t.move([red.id], moved!.product.id, known(red.product.id)),
+    ).toMatchObject({ status: "saved" });
+  });
+
+  it("reads an unspecified maker as no maker", async () => {
+    const t = await setup();
+    const unbranded = (brand: string | null) => ({
+      facts: { ...t.facts("Synthetic Red", "2019").facts, brand },
+    });
+    const first = await t.tried(unbranded(null));
+    const again = await t.tried(unbranded("(unspecified)"));
+    expect(again.product).toMatchObject({ id: first.product.id, brand: null });
+  });
+
+  it("shows another size's photo for a rank whose own Product has none", async () => {
+    const t = await setup();
+    const plain = await t.tried(t.facts("Synthetic Red", "2019"));
+    const photo = await insertFieldsFixture(ctx.db, "image", {
+      key: "synthetic/magnum.png",
+      filename: "magnum.png",
+      contentType: "image/png",
+      size: 128,
+      status: "UPLOADED",
+    });
+    await t.tried(
+      {
+        ...t.facts("Synthetic Red", "2019", { size: "1.5 L" }),
+        createNew: true,
+      },
+      {
+        imageId: photo.shortcode,
+        participants: [{ ledgerPartyId: t.second.shortcode }],
+      },
+    );
+    const [entry] = (await t.board()).entries;
+    expect(entry?.target).toMatchObject({
+      id: plain.targetId,
+      photoUrl: expect.stringContaining("synthetic/magnum.png"),
     });
   });
 });

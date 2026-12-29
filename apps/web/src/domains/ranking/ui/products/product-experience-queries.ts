@@ -28,11 +28,16 @@ export const experiencePages = (input: {
     },
   );
 
-/** `/rankings` search for one category's Products. */
+/** `/rankings` search for one ranking, remembering the subcategory it was opened from. */
 export const productRankings = (
-  scope: Pick<ProductScope, "categoryId">,
+  scope: Pick<ProductScope, "categoryId"> &
+    Partial<Pick<ProductScope, "defaultCategoryId">>,
   search: Pick<RankingsSearch, "pane" | "product" | "create"> = {},
-) => ({ scope: "products" as const, category: scope.categoryId, ...search });
+) => ({
+  scope: "products" as const,
+  category: scope.defaultCategoryId ?? scope.categoryId,
+  ...search,
+});
 
 /** Whether the signed-in member can compare this Product with another they've tried. */
 export function useCanCompare(scope: ProductScope, targetId: string): boolean {

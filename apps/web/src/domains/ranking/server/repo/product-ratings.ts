@@ -48,6 +48,7 @@ export async function loadRatingCategories(db: Db) {
       shortcode: productCategory.shortcode,
       name: productCategory.name,
       emoji: productCategory.emoji,
+      groupOnly: productCategory.groupOnly,
       ratingProfile: productCategory.ratingProfile,
       source: effectiveSourceSql("productCategory", "ratingProfile"),
     })
@@ -63,6 +64,7 @@ export async function loadRatingCategories(db: Db) {
       code: parseShortcodeFor("productCategory", row.shortcode),
       name: row.name,
       emoji: row.emoji,
+      groupOnly: row.groupOnly,
       scopeId: scope.id,
       profileKey: scope.ratingProfile,
       profile: ratingProfileFor(scope.ratingProfile),
@@ -234,12 +236,21 @@ export async function loadProductRatings(
     const key = `${row.memberId}:${target.id}`;
     tried.set(key, [...(tried.get(key) ?? []), row]);
   }
-  const targetIds = [
-    ...new Set(
-      ranks.products.flatMap((row) => targetInScope(row.id)?.id ?? []),
-    ),
-  ];
-  const covers = await getProductCoverImageUrlsByProductIds(db, targetIds);
+  const inScope = ranks.products.flatMap(({ id }) => {
+    const target = targetInScope(id);
+    return target ? [{ id, targetId: target.id }] : [];
+  });
+  const targetIds = [...new Set(inScope.map(({ targetId }) => targetId))];
+  const productCovers = await getProductCoverImageUrlsByProductIds(
+    db,
+    inScope.map(({ id }) => id),
+  );
+  // A target comes before the others in its rank, so its own cover wins.
+  const covers = new Map<ProductId, string>();
+  for (const { id, targetId } of inScope) {
+    const cover = productCovers.get(id);
+    if (cover && !covers.has(targetId)) covers.set(targetId, cover);
+  }
 
   const targets = (memberId: LedgerPartyId): RankingTarget[] =>
     targetIds
@@ -279,9 +290,10 @@ export async function loadProductRatings(
       .toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
   /**
-   * The one rank a side's experiences are recorded under now. A corrected
-   * experience keeps its say after removal, so a vote cast across experiences
-   * that were since split between Products stays in history and counts nowhere.
+   * The one rank a side's experiences are recorded under now, while the voter
+   * still has any of them. A corrected experience keeps its say after removal,
+   * so a vote cast across experiences that were since split between Products
+   * stays in history and counts nowhere.
    */
   const side = (
     memberId: LedgerPartyId,
@@ -290,20 +302,21 @@ export async function loadProductRatings(
     const judged = (ids ?? []).flatMap(
       (id) => byVoterExperience.get(`${memberId}:${id}`) ?? [],
     );
-    const basis = judged.filter((row) => row.live || row.moved);
+    if (!judged.some((row) => row.live)) return null;
     const [target, ...others] = new Set(
-      (basis.length > 0 ? basis : judged).map(
-        (row) => targetInScope(row.productId)?.id ?? null,
-      ),
+      judged
+        .filter((row) => row.live || row.moved)
+        .map((row) => targetInScope(row.productId)?.id ?? null),
     );
     return others.length === 0 ? (target ?? null) : null;
   };
   return {
     targets,
+    /** Where a vote counts now: null once either side is gone or both are one rank. */
     endpoints: (row: VoteRow) => {
       const aId = side(row.ledgerPartyId, row.experienceAIds);
       const bId = side(row.ledgerPartyId, row.experienceBIds);
-      return aId && bId ? { aId, bId } : null;
+      return aId && bId && aId !== bId ? { aId, bId } : null;
     },
     /** What a new vote on this Product's rank is based on. */
     ballot: (memberId: LedgerPartyId, productCode: string) => {

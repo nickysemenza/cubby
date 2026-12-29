@@ -2,9 +2,10 @@
  * Which Products share a rank, and which Product a set of facts names. Both
  * read only a category's declarative rating profile.
  */
-import type {
-  ProductAttributes,
-  ProductRatingProfile,
+import {
+  type ProductAttributes,
+  type ProductRatingProfile,
+  variantAttributeKeys,
 } from "@cubby/schemas/product-rating-profiles";
 
 export interface RankableProduct {
@@ -14,8 +15,6 @@ export interface RankableProduct {
   size: string | null;
   attributes: ProductAttributes;
 }
-
-const PRODUCT_COLUMNS = new Set(["brand", "name", "size"]);
 
 const fold = (value: string | null | undefined): string | null =>
   value
@@ -63,11 +62,11 @@ type FactsMatch<P> =
 export function matchProductFacts<P extends RankableProduct>(
   products: readonly P[],
   facts: RankableProduct,
-  { sameRank }: ProductRatingProfile,
+  profile: ProductRatingProfile,
 ): FactsMatch<P> {
-  const identity =
-    sameRank?.filter((key) => !PRODUCT_COLUMNS.has(key)) ??
-    Object.keys(facts.attributes);
+  const identity = profile.sameRank
+    ? variantAttributeKeys(profile)
+    : Object.keys(facts.attributes);
   const words = (product: RankableProduct) =>
     new Set(fold(product.name)?.split(" "));
   const stated = words(facts);

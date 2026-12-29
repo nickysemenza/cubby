@@ -1,3 +1,4 @@
+import type { ProductIdentification } from "@cubby/schemas/ai";
 import type {
   ProductExperienceOut,
   RankingExperienceChangeOut,
@@ -7,6 +8,8 @@ import type {
 } from "@cubby/schemas/ranking";
 import { testShortcode } from "@cubby/schemas/testing";
 import {
+  act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -14,8 +17,9 @@ import {
   within,
 } from "@testing-library/react";
 import { Toaster } from "sonner";
-import { afterEach, describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { uploadedImageRow } from "~/domains/image/ui/uploaded-image.fixtures";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
 import type { OperationWireValue } from "~/lib/operation-result";
 import { createBrowserTestHarness } from "~/lib/test/browser-harness";
@@ -31,6 +35,7 @@ const teaA = testShortcode("product", "synthetic tea a");
 const teaB = testShortcode("product", "synthetic tea b");
 
 type Scope = RankingScopesOut["scopes"][number];
+type Assignable = Scope["assignableCategories"][number];
 type Input = Record<string, unknown>;
 
 /** A setup no code names, so everything asserted here comes from the profile. */
@@ -65,6 +70,10 @@ const teaScope: Scope = {
   categoryId: teaCategory,
   name: "Synthetic Teas",
   emoji: null,
+  assignableCategories: [
+    { categoryId: teaCategory, name: "Synthetic Teas", emoji: null },
+  ],
+  defaultCategoryId: teaCategory,
   profileKey: null,
   profile: teaProfile,
   experienceCount: 2,
@@ -73,6 +82,10 @@ const penScope: Scope = {
   ...teaScope,
   categoryId: penCategory,
   name: "Synthetic Pens",
+  assignableCategories: [
+    { categoryId: penCategory, name: "Synthetic Pens", emoji: null },
+  ],
+  defaultCategoryId: penCategory,
   profile: generalProfile,
   experienceCount: 0,
 };
@@ -165,7 +178,7 @@ const wire = (value: unknown) => value as OperationWireValue;
 
 let cleanups: (() => void)[] = [];
 afterEach(() => {
-  for (const cleanup of cleanups.reverse()) cleanup();
+  for (const undo of cleanups.reverse()) undo();
   cleanups = [];
 });
 
@@ -469,5 +482,135 @@ describe("Product rankings", () => {
     expect(
       screen.getAllByRole("button", { name: "Log experience" }).length,
     ).toBeGreaterThan(0);
+  });
+
+  const asked = (input: Input | undefined) =>
+    (input?.target as { facts?: Input } | undefined)?.facts;
+  const chooseLater = (): RankingExperienceChangeOut => ({
+    status: "choose",
+    experiences: [],
+    candidates: [bud],
+  });
+
+  it("asks where a new Product goes when the category only groups others", async () => {
+    const [green, black] = ["green", "black"].map((name) => ({
+      categoryId: testShortcode("productCategory", `synthetic ${name} teas`),
+      name: `Synthetic ${name}`,
+      emoji: null,
+    })) as [Assignable, Assignable];
+    const { inputs } = renderProducts(
+      { category: teaCategory, create: true },
+      {
+        "ranking.scopes": () => ({
+          scopes: [
+            {
+              ...teaScope,
+              assignableCategories: [green, black],
+              defaultCategoryId: null,
+            },
+          ],
+          profiles: [],
+          defaultProfile: generalProfile,
+        }),
+        "ranking.logExperience": chooseLater,
+      },
+    );
+    const form = await screen.findByRole("dialog", { name: "Log steeping" });
+    fireEvent.change(within(form).getByRole("textbox", { name: /^Tea/ }), {
+      target: { value: "Synthetic Bud" },
+    });
+    const save = within(form).getByRole("button", { name: "Log steeping" });
+    expect(save).toBeDisabled();
+    fireEvent.click(within(form).getByLabelText(/^Category/));
+    const option = await screen.findByRole("option", {
+      name: "Synthetic black",
+    });
+    fireEvent.pointerDown(option);
+    fireEvent.click(option);
+    await waitFor(() => expect(save).toBeEnabled());
+    fireEvent.submit(form.querySelector("form")!);
+    await waitFor(() =>
+      expect(asked(inputs("ranking.logExperience")[0])).toMatchObject({
+        categoryId: black.categoryId,
+      }),
+    );
+  });
+
+  it("fills the form only from the photo still on screen", async () => {
+    const photo = testShortcode("image", "synthetic label");
+    const file = new File(["x"], "label.png", { type: "image/png" });
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 200 }));
+    cleanups.push(() => vi.unstubAllGlobals());
+    const reads: ((name: string) => void)[] = [];
+    const { inputs } = renderProducts(
+      { category: teaCategory, create: true },
+      {
+        "image.uploadImage": () => ({
+          imageId: photo,
+          uploadUrl: "https://storage.example.test/upload",
+          key: "label.png",
+          url: "https://storage.example.test/label.png",
+        }),
+        "image.markUploaded": () => uploadedImageRow(photo, file),
+        "ai.identifyProduct": () =>
+          new Promise<ProductIdentification>((resolve) => {
+            reads.push((name) =>
+              resolve({
+                name,
+                manufacturer: "Synthetic Garden",
+                model: null,
+                packageForm: null,
+                size: null,
+                attributes: [],
+                confidence: "high",
+                reasoning: "Printed",
+              }),
+            );
+          }),
+      },
+    );
+    const form = await screen.findByRole("dialog", { name: "Log steeping" });
+    const name = () => within(form).getByRole("textbox", { name: /^Tea/ });
+    const grower = () => within(form).getByRole("textbox", { name: "Grower" });
+    const add = async (count: number) => {
+      fireEvent.change(form.querySelector('input[type="file"]')!, {
+        target: { files: [new File([file], file.name, { type: file.type })] },
+      });
+      await waitFor(() =>
+        expect(inputs("ai.identifyProduct")).toHaveLength(count),
+      );
+    };
+    await add(1);
+    fireEvent.click(
+      await within(form).findByRole("button", { name: "Remove photo" }),
+    );
+    expect(within(form).queryByText("Reading the photo…")).toBeNull();
+    await act(async () => reads[0]?.("Synthetic Removed"));
+    expect(name()).toHaveValue("");
+
+    await add(2);
+    await add(3);
+    await act(async () => reads[1]?.("Synthetic Replaced"));
+    expect(name()).toHaveValue("");
+    fireEvent.change(name(), { target: { value: "Typed" } });
+    await act(async () => reads[2]?.("Synthetic Current"));
+    // The live read lands, but never over what the member typed.
+    await waitFor(() => expect(grower()).toHaveValue("Synthetic Garden"));
+    expect(name()).toHaveValue("Typed");
+  });
+
+  it("offers Undo only once there is a comparison", async () => {
+    const compare = { category: teaCategory, pane: "compare" as const };
+    const undo = () => screen.findByRole("button", { name: /^Undo/ });
+    renderProducts(compare);
+    expect(await undo()).toBeDisabled();
+    cleanup();
+    renderProducts(compare, {
+      "ranking.nextMatch": () => ({
+        ...match,
+        stats: { ...match.stats, totalComparisons: 1 },
+      }),
+    });
+    expect(await undo()).toBeEnabled();
   });
 });

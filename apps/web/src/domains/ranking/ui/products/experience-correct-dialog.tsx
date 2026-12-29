@@ -29,6 +29,7 @@ import {
   CandidateList,
   factsDraft,
   FactsFields,
+  knownTarget,
   type ProductTarget,
   ProductTargetFields,
   sameFacts,
@@ -333,7 +334,7 @@ export function ExperienceCorrectDialog({
           candidates={candidates}
           profile={profile}
           disabled={pending}
-          onPick={({ id }) => submitMove({ productId: id })}
+          onPick={({ id }) => submitMove(knownTarget(scope, id))}
         />
       ) : (
         <Stack gap="md">

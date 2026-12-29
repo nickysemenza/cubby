@@ -42,6 +42,7 @@ import {
 } from "~/domains/product-category/server/repo/product-category";
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
+import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
 import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
 import { unitMappingSides } from "~/domains/product/server/repo/unit-mappings";
@@ -81,6 +82,7 @@ import {
   productCategory,
   productCatalogEntry,
   productConversionCoverage,
+  productExperience,
   productUnitMappings,
   task,
   wishlistItem,
@@ -653,6 +655,8 @@ interface ProductMergePlan {
   tags: string[];
   carried: ProductCarriedValues;
   carriedFields: CarriedColumn[];
+  /** A Product outside this merge that the filled-in survivor would duplicate. */
+  identityPeer: Awaited<ReturnType<typeof findProductIdentityPeer>>;
 }
 
 const partitionByKeeper = <Row extends { productId: ProductId }>(
@@ -1025,6 +1029,19 @@ async function buildProductMergePlan(
     carried.notes = notes;
     carriedFields.push("notes");
   }
+  const identityPeer =
+    carried.brandId || carried.size || carried.attributes
+      ? await findProductIdentityPeer(
+          db,
+          {
+            name: keeper.name,
+            brandId: carried.brandId ?? keeper.brandId,
+            size: carried.size ?? keeper.size,
+            attributes: carried.attributes ?? keeper.attributes,
+          },
+          [keeper.id, ...liveLoserIds],
+        )
+      : null;
 
   return {
     loserIds: liveLoserIds,
@@ -1087,6 +1104,7 @@ async function buildProductMergePlan(
     tags: uniq([...keeper.tags, ...losers.flatMap((row) => row.tags)]),
     carried,
     carriedFields,
+    identityPeer,
   };
 }
 
@@ -1176,6 +1194,7 @@ const evaluateMergeBlockers = (
       ...plan.losers.map((row) => row.model),
     ]),
     conflictingAttributes: conflictingAttributes([plan.keeper, ...plan.losers]),
+    identityPeer: plan.identityPeer,
     distinctIsbns: isbns.length > 1 ? isbns : [],
     inventoryMismatches: plan.inventory.mismatches,
     componentCycle: plan.components.cycle,
@@ -1204,6 +1223,12 @@ const validateProductMergePlan = async (
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `Cannot merge Products with different attributes (${blockers.conflictingAttributes.join(", ")}): they name different variants. Correct one first.`,
+    );
+  }
+  if (blockers.identityPeer) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `The merged Product would duplicate ${blockers.identityPeer.shortcode}, which has the same name, Brand, size and attributes. Include it in the merge or correct one first.`,
     );
   }
   if (blockers.distinctIsbns.length > 0) {
@@ -1492,9 +1517,6 @@ export const mergeProducts = async (
       tags,
       ...buildPartialUpdateValues(carried),
     });
-    await tx.update(product).set(held.values).where(eq(product.id, keepId));
-    await held.settle(tx, actor, keepId, plan.keeper);
-
     const survivorChanges = productMergeSurvivorChanges(
       plan,
       loserIds,
@@ -1513,6 +1535,10 @@ export const mergeProducts = async (
       survivorChanges,
     });
     summary.merged = removed;
+    // After the losers are gone: a filled-in size or attribute can make the
+    // survivor what a loser was, and one live Product holds each identity.
+    await tx.update(product).set(held.values).where(eq(product.id, keepId));
+    await held.settle(tx, actor, keepId, plan.keeper);
     await validateLiveInheritedPolicies(tx, { kind: "product", ids: [keepId] });
 
     // Moved mappings, adopted food identity and kit composition all change the
@@ -1702,6 +1728,15 @@ const previewMergeProductsFromPlan = async (
         ? byProduct(
             [plan.keeper, ...plan.losers].map((row) => ({ productId: row.id })),
           )
+        : {},
+    ),
+    customImpact(
+      "block",
+      "block-identity-peer",
+      `same name, Brand, size and attributes as ${evaluated.identityPeer?.shortcode ?? "another Product"}`,
+      "The merged Product would duplicate one outside this merge. Include it or correct one first.",
+      evaluated.identityPeer
+        ? byProduct([{ productId: evaluated.identityPeer.id }])
         : {},
     ),
     customImpact(
@@ -2383,6 +2418,21 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         loserIds: plan.loserIds,
         now,
       });
+    },
+    repointExperiences: async () => {
+      if (plan.loserIds.length === 0) return;
+      // Removed experiences can be restored, so they follow too.
+      await tx
+        .update(productExperience)
+        .set({ productId: keepId, updatedAt: now })
+        .where(inArray(productExperience.productId, plan.loserIds));
+    },
+    repointCorrectionSources: async () => {
+      if (plan.loserIds.length === 0) return;
+      await tx
+        .update(productExperience)
+        .set({ previousProductId: keepId, updatedAt: now })
+        .where(inArray(productExperience.previousProductId, plan.loserIds));
     },
     moveWishlistItems: async () => {
       if (plan.loserIds.length === 0) return;

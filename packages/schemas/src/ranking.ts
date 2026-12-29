@@ -286,16 +286,26 @@ const namedRef = <Id extends z.ZodType>(id: Id) =>
   z.object({ id, name: z.string() });
 
 export const rankingScopesInput = z.strictObject({
-  /** Just this category, rated yet or not, with the profile that applies to it. */
+  /** Just the ranking this category belongs to, rated yet or not. */
   categoryId: productCategoryShortcode.optional(),
 });
 export type RankingScopesInput = z.infer<typeof rankingScopesInput>;
 
-const rankingProductScopeOut = z
+const ratingCategoryOut = z
   .object({
     categoryId: productCategoryShortcode,
     name: z.string(),
     emoji: z.string().nullable(),
+  })
+  .meta({ id: "RatingCategory" });
+export type RatingCategoryOut = z.infer<typeof ratingCategoryOut>;
+
+const rankingProductScopeOut = ratingCategoryOut
+  .extend({
+    /** Every category ranked here that a Product can be filed in. */
+    assignableCategories: z.array(ratingCategoryOut),
+    /** Where to file a new Product, or null when a member must choose. */
+    defaultCategoryId: productCategoryShortcode.nullable(),
     profileKey: productRatingProfileKey.nullable(),
     profile: productRatingProfile,
     experienceCount: z.number().int().min(0),
@@ -379,6 +389,8 @@ const productFacts = z.strictObject({
 const ratedProductTarget = z
   .strictObject({
     productId: productShortcode.optional(),
+    /** Refuse `productId` unless it ranks with this category. */
+    categoryId: productCategoryShortcode.optional(),
     facts: productFacts.optional(),
     /** Create even though similar Products exist. */
     createNew: z.boolean().default(false),
@@ -388,6 +400,10 @@ const ratedProductTarget = z
       (target.productId === undefined) !== (target.facts === undefined),
     { path: ["productId"], message: "Pass either productId or facts." },
   )
+  .refine((target) => !target.facts || target.categoryId === undefined, {
+    path: ["categoryId"],
+    message: "Facts name their own category.",
+  })
   .meta({ id: "ExperienceTarget" });
 export type RatedProductTarget = z.infer<typeof ratedProductTarget>;
 

@@ -45,6 +45,7 @@ import { isServiceProductCategory } from "@cubby/schemas/product-category-fields
 import { type RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import { productQuantityVarianceState } from "@cubby/schemas/product-fields";
 import {
+  type ProductAttributes,
   type ProductRatingProfileKey,
   ratingProfileFor,
 } from "@cubby/schemas/product-rating-profiles";
@@ -116,6 +117,7 @@ import {
   type ObservedProductCreationProof,
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
+import { isProductVariant } from "~/domains/product/server/repo/identity-peer";
 import { projectProductUnitPriceBatch } from "~/domains/product/server/repo/list-enrichment";
 import { productListFactsOrLiveSql } from "~/domains/product/server/repo/list-facts";
 import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-display";
@@ -1524,7 +1526,11 @@ export const getProductPickerItemsByIds = async (
  */
 async function throwIfDuplicateProduct<TError>(
   db: Database,
-  data: { name: string; brandId: string | null } & {
+  data: {
+    name: string;
+    brandId: string | null;
+    size?: string | null;
+    attributes?: ProductAttributes;
     upc?: string | null;
   },
   error: TError,
@@ -1571,6 +1577,7 @@ async function throwIfDuplicateProduct<TError>(
           data.brandId === null
             ? sql`${product.brandId} IS NULL`
             : sql`(${product.brandId}::text = ${data.brandId} OR ${productBrandCodeSql(product.brandId)} = ${data.brandId})`,
+          isProductVariant(data),
           notDeleted(product),
         ),
       )
@@ -1921,6 +1928,8 @@ async function insertProductRecord<TOutput>(
         {
           name: data.name,
           brandId: data.brandId ?? null,
+          size: data.size,
+          attributes: data.attributes,
           upc: resolvePrimaryProductCodeInput(data.barcode) ?? undefined,
         },
         error,
@@ -2201,6 +2210,8 @@ export async function updateProduct<TOutput>(
   let effectiveIdentity: {
     name: string;
     brandId: VendorId | null;
+    size: string | null;
+    attributes: ProductAttributes;
     upc?: string | null;
   } | null = null;
 
@@ -2223,6 +2234,9 @@ export async function updateProduct<TOutput>(
       name: columnData.name ?? beforeProduct.name,
       brandId:
         resolvedBrandId === undefined ? beforeProduct.brandId : resolvedBrandId,
+      size:
+        columnData.size === undefined ? beforeProduct.size : columnData.size,
+      attributes: columnData.attributes ?? beforeProduct.attributes,
       upc: incomingGtin ?? undefined,
     };
     const updateData: Partial<typeof product.$inferInsert> = {

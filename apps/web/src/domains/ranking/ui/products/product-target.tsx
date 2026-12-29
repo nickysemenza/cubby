@@ -14,7 +14,9 @@ import { MediaCover } from "~/ui/domain/media-cover";
 import { RecordList, RecordRow } from "~/ui/domain/record-list";
 import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import { SideBySideFields } from "~/ui/forms/form-utils";
+import { Picker } from "~/ui/forms/picker";
 import { Button } from "~/ui/primitives/button";
+import { Description } from "~/ui/primitives/description";
 import { Input } from "~/ui/primitives/input";
 import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
@@ -29,6 +31,12 @@ import {
 } from "./product-rating-format";
 
 export type ProductTarget = z.input<typeof rankingLogExperienceInput>["target"];
+
+/** A Product already in Cubby, refused if it doesn't rank in this scope. */
+export const knownTarget = (
+  scope: ProductScope,
+  productId: ProductShortcode,
+): ProductTarget => ({ productId, categoryId: scope.categoryId });
 
 /** Typed facts; blank text means the member doesn't know. */
 export interface FactsDraft {
@@ -227,6 +235,13 @@ export function useProductTarget({
 }) {
   const [chosenId, setChosenId] = useState(initialId);
   const [draft, setDraft] = useState(() => factsDraft(initialFacts));
+  const [categoryId, setCategoryId] = useState(() =>
+    scope.assignableCategories.some(
+      (category) => category.categoryId === initialFacts?.categoryId,
+    )
+      ? (initialFacts?.categoryId ?? null)
+      : scope.defaultCategoryId,
+  );
   // What the last photo filled in, so a better one can replace its own
   // readings without touching anything the member typed.
   const fromPhoto = useRef<FactsDraft>(factsDraft());
@@ -256,10 +271,11 @@ export function useProductTarget({
 
   const target = (createNew: boolean): ProductTarget =>
     chosenId
-      ? { productId: chosenId }
+      ? knownTarget(scope, chosenId)
       : {
           facts: {
-            categoryId: scope.categoryId,
+            // Never sent without a choice: `ready` is false until there is one.
+            categoryId: categoryId ?? scope.categoryId,
             name: draft.name.trim(),
             brand: draft.brand.trim() || null,
             size: draft.size.trim() || null,
@@ -274,14 +290,61 @@ export function useProductTarget({
     choose: setChosenId,
     draft,
     setDraft,
+    categoryId,
+    setCategoryId,
     applyPhoto,
     target,
-    ready: chosenId !== null || draft.name.trim() !== "",
+    ready:
+      chosenId !== null || (categoryId !== null && draft.name.trim() !== ""),
   };
 }
 
+/** Where a new Product is filed, asked only when the ranking covers several categories. */
+function CategoryField({
+  target: { scope, categoryId, setCategoryId },
+  disabled,
+}: {
+  target: ReturnType<typeof useProductTarget>;
+  disabled: boolean;
+}) {
+  const { assignableCategories: categories, name } = scope;
+  if (categories.length === 0)
+    return (
+      <Description>
+        {name} only groups other categories. Add a category inside it before
+        logging something new.
+      </Description>
+    );
+  if (categories.length === 1) return null;
+  return (
+    <FormFieldGroup label="Category" required>
+      {({ controlId, describedBy }) => (
+        <Picker
+          mode="choose"
+          inputId={controlId}
+          aria-describedby={describedBy}
+          label="Category"
+          placeholder="Choose a category"
+          disabled={disabled}
+          value={categoryId}
+          onValueChange={(value) =>
+            setCategoryId(
+              categories.find((category) => category.categoryId === value)
+                ?.categoryId ?? null,
+            )
+          }
+          options={categories.map((category) => ({
+            value: category.categoryId,
+            label: [category.emoji, category.name].filter(Boolean).join(" "),
+          }))}
+        />
+      )}
+    </FormFieldGroup>
+  );
+}
+
 export function ProductTargetFields({
-  target: { scope, chosenId, choose, draft, setDraft },
+  target,
   disabled,
   onDescribe,
 }: {
@@ -290,6 +353,7 @@ export function ProductTargetFields({
   /** The member went back from a chosen Product to describing one. */
   onDescribe?: () => void;
 }) {
+  const { scope, chosenId, choose, draft, setDraft } = target;
   if (chosenId)
     return (
       <Row align="center" gap="sm" justify="between">
@@ -316,11 +380,13 @@ export function ProductTargetFields({
         onChange={setDraft}
         disabled={disabled}
       />
+      <CategoryField target={target} disabled={disabled} />
       <FormFieldGroup label="Or choose one already in Cubby">
         {({ controlId }) => (
           <PickerBoundary controlId={controlId}>
             <EntityReferencePicker
               entity="product"
+              scope={{ categoryFilter: [scope.categoryId] }}
               inputId={controlId}
               label="Product already in Cubby"
               placeholder="Search products"

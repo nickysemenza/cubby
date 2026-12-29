@@ -36,6 +36,7 @@ import {
 import { matchProductFacts } from "~/domains/ranking/lib/product-rank";
 import {
   knownProductBrand,
+  parseBrandClaim,
   resolveProductBrandName,
 } from "~/domains/vendor/server/repo/product-brand";
 import { getR2PublicUrl } from "~/server/clients/r2-public-url";
@@ -78,7 +79,7 @@ const experienceId = (id: string) => id as ProductExperienceId;
 // Reads
 // ---------------------------------------------------------------------------
 
-/** Categories members rate, or the one named, even before it has an experience. */
+/** Every ranking members have, or the one a named category belongs to. */
 export async function productRatingScopes(
   db: Db,
   input: RankingScopesInput,
@@ -96,22 +97,39 @@ export async function productRatingScopes(
     const scopeId = ranks.productById.get(productId)?.category?.scopeId;
     if (scopeId) totals.set(scopeId, (totals.get(scopeId) ?? 0) + total);
   }
-  const rows = input.categoryId
-    ? [await ratingCategory(db, ranks.categories, input.categoryId)]
-    : ranks.categories.filter(
-        (row) =>
-          row.id === row.scopeId &&
-          (row.profileKey !== null || totals.has(row.id)),
-      );
+  const requested =
+    input.categoryId &&
+    (await ratingCategory(db, ranks.categories, input.categoryId));
+  const owners = ranks.categories.filter(
+    (row) =>
+      row.id === row.scopeId &&
+      (requested
+        ? row.id === requested.scopeId
+        : row.profileKey !== null || totals.has(row.id)),
+  );
+  const categoryOut = (row: (typeof owners)[number]) => ({
+    categoryId: row.code,
+    name: row.name,
+    emoji: row.emoji,
+  });
   return {
-    scopes: rows.map((row) => ({
-      categoryId: row.code,
-      name: row.name,
-      emoji: row.emoji,
-      profileKey: row.profileKey,
-      profile: row.profile,
-      experienceCount: totals.get(row.scopeId) ?? 0,
-    })),
+    scopes: owners.map((owner) => {
+      const assignable = ranks.categories.filter(
+        (row) => row.scopeId === owner.id && !row.groupOnly,
+      );
+      const preferred =
+        assignable.find((row) => row.id === (requested || owner).id) ??
+        assignable.find((row) => row.id === owner.id) ??
+        (assignable.length === 1 ? assignable[0] : undefined);
+      return {
+        ...categoryOut(owner),
+        assignableCategories: assignable.map(categoryOut),
+        defaultCategoryId: preferred?.code ?? null,
+        profileKey: owner.profileKey,
+        profile: owner.profile,
+        experienceCount: totals.get(owner.id) ?? 0,
+      };
+    }),
     profiles: productRatingProfileKeys.map((key) => ({
       key,
       profile: PRODUCT_RATING_PROFILES[key],
@@ -338,12 +356,37 @@ const inRatingWrite = <T>(
     return run(tx);
   });
 
+/** Refuse a Product that would rank nowhere, or not with the category meant. */
+async function assertRankable(
+  tx: DrizzleTransaction,
+  productId: ProductId,
+  categoryCode: RatedProductTarget["categoryId"],
+) {
+  const [row] = await tx
+    .select({ categoryId: product.categoryId, name: product.name })
+    .from(product)
+    .where(eq(product.id, productId));
+  const categories = await loadRatingCategories(tx);
+  const own = categories.find((category) => category.id === row?.categoryId);
+  if (!own)
+    constraintViolation(
+      `${row?.name ?? "That Product"} has no category, so it can't be ranked. Give it one first.`,
+    );
+  if (!categoryCode) return;
+  const wanted = await ratingCategory(tx, categories, categoryCode);
+  if (own.scopeId !== wanted.scopeId)
+    constraintViolation(
+      `${row?.name} is in ${own.name}, which isn't ranked with ${wanted.name}.`,
+    );
+}
+
 /** The named Product, the one its facts clearly match, a new one, or the choices. */
 async function resolveTarget(
   tx: DrizzleTransaction,
   target: RatedProductTarget,
   imageId: RankingLogExperienceInput["imageId"],
   actor: ActorContext,
+  move?: { from: ProductId; previous: ProductId | null },
 ): Promise<{ productId: ProductId } | RankingExperienceChangeOut> {
   const db = databaseForTransaction(tx);
   const photo = imageId ? { pendingImageIds: [imageId] } : {};
@@ -357,8 +400,13 @@ async function resolveTarget(
     }
     return { productId };
   };
-  if (target.productId)
-    return withCover(await resolveOrThrow(tx, "product", target.productId));
+  if (target.productId) {
+    const productId = await resolveOrThrow(tx, "product", target.productId);
+    // Undoing a correction always works, whatever happened to the Product since.
+    if (productId !== move?.previous)
+      await assertRankable(tx, productId, target.categoryId);
+    return withCover(productId);
+  }
   const { facts } = target;
   if (!facts) constraintViolation("Pass either productId or facts.");
 
@@ -382,17 +430,26 @@ async function resolveTarget(
         inScope.map((row) => row.id),
       ),
     );
+    const brand = parseBrandClaim(facts.brand)?.name;
+    const stated = {
+      id: "facts",
+      name: facts.name,
+      brandId: brand
+        ? ((await knownProductBrand(tx, brand)) ?? "unknown")
+        : null,
+      size: facts.size ?? null,
+      attributes: facts.attributes,
+    };
+    const products = ranks.products.filter(
+      (row) => row.category?.scopeId === scopeId,
+    );
+    const current = products.filter((row) => row.id === move?.from);
+    if (matchProductFacts(current, stated, profile).kind === "one")
+      constraintViolation("They are already on that Product.");
+    // Where they are now is never the answer to where they belong instead.
     const match = matchProductFacts(
-      ranks.products.filter((row) => row.category?.scopeId === scopeId),
-      {
-        id: "facts",
-        name: facts.name,
-        brandId: facts.brand
-          ? ((await knownProductBrand(tx, facts.brand)) ?? "unknown")
-          : null,
-        size: facts.size ?? null,
-        attributes: facts.attributes,
-      },
+      products.filter((row) => row.id !== move?.from),
+      stated,
       profile,
     );
     if (match.kind === "several") {
@@ -590,7 +647,13 @@ export const moveProductExperiences = (
         "RECORD_WORK_STALE",
         "Some of these experiences are no longer on that Product. Refresh and try again.",
       );
-    const target = await resolveTarget(tx, input.target, null, actor);
+    const [previous, ...others] = new Set(
+      rows.map((row) => row.previousProductId),
+    );
+    const target = await resolveTarget(tx, input.target, null, actor, {
+      from,
+      previous: others.length === 0 ? (previous ?? null) : null,
+    });
     if ("status" in target) return target;
     if (target.productId === from)
       constraintViolation("They are already on that Product.");

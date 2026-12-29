@@ -94,6 +94,12 @@ export const productRatingProfileKeys = [
 export const productRatingProfileKey = z.enum(productRatingProfileKeys);
 export type ProductRatingProfileKey = z.infer<typeof productRatingProfileKey>;
 
+/** The attributes that make two Products different ones, such as a vintage. */
+export const variantAttributeKeys = ({
+  sameRank,
+}: Pick<ProductRatingProfile, "sameRank">): string[] =>
+  (sameRank ?? []).filter((key) => !["brand", "name", "size"].includes(key));
+
 /** A profile's own label for an attribute, else its key in words. */
 export const attributeLabel = (
   key: string,

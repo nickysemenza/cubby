@@ -459,7 +459,7 @@ export function RankingArena({
             <Button
               size="lg"
               variant="ghost"
-              disabled={busy}
+              disabled={busy || !canUndo}
               onClick={undoLatest}
               className="max-sm:col-span-2 sm:order-5"
             >

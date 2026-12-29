@@ -401,6 +401,16 @@ export async function undoRankingComparison(
         "CONSTRAINT_VIOLATION",
         "That comparison is already voided.",
       );
+    if (
+      input.categoryId &&
+      !(await loadProductRatings(db, input.categoryId, [member.id])).endpoints(
+        target,
+      )
+    )
+      throw createAppError(
+        "INVALID_INPUT",
+        "That comparison doesn't count in this category.",
+      );
   } else {
     const ratings =
       input.scope === "products"

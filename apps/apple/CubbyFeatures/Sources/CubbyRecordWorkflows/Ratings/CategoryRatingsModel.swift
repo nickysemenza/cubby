@@ -48,8 +48,8 @@ final class CategoryRatingsModel {
     private(set) var focus: (id: String, name: String)?
     private(set) var answeredFocus = false
     private(set) var notes: [String: [ProductExperience]] = [:]
-    private var skipped: [String] = []
-    private var lastVote: (id: String, skippedPair: String?)?
+    private var skipped: [(voteId: String, pairKey: String)] = []
+    private var lastVoteId: String?
     private var voteKey = UUID().uuidString
 
     private static let pageSize = 50
@@ -203,6 +203,8 @@ final class CategoryRatingsModel {
             productRevision += 1
             // Eligible pairs, labels and personal context may all have changed.
             match.reset()
+            // The last vote may no longer count here; the server finds the latest that does.
+            lastVoteId = nil
             await loadRecent()
             return result
         } catch {
@@ -221,7 +223,7 @@ final class CategoryRatingsModel {
 
     // MARK: Compare
 
-    var canUndoVote: Bool { lastVote != nil || (match.value?.stats.totalComparisons ?? 0) > 0 }
+    var canUndoVote: Bool { lastVoteId != nil || (match.value?.stats.totalComparisons ?? 0) > 0 }
     var hasSkips: Bool { !skipped.isEmpty }
 
     func compare(_ experience: ProductExperience) {
@@ -242,7 +244,7 @@ final class CategoryRatingsModel {
         answeredFocus = false
         notes = [:]
         let input = RankingNextMatchInput(
-            scope: .products, categoryId: scope.categoryId, excludePairKeys: skipped,
+            scope: .products, categoryId: scope.categoryId, excludePairKeys: skipped.map(\.pairKey),
             focusTargetIds: focus.map { [$0.id] } ?? [])
         match.reset()
         if await match.refresh({ [client] in try await client.rankingNextMatch(input) }) {
@@ -262,8 +264,8 @@ final class CategoryRatingsModel {
                     targetBId: pair.targetB.id, outcome: outcome, isRecheck: pair.isRecheck,
                     idempotencyKey: voteKey))
             let isSkip = outcome == .skip
-            lastVote = (vote.id, isSkip ? pair.pairKey : nil)
-            if isSkip { skipped.append(pair.pairKey) }
+            lastVoteId = vote.id
+            if isSkip { skipped.append((vote.id, pair.pairKey)) }
             if focus != nil, !isSkip {
                 match.reset()
                 answeredFocus = true
@@ -281,10 +283,10 @@ final class CategoryRatingsModel {
         actionError = nil
         defer { isSaving = false }
         do {
-            _ = try await client.rankingUndoComparison(
-                .init(scope: .products, categoryId: scope.categoryId, comparisonId: lastVote?.id))
-            if let pair = lastVote?.skippedPair { skipped.removeAll { $0 == pair } }
-            lastVote = nil
+            let undone = try await client.rankingUndoComparison(
+                .init(scope: .products, categoryId: scope.categoryId, comparisonId: lastVoteId))
+            skipped.removeAll { $0.voteId == undone.id }
+            lastVoteId = nil
             await loadMatch()
         } catch {
             fail(error, context: "ranking.undoComparison")

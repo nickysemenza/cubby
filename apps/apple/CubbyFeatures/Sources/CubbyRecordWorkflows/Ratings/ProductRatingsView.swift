@@ -25,7 +25,7 @@ package struct ProductRatingsView: View {
 
     private var scope: RatingScope? {
         guard let scopes = load.value?.scopes else { return nil }
-        return scopes.first { $0.categoryId == categoryId } ?? scopes.first
+        return scopes.first { $0.covers(categoryId) } ?? scopes.first
     }
 
     /// Profiles no category uses yet, offered as one-step setups.
@@ -43,7 +43,7 @@ package struct ProductRatingsView: View {
                 LoadingIndicator.screen(label: "Loading ratings")
             } else if let scope {
                 CategoryRatingsView(scope: scope, client: appModel.client)
-                    .id([scope.categoryId, scope.profileKey ?? ""])
+                    .id([scope.categoryId, scope.defaultCategoryId ?? "", scope.profileKey ?? ""])
             } else {
                 chooseCategory
             }
@@ -147,15 +147,18 @@ package struct ProductRatingsView: View {
         let wanted = categoryId
         await load.refresh {
             var out = try await client.rankingScopes(.init())
-            guard !wanted.isEmpty, !out.scopes.contains(where: { $0.categoryId == wanted })
+            guard !wanted.isEmpty, !out.scopes.contains(where: { $0.covers(wanted) })
             else { return out }
             do {
                 let resolved = try await client.rankingScopes(.init(categoryId: wanted))
                 guard let scope = resolved.scopes.first else { return out }
-                if !out.scopes.contains(where: { $0.categoryId == scope.categoryId }) {
+                // The same ranking, now filing new Products in the category that was picked.
+                if let known = out.scopes.firstIndex(where: { $0.categoryId == scope.categoryId }) {
+                    out.scopes[known] = scope
+                } else {
                     out.scopes.append(scope)
                 }
-                if categoryId == wanted { categoryId = scope.categoryId }
+                if categoryId == wanted, !scope.covers(wanted) { categoryId = scope.categoryId }
             } catch  where !error.isCancellation {
                 // A category deleted since, or remembered from another server: show the rest.
                 Diagnostics.report(error, context: "ranking.scopes.remembered")
@@ -194,6 +197,11 @@ package struct ProductRatingsView: View {
             setupError = error.userMessage
         }
     }
+}
+
+extension RatingScope {
+    /// Whether this is the ranking opened for a category, or for the one it files new Products in.
+    fileprivate func covers(_ id: String) -> Bool { categoryId == id || defaultCategoryId == id }
 }
 
 /// One category's Recent, Compare and Rankings.

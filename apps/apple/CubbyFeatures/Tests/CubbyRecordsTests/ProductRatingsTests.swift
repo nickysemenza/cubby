@@ -13,7 +13,7 @@ private typealias RatingStub = StubURLProtocol<ProductRatingsTests>
 @Suite("Product ratings", .timeLimit(.minutes(1)), .serialized)
 @MainActor
 struct ProductRatingsTests {
-    private final class Sent: Sendable {
+    private nonisolated final class Sent: Sendable {
         let calls = Mutex<[(name: String, input: JSONValue)]>([])
 
         func inputs(_ name: String) -> [JSONValue] {
@@ -49,7 +49,42 @@ struct ProductRatingsTests {
     private nonisolated static let original = experience(product("PRD-2222", ["roast": "light"]))
     private nonisolated static let moved = experience(product("PRD-3333", ["harvest": "2025"]))
 
-    private func model(_ sent: Sent, change: JSONValue = nil) throws -> CategoryRatingsModel {
+    private nonisolated static func target(_ id: String) -> JSONValue {
+        [
+            "id": .string(id), "label": .string(id), "subtitle": nil, "date": "2026-12-01",
+            "entityRef": .string(id), "entityKind": "product", "placeName": nil, "photoUrl": nil,
+            "setType": nil, "seedRating": nil,
+        ]
+    }
+
+    /// The matchup offered after `round` votes, each a new pair.
+    private nonisolated static func matchup(_ round: Int) -> JSONValue {
+        [
+            "scope": "products", "ledgerPartyId": "LPT-2222", "revision": "r",
+            "stats": [
+                "totalItems": 3, "totalComparisons": .number(Double(round)), "activeComparisons": 0,
+                "skips": .number(Double(round)), "uncomparedCount": 3, "minComparisons": 0,
+                "medianComparisons": 0, "targetComparisonsPerItem": 6, "coverageRatio": 0,
+            ],
+            "match": [
+                "pairKey": .string("pair-\(round)"), "targetA": target("PRD-2222"),
+                "targetB": target("PRD-3333"), "isRecheck": false, "reason": "near-equal",
+                "aScore": nil, "bScore": nil,
+            ],
+        ]
+    }
+
+    private nonisolated static func comparison(_ id: String) -> JSONValue {
+        [
+            "id": .string(id), "scope": "products", "ledgerPartyId": "LPT-2222",
+            "targetAId": "PRD-2222", "targetBId": "PRD-3333", "outcome": "skip", "isRecheck": false,
+            "idempotencyKey": .string(id), "createdAt": "2026-12-01T12:00:00.000Z", "voidedAt": nil,
+        ]
+    }
+
+    private func model(
+        _ sent: Sent, change: JSONValue = nil, categories: [String] = ["CAT-2222"]
+    ) throws -> CategoryRatingsModel {
         RatingStub.handler.withLock {
             $0 = { request in
                 let name = request.url?.lastPathComponent ?? ""
@@ -60,6 +95,15 @@ struct ProductRatingsTests {
                         ["ledgerPartyId": "LPT-2222", "items": [Self.original], "nextCursor": nil]
                     case "ranking.updateExperience": Self.original
                     case "entity.mutate": ["item": ["id": "PRD-2222"]]
+                    case "ranking.nextMatch":
+                        Self.matchup(sent.inputs("ranking.recordComparison").count)
+                    case "ranking.recordComparison":
+                        Self.comparison("vote-\(sent.inputs(name).count)")
+                    case "ranking.undoComparison":
+                        // Newest first, as the server finds them.
+                        Self.comparison(
+                            "vote-\(sent.inputs("ranking.recordComparison").count + 1 - sent.inputs(name).count)"
+                        )
                     default: change
                     }
                 return (200, try! JSONEncoder().encode(answer))
@@ -72,8 +116,11 @@ struct ProductRatingsTests {
             credentials: CredentialProvider(host: "localhost:3000", store: store),
             session: RatingStub.session(parking: true))
         let scope: JSONValue = [
-            "categoryId": "CAT-2222", "name": "Coffee", "emoji": nil, "profileKey": nil,
-            "profile": Self.profile, "experienceCount": 1,
+            "categoryId": "CAT-2222", "name": "Coffee", "emoji": nil,
+            "assignableCategories": .array(
+                categories.map { ["categoryId": .string($0), "name": .string($0), "emoji": nil] }),
+            "defaultCategoryId": categories.count == 1 ? .string(categories[0]) : nil,
+            "profileKey": nil, "profile": Self.profile, "experienceCount": 1,
         ]
         return CategoryRatingsModel(scope: try scope.decoded(RatingScope.self), client: client)
     }
@@ -96,6 +143,34 @@ struct ProductRatingsTests {
         #expect(calls.map { $0["fromProductId"] } == ["PRD-2222", "PRD-3333"])
         #expect(calls.map { $0["target"]?["productId"] } == ["PRD-3333", "PRD-2222"])
         #expect(model.undo == nil)
+    }
+
+    @Test("Undoing two skips in a row offers both pairs again")
+    func undoSkips() async throws {
+        defer { RatingStub.handler.withLock { $0 = nil } }
+        let sent = Sent()
+        let model = try model(sent)
+        await model.loadMatch()
+        await model.vote(.skip)
+        await model.vote(.skip)
+        #expect(sent.inputs("ranking.nextMatch").last?["excludePairKeys"] == ["pair-0", "pair-1"])
+
+        await model.undoVote()
+        #expect(sent.inputs("ranking.nextMatch").last?["excludePairKeys"] == ["pair-0"])
+        await model.undoVote()
+        #expect(!model.hasSkips)
+        // Only the vote just cast is named; the server finds the one before it.
+        #expect(sent.inputs("ranking.undoComparison").map { $0["comparisonId"] } == ["vote-2", nil])
+    }
+
+    @Test("A new product goes in the ranking's one category, or waits for a choice")
+    func filing() throws {
+        defer { RatingStub.handler.withLock { $0 = nil } }
+        let known = try Self.original.decoded(ProductExperience.self).product
+        #expect(try model(Sent(), categories: ["CAT-4444"]).scope.filing(for: nil) == "CAT-4444")
+        let several = try model(Sent(), categories: ["CAT-2222", "CAT-4444"]).scope
+        #expect(several.filing(for: nil) == nil)
+        #expect(several.filing(for: known) == "CAT-2222")
     }
 
     @Test("Undoing a product correction restores every previous attribute")

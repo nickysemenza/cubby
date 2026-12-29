@@ -13,6 +13,14 @@ struct ExperienceForm: View {
         case log(RatedProduct?)
         case edit(ProductExperience)
         case correct(ProductExperience)
+
+        /// The Product whose facts the form starts from.
+        fileprivate var described: RatedProduct? {
+            switch self {
+            case .log: nil
+            case .edit(let experience), .correct(let experience): experience.product
+            }
+        }
     }
 
     private struct Photo {
@@ -27,6 +35,8 @@ struct ExperienceForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var product: EntityPick?
     @State private var facts: ProductFactsDraft
+    /// Where a new Product is filed; nil until chosen when the ranking covers several categories.
+    @State private var categoryId: String?
     @State private var corrected = CorrectionScope.one
     @State private var date: Date?
     @State private var place: EntityPick?
@@ -56,6 +66,7 @@ struct ExperienceForm: View {
     init(model: CategoryRatingsModel, mode: Mode) {
         self.model = model
         self.mode = mode
+        _categoryId = State(initialValue: model.scope.filing(for: mode.described))
         // Presented by `.sheet(item:)` or `.sheet(isPresented:)`, so each opening seeds afresh (state-init-ok).
         switch mode {
         case .log(let known):
@@ -146,9 +157,10 @@ struct ExperienceForm: View {
     private var canSave: Bool {
         guard !model.isSaving, photoTask == nil else { return false }
         switch mode {
-        case .log: return !people.isEmpty && (product != nil || facts.hasName)
+        case .log: return !people.isEmpty && (product != nil || (facts.hasName && categoryId != nil))
         case .edit: return !people.isEmpty && isDirty
-        case .correct: return facts.hasName && isDirty
+        case .correct:
+            return facts.hasName && isDirty && (corrected == .all || categoryId != nil)
         }
     }
 
@@ -183,6 +195,7 @@ struct ExperienceForm: View {
                 .onChange(of: corrected) { facts.restoreIdentity(from: experience.product) }
             }
             ProductFactsFields(profile: model.profile, facts: $facts, attributesOnly: corrected == .all)
+            if corrected == .one { categorySection }
         }
     }
 
@@ -233,10 +246,36 @@ struct ExperienceForm: View {
             }
         } else {
             ProductFactsFields(profile: model.profile, facts: $facts)
+            categorySection
             Section {
                 Button("Choose one already in Cubby", systemImage: CubbyIcon.search.systemName) {
                     picking = .product
                 }
+            }
+        }
+    }
+
+    /// Asked only when the ranking covers several categories.
+    @ViewBuilder private var categorySection: some View {
+        let categories = model.scope.assignableCategories
+        if categories.isEmpty {
+            Section {
+                Text(
+                    "\(model.scope.name) only groups other categories. Add a category inside it before logging something new."
+                )
+                .font(.caption)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+            }
+        } else if categories.count > 1 {
+            Section {
+                Picker("Category", selection: $categoryId) {
+                    if categoryId == nil { Text("Choose").tag(String?.none) }
+                    ForEach(categories, id: \.categoryId) { category in
+                        Text([category.emoji, category.name].compactMap(\.self).joined(separator: " "))
+                            .tag(Optional(category.categoryId))
+                    }
+                }
+                .accessibilityIdentifier("ratings.form.category")
             }
         }
     }
@@ -300,7 +339,7 @@ struct ExperienceForm: View {
         Section {
             ForEach(candidates, id: \.id) { candidate in
                 Button {
-                    Task { await save(as: .init(productId: candidate.id)) }
+                    Task { await save(as: known(candidate.id)) }
                 } label: {
                     HStack(spacing: CubbyTokens.Space.md) {
                         Thumb(
@@ -401,10 +440,16 @@ struct ExperienceForm: View {
 
     // MARK: Save
 
+    /// A Product already in Cubby, refused if it doesn't rank here.
+    private func known(_ id: ProductCode) -> ExperienceTarget {
+        .init(productId: id, categoryId: model.scope.categoryId)
+    }
+
     private var factsInput: ExperienceTargetFacts {
         let facts = facts.normalized
         return .init(
-            categoryId: model.scope.categoryId, name: facts.name,
+            // Saving waits for a category, so the ranking's own never stands in for a choice.
+            categoryId: categoryId ?? model.scope.categoryId, name: facts.name,
             brand: facts.brand.isEmpty ? .absent : .value(facts.brand),
             size: facts.size.isEmpty ? .absent : .value(facts.size), attributes: facts.attributes)
     }
@@ -413,7 +458,7 @@ struct ExperienceForm: View {
         if case .edit(let experience) = mode {
             if await saveEdit(of: experience) { dismiss() }
         } else {
-            await save(as: product.map { .init(productId: ProductCode($0.id)) } ?? .init(facts: factsInput))
+            await save(as: product.map { known(ProductCode($0.id)) } ?? .init(facts: factsInput))
         }
     }
 
@@ -466,5 +511,13 @@ struct ExperienceForm: View {
                 placeId: .value(experience.place?.id), imageId: .value(experience.photo?.id),
                 participants: removed.map { .init(ledgerPartyId: $0) },
                 removeParticipantIds: added))
+    }
+}
+
+extension RatingScope {
+    /// Where the form files a Product: beside the one it describes, else the ranking's default.
+    func filing(for product: RatedProduct?) -> String? {
+        assignableCategories.first { $0.categoryId == product?.categoryId }?.categoryId
+            ?? defaultCategoryId
     }
 }

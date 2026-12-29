@@ -777,7 +777,12 @@ const { definition, readSchemas } = defineEntityModel(
           code: "repoint-experiences",
           effect: "repoint",
           description:
-            "Experiences move onto the surviving product, and members' comparisons follow them.",
+            "Experiences, including removed ones, move onto the surviving product, and members' comparisons follow them.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "repointExperiences",
+          },
         },
       }),
       fkEdge({
@@ -805,6 +810,11 @@ const { definition, readSchemas } = defineEntityModel(
           code: "repoint-correction-source",
           effect: "repoint",
           description: "The correction can be undone onto the survivor.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "repointCorrectionSources",
+          },
         },
       }),
       fkEdge({

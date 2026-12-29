@@ -114,7 +114,14 @@ export interface ExperiencePhoto {
  */
 export function useExperiencePhoto(
   initial: ExperiencePhoto | null,
-  onUploaded?: (photo: ExperiencePhoto) => void,
+  {
+    onUploaded,
+    onDiscarded,
+  }: {
+    onUploaded?: (photo: ExperiencePhoto) => void;
+    /** The photo on screen was removed or is being replaced. */
+    onDiscarded?: () => void;
+  } = {},
 ) {
   const { uploadFile, isUploading } = useImageUpload();
   const [value, setValue] = useState<ExperiencePhoto | null>(initial);
@@ -128,6 +135,7 @@ export function useExperiencePhoto(
   const upload = async (file: File, checkpoint?: UploadedImage) => {
     latest.current = file;
     setFailed(null);
+    onDiscarded?.();
     const result = await uploadFile(file, checkpoint);
     if (latest.current !== file) return;
     if (result.state === "complete") {
@@ -152,6 +160,7 @@ export function useExperiencePhoto(
     clear: () => {
       latest.current = null;
       setFailed(null);
+      onDiscarded?.();
       setValue(null);
     },
   };

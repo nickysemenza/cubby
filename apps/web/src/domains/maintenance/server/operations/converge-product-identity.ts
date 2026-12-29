@@ -20,6 +20,7 @@ import { z } from "zod";
 import { convergeOpenPhotoProposalsForProducts } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import { convergePhotoPurchaseDuplicatesPage } from "~/domains/product/server/operations/converge-duplicates";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
 import {
   extractOrderLineStructuredFields,
   type SellerVendorRef,
@@ -43,9 +44,11 @@ import {
   BACKFILL_HELD_FIELDS,
   backfillCandidates,
   backfillProductRow,
+  dropCollision,
   explicitBrandIsSeller,
   lineBrandId,
   loadBackfillGuards,
+  plannedIdentity,
   planStructuredBackfill,
   resolveExplicitBrands,
   selectPageBackfills,
@@ -82,7 +85,7 @@ const backfillCandidatesSql = sql`
     LEFT JOIN "Expense" expense ON expense.id = line."expenseId" AND ${notDeleted("expense")}
     WHERE coalesce(expense."productId", line."productId") IS NOT NULL
   )
-  SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem"
+  SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
   FROM "Product" p JOIN linked ON linked."productId" = p.id
   WHERE ${notDeleted("p")}
     AND (p."brandId" IS NULL OR p.model IS NULL OR p.color IS NULL OR p.size IS NULL)`;
@@ -204,28 +207,12 @@ async function loadFreshProduct(
   const { rows } = await repositoryQueries(db).execute<
     Record<string, unknown>
   >(sql`
-    SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem"
+    SELECT p.id, p.shortcode, p.name, p."brandId"::text AS "brandId", p.model, p.color, p.size, p."sizeSystem", p.attributes
     FROM "Product" p
     WHERE p.id = ${id}::uuid AND ${notDeleted("p")}
     LIMIT 1`);
   const [row] = z.array(backfillProductRow).parse(rows);
   return row ?? null;
-}
-
-/** Another live Product already has this name and Brand (`Product_name_brandId_key`). */
-async function brandPeerExists(
-  db: Database,
-  row: BackfillProductRow,
-  brandId: string,
-): Promise<boolean> {
-  const { rows } = await repositoryQueries(db).execute<
-    Record<string, unknown>
-  >(sql`
-    SELECT 1 FROM "Product" peer
-    WHERE peer.name = ${row.name} AND peer."brandId" = ${brandId}::uuid
-      AND peer.id <> ${row.id}::uuid AND ${notDeleted("peer")}
-    LIMIT 1`);
-  return rows.length > 0;
 }
 
 async function vendorShortcode(db: Database, id: VendorId) {
@@ -298,8 +285,14 @@ async function backfillRowsIndividually(
     const plan = planStructuredBackfill(current, agreed, heldFields);
     outcome.skippedMemberCleared += plan.held.length;
     const { patch } = plan;
-    if (patch.brandId && (await brandPeerExists(db, current, patch.brandId))) {
-      delete patch.brandId;
+    const planned = plannedIdentity(current, patch);
+    if (
+      planned &&
+      (await findProductIdentityPeer(repositoryQueries(db), planned, [
+        parseEntityId("product", current.id),
+      ]))
+    ) {
+      dropCollision(patch);
       outcome.skippedCollisions += 1;
     }
     if (Object.keys(patch).length === 0) continue;

@@ -832,11 +832,13 @@ export async function loadPiWriteScopeSettlementHooks() {
 export async function loadPiWriteScopeCommitHooks() {
   const [
     { externalIdKey, findProductsByExternalIds },
+    { findUnstatedVariants },
     { lookupProductIdentifierSources },
     { loadSellerVendor, proveOrderLine },
     { lineIdentifierRequests },
   ] = await Promise.all([
     import("~/domains/product/server/repo/find-by-external-ids"),
+    import("~/domains/product/server/repo/proven-identity"),
     import("~/domains/product/server/repo/product-identifier-source"),
     import("~/domains/purchase-import/server/repo/order-line-proof"),
     import("~/domains/purchase-money/server/repo/writer-decisions"),
@@ -844,6 +846,7 @@ export async function loadPiWriteScopeCommitHooks() {
   return {
     externalIdKey,
     findProductsByExternalIds,
+    findUnstatedVariants,
     lookupProductIdentifierSources,
     loadSellerVendor,
     proveOrderLine,

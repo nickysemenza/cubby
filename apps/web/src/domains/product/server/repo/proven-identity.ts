@@ -24,6 +24,11 @@ import {
   type ProductId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import {
+  type ProductRatingProfileKey,
+  ratingProfileFor,
+  variantAttributeKeys,
+} from "@cubby/schemas/product-rating-profiles";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { and, eq, inArray, isNotNull, or, sql, type SQL } from "drizzle-orm";
 
@@ -31,6 +36,7 @@ import { amazonAsin } from "~/domains/product/server/repo/amazon-asin";
 import { modelStyleTokens } from "~/domains/purchase-money/server/repo/manufacturer-identity";
 import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { entityExternalId, product, vendor } from "~/server/db/schema";
@@ -855,7 +861,46 @@ export type ProvenIdentityFields = VerifiedProductIdentifiers & {
   fit?: string | null;
   /** Stated on a stored Product. Omit for evidence that doesn't carry them. */
   attributes?: Readonly<Record<string, string>> | null;
+  /** The stored Product's effective profile, which names its variant attributes. */
+  ratingProfile?: ProductRatingProfileKey | null;
 };
+
+/** Stored columns a proof needs to tell apart variants that share a barcode. */
+export const productVariantColumns = {
+  attributes: product.attributes,
+  ratingProfile: effectiveFieldSql<ProductRatingProfileKey | null>(
+    "productCategory",
+    "ratingProfile",
+    { id: sql`"Product"."categoryId"` },
+  ),
+};
+
+const VARIANT_UNSTATED = "unstated variant";
+
+/**
+ * Whether a stored Product is one variant (say, a vintage) of something `evidence`
+ * names without saying which. Its barcode or SKU may be printed on them all.
+ */
+export function leavesVariantUnstated(
+  evidence: Pick<ProvenIdentityFields, "name" | "aliases" | "attributes">,
+  stored: Pick<ProvenIdentityFields, "attributes" | "ratingProfile">,
+): boolean {
+  if (evidence.attributes || !stored.attributes) return false;
+  const words = (text: string) =>
+    ` ${text
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, " ")
+      .trim()} `;
+  const named = identityNames(evidence).map(words);
+  return variantAttributeKeys(ratingProfileFor(stored.ratingProfile)).some(
+    (key) => {
+      const value = stored.attributes?.[key];
+      return (
+        value !== undefined && !named.some((n) => n.includes(words(value)))
+      );
+    },
+  );
+}
 
 export type ProvenIdentityMatch = {
   proven: boolean;
@@ -865,6 +910,8 @@ export type ProvenIdentityMatch = {
   matchedIdentifier: string | null;
   /** A hard brand, category, model, color, size, quantity or flavor conflict. */
   variantConflict: boolean;
+  /** Proven but for {@link leavesVariantUnstated}: ask which variant it is. */
+  variantUnstated: boolean;
   /** Human-readable conflict labels, without entity identifiers. */
   conflicts: string[];
 };
@@ -1050,6 +1097,8 @@ function identityConflicts(
   const bFit = normalizeFit(b.fit);
   if (aFit && bFit && aFit !== bFit) conflicts.push("fit");
   // Variants can share a barcode, and an unstated value may be either one.
+  if (leavesVariantUnstated(a, b) || leavesVariantUnstated(b, a))
+    conflicts.push(VARIANT_UNSTATED);
   const [aStated, bStated] = [a.attributes, b.attributes];
   if (aStated && bStated) {
     const differs = (key: string) =>
@@ -1117,6 +1166,9 @@ export function evaluateProvenIdentityMatch(
       basis: null,
       matchedIdentifier: null,
       variantConflict,
+      variantUnstated:
+        conflicts.every((conflict) => conflict === VARIANT_UNSTATED) &&
+        (identifier !== null || structuredMatch(incoming, candidate) !== null),
       conflicts,
     };
   }
@@ -1126,6 +1178,7 @@ export function evaluateProvenIdentityMatch(
       basis: identifier.basis,
       matchedIdentifier: identifier.matchedIdentifier,
       variantConflict,
+      variantUnstated: false,
       conflicts,
     };
   }
@@ -1136,6 +1189,7 @@ export function evaluateProvenIdentityMatch(
         basis: "brand_model_color_size",
         matchedIdentifier: structured.slice(0, 200),
         variantConflict,
+        variantUnstated: false,
         conflicts,
       }
     : {
@@ -1143,6 +1197,7 @@ export function evaluateProvenIdentityMatch(
         basis: null,
         matchedIdentifier: null,
         variantConflict,
+        variantUnstated: false,
         conflicts,
       };
 }
@@ -1215,7 +1270,7 @@ const productIdentityColumns = {
   size: product.size,
   sizeSystem: product.sizeSystem,
   fit: product.fit,
-  attributes: product.attributes,
+  ...productVariantColumns,
 };
 
 function identifierLookupConditions(query: ProvenProductQuery): SQL[] {
@@ -1261,7 +1316,9 @@ function identifierLookupConditions(query: ProvenProductQuery): SQL[] {
  * Every live Product proven to be `query`, over the whole household catalog
  * (no truncation): exact identifier rows first, then same-Brand Products
  * with a recorded model, color and size. `winner` is set only when exactly
- * one Product is proven at the strongest basis any Product reaches.
+ * one Product is proven at the strongest basis any Product reaches. A Product
+ * held back only because `query` never says which variant it is makes the
+ * verdict ambiguous, so a caller asks instead of creating another.
  */
 export async function findProvenProducts(
   db: Database,
@@ -1332,11 +1389,13 @@ export async function findProvenProducts(
   );
 
   const matches: ProvenProductMatch[] = [];
+  let variantUnstated = false;
   for (const row of candidates.values()) {
     const evaluation = evaluateProvenIdentityMatch(query, {
       ...row,
       ...identifiers.get(row.id),
     });
+    variantUnstated ||= evaluation.variantUnstated;
     if (!evaluation.proven || !evaluation.basis) continue;
     matches.push({
       productId: row.id,
@@ -1355,13 +1414,31 @@ export async function findProvenProducts(
 
   // One domain uniqueness rule: any competing proven Product at any basis
   // makes the verdict ambiguous instead of silently picking one winner.
-  if (matches.length === 1) {
+  if (matches.length === 1 && !variantUnstated) {
     return { status: "unique", winner: matches[0]!, matches };
   }
-  if (matches.length > 1) {
+  if (matches.length > 0 || variantUnstated) {
     return { status: "ambiguous", winner: null, matches };
   }
   return { status: "none", winner: null, matches: [] };
+}
+
+/** Of these Products, the ones that are a variant `evidence` never names. */
+export async function findUnstatedVariants(
+  db: Database,
+  evidence: Pick<ProvenIdentityFields, "name" | "aliases" | "attributes">,
+  productIds: readonly ProductId[],
+): Promise<Set<ProductId>> {
+  if (productIds.length === 0) return new Set();
+  const rows = await getDb(db)
+    .select({ id: product.id, ...productVariantColumns })
+    .from(product)
+    .where(inArray(product.id, [...productIds]));
+  return new Set(
+    rows.flatMap((row) =>
+      leavesVariantUnstated(evidence, row) ? [row.id] : [],
+    ),
+  );
 }
 
 type DbClient = ReturnType<typeof getDb>;
