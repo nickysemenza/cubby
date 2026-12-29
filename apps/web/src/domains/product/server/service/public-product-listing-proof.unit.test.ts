@@ -149,52 +149,81 @@ describe("first-party catalog offer SKU proof", () => {
     ]);
   });
 
-  it("retains the shared brand when the independent page title corroborates it", () => {
-    const pageTitle = `${groupName} | Synthetic Works US Store`;
-    const page = { ...catalog(), title: pageTitle };
-    expect(proof(page, { quote, target, bindings: [lineBinding] })).toEqual(
+  it("does not mistake a retailer named in both the title and structured brand for the maker", () => {
+    const page = document(
+      {
+        ...group,
+        brand: "Synthetic Retailer",
+        hasVariant: [...siblings, variant],
+      },
+      `<title>${groupName} | Synthetic Retailer US Store</title><h1>${groupName}</h1><p>${quote}</p>`,
+      url,
+    );
+    expect(
+      proof(page, { quote, target, bindings: [lineBinding] }).map(
+        ({ field }) => field,
+      ),
+    ).toEqual(["identifier"]);
+  });
+
+  it("keeps shared brand with an explicit visible Brand label on an exact offer", () => {
+    const page = catalog();
+    expect(
+      proof(
+        { ...page, markdown: page.markdown + "\nBrand: Synthetic Works" },
+        {
+          quote: "Brand: Synthetic Works",
+          target,
+          bindings: [lineBinding],
+        },
+      ),
+    ).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ field: "identifier", excerpt: sku }),
         expect.objectContaining({
           field: "brand",
           proof: "product_family",
           value: "Synthetic Works",
-          excerpt: pageTitle,
         }),
       ]),
     );
   });
 
-  it("holds the title-derived brand when the title, listing, or accepted target conflicts", () => {
-    const pageTitle = `${groupName} | Synthetic Works US Store`;
-    const page = catalog();
-    for (const observed of [
-      { ...page, title: `${groupName} | Synthetic Workshop` },
-      { ...page, title: `${groupName} Accessories | Synthetic Works` },
-      { ...catalog({ ...variant, brand: "Rival Works" }), title: pageTitle },
+  it("holds exact SKU on a same-issuer conflict elsewhere or an unusable accepted URL", () => {
+    const catalogUrl = `${url}-other`;
+    for (const conflict of [
+      { ...lineBinding, url: catalogUrl, sku: "SYN-OTHER" },
       {
-        ...page,
-        title: pageTitle,
-        markdown: page.markdown + "\nBrand: Rival Works",
+        ...lineBinding,
+        url: catalogUrl,
+        lineName: null,
+        identifier: {
+          source: lineBinding.issuer,
+          kind: "retailer_sku" as const,
+          externalId: "SYN-OTHER",
+        },
       },
+      { ...lineBinding, unusableUrl: true },
     ]) {
       expect(
-        proof(observed, { quote, target, bindings: [lineBinding] }),
-      ).not.toContainEqual(expect.objectContaining({ field: "brand" }));
+        proof(catalog(), { quote, target, bindings: [lineBinding, conflict] }),
+      ).toEqual([]);
     }
     expect(
-      proof(
-        { ...page, title: pageTitle },
-        {
-          quote,
-          target: { ...target, brand: "Rival Works" },
-          bindings: [lineBinding],
-        },
-      ),
-    ).toEqual([]);
-    expect(
-      proof({ ...page, title: pageTitle }, { quote, target, bindings: [] }),
-    ).toEqual([]);
+      proof(catalog(), {
+        quote,
+        target,
+        bindings: [
+          lineBinding,
+          {
+            ...lineBinding,
+            url: catalogUrl,
+            issuer: "different-issuer",
+            sku: "SYN-OTHER",
+          },
+        ],
+      }).map(({ field }) => field),
+    ).toEqual(["identifier"]);
   });
 
   it("emits one brand when both the listing label and title establish it", () => {
@@ -273,6 +302,28 @@ describe("first-party catalog offer SKU proof", () => {
 });
 
 describe("public product listing proof", () => {
+  it("holds the visibly printed SKU when a same-issuer catalog identifier elsewhere disagrees", () => {
+    const line = { ...binding, url: selectedUrl, sku: steel.sku };
+    const catalog = {
+      ...binding,
+      url: `${url}-other`,
+      lineName: null,
+      identifier: {
+        source: binding.issuer,
+        kind: "retailer_sku" as const,
+        externalId: "SYN-OTHER",
+      },
+    };
+    expect(proof(selectedPage(), { bindings: [line] })).toContainEqual(
+      expect.objectContaining({ field: "identifier" }),
+    );
+    expect(
+      proof(selectedPage(), { bindings: [line, catalog] }).map(
+        ({ field }) => field,
+      ),
+    ).toEqual(["brand", "category"]);
+  });
+
   it("does not use a bare group reference as public listing proof", () => {
     const page = selectedPage({
       ...steel,

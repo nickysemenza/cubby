@@ -241,6 +241,7 @@ function readListingUrl(row: BindingRow, raw: string | null) {
   const trusted = host && (row.origin === "catalog" || domains.includes(host));
   return {
     url: trusted ? url : null,
+    unusableUrl: Boolean(raw?.trim() && !trusted),
     host: trusted ? host : null,
     domains,
     orderHost,
@@ -279,10 +280,21 @@ export async function readAcceptedProductListingEvidence(
   )) {
     if (bindings.length > maxBindings) continue;
     evidence[id] = bindings.flatMap((row) => {
-      const { url, domains, orderHost } = readListingUrl(row, row.url);
+      const { url, unusableUrl, domains, orderHost } = readListingUrl(
+        row,
+        row.url,
+      );
+      // Use the Vendor identity for a URL-less receipt. Browser account hosts
+      // can change without providing any new public listing evidence.
+      const vendorWebsite =
+        !unusableUrl && row.website && normalizeBrowserDomain(row.website);
       if (
         !row.vendorId ||
-        (!url && !(row.issuer && (orderHost || (row.sku && domains.length))))
+        (!url &&
+          !(
+            row.issuer &&
+            (vendorWebsite || orderHost || (row.sku && domains.length))
+          ))
       )
         return [];
       return [
@@ -355,7 +367,7 @@ export async function readPublicProductListingBindings(
     const raw = parsed
       ? canonicalExternalIdUrl({ ...parsed, url: row.url })
       : row.url;
-    const { url, host, domains } = readListingUrl(row, raw);
+    const { url, unusableUrl, host, domains } = readListingUrl(row, raw);
     const add = (binding: PublicProductListingBinding) =>
       unique.set(JSON.stringify(binding), binding);
     if (url && host) {
@@ -383,6 +395,7 @@ export async function readPublicProductListingBindings(
           productId,
           host: domain,
           url: null,
+          ...(unusableUrl && { unusableUrl: true }),
           lineName: row.lineName,
           sku: row.sku,
           issuer: row.issuer,

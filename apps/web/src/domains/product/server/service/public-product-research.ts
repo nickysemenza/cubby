@@ -107,6 +107,7 @@ function bindingRevision(bindings: readonly PublicProductListingBinding[]) {
             binding.identifier.kind,
             binding.identifier.externalId,
           ],
+          ...(binding.unusableUrl ? [true] : []),
         ]),
       ),
     ),

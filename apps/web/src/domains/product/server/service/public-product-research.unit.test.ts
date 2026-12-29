@@ -398,6 +398,30 @@ describe("public Product research", () => {
     expect(ask).not.toHaveBeenCalled();
   });
 
+  it("invalidates in-flight proof when an accepted line URL becomes unusable", async () => {
+    const fetcher = vi.fn(async () => labelledListing());
+    const { target, service, ask, complete } = fixture(fetcher);
+    const receipt = { ...boundListing, url: null };
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [boundListing, receipt],
+    });
+    fetcher.mockImplementationOnce(async () => {
+      target.listingBindings = [
+        boundListing,
+        { ...receipt, unusableUrl: true },
+      ];
+      return labelledListing();
+    });
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "stale_target",
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it.each([
     { host: boundListing.host, provesBrand: true },
     { host: "unrelated.example", provesBrand: false },
