@@ -47,7 +47,10 @@ import { getAppOrigin } from "~/server/cf-env";
 import type { Database } from "~/server/db";
 import { isHouseholdGateRefusal } from "~/server/errors/db-errors";
 import { retireStillOrphanedSearchArtifacts } from "~/server/generic/embedding/repo/entity-embedding-cleanup";
-import { getSearchDocumentOrphanPage } from "~/server/generic/search/repo/search-document";
+import {
+  getSearchDocumentOrphanPage,
+  type SearchDocumentCursor,
+} from "~/server/generic/search/repo/search-document";
 import {
   expireStaleRunsPageForMaintenance,
   reconcileOrphanedHostedRuns,
@@ -71,6 +74,12 @@ export type MaintenancePorts = {
   metadata?: ExtractImageMetadataPorts;
   pageSize?: { exif?: number; coordinators?: number };
   coordinatorBudgetMs?: number;
+  searchCleanup?: {
+    pageSize?: number;
+    budgetMs?: number;
+    maxBatches?: number;
+    maxRetired?: number;
+  };
 };
 
 const failureText = (error: unknown) =>
@@ -130,6 +139,9 @@ function onceStep(
 }
 
 const SEARCH_CLEANUP_PAGE = 500;
+const SEARCH_CLEANUP_PAGE_BUDGET_MS = 5_000;
+const SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE = 10;
+const SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE = 500;
 const searchCleanupCursor = z
   .object({
     entityKind: searchableEntitySchema.optional(),
@@ -138,23 +150,63 @@ const searchCleanupCursor = z
   .nullable();
 
 /** Retire orphaned search documents; the cleanup drain then deletes their vectors. */
-function searchArtifactCleanupStep(): StepDriver {
+function searchArtifactCleanupStep(ports: MaintenancePorts): StepDriver {
+  const pageSize = Math.max(
+    1,
+    Math.trunc(ports.searchCleanup?.pageSize ?? SEARCH_CLEANUP_PAGE),
+  );
+  const budgetMs =
+    ports.searchCleanup?.budgetMs ?? SEARCH_CLEANUP_PAGE_BUDGET_MS;
+  const maxBatches = Math.max(
+    1,
+    Math.trunc(
+      ports.searchCleanup?.maxBatches ?? SEARCH_CLEANUP_MAX_BATCHES_PER_PAGE,
+    ),
+  );
+  const maxRetired = Math.max(
+    1,
+    Math.trunc(
+      ports.searchCleanup?.maxRetired ?? SEARCH_CLEANUP_MAX_RETIRED_PER_PAGE,
+    ),
+  );
   return {
-    page: async ({ db, step }) => {
-      const cursor = searchCleanupCursor.parse(step.cursor ?? null) ?? {};
-      const page = await getSearchDocumentOrphanPage(db, {
-        cursor:
-          cursor.entityKind && cursor.entityId
-            ? { entityKind: cursor.entityKind, entityId: cursor.entityId }
-            : undefined,
-        pageSize: SEARCH_CLEANUP_PAGE,
-      });
-      const retired = await retireStillOrphanedSearchArtifacts(db, page.refs);
+    page: async ({ db, step, work }) => {
+      const parsed = searchCleanupCursor.parse(step.cursor ?? null);
+      let cursor: SearchDocumentCursor | undefined =
+        parsed?.entityKind && parsed.entityId
+          ? { entityKind: parsed.entityKind, entityId: parsed.entityId }
+          : undefined;
+      const deadline = performance.now() + budgetMs;
+      let retired = 0;
+      let batches = 0;
+      let nextCursor: SearchDocumentCursor | null;
+      do {
+        const remainingRetire = maxRetired - retired;
+        const page = await work.time("scan", () =>
+          getSearchDocumentOrphanPage(db, {
+            cursor,
+            pageSize: Math.min(pageSize, remainingRetire),
+          }),
+        );
+        if (page.refs.length > 0) {
+          retired += await work.time("retire", () =>
+            retireStillOrphanedSearchArtifacts(db, page.refs),
+          );
+        }
+        nextCursor = page.nextCursor;
+        cursor = nextCursor ?? undefined;
+        batches += 1;
+      } while (
+        nextCursor !== null &&
+        batches < maxBatches &&
+        retired < maxRetired &&
+        performance.now() < deadline
+      );
       return {
         kind: "progress",
         delta: { done: retired },
-        ...(page.nextCursor ? { cursor: page.nextCursor } : {}),
-        done: !page.nextCursor,
+        cursor: nextCursor,
+        done: nextCursor === null,
       };
     },
   };
@@ -862,7 +914,7 @@ export function maintenanceStepDrivers(
     // Derived values rebuild through their own hourly pass (ADR 0025);
     // this step owns the search artifacts no mark reaches: documents of
     // records removed before their triggers existed, and retired vectors.
-    "derived-refresh": searchArtifactCleanupStep(),
+    "derived-refresh": searchArtifactCleanupStep(ports),
     "category-history": {
       page: async ({ db, step }) => {
         const afterId = z

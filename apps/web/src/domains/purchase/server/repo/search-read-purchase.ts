@@ -6,6 +6,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   vendor as searchTablevendor,
   purchase as searchTablepurchase,
@@ -86,4 +87,22 @@ export const purchaseSearch = {
       FROM "Purchase" pu JOIN "Vendor" v ON v."id" = pu."vendorId" AND ${notDeleted(alias(searchTablevendor, "v"))}
       WHERE ${notDeleted(alias(searchTablepurchase, "pu"))} AND ${entitySchema.enum.purchase} IN (${types}) AND ${requested?.match({ entity: "purchase", id: sql`pu."id"` }) ?? sql`TRUE`} AND ${bounded(sql`pu."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Matches the inner join to a live Vendor in both `document` and `embedding`.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: purchase.id })
+      .from(purchase)
+      .innerJoin(
+        vendor,
+        and(eq(purchase.vendorId, vendor.id), notDeleted(vendor)),
+      )
+      .where(
+        and(
+          notDeleted(purchase),
+          sql`${purchase.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("purchase", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;

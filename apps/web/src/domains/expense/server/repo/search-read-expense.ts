@@ -90,4 +90,19 @@ export const expenseSearch = {
       WHERE ${notDeleted(alias(searchTableexpense, "e"))} AND ${entitySchema.enum.expense} IN (${types}) AND ${requested?.match({ entity: "expense", id: sql`e."id"` }) ?? sql`TRUE`} AND ${bounded(sql`e."createdAt"`)}`;
   },
   embedding: loadEmbeddingText,
+  // Document and embedding only left-join derived names, purchase, and vendor,
+  // so soft deletion alone decides existence.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: expense.id })
+      .from(expense)
+      .where(
+        and(
+          notDeleted(expense),
+          sql`${expense.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("expense", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;

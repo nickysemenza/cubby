@@ -17,6 +17,7 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   entityExternalId as searchTableentityExternalId,
   product as searchTableproduct,
@@ -199,4 +200,19 @@ export const productSearch = {
                  ARRAY[]::text[]) || ARRAY[p."model"]::text[] || ${productSearchKeywordsSql} AS keywords
       FROM "Product" p WHERE ${notDeleted(alias(searchTableproduct, "p"))} AND ${entitySchema.enum.product} IN (${types}) AND ${requested?.match({ entity: "product", id: sql`p."id"` }) ?? sql`TRUE`} AND ${bounded(sql`p."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Both document and embedding only run scalar subqueries over Product rows,
+  // so soft deletion alone decides existence.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: product.id })
+      .from(product)
+      .where(
+        and(
+          notDeleted(product),
+          sql`${product.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("product", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;
