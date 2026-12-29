@@ -6,8 +6,12 @@ import { z } from "zod";
 
 import { CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import { getCloudflareApiToken, getTelemetryDataset } from "~/server/cf-env";
-import type { DatabaseOperationMetrics } from "~/server/db/db-observability";
+import type {
+  DatabaseOperationMetrics,
+  DatabasePhase,
+} from "~/server/db/db-observability";
 import { createLogger } from "~/server/observability/log";
+import { recordWorkerDbOperationMetric } from "~/server/worker/db-operation-metric";
 
 const log = createLogger("analytics-engine");
 
@@ -48,6 +52,9 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob3`:    status (HTTP status string or `"ok"` / `"error"`)
  *    - `blob4`:    operations (space-joined operation labels, max 256 chars)
  *    - `blob5`:    release (short commit sha or `"unknown"`)
+ *    - `blob6`:    routine flag (`"routine"` or `""`)
+ *    - `blob7`:    slowestQueryId (`<category-or-verb>#<8-hex>` for queries >= 250ms, or `""`)
+ *    - `blob8`:    slowestQueryPhase (`"pending_emails"`, `"control"`, ..., or `""`)
  *    - `double1`:  durationMs (request/invocation wall time ms)
  *    - `double2`:  queryCount (SQL statements executed)
  *    - `double3`:  queryActiveWallMs
@@ -73,11 +80,16 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  * 5. `index1 = "db_job"` — one queue job's share of its `db_op` point:
  *    - `blob1`: job (`backgroundJobLabel`, e.g. `"scheduled_job:retention"`)
  *    - every other field as in `db_op`; sum one index or the other, never both
+ *
+ * 6. `index1 = "db_phase"` — one discovery phase's DB + yield slice:
+ *    - `blob1`: scope, `blob2`: phase, `blob3`: outcome, `blob4`: slowestQueryId, `blob5`: release
+ *    - `double1`–`double9`: same DB/wait metrics as `db_op`; `double10`–`double15`: candidates, changed, unchanged, skipped, pages, retries
  */
 export const TELEMETRY_EVENT_INDEX = {
   mcpToolCall: "mcp_tool_call",
   dbOp: "db_op",
   dbJob: "db_job",
+  dbPhase: "db_phase",
   passPage: "pass_page",
   askCall: "ask_call",
   wake: "wake",
@@ -281,7 +293,10 @@ export interface DbOpMetricInput {
     | "acquireMaxDurationMs"
     | "clientQueueActiveWallMs"
     | "queryMaxConcurrency"
-  >;
+  > & {
+    slowestQueryId?: string;
+    slowestQueryPhase?: DatabasePhase;
+  };
 }
 
 /**
@@ -292,37 +307,7 @@ export function recordDbOperationMetric(
   input: DbOpMetricInput,
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ): void {
-  if (!dataset) return;
-  try {
-    dataset.writeDataPoint({
-      indexes: [TELEMETRY_EVENT_INDEX.dbOp],
-      blobs: [
-        input.route.slice(0, 256),
-        input.workload.slice(0, 64),
-        input.status.slice(0, 32),
-        (input.operations ?? "").slice(0, 256),
-        input.release.slice(0, 64),
-        ...(input.routine ? ["routine"] : []),
-      ],
-      doubles: [
-        finiteNonNegative(Math.round(input.durationMs)),
-        finiteNonNegative(input.metrics.queryCount),
-        finiteNonNegative(Math.round(input.metrics.queryActiveWallMs)),
-        finiteNonNegative(Math.round(input.metrics.queryMaxDurationMs)),
-        finiteNonNegative(input.metrics.acquireCount),
-        finiteNonNegative(Math.round(input.metrics.acquireActiveWallMs)),
-        finiteNonNegative(Math.round(input.metrics.acquireMaxDurationMs)),
-        finiteNonNegative(Math.round(input.metrics.clientQueueActiveWallMs)),
-        finiteNonNegative(input.metrics.queryMaxConcurrency),
-        finiteNonNegative(input.statusCode),
-      ],
-    });
-  } catch (error) {
-    log.error("failed to write db_op data point", {
-      route: input.route,
-      error,
-    });
-  }
+  recordWorkerDbOperationMetric(input, dataset, TELEMETRY_EVENT_INDEX.dbOp);
 }
 
 export interface AnalyticsEngineSqlOptions {

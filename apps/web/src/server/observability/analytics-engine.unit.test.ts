@@ -414,6 +414,49 @@ describe("Analytics Engine telemetry", () => {
     });
   });
 
+  it("writes slowestQueryId and phase on db_op while keeping blob6 routine slot aligned", () => {
+    const writeDataPoint = vi.fn();
+
+    recordDbOperationMetric(
+      {
+        route: "queue:cubby-background",
+        workload: "queue.placed",
+        status: "ok",
+        routine: true,
+        release: "abc1234",
+        durationMs: 420,
+        metrics: {
+          queryCount: 4,
+          queryActiveWallMs: 380,
+          queryMaxDurationMs: 310,
+          acquireCount: 1,
+          acquireActiveWallMs: 4,
+          acquireMaxDurationMs: 4,
+          clientQueueActiveWallMs: 1,
+          queryMaxConcurrency: 2,
+          slowestQueryId: "SELECT#a1b2c3d4",
+          slowestQueryPhase: "pending_emails",
+        },
+      },
+      { writeDataPoint },
+    );
+
+    expect(writeDataPoint).toHaveBeenCalledWith({
+      indexes: [TELEMETRY_EVENT_INDEX.dbOp],
+      blobs: [
+        "queue:cubby-background",
+        "queue.placed",
+        "ok",
+        "",
+        "abc1234",
+        "routine",
+        "SELECT#a1b2c3d4",
+        "pending_emails",
+      ],
+      doubles: [420, 4, 380, 310, 1, 4, 4, 1, 2, 0],
+    });
+  });
+
   it("returns null from queryAnalyticsEngineSql when no token is configured and [] when dataset does not exist yet", async () => {
     const fetchSpy = vi.fn<typeof fetch>();
     expect(

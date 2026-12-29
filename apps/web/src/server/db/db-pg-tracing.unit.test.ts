@@ -7,7 +7,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { withCfEnv } from "~/server/cf-env";
 
 import * as tracing from "../observability/tracing";
-import { withDatabaseOperationMetrics } from "./db-observability";
+import {
+  withDatabaseOperationMetrics,
+  withDatabasePhase,
+} from "./db-observability";
 import {
   attachPoolErrorListener,
   tracePool,
@@ -724,5 +727,90 @@ describe("node-postgres tracing adapters", () => {
         connection.release();
       },
     );
+  });
+
+  it("attributes slow traced queries (>= 250ms) safely across phases and errors without leaking literals or error content", async () => {
+    let clock = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const rawQuery = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        clock += 20;
+        return queryResult();
+      })
+      .mockImplementationOnce(async () => {
+        clock += 310;
+        return queryResult();
+      })
+      .mockImplementationOnce(async () => {
+        clock += 520;
+        throw new Error(
+          "duplicate key value violates unique constraint: Key (email)=(alice.secret@example.com) id=550e8400-e29b-41d4-a716-446655440000",
+        );
+      });
+    const client = fromPartial<pg.PoolClient>({
+      query: rawQuery,
+      release: vi.fn(),
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+
+    try {
+      await withDatabaseOperationMetrics(async (metrics) => {
+        await pool.query('SELECT "id" FROM "Email" WHERE "sender" = $1', [
+          "secret-bind-email@example.com",
+        ]);
+        expect(metrics.slowestQueryId).toBeUndefined();
+
+        await withDatabasePhase("shipments", async () => {
+          await pool.query({
+            text: `SELECT "id" FROM "Shipment" WHERE "note" = 'Secret Customer Note' AND "id" = $1 FOR UPDATE`,
+            values: ["550e8400-e29b-41d4-a716-446655440000"],
+          });
+        });
+        expect(metrics.slowestQueryId).toMatch(/^lock:row#[0-9a-f]{8}$/);
+        expect(metrics.slowestQueryPhase).toBe("shipments");
+
+        await withDatabasePhase("finance_duplicates", async () => {
+          await expect(
+            pool.query(
+              `UPDATE "private_secret_table_99" SET "memo" = 'Secret Memo' WHERE "id" = $1`,
+              ["secret-bind-id-999"],
+            ),
+          ).rejects.toThrow("alice.secret@example.com");
+        });
+
+        expect(metrics.queryCount).toBe(3);
+        expect(metrics.queryMaxDurationMs).toBe(520);
+        expect(metrics.queryCountByPhase).toEqual({
+          control: 1,
+          shipments: 1,
+          finance_duplicates: 1,
+        });
+        expect(metrics.slowestQueryId).toMatch(/^UPDATE#[0-9a-f]{8}$/);
+        expect(metrics.slowestQueryPhase).toBe("finance_duplicates");
+
+        const serialized = JSON.stringify(metrics);
+        for (const leak of [
+          "secret-bind-email@example.com",
+          "Secret Customer Note",
+          "550e8400-e29b-41d4-a716-446655440000",
+          "private_secret_table_99",
+          "Secret Memo",
+          "secret-bind-id-999",
+          "alice.secret@example.com",
+          "duplicate key value",
+        ]) {
+          expect(serialized).not.toContain(leak);
+        }
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

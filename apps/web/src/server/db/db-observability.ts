@@ -1,6 +1,120 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { AppSpan } from "../observability/tracing";
+import { tokenizeSql, type SqlToken } from "./owned-columns";
+
+export type DatabasePhase =
+  | "control"
+  | "admit_stored_mail"
+  | "pending_emails"
+  | "unsettled_emails"
+  | "shipments"
+  | "shipment_deliveries"
+  | "shop_orders"
+  | "shipment_emails"
+  | "photo_proposals"
+  | "photo_duplicates"
+  | "finance_duplicates"
+  | "p2p_reimbursements"
+  | "refunds"
+  | "browser_evidence";
+
+const SLOW_QUERY_SHAPE_THRESHOLD_MS = 250;
+const SQL_VERBS = new Set(
+  "SELECT INSERT UPDATE DELETE MERGE WITH BEGIN START COMMIT END ROLLBACK ABORT SAVEPOINT RELEASE SET SHOW LOCK TRUNCATE ANALYZE VACUUM".split(
+    " ",
+  ),
+);
+const ADVISORY_LOCK_FNS = new Set([
+  "pg_advisory_lock",
+  "pg_advisory_lock_shared",
+  "pg_advisory_xact_lock",
+  "pg_advisory_xact_lock_shared",
+]);
+
+const kw = (token: SqlToken | undefined): string | null =>
+  token?.kind === "word" && !token.quoted ? token.value.toLowerCase() : null;
+
+const classifyShapeCategory = (tokens: readonly SqlToken[]): string => {
+  let hasTableClause = false;
+  let hasClock = false;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const w = kw(tokens[i]);
+    if (!w) continue;
+    if (ADVISORY_LOCK_FNS.has(w)) return "lock:advisory";
+    if (
+      w === "for" &&
+      (kw(tokens[i + 1]) === "update" ||
+        kw(tokens[i + 1]) === "share" ||
+        (kw(tokens[i + 1]) === "key" && kw(tokens[i + 2]) === "share") ||
+        (kw(tokens[i + 1]) === "no" &&
+          kw(tokens[i + 2]) === "key" &&
+          kw(tokens[i + 3]) === "update"))
+    )
+      return "lock:row";
+    if (w === "clock_timestamp") hasClock = true;
+    if (w === "from" || w === "into" || w === "update" || w === "delete")
+      hasTableClause = true;
+  }
+  const lead = kw(tokens[0])?.toUpperCase() ?? "";
+  if (lead === "SELECT" && hasClock && !hasTableClause) return "clock";
+  return SQL_VERBS.has(lead) ? lead : "OTHER";
+};
+
+/** Standard 32-bit FNV-1a over UTF-16 code units as 8 lowercase hex digits. */
+const fnv1a32 = (text: string): string => {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, "0");
+};
+
+/**
+ * Bounded, privacy-safe identity for a SQL template (`<category>#<8-hex>`).
+ * Emits only a fixed static category or verb plus an FNV-1a hash of the
+ * literal-, comment-, and bind-free template shape — never raw SQL, unknown
+ * identifiers, literals, or value-derived hashes.
+ */
+export function statementShapeId(sql: string): string {
+  const tokens = tokenizeSql(typeof sql === "string" ? sql : "", 4_096, 256);
+  const parts: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token.kind === "other" || token.kind === "param") {
+      if (parts.at(-1) === "?") continue;
+      if (parts.at(-1) === "," && parts.at(-2) === "?") {
+        parts.pop();
+        continue;
+      }
+      parts.push("?");
+    } else if (token.kind === "punct") {
+      if (token.value === ")" && parts.slice(-6).join("") === "(?),(?") {
+        parts.length -= 3;
+        continue;
+      }
+      parts.push(token.value);
+    } else {
+      const prev = kw(tokens[i - 1]);
+      const isSavepoint =
+        prev === "savepoint" ||
+        (prev === "release" && kw(token) !== "savepoint") ||
+        (prev === "to" &&
+          kw(token) !== "savepoint" &&
+          (kw(tokens[i - 2]) === "rollback" ||
+            kw(tokens[i - 3]) === "rollback"));
+      if (isSavepoint) {
+        if (parts.at(-1) !== "?") parts.push("?");
+      } else {
+        parts.push(
+          token.quoted ? `"${token.value}"` : token.value.toLowerCase(),
+        );
+      }
+    }
+  }
+  return `${classifyShapeCategory(tokens)}#${fnv1a32(parts.join(" "))}`;
+}
 
 export type DatabaseOperationMetrics = {
   /** All started SQL, pool acquisition and client-queue work has settled. */
@@ -22,6 +136,10 @@ export type DatabaseOperationMetrics = {
   queryParameterCount: number;
   /** Most bound parameters in one statement; request-sized lists show here. */
   queryMaxParameterCount: number;
+  /** Safe category + opaque shape hash for the slowest query (>= 250ms). */
+  slowestQueryId?: string;
+  /** Typed phase active when `slowestQueryId` started. */
+  slowestQueryPhase?: DatabasePhase;
   clientQueueCount: number;
   clientQueueDurationSumMs: number;
   clientQueueActiveWallMs: number;
@@ -52,7 +170,11 @@ type StoredDatabaseOperationMetrics = DatabaseOperationMetrics & {
   };
 };
 
-const databasePhase = new AsyncLocalStorage<string>();
+const databasePhase = new AsyncLocalStorage<DatabasePhase>();
+
+/** Attribute queries started inside `fn` to a typed static phase label. */
+export const withDatabasePhase = <T>(phase: DatabasePhase, fn: () => T): T =>
+  databasePhase.run(phase, fn);
 
 const operationMetricsStore = new AsyncLocalStorage<
   StoredDatabaseOperationMetrics[]
@@ -114,6 +236,7 @@ type FinishActivity = (endedAt?: number) => void;
 const beginDatabaseActivity = (
   kind: ActivityKind,
   startedAt: number,
+  onDuration?: (metrics: StoredDatabaseOperationMetrics, ms: number) => void,
 ): FinishActivity => {
   const collectors = operationMetricsStore.getStore();
   if (!collectors?.length) return () => undefined;
@@ -140,6 +263,7 @@ const beginDatabaseActivity = (
 
     const durationMs = Math.max(0, endedAt - startedAt);
     for (const metrics of collectors) {
+      onDuration?.(metrics, durationMs);
       const activity = metrics.activity[kind];
       const count = `${kind}Count` as const;
       const durationSum = `${kind}DurationSumMs` as const;
@@ -160,13 +284,20 @@ const beginDatabaseActivity = (
   };
 };
 
-/** Start one query interval. The returned idempotent callback closes it. */
+/**
+ * Start one query interval. Template shape hashing runs at most once only when
+ * a query >= 250ms sets a new slowest duration on an active collector.
+ */
 export const beginDatabaseQuery = (
   startedAt = performance.now(),
   parameterCount = 0,
+  statement?: string,
 ): FinishActivity => {
-  for (const metrics of operationMetricsStore.getStore() ?? []) {
-    const phase = databasePhase.getStore() ?? "control";
+  const collectors = operationMetricsStore.getStore();
+  if (!collectors?.length) return () => undefined;
+
+  const phase = databasePhase.getStore() ?? "control";
+  for (const metrics of collectors) {
     metrics.queryCountByPhase[phase] =
       (metrics.queryCountByPhase[phase] ?? 0) + 1;
     metrics.queryParameterCount += parameterCount;
@@ -175,7 +306,31 @@ export const beginDatabaseQuery = (
       parameterCount,
     );
   }
-  return beginDatabaseActivity("query", startedAt);
+
+  let pendingSql: string | undefined = statement;
+  let shapeId: string | undefined;
+  const finish = beginDatabaseActivity("query", startedAt, (metrics, ms) => {
+    if (ms <= metrics.queryMaxDurationMs) return;
+    if (pendingSql !== undefined && ms >= SLOW_QUERY_SHAPE_THRESHOLD_MS) {
+      try {
+        shapeId ??= statementShapeId(pendingSql);
+        metrics.slowestQueryId = shapeId;
+        metrics.slowestQueryPhase = phase;
+        return;
+      } catch {
+        // SILENT: Telemetry shape hashing must never fail database work.
+      }
+    }
+    metrics.slowestQueryId = undefined;
+    metrics.slowestQueryPhase = undefined;
+  });
+  return (endedAt) => {
+    try {
+      finish(endedAt);
+    } finally {
+      pendingSql = undefined;
+    }
+  };
 };
 
 /** Start one pool-acquisition interval. The returned callback closes it. */
@@ -213,6 +368,12 @@ export const databaseMetricAttributes = (
   "db.acquire.active_wall_ms": Math.round(metrics.acquireActiveWallMs),
   "db.acquire.max_duration_ms": Math.round(metrics.acquireMaxDurationMs),
   "db.acquire.max_concurrency": metrics.acquireMaxConcurrency,
+  ...(metrics.slowestQueryId
+    ? {
+        "db.query.slowest.id": metrics.slowestQueryId,
+        "db.query.slowest.phase": metrics.slowestQueryPhase ?? "control",
+      }
+    : {}),
 });
 
 /** Collect actual activity, not nested summaries, across the request boundary. */
