@@ -168,6 +168,14 @@ describe("public Product listing authority", () => {
       direct: false,
     },
     {
+      title: "an unusable offer URL on the exact order host",
+      orderHost: "us.store.merchant.example.com",
+      listingHost: "us.store.merchant.example.com",
+      query: "?id=SYN-OTHER",
+      authorized: true,
+      direct: false,
+    },
+    {
       title: "an order host with a misleading suffix",
       orderHost: "foreign-merchant.example.com",
       listingHost: "foreign-merchant.example.com",
@@ -184,7 +192,14 @@ describe("public Product listing authority", () => {
     },
   ])(
     "scopes accepted receipt authority for $title",
-    async ({ orderHost, listingHost, authorized, direct, receiptOrderId }) => {
+    async ({
+      orderHost,
+      listingHost,
+      authorized,
+      direct,
+      receiptOrderId,
+      query,
+    }) => {
       const home = await household();
       const peer = await partnerOf(home);
       const rootHost = "merchant.example.com";
@@ -212,7 +227,9 @@ describe("public Product listing authority", () => {
       });
       const source = "synthetic-listing-issuer";
       const sku = listingHost ? "SYN-MUG" : null;
-      const url = listingHost && `https://${listingHost}/products/travel-mug`;
+      const url =
+        listingHost &&
+        `https://${listingHost}/products/travel-mug${query ?? ""}`;
       await q()
         .insert(externalSource)
         .values([
@@ -273,6 +290,7 @@ describe("public Product listing authority", () => {
         sku,
         issuer: source,
         identifier: null,
+        ...(url && !direct && { unusableUrl: true }),
       };
       expect(
         await readPublicProductListingBindings(

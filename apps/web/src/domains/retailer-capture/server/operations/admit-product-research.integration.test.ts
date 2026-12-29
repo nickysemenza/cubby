@@ -743,9 +743,12 @@ describe("unattended public Product research", () => {
     expect(await admit()).toBeNull();
   });
 
-  it("reopens URL-less research once for a newly proven exact order host", async () => {
+  it("reopens once for a URL-less issuer receipt and once for its newly proven regional host", async () => {
     const { home, good, line, order } = await item();
     const orderId = "SYN-CATALOG-1";
+    const admit = () => admitPurchaseGap(ctx.db, home.primary);
+    const original = await load(await admit());
+    await complete(original.id);
     await q().insert(externalSource).values({
       slug: "synthetic-store-issuer",
       label: "Synthetic store",
@@ -793,14 +796,20 @@ describe("unattended public Product research", () => {
           },
         },
       });
-    const admit = () => admitPurchaseGap(ctx.db, home.primary);
     const setTemplate = (orderUrlTemplate: string) =>
       q()
         .update(vendor)
         .set({ orderUrlTemplate })
         .where(eq(vendor.id, home.vendor.id));
-    const original = await load(await admit());
-    await complete(original.id);
+    const root = await load(await admit());
+    expect(root.clientKey).not.toBe(original.clientKey);
+    await complete(root.id);
+    expect(await admit()).toBeNull();
+    await q()
+      .update(vendor)
+      .set({ browserDomains: ["store.example", "account.store.example"] })
+      .where(eq(vendor.id, home.vendor.id));
+    expect(await admit()).toBeNull();
     await setTemplate("https://foreign-store.example/orders/{orderId}");
     expect(await admit()).toBeNull();
     await setTemplate("https://store.example/account/orders/{orderId}");
@@ -808,7 +817,7 @@ describe("unattended public Product research", () => {
 
     await setTemplate("https://us.store.example/orders/{orderId}");
     const reopened = await load(await admit());
-    expect(reopened.clientKey).not.toBe(original.clientKey);
+    expect(reopened.clientKey).not.toBe(root.clientKey);
     expect(JSON.stringify(reopened.input)).not.toContain("us.store.example");
     expect(JSON.stringify(reopened.input)).not.toContain(orderId);
     await complete(reopened.id);

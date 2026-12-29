@@ -14,6 +14,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
   type RunId,
+  type RunShortcode,
 } from "@cubby/schemas/identifiers";
 import {
   CAPTURE_PRODUCT_KIND,
@@ -258,6 +259,7 @@ export async function admitProductCaptureResearch(
   grant: ActiveGrant,
   now = new Date(),
   scan?: AdmissionScan,
+  admitPurchaseGap?: () => Promise<RunShortcode | null>,
 ) {
   if (
     !grant.unattended ||
@@ -268,6 +270,11 @@ export async function admitProductCaptureResearch(
   await retireExpiredResearch(db, grant, now);
   if (await productCaptureBusy(db, grant.member)) return null;
   for await (const plan of captureAdmissionPlans(db, grant, now, scan)) {
+    if (plan.tryPurchaseGapFirst && admitPurchaseGap) {
+      // Purchase and hosted Product admission take their own write lock.
+      const admitted = await admitPurchaseGap();
+      if (admitted) return admitted;
+    }
     const admitted = await withMoneyLock(db, (locked) =>
       withTransaction(locked, async (tx) => {
         const current = databaseForTransaction(tx);

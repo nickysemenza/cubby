@@ -1149,10 +1149,18 @@ export function captureDepsForDatabase(
         after: cursor ? parseEntityId("run", cursor) : null,
       };
       try {
+        let purchaseGap: ReturnType<typeof admitPurchaseGap> | undefined;
+        const admitGap = () => (purchaseGap ??= admitPurchaseGap(db, grant));
         const admitted =
           productResearch &&
-          (await admitProductCaptureResearch(db, grant, undefined, scan));
-        if (!admitted) await admitPurchaseGap(db, grant);
+          (await admitProductCaptureResearch(
+            db,
+            grant,
+            undefined,
+            scan,
+            admitGap,
+          ));
+        if (!admitted) await admitGap();
       } catch (error) {
         gapLog.warn("admission failed", { error });
       }

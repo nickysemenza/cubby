@@ -13,7 +13,6 @@ import {
   familyListingValue,
   variantListingFamilyValue,
   hasConflictingListingGtin,
-  printedListingFields,
   readListingGtinEvidence,
   readProductListingStructure,
   visibleListingField,
@@ -199,14 +198,12 @@ function readListingPage(
 type ListingPage = NonNullable<ReturnType<typeof readListingPage>>;
 
 function bindingsForListing(
-  productId: string,
   bindings: readonly PublicProductListingBinding[],
   final: URL,
 ) {
   const friendlyHost = hostOf(final);
   return bindings.filter((binding) => {
-    if (binding.productId !== productId || binding.host !== friendlyHost)
-      return false;
+    if (binding.host !== friendlyHost) return false;
     const bound = binding.url && publicProductListingUrl(binding.url);
     return binding.url === null || (!!bound && sameListing(bound, final));
   });
@@ -342,9 +339,26 @@ function offerConfirmsSku(offerUrl: string, sku: string, page: URL) {
   return sameDeclaredPublicListing(offer.href, page, true);
 }
 
+function issuerSkuConflicts(
+  targetBindings: readonly PublicProductListingBinding[],
+  issuer: string,
+  sku: string,
+) {
+  return targetBindings.some((binding) => {
+    const { identifier } = binding;
+    return (
+      (binding.issuer === issuer || identifier?.source === issuer) &&
+      (binding.unusableUrl === true ||
+        (!!binding.sku && binding.sku !== sku) ||
+        (identifier?.kind === "retailer_sku" && identifier.externalId !== sku))
+    );
+  });
+}
+
 function exactOfferSku(
   target: Target & { name: string },
   bindings: readonly PublicProductListingBinding[],
+  targetBindings: readonly PublicProductListingBinding[],
   { requested, final, family, name, heading, variants }: ListingPage,
 ) {
   if (
@@ -408,40 +422,8 @@ function exactOfferSku(
     if (issuer && lineName) sources.add(issuer);
   }
   const source = one([...sources]);
-  if (source) return { source, kind: "retailer_sku" as const, externalId: sku };
-}
-
-/** An exact offer proves the listing association. The browser title must
- * separately identify both the family and the group’s declared brand. */
-function offerBrand(
-  title: string | null,
-  { family, variants, name, lines }: ListingPage,
-) {
-  const value = family && familyListingValue("brand", family, variants);
-  if (!value || !title) return;
-  const excerpt = compactListingText(title);
-  if (excerpt.length > 300 || /\.\.\.|…/u.test(excerpt)) return;
-  const parts = excerpt.split(/\s*[|–—]\s*|\s+-\s+/u);
-  if (!parts.some((part) => sameText(part, name))) return;
-  const brand = value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const brandToken = new RegExp(
-    `(?<![\\p{L}\\p{N}])${brand}(?![\\p{L}\\p{N}])`,
-    "iu",
-  );
-  if (!parts.some((part) => !sameText(part, name) && brandToken.test(part)))
-    return;
-  if (
-    printedListingFields(lines, "brand").some(
-      ({ printed }) => !sameText(printed, value),
-    )
-  )
-    return;
-  return {
-    field: "brand" as const,
-    proof: "product_family" as const,
-    excerpt,
-    value,
-  };
+  if (source && !issuerSkuConflicts(targetBindings, source, sku))
+    return { source, kind: "retailer_sku" as const, externalId: sku };
 }
 
 /** Only a presently trusted binding and the directly fetched document can prove a fact. */
@@ -465,7 +447,10 @@ export function verifyPublicProductListing({
   if (!listing) return [];
   const liveTarget = { ...target, name: target.name };
   const { final, family, variants, root, lines } = listing;
-  const listingBindings = bindingsForListing(target.id, bindings, final);
+  const targetBindings = bindings.filter(
+    ({ productId }) => productId === target.id,
+  );
+  const listingBindings = bindingsForListing(targetBindings, final);
   const authority = listingAuthority(liveTarget, listingBindings, listing);
   const code = authority?.code;
   const citation = quote === undefined ? undefined : compactListingText(quote);
@@ -485,7 +470,12 @@ export function verifyPublicProductListing({
   };
 
   const provenance = { sourceUrl: final.href, observedAt };
-  const identifier = exactOfferSku(liveTarget, listingBindings, listing);
+  const identifier = exactOfferSku(
+    liveTarget,
+    listingBindings,
+    targetBindings,
+    listing,
+  );
   const offerFacts: ProvenProductResearchFact[] = identifier
     ? [
         {
@@ -497,8 +487,17 @@ export function verifyPublicProductListing({
         },
       ]
     : [];
-  const brand = identifier && offerBrand(page.title, listing);
-  if (brand) offerFacts.push({ ...provenance, ...brand });
+  const brand =
+    identifier && family && familyListingValue("brand", family, variants);
+  const brandExcerpt = brand && excerptFor("brand", brand);
+  if (brand && brandExcerpt)
+    offerFacts.push({
+      ...provenance,
+      field: "brand",
+      proof: "product_family",
+      excerpt: brandExcerpt,
+      value: brand,
+    });
   const withOfferFacts = (facts: ProvenProductResearchFact[]) => [
     ...facts,
     ...offerFacts.filter(
@@ -506,7 +505,21 @@ export function verifyPublicProductListing({
     ),
   ];
   if (!authority) return offerFacts;
-  const exactVariant = selectedVariant(listing, authority, liveTarget);
+  const skuConflict =
+    code?.field === "sku" &&
+    listingBindings.some(({ sku, issuer, identifier }) => {
+      const source = issuer ?? identifier?.source;
+      return (
+        !!source &&
+        (sku === code.value ||
+          (identifier?.kind === "retailer_sku" &&
+            identifier.externalId === code.value)) &&
+        issuerSkuConflicts(targetBindings, source, code.value)
+      );
+    });
+  const exactVariant = skuConflict
+    ? undefined
+    : selectedVariant(listing, authority, liveTarget);
   const facts: ProvenProductResearchFact[] = [];
   // A generic Product can independently establish brand at its bound address.
   // Category and model at family scope must be declared on the group itself.

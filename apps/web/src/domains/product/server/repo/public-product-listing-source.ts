@@ -18,6 +18,7 @@ type ListingIdentifier = Pick<
 export type PublicProductListingBinding = {
   productId: string;
   url: string | null;
+  unusableUrl?: boolean;
   host: string;
   lineName: string | null;
   sku: string | null;
