@@ -17,6 +17,7 @@
   "notes": null,
   "expectedQuantity": null,
   "externalIds": [],
+  "attributes": {},
   "usdaUnavailable": null,
   "kind": null,
   "packageForm": null,
@@ -437,6 +438,18 @@
       }
     },
     "externalIdsLabel": {
+      "current": {
+        "assignment": null,
+        "controls": {
+          "kind": "readonly",
+          "reason": "computed"
+        }
+      },
+      "result": {
+        "kind": "missing"
+      }
+    },
+    "attributesLabel": {
       "current": {
         "assignment": null,
         "controls": {

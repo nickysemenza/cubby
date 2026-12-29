@@ -6,7 +6,7 @@ import type {
 } from "@cubby/schemas/ranking";
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -40,8 +40,11 @@ import {
   formatTheta,
   type LeaderboardSortKey,
   nextSort,
+  RANKING_BROWSE,
+  RANKING_ITEM_LABEL,
   recencyShifted,
   sortLeaderboard,
+  targetImage,
 } from "./ranking-format";
 import { MovementPill } from "./ranking-table-parts";
 
@@ -96,6 +99,7 @@ function TargetCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
             entity={target.entityKind}
             id={target.entityRef}
             name={target.label}
+            displayImage={targetImage(target)}
           />
         ) : (
           <span className="font-medium text-foreground">{target.label}</span>
@@ -135,10 +139,12 @@ function StarsCell({ entry }: { entry: RankingLeaderboardEntryOut }) {
 
 function LeaderboardTable({
   data,
+  itemLabel,
   sort,
   onSort,
 }: {
   data: RankingLeaderboardOut;
+  itemLabel?: string;
   sort: SortState<LeaderboardSortKey>;
   onSort: (key: LeaderboardSortKey) => void;
 }) {
@@ -155,7 +161,7 @@ function LeaderboardTable({
             onSort={onSort}
           />
           <TableHead>Move</TableHead>
-          <TableHead>{shows ? "Show" : "Recipe"}</TableHead>
+          <TableHead>{itemLabel ?? RANKING_ITEM_LABEL[data.scope]}</TableHead>
           {shows ? (
             <>
               <SortableHead
@@ -314,9 +320,14 @@ function RecentComparisons({
 export function RankingLeaderboard({
   input,
   readOnly,
+  itemLabel,
+  emptyAction,
 }: {
   input: z.input<typeof rankingLeaderboardInput>;
   readOnly: boolean;
+  /** What the category calls its Products; defaults to the scope's noun. */
+  itemLabel?: string;
+  emptyAction?: ReactNode;
 }) {
   const [sort, setSort] = useState<SortState<LeaderboardSortKey>>({
     key: "rank",
@@ -331,6 +342,7 @@ export function RankingLeaderboard({
   if (query.isError)
     return <QueryError query={query} title="the leaderboard" />;
   const { data } = query;
+  const browse = RANKING_BROWSE[data.scope];
   return (
     <Stack gap="md">
       <CoverageStats stats={data.stats} entries={data.entries} />
@@ -341,17 +353,16 @@ export function RankingLeaderboard({
         ruled
       >
         {data.entries.length === 0 ? (
-          <EmptyState size="inline">
-            Nothing is ranked yet.{" "}
-            {input.scope === "recipes" ? (
-              <Link to="/recipes">Browse recipes</Link>
-            ) : (
-              <Link to="/outings">Browse outings</Link>
-            )}
+          <EmptyState
+            size="inline"
+            action={emptyAction ?? <Link to={browse.to}>{browse.label}</Link>}
+          >
+            Nothing is ranked yet.
           </EmptyState>
         ) : (
           <LeaderboardTable
             data={data}
+            itemLabel={itemLabel}
             sort={sort}
             onSort={(key) => setSort((current) => nextSort(current, key))}
           />

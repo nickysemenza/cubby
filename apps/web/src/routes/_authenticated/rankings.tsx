@@ -15,6 +15,14 @@ export const Route = createFileRoute("/_authenticated/rankings")({
   // The signed-in member's view starts its matchup and board with the page;
   // consensus and other members' boards read on demand.
   loader: ({ context, deps }) => {
+    if (deps.scope === "products") {
+      void context.queryClient.prefetchQuery(
+        ranking.scopes.queryOptions(
+          deps.category ? { categoryId: deps.category } : {},
+        ),
+      );
+      return;
+    }
     if (deps.view === "consensus" || deps.member) return;
     const scope = deps.scope ?? "outing_sets:shows";
     void Promise.allSettled([

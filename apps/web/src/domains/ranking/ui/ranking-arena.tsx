@@ -7,7 +7,7 @@ import type {
 import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
-import { useRef, useState } from "react";
+import { type ReactNode, useRef, useState } from "react";
 import type { z } from "zod";
 
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
@@ -15,6 +15,7 @@ import { ranking } from "~/integrations/tanstack-query/generated/domains/ranking
 import { formatPlainDate } from "~/lib/date-format";
 import { useScopedHotkeys } from "~/lib/hooks/use-scoped-hotkeys";
 import { formatCount } from "~/lib/number-format";
+import { MediaCover } from "~/ui/domain/media-cover";
 import { UndoIcon } from "~/ui/icons/undo.gen";
 import { Badge } from "~/ui/primitives/badge";
 import { Button } from "~/ui/primitives/button";
@@ -22,9 +23,13 @@ import { EmptyState } from "~/ui/primitives/empty-state";
 import { QueryError } from "~/ui/primitives/error-display";
 import { Kbd } from "~/ui/primitives/kbd";
 import { Skeleton } from "~/ui/primitives/skeleton";
+import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Row } from "~/ui/surfaces/row";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
+
+import { CompareNotes } from "./products/compare-notes";
+import { RANKING_BROWSE, targetImage } from "./ranking-format";
 
 type Match = NonNullable<RankingNextMatchOut["match"]>;
 type Score = Match["aScore"];
@@ -52,16 +57,22 @@ function MatchCard({
   score: Score;
   isRecheck: boolean;
 }) {
+  const product = target.entityKind === "product";
+  const image = targetImage(target);
   const detail = [
     target.subtitle,
     target.date ? formatPlainDate(target.date) : null,
+    target.placeName,
   ]
     .filter(Boolean)
     .join(" · ");
   return (
     <article
       aria-label={`Option ${side}: ${target.label}`}
-      className="flex min-w-0 flex-col gap-2 rounded-sheet border border-hairline-soft bg-sheet p-4 shadow-sheet"
+      className={cn(
+        "flex min-w-0 flex-col gap-2 rounded-sheet border border-hairline-soft bg-sheet p-4 shadow-sheet",
+        product && "max-md:p-3",
+      )}
     >
       <Row align="center" justify="between" gap="sm">
         <Row align="center" gap="xs">
@@ -76,7 +87,7 @@ function MatchCard({
               Recheck
             </Badge>
           ) : null}
-          {score.rank !== null ? (
+          {score === null ? null : score.rank !== null ? (
             <Badge variant="secondary" size="sm">
               #{formatCount(score.rank)}
             </Badge>
@@ -87,37 +98,47 @@ function MatchCard({
           )}
         </Row>
       </Row>
-      <p className="text-lg/6 font-semibold text-balance text-foreground-strong">
+      {product ? (
+        <MediaCover images={image ? [image] : []} size={96} fit="cover" />
+      ) : null}
+      <p
+        className={cn(
+          "text-lg/6 font-semibold text-balance text-foreground-strong",
+          product && "wrap-anywhere max-md:text-base/5",
+        )}
+      >
         {target.label}
       </p>
       {detail ? (
         <p className="text-sm/4.5 text-muted-foreground">{detail}</p>
       ) : null}
-      <Row align="center" justify="between" gap="sm" wrap className="mt-auto">
-        {target.entityRef ? (
-          <EntityRefLink
-            entity={target.entityKind}
-            id={target.entityRef}
-            name={
-              target.entityName ??
-              (target.entityKind === "recipe" ? target.label : undefined)
-            }
-          />
-        ) : (
-          <span />
-        )}
-        <span className="text-2xs text-muted-foreground tabular-nums">
-          {formatCount(score.comparisons)}{" "}
-          {score.comparisons === 1 ? "comparison" : "comparisons"}
-        </span>
-      </Row>
+      {score ? (
+        <Row align="center" justify="between" gap="sm" wrap className="mt-auto">
+          {target.entityRef ? (
+            <EntityRefLink
+              entity={target.entityKind}
+              id={target.entityRef}
+              name={
+                target.entityName ??
+                (target.entityKind === "recipe" ? target.label : undefined)
+              }
+            />
+          ) : (
+            <span />
+          )}
+          <span className="text-2xs text-muted-foreground tabular-nums">
+            {formatCount(score.comparisons)}{" "}
+            {score.comparisons === 1 ? "comparison" : "comparisons"}
+          </span>
+        </Row>
+      ) : null}
     </article>
   );
 }
 
-function ArenaSkeleton() {
+function ArenaSkeleton({ columns }: { columns: string }) {
   return (
-    <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+    <div className={cn("grid gap-3", columns)}>
       <Skeleton className="h-40" />
       <Skeleton className="h-40" />
     </div>
@@ -126,18 +147,31 @@ function ArenaSkeleton() {
 
 /**
  * The signed-in member's comparison arena: the next pair side by side, judged
- * with 1 / 2 / D / S and undone with Z, or the tap bar below the cards.
+ * with 1 / 2 / D / S and undone with Z, or the tap bar below the cards. Products
+ * are judged blind. With `focusTargetIds` it stops after one judgement and
+ * offers to keep going.
  */
 export function RankingArena({
   input,
+  focusTargetIds,
+  onContinue,
+  emptyAction,
+  completedAction,
 }: {
   input: Omit<
     z.input<typeof rankingNextMatchInput>,
     "excludePairKeys" | "focusTargetIds"
   >;
+  focusTargetIds?: string[];
+  /** The member chose to keep comparing after the focused match. */
+  onContinue?: () => void;
+  emptyAction?: ReactNode;
+  completedAction?: ReactNode;
 }) {
   const ownerRef = useRef<HTMLElement>(null);
-  const [skipped, setSkipped] = useState<string[]>([]);
+  const [skipped, setSkipped] = useState<
+    { pairKey: string; comparisonId: string }[]
+  >([]);
   // A matchup keeps one idempotency key until it is judged, so a retry after a
   // failure replays rather than double-counts.
   const [attempt, setAttempt] = useState<{
@@ -148,8 +182,16 @@ export function RankingArena({
   // fresher read replaces it.
   const [judgedAt, setJudgedAt] = useState<number | null>(null);
 
+  const [focused, setFocused] = useState(Boolean(focusTargetIds?.length));
+  /** The focused match's comparison, until the member continues or undoes it. */
+  const [savedId, setSavedId] = useState<string | null>(null);
+
   const query = useQuery({
-    ...ranking.nextMatch.queryOptions({ ...input, excludePairKeys: skipped }),
+    ...ranking.nextMatch.queryOptions({
+      ...input,
+      excludePairKeys: skipped.map((entry) => entry.pairKey),
+      ...(focused ? { focusTargetIds } : {}),
+    }),
     placeholderData: keepPreviousData,
   });
   const record = useMutation(ranking.recordComparison.mutationOptions());
@@ -171,6 +213,7 @@ export function RankingArena({
     record.mutate(
       {
         scope: input.scope,
+        categoryId: input.categoryId,
         targetAId: match.targetA.id,
         targetBId: match.targetB.id,
         outcome,
@@ -178,22 +221,59 @@ export function RankingArena({
         idempotencyKey: key,
       },
       {
-        onSuccess: () => {
+        onSuccess: (comparison) => {
           setAttempt(null);
           setJudgedAt(readAt);
           if (outcome === "skip")
             setSkipped((current) =>
-              [...current, match.pairKey].slice(-MAX_EXCLUDED_PAIRS),
+              [
+                ...current,
+                {
+                  pairKey: match.pairKey,
+                  comparisonId: comparison.id,
+                },
+              ].slice(-MAX_EXCLUDED_PAIRS),
             );
+          else if (focused) setSavedId(comparison.id);
         },
       },
     );
   };
 
-  const canUndo = (query.data?.stats.activeComparisons ?? 0) > 0;
+  const canUndo = (query.data?.stats.totalComparisons ?? 0) > 0;
   const undoLatest = () => {
-    if (busy || !canUndo) return;
-    undo.mutate({ scope: input.scope });
+    if (busy) return;
+    if (savedId)
+      undo.mutate(
+        { comparisonId: savedId },
+        {
+          onSuccess: () => {
+            setSavedId(null);
+            // The voided pair can be judged again.
+            setJudgedAt(null);
+          },
+        },
+      );
+    else if (canUndo)
+      undo.mutate(
+        { scope: input.scope, categoryId: input.categoryId },
+        {
+          onSuccess: (comparison) => {
+            // The voided pair can be judged again.
+            setJudgedAt(null);
+            if (comparison.outcome === "skip") {
+              setSkipped((current) =>
+                current.filter((entry) => entry.comparisonId !== comparison.id),
+              );
+            }
+          },
+        },
+      );
+  };
+  const keepComparing = () => {
+    setSavedId(null);
+    setFocused(false);
+    onContinue?.();
   };
 
   useScopedHotkeys(
@@ -204,11 +284,20 @@ export function RankingArena({
         return true;
       }
       const outcome = HOTKEY_OUTCOME[key];
-      if (!outcome || !match) return false;
+      if (!outcome || !match || savedId) return false;
       judge(outcome);
       return true;
     },
     { ownerRef },
+  );
+
+  const columns =
+    input.scope === "products" ? "grid-cols-2" : "grid-cols-1 md:grid-cols-2";
+  const browse = RANKING_BROWSE[input.scope];
+  const continueButton = (
+    <Button size="sm" disabled={busy} onClick={keepComparing}>
+      Compare another pair
+    </Button>
   );
 
   return (
@@ -217,13 +306,40 @@ export function RankingArena({
       headingAs="h2"
       title="Compare"
       caption={
-        match
-          ? "Which did you enjoy more? 1 or 2 picks a side, D is a draw, S skips, Z undoes."
-          : undefined
+        match && !savedId ? (
+          <>
+            Which did you enjoy more?
+            <span className="max-md:hidden">
+              {" "}
+              1 or 2 picks a side, D is a draw, S skips, Z undoes.
+            </span>
+          </>
+        ) : undefined
       }
     >
-      {query.isPending ? (
-        <ArenaSkeleton />
+      {savedId ? (
+        <EmptyState
+          size="page"
+          action={
+            <Row align="center" justify="center" gap="sm" wrap>
+              {continueButton}
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={busy}
+                onClick={undoLatest}
+              >
+                <UndoIcon aria-hidden />
+                Undo <Kbd className="max-md:hidden">Z</Kbd>
+              </Button>
+              {completedAction}
+            </Row>
+          }
+        >
+          Comparison saved.
+        </EmptyState>
+      ) : query.isPending ? (
+        <ArenaSkeleton columns={columns} />
       ) : query.isError ? (
         <QueryError query={query} title="the next matchup" />
       ) : match === null ? (
@@ -233,22 +349,22 @@ export function RankingArena({
             description={
               query.data.stats.totalItems < 2
                 ? "Rankings need at least two eligible items."
-                : "Every pair has been judged. New items or rechecks will show up here."
+                : input.scope === "products" && skipped.length > 0
+                  ? "You skipped the remaining pairs in this session."
+                  : "Every pair has been judged. New items or rechecks will show up here."
             }
             action={
-              <Button
-                variant="outline"
-                size="sm"
-                render={
-                  <Link
-                    to={input.scope === "recipes" ? "/recipes" : "/outings"}
-                  />
-                }
-              >
-                {input.scope === "recipes"
-                  ? "Browse recipes"
-                  : "Browse outings"}
-              </Button>
+              focused && query.data.stats.totalItems >= 2
+                ? continueButton
+                : (emptyAction ?? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      render={<Link to={browse.to} />}
+                    >
+                      {browse.label}
+                    </Button>
+                  ))
             }
           >
             {query.data.stats.totalItems < 2
@@ -271,7 +387,8 @@ export function RankingArena({
         <Stack gap="sm">
           <div
             className={cn(
-              "grid grid-cols-1 gap-3 transition-opacity md:grid-cols-2",
+              "grid gap-3 transition-opacity",
+              columns,
               !canJudge && "opacity-60",
             )}
             aria-busy={busy || undefined}
@@ -291,6 +408,14 @@ export function RankingArena({
               isRecheck={match.isRecheck}
             />
           </div>
+          {input.scope === "products" ? (
+            <Disclosure key={match.pairKey} keepFolded summary="My notes">
+              <CompareNotes
+                targets={[match.targetA, match.targetB]}
+                me={query.data.ledgerPartyId}
+              />
+            </Disclosure>
+          ) : null}
           <div
             role="toolbar"
             aria-label="Judge this matchup"

@@ -43,9 +43,9 @@ export function buildShowTargets(
   sets: readonly ShowSetRow[],
   artistNamesBySet: ReadonlyMap<string, readonly string[]>,
   ratingBySet: ReadonlyMap<string, number | null>,
-): RankingTarget[] {
+): RankingTarget<"outing">[] {
   return sets
-    .map((set): RankingTarget => {
+    .map((set): RankingTarget<"outing"> => {
       const names = artistNamesBySet.get(set.setId) ?? [];
       const seedRating = ratingBySet.get(set.setId) ?? null;
       return {
@@ -74,7 +74,7 @@ export async function loadShowTargets(
   db: Db,
   memberId: LedgerPartyId,
   options: { publishedOnly?: boolean } = {},
-): Promise<RankingTarget[]> {
+): Promise<RankingTarget<"outing">[]> {
   const selectFields = {
     setId: outingSet.id,
     date: outingSet.date,

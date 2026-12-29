@@ -190,6 +190,7 @@ export async function settleFieldEdits(
           FROM "Product" current
           JOIN "Product" peer ON peer.name = current.name
             AND peer."brandId" = ${brand.to}::uuid AND ${notDeleted("peer")}
+            AND (peer.size, peer.attributes) IS NOT DISTINCT FROM (current.size, current.attributes)
           WHERE current.id = ${recordId}::uuid AND peer.id <> current.id`,
       )
     ).rows;

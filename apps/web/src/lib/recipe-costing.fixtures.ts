@@ -56,6 +56,7 @@ export const makeProduct = (
   brandId: null,
   aliases: [],
   tags: [],
+  attributes: {},
   primaryGtin: opts.upc ?? null,
   fdc_id: opts.fdc ?? null,
   growsPlantId: null,

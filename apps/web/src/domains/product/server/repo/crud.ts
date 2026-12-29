@@ -44,6 +44,10 @@ import { impliedProductFeature } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { type RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import { productQuantityVarianceState } from "@cubby/schemas/product-fields";
+import {
+  type ProductRatingProfileKey,
+  ratingProfileFor,
+} from "@cubby/schemas/product-rating-profiles";
 import type { RawProductPickerItem } from "@cubby/schemas/product-raw-read";
 import {
   rawProductDetail,
@@ -194,6 +198,7 @@ import {
   photoGroupProposal,
   planting,
   product,
+  productExperience,
   productCategory,
   productConversionCoverage,
   productUnitMappings,
@@ -201,7 +206,10 @@ import {
   wishlistItem,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { externalIdsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
+import {
+  attributesLabel,
+  externalIdsLabel,
+} from "~/server/entity-kernel/repo/detail-display-labels";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
@@ -749,6 +757,29 @@ export const productScaffold = listScaffold<
                 );
         return new Map(loaded.map((row) => [row.id, row]));
       });
+      const ratingProfiles = bind.batch(async ({ db, rows }) => {
+        const ids = uniq(
+          rows.flatMap((row) =>
+            row.categoryId && Object.keys(row.attributes).length > 0
+              ? [row.categoryId]
+              : [],
+          ),
+        );
+        const loaded =
+          ids.length === 0
+            ? []
+            : await unwrapDb(db)
+                .select({
+                  id: productCategory.id,
+                  profile: effectiveFieldSql<ProductRatingProfileKey | null>(
+                    "productCategory",
+                    "ratingProfile",
+                  ),
+                })
+                .from(productCategory)
+                .where(inArray(productCategory.id, ids));
+        return new Map(loaded.map((row) => [row.id, row.profile]));
+      });
       // Read the published USDA facts; request readers never call the release DO.
       const food = bind.batch(async (page) => {
         const identities = await externalIds.load(page.idPage);
@@ -991,6 +1022,16 @@ export const productScaffold = listScaffold<
           (row, loaded) => ({
             externalIdsLabel: externalIdsLabel(
               mapProductExternalIds(loaded.get(row.id)),
+            ),
+          }),
+          { scope: "detail" },
+        ),
+        ratingProfiles.fields(
+          rawProductDetail.pick({ attributesLabel: true }),
+          (row, loaded) => ({
+            attributesLabel: attributesLabel(
+              row.attributes,
+              ratingProfileFor(row.categoryId && loaded.get(row.categoryId)),
             ),
           }),
           { scope: "detail" },
@@ -2865,6 +2906,10 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   "WishlistItem.productId": liveColumnDependents(
     wishlistItem,
     wishlistItem.productId,
+  ),
+  "ProductExperience.productId": liveColumnDependents(
+    productExperience,
+    productExperience.productId,
   ),
 } satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;
 

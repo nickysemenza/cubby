@@ -1,11 +1,27 @@
 import type {
   RankingConsensusEntryOut,
   RankingLeaderboardEntryOut,
+  RankingScope,
+  RankingTargetSummaryOut,
 } from "@cubby/schemas/ranking";
 
 import { roundStars } from "~/domains/ranking/lib/scale";
 import { formatCount, formatDecimal } from "~/lib/number-format";
 import type { SortState } from "~/ui/primitives/sortable-head";
+
+/** Column heading for what a scope ranks. */
+export const RANKING_ITEM_LABEL = {
+  "outing_sets:shows": "Show",
+  recipes: "Recipe",
+  products: "Product",
+} as const satisfies Record<RankingScope, string>;
+
+/** Where an empty ranking sends the member. */
+export const RANKING_BROWSE = {
+  "outing_sets:shows": { to: "/outings", label: "Browse outings" },
+  recipes: { to: "/recipes", label: "Browse recipes" },
+  products: { to: "/products", label: "Browse products" },
+} as const satisfies Record<RankingScope, { to: string; label: string }>;
 
 /** Strength on the fitted logit scale, with its standard error. */
 export function formatTheta(theta: number, se: number): string {
@@ -140,3 +156,9 @@ export function averageComparisons(
     entries.length
   );
 }
+
+/** The optional cover a `products` target carries, as shared media reads it. */
+export const targetImage = ({
+  photoUrl,
+}: Pick<RankingTargetSummaryOut, "photoUrl">) =>
+  photoUrl ? { url: photoUrl } : undefined;

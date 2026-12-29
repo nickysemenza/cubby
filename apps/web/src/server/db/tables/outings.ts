@@ -6,6 +6,8 @@ import type {
   OutingSetAttendanceId,
   OutingSetId,
   PlaceId,
+  ProductExperienceId,
+  ProductId,
   RankingComparisonId,
   RecipeId,
 } from "@cubby/schemas/identifiers";
@@ -47,6 +49,7 @@ import {
   ledgerParty,
   outing,
   place,
+  product,
   recipe,
 } from "~/server/generated/entity-table-definitions.gen";
 
@@ -263,6 +266,16 @@ export const rankingComparison = pgTable(
     outingSetBId: uuid("outingSetBId").$type<OutingSetId>(),
     recipeAId: uuid("recipeAId").$type<RecipeId>(),
     recipeBId: uuid("recipeBId").$type<RecipeId>(),
+    /** The Product as voted on. Never rewritten by a later correction. */
+    productAId: uuid("productAId").$type<ProductId>(),
+    productBId: uuid("productBId").$type<ProductId>(),
+    /**
+     * The voter's experiences each side was judged from. Reads follow these to
+     * the Products they are recorded under now, so corrections, regrouping and
+     * undo never touch a vote.
+     */
+    experienceAIds: uuid("experienceAIds").$type<ProductExperienceId>().array(),
+    experienceBIds: uuid("experienceBIds").$type<ProductExperienceId>().array(),
     outcome: text("outcome").notNull().$type<RankingOutcome>(),
     isRecheck: boolean("isRecheck").notNull().default(false),
     idempotencyKey: text("idempotencyKey").notNull(),
@@ -328,6 +341,16 @@ export const rankingComparison = pgTable(
       columns: [table.recipeBId],
       foreignColumns: [recipe.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "RankingComparison_productAId_Product_id_fk",
+      columns: [table.productAId],
+      foreignColumns: [product.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "RankingComparison_productBId_Product_id_fk",
+      columns: [table.productBId],
+      foreignColumns: [product.id],
+    }).onDelete("restrict"),
     uniqueIndex("RankingComparison_ledgerPartyId_idempotencyKey_key").on(
       table.ledgerPartyId,
       table.idempotencyKey,
@@ -341,6 +364,8 @@ export const rankingComparison = pgTable(
     index("RankingComparison_outingSetBId_idx").on(table.outingSetBId),
     index("RankingComparison_recipeAId_idx").on(table.recipeAId),
     index("RankingComparison_recipeBId_idx").on(table.recipeBId),
+    index("RankingComparison_productAId_idx").on(table.productAId),
+    index("RankingComparison_productBId_idx").on(table.productBId),
     check(
       "RankingComparison_scope_check",
       sql`${table.scope} IN (${sqlEnumList(rankingScopeSchema)})`,
@@ -351,7 +376,7 @@ export const rankingComparison = pgTable(
     ),
     check(
       "RankingComparison_scope_targets_check",
-      sql`((${table.scope} = ${sqlEnumConstant(rankingScopeSchema, "outing_sets:shows")} AND ${table.outingSetAId} IS NOT NULL AND ${table.outingSetBId} IS NOT NULL AND ${table.outingSetAId} <> ${table.outingSetBId} AND ${table.recipeAId} IS NULL AND ${table.recipeBId} IS NULL) OR (${table.scope} = ${sqlEnumConstant(rankingScopeSchema, "recipes")} AND ${table.recipeAId} IS NOT NULL AND ${table.recipeBId} IS NOT NULL AND ${table.recipeAId} <> ${table.recipeBId} AND ${table.outingSetAId} IS NULL AND ${table.outingSetBId} IS NULL))`,
+      sql`((${table.scope} = ${sqlEnumConstant(rankingScopeSchema, "outing_sets:shows")} AND ${table.outingSetAId} IS NOT NULL AND ${table.outingSetBId} IS NOT NULL AND ${table.outingSetAId} <> ${table.outingSetBId} AND ${table.recipeAId} IS NULL AND ${table.recipeBId} IS NULL AND ${table.productAId} IS NULL AND ${table.productBId} IS NULL AND ${table.experienceAIds} IS NULL AND ${table.experienceBIds} IS NULL) OR (${table.scope} = ${sqlEnumConstant(rankingScopeSchema, "recipes")} AND ${table.recipeAId} IS NOT NULL AND ${table.recipeBId} IS NOT NULL AND ${table.recipeAId} <> ${table.recipeBId} AND ${table.outingSetAId} IS NULL AND ${table.outingSetBId} IS NULL AND ${table.productAId} IS NULL AND ${table.productBId} IS NULL AND ${table.experienceAIds} IS NULL AND ${table.experienceBIds} IS NULL) OR (${table.scope} = ${sqlEnumConstant(rankingScopeSchema, "products")} AND ${table.productAId} IS NOT NULL AND ${table.productBId} IS NOT NULL AND ${table.productAId} <> ${table.productBId} AND cardinality(${table.experienceAIds}) > 0 AND cardinality(${table.experienceBIds}) > 0 AND ${table.outingSetAId} IS NULL AND ${table.outingSetBId} IS NULL AND ${table.recipeAId} IS NULL AND ${table.recipeBId} IS NULL))`,
     ),
   ],
 );

@@ -29,7 +29,12 @@ import { unwrapDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { buildPartialUpdateValues } from "~/server/db/helpers/transform";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { outing, outingSet, place } from "~/server/db/schema";
+import {
+  outing,
+  outingSet,
+  place,
+  productExperience,
+} from "~/server/db/schema";
 import {
   asActor,
   createEntityCrud,
@@ -514,6 +519,14 @@ export const placeMergeEdgeHandlers = (context: PlaceMergeEdgeContext) => {
         .update(outing)
         .set({ placeId: keepId, updatedAt: now })
         .where(and(inArray(outing.placeId, loserIds), notDeleted(outing)));
+    },
+    repointProductExperiences: async () => {
+      if (loserIds.length === 0) return;
+      // Removed experiences can be restored, so they follow too.
+      await tx
+        .update(productExperience)
+        .set({ placeId: keepId, updatedAt: now })
+        .where(inArray(productExperience.placeId, loserIds));
     },
     repointSetOverrides: async () => {
       if (loserIds.length === 0) return;

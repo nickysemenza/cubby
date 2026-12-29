@@ -100,6 +100,7 @@ export const aiContract = defineContract(
       invalidates: ["inventory"],
     }),
     identifyProduct: mutation({
+      native: { method: "identifyProduct" },
       note: "Interactive camera/UI vision helper for product photo identification; agents use product_enrichment instead",
       input: productIdentificationInput,
       output: productIdentificationSchema,

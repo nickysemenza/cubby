@@ -102,6 +102,11 @@ const PRODUCT_RETAINING_NOT_EXISTS = {
     WHERE dq_orphan_wishlist_item."productId" = ${t.id}
       AND ${notDeleted("dq_orphan_wishlist_item")}
   )`,
+  "ProductExperience.productId": (t) => sql`NOT EXISTS (
+    SELECT 1 FROM "ProductExperience" dq_orphan_experience
+    WHERE dq_orphan_experience."productId" = ${t.id}
+      AND ${notDeleted("dq_orphan_experience")}
+  )`,
 } satisfies Record<ProductRetainingEdgeKey, (t: typeof product) => SQL>;
 
 /** A suggestion predicate; deletion checks every incoming edge transactionally. */

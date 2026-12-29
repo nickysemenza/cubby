@@ -1,6 +1,7 @@
 import {
   type LedgerPartyId,
   type LedgerPartyShortcode,
+  type ProductId,
   type RankingComparisonId,
   type RecipeId,
   outingSetId as outingSetIdSchema,
@@ -23,10 +24,13 @@ import {
   ledgerParty,
   outing,
   outingSet,
+  product,
   rankingComparison,
   recipe,
 } from "~/server/db/schema";
 import { assertNotFuture, createAppError } from "~/server/errors/app-error";
+
+import { loadProductRatings, type ProductRatings } from "./product-ratings";
 
 type Db = Database | DrizzleTransaction;
 type ComparisonRow = typeof rankingComparison.$inferSelect;
@@ -40,6 +44,8 @@ export type RankingMember = {
 export type RankingActor = {
   /** The signed-in member's LedgerParty, or null for a login with no claimed party. */
   actorLedgerPartyShortcode: LedgerPartyShortcode | null;
+  /** The member made this request themselves; an unattended Run never did. */
+  direct?: boolean;
 };
 
 /**
@@ -89,14 +95,39 @@ export async function resolveRankingMember(
   };
 }
 
-function storedComparison(row: ComparisonRow): StoredComparison | null {
-  const aId = row.scope === "recipes" ? row.recipeAId : row.outingSetAId;
-  const bId = row.scope === "recipes" ? row.recipeBId : row.outingSetBId;
-  if (aId === null || bId === null) return null;
+/** Only the voter casts or takes back a Product vote, so no one can speak for them. */
+function assertOwnVote(
+  scope: RankingScope,
+  member: RankingMember,
+  actor: RankingActor,
+) {
+  if (
+    scope === "products" &&
+    (!actor.direct || member.shortcode !== actor.actorLedgerPartyShortcode)
+  )
+    throw createAppError(
+      "HOUSEHOLD_MEMBER_REQUIRED",
+      "Only the signed-in member can change their own product comparisons.",
+    );
+}
+
+/** The endpoints as voted. Product votes count toward `ProductRatings.endpoints` instead. */
+function votedEndpoints(row: ComparisonRow) {
+  const [aId, bId] = {
+    "outing_sets:shows": [row.outingSetAId, row.outingSetBId],
+    recipes: [row.recipeAId, row.recipeBId],
+    products: [row.productAId, row.productBId],
+  }[row.scope];
+  return aId && bId ? { aId, bId } : null;
+}
+
+function storedComparison(
+  row: ComparisonRow,
+  endpoints: { aId: string; bId: string },
+): StoredComparison {
   return {
     id: row.id,
-    aId,
-    bId,
+    ...endpoints,
     outcome: row.outcome,
     isRecheck: row.isRecheck,
     idempotencyKey: row.idempotencyKey,
@@ -106,11 +137,12 @@ function storedComparison(row: ComparisonRow): StoredComparison | null {
   };
 }
 
-/** Every stored comparison (voided included) for these members in a scope. */
+/** Every stored comparison (voided included) that counts for these members in a scope. */
 export async function loadComparisonRows(
   db: Db,
   memberIds: readonly LedgerPartyId[],
   scope: RankingScope,
+  ratings?: ProductRatings | null,
 ): Promise<(StoredComparison & { ledgerPartyId: LedgerPartyId })[]> {
   if (memberIds.length === 0) return [];
   const rows = await repositoryQueries(db)
@@ -124,21 +156,28 @@ export async function loadComparisonRows(
     )
     .orderBy(asc(rankingComparison.createdAt), asc(rankingComparison.id));
   return rows.flatMap((row) => {
-    const stored = storedComparison(row);
-    return stored ? [{ ...stored, ledgerPartyId: row.ledgerPartyId }] : [];
+    const endpoints = ratings ? ratings.endpoints(row) : votedEndpoints(row);
+    return endpoints
+      ? [
+          {
+            ...storedComparison(row, endpoints),
+            ledgerPartyId: row.ledgerPartyId,
+          },
+        ]
+      : [];
   });
 }
 
-async function recipeShortcodesById(
+async function shortcodesById(
   db: Db,
+  table: typeof recipe | typeof product,
   ids: readonly string[],
 ): Promise<Map<string, string>> {
-  if (ids.length === 0) return new Map();
-  // includes-deleted: a historical comparison still names its endpoint after the Recipe is deleted.
+  // includes-deleted: a historical comparison still names its endpoint after the record is deleted.
   const rows = await repositoryQueries(db)
-    .select({ id: recipe.id, shortcode: recipe.shortcode })
-    .from(recipe)
-    .where(inArray(recipe.id, ids as RecipeId[]));
+    .select({ id: table.id, shortcode: table.shortcode })
+    .from(table)
+    .where(inArray(table.id, ids as (RecipeId & ProductId)[]));
   return new Map(rows.map((row) => [row.id, row.shortcode]));
 }
 
@@ -147,15 +186,18 @@ async function comparisonOut(
   row: ComparisonRow,
   member: RankingMember,
 ): Promise<RankingComparisonOut> {
-  const stored = storedComparison(row);
-  if (!stored) throw new Error(`ranking comparison ${row.id} has no endpoints`);
-  let targetAId = stored.aId;
-  let targetBId = stored.bId;
-  if (row.scope === "recipes") {
-    const shortcodes = await recipeShortcodesById(db, [stored.aId, stored.bId]);
-    targetAId = shortcodes.get(stored.aId) ?? stored.aId;
-    targetBId = shortcodes.get(stored.bId) ?? stored.bId;
-  }
+  const voted = votedEndpoints(row);
+  if (!voted) throw new Error(`ranking comparison ${row.id} has no endpoints`);
+  const { aId, bId } = voted;
+  const shortcodes =
+    row.scope === "outing_sets:shows"
+      ? new Map<string, string>()
+      : await shortcodesById(db, row.scope === "recipes" ? recipe : product, [
+          aId,
+          bId,
+        ]);
+  const targetAId = shortcodes.get(aId) ?? aId;
+  const targetBId = shortcodes.get(bId) ?? bId;
   return {
     id: row.id,
     scope: row.scope,
@@ -170,13 +212,28 @@ async function comparisonOut(
   };
 }
 
-/** Resolve both boundary ids to live stored endpoints, in input order. */
+/** The endpoint columns both boundary ids store, in input order. */
 async function resolveComparisonEndpoints(
   db: Db,
-  scope: RankingScope,
-  targetAId: string,
-  targetBId: string,
-): Promise<{ a: string; b: string }> {
+  { scope, categoryId, targetAId, targetBId }: RankingRecordComparisonInput,
+  member: RankingMember,
+): Promise<Partial<typeof rankingComparison.$inferInsert>> {
+  if (scope === "products") {
+    const ratings = await loadProductRatings(db, categoryId, [member.id]);
+    const a = ratings.ballot(member.id, targetAId);
+    const b = ratings.ballot(member.id, targetBId);
+    if (!a || !b || a.productId === b.productId)
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "Compare two different Products you have tried in this category.",
+      );
+    return {
+      productAId: a.productId,
+      productBId: b.productId,
+      experienceAIds: a.experienceIds,
+      experienceBIds: b.experienceIds,
+    };
+  }
   if (scope === "outing_sets:shows") {
     const a = outingSetIdSchema.safeParse(targetAId);
     const b = outingSetIdSchema.safeParse(targetBId);
@@ -204,7 +261,7 @@ async function resolveComparisonEndpoints(
         "CONSTRAINT_VIOLATION",
         "Both targets must be live, non-placeholder OutingSets on live Outings.",
       );
-    return { a: a.data, b: b.data };
+    return { outingSetAId: a.data, outingSetBId: b.data };
   }
   const a = recipeShortcodeSchema.safeParse(targetAId);
   const b = recipeShortcodeSchema.safeParse(targetBId);
@@ -227,7 +284,7 @@ async function resolveComparisonEndpoints(
       "RECIPE_NOT_FOUND",
       "Both targets must be live Recipes.",
     );
-  return { a: aId, b: bId };
+  return { recipeAId: aId, recipeBId: bId };
 }
 
 async function findByIdempotencyKey(
@@ -262,12 +319,18 @@ export async function recordRankingComparison(
     member.id,
     input.idempotencyKey,
   );
+  assertOwnVote(existing?.scope ?? input.scope, member, actor);
   if (existing) return comparisonOut(db, existing, member);
 
   if (input.targetAId === input.targetBId)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "A comparison needs two different targets.",
+    );
+  if (input.scope === "products" && (input.createdAt || input.voidedAt))
+    throw createAppError(
+      "INVALID_INPUT",
+      "A product comparison is recorded as it is made.",
     );
   const createdAt = input.createdAt ?? now;
   assertNotFuture("createdAt", createdAt, now);
@@ -277,22 +340,13 @@ export async function recordRankingComparison(
       "CONSTRAINT_VIOLATION",
       "voidedAt cannot precede createdAt.",
     );
-  const endpoints = await resolveComparisonEndpoints(
-    db,
-    input.scope,
-    input.targetAId,
-    input.targetBId,
-  );
-  const shows = input.scope === "outing_sets:shows";
+  const endpoints = await resolveComparisonEndpoints(db, input, member);
   const [inserted] = await repositoryQueries(db)
     .insert(rankingComparison)
     .values({
       ledgerPartyId: member.id,
       scope: input.scope,
-      outingSetAId: shows ? outingSetIdSchema.parse(endpoints.a) : null,
-      outingSetBId: shows ? outingSetIdSchema.parse(endpoints.b) : null,
-      recipeAId: shows ? null : (endpoints.a as RecipeId),
-      recipeBId: shows ? null : (endpoints.b as RecipeId),
+      ...endpoints,
       outcome: input.outcome,
       isRecheck: input.isRecheck,
       idempotencyKey: input.idempotencyKey,
@@ -324,6 +378,7 @@ export async function undoRankingComparison(
   const member = await resolveRankingMember(db, input.ledgerPartyId, actor, {
     membersOnly: false,
   });
+  if (input.scope) assertOwnVote(input.scope, member, actor);
   let target: ComparisonRow | undefined;
   if (input.comparisonId) {
     [target] = await repositoryQueries(db)
@@ -347,7 +402,11 @@ export async function undoRankingComparison(
         "That comparison is already voided.",
       );
   } else {
-    [target] = await repositoryQueries(db)
+    const ratings =
+      input.scope === "products"
+        ? await loadProductRatings(db, input.categoryId, [member.id])
+        : null;
+    const active = repositoryQueries(db)
       .select()
       .from(rankingComparison)
       .where(
@@ -357,14 +416,17 @@ export async function undoRankingComparison(
           ...(input.scope ? [eq(rankingComparison.scope, input.scope)] : []),
         ),
       )
-      .orderBy(desc(rankingComparison.createdAt), desc(rankingComparison.id))
-      .limit(1);
+      .orderBy(desc(rankingComparison.createdAt), desc(rankingComparison.id));
+    target = ratings
+      ? (await active).find((row) => ratings.endpoints(row))
+      : (await active.limit(1))[0];
     if (!target)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "There is no active comparison to undo.",
       );
   }
+  assertOwnVote(target.scope, member, actor);
   const [voided] = await repositoryQueries(db)
     .update(rankingComparison)
     .set({ voidedAt: now, updatedAt: now })

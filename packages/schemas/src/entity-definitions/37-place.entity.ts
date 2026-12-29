@@ -111,6 +111,34 @@ const { definition, readSchemas } = defineEntityModel({
         },
       },
     }),
+    fkEdge({
+      column: "ProductExperience.placeId",
+      from: "row:ProductExperience",
+      to: "place",
+      ownership: { kind: "column", column: "ProductExperience.productId" },
+      toEnd: {
+        role: "history",
+        label: "product experiences",
+        description: "Products members tried at this place.",
+      },
+      order: 3,
+      onDelete: {
+        code: "block-live-product-experiences",
+        effect: "block",
+        description:
+          "A place where members tried products cannot be deleted. Change their place or merge this one first.",
+      },
+      onMerge: {
+        code: "repoint-product-experiences",
+        effect: "repoint",
+        description: "Experiences follow the surviving place.",
+        handler: {
+          module: "~/domains/place/server/repo/place",
+          export: "placeMergeEdgeHandlers",
+          member: "repointProductExperiences",
+        },
+      },
+    }),
   ],
   names: { singular: "Place", plural: "Places" },
   route: {

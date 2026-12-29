@@ -37,7 +37,7 @@ function matchingBrands(
   { name, generic }: NonNullable<ReturnType<typeof parseBrandClaim>>,
 ) {
   return repositoryQueries(db)
-    .select({ shortcode: vendor.shortcode })
+    .select({ id: vendor.id, shortcode: vendor.shortcode })
     .from(vendor)
     .where(
       and(
@@ -57,6 +57,16 @@ export async function needsProductBrandReview(
 ) {
   const claim = parseBrandClaim(raw);
   return claim !== null && (await matchingBrands(db, claim)).length !== 1;
+}
+
+/** The Brand Vendor a name already means, without creating one. */
+export async function knownProductBrand(
+  db: RepositoryQueryInput,
+  raw: string,
+): Promise<VendorId | null> {
+  const claim = parseBrandClaim(raw);
+  const matches = claim ? await matchingBrands(db, claim) : [];
+  return matches.length === 1 ? matches[0]!.id : null;
 }
 
 /** External evidence names a marketed brand; ordinary domain writes use its reference. */

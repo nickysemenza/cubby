@@ -61,6 +61,8 @@ for (const entity of entities) {
 // internal edges (session -> user, oauth_refresh_token -> oauth_client, etc.)
 // all need an entry here as well, since none of them are app-domain entities.
 const NON_ENTITY_FK_TARGETS = {
+  ProductExperience:
+    "one occasion members tried a Product, read only through ranking.experiences",
   HealthStream:
     "one member's history of one type, read only through the Health archive",
   CoachingProgram:
@@ -190,6 +192,37 @@ const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
     classification: "ownership",
     reason:
       "pairwise ranking judgements belong to the casting household LedgerParty",
+  },
+  "RankingComparison.productAId": {
+    classification: "metadata",
+    reason:
+      "append-only pairwise ranking vote targeting a Product, read through /rankings",
+  },
+  "RankingComparison.productBId": {
+    classification: "metadata",
+    reason:
+      "append-only pairwise ranking vote targeting a Product, read through /rankings",
+  },
+  "ProductExperience.productId": {
+    classification: "ownership",
+    reason: "an occasion a Product was tried, read through ranking.experiences",
+  },
+  "ProductExperience.previousProductId": {
+    classification: "metadata",
+    reason:
+      "the Product an experience was corrected from, kept to undo the move",
+  },
+  "ProductExperience.placeId": {
+    classification: "metadata",
+    reason: "optional place on an experience, read through ranking.experiences",
+  },
+  "ProductExperience.imageId": {
+    classification: "metadata",
+    reason: "optional photo on an experience, read through ranking.experiences",
+  },
+  "ProductExperienceParticipant.ledgerPartyId": {
+    classification: "ownership",
+    reason: "a member's own note and score, read through ranking.experiences",
   },
   "RankingComparison.recipeAId": {
     classification: "metadata",

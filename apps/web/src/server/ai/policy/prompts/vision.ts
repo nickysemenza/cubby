@@ -1,4 +1,5 @@
 import { productPackageFormValues } from "@cubby/schemas/product-fields";
+import type { ProductRatingProfile } from "@cubby/schemas/product-rating-profiles";
 
 import type {
   AiChatRequest,
@@ -13,6 +14,8 @@ Extract:
 - "name": the product name WITHOUT the brand (e.g., "packing tape roll", "digital scale")
 - "manufacturer": the brand/manufacturer if visible, or "(unspecified)" if not identifiable
 - "model": the model number if visible on the product/packaging, or null
+- "size": the net contents or size exactly as printed (e.g., "750 ml"), or null if it isn't legible
+- "attributes": one { key, value } for each field the request lists whose value is printed on the item; otherwise an empty array
 - "packageForm": the retail container/packaging form when clearly visible on packaged grocery/consumable goods (${packageForms}), or null for unpackaged/durable items or when unclear
 
 Rules:
@@ -21,7 +24,8 @@ Rules:
 3. Be specific with product names but exclude the brand (brand goes in manufacturer)
 4. For items you can't clearly identify, use a generic descriptive name
 5. Only set model to a value if you can clearly read a model number
-6. Only set packageForm when the physical retail container is clearly visible (e.g., can, bottle, jar, bag, box, carton, tub); leave null for tools, electronics, loose items, or when uncertain`;
+6. Only set packageForm when the physical retail container is clearly visible (e.g., can, bottle, jar, bag, box, carton, tub); leave null for tools, electronics, loose items, or when uncertain
+7. Only return a size or attribute you can read on the item. Never work one out from other facts, appearance or general knowledge, and leave out any you can't read`;
 }
 
 /** Photo URLs as the image parts every vision request opens with. */
@@ -98,7 +102,11 @@ export function buildLocationDescriptionRequest(
 
 export function buildProductIdentificationRequest(
   imageUrls: string[],
+  fields: ProductRatingProfile["fields"] = [],
 ): AiChatRequest {
+  const attributes = fields.map(
+    ({ key, label, hint }) => `- ${key}: ${label}${hint ? `. ${hint}` : ""}`,
+  );
   return {
     systemPrompts: [buildProductIdentificationSystemPrompt()],
     messages: [
@@ -108,8 +116,15 @@ export function buildProductIdentificationRequest(
           ...imageParts(imageUrls),
           {
             type: "text",
-            content:
+            content: [
               "Identify this product from the photo(s). Determine the product name, manufacturer and model number if visible.",
+              ...(attributes.length > 0
+                ? [
+                    "Return these fields as attributes when they are printed on the item, and leave them out of the name:",
+                    ...attributes,
+                  ]
+                : []),
+            ].join("\n"),
           },
         ],
       },

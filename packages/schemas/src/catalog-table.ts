@@ -30,7 +30,7 @@ export const catalogCellsSchema = z.record(
   z.string(),
   z.object({
     value: z.string().min(1),
-    from: z.enum(["name", "size", "color"]),
+    from: z.enum(["name", "size", "color", "attributes"]),
   }),
 );
 export type CatalogCells = z.infer<typeof catalogCellsSchema>;

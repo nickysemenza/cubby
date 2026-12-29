@@ -9,7 +9,6 @@ import {
   computeRanking,
   rankedTargetsFor,
   showSortKey,
-  type RankingTarget,
   type StoredComparison,
 } from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
@@ -34,6 +33,7 @@ import {
   buildRankingEvolution,
   rankingCoverageWarnings,
   computeSpearmanCorrelation,
+  type PlotRankingTarget,
   type RecipeCostFact,
   type RecipeMealPortionFact,
 } from "./compute";
@@ -55,7 +55,7 @@ function showTarget(
   date: string,
   entityRef: typeof outingOne,
   seedRating: number | null,
-): RankingTarget {
+): PlotRankingTarget {
   return {
     id,
     internalId: id,
@@ -77,7 +77,7 @@ function recipeTarget(
   internalId: string,
   label: string,
   lastEatenDate: string | null,
-): RankingTarget {
+): PlotRankingTarget {
   return {
     id: shortcode,
     internalId,
@@ -136,7 +136,7 @@ describe("plotRankingsInputSchema", () => {
 });
 
 describe("buildRankingEvolution", () => {
-  const targets: RankingTarget[] = [
+  const targets: PlotRankingTarget[] = [
     showTarget("set-a", "Artist Alpha", "2026-01-10", outingOne, 9),
     showTarget("set-b", "Artist Beta", "2026-01-20", outingTwo, 7),
     showTarget("set-c", "Artist Gamma", "2026-02-05", outingThree, 6),
@@ -385,7 +385,7 @@ describe("buildRankingEvolution", () => {
 
 describe("buildFoodFavorites and buildForgottenFavorites", () => {
   const clock = createIntakeClock(new Date("2026-06-15T20:00:00.000Z"));
-  const targets: RankingTarget[] = [
+  const targets: PlotRankingTarget[] = [
     recipeTarget(recipeOne, "rec-1", "Synthetic Curry", "2026-04-01"),
     recipeTarget(recipeTwo, "rec-2", "Synthetic Pasta", "2026-06-10"),
     recipeTarget(recipeThree, "rec-3", "Synthetic Soup", null),
@@ -616,7 +616,7 @@ describe("buildMethodComparison and computeSpearmanCorrelation", () => {
   });
 
   it("separates direct ratings, personal fitted preference, and household consensus with overlap counts", () => {
-    const targets: RankingTarget[] = [
+    const targets: PlotRankingTarget[] = [
       showTarget("s1", "Act One", "2026-01-01", outingOne, 9),
       showTarget("s2", "Act Two", "2026-01-02", outingTwo, 7),
       showTarget("s3", "Act Three", "2026-01-03", outingThree, 5),

@@ -174,6 +174,7 @@ import {
   photoRunImage,
   ledgerParty,
   orderMailAttachment,
+  productExperience,
   photoGroupProposal,
   purchase,
 } from "~/server/db/schema";
@@ -1294,6 +1295,13 @@ const imageReferenceCondition = (
         .select({ one: sql`1` })
         .from(orderMailAttachment)
         .where(joinReferenceWhere(orderMailAttachment.imageId, sql`TRUE`)),
+    ),
+    // A removed experience can be restored, so its photo is kept too.
+    "ProductExperience.imageId": exists(
+      dbc
+        .select({ one: sql`1` })
+        .from(productExperience)
+        .where(joinReferenceWhere(productExperience.imageId, sql`TRUE`)),
     ),
     "EntityAttachment.imageId": exists(
       dbc

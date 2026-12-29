@@ -12,10 +12,7 @@ import type {
 } from "@cubby/schemas/plot";
 import { and, eq, inArray, sql } from "drizzle-orm";
 
-import type {
-  RankingTarget,
-  StoredComparison,
-} from "~/domains/ranking/lib/compute-ranking";
+import type { StoredComparison } from "~/domains/ranking/lib/compute-ranking";
 import { fitConsensus } from "~/domains/ranking/lib/consensus";
 import {
   loadComparisonRows,
@@ -47,6 +44,7 @@ import {
   buildForgottenFavorites,
   buildMethodComparison,
   buildRankingEvolution,
+  type PlotRankingTarget,
   rankingCoverageWarnings,
   type RecipeCostFact,
   type RecipeMealPortionFact,
@@ -72,7 +70,7 @@ async function loadMemberParties(db: Database): Promise<RankingMember[]> {
 }
 
 interface LoadedRecipeData {
-  targets: RankingTarget[];
+  targets: PlotRankingTarget[];
   portions: RecipeMealPortionFact[];
   costFacts: RecipeCostFact[];
   firstEatenDateByFitId: Map<string, string | null>;
@@ -132,7 +130,7 @@ async function loadRecipeDataForMember(
     confirmedAt: row.confirmedAt,
   }));
 
-  const targets: RankingTarget[] =
+  const targets: PlotRankingTarget[] =
     allRecipeTargets ??
     buildRecipeTargets(selectTriedRecipes(portionsRows, clock));
 

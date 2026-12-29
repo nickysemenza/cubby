@@ -173,6 +173,7 @@ export const productPresentation = defineEntityPresentation({
       id: "apparel",
       title: "Apparel & specs",
       fields: [
+        "attributes",
         "sizeSystem",
         "size",
         "color",

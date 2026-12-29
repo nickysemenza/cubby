@@ -853,6 +853,8 @@ export type ProvenIdentityFields = VerifiedProductIdentifiers & {
   size?: string | null;
   sizeSystem?: string | null;
   fit?: string | null;
+  /** Stated on a stored Product. Omit for evidence that doesn't carry them. */
+  attributes?: Readonly<Record<string, string>> | null;
 };
 
 export type ProvenIdentityMatch = {
@@ -1047,6 +1049,14 @@ function identityConflicts(
   const aFit = normalizeFit(a.fit);
   const bFit = normalizeFit(b.fit);
   if (aFit && bFit && aFit !== bFit) conflicts.push("fit");
+  // Variants can share a barcode, and an unstated value may be either one.
+  const [aStated, bStated] = [a.attributes, b.attributes];
+  if (aStated && bStated) {
+    const differs = (key: string) =>
+      aStated[key]?.trim().toLowerCase() !== bStated[key]?.trim().toLowerCase();
+    if (Object.keys({ ...aStated, ...bStated }).some(differs))
+      conflicts.push("attributes");
+  }
 
   // Barcodes and ASINs already encode variant identity, pack size, and flavor;
   // never let noisy title-scraped words ("Black Beans", "Small Parts") veto them.
@@ -1205,6 +1215,7 @@ const productIdentityColumns = {
   size: product.size,
   sizeSystem: product.sizeSystem,
   fit: product.fit,
+  attributes: product.attributes,
 };
 
 function identifierLookupConditions(query: ProvenProductQuery): SQL[] {

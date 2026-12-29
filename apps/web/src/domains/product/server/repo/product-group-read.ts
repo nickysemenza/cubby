@@ -21,6 +21,10 @@ import {
   type ProductGroupOut,
   type ProductVersionsOut,
 } from "@cubby/schemas/product-group";
+import {
+  productRatingProfileKey,
+  ratingProfileFor,
+} from "@cubby/schemas/product-rating-profiles";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -28,12 +32,14 @@ import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/r
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { createAppError } from "~/server/errors/app-error";
 
 import {
+  catalogColumnsWithAttributes,
   currentCatalogCellsSql,
   resolvedCatalogSpecs,
 } from "./catalog-table-cells";
@@ -271,6 +277,7 @@ const versionRow = memberRow.extend({
   categoryName: z.string().nullable(),
   cells: catalogCellsSchema,
   columns: z.array(catalogTableColumnSchema),
+  ratingProfile: productRatingProfileKey.nullable(),
 });
 type VersionRow = z.infer<typeof versionRow>;
 
@@ -307,7 +314,8 @@ export async function readProductVersions(
       coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey",
       brand.shortcode AS "brandCode", brand.name AS "brandName",
       cat.shortcode AS "categoryCode", cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
-      ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns
+      ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns,
+      ${effectiveFieldSql("productCategory", "ratingProfile", "cat")} AS "ratingProfile"
     FROM "Product" p
     JOIN "ProductCatalogEntry" entry
       ON entry."productId" = p.id AND entry."groupKey" IS NOT NULL
@@ -323,7 +331,14 @@ export async function readProductVersions(
   >();
   for (const row of z.array(versionRow).parse(rows)) {
     const key = `${row.brandCode}:${row.groupKey}`;
-    const specs = resolvedCatalogSpecs(row);
+    const specs = resolvedCatalogSpecs({
+      ...row,
+      columns: catalogColumnsWithAttributes(
+        row.columns,
+        [row],
+        ratingProfileFor(row.ratingProfile),
+      ),
+    });
     if (specs) specsByShortcode.set(row.shortcode, specs);
     const member = { ...row, facts: readProductGroupFacts(row, specs) };
     const list = byGroup.get(key);

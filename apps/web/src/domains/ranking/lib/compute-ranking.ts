@@ -1,5 +1,6 @@
 import type {
   OutingShortcode,
+  ProductShortcode,
   RankingComparisonId,
   RecipeShortcode,
 } from "@cubby/schemas/identifiers";
@@ -31,10 +32,18 @@ import { starsFromTheta } from "./scale";
 /** Comparisons per item considered enough for the ordering to settle (matches matchmaking). */
 const TARGET_COMPARISONS_PER_ITEM = 10;
 
-export interface RankingTarget {
-  /** Boundary id: OutingSet UUID (`outing_sets:shows`) or Recipe shortcode (`recipes`). */
+interface RankingTargetRefs {
+  outing: OutingShortcode;
+  recipe: RecipeShortcode;
+  product: ProductShortcode;
+}
+
+export interface RankingTarget<
+  Kind extends keyof RankingTargetRefs = keyof RankingTargetRefs,
+> {
+  /** Boundary id: OutingSet UUID (`outing_sets:shows`), or the Recipe or Product shortcode. */
   id: string;
-  /** Stored comparison endpoint: OutingSetId or RecipeId. */
+  /** Stored comparison endpoint: OutingSetId, RecipeId or ProductId. */
   internalId: string;
   /**
    * Fit and tie-break key. Concerts freeze it to `publicSlug ?? id` so the fit
@@ -44,9 +53,11 @@ export interface RankingTarget {
   label: string;
   subtitle: string | null;
   date: string | null;
-  entityRef: OutingShortcode | RecipeShortcode | null;
-  entityKind: "outing" | "recipe";
+  entityRef: RankingTargetRefs[Kind] | null;
+  entityKind: Kind;
   entityName?: string | null;
+  placeName?: string | null;
+  photoUrl?: string | null;
   setType: OutingSetType | null;
   seedRating: number | null;
   seedTheta: number;
@@ -55,7 +66,7 @@ export interface RankingTarget {
 
 export interface StoredComparison {
   id: RankingComparisonId;
-  /** Internal endpoint ids (OutingSetId or RecipeId). */
+  /** Internal endpoint ids (OutingSetId, RecipeId or ProductId). */
   aId: string;
   bId: string;
   outcome: RankingOutcome;
@@ -68,6 +79,8 @@ export interface StoredComparison {
 
 export interface RankingRevisionInput {
   scope: RankingScope;
+  /** The category whose Products are ranked, for `products`. */
+  categoryId?: string;
   ledgerPartyId: string;
   targets: readonly Pick<
     RankingTarget,
@@ -158,6 +171,7 @@ export function rankingRevisionMaterial(input: RankingRevisionInput): string {
     .toSorted();
   return [
     `scope=${input.scope}`,
+    ...(input.categoryId ? [`category=${input.categoryId}`] : []),
     `party=${input.ledgerPartyId}`,
     `targets=${targets.length}`,
     ...targets,
@@ -301,7 +315,10 @@ export function coverageStats(
   };
 }
 
-export function targetSummary(target: RankingTarget): RankingTargetSummaryOut {
+export function targetSummary<Kind extends keyof RankingTargetRefs>(
+  target: RankingTarget<Kind>,
+): Omit<RankingTargetSummaryOut, "entityRef" | "entityKind"> &
+  Pick<RankingTarget<Kind>, "entityRef" | "entityKind"> {
   return {
     id: target.id,
     label: target.label,
@@ -310,17 +327,19 @@ export function targetSummary(target: RankingTarget): RankingTargetSummaryOut {
     entityRef: target.entityRef,
     entityKind: target.entityKind,
     entityName: target.entityName ?? null,
+    placeName: target.placeName ?? null,
+    photoUrl: target.photoUrl ?? null,
     setType: target.setType,
     seedRating: target.seedRating,
   };
 }
 
 /** Targets a member sees ranked: comedy sets only when asked for (they stay in the fit regardless). */
-export function rankedTargetsFor(
+export function rankedTargetsFor<Kind extends keyof RankingTargetRefs>(
   scope: RankingScope,
-  targets: readonly RankingTarget[],
+  targets: readonly RankingTarget<Kind>[],
   includeComedy: boolean,
-): RankingTarget[] {
+): RankingTarget<Kind>[] {
   if (scope !== "outing_sets:shows" || includeComedy) return [...targets];
   return targets.filter((target) => target.setType !== "comedy");
 }

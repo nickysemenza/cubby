@@ -167,6 +167,7 @@
     "./location-fields": "./src/location-fields.ts",
     "./outing-fields": "./src/outing-fields.ts",
     "./ranking": "./src/ranking.ts",
+    "./product-rating-profiles": "./src/product-rating-profiles.ts",
     "./garden-entry": "./src/garden-entry.ts",
     "./garden-fields": "./src/garden-fields.ts",
     "./garden-guide": "./src/garden-guide.ts",

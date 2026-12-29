@@ -72,7 +72,7 @@ export type OutingTier = (typeof outingTierValues)[number];
 export const outingTierSchema = z.enum(outingTierValues);
 
 /** 1–10 score with at most one decimal place (matches Postgres numeric(3,1)). */
-const outingRatingSchema = z
+export const outingRatingSchema = z
   .number()
   .min(1)
   .max(10)

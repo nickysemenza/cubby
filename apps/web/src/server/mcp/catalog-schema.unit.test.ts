@@ -722,15 +722,18 @@ describe("MCP catalog schemas", () => {
       "shipments.reassign.sourcePackageId",
       // A Changes by Cubby row names the field's opaque Answer handle.
       "field_authority.apply.suggestionId",
-      // OutingSet and RankingComparison child rows have no shortcodes; these
-      // mutations and matchmaking selectors take their row UUIDs (or Recipe
-      // shortcodes for `recipes` scope rankings).
+      // OutingSet, RankingComparison and ProductExperience rows have no
+      // shortcodes; these mutations and matchmaking selectors take their row
+      // UUIDs (or the Recipe or Product shortcode for those rankings).
       "outing.delete_set.setId",
       "outing.upsert_set.set.id",
       "outing.upsert_set_attendance.setAttendance.outingSetId",
+      "ranking.move_experiences.experienceIds",
       "ranking.record_comparison.targetAId",
       "ranking.record_comparison.targetBId",
       "ranking.undo_comparison.comparisonId",
+      "ranking.update_experience.experienceId",
+      "ranking_read.experiences.experienceId",
       "ranking_read.next_match.focusTargetIds",
     ]);
     const freeTextIds = new Set([
