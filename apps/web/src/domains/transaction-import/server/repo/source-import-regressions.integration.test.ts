@@ -210,19 +210,24 @@ describe("Statement import state and associations", () => {
     });
   });
 
-  it("can restore the prior sibling after choosing its replacement", async () => {
+  it("can restore the prior sibling after releasing its replacement", async () => {
     const original = await record("original sibling", "versioned");
     const revision = await record("next sibling", "versioned", -48);
-    const choose = (selected: typeof original, successor: typeof original) =>
+    const choose = (
+      selected: typeof original,
+      successor: typeof original | null,
+    ) =>
       withTransaction(ctx.db, (tx) =>
         updateSourceObservationJudgments(
           tx,
           [selected.id],
-          { supersededByRowId: successor.id },
+          { supersededByRowId: successor?.id ?? null },
           ctx.actor,
         ),
       );
     await choose(original, revision);
+    await expect(choose(revision, original)).rejects.toThrow("form a cycle");
+    await choose(original, null);
     await choose(revision, original);
     expect(await readRecord(original.batchId)).toMatchObject({
       currentObservationId: original.id,

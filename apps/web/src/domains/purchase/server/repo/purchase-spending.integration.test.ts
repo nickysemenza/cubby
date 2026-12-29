@@ -15,10 +15,12 @@ import {
 } from "~/domains/purchase-money/server/repo/financial-booking";
 import { getDb } from "~/server/db/helpers/core";
 import {
+  exchangeRate,
   expense,
   externalSource,
   financialTransaction,
   ledgerSourceClaim,
+  purchase,
 } from "~/server/db/schema";
 import { findUnsettledOrdersWithBankDuplicatesDetailed } from "~/server/generic/problems/repo/unsettled-order-duplicates";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
@@ -402,10 +404,30 @@ describe("loadPurchaseSpending charge/refund side parity (M5 & M3)", () => {
       bookingTransactionCode: pairedAdjustment.shortcode,
     });
 
-    // Run REAL fx-snap DB loader + planner + writer against Postgres.
+    // The Sunday purchase reads Friday's reference to validate the posted charge.
+    await getDb(ctx.db).insert(exchangeRate).values({
+      rateDate: "2026-02-27",
+      baseCurrency: "EUR",
+      quoteCurrency: "USD",
+      rate: 1.08,
+      source: "synthetic-ecb",
+    });
     expect(await snapForeignPurchasesFxInTransaction(ctx.db, [order.id])).toBe(
       1,
     );
+    const [snappedOrder] = await getDb(ctx.db)
+      .select({
+        fxStatus: purchase.fxStatus,
+        fxRate: purchase.fxRate,
+        statedTotalMinor: purchase.statedTotal,
+      })
+      .from(purchase)
+      .where(eq(purchase.id, order.id));
+    expect(snappedOrder).toEqual({
+      fxStatus: "settled",
+      fxRate: 1.1,
+      statedTotalMinor: 11_000n,
+    });
 
     const snappedLines = await getDb(ctx.db)
       .select({ id: expense.id, cost: expense.cost })

@@ -120,16 +120,14 @@ export async function updateSourceObservationJudgments(
       const restoresVersion = selected.some(
         (row) => row.eventId === successor.eventId,
       );
-      // Choosing a version releases its outgoing observation and owner replacements.
-      const chain = restoresVersion
-        ? []
-        : await replacementDecisionClosure(tx, [successor.id]);
+      // A reverse observation link still requires an explicit release.
+      const chain = await replacementDecisionClosure(tx, [successor.id]);
       const crossOwnerIds = new Set(
         selected.flatMap((row) =>
           row.eventId === successor.eventId ? [] : [row.eventId],
         ),
       );
-      // Follow persisted owner edges independently of per-observation annotations.
+      // A local revision clears the successor owner's outgoing edge.
       const ownerChain =
         !restoresVersion && crossOwnerIds.size
           ? await q.execute<{ id: SourceTransactionRecordId }>(

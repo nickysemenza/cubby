@@ -1,4 +1,4 @@
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, purchaseShortcode } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
 import { createRepoIdentity } from "tooling/factories/repo";
 import { withTestDb } from "tooling/test/test-setup";
@@ -16,6 +16,7 @@ import {
   ledgerSourceClaim,
   purchase,
 } from "~/server/db/schema";
+import { createAppError } from "~/server/errors/app-error";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
 import * as splitRepo from "./split-order-payments";
@@ -238,7 +239,7 @@ describe("split order payments", () => {
         .mockImplementation(async (db, id) => {
           if (!id) return [...refused, ...(await read(db))];
           if (refused.some((row) => row.id === id))
-            throw new Error("Synthetic conflict");
+            throw createAppError("CONSTRAINT_VIOLATION", "Synthetic conflict");
           return read(db, id);
         });
       try {
@@ -275,4 +276,24 @@ describe("split order payments", () => {
       );
     },
   );
+
+  it("propagates an unexpected error during locked split revalidation", async () => {
+    const id = parseEntityId(
+      "purchase",
+      "00000000-0000-4000-8000-000000000000",
+    );
+    const error = new Error("Synthetic unexpected failure");
+    const spy = vi
+      .spyOn(splitRepo, "splitOrderPayments")
+      .mockResolvedValueOnce([
+        { id, shortcode: purchaseShortcode.parse("PUR-2345"), donors: [] },
+      ])
+      .mockRejectedValueOnce(error);
+    try {
+      await expect(convergeFinanceDuplicatesPage(ctx.db)).rejects.toBe(error);
+      expect(spy).toHaveBeenNthCalledWith(2, expect.anything(), id);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
