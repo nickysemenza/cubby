@@ -23,6 +23,7 @@ const reset = () => new Error("Worker exceeded memory limit.");
 
 function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
   const sent: Parameters<RunServiceRpc["call"]>[] = [];
+  const onLost = vi.fn();
   const services = withRemoteRunServices(
     fromPartial<RunServices>({}),
     fromPartial({
@@ -34,6 +35,7 @@ function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
     "run",
     () => ({ token: "turn", generation: "dispatch" }),
     () => true,
+    onLost,
   );
   const write = () =>
     services.writeRepair(
@@ -41,28 +43,30 @@ function coordinator(answer: () => ReturnType<RunServiceRpc["call"]>) {
       "synthetic-model",
       new AbortController().signal,
     );
-  return { sent, write };
+  return { sent, write, onLost };
 }
 
 describe("coordinator service calls", () => {
   it("reports one lost answer as unknown, not as a coordinator reset", async () => {
-    const { sent, write } = coordinator(() => Promise.reject(reset()));
+    const { sent, write, onLost } = coordinator(() => Promise.reject(reset()));
     const lost = await write().catch((error: unknown) => error);
     expect(sent).toHaveLength(1);
     expect(lost).toBeInstanceOf(WorkRetryableError);
     expect(String(lost)).toMatch(/outcome is unknown.*same request key/u);
     expect(isIsolateMemoryLimitError(lost)).toBe(false);
+    expect(onLost).toHaveBeenCalledOnce();
   });
 
   it("stops waiting for a call that never answers, and stops vouching for it", async () => {
     vi.useFakeTimers();
     try {
-      const { sent, write } = coordinator(() => new Promise(() => {}));
+      const { sent, write, onLost } = coordinator(() => new Promise(() => {}));
       const lost = write().catch(String);
       expect(await sent[0]![3].holds()).toBe(true);
       await vi.advanceTimersByTimeAsync(200_000);
       expect(await lost).toContain("outcome is unknown");
       expect(await sent[0]![3].holds()).toBe(false);
+      expect(onLost).toHaveBeenCalledOnce();
       expect(sent).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -75,7 +79,7 @@ describe("coordinator service calls", () => {
     [{ code: "CONFLICT", reason: "SYNTHETIC_REASON" }, "refusal"],
     [{}, null],
   ])("keeps what decides a retry for %o", async (failure, reason) => {
-    const { sent, write } = coordinator(async () => ({
+    const { sent, write, onLost } = coordinator(async () => ({
       ok: false,
       error: {
         name: "Error",
@@ -86,6 +90,7 @@ describe("coordinator service calls", () => {
     }));
     const error = await write().catch((thrown: unknown) => thrown);
     expect(sent).toHaveLength(1);
+    expect(onLost).not.toHaveBeenCalled();
     expect(error).toMatchObject({ message: "Synthetic failure" });
     expect(unreportedReason(error)).toBe(reason);
     expect(isExpectedAppError(error)).toBe(reason === "refusal");

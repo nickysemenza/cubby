@@ -409,21 +409,22 @@ class PurchaseImportRunAgentHost
           if (
             placed?.claim.token === sent.token &&
             placed.claim.generation === sent.generation
-          )
-            try {
-              const answer = await placed.call(...args);
-              if (answer) return answer;
-            } catch (error) {
-              // The outcome is unknown. Only Pi's next request can use loopback.
-              if (this.placedService === placed) this.placedService = undefined;
-              throw error;
-            }
+          ) {
+            const answer = await placed.call(...args);
+            if (answer !== null) return answer;
+            // Never started, and this route has no calls left.
+            if (this.placedService === placed) this.placedService = undefined;
+          }
           return runServiceStub(this.ctx).call(...args);
         },
       },
       this.runId(),
       claim,
       () => this.sendsOut(),
+      // Rejected or out of time: Pi's repeat must not wait on the same route.
+      () => {
+        this.placedService = undefined;
+      },
     );
   }
 

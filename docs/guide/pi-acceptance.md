@@ -2129,7 +2129,7 @@ service modules before checking their dispatch claim. Compare `service.prepare.r
 reuse and peak memory.
 
 Cloudflare allows 32 Worker invocations per request and does not say whether
-loopback calls count. A page sends out at most 24, then runs the rest in the
+loopback calls count. A page sends out at most 23, then runs the rest in the
 coordinator, where they share Pi's memory again. The next page starts a new
 count. In sampled production logs, no request covered two pages. A page that
 often switches keeps the old memory risk, so watch for
@@ -2141,12 +2141,14 @@ is, so calls sent by a coordinator ran in its data center, where a small
 statement took 45 to 75 ms against 13 ms in placed work. The placed step that
 starts a page now lends the coordinator a callback, and the calls run from
 there. It lasts for that `dispatch` or `work` RPC and its claim. One placed
-request starts at most 16 calls. Later ones, and those after a lost answer, run
-near the coordinator as before.
+request starts at most 16 calls, a guess at a safe share of the 32. Later ones,
+and those after a lost answer, run near the coordinator as before.
 
 **Proof gap.** On live Runs compare `db.SELECT` time under `PurchaseRunServices`
 with placed work, and `service.start` to `model.send` with the 5.2-second
-median. Watch the placed isolate's memory, which now holds the executor.
+median. The executor may share an isolate with other placed work, so watch that
+memory. `prepareRepair` still warms the coordinator's data center, so time a
+cold first call on its own.
 
 ### Saved receipt links and Product variants
 
