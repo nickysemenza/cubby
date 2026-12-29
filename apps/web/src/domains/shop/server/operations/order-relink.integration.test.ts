@@ -19,7 +19,9 @@ import {
   findPurchaseForShopOrderViaShipment,
   readShopOrderBridgeCandidates,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { updateShipmentRowWithIdentity } from "~/domains/shipment/server/repo/shipment-identity-writer";
+import { findPurchaseForShopOrderViaEmails } from "~/domains/shop/server/repo/shop-order-emails";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -232,6 +234,49 @@ async function confirmByEmail(purchaseId: PurchaseId, trackingNumber: string) {
     "automatic",
   );
 }
+
+it("holds an email match when its token belongs to another member's Purchase", async () => {
+  const tokenOwner = await addPurchase(other);
+  const emailMatch = await addPurchase(owner);
+  await retainOrderAliases(ctx.db, tokenOwner, [
+    {
+      source: "shopify",
+      kind: "order_status_token",
+      value: "other-member-token",
+    },
+  ]);
+  await confirmByEmail(emailMatch, TRACKING);
+  const rawPayload = {
+    fulfillment: { events: [{ tracking_number: TRACKING }] },
+  };
+  const order = await addOrder();
+  await getDb(ctx.db)
+    .update(shopOrder)
+    .set({
+      source: "email",
+      orderStatusToken: "other-member-token",
+      rawPayload,
+    })
+    .where(eq(shopOrder.id, order.id));
+  expect(
+    await findPurchaseForShopOrderViaEmails(ctx.db, {
+      ledgerPartyId: owner,
+      vendorId: seller,
+      source: "email",
+      displayName: order.displayName,
+      sellerName: null,
+      sellerDomain: null,
+      placedAt: null,
+      rawPayload,
+    }),
+  ).toBe(emailMatch);
+  expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBeNull();
+  const [saved] = await getDb(ctx.db)
+    .select()
+    .from(shopOrder)
+    .where(eq(shopOrder.id, order.id));
+  expect(saved?.linkedPurchaseId).toBeNull();
+});
 
 const links = async () =>
   new Map(

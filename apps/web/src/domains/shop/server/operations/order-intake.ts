@@ -105,6 +105,7 @@ import {
 } from "../policy/shipments";
 import { attachShopParcelItems } from "../repo/shop-parcel-items";
 import { loadVariantOwners } from "../repo/variant-owners";
+import { shopIdentityConflict } from "./order-identity";
 import {
   legacyMailPurchase,
   orderVendor,
@@ -863,6 +864,40 @@ async function recordAcceptedShopBooking(
   });
 }
 
+async function assertShopIntakeIdentity(
+  tx: Database,
+  { row, candidate }: MappedShopOrder,
+  linkedPurchaseId: PurchaseId | null,
+) {
+  if (
+    await shopIdentityConflict(
+      tx,
+      row,
+      linkedPurchaseId,
+      Boolean(candidate) || row.source === "email",
+    )
+  )
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Shop order identity conflicts with its existing associations.",
+    );
+}
+
+async function assertResolvedShopEmailIdentity(
+  tx: Database,
+  row: MappedShopOrder["row"],
+  linkedPurchaseId: PurchaseId | null,
+) {
+  if (
+    row.source === "email" &&
+    (await shopIdentityConflict(tx, row, linkedPurchaseId))
+  )
+    throw createAppError(
+      "EXTERNAL_ID_CONFLICT",
+      "Email evidence conflicts with Shop order identity.",
+    );
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -885,6 +920,11 @@ export function intakeShopOrder(
     );
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
+    await assertShopIntakeIdentity(
+      tx,
+      mapped,
+      previous?.linkedPurchaseId ?? null,
+    );
     const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
     const { unchangedPurchaseId, values } = await shopOrderReplayValues(
       tx,
@@ -893,6 +933,7 @@ export function intakeShopOrder(
       vendorId,
       ledgerPartyId,
     );
+    await assertResolvedShopEmailIdentity(tx, row, values.linkedPurchaseId);
     const saved = previous
       ? (
           await q
@@ -1281,32 +1322,17 @@ async function finishUnresolvedShopOrder(
   // Financial refusal alone does not invalidate parcel evidence. Conflicting
   // order identities do: only a previously established source-package binding
   // may receive more scans until the identity is reconciled.
-  const [linkedOrder] = await getDb(tx)
-    .select({ purchaseId: shopOrder.linkedPurchaseId })
-    .from(shopOrder)
-    .where(eq(shopOrder.id, saved.id));
-  let identityDisputed: boolean;
-  try {
-    const owner = await purchaseForOrderAliases(tx, shopifyOrderAliases(row));
-    identityDisputed = Boolean(
-      owner && linkedOrder?.purchaseId && owner !== linkedOrder.purchaseId,
-    );
-  } catch (error) {
-    const conflict = findErrorCause(
-      error,
-      (cause): cause is AppError =>
-        cause instanceof AppError && cause.reason === "EXTERNAL_ID_CONFLICT",
-    );
-    if (!conflict) throw error;
-    identityDisputed = true;
-  }
   for (const capture of shopShipmentCaptures(
     row.rawPayload,
     lastSyncedAt,
     shortcode,
   )) {
+    const [linkedOrder] = await getDb(tx)
+      .select({ purchaseId: shopOrder.linkedPurchaseId })
+      .from(shopOrder)
+      .where(eq(shopOrder.id, saved.id));
     if (
-      identityDisputed &&
+      (await shopIdentityConflict(tx, row, linkedOrder?.purchaseId ?? null)) &&
       !(await hasShopParcelBinding(
         tx,
         shortcode,

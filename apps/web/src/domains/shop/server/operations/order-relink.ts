@@ -59,6 +59,10 @@ import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct
 import { shopifyOrderAliases, shopPrintedOrderNumber } from "../policy/order";
 import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 import { readShopSellerIdentifiers } from "../repo/shop-seller-identifiers";
+import {
+  shopIdentityConflict,
+  shopSellerIdentityConflict,
+} from "./order-identity";
 
 type ShopOrderRow = typeof shopOrder.$inferSelect;
 
@@ -412,6 +416,8 @@ async function resolveShopOrderRelink(
   order: Pick<ShopOrderRow, keyof typeof shopOrderRelinkFields>,
   readBatch?: () => Promise<ShopOrderBridgeCandidates>,
 ) {
+  if (await shopSellerIdentityConflict(db, order))
+    return { purchaseId: null, vendorId: order.vendorId };
   const vendorId =
     order.vendorId ??
     (order.source === "shipment" ? null : await orderVendor(db, order));
@@ -423,6 +429,8 @@ async function resolveShopOrderRelink(
       vendorId,
       ledgerPartyId,
     );
+    if (await shopIdentityConflict(db, order, purchaseId))
+      return { purchaseId: null, vendorId };
     if (purchaseId) return { purchaseId, vendorId };
   } else if (order.source !== "shipment") {
     const aliases = shopifyOrderAliases(order);
