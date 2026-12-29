@@ -629,7 +629,10 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       return { status: "busy", retryAtMs: liveUntil };
 
     const asks = this.takeRequest(pool, input, chain, owed, now);
-    if (chain && owed && liveUntil !== null) {
+    // A failed step reserves time for its queue retry. A member can take over
+    // once the step has released its token, even if its retry never arrives.
+    const abandonedForMember = input.manual && chain?.token === "";
+    if (chain && owed && liveUntil !== null && !abandonedForMember) {
       this.sql.exec(
         `UPDATE sweep_chain SET wanted = ? WHERE pool = ?`,
         chain.wanted | asks,

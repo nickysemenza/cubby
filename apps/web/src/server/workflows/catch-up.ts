@@ -731,6 +731,7 @@ export async function discoverPurchases(
           // Without a free slot or enough time, a later page tries again.
           sweep.mailWanted = !mail.pending.done;
           if (mail.pending.done) sweep.mailPassAt = startedAt;
+          return mail;
         } catch (error) {
           // An extra pass never ends the sweep.
           errors.push(error);
@@ -738,6 +739,96 @@ export async function discoverPurchases(
         }
       },
     );
+  const waitForMailCapacity = (
+    next: DiscoveryCursor,
+    waits: number,
+  ): StepOutcome => {
+    if (waits < MAX_MAIL_CAPACITY_WAITS)
+      return {
+        kind: "return",
+        next: { ...next, capacityWaits: waits + 1 },
+        availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+      };
+    log.info("Mail import capacity stayed full; continuing convergence", {
+      waits,
+    });
+    return { kind: "continue", next: startPhase("shipments", true, sweep) };
+  };
+  const admitSweepMail = async (
+    position: DiscoveryCursor,
+  ): Promise<StepOutcome> => {
+    // A joined wake may point to mail ahead of the pending keyset. Serve it
+    // before using that checkpoint, even on a phase-first continuation.
+    if (
+      position.phase === "pending_emails" &&
+      position.pending?.afterId &&
+      sweep.mailWanted
+    ) {
+      const fresh = await admitStoredMail();
+      position = {
+        ...position,
+        mailWanted: sweep.mailWanted,
+        mailPassAt: sweep.mailPassAt,
+      };
+      if (fresh?.capacityReached)
+        return waitForMailCapacity(position, position.capacityWaits);
+      if (
+        (fresh && !fresh.pending.done) ||
+        Date.now() >= claim.deadline.getTime()
+      )
+        return { kind: "return", next: position };
+    }
+    const mail = await observeDatabasePhase(
+      "purchase_discovery",
+      position.phase,
+      async (report) => {
+        if (!gmailOAuthConfigured()) {
+          report({ outcome: "skipped" });
+          return null;
+        }
+        report({
+          counts: {
+            pages: 1,
+            retries: position.capacityWaits > 0 || position.retained ? 1 : 0,
+          },
+        });
+        // A page draining pending mail can also start the retained scan.
+        // Keep the combined repository call under its entry phase.
+        const mail = await importPendingEmails(db, {
+          pending: position.pending,
+          after: position.emailAfter,
+          resume: position.retained,
+          learnSenders: true,
+          claim,
+        });
+        if (mail.errors.length) report({ outcome: "error" });
+        else if (mail.capacityReached) report({ outcome: "waiting" });
+        else if (mail.resume || !mail.pending.done)
+          report({ outcome: "deferred" });
+        return mail;
+      },
+    );
+    if (!mail) {
+      log.info("Gmail discovery skipped: Google OAuth is not configured");
+      return { kind: "continue", next: startPhase("shipments", false, sweep) };
+    }
+    errors.push(...mail.errors);
+    const next: DiscoveryCursor = {
+      ...startPhase(
+        mail.pending.done ? "unsettled_emails" : "pending_emails",
+        false,
+        sweep,
+      ),
+      pending: mail.pending,
+      emailAfter: mail.after,
+      retained: mail.resume,
+    };
+    if (mail.capacityReached)
+      return waitForMailCapacity(next, position.capacityWaits);
+    if (mail.after || mail.resume || !mail.pending.done)
+      return { kind: "return", next };
+    return { kind: "continue", next: startPhase("shipments", false, sweep) };
+  };
   let pageSteps = 0;
   for (;;) {
     await claim.renew();
@@ -755,67 +846,10 @@ export async function discoverPurchases(
     switch (cursor.phase) {
       case "pending_emails":
       case "unsettled_emails": {
-        const mail = await observeDatabasePhase(
-          "purchase_discovery",
-          cursor.phase,
-          async (report) => {
-            if (!gmailOAuthConfigured()) {
-              report({ outcome: "skipped" });
-              return null;
-            }
-            report({
-              counts: {
-                pages: 1,
-                retries: cursor.capacityWaits > 0 || cursor.retained ? 1 : 0,
-              },
-            });
-            // A page draining pending mail can also start the retained scan.
-            // Keep the combined repository call under its entry phase.
-            const mail = await importPendingEmails(db, {
-              pending: cursor.pending,
-              after: cursor.emailAfter,
-              resume: cursor.retained,
-              learnSenders: true,
-              claim,
-            });
-            if (mail.errors.length) report({ outcome: "error" });
-            else if (mail.capacityReached) report({ outcome: "waiting" });
-            else if (mail.resume || !mail.pending.done)
-              report({ outcome: "deferred" });
-            return mail;
-          },
-        );
-        if (!mail) {
-          log.info("Gmail discovery skipped: Google OAuth is not configured");
-          cursor = startPhase("shipments", false, sweep);
-          break;
-        }
-        errors.push(...mail.errors);
-        const mailCursor: DiscoveryCursor = {
-          ...startPhase(
-            mail.pending.done ? "unsettled_emails" : "pending_emails",
-            false,
-            sweep,
-          ),
-          pending: mail.pending,
-          emailAfter: mail.after,
-          retained: mail.resume,
-        };
-        if (mail.capacityReached) {
-          if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)
-            return page(
-              { ...mailCursor, capacityWaits: cursor.capacityWaits + 1 },
-              new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
-            );
-          log.info("Mail import capacity stayed full; continuing convergence", {
-            waits: cursor.capacityWaits,
-          });
-          cursor = startPhase("shipments", true, sweep);
-          break;
-        }
-        if (mail.after || mail.resume || !mail.pending.done)
-          return page(mailCursor);
-        cursor = startPhase("shipments", false, sweep);
+        const outcome = await admitSweepMail(cursor);
+        if (outcome.kind === "return")
+          return page(outcome.next, outcome.availableAt);
+        cursor = outcome.next;
         break;
       }
       case "shipments":

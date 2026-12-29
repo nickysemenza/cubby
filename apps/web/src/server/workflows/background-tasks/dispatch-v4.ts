@@ -811,6 +811,19 @@ async function runPurchaseDiscovery(
   };
   let mailWaits = false;
   try {
+    const quietEnd = owned.manual ? null : quietHoursEnd();
+    if (quietEnd) {
+      // The clock or the chain's member interest can change after preflight.
+      // Only this claim's token can pause its step before any page starts.
+      const { paused } = await pauseCronGateSweep(gate, DISCOVERY_POOL, token);
+      if (paused)
+        return {
+          retryInSeconds: Math.max(
+            1,
+            Math.ceil((quietEnd.getTime() - Date.now()) / 1000),
+          ),
+        };
+    }
     const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
       if (cursor === null) {
         await observeDatabasePhase(
@@ -847,7 +860,10 @@ async function runPurchaseDiscovery(
         discoveryStepCursor(messageCursor, owned),
         step.claim,
         runPage,
-        { passName: "purchase.discovery", respectQuietHours: !owned.manual },
+        {
+          passName: "purchase.discovery",
+          respectQuietHours: !owned.manual && quietEnd === null,
+        },
       ),
     );
     if (next) {
@@ -867,7 +883,7 @@ async function runPurchaseDiscovery(
       log.warn("purchase discovery step lost its sweep", { ask });
       return undefined;
     }
-    // This message retries. Until then nothing else may start the chain over.
+    // Keep routine wakes with the chain while this message retries.
     await settleCronGateSweep(gate, DISCOVERY_POOL, token, {
       done: false,
       leaseMs: DISCOVERY_HANDOFF_LEASE_MS,
@@ -952,7 +968,7 @@ async function pausedOvernight(
     );
     return paused;
   } catch (error) {
-    // The step's own claim asks the gate again, and its delivery retries.
+    // The claimed step must confirm it can run before it starts any page.
     log.warn("purchase discovery could not ask for a pause", {
       error: getErrorMessage(error),
     });

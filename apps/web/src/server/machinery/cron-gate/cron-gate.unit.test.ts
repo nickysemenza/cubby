@@ -319,6 +319,65 @@ describe("CronGateDurableObjectImpl", () => {
     expect(await claim("mail", "m5", "t10", 99_000)).toMatchObject(began);
   });
 
+  it("gives abandoned work to a member and retires the old continuation", async () => {
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+    const pool = "purchase_discovery";
+    const claim = (
+      ask: "sweep" | "continue" | "mail",
+      from: string,
+      token: string,
+      nowMs: number,
+      manual = false,
+    ) =>
+      gate.claimSweep(pool, {
+        ask,
+        from,
+        token,
+        nowMs,
+        manual,
+        leaseMs: 60_000,
+      });
+
+    await claim("sweep", "start", "next", 1_000);
+    expect(await claim("continue", "next", "running", 2_000)).toMatchObject({
+      status: "owned",
+      restart: false,
+    });
+    await gate.settleSweep(
+      pool,
+      "running",
+      { done: false, leaseMs: 300_000 },
+      3_000,
+    );
+    expect(await claim("mail", "fresh-mail", "mail-token", 4_000)).toEqual({
+      status: "noted",
+    });
+    expect(
+      await claim("sweep", "member", "member-token", 5_000, true),
+    ).toMatchObject({
+      status: "owned",
+      restart: true,
+      full: true,
+      manual: true,
+      mail: true,
+    });
+    expect(await claim("continue", "next", "retry", 6_000)).toEqual({
+      status: "stale",
+    });
+    expect(await gate.renewSweep(pool, "running", 60_000, 7_000)).toEqual({
+      held: false,
+    });
+    await gate.settleSweep(
+      pool,
+      "member-token",
+      { done: true, leaseMs: 300_000 },
+      8_000,
+    );
+    expect(await claim("continue", "next", "late-retry", 9_000)).toEqual({
+      status: "stale",
+    });
+  });
+
   it("isolates sibling pools whose names contain LIKE wildcards", async () => {
     const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     const now = 1_700_000_000_000;

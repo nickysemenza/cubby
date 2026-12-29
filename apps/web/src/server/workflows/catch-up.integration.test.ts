@@ -23,15 +23,18 @@ import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
 import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import * as browserEvidence from "~/domains/retailer-capture/server/repo/browser-evidence";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
+import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
+  email,
   emailPurchaseLink,
   emailTrackingRef,
   expense,
@@ -40,6 +43,7 @@ import {
   needsYouQuestion,
   orderMailEvent,
   purchase,
+  run,
   shipment,
   shipmentObservation,
   shopOrder,
@@ -209,6 +213,94 @@ describe("purchase discovery sweep", () => {
     expect(job?.doubles?.[1]).toBe(
       phases.reduce((sum, point) => sum + (point?.doubles?.[1] ?? 0), 0),
     );
+  });
+
+  it("admits newly stored mail ahead of a checkpointed pending pass and keeps its wait count", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const mailboxId = "synthetic-mailbox";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const makeMail = (day: number) =>
+      retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: `synthetic-receipt-${day}`,
+        checksum: day.toString(16).padStart(64, "0"),
+        receivedAt: new Date(Date.UTC(2026, 8, day, 12)),
+      });
+    await makeMail(1);
+    const newer = await makeMail(3);
+    const pending = {
+      afterId: "11111111-1111-4111-8111-111111111111",
+      receivedAt: "2026-09-02T12:00:00.000Z",
+      skipped: [],
+      done: false,
+    };
+    const busy: (typeof run.$inferSelect)[] = [];
+    for (let index = 0; index < 4; index++)
+      busy.push(
+        await insert(ctx.db, "run", {
+          ledgerPartyId: party.id,
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic actor",
+          actorEmail: "synthetic@example.test",
+          actorLedgerPartyShortcode: party.shortcode,
+          actorLedgerPartyName: party.name,
+          actorLedgerPartyKind: party.kind,
+          trigger: "discovery",
+          purpose: "mail_import",
+          coordinatorModel: "synthetic",
+          status: "running",
+        }),
+      );
+    const env = fromPartial<Env>({
+      GOOGLE_CLIENT_ID: "synthetic-google-id",
+      GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+    });
+    await withCfEnv(env, async () => {
+      const blocked = await discoverPurchases(
+        ctx.db,
+        {
+          phase: "pending_emails",
+          phaseFirst: true,
+          pending,
+          capacityWaits: 2,
+          mailWanted: true,
+        },
+        claim(),
+      );
+      expect(blocked).toMatchObject({
+        cursor: { pending, capacityWaits: 3, mailWanted: true },
+        availableAt: expect.any(Date),
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, busy[0]!.id));
+      const next = blocked.cursor;
+      if (!next || typeof next !== "object" || Array.isArray(next))
+        throw new Error("Expected a pending mail checkpoint");
+      const resumed = await discoverPurchases(
+        ctx.db,
+        { ...next, phaseFirst: true },
+        claim(),
+      );
+      expect(resumed).toMatchObject({
+        cursor: { pending, capacityWaits: 4 },
+        availableAt: expect.any(Date),
+      });
+      const [admitted] = await getDb(ctx.db)
+        .select({ status: email.status })
+        .from(email)
+        .where(eq(email.id, newer.emailId));
+      expect(admitted?.status).toBe("researching");
+    });
   });
 
   const parcel = async (tracking: string, purchaseId: string | null) => {

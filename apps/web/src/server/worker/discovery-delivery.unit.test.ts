@@ -225,3 +225,83 @@ it("asks again later overnight when a member waits on a step that still runs", a
   expect(twin.ack).not.toHaveBeenCalled();
   expect(twin.retry).toHaveBeenCalledExactlyOnceWith({ delaySeconds: 30 });
 });
+
+it("retries through the queue when the pause RPC fails but a routine claim succeeds", async () => {
+  await own("start", "handed-off", 300_000);
+  vi.setSystemTime(NIGHT);
+  vi.spyOn(gate, "pauseSweep").mockRejectedValue(
+    new Error("Synthetic pause failure"),
+  );
+  const step = message("step", { phase: "shipments", chain: "handed-off" });
+  const sibling = message("member", undefined, true);
+  await deliver([step, sibling]);
+
+  expect(step.retry).toHaveBeenCalledOnce();
+  expect(step.ack).not.toHaveBeenCalled();
+  expect(sibling.ack).toHaveBeenCalledOnce();
+  expect(discoverPurchases).toHaveBeenCalledExactlyOnceWith(
+    expect.anything(),
+    null,
+    expect.anything(),
+  );
+});
+
+it.each([false, true])(
+  "checks quiet hours again after a daytime preflight (joined member: %s)",
+  async (member) => {
+    vi.setSystemTime(NIGHT.getTime() - 31_000); // One second before quiet hours.
+    await own("start", "handed-off", 300_000);
+    const claim = gate.claimSweep.bind(gate);
+    vi.spyOn(gate, "claimSweep").mockImplementationOnce(async (...args) => {
+      const owned = await claim(...args);
+      vi.setSystemTime(NIGHT);
+      if (member)
+        await claim(POOL, {
+          ask: "sweep",
+          from: "late-member",
+          token: "late-member-token",
+          leaseMs: 60_000,
+          manual: true,
+        });
+      return owned;
+    });
+    const step = message("step", { phase: "shipments", chain: "handed-off" });
+    await deliver([step]);
+    expect(step.ack).toHaveBeenCalledTimes(member ? 1 : 0);
+    expect(step.retry.mock.calls).toEqual(
+      member ? [] : [[{ delaySeconds: 28_770 }]],
+    );
+    expect(discoverPurchases.mock.calls.map(([, cursor]) => cursor)).toEqual(
+      member ? [{ phase: "shipments" }] : [],
+    );
+    expect((await gate.status()).activeSlots[POOL]).toBeUndefined();
+  },
+);
+
+it("runs an overnight member request immediately after four failed deliveries", async () => {
+  const start = DAY.getTime() - 5 * 60_000;
+  vi.setSystemTime(start);
+  discoverPurchases.mockRejectedValue(new Error("Synthetic page failure"));
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    const failed = {
+      ...message("failed", { wake: "sweep" }),
+      attempts: attempt,
+    };
+    await deliver([failed]);
+    expect(failed.retry).toHaveBeenCalledOnce();
+    vi.setSystemTime(start + attempt * 60_000);
+  }
+  vi.setSystemTime(NIGHT);
+  discoverPurchases.mockClear();
+  discoverPurchases.mockResolvedValue({ cursor: null, done: true });
+  const member = message("member", undefined, true);
+  await deliver([member]);
+  expect(member.ack).toHaveBeenCalledOnce();
+  expect(discoverPurchases).toHaveBeenCalledOnce();
+  // A late retry of the abandoned step has no position left to resume.
+  vi.setSystemTime(new Date("2026-06-16T14:00:30Z"));
+  const replay = message("failed", { wake: "sweep" });
+  await deliver([replay]);
+  expect(replay.ack).toHaveBeenCalledOnce();
+  expect(discoverPurchases).toHaveBeenCalledOnce();
+});
