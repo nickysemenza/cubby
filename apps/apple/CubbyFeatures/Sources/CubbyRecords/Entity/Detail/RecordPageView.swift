@@ -224,7 +224,7 @@ struct RecordPageContent: View {
 
     var body: some View {
         let currentPlan = plan
-        mainLayout(plan: currentPlan)
+        recordViewport(plan: currentPlan)
             .environment(\.hasRecordPageNoticeHost, true)
             .onPreferenceChange(RecordPageNoticePreferenceKey.self) { notices in
                 if pageNotices != notices { pageNotices = notices }
@@ -418,6 +418,21 @@ struct RecordPageContent: View {
             sectionPublished: pageNotices)
     }
 
+    @ViewBuilder
+    private func recordViewport(plan: DetailPagePlanner.Plan) -> some View {
+        if usesInlinePurchaseReceipt {
+            // Take the size offered between the navigation and tab bars. A nested scroll view
+            // can extend under those bars to draw its scroll edge, so clip at this viewport.
+            GeometryReader { viewport in
+                mainLayout(plan: plan)
+                    .frame(width: viewport.size.width, height: viewport.size.height)
+                    .clipped()
+            }
+        } else {
+            mainLayout(plan: plan)
+        }
+    }
+
     /// One stable container for the main column at every width so rotating an iPad, resizing a Mac
     /// window across 700pt, or toggling the details column never tears down main-column view state
     /// (recipe view/scale/checkoffs/timers, drafts, etc.).
@@ -454,7 +469,7 @@ struct RecordPageContent: View {
                     .frame(maxWidth: .infinity, alignment: .top)
                 }
                 #if os(iOS)
-                    .contentMargins(.bottom, 88, for: .scrollContent)
+                    .contentMargins(.bottom, usesInlinePurchaseReceipt ? 0 : 88, for: .scrollContent)
                 #endif
                 .onChange(of: scrollRevision) { _, _ in
                     guard let target = scrollTargetID else { return }
@@ -1027,9 +1042,9 @@ struct RecordPageContent: View {
         SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.sm) {
             DisclosureGroup(isExpanded: $machineryExpanded) {
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                    if !usesInlinePurchaseReceipt {
-                        DetailQualityFoot(descriptor: descriptor, row: row, quality: quality)
-                    }
+                    DetailQualityFoot(
+                        descriptor: descriptor, row: row, quality: quality,
+                        scopesToPurchase: usesInlinePurchaseReceipt)
                     DetailSystemGroup(descriptor: descriptor, row: row)
                     if RecordTraceModel.isTraced(descriptor.key) {
                         DetailTraceSection(model: trace) {
@@ -1081,11 +1096,9 @@ struct RecordPageContent: View {
         let shipping = PurchaseReceipt.shippingStatus(
             in: row, shipments: shipments?.list, shopOrders: shopOrders?.list)
         let payment = PurchaseReceipt.paymentStatus(in: row)
-        let hasQuality = DetailQualityFoot.label(row: row, checkCount: quality?.checkCount) != nil
 
-        if hasQuality || payment != nil || shipping != nil {
+        if payment != nil || shipping != nil {
             SheetCard(padding: CubbyTokens.Space.md, spacing: CubbyTokens.Space.xs) {
-                DetailQualityFoot(descriptor: descriptor, row: row, quality: quality, scopesToPurchase: true)
                 if let payment {
                     if plan.linkTargets["financial-settlement"] != nil {
                         Button {

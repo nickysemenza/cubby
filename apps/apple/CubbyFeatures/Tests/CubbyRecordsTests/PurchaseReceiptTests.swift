@@ -40,8 +40,8 @@ struct PurchaseReceiptTests {
                 ]
             ]
         ])
-        #expect(PurchaseReceipt.gaps(in: item, entity: .expense) == ["Missing price"])
-        #expect(PurchaseReceipt.gaps(in: item, entity: .product) == ["Missing brand"])
+        #expect(PurchaseReceipt.gaps(in: item, entity: .expense).map(\.message) == ["Missing price"])
+        #expect(PurchaseReceipt.gaps(in: item, entity: .product).map(\.message) == ["Missing brand"])
         #expect(PurchaseReceipt.gaps(in: item, entity: .purchase).isEmpty)
     }
 
@@ -86,6 +86,48 @@ struct PurchaseReceiptTests {
                 .init(name: "Art supplies", suggested: true),
                 .init(name: "Office supplies", suggested: false),
             ])
+    }
+
+    @Test
+    func relatedGapFallbackMatchesProductAndCompactsPhotoChecks() {
+        let expense = row([
+            "dataQuality": [
+                "relatedGaps": [
+                    [
+                        "targetType": "product", "targetId": "PRD-TEST1", "check": "product_external_id",
+                        "message": "No identifier.",
+                    ],
+                    [
+                        "targetType": "product", "targetId": "PRD-TEST2", "check": "product_brand",
+                        "message": "No brand.",
+                    ],
+                ]
+            ]
+        ])
+        let purchase = row([
+            "dataQuality": [
+                "relatedGaps": [
+                    [
+                        "targetType": "product", "targetId": "PRD-TEST1", "check": "product_image",
+                        "message": "No attached photo.",
+                    ],
+                    [
+                        "targetType": "product", "targetId": "PRD-TEST1", "check": "product_display_image",
+                        "message": "No display photo.",
+                    ],
+                ]
+            ]
+        ])
+        let gaps = PurchaseReceipt.productGaps(
+            product: nil, id: "PRD-TEST1", expense: expense, purchase: purchase)
+        #expect(gaps.map(\.message) == ["No identifier.", "No attached photo.", "No display photo."])
+        #expect(PurchaseReceipt.gapSummary(gaps) == "Missing identifier and photo")
+
+        let current = row(["dataQuality": ["gaps": []]])
+        #expect(
+            PurchaseReceipt.productGaps(
+                product: current, id: "PRD-TEST1", expense: expense, purchase: purchase
+            ).isEmpty)
     }
 
     private func row(_ raw: JSONValue) -> EntityRow {

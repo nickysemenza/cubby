@@ -14,12 +14,59 @@ enum PurchaseReceipt {
             + sections.filter { !order.contains($0.id) }
     }
 
-    static func gaps(in row: EntityRow, entity: EntityKey) -> [String] {
-        let gaps = row.raw.recordValue("dataQuality")?["gaps"]?.arrayValue ?? []
-        return gaps.compactMap { gap in
-            guard gap["targetType"]?.stringValue == entity.rawValue else { return nil }
-            return gap["message"]?.stringValue
+    struct Gap: Equatable {
+        let check: String
+        let message: String
+
+        var missingFact: String? {
+            switch check {
+            case "product_brand": "brand"
+            case "product_external_id": "identifier"
+            case "product_image", "product_display_image": "photo"
+            case "product_category": "product category"
+            case "expense_cost": "price"
+            case "expense_quantity": "quantity"
+            default: nil
+            }
         }
+    }
+
+    static func gaps(in row: EntityRow, entity: EntityKey) -> [Gap] {
+        readGaps(row.raw.recordValue("dataQuality")?["gaps"], entity: entity)
+    }
+
+    static func productGaps(product: EntityRow?, id: String, expense: EntityRow, purchase: EntityRow?)
+        -> [Gap]
+    {
+        if let product, product.raw.recordValue("dataQuality")?["gaps"]?.arrayValue != nil {
+            return gaps(in: product, entity: .product)
+        }
+        return [expense, purchase].compactMap { $0 }.flatMap { record in
+            readGaps(record.raw.recordValue("dataQuality")?["relatedGaps"], entity: .product, id: id)
+        }
+    }
+
+    private static func readGaps(_ value: JSONValue?, entity: EntityKey, id: String? = nil) -> [Gap] {
+        (value?.arrayValue ?? []).compactMap { gap in
+            guard gap["targetType"]?.stringValue == entity.rawValue,
+                id == nil || gap["targetId"]?.stringValue == id,
+                let message = gap["message"]?.stringValue, !message.isEmpty
+            else { return nil }
+            return Gap(check: gap["check"]?.stringValue ?? "", message: message)
+        }
+    }
+
+    static func gapSummary(_ gaps: [Gap]) -> String {
+        let facts = distinct(gaps.compactMap(\.missingFact))
+        let other = distinct(gaps.filter { $0.missingFact == nil }.map(\.message)).count
+        if facts.isEmpty { return other == 1 ? "1 record gap" : "\(other) record gaps" }
+        let missing = "Missing \(facts.formatted(.list(type: .and)))"
+        return other == 0 ? missing : "\(missing) · +\(other)"
+    }
+
+    static func distinct(_ values: [String]) -> [String] {
+        var seen = Set<String>()
+        return values.filter { seen.insert($0).inserted }
     }
 
     static func product(for expense: EntityRow) -> RecordReference? {
@@ -121,13 +168,17 @@ struct PurchaseReceiptLine: View {
     let columns: [String]?
     let contextFields: Set<String>
     let product: EntityRow?
+    var purchase: EntityRow? = nil
     let showsFallbackImage: Bool
 
     var body: some View {
         let reference = PurchaseReceipt.product(for: row)
         let categories = PurchaseReceipt.categories(for: row)
         let expenseGaps = PurchaseReceipt.gaps(in: row, entity: .expense)
-        let productGaps = product.map { PurchaseReceipt.gaps(in: $0, entity: .product) } ?? []
+        let productGaps =
+            reference.map {
+                PurchaseReceipt.productGaps(product: product, id: $0.id, expense: row, purchase: purchase)
+            } ?? []
         let expense = EntityCatalog[.expense]
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             NavigationLink(value: Route.entityDetail(.expense, id: row.id)) {
@@ -162,20 +213,14 @@ struct PurchaseReceiptLine: View {
                                     opensOnClick: true, displayed: FieldEnvelope.of(row.raw, field: field)))
                     }
                 }
+                if let reference {
+                    productLink(reference)
+                        .frame(minHeight: CubbyTokens.touchTarget)
+                }
             }
             .font(.footnote)
 
-            if !expenseGaps.isEmpty {
-                gapLine("Expense", messages: expenseGaps)
-            }
-
-            if let reference {
-                RecordReferenceLink(ref: reference, showsMark: true, hasMenu: false)
-                    .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
-            }
-            if !productGaps.isEmpty {
-                gapLine("Product", messages: productGaps)
-            }
+            PurchaseReceiptGaps(expense: expenseGaps, product: productGaps)
         }
     }
 
@@ -196,11 +241,57 @@ struct PurchaseReceiptLine: View {
         }
     }
 
-    private func gapLine(_ label: String, messages: [String]) -> some View {
-        Label("\(label) · \(messages.joined(separator: " · "))", icon: .info)
+    private func compactProductReference(_ reference: RecordReference) -> RecordReference {
+        var short = reference
+        short.title = "Product"
+        return short
+    }
+
+    @ViewBuilder
+    private func productLink(_ reference: RecordReference) -> some View {
+        if let title = reference.title ?? product?.title,
+            title.caseInsensitiveCompare(row.title) == .orderedSame
+        {
+            let short = compactProductReference(reference)
+            RecordReferenceLink(ref: short, showsMark: true, hasMenu: false)
+                .accessibilityLabel("Product, \(title)")
+        } else {
+            RecordReferenceLink(ref: reference, showsMark: true, hasMenu: false)
+        }
+    }
+}
+
+struct PurchaseReceiptGaps: View {
+    var expense: [PurchaseReceipt.Gap] = []
+    let product: [PurchaseReceipt.Gap]
+    @State private var expanded = false
+
+    var body: some View {
+        let gaps = expense + product
+        if !gaps.isEmpty {
+            DisclosureGroup(isExpanded: $expanded) {
+                details("Expense", gaps: expense)
+                details("Product", gaps: product)
+            } label: {
+                Label(PurchaseReceipt.gapSummary(gaps), icon: .info)
+                    .frame(minHeight: CubbyTokens.touchTarget, alignment: .leading)
+            }
             .font(.caption)
             .foregroundStyle(CubbyTokens.foregroundSecondary)
-            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func details(_ title: String, gaps: [PurchaseReceipt.Gap]) -> some View {
+        if !gaps.isEmpty {
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(title).fontWeight(.semibold)
+                ForEach(PurchaseReceipt.distinct(gaps.map(\.message)), id: \.self) { message in
+                    Text(message)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 
@@ -211,8 +302,11 @@ struct PurchaseReceiptLine: View {
             raw: [
                 "dataQuality": [
                     "gaps": [
-                        ["targetType": "product", "message": "Missing brand"],
-                        ["targetType": "product", "message": "Missing identifier"],
+                        ["targetType": "product", "check": "product_brand", "message": "Brand is missing."],
+                        [
+                            "targetType": "product", "check": "product_external_id",
+                            "message": "Identifier is missing.",
+                        ],
                     ]
                 ]
             ])

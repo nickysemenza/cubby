@@ -985,6 +985,7 @@ struct RecordPageSectionView: View {
                             PurchaseReceiptLine(
                                 row: item, columns: model.spec.columns, contextFields: contextFields,
                                 product: PurchaseReceipt.product(for: item).flatMap { products[$0.id] },
+                                purchase: row,
                                 showsFallbackImage: ActionPlacement(entity: model.target, row: item)
                                     .rowCommand == nil
                             )
@@ -1019,12 +1020,7 @@ struct RecordPageSectionView: View {
                                 RecordPathView(paths: paths)
                             }
                             if usesInlinePurchaseReceipt && model.target.key == .product {
-                                let gaps = PurchaseReceipt.gaps(in: item, entity: .product)
-                                if !gaps.isEmpty {
-                                    Label(gaps.joined(separator: " · "), icon: .info)
-                                        .font(.caption)
-                                        .foregroundStyle(CubbyTokens.foregroundSecondary)
-                                }
+                                PurchaseReceiptGaps(product: PurchaseReceipt.gaps(in: item, entity: .product))
                             }
                         }
                         .padding(.vertical, CubbyTokens.Space.xs)

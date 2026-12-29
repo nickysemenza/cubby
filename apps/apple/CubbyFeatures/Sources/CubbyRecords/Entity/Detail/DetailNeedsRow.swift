@@ -173,11 +173,6 @@ struct DetailQualityFoot: View {
                     }
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    if scopesToPurchase {
-                        Text("Checks on this purchase record")
-                            .font(.caption)
-                            .foregroundStyle(CubbyTokens.foregroundSecondary)
-                    }
                     if let segments = (quality?.score ?? QualityScore(row: row.raw))?.segments,
                         !segments.isEmpty
                     {
