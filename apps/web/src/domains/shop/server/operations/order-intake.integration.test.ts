@@ -40,6 +40,7 @@ import {
   expense,
   financialTransactionAllocation,
   run,
+  runOperation,
   shopOrder,
   shipment,
   shipmentItem,
@@ -919,14 +920,22 @@ it("heals an unlinked Shopify variant and retains a late alias on unchanged repl
   });
   expect(replay.row.financialChecksum).toBe(mapped.row.financialChecksum);
   const run2 = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
-  const second = await intakeShopOrder(
-    ctx.db,
-    ctx.actor,
-    party.id,
-    run2,
-    replay,
-  );
-  expect(second.purchaseId).toBe(first.purchaseId);
+  // Booking provenance outlives the Run's operation receipt.
+  await q.delete(runOperation).where(eq(runOperation.runId, run1));
+  const book = vi.spyOn(orderImport, "bookConnectedOrder");
+  try {
+    const second = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      run2,
+      replay,
+    );
+    expect(second.purchaseId).toBe(first.purchaseId);
+    expect(book).not.toHaveBeenCalled();
+  } finally {
+    book.mockRestore();
+  }
   expect(
     await q
       .select({ entityId: entityExternalId.entityId })
@@ -957,6 +966,57 @@ it("heals an unlinked Shopify variant and retains a late alias on unchanged repl
     raw.line_items[0]!.quantity.total,
   );
   expect(healedLines[0]?.cost).toBe(1200n);
+});
+
+it("revalidates a legacy booking once after its Run operation receipt expires", async () => {
+  const { party } = await memberImportWorld(ctx.db, ctx.actor);
+  const initialRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "incremental",
+  );
+  const mapped = await mapShopOrder(shopOrderFixture());
+  const booked = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    initialRun,
+    mapped,
+  );
+  expect(booked.purchaseId).toBeTruthy();
+  const q = getDb(ctx.db);
+  const [source] = await q.select().from(shopOrder);
+  await q.delete(auditLog).where(eq(auditLog.entityId, source!.id));
+  await q.delete(runOperation).where(eq(runOperation.runId, initialRun));
+  await q
+    .update(run)
+    .set({ status: "completed" })
+    .where(eq(run.id, initialRun));
+
+  const replayRun = await startShopSync(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    "incremental",
+  );
+  const replay = () =>
+    intakeShopOrder(ctx.db, ctx.actor, party.id, replayRun, mapped);
+  const book = vi.spyOn(orderImport, "bookConnectedOrder");
+  try {
+    expect(await replay()).toEqual(booked);
+    expect(book).toHaveBeenCalledOnce();
+    await q.delete(runOperation).where(eq(runOperation.runId, replayRun));
+    book.mockClear();
+    expect(await replay()).toEqual(booked);
+    expect(book).not.toHaveBeenCalled();
+    expect(await q.select().from(purchase)).toHaveLength(1);
+    expect(
+      await q.select().from(expense).where(notDeleted(expense)),
+    ).toHaveLength(2);
+  } finally {
+    book.mockRestore();
+  }
 });
 
 it("withholds conflicting variant owners from both Shop projections", async () => {
@@ -1421,6 +1481,14 @@ it.each(["booking conflict", "recoverable refusal"] as const)(
         )[0];
       const held = await readHeld();
       expect(held?.linkedPurchaseId).toBeNull();
+      if (hold === "recoverable refusal") {
+        // Older intake stamped the mapped checksum even after rollback.
+        await q
+          .update(shopOrder)
+          .set({ financialChecksum: mapped.row.financialChecksum })
+          .where(eq(shopOrder.shopOrderId, raw.id));
+      }
+      expect(await shopBookingFindings(run)).toEqual([]);
       const [parcel] = await q.select().from(shipment);
       await associateShipment(
         ctx.db,

@@ -7,7 +7,10 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
 import { memberImportWorld } from "~/domains/purchase-import/server/operations/order-import.fixtures";
-import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
+import {
+  purchaseForOrderAliases,
+  retainOrderAliases,
+} from "~/domains/purchase-money/server/repo/order-aliases";
 import {
   intakeShopOrder,
   isRecoverableShopOrderRefusal,
@@ -1424,10 +1427,8 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       },
     ]);
 
-    // Purchase C owns order_status_token "tok-alias-held-2", while syn-alias-held-2
-    // is already linked to Purchase D with matching financialChecksum -> unchanged
-    // replay calls retainOrderAliases(pD) and throws EXTERNAL_ID_CONFLICT
-    // ("already belongs to another record").
+    // Purchase C owns the order token. The Shop order's existing link to
+    // Purchase D and matching legacy checksum do not prove a booking.
     const pC = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: seedVendor.id,
       date: "2026-07-02",
@@ -1531,9 +1532,17 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
 
       expect(retainedMulti?.linkedPurchaseId).toBeNull();
       expect(retainedHeld?.linkedPurchaseId).toBe(pD.id);
-      expect(retainedHeld?.financialChecksum).toBe(
-        heldMapped.row.financialChecksum,
-      );
+      expect(retainedHeld?.financialChecksum).toBeNull();
+      expect(retainedHeld?.rawPayload).toMatchObject({ id: heldOrder.id });
+      expect(
+        await purchaseForOrderAliases(ctx.db, [
+          {
+            source: "shopify",
+            kind: "order_status_token",
+            value: "tok-alias-held-2",
+          },
+        ]),
+      ).toBe(pC.id);
       expect(bookedClean?.linkedPurchaseId).not.toBeNull();
 
       const [completed] = await db
