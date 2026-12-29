@@ -206,6 +206,13 @@ struct EntityRowTests {
         let detail = try row.decode(ProductDetail.self)
         #expect(detail.id == ProductCode("PRD-2345"))
         #expect(detail.name == row.title)
+        #expect(detail.colorSwatchHex == nil)
+        let garmentFields = [
+            detail.fields.colorFamily, detail.fields.secondaryColorFamily, detail.fields.garmentType,
+        ]
+        for field in garmentFields {
+            #expect(FieldEnvelope(field)?.decision?.outcome == .empty(.unset))
+        }
         #expect(
             FieldEnvelope(detail.fields.primaryPlacement)?.effectiveValue?["path"]?.stringValue
                 == "Home › Garage › Shelf A")

@@ -621,9 +621,12 @@ struct GenericEntityEditModelTests {
             descriptor: EntityCatalog[.product], mode: .create(prefill: [:]), client: try makeClient())
         let sections = model.sections
         #expect(sections.first?.id == "identity")
-        #expect(!sections.isEmpty)
-        let placed = Set(sections.flatMap(\.fields))
-        #expect(placed == Set(model.visibleFields.map(\.key)))
+        let clothing = try #require(sections.first { $0.id == "clothing" })
+        let garmentFields: Set<String> = ["colorFamily", "secondaryColorFamily", "garmentType"]
+        #expect(garmentFields.isSubset(of: clothing.fields))
+        let placed = sections.flatMap(\.fields)
+        #expect(placed.count == Set(placed).count)
+        #expect(Set(placed) == Set(model.visibleFields.map(\.key)))
         #expect(model.visibleFields.allSatisfy { $0.inCreate && $0.controlKind != nil })
     }
 

@@ -42,8 +42,12 @@ struct EntityManifestTests {
     @Test func productGroupingMenuShowsCanonicalChoicesAndKeepsUnlistedActiveKeys() {
         let product = EntityCatalog[.product]
         let listed = product.visibleGroupChoices(activeKeys: [])
-        #expect(listed.count == 26)
-        #expect(product.grouping.filter(\.listed).count == 26)
+        #expect(listed.count == 29)
+        #expect(listed == product.grouping.filter(\.listed))
+        #expect(listed.filter { $0.label == "Color family" }.map(\.id) == ["colorFamily"])
+        #expect(
+            listed.filter { $0.label == "Secondary color family" }.map(\.id) == ["secondaryColorFamily"])
+        #expect(listed.filter { $0.label == "Garment type" }.map(\.id) == ["garmentType"])
         #expect(listed.filter { $0.label == "Ingredient" }.map(\.id) == ["ingredient"])
         #expect(listed.filter { $0.label == "Grows plant" }.map(\.id) == ["growsPlant"])
         #expect(product.groupMenuKey("ingredientId") == "ingredient")
