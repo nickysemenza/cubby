@@ -25,6 +25,7 @@ import { z } from "zod";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { readRecordField } from "~/entity/entity-references";
 import type { BaseListRow } from "~/entity/hooks/use-entity-list";
+import type { InfiniteScrollControls } from "~/entity/hooks/use-infinite-table-list";
 import { formatInstant } from "~/lib/date-format";
 import { formatCurrency, formatUnits } from "~/lib/number-format";
 import { RecordPillHost } from "~/ui/domain/record-pill";
@@ -64,6 +65,10 @@ export function PurchaseReceiptStatus({
     financialReconciliationSummary.nullish(),
   );
   const settlement = paymentLabels[payment?.status ?? "unknown"];
+  const settlementLabel =
+    payment?.status === "pending" && payment.outstandingTransactionCount > 0
+      ? "Awaiting bank posting"
+      : settlement.label;
   const delivery = readRecordField(
     record,
     "effectiveDeliveryStatus",
@@ -93,7 +98,7 @@ export function PurchaseReceiptStatus({
     <div className="purchase-receipt-status">
       <div className="flex min-w-0 flex-wrap items-center gap-x-3">
         <PageTargetLink target="financial-settlement" className={proofLink}>
-          <Badge variant={settlement.variant}>{settlement.label}</Badge>
+          <Badge variant={settlement.variant}>{settlementLabel}</Badge>
         </PageTargetLink>
         {hasShipments === true ? (
           <PageTargetLink target="shipments" className={proofLink}>
@@ -112,9 +117,15 @@ export function PurchaseReceiptStatus({
   );
 }
 
-function ReceiptAmount({ value }: { value: number | null | undefined }) {
+function ReceiptAmount({
+  value,
+  unknownLabel = "Price unknown",
+}: {
+  value: number | null | undefined;
+  unknownLabel?: string;
+}) {
   return value == null ? (
-    <span className="text-muted-foreground" aria-label="Price unknown">
+    <span className="text-muted-foreground" aria-label={unknownLabel}>
       —
     </span>
   ) : (
@@ -211,7 +222,7 @@ function ReceiptLine({
         {categories?.length ? (
           categories.map((category) => (
             <span
-              key={category.spendingCategoryId ?? "unclassified"}
+              key={`${category.spendingCategoryId ?? "unclassified"}:${category.basis}`}
               className="inline-flex min-w-0 items-center gap-1"
             >
               {category.spendingCategoryId ? (
@@ -223,6 +234,15 @@ function ReceiptLine({
               ) : (
                 <span className="text-muted-foreground">Uncategorized</span>
               )}
+              {categories.length > 1 || category.incomplete ? (
+                <ReceiptAmount
+                  value={category.amount}
+                  unknownLabel="Allocation amount unknown"
+                />
+              ) : null}
+              {category.incomplete ? (
+                <Badge variant="secondary">Incomplete allocation</Badge>
+              ) : null}
               {category.suggested ? (
                 <Badge variant="outline" className="border-proposal-border">
                   {SUGGESTED_CATEGORY_LABEL}
@@ -243,14 +263,20 @@ function ReceiptLine({
   );
 }
 
+export function purchaseHasUnpricedExpenses(record: object) {
+  return (readRecordField(record, "unpricedExpenseCount", number) ?? 0) > 0;
+}
+
 export function PurchaseReceiptLines({
   rows,
   record,
   onShowTable,
+  paging,
 }: {
   rows: readonly BaseListRow[];
   record: object;
   onShowTable: () => void;
+  paging: InfiniteScrollControls;
 }) {
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
   const total = readRecordField(record, "expenseTotal", number);
@@ -278,10 +304,34 @@ export function PurchaseReceiptLines({
       </RecordPillHost>
       {total == null ? null : (
         <div className="purchase-receipt-total">
-          <span>Expense total</span>
+          <span>
+            {purchaseHasUnpricedExpenses(record)
+              ? "Priced expense subtotal"
+              : "Expense total"}
+          </span>
           <ReceiptAmount value={total} />
         </div>
       )}
+      {paging.isFetchNextPageError || paging.hasNextPage ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="-ms-2 text-link"
+          disabled={paging.isFetchingNextPage}
+          onClick={
+            paging.isFetchNextPageError
+              ? paging.retryNextPage
+              : paging.fetchNextPage
+          }
+        >
+          {paging.isFetchingNextPage
+            ? "Loading receipt lines…"
+            : paging.isFetchNextPageError
+              ? "Retry loading receipt lines"
+              : "Load more receipt lines"}
+        </Button>
+      ) : null}
       <Button
         type="button"
         variant="ghost"

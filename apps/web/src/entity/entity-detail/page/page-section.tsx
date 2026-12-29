@@ -231,10 +231,7 @@ function RelationPageSection<E extends GenericDetailEntity>(
   const queryClient = useQueryClient();
   const { id, rows, count } = section;
   const purchaseReceipt =
-    entity === "purchase" &&
-    props.surface === "page" &&
-    id === "expenses" &&
-    rows !== null
+    entity === "purchase" && props.surface === "page" && id === "expenses"
       ? record
       : undefined;
   const plan = useMemo(() => {

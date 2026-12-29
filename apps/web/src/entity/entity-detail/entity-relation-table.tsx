@@ -896,7 +896,7 @@ function LiveEntityRelationTable({
   // A filtered or widened table no longer adds up to the heading's count, and
   // one row already shows its own amount.
   const moneyTotal =
-    filtered || subtree || (list.totalCount ?? 0) < 2
+    purchaseReceipt || filtered || subtree || (list.totalCount ?? 0) < 2
       ? undefined
       : relationMoneyTotal(list.workbench.table);
   useEffect(() => {
@@ -1127,7 +1127,11 @@ function RelationWorkbench({
   } = list.inspection;
   const onPage = usePageSectionReporter() !== null;
   const mobile = useIsMobile();
-  const [asTable, setAsTable] = useState(false);
+  const [tableLimit, setTableLimit] = useState<number | null | undefined>(
+    undefined,
+  );
+  const asTable = tableLimit === overviewLimit;
+  const showTable = () => setTableLimit(overviewLimit);
   const filtered = list.workbench.table.state.columnFilters.length > 0;
   // On Overview, keep the slice capped at overviewLimit; full views page through everything.
   const model =
@@ -1147,7 +1151,8 @@ function RelationWorkbench({
           .getRowModel()
           .rows.map(({ original }) => original)}
         record={purchaseReceipt}
-        onShowTable={() => setAsTable(true)}
+        paging={model.infiniteScroll}
+        onShowTable={showTable}
       />
     );
   // A tab of its own and "Show as table" keep the sortable table.
@@ -1157,10 +1162,10 @@ function RelationWorkbench({
         plan={plan}
         list={list}
         title={title}
-        onShowTable={() => setAsTable(true)}
+        onShowTable={showTable}
       />
     );
-  return (
+  const table = (
     <ListWorkbench<RelationRow>
       model={model}
       mode="embedded"
@@ -1201,5 +1206,20 @@ function RelationWorkbench({
         },
       })}
     />
+  );
+  return purchaseReceipt && asTable ? (
+    <>
+      <Button
+        type="button"
+        variant="ghost"
+        size="sm"
+        onClick={() => setTableLimit(undefined)}
+      >
+        Show as receipt
+      </Button>
+      {table}
+    </>
+  ) : (
+    table
   );
 }
