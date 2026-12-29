@@ -18,6 +18,8 @@ const IMPORTS = "no-restricted-imports";
 const PROPERTIES = "eslint/no-restricted-properties";
 const GLOBALS = "eslint/no-restricted-globals";
 
+const testHelperPattern = (options: Options) =>
+  options.patterns?.find((p) => p.regex?.includes("server/testing"))?.regex;
 const importBans: Record<string, (options: Options) => boolean> = {
   deepRelative: (o) =>
     !!o.patterns?.some((p) => p.regex === "^(?:\\.\\./){2,}\\.\\.(?:/|$)"),
@@ -28,6 +30,7 @@ const importBans: Record<string, (options: Options) => boolean> = {
   dialog: (o) =>
     !!o.patterns?.some((p) => p.regex?.includes("primitives/(?:dialog")),
   testOnly: (o) => !!o.patterns?.some((p) => p.regex?.includes("vitest")),
+  testHelper: (o) => !!testHelperPattern(o),
   pgPool: (o) => !!o.paths?.some((p) => p.name === "pg"),
   web: (o) => !!o.patterns?.some((p) => p.regex?.startsWith("^d3")),
   picker: (o) => !!o.paths?.some((p) => p.importNames?.includes("Select")),
@@ -62,7 +65,7 @@ function effective(path: string, rule: string) {
 const bans = <T>(checks: Record<string, (value: T) => boolean>, value: T) =>
   Object.keys(checks).filter((name) => checks[name]!(value));
 const always = ["deepRelative", "icon", "dialog"];
-const source = [...always, "testOnly", "pgPool"];
+const source = [...always, "testOnly", "testHelper", "pgPool"];
 const web = [...source, "web", "picker"];
 const server = [...web, "listScaffold"];
 
@@ -82,6 +85,7 @@ const importCases: Record<string, string[]> = {
     "deepRelative",
     "icon",
     "testOnly",
+    "testHelper",
     "pgPool",
     "web",
   ],
@@ -89,6 +93,7 @@ const importCases: Record<string, string[]> = {
     "deepRelative",
     "icon",
     "testOnly",
+    "testHelper",
     "pgPool",
     "web",
     "picker",
@@ -97,11 +102,21 @@ const importCases: Record<string, string[]> = {
     "deepRelative",
     "dialog",
     "testOnly",
+    "testHelper",
     "pgPool",
   ],
   "packages/schemas/src/entity-definitions/product.entity.ts": source,
   "apps/web/src/server/db/helpers/query.unit.test.ts": [...always, "seed"],
   "apps/web/tooling/dev/worker.ts": [...always, "pgPool", "seed"],
+  "apps/web/tests/e2e/fixtures/catalog.ts": [...always, "pgPool", "seed"],
+  "apps/web/src/lib/test/mock-schema.ts": [...always, "pgPool", "seed"],
+  "apps/web/src/server/testing/mock-db.ts": [...always, "pgPool", "seed"],
+  "apps/web/src/lib/recipe-costing.fixtures.ts": [...always, "pgPool", "seed"],
+  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": [
+    ...always,
+    "pgPool",
+    "seed",
+  ],
   "apps/web/tooling/test/integration-global-setup.ts": [
     ...always,
     "pgPool",
@@ -115,6 +130,35 @@ test("every import scope keeps the shared bans it inherits", () => {
     const [, options] = effective(path, IMPORTS) as [string, Options];
     assert.deepEqual(bans(importBans, options), expected, path);
   }
+});
+
+test("the test-helper ban matches helper modules, not production ones", () => {
+  const [, options] = effective(
+    "apps/web/src/server/http/request-context.ts",
+    IMPORTS,
+  ) as [string, Options];
+  const pattern = new RegExp(testHelperPattern(options)!, "u");
+  for (const source of [
+    "~/server/testing/mock-db",
+    "#web/src/server/testing/mock-db.ts",
+    "../testing/mock-db",
+    "~/lib/test/mock-schema",
+    "./test/mock-schema",
+    "../test/browser-harness.tsx",
+    "~/lib/recipe-costing.fixtures",
+    "./order.fixtures.ts",
+    "./structured-value.fixtures.json",
+  ])
+    assert.match(source, pattern);
+  for (const source of [
+    "~/server/lib/test-duration-override",
+    "~/lib/testimonial",
+    "./test-helper",
+    "../testimonial",
+    "@testing-library/react",
+    "./fixtures",
+  ])
+    assert.doesNotMatch(source, pattern);
 });
 
 test("every property scope keeps the shared bans it inherits", () => {

@@ -1,3 +1,5 @@
+import type { ExpectedMatch } from "./agent-model-eval.score";
+
 /**
  * Synthetic photo-inventory cases for the live coordinator model eval. Each
  * photo carries the analysis summary the agent reads (`run_read.run_context`);
@@ -15,12 +17,6 @@ type EvalCatalogProduct = {
   name: string;
   brandName?: string;
 };
-
-export type ExpectedMatch =
-  | { kind: "create" }
-  | { kind: "existing"; product: string }
-  /** Any outcome except attaching to one of these Products (wrong variants). */
-  | { kind: "notExisting"; products: string[] };
 
 export type EvalCase = {
   name: string;

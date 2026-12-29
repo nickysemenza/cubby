@@ -3,7 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { useForm } from "react-hook-form";
 import { expect, it } from "vite-plus/test";
 
-import { PickerField } from "../../entity/forms/picker-field";
+import { PickerField } from "~/entity/forms/picker-field";
 
 // Regression: a reference picker must retain RHF focus registration. Both
 // record value adapters render through the one binding in `picker-field.tsx`.

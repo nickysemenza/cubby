@@ -1,4 +1,8 @@
-import type { ExpectedMatch } from "./agent-model-eval.fixtures";
+export type ExpectedMatch =
+  | { kind: "create" }
+  | { kind: "existing"; product: string }
+  /** Any outcome except attaching to one of these Products (wrong variants). */
+  | { kind: "notExisting"; products: string[] };
 
 /** One proposed group, by fixture photo key; `product` is the fixture key of an existing match. */
 export type ScoredProposal = { photos: string[]; product: string | null };
