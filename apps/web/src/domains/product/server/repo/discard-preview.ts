@@ -3,6 +3,9 @@ import type {
   ProductDiscardPreviewOut,
 } from "@cubby/schemas/product";
 
+import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quantity";
+import { discardNeedsShelfChoice } from "~/domains/product/discard-shelf-choice";
+
 /** One live shelf row a discard could draw from. */
 export type DiscardShelf = ProductDiscardPreviewOut["shelves"][number];
 
@@ -25,30 +28,35 @@ export const describeDiscard = (
 ): Omit<ProductDiscardPreviewOut, "productName" | "shelves"> => {
   const sole = shelves.length === 1 ? shelves[0] : undefined;
   const named = shelves.find((shelf) => shelf.id === input.inventoryEntryId);
-  const selectedShelf = sole ?? named ?? null;
+  const selectedShelf = named ?? sole ?? null;
   const needsShelfChoice =
-    input.adjustInventory && shelves.length > 1 && named === undefined;
+    named === undefined &&
+    discardNeedsShelfChoice(
+      shelves.map(({ amount }) => amount.unit),
+      input.adjustInventory,
+    );
 
   const warning = ((): ProductDiscardPreviewOut["warning"] => {
     const { quantity } = input;
     if (!selectedShelf || quantity === null || quantity <= 0) return null;
     const { value: held, unit } = selectedShelf.amount;
+    const remaining = sumStockQuantities(held, -quantity);
     const where = selectedShelf.location.name;
     if (!input.adjustInventory) {
-      return quantity >= held
+      return remaining <= 0
         ? {
             tone: "warning",
             message: `${where} will still show ${held} ${unit} even though you are recording these as gone.`,
           }
         : null;
     }
-    if (quantity > held) {
+    if (remaining < 0) {
       return {
         tone: "destructive",
         message: `That is more than ${where} holds (${held} ${unit}). The whole entry will be removed, and the ledger will still record −${quantity}.`,
       };
     }
-    if (quantity === held) {
+    if (remaining === 0) {
       return {
         tone: "warning",
         message: `This empties ${where} — the entry is removed from that shelf, not just reduced.`,

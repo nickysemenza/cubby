@@ -51,6 +51,7 @@ import {
   emptyInventoryShelfCare,
   hasInventoryShelfPrivateCare,
   loadInventoryShelfCare,
+  loadInventoryShelfTaskLinks,
   saveInventoryShelfCare,
   inventoryShelfCareAfterDiscard,
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
@@ -58,6 +59,8 @@ import {
   inventoryShelfEditRestriction,
   requireInventoryShelfMember,
 } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quantity";
+import { discardNeedsShelfChoice } from "~/domains/product/discard-shelf-choice";
 import { describeDiscard } from "~/domains/product/server/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import {
@@ -82,7 +85,7 @@ export type DiscardProductInput = {
   quantity: number;
   date: string | null;
   reason: string | null;
-  /** Null with `adjustInventory` unset leaves inventory alone. */
+  /** Supplies the quantity unit even when the shelf count stays unchanged. */
   inventoryEntryId: InventoryId | null;
   /**
    * The operator asked to take the units off a shelf. The server owns the
@@ -206,7 +209,7 @@ const writeDiscardLine = async (
   });
 
   let inventory: DiscardLineResult["inventory"] = null;
-  if (entry) {
+  if (entry && input.adjustInventory) {
     // Over-discard is ALLOWED here, unlike the sibling subtraction in
     // repo/inventory/bulk.ts, which throws CONSTRAINT_VIOLATION when a move
     // exceeds what the source holds. The deviation is deliberate:
@@ -231,7 +234,7 @@ const writeDiscardLine = async (
     // place to trust a number over the shelf. Tag groups track only the stock
     // that was recorded, so cap the quantity removed from them at that amount.
     const discarded = Math.abs(input.quantity);
-    const remaining = entry.amountValue - discarded;
+    const remaining = sumStockQuantities(entry.amountValue, -discarded);
     const care = (await loadInventoryShelfCare(tx, [entry.id])).get(entry.id);
     const nextCare =
       care && entry.amountValue > 0
@@ -243,9 +246,11 @@ const writeDiscardLine = async (
           )
         : undefined;
     const removed = remaining <= 0;
-    if (care && hasInventoryShelfPrivateCare(care)) {
+    const retainedTags = new Set(nextCare?.groups.flatMap(({ tags }) => tags));
+    const links = await loadInventoryShelfTaskLinks(tx, [entry.id]);
+    if (hasInventoryShelfPrivateCare(care) || links.length > 0) {
       const removesPrivateCare =
-        removed || care.reminders.length > (nextCare?.reminders.length ?? 0);
+        removed || links.some(({ tag }) => !retainedTags.has(tag));
       if (
         entry.ownershipMode !== "explicit" ||
         (removesPrivateCare &&
@@ -267,7 +272,7 @@ const writeDiscardLine = async (
       .set(removed ? { deletedAt: new Date() } : { amountValue: remaining })
       .where(eq(inventoryEntry.id, entry.id))
       .returning();
-    if (care) {
+    if (care || links.length > 0) {
       await saveInventoryShelfCare(
         tx,
         entry.id,
@@ -315,11 +320,11 @@ const resolveDiscardShelf = async (
   tx: DrizzleTransaction,
   input: DiscardProductInput,
 ): Promise<InventoryId | null> => {
-  if (input.inventoryEntryId !== null || !input.adjustInventory) {
+  if (input.inventoryEntryId !== null) {
     return input.inventoryEntryId;
   }
   const live = await tx
-    .select({ id: inventoryEntry.id })
+    .select({ id: inventoryEntry.id, unit: inventoryEntry.amountUnit })
     .from(inventoryEntry)
     .where(
       and(
@@ -327,10 +332,17 @@ const resolveDiscardShelf = async (
         notDeleted(inventoryEntry),
       ),
     );
-  if (live.length > 1) {
+  if (
+    discardNeedsShelfChoice(
+      live.map(({ unit }) => unit),
+      input.adjustInventory === true,
+    )
+  ) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      "This product is on several shelves; name which inventory entry to take the units from.",
+      input.adjustInventory
+        ? "This product is on several shelves. Choose which shelf to take the units from."
+        : "This product is stocked in different units. Choose the shelf whose unit you are discarding.",
     );
   }
   return live[0]?.id ?? null;
@@ -353,7 +365,12 @@ export const discardProductUnits = async (
     const inventoryEntryId = await resolveDiscardShelf(tx, input);
     const line = await writeDiscardLine(
       tx,
-      { ...input, inventoryEntryId },
+      {
+        ...input,
+        inventoryEntryId,
+        adjustInventory:
+          input.adjustInventory ?? input.inventoryEntryId !== null,
+      },
       actor,
     );
 
@@ -457,7 +474,7 @@ export const discardFromInventoryEntries = async (
       // and here it would empty a shelf inside a transaction that is writing
       // several others at the same time. The permissive path stays reachable
       // from the product surfaces for the genuine stale-shelf case.
-      if (item.quantity > entry.amount.value) {
+      if (sumStockQuantities(entry.amount.value, -item.quantity) < 0) {
         throw createAppError(
           "CONSTRAINT_VIOLATION",
           `Cannot discard ${item.quantity} ${entry.amount.unit} from ${entry.shortcode}: it holds ${entry.amount.value}. Discard what is there, or correct the count first.`,
@@ -485,6 +502,7 @@ export const discardFromInventoryEntries = async (
             date: input.date,
             reason: input.reason,
             inventoryEntryId: entry.id,
+            adjustInventory: true,
           },
           actor,
         ),

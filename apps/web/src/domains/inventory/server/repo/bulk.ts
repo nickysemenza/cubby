@@ -62,6 +62,7 @@ import {
 } from "./inventory-shelf-care";
 import { lockInventoryShelfReminders } from "./inventory-shelf-write-state";
 import { assertIndividualOwner } from "./ownership";
+import { sumStockQuantities } from "./stock-quantity";
 
 type InventoryRow = typeof inventoryEntry.$inferSelect;
 
@@ -262,7 +263,7 @@ const applyAddedInventoryItem = async (
       );
     }
     const nextAmount = {
-      value: before.value + item.amount.value,
+      value: sumStockQuantities(before.value, item.amount.value),
       unit: before.unit,
     };
     const nextCare = inventoryShelfCareAfterRecount(care, before, nextAmount);
@@ -551,9 +552,9 @@ const applyInventoryMoveItem = (
       { value: moveQuantity, unit: movingUnit },
     );
   }
-  const remaining = source.value - moveQuantity;
+  const remaining = sumStockQuantities(source.value, -moveQuantity);
   if (remaining === 0 && target) {
-    target.value += moveQuantity;
+    target.value = sumStockQuantities(target.value, moveQuantity);
     plan.plannedBySlot.delete(sourceSlot);
     plan.slotByEntryId.delete(item.inventoryEntryId);
   } else if (remaining === 0) {
@@ -564,7 +565,7 @@ const applyInventoryMoveItem = (
   } else {
     source.value = remaining;
     source.care = remainingCare;
-    if (target) target.value += moveQuantity;
+    if (target) target.value = sumStockQuantities(target.value, moveQuantity);
     else {
       plan.plannedBySlot.set(targetSlot, {
         id: null,
@@ -1094,7 +1095,10 @@ export const reconcileLocationSession = async (
                 sourceAmount,
               );
               const nextAmount = {
-                value: targetAmount.value + sourceAmount.value,
+                value: sumStockQuantities(
+                  targetAmount.value,
+                  sourceAmount.value,
+                ),
                 unit: sourceAmount.unit,
               };
               const updatedTarget = await updateAndReturn(

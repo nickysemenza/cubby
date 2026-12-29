@@ -10,6 +10,8 @@ import {
 
 import { createAppError } from "~/server/errors/app-error";
 
+import { sumStockQuantities } from "./stock-quantity";
+
 export const emptyInventoryShelfCare: InventoryShelfCare = {
   groups: [],
   notes: null,
@@ -58,7 +60,8 @@ function canonicalInventoryTagGroups(
     }
     const key = groupKey(normalized);
     const existing = grouped.get(key);
-    if (existing) existing.quantity += quantity;
+    if (existing)
+      existing.quantity = sumStockQuantities(existing.quantity, quantity);
     else grouped.set(key, { tags: normalized, quantity });
   }
   return [...grouped]
@@ -72,7 +75,7 @@ function groupsForAmount(
   unit: string,
 ) {
   assertStockQuantity(quantity);
-  const tagged = groups.reduce((total, group) => total + group.quantity, 0);
+  const tagged = sumStockQuantities(...groups.map(({ quantity }) => quantity));
   if (isPieceStock(quantity, unit)) {
     if (
       groups.some((group) => !Number.isSafeInteger(group.quantity)) ||
@@ -85,7 +88,7 @@ function groupsForAmount(
   } else if (groups.length && (groups.length !== 1 || tagged !== quantity)) {
     throw careError("Tags on measured stock must apply to the whole entry.");
   }
-  const untagged = quantity - tagged;
+  const untagged = sumStockQuantities(quantity, -tagged);
   return untagged > 0 ? [...groups, { tags: [], quantity: untagged }] : groups;
 }
 
@@ -137,7 +140,9 @@ function takeFromGroups(
   quantity: number,
 ): { taken: InventoryTagGroup[]; remaining: InventoryTagGroup[] } {
   if (quantity === 0) return { taken: [], remaining: groups };
-  if (groups.reduce((total, group) => total + group.quantity, 0) === quantity) {
+  if (
+    sumStockQuantities(...groups.map((group) => group.quantity)) === quantity
+  ) {
     return { taken: groups, remaining: [] };
   }
   const [group] = groups;
@@ -148,7 +153,9 @@ function takeFromGroups(
   }
   return {
     taken: [{ ...group, quantity }],
-    remaining: [{ ...group, quantity: group.quantity - quantity }],
+    remaining: [
+      { ...group, quantity: sumStockQuantities(group.quantity, -quantity) },
+    ],
   };
 }
 
@@ -175,10 +182,13 @@ export function inventoryShelfCareAfterDiscard(
   const others = groups.filter(({ tags }) => !tags.includes("To discard"));
   const markedQuantity = Math.min(
     discarded,
-    preferred.reduce((total, group) => total + group.quantity, 0),
+    sumStockQuantities(...preferred.map(({ quantity }) => quantity)),
   );
   const marked = takeFromGroups(preferred, markedQuantity);
-  const rest = takeFromGroups(others, discarded - markedQuantity);
+  const rest = takeFromGroups(
+    others,
+    sumStockQuantities(discarded, -markedQuantity),
+  );
   const remaining = canonicalInventoryTagGroups(
     [...marked.remaining, ...rest.remaining].filter(({ tags }) => tags.length),
   );
@@ -259,7 +269,11 @@ export function mergeInventoryShelfCare(
     throw undatedReminderError();
 
   const groups = canonicalInventoryTagGroups([...left.groups, ...right.groups]);
-  groupsForAmount(groups, targetAmount.value + incomingAmount.value, unit);
+  groupsForAmount(
+    groups,
+    sumStockQuantities(targetAmount.value, incomingAmount.value),
+    unit,
+  );
   return {
     groups,
     notes: left.notes ?? right.notes,
@@ -296,7 +310,10 @@ export function inventoryShelfCareAfterRecount(
       ),
     );
   } else if (after.value < before.value) {
-    const selected = takeFromGroups(groups, before.value - after.value);
+    const selected = takeFromGroups(
+      groups,
+      sumStockQuantities(before.value, -after.value),
+    );
     remaining = withGroups(care, selected.remaining);
   }
   assertInventoryShelfReminderRetained(care, remaining);

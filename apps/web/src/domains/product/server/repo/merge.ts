@@ -37,13 +37,16 @@ import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inh
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
+  archivedInventoryShelfReminderMessage,
   assertNoUndatedInventoryShelfReminders,
   hasInventoryShelfPrivateCare,
   loadInventoryShelfCare,
+  loadInventoryShelfTaskLinks,
   mergeInventoryShelfCare,
   saveInventoryShelfCare,
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { lockInventoryShelfReminders } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import { sumStockQuantities } from "~/domains/inventory/server/repo/stock-quantity";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
@@ -325,6 +328,7 @@ const planInventoryFold = (args: {
   keeperRows: InventoryRow[];
   loserRows: InventoryRow[];
   careById: ReadonlyMap<InventoryId, InventoryShelfCare>;
+  archivedReminderIds: ReadonlySet<InventoryId>;
 }) => {
   // Keyed by placement as well as location: the loser's spare on the shelf and
   // the keeper's unit wired into the wall are the same product in the same room
@@ -342,7 +346,8 @@ const planInventoryFold = (args: {
   const careConflicts = [...args.keeperRows, ...args.loserRows].flatMap(
     (row) => {
       const care = args.careById.get(row.id);
-      return hasInventoryShelfPrivateCare(care) &&
+      return (hasInventoryShelfPrivateCare(care) ||
+        args.archivedReminderIds.has(row.id)) &&
         row.ownershipMode !== "explicit"
         ? [
             {
@@ -355,6 +360,14 @@ const planInventoryFold = (args: {
     },
   );
   const absorb = plan.absorb.map(({ into, rows }) => {
+    for (const row of [into, ...rows]) {
+      if (args.archivedReminderIds.has(row.id)) {
+        careConflicts.push({
+          row,
+          message: archivedInventoryShelfReminderMessage,
+        });
+      }
+    }
     let care = args.careById.get(into.id);
     let amount = into.amount;
     for (const row of rows) {
@@ -366,7 +379,10 @@ const planInventoryFold = (args: {
           args.careById.get(row.id),
           row.amount,
         );
-        amount = { value: amount.value + row.amount.value, unit: amount.unit };
+        amount = {
+          value: sumStockQuantities(amount.value, row.amount.value),
+          unit: amount.unit,
+        };
       } catch (error) {
         if (
           !(error instanceof AppError) ||
@@ -894,6 +910,12 @@ async function buildProductMergePlan(
     await lockInventoryShelfReminders(dbHandle, inventoryIds);
   }
   const inventoryCare = await loadInventoryShelfCare(dbHandle, inventoryIds);
+  const archivedReminderIds = new Set(
+    (await loadInventoryShelfTaskLinks(dbHandle, inventoryIds)).flatMap(
+      ({ deletedAt, inventoryEntryId }) =>
+        deletedAt ? [inventoryEntryId] : [],
+    ),
+  );
   const componentRows = await loadComponentRows(db);
   const unitMappingRows = (
     await db
@@ -1159,6 +1181,7 @@ async function buildProductMergePlan(
       ...planInventoryFold({
         ...partitionByKeeper(inventoryRows, input.keepId),
         careById: inventoryCare,
+        archivedReminderIds,
       }),
     },
     components: planProductComponentMerge({

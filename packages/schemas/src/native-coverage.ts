@@ -852,10 +852,9 @@ export const nativeHeroActionPlans = {
       },
       {
         key: "inventoryEntryId",
-        label: "Take from",
+        label: "Shelf",
         kind: "shelf",
         optional: true,
-        showWhen: "adjustInventory",
       },
     ],
     body: {

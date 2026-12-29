@@ -64,14 +64,32 @@ export async function assertNoArchivedInventoryShelfReminders(
   assertNoArchivedReminderTasks(await lockLinkedReminderTasks(tx, ids));
 }
 
+/** Includes links to archived Tasks, which are absent from the display care. */
+export async function loadInventoryShelfTaskLinks(
+  db: CareDb,
+  ids: InventoryId[],
+) {
+  if (!ids.length) return [];
+  return unwrapDb(db)
+    .select({
+      inventoryEntryId: inventoryTagTask.inventoryEntryId,
+      tag: inventoryTagTask.tag,
+      deletedAt: task.deletedAt,
+    })
+    .from(inventoryTagTask)
+    .innerJoin(task, eq(task.id, inventoryTagTask.taskId))
+    .where(inArray(inventoryTagTask.inventoryEntryId, ids));
+}
+
 function assertNoArchivedReminderTasks(
   links: { deletedAt: Date | null }[],
 ): void {
   if (links.some(({ deletedAt }) => deletedAt !== null))
-    throw careError(
-      "Clear the archived reminder’s tag or restore the task before moving its link or changing the stock owner.",
-    );
+    throw careError(archivedInventoryShelfReminderMessage);
 }
+
+export const archivedInventoryShelfReminderMessage =
+  "Clear the archived reminder’s tag or restore the task before moving its link or changing the stock owner.";
 
 export async function loadInventoryShelfCare(
   db: CareDb,

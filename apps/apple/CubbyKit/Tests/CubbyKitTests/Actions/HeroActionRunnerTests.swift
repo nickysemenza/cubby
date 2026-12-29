@@ -153,7 +153,7 @@ struct HeroActionRunnerTests {
 
     // MARK: - Body
 
-    @Test func discardBodyFillsSlotsAndNullsAHiddenShelf() throws {
+    @Test func ledgerOnlyDiscardKeepsTheShelfForItsUnit() throws {
         let plan = try #require(HeroActionRunner.plan(for: .discard, on: .product))
         guard case .operation(let operation) = plan.kind else {
             Issue.record("not an operation")
@@ -169,10 +169,9 @@ struct HeroActionRunnerTests {
         #expect(body["productId"] == "PRD-4K7M")
         #expect(body["quantity"] == 2)
         #expect(body["trade"] == nil)
-        // Mirrors the web dialog: a blank reason is null, and a shelf is only sent while the
-        // shelf toggle is on.
+        // The shelf identifies the unit. Only the toggle authorizes changing its quantity.
         #expect(body["reason"] == .null)
-        #expect(body["inventoryEntryId"] == .null)
+        #expect(body["inventoryEntryId"] == "INV-4K7M")
         #expect(body["adjustInventory"] == false)
     }
 
@@ -229,10 +228,13 @@ struct HeroActionRunnerTests {
         let (model, _) = try discardModel(Self.twoShelves)
         // Before the first preview the verdict is unknown: never submit ahead of it.
         #expect(!model.canSubmit)
+        #expect(!model.visibleFields.contains { $0.kind == .shelf })
         await model.refreshPreview()
         #expect(model.shelfOptions.map(\.value) == ["INV-4K7M", "INV-5K7M"])
         // Several shelves, none chosen: the server owes the operator a choice, not a guess.
         #expect(!model.canSubmit)
+        model.setValue("adjustInventory", false)
+        #expect(model.visibleFields.contains { $0.kind == .shelf })
     }
 
     @MainActor @Test func theServerSeedsTheSoleShelfAndTheDefaultQuantity() async throws {

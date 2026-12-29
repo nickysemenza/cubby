@@ -376,9 +376,9 @@ export const productDiscardInput = z.object({
    */
   adjustInventory: z.boolean().default(false),
   /**
-   * Which shelf to take the units from. Required whenever `adjustInventory` is
-   * set and the product sits in more than one location — never guessed, since
-   * guessing would silently empty the wrong shelf.
+   * Selects the ledger unit even when shelf quantities stay unchanged. Required
+   * when units differ, or when adjusting stock across multiple available shelves.
+   * Only the selected shelf can be decremented.
    */
   inventoryEntryId: inventoryShortcode.nullable().default(null),
 });

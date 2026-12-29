@@ -53,6 +53,7 @@ import {
   assertIndividualOwner,
   loadEffectiveInventoryOwnership,
 } from "./ownership";
+import { sumStockQuantities } from "./stock-quantity";
 
 type InventoryOwnershipRow = InventoryRawOwnership &
   Pick<typeof inventoryEntry.$inferSelect, "id" | "productId">;
@@ -221,7 +222,7 @@ export const applyInventoryOwnershipInTransaction = async (
       movedAmount,
     );
     const nextTargetAmount = {
-      value: targetAmount.value + transferValue,
+      value: sumStockQuantities(targetAmount.value, transferValue),
       unit: targetAmount.unit,
     };
     const updatedTarget = await updateAndReturn(
@@ -281,7 +282,7 @@ export const applyInventoryOwnershipInTransaction = async (
     });
   } else if (transferValue < sourceAmount.value) {
     const remaining = {
-      value: sourceAmount.value - transferValue,
+      value: sumStockQuantities(sourceAmount.value, -transferValue),
       unit: sourceAmount.unit,
     };
     const updatedSource = await updateAndReturn(

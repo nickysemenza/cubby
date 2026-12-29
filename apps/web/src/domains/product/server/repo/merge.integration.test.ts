@@ -23,6 +23,7 @@ import { editInventoryShelf } from "~/domains/inventory/server/repo/inventory-sh
 import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { loadEffectiveInventoryOwnershipById } from "~/domains/inventory/server/repo/ownership";
 import { createLocation } from "~/domains/location/server/repo/crud";
+import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import {
   mergeProducts,
   previewMergeProducts,
@@ -1416,11 +1417,130 @@ describe("mergeProducts", () => {
     const [survivor] = await liveEntries(keeper.id);
     if (!survivor) throw new Error("Expected surviving measured stock");
     expect(survivor.id).toBe(rows[0]?.id);
-    expect(survivor.amountValue).toBeCloseTo(0.6);
+    expect(survivor.amountValue).toBe(0.6);
     const care = (await loadInventoryShelfCare(ctx.db, [survivor.id])).get(
       survivor.id,
     );
     expect(care?.groups).toEqual([{ tags, quantity: survivor.amountValue }]);
+  });
+
+  it.each([
+    [0.7, 0.8],
+    [0.2, 0.3],
+  ])(
+    "can discard the entire measured stock after merging 0.1 kg with %s kg",
+    async (donorAmount, combined) => {
+      const shelf = await seedLocation("Synthetic clay shelf");
+      const keeper = await seedProduct("Synthetic clay A");
+      const donor = await seedProduct("Synthetic clay B");
+      const tags = ["Keep covered"];
+      for (const [productId, value] of [
+        [keeper.id, 0.1],
+        [donor.id, donorAmount],
+      ] as const) {
+        const row = await insertInventoryEntry(
+          ctx.db,
+          {
+            productId,
+            locationId: shelf,
+            amount: { value, unit: "kg" },
+          },
+          TEST_ACTOR,
+        );
+        await saveInventoryShelfCare(ctx.db, row.id, {
+          ...emptyInventoryShelfCare,
+          groups: [{ tags, quantity: value }],
+        });
+      }
+      await mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [donor.shortcode],
+        },
+        TEST_ACTOR,
+      );
+      const [survivor] = await liveEntries(keeper.id);
+      if (!survivor) throw new Error("Expected measured stock after the fold");
+      expect(survivor.amountValue).toBe(combined);
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [survivor.id])).get(survivor.id)
+          ?.groups,
+      ).toEqual([{ tags, quantity: combined }]);
+      const { items } = await discardFromInventoryEntries(
+        ctx.db,
+        {
+          date: "2026-01-02",
+          reason: null,
+          items: [{ inventoryEntryId: survivor.id, quantity: combined }],
+        },
+        TEST_ACTOR,
+      );
+      expect(items[0]?.inventory).toMatchObject({
+        removed: true,
+        remainingValue: null,
+      });
+      expect(await liveEntries(keeper.id)).toEqual([]);
+    },
+  );
+
+  it("previews and refuses an inventory fold over an archived task link", async () => {
+    const shelf = await seedLocation("Synthetic workshop shelf");
+    const keeper = await seedProduct("Synthetic saw A");
+    const donor = await seedProduct("Synthetic saw B");
+    const stock = (productId: ProductId) =>
+      insertInventoryEntry(
+        ctx.db,
+        {
+          productId,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: null,
+        },
+        TEST_ACTOR,
+      );
+    await stock(keeper.id);
+    const source = await stock(donor.id);
+    const tag = "Needs sharpening";
+    await saveInventoryShelfCare(ctx.db, source.id, {
+      ...emptyInventoryShelfCare,
+      groups: [{ tags: [tag], quantity: 1 }],
+    });
+    const archived = await insertFieldsFixture(ctx.db, "task", {
+      name: "Synthetic archived reminder",
+      trade: "crafts",
+      deletedAt: new Date(),
+    });
+    await getDb(ctx.db).insert(inventoryTagTask).values({
+      inventoryEntryId: source.id,
+      tag,
+      taskId: archived.id,
+    });
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: [donor.id],
+    });
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "block-inventory-shelf-care-conflict",
+        }),
+      ]),
+    );
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [donor.shortcode],
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(/restore the task before moving its link/);
+    expect(await liveEntries(donor.id)).toEqual([
+      expect.objectContaining({ id: source.id, amountValue: 1 }),
+    ]);
   });
 
   /**

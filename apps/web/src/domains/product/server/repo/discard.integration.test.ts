@@ -10,7 +10,11 @@ import {
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { validateLiveEffectiveTrades } from "~/domains/expense/server/repo/inheritance-validation";
-import { loadInventoryShelfCare } from "~/domains/inventory/server/repo/inventory-shelf-care";
+import {
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import {
@@ -270,6 +274,214 @@ describe("trade-free Product discards", () => {
       .where(eq(expense.productId, material.id));
     expect(lines).toMatchObject([
       { productQuantity: -0.25, productQuantityUnit: "kg" },
+    ]);
+  });
+
+  it.each([false, true])(
+    "records a ledger-only mass exit with or without a named sole shelf (%s)",
+    async (named) => {
+      const material = await item();
+      const entry = await shelf(material.id, "Synthetic mass shelf", {
+        amount: { value: 0.5, unit: "kg" },
+      });
+      const result = await discardProductUnits(
+        ctx.db,
+        {
+          date,
+          reason: null,
+          productId: material.id,
+          quantity: 0.25,
+          inventoryEntryId: named ? entry.entityId : null,
+          adjustInventory: false,
+        },
+        ctx.actor,
+      );
+      expect(result.inventory).toBeNull();
+      const [line] = await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(eq(expense.id, result.expenseId));
+      expect(line).toMatchObject({
+        productQuantity: -0.25,
+        productQuantityUnit: "kg",
+      });
+      const [stock] = await getDb(ctx.db)
+        .select()
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.id, entry.entityId));
+      expect(stock).toMatchObject({ amountValue: 0.5, deletedAt: null });
+    },
+  );
+
+  it("requires a shelf choice for a ledger-only exit when the product uses different units", async () => {
+    const material = await item();
+    const measured = await shelf(material.id, "Synthetic measured shelf", {
+      amount: { value: 0.5, unit: "kg" },
+    });
+    await shelf(material.id, "Synthetic counted shelf");
+    const input = {
+      date,
+      reason: null,
+      productId: material.id,
+      quantity: 0.25,
+      adjustInventory: false,
+    };
+    await expect(
+      discardProductUnits(
+        ctx.db,
+        { ...input, inventoryEntryId: null },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/stocked in different units/);
+    const result = await discardProductUnits(
+      ctx.db,
+      {
+        ...input,
+        inventoryEntryId: measured.entityId,
+      },
+      ctx.actor,
+    );
+    expect(result.inventory).toBeNull();
+    const lines = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.productId, material.id));
+    expect(lines).toMatchObject([
+      { productQuantity: -0.25, productQuantityUnit: "kg" },
+    ]);
+  });
+
+  it("stores the exact remaining measured quantity in both stock and tags after a partial discard", async () => {
+    const material = await item();
+    const entry = await shelf(material.id, "Synthetic mass shelf", {
+      amount: { value: 0.3, unit: "kg" },
+    });
+    const tags = ["Keep covered"];
+    await saveInventoryShelfCare(ctx.db, entry.entityId, {
+      ...emptyInventoryShelfCare,
+      groups: [{ tags, quantity: 0.3 }],
+    });
+    const { items } = await discardFromInventoryEntries(
+      ctx.db,
+      {
+        date,
+        reason: null,
+        items: [{ inventoryEntryId: entry.entityId, quantity: 0.1 }],
+      },
+      ctx.actor,
+    );
+    expect(items[0]?.inventory).toMatchObject({
+      removed: false,
+      remainingValue: 0.2,
+    });
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [entry.entityId])).get(
+        entry.entityId,
+      )?.groups,
+    ).toEqual([{ tags, quantity: 0.2 }]);
+  });
+
+  it("protects an archived task link if a discard would remove the last piece with its tag", async () => {
+    const material = await item();
+    const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic stock owner",
+      kind: "member",
+    });
+    await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic acting member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const entry = await shelf(material.id, "Synthetic tagged shelf");
+    await getDb(ctx.db)
+      .update(inventoryEntry)
+      .set({ ownershipMode: "explicit", ownerLedgerPartyId: other.id })
+      .where(eq(inventoryEntry.id, entry.entityId));
+    const tag = "To discard";
+    await saveInventoryShelfCare(ctx.db, entry.entityId, {
+      ...emptyInventoryShelfCare,
+      groups: [
+        { tags: [tag], quantity: 1 },
+        { tags: ["Needs repair"], quantity: 1 },
+      ],
+    });
+    const archived = await insertFieldsFixture(ctx.db, "task", {
+      name: "Synthetic archived stock task",
+      trade: "crafts",
+      deletedAt: new Date(),
+    });
+    await getDb(ctx.db).insert(inventoryTagTask).values({
+      tag,
+      taskId: archived.id,
+      inventoryEntryId: entry.entityId,
+    });
+    const selection = { inventoryEntryId: entry.entityId, quantity: 1 };
+    await expect(
+      discardFromInventoryEntries(
+        ctx.db,
+        {
+          date,
+          reason: null,
+          items: [selection],
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/Review the stock’s ownership/);
+    await expect(
+      discardProductUnits(
+        ctx.db,
+        {
+          ...selection,
+          productId: material.id,
+          date,
+          reason: null,
+          adjustInventory: true,
+        },
+        ctx.actor,
+      ),
+    ).rejects.toThrow(/Review the stock’s ownership/);
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [entry.entityId])).get(
+        entry.entityId,
+      )?.groups,
+    ).toEqual([
+      { tags: ["Needs repair"], quantity: 1 },
+      { tags: [tag], quantity: 1 },
+    ]);
+    const links = await getDb(ctx.db)
+      .select()
+      .from(inventoryTagTask)
+      .where(eq(inventoryTagTask.inventoryEntryId, entry.entityId));
+    expect(links).toMatchObject([{ tag, taskId: archived.id }]);
+    const lines = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.productId, material.id));
+    expect(lines).toEqual([]);
+
+    await getDb(ctx.db)
+      .update(inventoryTagTask)
+      .set({ tag: "Needs repair" })
+      .where(eq(inventoryTagTask.inventoryEntryId, entry.entityId));
+    const { items } = await discardFromInventoryEntries(
+      ctx.db,
+      {
+        date,
+        reason: null,
+        items: [selection],
+      },
+      ctx.actor,
+    );
+    expect(items[0]?.inventory).toMatchObject({
+      removed: false,
+      remainingValue: 1,
+    });
+    const retained = await getDb(ctx.db)
+      .select()
+      .from(inventoryTagTask)
+      .where(eq(inventoryTagTask.inventoryEntryId, entry.entityId));
+    expect(retained).toMatchObject([
+      { tag: "Needs repair", taskId: archived.id },
     ]);
   });
 
