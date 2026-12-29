@@ -41,6 +41,25 @@
         }
     }
 
+    struct WardrobeBrowsePositions {
+        struct Position {
+            let id: InventoryEntryCode?
+            let depth: Int
+        }
+
+        private var positions: [WardrobeQuery: Position] = [:]
+
+        subscript(query: WardrobeQuery) -> Position? { positions[query] }
+
+        mutating func save(_ query: WardrobeQuery, id: InventoryEntryCode?, depth: Int) {
+            positions[query] = Position(id: id, depth: depth)
+        }
+
+        mutating func remove(_ query: WardrobeQuery) {
+            positions.removeValue(forKey: query)
+        }
+    }
+
     @MainActor
     @Observable
     final class WardrobeBrowserModel {

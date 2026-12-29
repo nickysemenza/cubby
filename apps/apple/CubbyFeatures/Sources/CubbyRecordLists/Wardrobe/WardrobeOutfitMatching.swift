@@ -4,6 +4,7 @@
     /// A local, deliberately small representation of an owned stock row.
     struct WardrobeOutfitPiece: Identifiable, Hashable {
         let id: String
+        let productId: String
         let title: String
         let type: String?
         let color: String?
@@ -35,6 +36,8 @@
         let id: String
         var pieces: [WardrobeOutfitPiece]
         let explanation: String
+
+        var productIDs: Set<String> { Set(pieces.map(\.productId)) }
     }
 
     enum WardrobeOutfitMatching {
@@ -46,28 +49,11 @@
         static func make(pieces: [WardrobeOutfitPiece], prompt: String, photoColor: String?)
             -> [WardrobeOutfit]
         {
-            let words = prompt.lowercased().split { !$0.isLetter }.map(String.init)
-            let exclusions = Set(
-                zip(words, words.dropFirst()).compactMap { previous, word in
-                    ["no", "without", "exclude"].contains(previous) ? word : nil
-                })
-            let tokens = Set(words).subtracting(exclusions)
+            let cues = PromptCues(prompt)
+            let tokens = cues.tokens
             let requestedColors = Set(colors.filter { tokens.contains($0) }).union(
                 photoColor.map { [$0] } ?? [])
-            let flatOnly = tokens.contains("flat") || tokens.contains("flats")
-            let available = pieces.filter { piece in
-                guard piece.availableQuantity >= 1, piece.slot != nil else { return false }
-                let attributes = Set(
-                    "\(piece.title) \(piece.type ?? "") \(piece.color ?? "") \(piece.secondaryColor ?? "")"
-                        .lowercased().split { !$0.isLetter }.map(String.init))
-                if !exclusions.isDisjoint(with: attributes) { return false }
-                if flatOnly && piece.slot == .shoes {
-                    let name = "\(piece.title) \(piece.type ?? "")".lowercased()
-                    return ["flat", "sneaker", "trainer", "loafer", "sandals", "sandal", "flip-flop"].contains
-                    { name.contains($0) } && !["heel", "wedge"].contains { name.contains($0) }
-                }
-                return true
-            }
+            let available = uniqueProducts(pieces.filter(cues.allows))
             // These are modest type-based suggestions, not claims about fit or formality.
             let casual = !tokens.isDisjoint(with: ["casual", "relaxed"])
             let dressy = !tokens.isDisjoint(with: ["dressy", "formal", "dinner"])
@@ -77,8 +63,9 @@
                 let colorScore =
                     [item.color, item.secondaryColor].compactMap { $0?.lowercased() }
                         .contains { requestedColors.contains($0) } ? 3 : 0
-                let titleWords = Set(item.title.lowercased().split { !$0.isLetter }.map(String.init))
-                var value = colorScore + tokens.intersection(titleWords).count
+                let titleScore = tokens.intersection(words(item.title)).count
+                let typeScore = 2 * tokens.intersection(words(kind)).count
+                var value = colorScore + titleScore + typeScore
                 if casual && ["t-shirt", "tank top", "jeans", "shorts", "sneaker"].contains(kind) {
                     value += 2
                 }
@@ -151,14 +138,15 @@
                     let cue = casual ? "casual" : (dressy ? "dressy or dinner" : "warm-weather")
                     explanation =
                         "Garment types were ranked for your \(cue) cue; check whether they suit the occasion."
-                } else if flatOnly {
+                } else if cues.flatOnly {
                     explanation =
                         "Shoes described as flats, sneakers, loafers or sandals were chosen for your request."
                 } else {
                     explanation = "A complete combination of available pieces from your wardrobe."
                 }
                 return WardrobeOutfit(
-                    id: pieces.map(\.id).joined(separator: "|"), pieces: pieces, explanation: explanation)
+                    id: pieces.map(\.productId).joined(separator: "|"), pieces: pieces,
+                    explanation: explanation)
             }
             return [first, second].compactMap { $0 }.map(outfit)
         }
@@ -167,30 +155,60 @@
             for piece: WardrobeOutfitPiece, in outfit: WardrobeOutfit, pieces: [WardrobeOutfitPiece],
             prompt: String
         ) -> [WardrobeOutfitPiece] {
-            let words = prompt.lowercased().split { !$0.isLetter }.map(String.init)
-            let exclusions = Set(
-                zip(words, words.dropFirst()).compactMap { previous, word in
-                    ["no", "without", "exclude"].contains(previous) ? word : nil
-                })
-            let flatOnly =
-                (words.contains("flat") && !exclusions.contains("flat"))
-                || (words.contains("flats") && !exclusions.contains("flats"))
-            return pieces.filter { candidate in
-                candidate.availableQuantity >= 1 && candidate.slot == piece.slot && candidate.id != piece.id
-                    && !outfit.pieces.contains(candidate)
-                    && {
-                        let attributes = Set(
-                            "\(candidate.title) \(candidate.type ?? "") \(candidate.color ?? "") \(candidate.secondaryColor ?? "")"
-                                .lowercased().split { !$0.isLetter }.map(String.init))
-                        guard exclusions.isDisjoint(with: attributes) else { return false }
-                        guard flatOnly && candidate.slot == .shoes else { return true }
-                        let name = "\(candidate.title) \(candidate.type ?? "")".lowercased()
-                        return ["flat", "sneaker", "trainer", "loafer", "sandals", "sandal", "flip-flop"]
-                            .contains { name.contains($0) }
-                            && !["heel", "wedge"].contains { name.contains($0) }
-                    }()
+            let cues = PromptCues(prompt)
+            let usedProducts = outfit.productIDs
+            return uniqueProducts(
+                pieces.filter { candidate in
+                    candidate.slot == piece.slot && !usedProducts.contains(candidate.productId)
+                        && cues.allows(candidate)
+                }
+                .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending })
+        }
+
+        private static func uniqueProducts(_ pieces: [WardrobeOutfitPiece]) -> [WardrobeOutfitPiece] {
+            var seen: Set<String> = []
+            return pieces.filter { seen.insert($0.productId).inserted }
+        }
+
+        private static let singularGarments: Set<String> = [
+            "blouse", "boot", "camisole", "cardigan", "dress", "flat", "flip-flop", "heel", "hoodie",
+            "jumpsuit", "loafer", "polo", "romper", "sandal", "shirt", "shoe", "skirt", "skort",
+            "slipper", "sneaker", "sweater", "sweatshirt", "tank", "tee", "top", "trainer", "t-shirt", "vest",
+        ]
+
+        private static func words(_ text: String) -> [String] {
+            text.lowercased().split { !$0.isLetter && $0 != "-" }.map { word in
+                if word == "dresses" { return "dress" }
+                let singular = String(word.dropLast())
+                return word.hasSuffix("s") && singularGarments.contains(singular) ? singular : String(word)
             }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        }
+
+        private struct PromptCues {
+            let tokens: Set<String>
+            let exclusions: Set<String>
+
+            var flatOnly: Bool { tokens.contains("flat") }
+
+            init(_ prompt: String) {
+                let promptWords = words(prompt)
+                exclusions = Set(
+                    zip(promptWords, promptWords.dropFirst()).compactMap { previous, word in
+                        ["no", "without", "exclude"].contains(previous) ? word : nil
+                    })
+                tokens = Set(promptWords).subtracting(exclusions)
+            }
+
+            func allows(_ piece: WardrobeOutfitPiece) -> Bool {
+                guard piece.availableQuantity >= 1, let slot = piece.slot else { return false }
+                let name = "\(piece.title) \(piece.type ?? "")".lowercased()
+                let attributes = words("\(name) \(piece.color ?? "") \(piece.secondaryColor ?? "")")
+                guard exclusions.isDisjoint(with: attributes) else { return false }
+                guard flatOnly && slot == .shoes else { return true }
+                return ["flat", "sneaker", "trainer", "loafer", "sandal", "flip-flop"].contains {
+                    name.contains($0)
+                } && !["heel", "wedge"].contains { name.contains($0) }
+            }
         }
     }
 #endif

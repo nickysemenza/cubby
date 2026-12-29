@@ -14,17 +14,11 @@
         @State private var query = WardrobeQuery()
         @State private var searchText = ""
         @State private var visibleID: InventoryEntryCode?
-        @State private var browsePosition: BrowsePosition?
+        @State private var browsePositions = WardrobeBrowsePositions()
         @State private var detail: DetailDestination?
         @State private var edit: WardrobeEditorRequest?
         @State private var creating = false
         @State private var showingOutfits = false
-
-        private struct BrowsePosition {
-            let query: WardrobeQuery
-            let id: InventoryEntryCode?
-            let depth: Int
-        }
 
         private struct DetailDestination: Hashable {
             let item: WardrobeItem
@@ -50,10 +44,11 @@
                         results
                     }
                     .padding(.horizontal, CubbyTokens.Space.xl)
-                    .padding(.bottom, CubbyTokens.Space.xl)
+                    .padding(.bottom, CubbyTokens.Space.xl + CubbyTokens.touchTarget)
                     .frame(maxWidth: 920)
                     .frame(maxWidth: .infinity)
                 }
+                .scrollDismissesKeyboard(.interactively)
                 .scrollPosition(id: $visibleID, anchor: .top)
                 .refreshable { await refreshGrid() }
             }
@@ -148,22 +143,26 @@
             Menu {
                 scopePicker
                 if let summary {
-                    facetMenu("Type", rows: summary.facets.types, selection: query.type) { query.type = $0 }
-                    facetMenu("Maker", rows: summary.facets.makers, selection: query.maker) {
-                        query.maker = $0
+                    facetMenu("Type", rows: summary.facets.types, selection: query.type) { type in
+                        updateQuery { $0.type = type }
                     }
-                    facetMenu("Color", rows: summary.facets.colors, selection: query.color) {
-                        query.color = $0
+                    facetMenu("Maker", rows: summary.facets.makers, selection: query.maker) { maker in
+                        updateQuery { $0.maker = maker }
+                    }
+                    facetMenu("Color", rows: summary.facets.colors, selection: query.color) { color in
+                        updateQuery { $0.color = color }
                     }
                     facetMenu(
                         "Garment actions", rows: summary.facets.actions, selection: query.action?.rawValue
-                    ) {
-                        query.action = $0.map(WardrobeAction.init(rawValue:))
+                    ) { action in
+                        updateQuery { $0.action = action.map(WardrobeAction.init(rawValue:)) }
                     }
-                    Toggle("Include nearby colors", isOn: $query.includeNearbyColors)
+                    Toggle("Include nearby colors", isOn: queryBinding(\.includeNearbyColors))
                 }
                 if query.hasFilters || query.includeNearbyColors {
-                    Button("Clear filters", systemImage: CubbyIcon.close.systemName) { query.clearFilters() }
+                    Button("Clear filters", systemImage: CubbyIcon.close.systemName) {
+                        updateQuery { $0.clearFilters() }
+                    }
                 }
             } label: {
                 Image(.filter)
@@ -186,7 +185,7 @@
         }
 
         private var scopePicker: some View {
-            Picker("Scope", selection: $query.scope) {
+            Picker("Scope", selection: queryBinding(\.scope)) {
                 ForEach(WardrobeScope.allCases, id: \.self) { scope in
                     Text(scope.wardrobeLabel).tag(scope)
                 }
@@ -222,7 +221,7 @@
                         let type = choice.value == "@all" ? nil : choice.value
                         Button {
                             searchFocused = false
-                            query.type = type
+                            updateQuery { $0.type = type }
                         } label: {
                             WardrobePill(
                                 title: type == nil ? "All" : choice.label, selected: type == query.type)
@@ -286,41 +285,45 @@
             ScrollView(.horizontal) {
                 HStack(spacing: CubbyTokens.Space.xs) {
                     if query.scope != .me {
-                        removeFilter(query.scope.wardrobeLabel) { query.scope = .me }
+                        removeFilter(query.scope.wardrobeLabel) { $0.scope = .me }
                     }
                     if let type = query.type {
                         let title =
                             summary.facets.types.first { $0.value == type }?.label ?? wardrobeLabel(type)
-                        removeFilter(title) { query.type = nil }
+                        removeFilter(title) { $0.type = nil }
                     }
                     if let maker = query.maker {
                         let title = summary.facets.makers.first { $0.value == maker }?.label ?? "Maker"
-                        removeFilter(title) { query.maker = nil }
+                        removeFilter(title) { $0.maker = nil }
                     }
                     if let color = query.color {
                         let title =
                             summary.facets.colors.first { $0.value == color }?.label ?? wardrobeLabel(color)
                         let hex = visibleItems.first { $0.colorFamily?.rawValue == color }?.colorSwatchHex
-                        removeFilter(title, hex: hex) { query.color = nil }
+                        removeFilter(title, hex: hex) { $0.color = nil }
                     }
                     if let action = query.action {
                         let title =
                             summary.facets.actions.first { $0.value == action.rawValue }?.label
                             ?? wardrobeLabel(action.rawValue)
-                        removeFilter(title) { query.action = nil }
+                        removeFilter(title) { $0.action = nil }
                     }
                     if query.includeNearbyColors {
-                        removeFilter("Nearby colors") { query.includeNearbyColors = false }
+                        removeFilter("Nearby colors") { $0.includeNearbyColors = false }
                     }
                 }
             }
             .scrollIndicators(.hidden)
         }
 
-        private func removeFilter(_ title: String, hex: String? = nil, action: @escaping () -> Void)
+        private func removeFilter(
+            _ title: String, hex: String? = nil, action: @escaping (inout WardrobeQuery) -> Void
+        )
             -> some View
         {
-            Button(action: action) {
+            Button {
+                updateQuery(action)
+            } label: {
                 WardrobePill(title: title, selected: true, swatchHex: hex, icon: .close)
             }
             .buttonStyle(.plain)
@@ -379,7 +382,7 @@
                     Button("Clear search") { searchText = "" }.buttonStyle(.bordered)
                 }
                 if query.hasFilters {
-                    Button("Clear filters") { query.clearFilters() }.buttonStyle(.bordered)
+                    Button("Clear filters") { updateQuery { $0.clearFilters() } }.buttonStyle(.bordered)
                 }
                 if !filtered {
                     NavigationLink("Open full inventory", value: Route.entityList(.inventory))
@@ -428,16 +431,30 @@
 
         private func applyMaker(_ maker: WardrobeMaker) {
             searchFocused = false
-            query.maker = maker.id
+            updateQuery { $0.maker = maker.id }
         }
 
         private func updateSearch(_ value: String) {
             let text = String(value.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))
-            guard text != query.text else { return }
-            if query.text.isEmpty {
-                browsePosition = BrowsePosition(query: query, id: visibleID, depth: model.browsingDepth)
+            updateQuery { $0.text = text }
+        }
+
+        private func queryBinding<Value>(_ keyPath: WritableKeyPath<WardrobeQuery, Value>) -> Binding<Value> {
+            Binding(
+                get: { query[keyPath: keyPath] },
+                set: { value in
+                    updateQuery { $0[keyPath: keyPath] = value }
+                })
+        }
+
+        private func updateQuery(_ update: (inout WardrobeQuery) -> Void) {
+            var next = query
+            update(&next)
+            guard next != query else { return }
+            if model.loadedQuery == query {
+                browsePositions.save(query, id: visibleID, depth: model.browsingDepth)
             }
-            query.text = text
+            query = next
         }
 
         private func loadQuery(_ requested: WardrobeQuery, debounce: Bool = true) async {
@@ -445,16 +462,18 @@
                 try? await Task.sleep(for: .milliseconds(250))
             }
             guard !Task.isCancelled, requested == query else { return }
-            let restore = browsePosition.flatMap { $0.query == requested ? $0 : nil }
+            let restore = browsePositions[requested]
             if model.loadedQuery == requested, restore == nil {
                 await refreshGrid()
             } else {
                 await model.load(requested, client: appModel.client, minimumDepth: restore?.depth)
             }
-            guard !Task.isCancelled, requested == query, model.loadedQuery == requested else { return }
+            guard !Task.isCancelled, requested == query, model.loadedQuery == requested,
+                model.failedQuery != requested
+            else { return }
             if let restore {
                 visibleID = restore.id.flatMap { id in model.items.contains { $0.id == id } ? id : nil }
-                browsePosition = nil
+                browsePositions.remove(requested)
             }
         }
 

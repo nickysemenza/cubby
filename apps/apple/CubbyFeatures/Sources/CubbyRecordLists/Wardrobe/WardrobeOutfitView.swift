@@ -10,13 +10,15 @@
     /// A local experiment: the photo stays on the device and only its average color is used.
     package struct WardrobeOutfitView: View {
         @Environment(AppModel.self) private var appModel
+        @FocusState private var promptFocused: Bool
         @State private var prompt = ""
         @State private var photo: PhotosPickerItem?
         @State private var photoColor: String?
         @State private var photoMessage: String?
         @State private var pieces: [WardrobeOutfitPiece] = []
         @State private var outfits: [WardrobeOutfit] = []
-        @State private var excludedIDs: Set<String> = []
+        @State private var openedRecord: RecordSelection?
+        @State private var excludedProductIDs: Set<String> = []
         @State private var submittedPhotoColor: String?
         @State private var submittedPrompt = ""
         @State private var loading = false
@@ -37,6 +39,7 @@
                     TextField("e.g. casual dinner, flat shoes", text: $prompt, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(2...4)
+                        .focused($promptFocused)
                     let photoLabel = photo == nil ? "Choose inspiration photo" : "Change inspiration photo"
                     let icon = CubbyIcon.image
                     PhotosPicker(selection: $photo, matching: .images) {
@@ -67,9 +70,9 @@
                         Text(failure).foregroundStyle(.secondary)
                         Button("Try again") { Task { await findLooks() } }
                     } else if generated {
-                        if !excludedIDs.isEmpty {
+                        if !excludedProductIDs.isEmpty {
                             Button("Include excluded items again") {
-                                excludedIDs.removeAll()
+                                excludedProductIDs.removeAll()
                                 rebuildLooks()
                             }
                             .font(.footnote)
@@ -97,7 +100,11 @@
                 }
                 .padding(CubbyTokens.Space.lg)
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("Outfit ideas")
+            .navigationDestination(item: $openedRecord) { record in
+                RouteDestinationView(route: .entityDetail(record.key, id: record.id))
+            }
             .task(id: photo) { await readPhoto() }
         }
 
@@ -107,7 +114,9 @@
                 Text(outfit.explanation).font(.subheadline).foregroundStyle(.secondary)
                 ForEach(outfit.pieces) { piece in
                     HStack {
-                        NavigationLink(value: Route.entityDetail(.inventory, id: piece.id)) {
+                        Button {
+                            openedRecord = RecordSelection(key: .inventory, id: piece.id)
+                        } label: {
                             HStack {
                                 Thumb(url: piece.imageURL, size: 54, symbol: .product, contentMode: .fit)
                                 VStack(alignment: .leading) {
@@ -120,14 +129,13 @@
                         }
                         Spacer()
                         let alternatives = WardrobeOutfitMatching.alternatives(
-                            for: piece, in: outfit, pieces: pieces.filter { !excludedIDs.contains($0.id) },
+                            for: piece, in: outfit,
+                            pieces: pieces.filter { !excludedProductIDs.contains($0.productId) },
                             prompt: submittedPrompt
                         ).filter { candidate in
-                            let newIDs = Set(
-                                outfit.pieces.filter { $0.id != piece.id }.map(\.id) + [candidate.id])
-                            return !outfits.contains {
-                                $0.id != outfit.id && Set($0.pieces.map(\.id)) == newIDs
-                            }
+                            let newProducts = outfit.productIDs.subtracting([piece.productId])
+                                .union([candidate.productId])
+                            return !outfits.contains { $0.id != outfit.id && $0.productIDs == newProducts }
                         }
                         if !alternatives.isEmpty {
                             Menu("Swap") {
@@ -138,7 +146,7 @@
                         }
                         Menu {
                             Button("Exclude from these looks", role: .destructive) {
-                                excludedIDs.insert(piece.id)
+                                excludedProductIDs.insert(piece.productId)
                                 rebuildLooks()
                             }
                         } label: {
@@ -168,7 +176,7 @@
 
         private func rebuildLooks() {
             outfits = WardrobeOutfitMatching.make(
-                pieces: pieces.filter { !excludedIDs.contains($0.id) }, prompt: submittedPrompt,
+                pieces: pieces.filter { !excludedProductIDs.contains($0.productId) }, prompt: submittedPrompt,
                 photoColor: submittedPhotoColor)
         }
 
@@ -221,6 +229,7 @@
         }
 
         private func findLooks() async {
+            promptFocused = false
             loading = true; failure = nil; generated = false
             defer { loading = false }
             do {
@@ -232,7 +241,8 @@
                     all.append(
                         contentsOf: page.items.map { item in
                             WardrobeOutfitPiece(
-                                id: item.id.rawValue, title: item.title, type: item.type?.rawValue,
+                                id: item.id.rawValue, productId: item.productId.rawValue, title: item.title,
+                                type: item.type?.rawValue,
                                 color: item.colorFamily?.rawValue,
                                 secondaryColor: item.secondaryColorFamily?.rawValue,
                                 imageURL: item.cover.flatMap { URL(string: $0.url) },
@@ -248,7 +258,7 @@
                 pieces = all
                 submittedPrompt = prompt
                 submittedPhotoColor = photoColor
-                excludedIDs.removeAll()
+                excludedProductIDs.removeAll()
                 rebuildLooks()
                 generated = true
             } catch {

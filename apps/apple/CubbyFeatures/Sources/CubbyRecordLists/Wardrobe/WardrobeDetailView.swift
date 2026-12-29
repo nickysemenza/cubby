@@ -14,6 +14,7 @@
         @State private var item: WardrobeItem
         @State private var currentID: InventoryEntryCode
         @State private var choices: WardrobeOutChoices?
+        @State private var openedRecord: RecordSelection?
         @State private var edit: WardrobeEditorRequest?
         @State private var isAvailable = true
         @State private var isRefreshing = false
@@ -64,6 +65,9 @@
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(removing: .title)
             .cubbyScreen()
+            .navigationDestination(item: $openedRecord) { record in
+                RouteDestinationView(route: .entityDetail(record.key, id: record.id))
+            }
             .refreshable { await refresh() }
             .reloadsForEntityChanges(of: [.inventory, .product, .vendor, .task]) {
                 if seenWrite != writes.revision {
@@ -136,7 +140,7 @@
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
                 CubbySectionHeader("Garment actions", count: wardrobePieceCount(item.quantity))
                 VStack(alignment: .leading, spacing: 0) {
-                    editRow("Markers", value: markerSummary, section: .markers)
+                    editRow("Tailoring & disposal", value: careSummary, section: .markers)
                         .disabled(!item.isPieceStock)
                     if item.care.tailoringCount > 0 {
                         Divider()
@@ -146,8 +150,10 @@
                             section: .reminder
                         )
                         if let reminder = item.care.reminder {
-                            NavigationLink("Open reminder", value: Route.entityDetail(.task, id: reminder.id))
-                                .frame(minHeight: CubbyTokens.touchTarget)
+                            Button("Open reminder") {
+                                openedRecord = RecordSelection(key: .task, id: reminder.id)
+                            }
+                            .frame(minHeight: CubbyTokens.touchTarget)
                         }
                     }
                     if canEdit, item.isPieceStock {
@@ -165,11 +171,16 @@
             }
         }
 
-        private var markerSummary: String? {
+        private var careSummary: String? {
+            let tailoring = item.care.tailoringCount
+            let discard = item.care.discardCount
+            let both = item.care.bothCount
+            let singlePiece = item.quantity == 1
+            let tailoringStatus = tailoring == 1 ? "1 needs tailoring" : "\(tailoring) need tailoring"
             let values: [String?] = [
-                item.care.tailoringCount > 0 ? "\(item.care.tailoringCount) need tailoring" : nil,
-                item.care.discardCount > 0 ? "\(item.care.discardCount) to discard" : nil,
-                item.care.bothCount > 0 ? "\(item.care.bothCount) with both markers" : nil,
+                tailoring > 0 ? (singlePiece ? "Needs tailoring" : tailoringStatus) : nil,
+                discard > 0 ? (singlePiece ? "To discard" : "\(discard) to discard") : nil,
+                both > 0 && !singlePiece ? "\(both) marked for both" : nil,
             ]
             let text = values.compactMap { $0 }.joined(separator: " · ")
             return text.isEmpty ? nil : text
@@ -178,38 +189,42 @@
         private var linkedRecords: some View {
             VStack(alignment: .leading, spacing: 0) {
                 if let maker = item.maker {
-                    NavigationLink(value: Route.entityDetail(.vendor, id: maker.id)) {
-                        Label("View full vendor", icon: .vendor)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
+                    recordButton("View full vendor", icon: .vendor, key: .vendor, id: maker.id)
                 }
                 if isAvailable {
-                    NavigationLink(value: Route.entityDetail(.inventory, id: currentID.rawValue)) {
-                        Label("Open full inventory record", icon: .inventory)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
+                    recordButton(
+                        "Open full inventory record", icon: .inventory, key: .inventory,
+                        id: currentID.rawValue)
                 }
                 DisclosureGroup("Garment records") {
                     if let owner = item.owner {
                         LabeledContent("Owner", value: owner.name)
                             .frame(minHeight: CubbyTokens.touchTarget)
                     }
-                    NavigationLink(value: Route.entityDetail(.location, id: item.location.id.rawValue)) {
-                        Label(item.location.name, icon: .location)
-                            .frame(minHeight: CubbyTokens.touchTarget)
+                    recordButton(
+                        item.location.name, icon: .location, key: .location, id: item.location.id.rawValue)
+                    if item.sharedImpact.otherOwnerQuantity > 0 {
+                        Text("Editing this product also changes it in other wardrobes.")
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.foregroundSecondary)
                     }
-                    NavigationLink(value: Route.entityDetail(.product, id: item.productId.rawValue)) {
-                        Label("Open full product record", icon: .product)
-                            .frame(minHeight: CubbyTokens.touchTarget)
-                    }
+                    recordButton(
+                        "Open full product record", icon: .product, key: .product, id: item.productId.rawValue
+                    )
                     if let photo = item.cover {
-                        NavigationLink(value: Route.entityDetail(.image, id: photo.id.rawValue)) {
-                            Label("Open source photo", icon: .image)
-                                .frame(minHeight: CubbyTokens.touchTarget)
-                        }
+                        recordButton("Open source photo", icon: .image, key: .image, id: photo.id.rawValue)
                     }
                 }
                 .padding(.vertical, CubbyTokens.Space.sm)
+            }
+        }
+
+        private func recordButton(_ title: String, icon: CubbyIcon, key: EntityKey, id: String) -> some View {
+            Button {
+                openedRecord = RecordSelection(key: key, id: id)
+            } label: {
+                Label(title, icon: icon)
+                    .frame(minHeight: CubbyTokens.touchTarget)
             }
         }
 
