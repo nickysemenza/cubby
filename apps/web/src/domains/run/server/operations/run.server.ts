@@ -766,7 +766,10 @@ export const runHandlers = implementOperationDomain(runContract, {
         party &&
         (run.purpose === "purchase_repair" ||
           run.purpose === "product_enrichment")
-          ? await readRunRepairWrites(context.db, runId, context.auth.userId)
+          ? await readRunRepairWrites(context.db, runId, {
+              userId: context.auth.userId,
+              ledgerPartyId: party.id,
+            })
           : undefined,
       publicManual:
         party && run.purpose === "background"

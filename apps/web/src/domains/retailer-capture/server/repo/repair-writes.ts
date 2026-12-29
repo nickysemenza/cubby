@@ -17,7 +17,6 @@ import {
   type PurchaseId,
   type PurchaseShortcode,
   type RunId,
-  type UserId,
 } from "@cubby/schemas/identifiers";
 import { and, desc, eq, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -48,6 +47,7 @@ import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { withAuditReceipts } from "~/server/generic/audit-log/repo/audit-receipts";
 import { jsonSnapshot } from "~/server/lib/canonical-json";
 
+import type { CaptureMember } from "./grants";
 import { ownedByReceipt } from "./purchase-scope";
 import { readRunAsks } from "./repair-ask";
 
@@ -280,7 +280,7 @@ export async function readRepairWriteHistory(
 export async function readRunRepairWrites(
   db: Database,
   runId: RunId,
-  owner?: UserId,
+  owner?: CaptureMember,
 ): Promise<RunRepairWrite[]> {
   if (owner) {
     const [own] = await repositoryQueries(db)
@@ -289,7 +289,8 @@ export async function readRunRepairWrites(
       .where(
         and(
           eq(run.id, runId),
-          eq(run.actorUserId, owner),
+          eq(run.actorUserId, owner.userId),
+          eq(run.ledgerPartyId, owner.ledgerPartyId),
           or(eq(run.purpose, "purchase_repair"), scheduledProductCapture()),
         ),
       );

@@ -425,10 +425,14 @@ export function publicProductResearchHost(
                       proof: "exact_variant" as const,
                     }))
                   : [];
+              const prior = await ledger.list(stored.revision);
               const conflicts = new Set<ProvenProductResearchFact["field"]>(
-                result.status === "verified"
-                  ? result.conflictingFacts?.map(({ field }) => field)
-                  : [],
+                [result, ...prior.map((entry) => entry.result)].flatMap(
+                  (entry) =>
+                    entry?.status === "verified"
+                      ? (entry.conflictingFacts ?? []).map(({ field }) => field)
+                      : [],
+                ),
               );
               const facts = [
                 ...existingVerifiedFacts,

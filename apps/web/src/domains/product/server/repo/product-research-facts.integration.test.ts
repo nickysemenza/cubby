@@ -18,6 +18,7 @@ import {
   auditLog,
   entityExternalId,
   externalSource,
+  ledgerParty,
   product,
   run as runTable,
 } from "~/server/db/schema";
@@ -144,7 +145,7 @@ describe("applying Product research facts", () => {
         .select()
         .from(entityExternalId)
         .where(eq(entityExternalId.entityId, row.id));
-    return { row, maker, category, run, read, apply, undo, ids };
+    return { row, maker, category, run, member, read, apply, undo, ids };
   }
 
   it("rejects a different Capture target and historical enrichment Runs", async () => {
@@ -162,91 +163,143 @@ describe("applying Product research facts", () => {
     expect((await f.read())?.model).toBeNull();
   });
 
-  it("writes independent family and exact-variant facts with one sourced receipt each", async () => {
-    const f = await seed();
-    const facts = await f.apply([
-      {
-        ...proof,
-        field: "brand",
-        proof: "product_family",
-        value: f.maker.name,
-        excerpt: `Brand: ${f.maker.name}`,
-      },
-      {
-        ...proof,
-        field: "category",
-        proof: "product_family",
-        value: f.category.name,
-        excerpt: `Category: ${f.category.name}`,
-      },
-      model,
-      size,
-      color,
-      sku,
-    ]);
-    expect(facts?.map(({ field }) => field)).toEqual([
-      "brand",
-      "category",
-      "model",
-      "size",
-      "color",
-      "identifier",
-    ]);
-    expect(await f.read()).toMatchObject({
-      brandId: f.maker.id,
-      categoryId: f.category.id,
-      model: model.value,
-      size: size.value,
-      color: color.value,
-    });
-    expect(await f.ids()).toMatchObject([
-      { externalId: sku.value.externalId, deletedAt: null },
-    ]);
-    const receipts = await readRunRepairWrites(
-      ctx.db,
-      f.run.id,
-      ctx.actor.userId,
-    );
-    expect(receipts).toHaveLength(6);
-    expect(receipts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
+  it.each([false, true])(
+    "undoes independently proven sibling receipts, reverse order %s",
+    async (reverse) => {
+      const f = await seed();
+      const facts = await f.apply([
+        model,
+        {
+          ...proof,
           field: "brand",
+          proof: "product_family",
           value: f.maker.name,
-          sourceUrl: publicUrl,
-          observedAt: proof.observedAt,
-          evidenceHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
-          undone: false,
-        }),
-      ]),
-    );
-    expect(new Set(receipts.map(({ receiptRef }) => receiptRef)).size).toBe(6);
-    for (const fact of facts ?? []) {
-      await expect(f.undo(fact.receiptRef)).resolves.toEqual({
-        replayed: false,
+          excerpt: `Brand: ${f.maker.name}`,
+        },
+        {
+          ...proof,
+          field: "category",
+          proof: "product_family",
+          value: f.category.name,
+          excerpt: `Category: ${f.category.name}`,
+        },
+        size,
+        color,
+        sku,
+      ]);
+      expect(facts?.map(({ field }) => field)).toEqual([
+        "model",
+        "brand",
+        "category",
+        "size",
+        "color",
+        "identifier",
+      ]);
+      expect(await f.read()).toMatchObject({
+        brandId: f.maker.id,
+        categoryId: f.category.id,
+        model: model.value,
+        size: size.value,
+        color: color.value,
       });
-      await expect(f.undo(fact.receiptRef)).resolves.toEqual({
-        replayed: true,
+      expect(await f.ids()).toMatchObject([
+        { externalId: sku.value.externalId, deletedAt: null },
+      ]);
+      const receipts = await readRunRepairWrites(ctx.db, f.run.id, f.member);
+      expect(receipts).toHaveLength(6);
+      expect(receipts).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            field: "brand",
+            value: f.maker.name,
+            sourceUrl: publicUrl,
+            observedAt: proof.observedAt,
+            evidenceHash: expect.stringMatching(/^[a-f0-9]{64}$/u),
+            undone: false,
+          }),
+        ]),
+      );
+      expect(new Set(receipts.map(({ receiptRef }) => receiptRef)).size).toBe(
+        6,
+      );
+      const undoOrder = reverse ? facts?.toReversed() : facts;
+      for (const fact of undoOrder ?? []) {
+        await expect(f.undo(fact.receiptRef)).resolves.toEqual({
+          replayed: false,
+        });
+        await expect(f.undo(fact.receiptRef)).resolves.toEqual({
+          replayed: true,
+        });
+      }
+      expect(await f.read()).toMatchObject({
+        brandId: null,
+        categoryId: null,
+        model: null,
+        size: null,
+        color: null,
       });
-    }
-    expect(await f.read()).toMatchObject({
-      brandId: null,
-      categoryId: null,
-      model: null,
-      size: null,
-      color: null,
-    });
-    expect(await f.ids()).toMatchObject([
-      { externalId: sku.value.externalId, deletedAt: expect.any(Date) },
-    ]);
-    expect(await f.apply([model, size, color, sku])).toEqual([]);
-    expect(await readRunRepairWrites(ctx.db, f.run.id)).toEqual(
-      expect.arrayContaining(
-        (facts ?? []).map(({ receiptRef }) =>
-          expect.objectContaining({ receiptRef, undone: true }),
+      expect(await f.ids()).toMatchObject([
+        { externalId: sku.value.externalId, deletedAt: expect.any(Date) },
+      ]);
+      expect(await f.apply([model, size, color, sku])).toEqual([]);
+      expect(await readRunRepairWrites(ctx.db, f.run.id)).toEqual(
+        expect.arrayContaining(
+          (facts ?? []).map(({ receiptRef }) =>
+            expect.objectContaining({ receiptRef, undone: true }),
+          ),
         ),
-      ),
+      );
+    },
+  );
+
+  it.each(["brand", "category"] as const)(
+    "holds a model inverse after the member accepts a dependent %s",
+    async (field) => {
+      const f = await seed();
+      const [saved] = (await f.apply([model])) ?? [];
+      if (!saved) throw new Error("Expected a model receipt");
+      await updateProduct(
+        ctx.db,
+        f.row.id,
+        field === "brand"
+          ? { brandId: f.maker.shortcode }
+          : { categoryId: f.category.id },
+        ctx.actor,
+      );
+      await expect(f.undo(saved.receiptRef)).rejects.toThrow(
+        "dependencies changed",
+      );
+      expect(await f.read()).toMatchObject({ model: model.value });
+      expect(
+        await readRunRepairWrites(ctx.db, f.run.id, f.member),
+      ).toMatchObject([{ receiptRef: saved.receiptRef, undone: false }]);
+    },
+  );
+
+  it("withholds receipts after the same login is rebound to a different party", async () => {
+    const f = await seed();
+    const [saved] = (await f.apply([model])) ?? [];
+    if (!saved) throw new Error("Expected a model receipt");
+    expect(await readRunRepairWrites(ctx.db, f.run.id, f.member)).toMatchObject(
+      [{ receiptRef: saved.receiptRef, sourceUrl: publicUrl }],
     );
+    await q()
+      .update(ledgerParty)
+      .set({ userId: null })
+      .where(eq(ledgerParty.id, f.member.ledgerPartyId));
+    const rebound = await insert(ctx.db, "ledgerParty", {
+      kind: "member",
+      userId: ctx.actor.userId,
+      name: "Rebound member",
+    });
+    const current = { userId: ctx.actor.userId, ledgerPartyId: rebound.id };
+    expect(await readRunRepairWrites(ctx.db, f.run.id, current)).toEqual([]);
+    await expect(
+      undoProductResearchFact(ctx.db, ctx.actor, current.ledgerPartyId, {
+        productShortcode: f.row.shortcode,
+        receiptRef: saved.receiptRef,
+      }),
+    ).rejects.toThrow("Only the member");
   });
 
   it("holds conflicts, member vetoes, populated fields, and unproven variant attributes", async () => {
@@ -368,126 +421,170 @@ describe("applying Product research facts", () => {
     expect(await f.ids()).toHaveLength(2);
   });
 
-  it.each([false, true])(
-    "settles a public listing with registered barcode %s",
-    async (registered) => {
-      const { household, load } = purchaseGapFixture(ctx);
-      const clock = Symbol.for("cubby.test.admission-clock-offset");
-      Object.assign(globalThis, {
-        [clock]: Date.parse(proof.observedAt) - Date.now(),
+  it.each([
+    "preview",
+    "match",
+    "conflicting barcodes",
+    "conflicting models",
+  ] as const)("settles a public listing with %s", async (scenario) => {
+    const { household, load } = purchaseGapFixture(ctx);
+    const clock = Symbol.for("cubby.test.admission-clock-offset");
+    Object.assign(globalThis, {
+      [clock]: Date.parse(proof.observedAt) - Date.now(),
+    });
+    setCfEnv(
+      fromPartial<Env>({
+        BACKGROUND_QUEUE: {
+          send: async () => undefined,
+          sendBatch: async () => undefined,
+        },
+      }),
+    );
+    try {
+      const home = await household();
+      const order = await home.order("SYN-CATALOG-2", { daysAgo: 730 });
+      const name = "Synthetic Trail Kettle";
+      const row = await insert(ctx.db, "product", { name });
+      const barcode = "00036000291452";
+      if (scenario !== "preview")
+        await updateProduct(ctx.db, row.id, { barcode }, ctx.actor);
+      await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        productId: row.id,
+        name,
+        date: order.date,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
       });
-      setCfEnv(
-        fromPartial<Env>({
-          BACKGROUND_QUEUE: {
-            send: async () => undefined,
-            sendBatch: async () => undefined,
+      await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+      const started = await load(await admitPurchaseGap(ctx.db, home.primary));
+      const generation = started.dispatchEventId;
+      if (!generation) throw new Error("Missing public research dispatch");
+      const makeSource = (path: string, code: string) => ({
+        url: `https://example.com/products/${path}`,
+        title: name,
+        quote: `${name} · GTIN ${barcode} · Model: ${code}`,
+      });
+      const primary = makeSource("synthetic-kettle", model.value);
+      const alternative = makeSource("synthetic-kettle-alternative", "T-909");
+      const service = publicProductResearchService(
+        publicProductResearchHost(ctx.db, started.id, async () => {}),
+        {
+          fetcher: async (url) => {
+            const alternate = String(url) === alternative.url;
+            const productData = {
+              "@type": "Product",
+              name,
+              gtin14: barcode,
+              ...(scenario === "conflicting barcodes" && {
+                gtin12: "012345678905",
+              }),
+              mpn: alternate ? "T-909" : model.value,
+            };
+            return new Response(
+              `<html><head><script type="application/ld+json">${JSON.stringify(productData)}</script></head><body><main><h1>${(alternate ? alternative : primary).quote}</h1><p>A synthetic public product page with manufacturer information and specifications.</p></main></body></html>`,
+              { headers: { "content-type": "text/html" } },
+            );
           },
-        }),
+          browser: null,
+          egress: null,
+        },
       );
-      try {
-        const home = await household();
-        const order = await home.order("SYN-CATALOG-2", { daysAgo: 730 });
-        const name = "Synthetic Trail Kettle";
-        const row = await insert(ctx.db, "product", { name });
-        const barcode = "00036000291452";
-        if (registered)
-          await updateProduct(ctx.db, row.id, { barcode }, ctx.actor);
-        await insert(ctx.db, "expense", {
-          purchaseId: order.id,
-          productId: row.id,
-          name,
-          date: order.date,
-          lineBasis: "item_line",
-          lineKind: "principal",
-          costType: "materials",
-          trade: "other",
-        });
-        await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
-        const started = await load(
-          await admitPurchaseGap(ctx.db, home.primary),
-        );
-        const generation = started.dispatchEventId;
-        if (!generation) throw new Error("Missing public research dispatch");
-        const quote = `${name} · GTIN ${barcode} · ${model.excerpt}`;
-        const productData = {
-          "@type": "Product",
-          name,
-          gtin14: barcode,
-          mpn: model.value,
-        };
-        const service = publicProductResearchService(
-          publicProductResearchHost(ctx.db, started.id, async () => {}),
-          {
-            fetcher: async () =>
-              new Response(
-                `<html><head><script type="application/ld+json">${JSON.stringify(productData)}</script></head><body><main><h1>${quote}</h1><p>A synthetic public product page with manufacturer information and specifications.</p></main></body></html>`,
-                { headers: { "content-type": "text/html" } },
-              ),
-            browser: null,
-            egress: null,
-          },
-        );
-        const call = {
-          callId: "synthetic-research",
-          generation,
-          focus: "listing",
-        } as const;
-        const reserved = await service.reserve(call);
-        if (reserved.kind !== "reserved")
-          throw new Error("Expected a public reservation");
-        const result = await service.verify({
+      const call = {
+        callId: "synthetic-research",
+        generation,
+        focus: "listing",
+      } as const;
+      const reserved = await service.reserve(call);
+      if (reserved.kind !== "reserved")
+        throw new Error("Expected a public reservation");
+      const result = await service.verify({
+        ...call,
+        revision: reserved.revision,
+        sources:
+          scenario === "conflicting models"
+            ? [primary, alternative]
+            : [primary],
+      });
+      let repeatedResult = null;
+      if (scenario === "conflicting models") {
+        const next = {
           ...call,
-          revision: reserved.revision,
-          sources: [
-            {
-              url: "https://example.com/products/synthetic-kettle",
-              title: name,
-              quote,
-            },
-          ],
+          callId: "synthetic-specifications",
+          focus: "specifications",
+        } as const;
+        const reservation = await service.reserve(next);
+        if (reservation.kind !== "reserved")
+          throw new Error("Expected a specifications reservation");
+        repeatedResult = await service.verify({
+          ...next,
+          revision: reservation.revision,
+          sources: [primary],
         });
-        const [updated] = await q()
-          .select({ model: product.model })
-          .from(product)
-          .where(eq(product.id, row.id));
-        const writes = await readRunRepairWrites(
-          ctx.db,
-          started.id,
-          ctx.actor.userId,
-        );
-        expect(result).toMatchObject(
-          registered
-            ? {
-                status: "verified",
-                facts: [{ field: "model", value: model.value }],
-              }
-            : {
-                status: "unverified",
-                preview: { matchBasis: "product_terms" },
-              },
-        );
-        expect(updated?.model).toBe(registered ? model.value : null);
-        expect(writes).toMatchObject(
-          registered ? [{ kind: "save_product_fact", field: "model" }] : [],
-        );
-        expect(
-          await nextUnattendedProductResearch(ctx.db, home.primary.member),
-        ).toBeNull();
-        const [saved] = writes;
-        const undone = saved
-          ? await undoProductResearchFact(ctx.db, ctx.actor, home.party.id, {
-              productShortcode: row.shortcode,
-              receiptRef: saved.receiptRef,
-            })
-          : null;
-        expect(undone).toEqual(registered ? { replayed: false } : null);
-        expect(
-          await nextUnattendedProductResearch(ctx.db, home.primary.member),
-        ).toBeNull();
-      } finally {
-        Reflect.deleteProperty(globalThis, clock);
-        setCfEnv(undefined);
       }
-    },
-  );
+      const [updated] = await q()
+        .select({ model: product.model })
+        .from(product)
+        .where(eq(product.id, row.id));
+      const writes = await readRunRepairWrites(
+        ctx.db,
+        started.id,
+        home.primary.member,
+      );
+      const verifiedModel = {
+        status: "verified",
+        facts: [{ field: "model", value: model.value }],
+      };
+      const expectedResult = {
+        preview: {
+          status: "unverified",
+          preview: { matchBasis: "product_terms" },
+        },
+        match: verifiedModel,
+        "conflicting barcodes": { status: "unverified" },
+        "conflicting models": {
+          status: "verified",
+          conflictingFacts: [
+            { field: "model", value: model.value },
+            { field: "model", value: "T-909" },
+          ],
+        },
+      };
+      expect(result).toMatchObject(expectedResult[scenario]);
+      expect(repeatedResult?.status).toBe(
+        scenario === "conflicting models" ? "verified" : undefined,
+      );
+      const repeatedFields =
+        repeatedResult?.status === "verified"
+          ? repeatedResult.facts?.map(({ field, value }) => ({ field, value }))
+          : undefined;
+      expect(repeatedFields).toEqual(
+        scenario === "conflicting models" ? verifiedModel.facts : undefined,
+      );
+      const applied = scenario === "match";
+      expect(updated?.model).toBe(applied ? model.value : null);
+      expect(writes).toMatchObject(
+        applied ? [{ kind: "save_product_fact", field: "model" }] : [],
+      );
+      expect(
+        await nextUnattendedProductResearch(ctx.db, home.primary.member),
+      ).toBeNull();
+      const [saved] = writes;
+      const undone = saved
+        ? await undoProductResearchFact(ctx.db, ctx.actor, home.party.id, {
+            productShortcode: row.shortcode,
+            receiptRef: saved.receiptRef,
+          })
+        : null;
+      expect(undone).toEqual(applied ? { replayed: false } : null);
+      expect(
+        await nextUnattendedProductResearch(ctx.db, home.primary.member),
+      ).toBeNull();
+    } finally {
+      Reflect.deleteProperty(globalThis, clock);
+      setCfEnv(undefined);
+    }
+  });
 });

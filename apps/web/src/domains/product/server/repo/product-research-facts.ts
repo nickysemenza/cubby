@@ -27,6 +27,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
+import { fieldsPlanOf } from "~/server/ai/fields/repo/plan";
 import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -125,6 +126,8 @@ const receipt = z.object({
   useDigest: z.string(),
   auditDigest: z.string(),
   assignmentDigest: z.string(),
+  dependentDecisionDigest: z.string().optional(),
+  decisionIds: z.array(z.uuid()).default([]),
   before: z.null(),
   after: z.string(),
   // Inverse of an identifier addition names the precise row it inserted.
@@ -511,6 +514,75 @@ const factPolicyDigest = (target: LockedTarget, field: Field) =>
     target.exceptions.filter(({ check }) => check === qualityCheck[field]),
   ]);
 
+function fieldDecisionChanges(
+  before: LockedTarget,
+  after: LockedTarget,
+  field: Field,
+) {
+  const previous = new Set(assignmentsFor(before, field).map(({ id }) => id));
+  return assignmentsFor(after, field).flatMap(({ id }) =>
+    previous.has(id) ? [] : [id],
+  );
+}
+
+/** Follow the Product declaration's suggestion bases, including indirect uses. */
+function dependentFields(field: Field) {
+  const seen = new Set<string>(
+    field === "identifier" ? ["externalIds", "barcode"] : [storageField[field]],
+  );
+  const dependencies = new Set<string>();
+  const plan = fieldsPlanOf("product");
+  for (const basis of seen) {
+    for (const { key, basis: inputs } of plan?.fields ?? []) {
+      if (!inputs.includes(basis) || seen.has(key)) continue;
+      seen.add(key);
+      dependencies.add(key);
+    }
+  }
+  return [...dependencies];
+}
+
+type EvidenceBatch = Pick<
+  Receipt,
+  "runId" | "generation" | "revision" | "source" | "sourceRef"
+>;
+
+/** Reversible siblings used the same pre-write evidence snapshot. An accepted
+ * decision outside that batch may have used the fact and blocks its inverse. */
+async function dependentDecisions(
+  tx: DrizzleTransaction,
+  target: LockedTarget,
+  field: Field,
+  batch: EvidenceBatch,
+) {
+  const fields = dependentFields(field);
+  if (!fields.length) return [];
+  const rows = await tx
+    .select({ id: decision.id })
+    .from(decision)
+    .where(
+      and(
+        eq(decision.subject, recordScopeKey("product", target.id)),
+        eq(decision.channel, "assignment"),
+        inArray(decision.field, fields),
+      ),
+    )
+    .orderBy(decision.id);
+  const siblings = new Set(
+    target.receipts.flatMap(({ value }) => {
+      const other = receipt.parse(value);
+      return other.runId === batch.runId &&
+        other.generation === batch.generation &&
+        other.revision === batch.revision &&
+        other.source === batch.source &&
+        other.sourceRef === batch.sourceRef
+        ? other.decisionIds
+        : [];
+    }),
+  );
+  return rows.filter(({ id }) => !siblings.has(id));
+}
+
 function matchingIdentifier(
   target: LockedTarget,
   fact: Extract<Fact, { field: "identifier" }>,
@@ -634,6 +706,13 @@ export async function applyProductResearchFacts(
   const live = await lockProductResearchTarget(tx, input.target.id);
   if (!live || live.revision !== input.expectedRevision) return null;
   let target = live;
+  const batch = {
+    runId: input.runId,
+    generation: input.generation,
+    source: input.source,
+    sourceRef: input.sourceRef,
+    revision: input.expectedRevision,
+  };
   const db = databaseForTransaction(tx);
   const actor = buildActorContext(input.member.userId, "api", {
     agentId: "product-research",
@@ -698,22 +777,22 @@ export async function applyProductResearchFacts(
           receiptRef: `repair_${crypto.randomUUID().replaceAll("-", "")}`,
           productId: target.id,
           productShortcode: target.shortcode,
-          runId: input.runId,
-          generation: input.generation,
           ledgerPartyId: input.member.ledgerPartyId,
-          source: input.source,
-          sourceRef: input.sourceRef,
+          ...batch,
           fact,
           evidenceHash: await hash([
             input.source,
             input.sourceRef ?? null,
             fact,
           ]),
-          revision: input.expectedRevision,
           identityDigest: await hash(targetIdentity(after)),
           useDigest,
           auditDigest: await factAuditDigest(sp, after.id, fact.field),
           assignmentDigest: await factPolicyDigest(after, fact.field),
+          decisionIds: fieldDecisionChanges(target, after, fact.field),
+          dependentDecisionDigest: await hash(
+            await dependentDecisions(sp, after, fact.field, batch),
+          ),
           before: null,
           after: write.after,
           ...(fact.field === "identifier" && {
@@ -794,12 +873,21 @@ export async function undoProductResearchFact(
       if (!target)
         constraintViolation("The Product changed after this fact was saved.");
       const { fact } = saved;
+      const dependents = await dependentDecisions(
+        tx,
+        target,
+        fact.field,
+        saved,
+      );
       const changed =
         saved.identityDigest !== (await hash(targetIdentity(target))) ||
         saved.useDigest !==
           (await repairProductUsesDigest(locked, target.id)) ||
         saved.assignmentDigest !==
           (await factPolicyDigest(target, fact.field)) ||
+        (saved.dependentDecisionDigest
+          ? saved.dependentDecisionDigest !== (await hash(dependents))
+          : dependents.length > 0) ||
         (fact.field !== "identifier" &&
           saved.auditDigest !==
             (await factAuditDigest(tx, target.id, fact.field)));
@@ -858,7 +946,18 @@ export async function undoProductResearchFact(
         throw new Error(
           "Product research undo did not restore the prior value.",
         );
-      await appendReceipt(tx, undoActor, saved, "none");
+      await appendReceipt(
+        tx,
+        undoActor,
+        {
+          ...saved,
+          decisionIds: [
+            ...saved.decisionIds,
+            ...fieldDecisionChanges(target, after, fact.field),
+          ],
+        },
+        "none",
+      );
       await recordProductResearchEvidenceKey(tx, target.id);
       return { replayed: false };
     }),

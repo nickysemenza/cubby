@@ -816,6 +816,10 @@ const productPageStructuredMetadata = z.object({
         sku: z.string().optional(),
         mpn: z.string().optional(),
         gtin: z.string().optional(),
+        gtinConflict: z
+          .literal(true)
+          .optional()
+          .describe("Published barcode claims do not establish one identity"),
         price: z
           .string()
           .optional()

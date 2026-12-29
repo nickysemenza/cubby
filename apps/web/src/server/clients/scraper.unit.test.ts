@@ -634,6 +634,42 @@ const SYNTHETIC_HYDRATED_PRODUCT_HTML = `<!doctype html>
 </html>`;
 
 describe("extractHtmlStructuredMetadata", () => {
+  it.each([
+    {
+      claims: { gtin14: "00036000291452", gtin12: "036000291452" },
+      expected: { gtin: "00036000291452" },
+    },
+    {
+      claims: { gtin: ["036000291452", "00036000291452"] },
+      expected: { gtin: "036000291452" },
+    },
+    {
+      claims: { gtin14: "00036000291452", gtin12: "012345678905" },
+      expected: { gtinConflict: true },
+    },
+    {
+      claims: { gtin: ["036000291452", "012345678905"] },
+      expected: { gtinConflict: true },
+    },
+    {
+      claims: { gtin14: "00036000291452", gtin13: "invalid" },
+      expected: { gtinConflict: true },
+    },
+  ])(
+    "requires a single normalized identity for $claims",
+    ({ claims, expected }) => {
+      const node = { "@type": "Product", name: "Synthetic Kettle", ...claims };
+      const metadata = extractHtmlStructuredMetadata(
+        `<script type="application/ld+json">${JSON.stringify(node)}</script>`,
+        "https://shop.example.test/kettle",
+        true,
+      );
+      expect(metadata.jsonLdProducts).toEqual([
+        { name: node.name, ...expected },
+      ]);
+    },
+  );
+
   it("reads canonical, Open Graph and JSON-LD products before scripts are stripped", () => {
     const metadata = extractHtmlStructuredMetadata(
       SYNTHETIC_HYDRATED_PRODUCT_HTML,
