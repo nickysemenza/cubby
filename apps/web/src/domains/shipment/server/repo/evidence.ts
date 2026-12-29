@@ -847,9 +847,18 @@ export async function convergeShipmentsPage(
   const hasMore = rows.length > size;
   const page = hasMore ? rows.slice(0, size) : rows;
   const unlinkedIds = page.map((row) => row.id);
+  const linked = await linkResolvableShipments(db, unlinkedIds);
+  return { after: hasMore ? page.at(-1)!.id : null, linked };
+}
+
+/** Links the unlinked, unreviewed Shipments whose sources now resolve, locking only for those. */
+async function linkResolvableShipments(
+  db: Database,
+  shipmentIds: readonly ShipmentId[],
+): Promise<boolean> {
   let linked = false;
-  for (let start = 0; start < unlinkedIds.length; start += CONVERGE_CHUNK) {
-    const chunk = unlinkedIds.slice(start, start + CONVERGE_CHUNK);
+  for (let start = 0; start < shipmentIds.length; start += CONVERGE_CHUNK) {
+    const chunk = shipmentIds.slice(start, start + CONVERGE_CHUNK);
     const matched = await preflightUnlinkedShipments(db, chunk);
     if (!matched.length) continue;
     await withMoneyLock(
@@ -861,7 +870,7 @@ export async function convergeShipmentsPage(
       { label: "shipment.converge_unlinked" },
     );
   }
-  return { after: hasMore ? page.at(-1)!.id : null, linked };
+  return linked;
 }
 
 /**

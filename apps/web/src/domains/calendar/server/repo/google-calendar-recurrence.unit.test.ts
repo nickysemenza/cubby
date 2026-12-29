@@ -233,6 +233,93 @@ describe("timed recurrence across DST in America/Los_Angeles", () => {
   });
 });
 
+describe("expired recurrence rules", () => {
+  it("keeps active rules, date additions and moved exceptions from the same master", () => {
+    const master = timed(
+      "mixed",
+      "2026-01-01T17:00:00Z",
+      "2026-01-01T18:00:00Z",
+      {
+        recurrence: [
+          "RRULE:FREQ=DAILY;UNTIL=20260131T235959Z",
+          "RRULE:FREQ=MONTHLY;COUNT=3",
+          "RDATE:20260303T170000Z,20260304T170000Z",
+          "EXDATE:20260304T170000Z",
+        ],
+      },
+    );
+    const moved = timed(
+      "moved",
+      "2026-03-05T17:00:00Z",
+      "2026-03-05T18:00:00Z",
+      {
+        recurringEventId: master.remoteEventId,
+        originalStartAt: new Date("2026-01-02T17:00:00Z"),
+      },
+    );
+    expect(
+      instants(expand([master, moved], "2026-03-01", "2026-04-01")),
+    ).toEqual([
+      "2026-03-01T17:00:00.000Z",
+      "2026-03-03T17:00:00.000Z",
+      "2026-03-05T17:00:00.000Z",
+    ]);
+  });
+
+  it("keeps the final timed slot when its exact duration reaches the window", () => {
+    const master = timed(
+      "long",
+      "2026-02-01T18:00:00Z",
+      "2026-02-11T18:00:00Z",
+      {
+        recurrence: ["RRULE:FREQ=DAILY;UNTIL=20260220"],
+      },
+    );
+    const out = expand([master], "2026-03-01", "2026-03-02");
+    expect(instants(out)).toEqual([
+      "2026-02-19T18:00:00.000Z",
+      "2026-02-20T18:00:00.000Z",
+    ]);
+  });
+
+  it("keeps the final all-day slot when its exclusive end reaches into the window", () => {
+    const master = allDay("long-all-day", "2026-02-01", "2026-02-11", {
+      recurrence: ["RRULE:FREQ=WEEKLY;UNTIL=20260222"],
+    });
+    expect(
+      expand([master], "2026-03-01", "2026-03-02").map((o) => o.startDate),
+    ).toEqual(["2026-02-22"]);
+  });
+
+  it("keeps a slot whose series date precedes its household date", () => {
+    const master = timed(
+      "across-date-line",
+      "2026-02-26T08:30:00Z",
+      "2026-02-26T08:45:00Z",
+      {
+        startTimeZone: "Pacific/Pago_Pago",
+        recurrence: ["RRULE:FREQ=DAILY;UNTIL=20260228T083000Z"],
+      },
+    );
+    const out = expandCalendarEvents([master], {
+      householdTimeZone: "Pacific/Kiritimati",
+      window: { startDate: "2026-02-28", endDateExclusive: "2026-03-01" },
+    });
+    expect(instants(out)).toEqual(["2026-02-28T08:30:00.000Z"]);
+  });
+
+  it("lets the existing parser handle malformed rules", () => {
+    const master = allDay("malformed", "2026-01-01", "2026-01-02", {
+      recurrence: ["RRULE:FREQ=DAILY;UNTIL=invalid"],
+    });
+    expect(expand([master], "2026-03-01", "2026-03-02")).toHaveLength(1);
+    master.recurrence = ["RRULE:FREQ=WEEKLY;BYMONTHDAY=1;UNTIL=20260201"];
+    expect(() => expand([master], "2026-03-01", "2026-03-02")).toThrow(
+      "For WEEKLY recurrences neither BYMONTHDAY nor BYYEARDAY may appear",
+    );
+  });
+});
+
 describe("layout days", () => {
   it("keeps all-day end dates exclusive", () => {
     const [out] = expand(

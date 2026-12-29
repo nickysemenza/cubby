@@ -24,10 +24,17 @@ import type {
   CronGateStatus,
   CronGateSweepProgress,
   CronGateTickResult,
+  SweepClaimInput,
+  SweepClaimResult,
+  SweepHold,
+  SweepOutcome,
+  SweepSettlement,
 } from "./rpc";
 
 const DEFAULT_MAX_SLOTS = 4;
 const DEFAULT_LEASE_MS = 10 * 60_000;
+const PURCHASE_DISCOVERY_JOB = "purchase-discovery";
+const PURCHASE_DISCOVERY_POOL = "purchase_discovery";
 
 // Leases once lived in `cron_state` under `slot:<pool>:<holder>` keys; the
 // `[slot:, slot;)` half-open range (`;` follows `:`) names those legacy rows.
@@ -128,7 +135,53 @@ const SCHEMA_SQL = [
     processed INTEGER,
     updated_at_ms INTEGER NOT NULL
   )`,
+  // Ownership of a chain whose steps each hold their own `slot_lease` token.
+  // It outlives the lease, so work a lost delivery owed stays owed. An idle
+  // chain owes nothing; `walked_at_ms` is when its last finished walk began.
+  `CREATE TABLE IF NOT EXISTS sweep_chain (
+    pool TEXT PRIMARY KEY,
+    token TEXT NOT NULL,
+    claimed_by TEXT NOT NULL,
+    doing INTEGER NOT NULL,
+    wanted INTEGER NOT NULL,
+    walk_started_at_ms INTEGER NOT NULL,
+    walked_at_ms INTEGER NOT NULL DEFAULT 0,
+    revivals INTEGER NOT NULL DEFAULT 0,
+    revive_after_ms INTEGER NOT NULL DEFAULT 0
+  )`,
+  // Messages that asked a chain for work, so a replay asks for nothing again.
+  `CREATE TABLE IF NOT EXISTS sweep_request (
+    pool TEXT NOT NULL,
+    message TEXT NOT NULL,
+    at_ms INTEGER NOT NULL,
+    PRIMARY KEY (pool, message)
+  )`,
 ];
+
+/** The one lease holder in a singleton sweep's pool. */
+const SWEEP_SLOT_HOLDER_ID = "singleton";
+
+/** Work a sweep chain owes, as bits of `sweep_chain.doing` and `.wanted`. */
+const OWES_MAIL = 1;
+const OWES_FULL = 2;
+const OWES_MANUAL = 4;
+/** The step that began its walk, so a redelivery of it begins there too. */
+const BEGINS_WALK = 8;
+
+/** Clock difference allowed between a repair's sender and this object. */
+const REPAIR_CLOCK_MARGIN_MS = 5_000;
+
+/** Longer than the queue takes to deliver one message for the last time. */
+const REQUEST_MEMORY_MS = 24 * 60 * 60_000;
+
+type SweepChainRow = {
+  token: string;
+  claimed_by: string;
+  doing: number;
+  wanted: number;
+  walk_started_at_ms: number;
+  walked_at_ms: number;
+};
 
 type SlotLeaseRow = {
   holder: string;
@@ -157,10 +210,12 @@ function asJobStatus(value: string | null): "ok" | "error" | "running" | null {
 
 /**
  * Thin Durable Object implementation replacing HouseholdMachineryDO, RunDO,
- * and ProviderGateDO (ADR 0036). Holds two SQLite tables:
+ * and ProviderGateDO (ADR 0036). Its main SQLite tables:
  * - `gate_state`: per-provider backoff and rate-limit deadlines
  * - `cron_state`: daytime job dispatch slots and last-run status
  * - `slot_lease`: token-owned concurrency leases per pool and holder
+ * - `sweep_chain`: which delivery owns a sweep chain, and what it still owes
+ * - `sweep_request`: the messages whose requests a chain has already taken on
  */
 export class CronGateDurableObjectImpl implements CronGateRpc {
   private initialized = false;
@@ -270,7 +325,9 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       const existing = this.getCronRow(`job:${jobKey}`);
       if (!existing?.last_slot || existing.last_slot < day) {
         dueJobs.push(jobKey);
-        this.upsertJobSlot(jobKey, day, scheduledTimeMs);
+        // Offer discovery again until a delivery claims it or joins a walk.
+        if (jobKey !== PURCHASE_DISCOVERY_JOB)
+          this.upsertJobSlot(jobKey, day, scheduledTimeMs);
       }
     }
 
@@ -287,6 +344,10 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       day,
       hourSlot,
       dueJobs,
+      // The daily walk takes over whatever a lost one owed.
+      lostDiscovery:
+        !dueJobs.includes(PURCHASE_DISCOVERY_JOB) &&
+        this.reviveSweep(PURCHASE_DISCOVERY_POOL, scheduledTimeMs),
     };
   }
 
@@ -451,10 +512,27 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
     }
 
     const expiresAtMs = now + leaseMs;
+    this.writeLease(pool, holderId, leaseToken, expiresAtMs, now);
+    if (options?.progress) this.writeProgress(pool, options.progress, now);
+    return {
+      acquired: true,
+      activeCount: held ? active.length : active.length + 1,
+      expiresAtMs,
+    };
+  }
+
+  private writeLease(
+    pool: string,
+    holderId: string,
+    leaseToken: string,
+    expiresAtMs: number,
+    now: number,
+  ): void {
     this.sql.exec(
       `INSERT INTO slot_lease (pool, holder, lease_token, expires_at_ms, updated_at_ms)
        VALUES (?, ?, ?, ?, ?)
        ON CONFLICT(pool, holder) DO UPDATE SET
+         lease_token = excluded.lease_token,
          expires_at_ms = excluded.expires_at_ms,
          updated_at_ms = excluded.updated_at_ms`,
       pool,
@@ -463,31 +541,391 @@ export class CronGateDurableObjectImpl implements CronGateRpc {
       expiresAtMs,
       now,
     );
-    if (options?.progress) {
-      const { fresh, phase, processed } = options.progress;
+  }
+
+  private writeProgress(
+    pool: string,
+    progress: NonNullable<CronGateSlotOptions["progress"]>,
+    now: number,
+  ): void {
+    const { fresh, phase, processed } = progress;
+    this.sql.exec(
+      `INSERT INTO sweep_progress (pool, started_at_ms, pages, phase, processed, updated_at_ms)
+       VALUES (?, ?, 1, ?, ?, ?)
+       ON CONFLICT(pool) DO UPDATE SET
+         started_at_ms = CASE WHEN ? THEN excluded.started_at_ms ELSE sweep_progress.started_at_ms END,
+         pages = CASE WHEN ? THEN 1 ELSE sweep_progress.pages + 1 END,
+         phase = excluded.phase,
+         processed = excluded.processed,
+         updated_at_ms = excluded.updated_at_ms`,
+      pool,
+      now,
+      phase,
+      processed,
+      now,
+      fresh ? 1 : 0,
+      fresh ? 1 : 0,
+    );
+  }
+
+  private readChain(pool: string): SweepChainRow | null {
+    const [row] = [
+      ...this.sql.exec<SweepChainRow>(
+        `SELECT token, claimed_by, doing, wanted, walk_started_at_ms, walked_at_ms
+         FROM sweep_chain WHERE pool = ?`,
+        pool,
+      ),
+    ];
+    return row ?? null;
+  }
+
+  /** The pool's live lease expiry, or null once it lapsed. */
+  private liveSweepLease(pool: string, now: number): number | null {
+    const [row] = [
+      ...this.sql.exec<{ expires_at_ms: number }>(
+        `SELECT expires_at_ms FROM slot_lease
+         WHERE pool = ? AND holder = ? AND expires_at_ms > ?`,
+        pool,
+        SWEEP_SLOT_HOLDER_ID,
+        now,
+      ),
+    ];
+    return row?.expires_at_ms ?? null;
+  }
+
+  /**
+   * Every step of a chain owns it under a fresh token, and its continuation
+   * message names that token, so exactly one message can claim the next step.
+   * A replayed or outdated message is `stale`. A redelivery of the message the
+   * current owner claimed with waits for that owner's lease, then resumes it.
+   *
+   * A new request never starts a second chain: the live owner takes it on in
+   * `wanted`, which is spent only by a later claim. Work a lost delivery owed
+   * passes to whichever request claims the chain after its lease lapsed.
+   */
+  async claimSweep(
+    pool: string,
+    input: SweepClaimInput,
+  ): Promise<SweepClaimResult> {
+    this.ensureSchema();
+    const now = input.nowMs ?? Date.now();
+    const chain = this.readChain(pool);
+    if (
+      pool !== PURCHASE_DISCOVERY_POOL ||
+      input.ask !== "sweep" ||
+      input.manual
+    )
+      return this.claimSweepStep(pool, input, chain, now);
+
+    const day = householdLocalDate(new Date(now));
+    const atMs = input.atMs;
+    const dated = atMs !== undefined;
+    if (dated) {
+      const at = new Date(atMs);
+      if (Number.isNaN(at.getTime()) || householdLocalDate(at) !== day)
+        return { status: "stale" };
+    }
+    const existing = this.getCronRow(`job:${PURCHASE_DISCOVERY_JOB}`);
+    const pending = !existing?.last_slot || existing.last_slot < day;
+    if (dated && !pending && chain?.claimed_by !== input.from)
+      return { status: "stale" };
+
+    const result = this.claimSweepStep(pool, input, chain, now, dated);
+    if (pending && (result.status === "owned" || result.status === "noted"))
+      this.upsertJobSlot(PURCHASE_DISCOVERY_JOB, day, now);
+    return result;
+  }
+
+  private claimSweepStep(
+    pool: string,
+    input: SweepClaimInput,
+    chain: SweepChainRow | null,
+    now: number,
+    dated = false,
+  ): SweepClaimResult {
+    const liveUntil = this.liveSweepLease(pool, now);
+
+    if (chain && chain.claimed_by === input.from) {
+      // An empty token marks a step its own delivery gave up on; this
+      // delivery's own token is a retried call whose answer was lost.
+      if (
+        liveUntil !== null &&
+        chain.token !== "" &&
+        chain.token !== input.token
+      )
+        return { status: "busy", retryAtMs: liveUntil };
+      return this.ownSweep(pool, input, now, chain, true);
+    }
+    if (input.ask === "continue") {
+      if (chain?.token !== input.from) return { status: "stale" };
+      return this.ownSweep(pool, input, now, chain, false);
+    }
+    const owed = chain ? (chain.doing | chain.wanted) & ~BEGINS_WALK : 0;
+    // An older Worker's chain holds its lease under a shared token.
+    if (!owed && liveUntil !== null && input.ask !== "adopt")
+      return { status: "busy", retryAtMs: liveUntil };
+
+    // The daily slot deduplicates dated requests once the chain takes them.
+    const asks = dated
+      ? owed & OWES_FULL
+        ? 0
+        : OWES_FULL
+      : this.takeRequest(pool, input, chain, owed, now);
+    // A failed step reserves time for its queue retry. A member can take over
+    // once the step has released its token, even if its retry never arrives.
+    const abandonedForMember = input.manual && chain?.token === "";
+    if (chain && owed && liveUntil !== null && !abandonedForMember) {
       this.sql.exec(
-        `INSERT INTO sweep_progress (pool, started_at_ms, pages, phase, processed, updated_at_ms)
-         VALUES (?, ?, 1, ?, ?, ?)
-         ON CONFLICT(pool) DO UPDATE SET
-           started_at_ms = CASE WHEN ? THEN excluded.started_at_ms ELSE sweep_progress.started_at_ms END,
-           pages = CASE WHEN ? THEN 1 ELSE sweep_progress.pages + 1 END,
-           phase = excluded.phase,
-           processed = excluded.processed,
-           updated_at_ms = excluded.updated_at_ms`,
+        `UPDATE sweep_chain SET wanted = ? WHERE pool = ?`,
+        chain.wanted | asks,
+        pool,
+      );
+      return { status: "noted" };
+    }
+    if (!asks && !owed) return { status: "stale" };
+    // Work a lost delivery owed starts over, and this message owns it.
+    const adoptedAt = !owed && input.ask === "adopt" ? input.atMs : undefined;
+    const adopted = adoptedAt !== undefined;
+    return this.ownSweep(
+      pool,
+      input,
+      now,
+      {
+        doing: adopted ? asks : 0,
+        wanted: adopted ? 0 : owed | asks,
+        walk_started_at_ms: adoptedAt ?? 0,
+      },
+      false,
+    );
+  }
+
+  /** The bits a new message adds to a chain, once however often it is delivered. */
+  private takeRequest(
+    pool: string,
+    input: SweepClaimInput,
+    chain: SweepChainRow | null,
+    owed: number,
+    now: number,
+  ): number {
+    const [taken] = [
+      ...this.sql.exec<{ message: string }>(
+        `SELECT message FROM sweep_request WHERE pool = ? AND message = ?`,
+        pool,
+        input.from,
+      ),
+    ];
+    if (taken) return 0;
+    this.sql.exec(
+      `DELETE FROM sweep_request WHERE at_ms < ?`,
+      now - REQUEST_MEMORY_MS,
+    );
+    this.sql.exec(
+      `INSERT INTO sweep_request (pool, message, at_ms) VALUES (?, ?, ?)`,
+      pool,
+      input.from,
+      now,
+    );
+    const manual = input.manual ? OWES_MANUAL : 0;
+    switch (input.ask) {
+      case "mail":
+        return OWES_MAIL;
+      case "sweep":
+        // A walk that runs or waits answers it.
+        return (owed & OWES_FULL ? 0 : OWES_FULL) | manual;
+      default:
+        return chain && this.walkCovers(chain, input) ? 0 : OWES_FULL | manual;
+    }
+  }
+
+  /**
+   * Whether a full walk that finished or still runs began after the evidence.
+   * An older Worker's walk is superseded by any that began no earlier.
+   */
+  private walkCovers(chain: SweepChainRow, input: SweepClaimInput): boolean {
+    if (input.atMs === undefined) return false;
+    const margin = input.ask === "repair" ? REPAIR_CLOCK_MARGIN_MS : 0;
+    return input.atMs + margin <= this.lastWalkStart(chain);
+  }
+
+  private lastWalkStart(chain: SweepChainRow): number {
+    return chain.doing & OWES_FULL
+      ? Math.max(chain.walk_started_at_ms, chain.walked_at_ms)
+      : chain.walked_at_ms;
+  }
+
+  private ownSweep(
+    pool: string,
+    input: SweepClaimInput,
+    now: number,
+    chain: Pick<SweepChainRow, "doing" | "wanted" | "walk_started_at_ms">,
+    /** The step runs again, so what it took on is still owed. */
+    resumed: boolean,
+  ): SweepClaimResult {
+    const manual = (chain.doing | chain.wanted) & OWES_MANUAL;
+    const mail =
+      ((chain.wanted | (resumed ? chain.doing : 0)) & OWES_MAIL) !== 0;
+    const walking = (chain.doing & OWES_FULL) !== 0;
+    const full = walking || (chain.wanted & OWES_FULL) !== 0;
+    // A full walk takes fresh mail along; a second one waits for it to end.
+    const restart =
+      (resumed && (chain.doing & BEGINS_WALK) !== 0) ||
+      (full
+        ? !walking
+        : (chain.wanted & OWES_MAIL) !== 0 || (chain.doing & OWES_MAIL) === 0);
+    const doing =
+      manual |
+      (restart ? BEGINS_WALK : 0) |
+      (full ? OWES_FULL | (mail ? OWES_MAIL : 0) : OWES_MAIL);
+    const expiresAtMs = now + input.leaseMs;
+    this.sql.exec(
+      `INSERT INTO sweep_chain (pool, token, claimed_by, doing, wanted, walk_started_at_ms)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(pool) DO UPDATE SET
+         token = excluded.token,
+         claimed_by = excluded.claimed_by,
+         doing = excluded.doing,
+         wanted = excluded.wanted,
+         walk_started_at_ms = excluded.walk_started_at_ms`,
+      pool,
+      input.token,
+      input.from,
+      doing,
+      walking ? chain.wanted & OWES_FULL : 0,
+      restart && !resumed ? now : chain.walk_started_at_ms,
+    );
+    this.writeLease(pool, SWEEP_SLOT_HOLDER_ID, input.token, expiresAtMs, now);
+    if (input.progress)
+      this.writeProgress(pool, { ...input.progress, fresh: restart }, now);
+    return {
+      status: "owned",
+      expiresAtMs,
+      full,
+      restart,
+      mail,
+      manual: manual !== 0,
+    };
+  }
+
+  async renewSweep(
+    pool: string,
+    token: string,
+    leaseMs: number,
+    nowMs?: number,
+  ): Promise<SweepHold> {
+    this.ensureSchema();
+    const now = nowMs ?? Date.now();
+    const chain = this.readChain(pool);
+    if (chain?.token !== token) return { held: false };
+    // A late heartbeat never shortens the longer lease of a handoff.
+    const expiresAtMs = Math.max(
+      now + leaseMs,
+      this.liveSweepLease(pool, now) ?? 0,
+    );
+    this.writeLease(pool, SWEEP_SLOT_HOLDER_ID, token, expiresAtMs, now);
+    return { held: true, expiresAtMs };
+  }
+
+  async pauseSweep(
+    pool: string,
+    from: string,
+    nowMs?: number,
+  ): Promise<{ paused: boolean }> {
+    this.ensureSchema();
+    const chain = this.readChain(pool);
+    // A spent step, or a new request that quiet hours turn away.
+    if (!chain || (chain.token !== from && chain.claimed_by !== from))
+      return { paused: true };
+    const twinRuns =
+      chain.claimed_by === from &&
+      chain.token !== "" &&
+      this.liveSweepLease(pool, nowMs ?? Date.now()) !== null;
+    if (twinRuns || (chain.doing | chain.wanted) & OWES_MANUAL)
+      return { paused: false };
+    // One turn reads the bit and frees the chain, so a member either is seen
+    // here or finds no owner and starts the sweep.
+    this.freeLease(pool);
+    return { paused: true };
+  }
+
+  async settleSweep(
+    pool: string,
+    token: string,
+    outcome: SweepOutcome,
+    nowMs?: number,
+  ): Promise<SweepSettlement> {
+    this.ensureSchema();
+    const now = nowMs ?? Date.now();
+    const chain = this.readChain(pool);
+    if (chain?.token !== token) return { held: false, more: false };
+    // The full walk that just ended answered a member's request for one. What
+    // else is wanted is routine and must not run overnight on its account.
+    const wanted =
+      (chain.doing & OWES_FULL ? chain.wanted & ~OWES_MANUAL : chain.wanted) |
+      (outcome.mailWaits ? OWES_MAIL : 0);
+    if (outcome.done)
+      this.sql.exec(
+        `UPDATE sweep_chain SET doing = 0, wanted = ?, walked_at_ms = ?
+         WHERE pool = ?`,
+        wanted,
+        this.lastWalkStart(chain),
+        pool,
+      );
+    else
+      this.sql.exec(`UPDATE sweep_chain SET token = '' WHERE pool = ?`, pool);
+    // One turn reads `wanted` and frees the chain, so a request either is
+    // seen here or finds no owner and starts its own.
+    if (outcome.done && wanted === 0) {
+      this.sql.exec(
+        `UPDATE sweep_chain
+         SET token = '', claimed_by = '', wanted = 0, revivals = 0, revive_after_ms = 0
+         WHERE pool = ?`,
+        pool,
+      );
+      this.freeLease(pool);
+      return { held: true, more: false };
+    }
+    this.writeLease(
+      pool,
+      SWEEP_SLOT_HOLDER_ID,
+      token,
+      now + outcome.leaseMs,
+      now,
+    );
+    return { held: true, more: outcome.done };
+  }
+
+  private freeLease(pool: string): void {
+    this.sql.exec(
+      `DELETE FROM slot_lease WHERE pool = ? AND holder = ?`,
+      pool,
+      SWEEP_SLOT_HOLDER_ID,
+    );
+    this.sql.exec(`DELETE FROM sweep_progress WHERE pool = ?`, pool);
+  }
+
+  /**
+   * Whether to wake a chain that owes work and that no delivery owns. The wait
+   * doubles from an hour until a walk finishes, so a second loss on one day is
+   * recovered too, and a page that always fails is not walked to every hour.
+   */
+  private reviveSweep(pool: string, now: number): boolean {
+    if (this.liveSweepLease(pool, now) !== null) return false;
+    const [lost] = [
+      ...this.sql.exec<{ revivals: number }>(
+        `SELECT revivals FROM sweep_chain
+         WHERE pool = ? AND (doing | wanted) <> 0 AND revive_after_ms <= ?`,
         pool,
         now,
-        phase,
-        processed,
-        now,
-        fresh ? 1 : 0,
-        fresh ? 1 : 0,
-      );
-    }
-    return {
-      acquired: true,
-      activeCount: held ? active.length : active.length + 1,
-      expiresAtMs,
-    };
+      ),
+    ];
+    if (!lost) return false;
+    this.sql.exec(
+      `UPDATE sweep_chain SET revivals = ?, revive_after_ms = ? WHERE pool = ?`,
+      lost.revivals + 1,
+      now + 2 ** Math.min(lost.revivals, 5) * 60 * 60_000,
+      pool,
+    );
+    return true;
   }
 
   /** Release only the lease `leaseToken` names; a stale or duplicate caller frees nothing. */

@@ -48,9 +48,22 @@ export type OperationFetch = (
 const browserFetch: OperationFetch = (url, init) =>
   claimEarlyRead(url, init) ?? fetch(url, init);
 
-// One page can flush reads in separate tasks or header groups. Every query
-// HTTP request, including singletons and fallback, shares the same budget.
-const queryRequests = createConcurrencyLimiter(4);
+const MAX_BATCH_ITEMS = 4;
+const BASE_QUERY_REQUESTS = 4;
+const MAX_QUERY_REQUESTS = 6;
+// Give ordinary streamed batches time to finish before treating them as tails.
+const BATCH_TAIL_DELAY_MS = 50;
+let batchTails = 0;
+
+// All header groups and singletons share FIFO admission. Two streams with
+// at most one unanswered item each free room for another four-item batch,
+// while keeping the original budget of at most 16 outstanding reads.
+const queryRequests = createConcurrencyLimiter(() =>
+  Math.min(
+    MAX_QUERY_REQUESTS,
+    BASE_QUERY_REQUESTS + Math.floor(batchTails / 2),
+  ),
+);
 
 /**
  * The batch could not answer this item (one queued alone, an HTTP failure, a
@@ -299,6 +312,8 @@ async function streamDispatch(
     );
   }
   const answered = new Set<number>();
+  let tailTimer: ReturnType<typeof setTimeout> | undefined;
+  let isTail = false;
   let line: string | undefined;
   try {
     for await (const next of ndjsonLines(response.body)) {
@@ -308,6 +323,13 @@ async function streamDispatch(
         throw new Error(`Unexpected batch result index ${i}`);
       deliver(i, r);
       answered.add(i);
+      if (answered.size === batch.length - 1) {
+        tailTimer = setTimeout(() => {
+          isTail = true;
+          batchTails += 1;
+          queryRequests.recheck();
+        }, BATCH_TAIL_DELAY_MS);
+      }
     }
     line = undefined;
     // A Worker stream can end cleanly before every item settles (observed: an
@@ -320,6 +342,9 @@ async function streamDispatch(
   } catch (error) {
     if (signal.aborted) throw error;
     throw protocolFailure(response, operation, started, line, error);
+  } finally {
+    clearTimeout(tailTimer);
+    if (isTail) batchTails -= 1;
   }
 }
 
@@ -365,8 +390,8 @@ function queryBatcherFor(headers: HeadersInit) {
       },
       {
         // Each operation can queue multiple statements on the Worker's two read sockets.
-        max: 4,
-        concurrency: 4,
+        max: MAX_BATCH_ITEMS,
+        concurrency: MAX_QUERY_REQUESTS,
         sendOne: ({ item, headers }, signal) =>
           queryRequests.run(() => postOperation(item, headers, signal), signal),
       },

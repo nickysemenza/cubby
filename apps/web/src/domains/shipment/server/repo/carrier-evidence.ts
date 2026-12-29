@@ -13,6 +13,7 @@ import {
   USPS_INTERNATIONAL_TRACKING_PATTERN,
 } from "@cubby/schemas/shipment-fields";
 import { and, eq, sql } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import { ORDER_SOURCE_DESCRIPTORS } from "~/domains/purchase-money/server/policy/order-source-descriptors";
@@ -35,6 +36,7 @@ import { vendorNamedSql } from "~/domains/vendor/server/repo/vendor-name-match";
 import type { Database } from "~/server/db/database";
 import { escapeLike, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
+import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
   vendor,
@@ -79,6 +81,24 @@ export async function resolveCarrierName(db: Database, name: string | null) {
   return row
     ? { ...row, code: parseShortcodeFor("vendor", row.shortcode) }
     : null;
+}
+
+type ResolveCarrierName = (
+  name: string | null,
+) => ReturnType<typeof resolveCarrierName>;
+
+/** {@link resolveCarrierName} reading each printed name once, for one batch of reads. */
+export function carrierNameResolver(db: Database): ResolveCarrierName {
+  const known = new Map<string, ReturnType<typeof resolveCarrierName>>();
+  return (name) => {
+    const literal = name?.trim() ?? "";
+    let resolved = known.get(literal);
+    if (!resolved) {
+      resolved = resolveCarrierName(db, literal);
+      known.set(literal, resolved);
+    }
+    return resolved;
+  };
 }
 
 // Section-heading vocabulary, as in FedEx's "Tracking details" laid out above
@@ -313,6 +333,7 @@ export async function assessCarrierPacket(
   >,
   source: CarrierSourceEvidence,
   knownDeliveryCodes?: ReadonlySet<string>,
+  resolveName: ResolveCarrierName = (name) => resolveCarrierName(db, name),
 ) {
   const references = new Set(
     [
@@ -350,7 +371,7 @@ export async function assessCarrierPacket(
         service: null,
         evidence: { kind: "label", quote: source.structured.carrierName },
       },
-      carrier: await resolveCarrierName(db, source.structured.carrierName),
+      carrier: await resolveName(source.structured.carrierName),
     });
   }
   for (const claim of claims) {
@@ -361,7 +382,7 @@ export async function assessCarrierPacket(
         deliveryCodes.has(claim.carrierName.trim().toUpperCase()))
     )
       continue;
-    const carrier = await resolveCarrierName(db, claim.carrierName);
+    const carrier = await resolveName(claim.carrierName);
     if (
       carrierFormatExcludes(
         [claim.carrierName, carrier?.name, ...(carrier?.aliases ?? [])],
@@ -378,7 +399,7 @@ export async function assessCarrierPacket(
       );
       if (!named) continue;
       if (claim.carrierName !== named) {
-        const linkCarrier = await resolveCarrierName(db, named);
+        const linkCarrier = await resolveName(named);
         if (!linkCarrier || carrier?.id !== linkCarrier.id) continue;
       }
     } else {
@@ -735,7 +756,6 @@ function carrierTrackingLink(
 }
 
 const carrierHistoryWindow = z.object({
-  id: z.uuid(),
   first: z.string().nullable(),
   last: z.string().nullable(),
 });
@@ -812,163 +832,247 @@ function sourceCarrierClaims(
   return claims;
 }
 
-/** Read existing captures and their source-event periods; held captures participate before first admission. */
-export async function loadCarrierHistory(
-  db: Database,
-  scope: { references: readonly string[] } & (
-    | { shipmentId: ShipmentId }
-    | { window: Omit<z.infer<typeof carrierHistoryWindow>, "id"> }
-  ),
+// Match pre-normalized `searchText` via `ShipmentSourceCapture_searchText_gin_idx`.
+// A second UNION branch falls back to legacy unbackfilled rows (`searchText IS NULL`,
+// O(1) empty scan via `ShipmentSourceCapture_pending_offload_idx` once drained).
+const legacyCaptureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
+
+/**
+ * The capture text that mentions a reference, or null for one no search can
+ * narrow. Real tracking numbers are at least eight characters and never one
+ * repeated character. A shorter or degenerate reference matches nearly every
+ * body, which the trigram index cannot narrow (tens of seconds over all captures).
+ */
+function mentionPattern(reference: string): string | null {
+  const normalized = trackingIdentityNumber(reference);
+  return normalized.length < 8 || /^(.)\1*$/u.test(normalized)
+    ? null
+    : `%${escapeLike(normalized)}%`;
+}
+
+/** Captures one Shipment's carrier history reads before it counts as truncated. */
+const CARRIER_HISTORY_LIMIT = 2000;
+
+const captureClaimColumns = {
+  id: shipmentSourceCapture.id,
+  carrierName: sql<
+    string | null
+  >`${shipmentSourceCapture.source}->>'carrierName'`,
+  trackingNumber: sql<
+    string | null
+  >`${shipmentSourceCapture.source}->>'trackingNumber'`,
+  kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
+  url: sql<string | null>`${shipmentSourceCapture.source}->>'url'`,
+  content: sql<string | null>`${shipmentSourceCapture.source}->>'content'`,
+  bodyText: sql<
+    string | null
+  >`${shipmentSourceCapture.originalContent}->>'bodyText'`,
+  bodyHtml: sql<
+    string | null
+  >`${shipmentSourceCapture.originalContent}->>'bodyHtml'`,
+  extractedEvidence: shipmentSourceCapture.extractedEvidence,
+};
+
+/** An unbound capture dated outside the Shipment's period describes another parcel. */
+function outsideCarrierPeriod(
+  period: { first: string | null; last: string | null } | undefined,
+  window: { first: string | null; last: string | null },
 ) {
+  if (!period?.first || !period.last || !window.first || !window.last)
+    return false;
+  const days = [period.first, period.last, window.first, window.last].map(
+    (day) => Date.parse(day),
+  );
+  return (
+    Math.max(...days) - Math.min(...days) >
+    SHIPMENT_IDENTITY_PERIOD_DAYS * 86400000
+  );
+}
+
+/** The explicit carrier claims one retained capture makes about a reference. */
+async function captureCarrierClaims(
+  db: Database,
+  row: {
+    carrierName: string | null;
+    trackingNumber: string | null;
+    kind: string;
+    url: string | null;
+    content: string | null;
+    bodyText: string | null;
+    bodyHtml: string | null;
+    extractedEvidence: ExtractedCaptureEvidence | null;
+  },
+  reference: string,
+  resolveName?: ResolveCarrierName,
+) {
+  const assessed = await assessCarrierPacket(
+    db,
+    { trackingNumber: reference, extraTrackingNumbers: [] },
+    carrierCaptureEvidence({
+      source: row,
+      extractedEvidence: row.extractedEvidence,
+      originalContent: { bodyText: row.bodyText, bodyHtml: row.bodyHtml },
+    }),
+    undefined,
+    resolveName,
+  );
+  return assessed.explicit;
+}
+
+type CarrierScope = {
+  shipmentId: ShipmentId | null;
+  references: readonly string[];
+  window: z.infer<typeof carrierHistoryWindow>;
+};
+
+/** The same bounded carrier evidence read for ordinary intake and settled Parcel repeats. */
+export async function loadCarrierHistories(
+  db: Database,
+  scopes: readonly CarrierScope[],
+  resolveName = carrierNameResolver(db),
+) {
+  const histories = scopes.map(() => ({
+    claims: [] as Awaited<ReturnType<typeof assessCarrierPacket>>["explicit"],
+    truncated: false,
+  }));
+  if (!scopes.length) return histories;
   const database = getDb(db);
-  const shipmentId = "shipmentId" in scope ? scope.shipmentId : null;
-  const current = shipmentId
-    ? await database.execute(
-        sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
+  const wanted = requestedRows(
+    scopes.map((scope, index) => ({
+      index,
+      id: scope.shipmentId,
+      patterns: JSON.stringify(
+        scope.references.flatMap(
+          (reference) => mentionPattern(reference) ?? [],
+        ),
+      ),
+    })),
+    { index: "int", id: "uuid", patterns: "text" },
+    "carrier_scope",
+  );
+  const hits = z
+    .array(
+      z.object({
+        scope: z.number(),
+        captureId: z.uuid(),
+        bound: z.boolean(),
+      }),
+    )
+    .parse(
+      await database.execute(
+        sql`SELECT ${wanted.col("index")} AS scope, hit.id::text AS "captureId", hit.bound
+        FROM ${wanted.from}
+        CROSS JOIN LATERAL (
+          SELECT found.id, bool_or(found.bound) AS bound FROM (
+            SELECT c.id, true AS bound FROM ${shipmentSourceCapture} c
+            JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey"
+            WHERE p."shipmentId" = ${wanted.col("id")}
+            UNION ALL
+            SELECT mentioned.id, false
+            FROM jsonb_array_elements_text(${wanted.col("patterns")}::jsonb) pattern(value)
+            CROSS JOIN LATERAL (
+              SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture}
+              WHERE ${shipmentSourceCapture.searchText} LIKE pattern.value
+              UNION ALL
+              SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture}
+              WHERE ${shipmentSourceCapture.searchText} IS NULL AND ${legacyCaptureText} LIKE pattern.value
+            ) mentioned
+          ) found GROUP BY found.id LIMIT ${CARRIER_HISTORY_LIMIT + 1}
+        ) hit`,
         "objects",
-      )
-    : null;
-  const window = carrierHistoryWindow
-    .omit({ id: true })
-    .parse("window" in scope ? scope.window : current?.[0]);
-  const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentSourcePackage} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."shipmentId" = ${shipmentId}::uuid)`;
-  // Match pre-normalized `searchText` via `ShipmentSourceCapture_searchText_gin_idx`.
-  // A second UNION branch falls back to legacy unbackfilled rows (`searchText IS NULL`,
-  // O(1) empty scan via `ShipmentSourceCapture_pending_offload_idx` once drained).
-  const legacyCaptureText = sql`upper(regexp_replace(coalesce(${shipmentSourceCapture.originalContent}->>'bodyText', '') || ' ' || coalesce(${shipmentSourceCapture.originalContent}->>'bodyHtml', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'content', '') || ' ' || coalesce(${shipmentSourceCapture.source}->>'url', ''), '[[:space:]]', '', 'g'))`;
-  // Real tracking numbers are at least eight characters and never one repeated
-  // character. A shorter or degenerate reference matches nearly every body, which
-  // the trigram index cannot narrow (tens of seconds over all captures).
-  const normalizedRefs = scope.references.flatMap((number) => {
-    const normalized = trackingIdentityNumber(number);
-    return normalized.length < 8 || /^(.)\1*$/u.test(normalized)
-      ? []
-      : [normalized];
+      ),
+    );
+  const byScope = groupBy(hits, (hit) => hit.scope);
+  const readable = scopes.flatMap((scope, index) => {
+    const matching = byScope[index] ?? [];
+    histories[index]!.truncated = matching.length > CARRIER_HISTORY_LIMIT;
+    return matching
+      .slice(0, CARRIER_HISTORY_LIMIT)
+      .flatMap((hit) =>
+        scope.references.map((reference) => ({ ...hit, reference })),
+      );
   });
-  const searchMentions = normalizedRefs.map(
-    (normalized) =>
-      sql`${shipmentSourceCapture.searchText} LIKE ${`%${escapeLike(normalized)}%`}`,
-  );
-  const legacyMentions = normalizedRefs.map(
-    (normalized) =>
-      sql`${legacyCaptureText} LIKE ${`%${escapeLike(normalized)}%`}`,
-  );
-  const candidates = sql.join(
-    [
-      sql`SELECT c.id FROM ${shipmentSourceCapture} c JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey" WHERE p."shipmentId" = ${shipmentId}::uuid`,
-      ...(searchMentions.length
-        ? [
-            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${sql.join(searchMentions, sql` OR `)}`,
-            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${shipmentSourceCapture.searchText} IS NULL AND (${sql.join(legacyMentions, sql` OR `)})`,
-          ]
-        : []),
-    ],
-    sql` UNION `,
-  );
-  const idRows = await database.execute<{ id: string }>(
-    sql`SELECT id FROM (${candidates}) candidate LIMIT 2001`,
-    "objects",
-  );
-  const selectedIds = idRows.slice(0, 2000).map((row) => row.id);
-  const rows = selectedIds.length
-    ? await database
-        .select({
-          id: shipmentSourceCapture.id,
-          carrierName: sql<
-            string | null
-          >`${shipmentSourceCapture.source}->>'carrierName'`,
-          trackingNumber: sql<
-            string | null
-          >`${shipmentSourceCapture.source}->>'trackingNumber'`,
-          kind: sql<string>`${shipmentSourceCapture.source}->>'kind'`,
-          url: sql<string | null>`${shipmentSourceCapture.source}->>'url'`,
-          content: sql<
-            string | null
-          >`${shipmentSourceCapture.source}->>'content'`,
-          bodyText: sql<
-            string | null
-          >`${shipmentSourceCapture.originalContent}->>'bodyText'`,
-          bodyHtml: sql<
-            string | null
-          >`${shipmentSourceCapture.originalContent}->>'bodyHtml'`,
-          extractedEvidence: shipmentSourceCapture.extractedEvidence,
-          bound,
-          events: sql<unknown>`coalesce((SELECT jsonb_agg(o.event) FROM ${shipmentObservationCapture} oc JOIN ${shipmentObservation} o ON o.id = oc."observationId" WHERE oc."captureId" = ${shipmentSourceCapture}."id" AND o."supersededById" IS NULL), '[]'::jsonb)`,
-        })
+  if (!readable.length) return histories;
+  const captures = new Map(
+    (
+      await database
+        .select(captureClaimColumns)
         .from(shipmentSourceCapture)
         .where(
-          sql`${shipmentSourceCapture.id} = ANY(${uuidArrayParam(selectedIds)})`,
+          sql`${shipmentSourceCapture.id} = ANY(${uuidArrayParam([...new Set(readable.map((hit) => hit.captureId))])})`,
         )
-    : [];
-  const selected = rows;
-  // A capture can contain an admitted package and another held package. Only
-  // current events naming this reference can date its claims; otherwise keep them conservatively.
-  const eventDay = shipmentEventDaySql(sql`event`);
-  const windows = await database.execute(
-    sql`SELECT p->>'id' AS id, p->>'reference' AS reference,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE min(${eventDay})::text END AS first,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE max(${eventDay})::text END AS last
-    FROM jsonb_array_elements(${JSON.stringify(
-      selected.flatMap((row) =>
-        scope.references.map((reference) => ({
-          id: row.id,
-          reference: trackingIdentityNumber(reference),
-          events: row.events,
-        })),
-      ),
-    )}::jsonb) p LEFT JOIN LATERAL jsonb_array_elements(p->'events') event
-    ON ${shipmentTrackingKeySql(sql`event->>'trackingNumber'`)} = p->>'reference'
-    GROUP BY p`,
-    "objects",
+    ).map((row) => [row.id, row]),
   );
-  const periods = z
-    .array(carrierHistoryWindow.extend({ reference: z.string() }))
-    .parse(windows);
-  const claims: Awaited<ReturnType<typeof assessCarrierPacket>>["explicit"] =
-    [];
-  for (const row of selected) {
-    for (const reference of scope.references) {
-      const period = periods.find(
-        (period) =>
-          period.id === row.id &&
-          period.reference === trackingIdentityNumber(reference),
-      );
-      if (
-        !row.bound &&
-        period?.first &&
-        period.last &&
-        window.first &&
-        window.last
-      ) {
-        const days = [period.first, period.last, window.first, window.last].map(
-          (day) => Date.parse(day),
-        );
-        if (
-          Math.max(...days) - Math.min(...days) >
-          SHIPMENT_IDENTITY_PERIOD_DAYS * 86400000
-        )
-          continue;
-      }
-      claims.push(
-        ...(
-          await assessCarrierPacket(
-            db,
-            {
-              trackingNumber: reference,
-              extraTrackingNumbers: [],
-            },
-            carrierCaptureEvidence({
-              source: row,
-              extractedEvidence: row.extractedEvidence,
-              originalContent: {
-                bodyText: row.bodyText,
-                bodyHtml: row.bodyHtml,
-              },
-            }),
+  // Only current events naming this reference can date an unbound claim.
+  const unbound = readable.filter((hit) => !hit.bound);
+  const pairs = requestedRows(
+    unbound.map((hit, index) => ({
+      index,
+      captureId: hit.captureId,
+      reference: trackingIdentityNumber(hit.reference),
+    })),
+    { index: "int", captureId: "uuid", reference: "text" },
+    "carrier_pair",
+  );
+  const eventDay = shipmentEventDaySql(sql`o.event`);
+  const periods = new Map(
+    unbound.length
+      ? z
+          .array(carrierHistoryWindow.extend({ index: z.number() }))
+          .parse(
+            await database.execute(
+              sql`SELECT ${pairs.col("index")} AS index, dated.first, dated.last
+              FROM ${pairs.from} CROSS JOIN LATERAL (
+                SELECT CASE WHEN bool_or(${eventDay} IS NULL) THEN NULL ELSE min(${eventDay})::text END AS first,
+                  CASE WHEN bool_or(${eventDay} IS NULL) THEN NULL ELSE max(${eventDay})::text END AS last
+                FROM ${shipmentObservationCapture} oc
+                JOIN ${shipmentObservation} o ON o.id = oc."observationId" AND o."supersededById" IS NULL
+                WHERE oc."captureId" = ${pairs.col("captureId")}
+                  AND ${shipmentTrackingKeySql(sql`o.event->>'trackingNumber'`)} = ${pairs.col("reference")}
+              ) dated`,
+              "objects",
+            ),
           )
-        ).explicit,
-      );
-    }
+          .map((period) => [unbound[period.index]!, period])
+      : [],
+  );
+  for (const hit of readable) {
+    const capture = captures.get(hit.captureId);
+    if (
+      !capture ||
+      (!hit.bound &&
+        outsideCarrierPeriod(periods.get(hit), scopes[hit.scope]!.window))
+    )
+      continue;
+    histories[hit.scope]!.claims.push(
+      ...(await captureCarrierClaims(db, capture, hit.reference, resolveName)),
+    );
   }
-  return { claims, truncated: idRows.length > 2000, window };
+  return histories;
+}
+
+/** Read existing captures and their source-event periods, including held evidence. */
+export async function loadCarrierHistory(
+  db: Database,
+  input: { references: readonly string[] } & (
+    | { shipmentId: ShipmentId }
+    | { window: CarrierScope["window"] }
+  ),
+) {
+  const shipmentId = "shipmentId" in input ? input.shipmentId : null;
+  const window =
+    "window" in input
+      ? input.window
+      : carrierHistoryWindow.parse(
+          (
+            await getDb(db).execute(
+              sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
+              "objects",
+            )
+          )[0],
+        );
+  const [history] = await loadCarrierHistories(db, [
+    { shipmentId, references: input.references, window },
+  ]);
+  return history!;
 }

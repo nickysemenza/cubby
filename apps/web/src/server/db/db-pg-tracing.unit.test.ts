@@ -7,7 +7,10 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { withCfEnv } from "~/server/cf-env";
 
 import * as tracing from "../observability/tracing";
-import { withDatabaseOperationMetrics } from "./db-observability";
+import {
+  withDatabaseOperationMetrics,
+  withDatabasePhase,
+} from "./db-observability";
 import {
   attachPoolErrorListener,
   tracePool,
@@ -724,5 +727,55 @@ describe("node-postgres tracing adapters", () => {
         connection.release();
       },
     );
+  });
+
+  it("attributes a failed slow query to its starting phase without retaining payloads", async () => {
+    const secret = "private payload";
+    let clock = 0;
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock);
+    const client = fromPartial<pg.PoolClient>({
+      query: vi
+        .fn()
+        .mockImplementationOnce(async () => {
+          clock += 20;
+          return queryResult();
+        })
+        .mockImplementationOnce(async () => {
+          clock += 310;
+          throw new Error(secret);
+        }),
+      release: vi.fn(),
+    });
+    const pool = tracePool(
+      fromPartial<pg.Pool>({
+        query: vi.fn(),
+        connect: vi.fn(async () => client),
+      }),
+      "strong",
+    );
+
+    try {
+      await withDatabaseOperationMetrics(async (metrics) => {
+        await pool.query("SELECT $1", [secret]);
+        expect(metrics.slowestQueryId).toBeUndefined();
+        await expect(
+          withDatabasePhase("shipments", () =>
+            pool.query({
+              text: `SELECT '${secret}' FROM t WHERE id = $1 FOR UPDATE`,
+              values: [secret],
+            }),
+          ),
+        ).rejects.toThrow(secret);
+        expect(metrics).toMatchObject({
+          queryCount: 2,
+          queryMaxDurationMs: 310,
+          slowestQueryId: expect.stringMatching(/^lock:row#[0-9a-f]{8}$/),
+          slowestQueryPhase: "shipments",
+        });
+        expect(JSON.stringify(metrics)).not.toContain(secret);
+      });
+    } finally {
+      now.mockRestore();
+    }
   });
 });

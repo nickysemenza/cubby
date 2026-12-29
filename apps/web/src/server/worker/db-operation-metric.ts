@@ -1,7 +1,14 @@
 import { getSourceRelease, getTelemetryDataset } from "~/server/cf-env";
 import {
+  hasActiveJobTelemetry,
+  mergeDatabasePhaseAggregate,
+  PHASE_COUNT_KEYS,
   withDatabaseOperationMetrics,
-  type DatabaseOperationMetrics,
+  withDatabasePhase,
+  type DatabasePhase,
+  type DatabasePhaseAggregate,
+  type DatabasePhaseCounts,
+  type DatabasePhaseOutcome,
 } from "~/server/db/db-observability";
 import type {
   AnalyticsEngineWriter,
@@ -17,6 +24,51 @@ const finiteNonNegative = (value: number | undefined): number =>
 /** `db_op` covers a whole invocation; `db_job` covers one queue job inside it. */
 type DbMetricIndex = "db_op" | "db_job";
 
+const dbMetricDoubles = (
+  durationMs: number,
+  metrics: DbOpMetricInput["metrics"],
+) => [
+  finiteNonNegative(Math.round(durationMs)),
+  finiteNonNegative(metrics.queryCount),
+  finiteNonNegative(Math.round(metrics.queryActiveWallMs)),
+  finiteNonNegative(Math.round(metrics.queryMaxDurationMs)),
+  finiteNonNegative(metrics.acquireCount),
+  finiteNonNegative(Math.round(metrics.acquireActiveWallMs)),
+  finiteNonNegative(Math.round(metrics.acquireMaxDurationMs)),
+  finiteNonNegative(Math.round(metrics.clientQueueActiveWallMs)),
+  finiteNonNegative(metrics.queryMaxConcurrency),
+];
+
+const writePhaseAggregate = (
+  aggregate: DatabasePhaseAggregate,
+  release: string,
+  dataset: AnalyticsEngineWriter,
+): void => {
+  try {
+    dataset.writeDataPoint({
+      indexes: ["db_phase"],
+      blobs: [
+        aggregate.scope,
+        aggregate.phase,
+        aggregate.outcome,
+        (aggregate.slowestQueryId ?? "").slice(0, 64),
+        release.slice(0, 64),
+      ],
+      doubles: [
+        ...dbMetricDoubles(aggregate.durationMs, aggregate),
+        ...PHASE_COUNT_KEYS.map((key) =>
+          finiteNonNegative(aggregate.counts[key]),
+        ),
+      ],
+    });
+  } catch {
+    // SILENT: Analytics failures must not affect the job or log writer payloads.
+    log.error("failed to write db_phase data point", {
+      phase: aggregate.phase,
+    });
+  }
+};
+
 /**
  * Synchronously write one Analytics Engine summary point without pulling the
  * full telemetry schema module into the Worker entry closure.
@@ -27,42 +79,53 @@ export function recordWorkerDbOperationMetric(
   index: DbMetricIndex = "db_op",
 ): void {
   if (!dataset) return;
+  const blobs = [
+    input.route.slice(0, 256),
+    input.workload.slice(0, 64),
+    input.status.slice(0, 32),
+    (input.operations ?? "").slice(0, 256),
+    input.release.slice(0, 64),
+  ];
+  if (input.metrics.slowestQueryId) {
+    blobs.push(
+      input.routine ? "routine" : "",
+      input.metrics.slowestQueryId.slice(0, 64),
+      input.metrics.slowestQueryPhase ?? "control",
+    );
+  } else if (input.routine) {
+    blobs.push("routine");
+  }
+  const outcomes = index === "db_job" ? input.metrics.jobOutcomes : undefined;
+  const doubles = [
+    ...dbMetricDoubles(input.durationMs, input.metrics),
+    finiteNonNegative(input.statusCode),
+    ...(outcomes
+      ? [
+          finiteNonNegative(outcomes.fieldFillWritten),
+          finiteNonNegative(outcomes.fieldFillReview),
+          finiteNonNegative(outcomes.fieldFillKept),
+          finiteNonNegative(outcomes.fieldFillSkipped),
+          finiteNonNegative(outcomes.qualityAttempted),
+          finiteNonNegative(outcomes.qualityChanged),
+        ]
+      : []),
+  ];
   try {
     dataset.writeDataPoint({
       indexes: [index],
-      blobs: [
-        input.route.slice(0, 256),
-        input.workload.slice(0, 64),
-        input.status.slice(0, 32),
-        (input.operations ?? "").slice(0, 256),
-        input.release.slice(0, 64),
-        ...(input.routine ? ["routine"] : []),
-      ],
-      doubles: [
-        finiteNonNegative(Math.round(input.durationMs)),
-        finiteNonNegative(input.metrics.queryCount),
-        finiteNonNegative(Math.round(input.metrics.queryActiveWallMs)),
-        finiteNonNegative(Math.round(input.metrics.queryMaxDurationMs)),
-        finiteNonNegative(input.metrics.acquireCount),
-        finiteNonNegative(Math.round(input.metrics.acquireActiveWallMs)),
-        finiteNonNegative(Math.round(input.metrics.acquireMaxDurationMs)),
-        finiteNonNegative(Math.round(input.metrics.clientQueueActiveWallMs)),
-        finiteNonNegative(input.metrics.queryMaxConcurrency),
-        finiteNonNegative(input.statusCode),
-      ],
+      blobs,
+      doubles,
     });
-  } catch (error) {
-    log.error(`failed to write ${index} data point`, {
-      route: input.route,
-      error,
-    });
+  } catch {
+    // SILENT: Analytics failures must not affect the job or log writer payloads.
+    log.error(`failed to write ${index} data point`, { route: input.route });
   }
 }
 
 /**
  * Run one invocation's or queue job's database work and write its Analytics
- * Engine summary point. Skips the point when the work touched no database and
- * succeeded, so pre-database rejections stay out of the dataset.
+ * Engine summary point. For `db_job`, also flushes at most one aggregated
+ * `db_phase` point per distinct phase visited during the job.
  */
 export async function withInvocationDbOperationMetric<T>(
   env: Env,
@@ -70,9 +133,12 @@ export async function withInvocationDbOperationMetric<T>(
   work: () => Promise<T>,
   index: DbMetricIndex = "db_op",
 ): Promise<T> {
+  const dataset = env.TELEMETRY;
+  if (!dataset) return work();
+
   const startedAt = performance.now();
   return withDatabaseOperationMetrics(
-    async (metrics: DatabaseOperationMetrics) => {
+    async (metrics) => {
       let status: "ok" | "error" = "ok";
       try {
         return await work();
@@ -81,26 +147,95 @@ export async function withInvocationDbOperationMetric<T>(
         throw error;
       } finally {
         if (
-          metrics.queryCount > 0 ||
-          metrics.acquireCount > 0 ||
+          metrics.queryCount ||
+          metrics.acquireCount ||
+          metrics.jobOutcomes ||
+          metrics.phaseAggregates ||
           status === "error"
         ) {
+          const release = getSourceRelease(env).commit;
           recordWorkerDbOperationMetric(
             {
               ...labels,
               status,
-              release: getSourceRelease(env).commit,
-              durationMs: Math.max(
-                0,
-                Math.round(performance.now() - startedAt),
-              ),
+              release,
+              durationMs: performance.now() - startedAt,
               metrics,
             },
-            env.TELEMETRY,
+            dataset,
             index,
           );
+          for (const aggregate of metrics.phaseAggregates?.values() ?? [])
+            writePhaseAggregate(aggregate, release, dataset);
         }
       }
     },
+    undefined,
+    { jobTelemetry: index === "db_job" },
+  );
+}
+
+type DatabasePhaseReport = {
+  outcome?: DatabasePhaseOutcome;
+  counts?: DatabasePhaseCounts;
+};
+
+const noopReport = () => undefined;
+
+/**
+ * Measure one typed discovery phase inside the enclosing `db_job` collector.
+ * Aggregates steps per distinct phase on the job collector so multi-page sweeps
+ * emit at most one `db_phase` point per phase when the job completes. Skips
+ * extra work when no telemetry dataset is active.
+ */
+export async function observeDatabasePhase<T>(
+  scope: "purchase_discovery",
+  phase: Exclude<DatabasePhase, "control">,
+  work: (report: (update: DatabasePhaseReport) => void) => Promise<T>,
+): Promise<T> {
+  if (!hasActiveJobTelemetry()) return work(noopReport);
+  const startedAt = performance.now();
+  return withDatabasePhase(phase, () =>
+    withDatabaseOperationMetrics(async (metrics) => {
+      let outcome: DatabasePhaseOutcome = "ok";
+      let counts: DatabasePhaseCounts | undefined;
+      const report = (update: DatabasePhaseReport): void => {
+        if (update.outcome) outcome = update.outcome;
+        if (!update.counts) return;
+        for (const key of PHASE_COUNT_KEYS) {
+          const value = update.counts[key];
+          if (
+            typeof value === "number" &&
+            Number.isFinite(value) &&
+            value >= 0
+          ) {
+            counts ??= {};
+            counts[key] = (counts[key] ?? 0) + Math.round(value);
+          }
+        }
+      };
+
+      try {
+        return await work(report);
+      } catch (error) {
+        outcome = "error";
+        throw error;
+      } finally {
+        if (
+          metrics.queryCount > 0 ||
+          metrics.acquireCount > 0 ||
+          metrics.clientQueueCount > 0 ||
+          outcome !== "ok" ||
+          counts
+        ) {
+          mergeDatabasePhaseAggregate(scope, phase, {
+            outcome,
+            durationMs: Math.max(0, performance.now() - startedAt),
+            metrics,
+            counts: counts ?? {},
+          });
+        }
+      }
+    }),
   );
 }

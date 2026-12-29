@@ -28,6 +28,10 @@ import { resolveImportVendor } from "~/domains/purchase-import/server/repo/impor
 import {
   findPurchaseForShopOrderViaShipment,
   purchaseOwnerMatchesPartySql,
+  readShopOrderBridgeCandidates,
+  shopOrderBridgeCandidatesChanged,
+  type ShopOrderBridgeCandidates,
+  type ShopOrderShipmentBridgeInput,
 } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import {
   purchaseForOrderAliases,
@@ -404,6 +408,7 @@ const shopOrderRelinkFields = {
 async function resolveShopOrderRelink(
   db: Database,
   order: Pick<ShopOrderRow, keyof typeof shopOrderRelinkFields>,
+  readBatch?: () => Promise<ShopOrderBridgeCandidates>,
 ) {
   const vendorId =
     order.vendorId ??
@@ -436,11 +441,11 @@ async function resolveShopOrderRelink(
       if (legacy) return { purchaseId: legacy.id, vendorId, aliases };
     }
   }
-  const purchaseId = await findPurchaseForShopOrderViaShipment(db, {
-    id: order.id,
-    ledgerPartyId,
-    vendorId,
-  });
+  const purchaseId = await findPurchaseForShopOrderViaShipment(
+    db,
+    { id: order.id, ledgerPartyId, vendorId },
+    await readBatch?.(),
+  );
   return { purchaseId, vendorId };
 }
 
@@ -507,6 +512,10 @@ export async function relinkUnlinkedShopOrder(
  * previous linkedPurchaseId was soft-deleted) against late-arriving Email,
  * Shipment, and bank/Purchase evidence in bounded pages so orders imported
  * before their email, shipment, or statement settlement converge automatically.
+ *
+ * Returns the cursor to resume after, or null when no orders remain. A page
+ * finishes at least one order before it yields to the deadline, so the cursor
+ * always advances and null never means "out of time".
  */
 export async function relinkUnlinkedShopOrdersPage(
   db: Database,
@@ -527,16 +536,62 @@ export async function relinkUnlinkedShopOrdersPage(
     .orderBy(asc(shopOrder.id))
     .limit(size);
 
+  // Read shipment evidence when the first order needs it. The writer reads
+  // current evidence under the money lock before linking any order.
+  let batch: Promise<ShopOrderBridgeCandidates> | undefined;
+  const readBatch = () => (batch ??= readShopOrderBridgeCandidates(db, page));
+  const deadlineReached = () => claim && Date.now() >= claim.deadline.getTime();
+  const cachedMisses: Array<{
+    order: ShopOrderShipmentBridgeInput;
+    after: ShopOrderId;
+  }> = [];
+
   let lastProcessedId: ShopOrderId | null = null;
+  let next = page.length === size ? page.at(-1)!.id : null;
   for (const order of page) {
-    if (claim && Date.now() >= claim.deadline.getTime()) {
-      return lastProcessedId ?? after;
+    if (lastProcessedId && deadlineReached()) {
+      next = lastProcessedId;
+      break;
     }
-    const { purchaseId } = await resolveShopOrderRelink(db, order);
-    if (purchaseId) await relinkUnlinkedShopOrder(db, order.id);
+    const hadBatch = batch !== undefined;
+    const { purchaseId, vendorId } = await resolveShopOrderRelink(
+      db,
+      order,
+      readBatch,
+    );
+    if (purchaseId) {
+      await relinkUnlinkedShopOrder(db, order.id);
+    } else if (hadBatch && lastProcessedId) {
+      cachedMisses.push({
+        order: { id: order.id, ledgerPartyId: order.ledgerPartyId, vendorId },
+        after: lastProcessedId,
+      });
+    }
     lastProcessedId = order.id;
   }
-  return page.length === size ? page.at(-1)!.id : null;
+
+  if (batch && cachedMisses.length) {
+    // Catch evidence that arrived since the first read with one more lookup.
+    const initial = await batch;
+    const refreshed = await readShopOrderBridgeCandidates(
+      db,
+      cachedMisses.map(({ order }) => order),
+    );
+    for (const { order, after } of cachedMisses) {
+      if (!shopOrderBridgeCandidatesChanged(order, initial, refreshed))
+        continue;
+      // Resume before a changed order if there is no time to recheck it.
+      // The order that started the batch already had a fresh read.
+      if (deadlineReached()) return after;
+      const purchaseId = await findPurchaseForShopOrderViaShipment(
+        db,
+        order,
+        refreshed,
+      );
+      if (purchaseId) await relinkUnlinkedShopOrder(db, order.id);
+    }
+  }
+  return next;
 }
 
 /**

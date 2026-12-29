@@ -338,10 +338,12 @@ it("recovers a consumed timer when its successor send fails", async () => {
   });
   send.mockRejectedValueOnce(new Error("Synthetic queue send error"));
   await expect(
-    withCfEnv(env, () => executeBackgroundJobV4(db, timer, 1)),
+    withCfEnv(env, () => executeBackgroundJobV4(db, timer, "catalog-retry", 1)),
   ).rejects.toThrow("Synthetic queue send error");
   send.mockClear();
-  await withCfEnv(env, () => executeBackgroundJobV4(db, timer, 2));
+  await withCfEnv(env, () =>
+    executeBackgroundJobV4(db, timer, "catalog-retry", 2),
+  );
   expect(send).toHaveBeenCalledExactlyOnceWith(
     { ...job, wakeToken: expect.any(String) },
     { delaySeconds: 900 },
@@ -362,7 +364,9 @@ it("runs a first delivery when the timer clear committed before the RPC retry", 
   await withCfEnv(env, () => executeBackgroundJobV4(db, job));
   const timer = backgroundJobMessageSchema.parse(send.mock.calls[0]?.[0]);
   runDirectProductCoverLookup.mockClear();
-  await withCfEnv(env, () => executeBackgroundJobV4(db, timer, 1));
+  await withCfEnv(env, () =>
+    executeBackgroundJobV4(db, timer, "catalog-retry", 1),
+  );
   expect(runDirectProductCoverLookup).toHaveBeenCalledExactlyOnceWith(db, {
     skipOverdueWhenIdle: false,
   });

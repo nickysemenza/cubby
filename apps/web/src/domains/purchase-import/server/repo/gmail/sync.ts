@@ -74,7 +74,7 @@ export function creditScopedPage(
   if (position.messageCount !== undefined && page.messageIds)
     position.messageCount += page.messageIds.length;
   if (position.completed) position.completedAt = now.toISOString();
-  // Re-parse so key order matches a stored read; the checkpoint compares JSON.
+  // Keep the result in the same schema order as a loaded cursor.
   return mailboxCoverage.parse(next);
 }
 

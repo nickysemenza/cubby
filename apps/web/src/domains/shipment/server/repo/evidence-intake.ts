@@ -209,7 +209,7 @@ export const shipmentPurposesDisagree = (
   second: ShipmentPurpose,
 ) => first !== "unknown" && second !== "unknown" && first !== second;
 
-const withinIdentityPeriod = (days: readonly (string | null)[]) => {
+export const withinIdentityPeriod = (days: readonly (string | null)[]) => {
   const dates = days
     .filter((day) => day !== null)
     .map((day) => Date.parse(day));
@@ -455,7 +455,7 @@ const WALL_CLOCK_FUTURE_DAYS = 2;
  * past. An `instant` is checked to the millisecond, a `local` or `date` event
  * by its day against two days past the household's today.
  */
-function assertObservedTimesPast(
+export function assertObservedTimesPast(
   input: Pick<ShipmentWriterInput, "shipments">,
   now: Date = new Date(),
 ) {
@@ -479,6 +479,12 @@ function assertObservedTimesPast(
     }
 }
 
+/** One delivery on one provider account names its captures and packages. */
+export const carrierApiSourceKey = (
+  source: Extract<ShipmentWriterInput["source"], { kind: "carrier_api" }>,
+) =>
+  `carrier_api:${source.provider}:${source.externalAccountKey}:${source.carrierCode}:${source.trackingNumber}`;
+
 /**
  * A tracking API pull is the household's own carrier evidence, not a Run's
  * write. One delivery on one provider account names its capture, and the
@@ -492,11 +498,17 @@ async function carrierApiCaptureKey(
     return constraintViolation(
       "Tracking API evidence is recorded by its provider sync, not a Run.",
     );
-  assertNotFuture("capturedAt", source.capturedAt);
+  assertCarrierApiCaptureTime(source);
   return {
-    sourceKey: `carrier_api:${source.provider}:${source.externalAccountKey}:${source.carrierCode}:${source.trackingNumber}`,
+    sourceKey: carrierApiSourceKey(source),
     checksum: await sha256Hex(source.content),
   };
+}
+
+export function assertCarrierApiCaptureTime(
+  source: Extract<ShipmentWriterInput["source"], { kind: "carrier_api" }>,
+) {
+  assertNotFuture("capturedAt", source.capturedAt);
 }
 
 type PreparedCapture = {
@@ -1213,7 +1225,7 @@ async function loadIdentityCandidates(
 }
 
 /** Select a retained revision using the same ordering for replay and admission. */
-function selectObservationRevision(input: {
+export function selectObservationRevision(input: {
   versions: readonly ObservationRow[];
   current: ObservationRow | undefined;
   fingerprint: string;
@@ -1274,7 +1286,7 @@ const eventPlace = (event: ShipmentObservationInput) =>
  * observation restate each other, first apart from carrier hints and then apart from
  * wording. Anything else stays a separate event: same-day occurrences are never guessed.
  */
-async function resolveObservationIdentities(
+export async function resolveObservationIdentities(
   supported: ReadonlySet<string>,
   observations: readonly ShipmentObservationInput[],
   history: readonly ObservationRow[],
@@ -2338,6 +2350,35 @@ async function admitAndWriteShipment(
   return { row: written, sourcePackage, carrierNotice };
 }
 
+/** Links observations to a capture that states them, widening when it was seen. */
+export async function retainObservationCaptures(
+  db: Database,
+  links: readonly { observationId: string; captureId: string }[],
+  seenAt: Date,
+) {
+  if (!links.length) return;
+  await getDb(db)
+    .insert(shipmentObservationCapture)
+    .values(
+      links.map((link) => ({
+        ...link,
+        firstSeenAt: seenAt,
+        lastSeenAt: seenAt,
+      })),
+    )
+    .onConflictDoUpdate({
+      target: [
+        shipmentObservationCapture.observationId,
+        shipmentObservationCapture.captureId,
+      ],
+      // Column-mapped values: a raw Date parameter would lose UTC against this `timestamp`.
+      set: {
+        firstSeenAt: sql`least(${shipmentObservationCapture.firstSeenAt}, excluded."firstSeenAt")`,
+        lastSeenAt: sql`greatest(${shipmentObservationCapture.lastSeenAt}, excluded."lastSeenAt")`,
+      },
+    });
+}
+
 async function writePacketObservations(
   tdb: Database,
   context: Pick<
@@ -2442,24 +2483,11 @@ async function writePacketObservations(
       refs.push(await shipmentEvidenceRef(created.id));
       state.insertedEvidence.set(row.id, refs);
     }
-    await database
-      .insert(shipmentObservationCapture)
-      .values({
-        observationId: retainedId,
-        captureId: capture.id,
-        firstSeenAt: observedAt,
-        lastSeenAt: observedAt,
-      })
-      .onConflictDoUpdate({
-        target: [
-          shipmentObservationCapture.observationId,
-          shipmentObservationCapture.captureId,
-        ],
-        set: {
-          firstSeenAt: sql`least(${shipmentObservationCapture.firstSeenAt}, ${observedAt})`,
-          lastSeenAt: sql`greatest(${shipmentObservationCapture.lastSeenAt}, ${observedAt})`,
-        },
-      });
+    await retainObservationCaptures(
+      tdb,
+      [{ observationId: retainedId, captureId: capture.id }],
+      observedAt,
+    );
     if (isRepeat) state.repeatedObservations++;
     else state.insertedObservations++;
   }

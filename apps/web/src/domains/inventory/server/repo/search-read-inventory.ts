@@ -17,6 +17,7 @@ import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
   entityExternalId as searchTableentityExternalId,
   product as searchTableproduct,
@@ -128,4 +129,26 @@ export const inventorySearch = {
       FROM "InventoryEntry" ie JOIN "Product" p ON p."id" = ie."productId" AND ${notDeleted(alias(searchTableproduct, "p"))} JOIN "Location" l ON l."id" = ie."locationId" AND ${notDeleted(alias(searchTablelocation, "l"))}
       WHERE ${notDeleted(alias(searchTableinventoryEntry, "ie"))} AND ${entitySchema.enum.inventory} IN (${types}) AND ${requested?.match({ entity: "inventory", id: sql`ie."id"` }) ?? sql`TRUE`} AND ${bounded(sql`ie."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Matches the live Product and Location inner joins in both `document` and `embedding`.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: inventoryEntry.id })
+      .from(inventoryEntry)
+      .innerJoin(
+        product,
+        and(eq(inventoryEntry.productId, product.id), notDeleted(product)),
+      )
+      .innerJoin(
+        location,
+        and(eq(inventoryEntry.locationId, location.id), notDeleted(location)),
+      )
+      .where(
+        and(
+          notDeleted(inventoryEntry),
+          sql`${inventoryEntry.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("inventory", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;

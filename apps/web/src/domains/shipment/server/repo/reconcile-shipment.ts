@@ -4,7 +4,8 @@ import {
   shipmentExtraTrackingNumbers,
   shipmentPurpose,
 } from "@cubby/schemas/shipment-fields";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
 import {
@@ -135,7 +136,14 @@ async function overlayShipmentDecisions(
     .from(decision)
     .where(eq(decision.subject, `shipment:${shipmentId}`))
     .orderBy(desc(decision.at), desc(decision.id));
+  return applyShipmentDecisions(decisions, mergedRaw);
+}
 
+/** Overlays one Shipment's Decisions, newest first, on its observed header. */
+function applyShipmentDecisions(
+  decisions: readonly (typeof decision.$inferSelect)[],
+  mergedRaw: Record<string, unknown>,
+): "rejected" | "ok" {
   const latestByChannelSlot = new Map<string, typeof decision.$inferSelect>();
   for (const row of decisions) {
     const key = `${row.channel}:${row.slot}`;
@@ -151,6 +159,153 @@ async function overlayShipmentDecisions(
     else if (chosen.kind === "set") mergedRaw[field] = chosen.value;
   }
   return "ok";
+}
+
+/** Observed header values in order; a later observation of a field wins. */
+function mergeObservedHeaders(values: readonly unknown[]) {
+  const merged: Record<string, unknown> = {};
+  for (const observed of values) {
+    const parsed = shipmentHeaderSchema.partial().safeParse(observed);
+    if (parsed.success) Object.assign(merged, parsed.data);
+  }
+  return merged;
+}
+
+/**
+ * A repeat may omit its header observation when the same package already
+ * recorded those values and appending them would leave the underlying header
+ * unchanged, even after a member releases an override.
+ */
+export async function settledShipmentHeaders(
+  db: Database,
+  candidates: readonly {
+    row: typeof shipment.$inferSelect;
+    sourceKey: string;
+    packageKey: string;
+  }[],
+): Promise<Set<string>> {
+  if (!candidates.length) return new Set();
+  const q = repositoryQueries(db);
+  const scopeKeys = candidates.map(({ row }) => `shipment:${row.id}`);
+  const initialKeys = candidates.map(
+    ({ sourceKey, packageKey }) => `${sourceKey}:${packageKey}`,
+  );
+  // Repeated polls retained the same values many times; the last of each decides.
+  const latest = q
+    .selectDistinctOn(
+      [
+        shipmentPackageObservation.scopeKey,
+        shipmentPackageObservation.sourceKey,
+        shipmentPackageObservation.packageKey,
+        shipmentPackageObservation.manual,
+        shipmentPackageObservation.values,
+      ],
+      {
+        id: shipmentPackageObservation.id,
+        scopeKey: shipmentPackageObservation.scopeKey,
+        sourceKey: shipmentPackageObservation.sourceKey,
+        packageKey: shipmentPackageObservation.packageKey,
+        manual: shipmentPackageObservation.manual,
+        values: shipmentPackageObservation.values,
+        createdAt: shipmentPackageObservation.createdAt,
+      },
+    )
+    .from(shipmentPackageObservation)
+    .where(
+      inArray(shipmentPackageObservation.scopeKey, [
+        ...scopeKeys,
+        ...initialKeys,
+      ]),
+    )
+    .orderBy(
+      shipmentPackageObservation.scopeKey,
+      shipmentPackageObservation.sourceKey,
+      shipmentPackageObservation.packageKey,
+      shipmentPackageObservation.manual,
+      shipmentPackageObservation.values,
+      desc(shipmentPackageObservation.createdAt),
+      desc(shipmentPackageObservation.id),
+    )
+    .as("latest");
+  const observations = groupBy(
+    await q
+      .select()
+      .from(latest)
+      .orderBy(asc(latest.createdAt), asc(latest.id)),
+    (row) => row.scopeKey,
+  );
+  const decisions = groupBy(
+    await q
+      .select()
+      .from(decision)
+      .where(inArray(decision.subject, scopeKeys))
+      .orderBy(desc(decision.at), desc(decision.id)),
+    (row) => row.subject,
+  );
+  return new Set(
+    candidates.flatMap(({ row, sourceKey, packageKey }) => {
+      const key = `shipment:${row.id}`;
+      const retained = observations[key] ?? [];
+      const merged = mergeObservedHeaders(
+        retained.map((observed) => observed.values),
+      );
+      const projection = {
+        purchaseId: row.purchaseId,
+        carrierId: row.carrierId,
+        trackingNumber: row.trackingNumber,
+        extraTrackingNumbers: row.extraTrackingNumbers,
+      };
+      const fields = Object.keys(projection);
+      const equivalent = [
+        ...retained,
+        ...(observations[`${sourceKey}:${packageKey}`] ?? []),
+      ].some((observed) => {
+        if (
+          observed.sourceKey !== sourceKey ||
+          observed.packageKey !== packageKey ||
+          observed.manual
+        )
+          return false;
+        const values = shipmentHeaderSchema
+          .partial()
+          .safeParse(observed.values).data;
+        return (
+          values &&
+          !computeChanges<Record<string, unknown>>(values, projection, fields)
+        );
+      });
+      if (
+        !equivalent ||
+        computeChanges<Record<string, unknown>>(
+          merged,
+          projection,
+          fields.filter((field) => field in merged),
+        )
+      )
+        return [];
+      if (applyShipmentDecisions(decisions[key] ?? [], merged) === "rejected")
+        return [];
+      const header = buildParsedShipmentHeader(merged, row);
+      if (!header.success || !header.data.name.trim()) return [];
+      const changes = computeChanges<Record<string, unknown>>(
+        row,
+        {
+          name: header.data.name,
+          purchaseId: header.data.purchaseId ?? null,
+          carrierId: header.data.carrierId ?? null,
+          trackingNumber: header.data.trackingNumber ?? null,
+          extraTrackingNumbers: header.data.extraTrackingNumbers ?? [],
+          purpose: header.data.purpose ?? "incoming",
+          orderId: header.data.orderId ?? null,
+          purchaseAssociationReviewed:
+            header.data.purchaseAssociationReviewed ?? false,
+          notes: header.data.notes ?? null,
+        },
+        [...SHIPMENT_EDITABLE_FIELDS],
+      );
+      return changes ? [] : [row.id];
+    }),
+  );
 }
 
 function buildParsedShipmentHeader(
@@ -205,13 +360,9 @@ export async function reconcileShipment(
       return { kind: "skipped", reason: "missing_name" };
     }
 
-    const mergedRaw: Record<string, unknown> = {};
-    for (const obs of observations) {
-      const parsed = shipmentHeaderSchema.partial().safeParse(obs.values);
-      if (parsed.success) {
-        Object.assign(mergedRaw, parsed.data);
-      }
-    }
+    const mergedRaw = mergeObservedHeaders(
+      observations.map((obs) => obs.values),
+    );
 
     let existing: typeof shipment.$inferSelect | undefined;
     if (options?.existingShipmentId) {

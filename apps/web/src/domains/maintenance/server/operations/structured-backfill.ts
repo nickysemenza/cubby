@@ -50,8 +50,10 @@ import {
   logAuditEntries,
 } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { createLogger } from "~/server/observability/log";
 import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
 
+const log = createLogger("structured-backfill");
 /** Product fields the backfill may fill from retained order lines. */
 const BACKFILL_FIELDS = ["brandId", "model", "color", "size"] as const;
 export const BACKFILL_HELD_FIELDS = [...BACKFILL_FIELDS, "sizeSystem"] as const;
@@ -684,12 +686,23 @@ export async function enqueueFieldFillsAfterCommit(
   productIds: readonly string[],
 ) {
   const send = async () => {
-    for (const recordId of new Set(productIds))
-      await enqueueBackgroundJob({
+    const ids = new Set(productIds);
+    let queued = 0;
+    for (const recordId of ids) {
+      const sent = await enqueueBackgroundJob({
         version: 4,
         kind: "field_fill",
         entity: "product",
         recordId,
+      });
+      if (sent) queued += 1;
+    }
+    if (queued >= 10)
+      log.info("field_fill_batch_enqueued", {
+        producer: "structured_backfill",
+        queued,
+        sources: { product: ids.size },
+        targets: { product: queued },
       });
   };
   const publish = () =>

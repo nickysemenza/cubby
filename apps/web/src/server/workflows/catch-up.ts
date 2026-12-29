@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
@@ -15,7 +15,6 @@ import { expireStaleRunsPage } from "~/domains/purchase-import/server/operations
 import { gmailOAuthConfigured } from "~/domains/purchase-import/server/repo/gmail/provider";
 import {
   hasEmailReadyForMailImport,
-  hasMailImportRunCapacity,
   importPendingEmails,
   pendingAdmissionCursor,
   retainedAdmissionCursor,
@@ -37,8 +36,8 @@ import {
   isCloudflareRuntime,
 } from "~/server/cf-env";
 import type { Database } from "~/server/db";
+import type { DatabasePhase } from "~/server/db/db-observability";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import { createLogger } from "~/server/observability/log";
@@ -46,7 +45,9 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
   hostedRunStepPurposeSchema,
+  enqueuePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
+import { observeDatabasePhase } from "~/server/worker/db-operation-metric";
 import type {
   DirectPageClaim,
   DirectPageResult,
@@ -59,127 +60,14 @@ const ORPHAN_HOSTED_RUN_LIMIT = 50;
 /** Same ten-minute cap as before, with half the idle gap between waves. */
 const MAIL_CAPACITY_BACKOFF_MS = 15_000;
 const MAX_MAIL_CAPACITY_WAITS = 40;
+/** When mail that found no free slot is looked at again without a settled Run. */
+const MAIL_CAPACITY_RETRY_SECONDS = 30 * 60;
 /** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
-const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
 /** Longest sibling chain one sweep links; the next sweep continues a longer one. */
 const MAX_SHIPMENT_LINK_WALKS = 10;
-const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
-/** Covers a write whose transaction began before a sweep and committed after. */
-const WATERMARK_OVERLAP_MS = 2 * 60_000;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
-
-const discoveryWatermarkSchema = z.object({
-  lastSweepAt: z.string(),
-  lastFullVerificationAt: z.string(),
-  /** That sweep refused or left a candidate, so the next one asks no gate. */
-  incomplete: z.boolean().default(false),
-});
-
-type DiscoveryWatermark = z.infer<typeof discoveryWatermarkSchema>;
-
-async function readDiscoveryWatermark(
-  db: Database,
-): Promise<DiscoveryWatermark | null> {
-  try {
-    const [row] = await repositoryQueries(db)
-      .select({ payload: observabilitySnapshot.payload })
-      .from(observabilitySnapshot)
-      .where(eq(observabilitySnapshot.key, DISCOVERY_WATERMARK_KEY))
-      .limit(1);
-    if (!row) return null;
-    const parsed = discoveryWatermarkSchema.safeParse(row.payload);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeDiscoveryWatermark(
-  db: Database,
-  watermark: DiscoveryWatermark,
-  now: Date,
-): Promise<void> {
-  try {
-    await repositoryQueries(db)
-      .insert(observabilitySnapshot)
-      .values({
-        key: DISCOVERY_WATERMARK_KEY,
-        version: 1,
-        payload: watermark,
-        computedAt: now,
-        dirty: false,
-      })
-      .onConflictDoUpdate({
-        target: observabilitySnapshot.key,
-        set: {
-          version: 1,
-          payload: watermark,
-          computedAt: now,
-          dirty: false,
-        },
-      });
-  } catch (error) {
-    log.warn("purchase_discovery_watermark_write_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-/**
- * Whether any table feeding a gated phase was written since `since`. A weekly
- * full verification sweep runs every phase without asking.
- *
- * No `updatedAt` is indexed, so an idle check reads each listed table whole.
- * Only phases that read about the same small tables ask. The others always
- * run: ruling out a changed Email or Run reads more pages than their work
- * does, and some of their inputs change without touching `updatedAt`.
- */
-async function hasPhaseActivitySince(
-  db: Database,
-  phase: GatedPhase,
-  since: Date,
-): Promise<boolean> {
-  const sinceIso = since.toISOString();
-  const tables: readonly string[] = (() => {
-    switch (phase) {
-      case "photo_duplicates":
-        return ["Purchase", "Product", "Expense"];
-      case "finance_duplicates":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Purchase",
-          "Expense",
-        ];
-      case "p2p_reimbursements":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Expense",
-          "LedgerTransfer",
-          "Purchase",
-        ];
-      case "refunds":
-        return [
-          "FinancialTransaction",
-          "FinancialTransactionAllocation",
-          "Purchase",
-          "Expense",
-        ];
-    }
-  })();
-
-  const checks = tables.map((table) => {
-    const quoted = sql.raw(`"${table}"`);
-    return sql`EXISTS (SELECT 1 FROM ${quoted} WHERE "updatedAt" >= ${sinceIso}::timestamptz LIMIT 1)`;
-  });
-  const res = await repositoryQueries(db).execute<{ active: boolean }>(
-    sql`SELECT (${sql.join(checks, sql` OR `)}) AS active`,
-  );
-  return Boolean(res.rows[0]?.active);
-}
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -274,7 +162,7 @@ const discoveryPhase = z.enum([
   "p2p_reimbursements",
   "refunds",
   "browser_evidence",
-]);
+] satisfies Exclude<DatabasePhase, "control">[]);
 
 /**
  * `phase` names the running pass, `after` is that pass's record cursor, and
@@ -299,10 +187,10 @@ const discoveryCursor = z.object({
   mailPassAt: z.string().nullable().default(null),
   /** Looking for stored mail used up the last page. */
   phaseFirst: z.boolean().default(false),
-  watermarkAt: z.string().nullable().default(null),
-  fullVerification: z.boolean().default(false),
-  /** A gated phase refused or left a candidate, so the next sweep retries it. */
-  incomplete: z.boolean().default(false),
+  /** Run the newest-first mail pass alone, then stop. */
+  mailOnly: z.boolean().default(false),
+  /** Mail of any age may be ready, such as after a Mail import slot freed up. */
+  mailWanted: z.boolean().default(false),
 });
 
 type DiscoveryCursor = z.infer<typeof discoveryCursor>;
@@ -325,28 +213,14 @@ const startPhase = (
   sweepStartedAt: sweep?.sweepStartedAt ?? null,
   mailPassAt: sweep?.mailPassAt ?? null,
   phaseFirst: false,
-  watermarkAt: sweep?.watermarkAt ?? null,
-  fullVerification: sweep?.fullVerification ?? false,
-  incomplete: sweep?.incomplete ?? false,
+  mailOnly: false,
+  mailWanted: sweep?.mailWanted ?? false,
 });
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  | "sweepStartedAt"
-  | "mailPassAt"
-  | "watermarkAt"
-  | "fullVerification"
-  | "incomplete"
+  "sweepStartedAt" | "mailPassAt" | "mailWanted"
 >;
-
-const gatedPhase = z.enum([
-  "photo_duplicates",
-  "finance_duplicates",
-  "p2p_reimbursements",
-  "refunds",
-]);
-
-type GatedPhase = z.infer<typeof gatedPhase>;
 
 type ConvergencePhase =
   | "shipments"
@@ -354,7 +228,10 @@ type ConvergencePhase =
   | "shop_orders"
   | "shipment_emails"
   | "photo_proposals"
-  | GatedPhase;
+  | "photo_duplicates"
+  | "finance_duplicates"
+  | "p2p_reimbursements"
+  | "refunds";
 
 type StepOutcome =
   | { kind: "continue"; next: DiscoveryCursor }
@@ -368,230 +245,248 @@ async function runConvergencePhase(
   claim: DirectPageClaim,
   pageSteps: number,
 ): Promise<StepOutcome> {
-  const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
-    shipments: "shipment_deliveries",
-    shipment_deliveries: "shop_orders",
-    shop_orders: "shipment_emails",
-    shipment_emails: "photo_proposals",
-    photo_proposals: "photo_duplicates",
-    photo_duplicates: "finance_duplicates",
-    finance_duplicates: "p2p_reimbursements",
-    p2p_reimbursements: "refunds",
-    refunds: "browser_evidence",
-  };
-  const nextPhase = nextPhaseMap[phase];
-  const gated = gatedPhase.safeParse(phase);
-  if (
-    gated.success &&
-    cursor.financeAfter === null &&
-    cursor.watermarkAt !== null
-  ) {
-    const since = new Date(
-      Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
-    );
-    if (!(await hasPhaseActivitySince(db, gated.data, since))) {
-      return {
-        kind: "continue",
-        next: startPhase(nextPhase, cursor.deferredMail, sweep),
-      };
+  return observeDatabasePhase("purchase_discovery", phase, async (report) => {
+    const nextPhaseMap: Record<ConvergencePhase, DiscoveryCursor["phase"]> = {
+      shipments: "shipment_deliveries",
+      shipment_deliveries: "shop_orders",
+      shop_orders: "shipment_emails",
+      shipment_emails: "photo_proposals",
+      photo_proposals: "photo_duplicates",
+      photo_duplicates: "finance_duplicates",
+      finance_duplicates: "p2p_reimbursements",
+      p2p_reimbursements: "refunds",
+      refunds: "browser_evidence",
+    };
+    const nextPhase = nextPhaseMap[phase];
+    if (
+      (phase === "finance_duplicates" ||
+        phase === "p2p_reimbursements" ||
+        phase === "refunds") &&
+      pageSteps > 0 &&
+      claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
+    ) {
+      report({ outcome: "deferred" });
+      return { kind: "return", next: cursor };
     }
-  }
+    report({ counts: { pages: 1 } });
+    const continueAfter = (after: string | null): StepOutcome =>
+      after
+        ? {
+            kind: "return",
+            next: { ...startPhase(phase, cursor.deferredMail, sweep), after },
+          }
+        : {
+            kind: "continue",
+            next: startPhase(nextPhase, cursor.deferredMail, sweep),
+          };
+    switch (phase) {
+      case "shipments": {
+        const page = await convergeShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+        );
+        const linked = cursor.shipmentLinked || page.linked;
+        const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
+        // A package can resolve only through a sibling linked after its turn, and
+        // a delivery must not settle on that sibling first: walk again.
+        return page.after || (linked && walks < MAX_SHIPMENT_LINK_WALKS)
+          ? {
+              kind: "return",
+              next: {
+                ...startPhase("shipments", cursor.deferredMail, sweep),
+                after: page.after,
+                shipmentLinked: page.after ? linked : false,
+                shipmentWalks: walks,
+              },
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+      case "shipment_deliveries": {
+        const after = await convergeShipmentDeliveriesPage(
+          db,
+          cursor.after ? parseEntityId("shipment", cursor.after) : null,
+        );
+        return continueAfter(after);
+      }
+      case "shop_orders": {
+        const after = await relinkUnlinkedShopOrdersPage(
+          db,
+          cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
+          claim,
+        );
+        return continueAfter(after);
+      }
+      case "shipment_emails": {
+        const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
+          db,
+          cursor.after ? parseEntityId("email", cursor.after) : null,
+        );
+        report({ counts: { candidates: page.emailIds.length } });
+        if (page.emailIds.length > 0) {
+          await reconcileEmails(db, page.emailIds);
+        }
+        return continueAfter(page.nextAfter);
+      }
+      case "photo_proposals": {
+        const after = await convergeOpenPhotoProposalsPage(
+          db,
+          cursor.after ? parseEntityId("run", cursor.after) : null,
+        );
+        return continueAfter(after);
+      }
+      case "photo_duplicates": {
+        const converged = await convergePhotoPurchaseDuplicatesPage(db);
+        const more =
+          (converged.merged > 0 || converged.questionsOpened > 0) &&
+          converged.remaining > 0;
+        report({
+          counts: {
+            candidates: converged.scanned,
+            changed: converged.merged + converged.questionsOpened,
+            skipped: converged.skippedBlocked + converged.skippedDistinct,
+          },
+        });
+        if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
+          report({ outcome: "deferred" });
+        return more
+          ? {
+              kind: "return",
+              next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+      case "finance_duplicates":
+      case "p2p_reimbursements":
+      case "refunds": {
+        const options = { claim, after: cursor.financeAfter };
+        const converged =
+          phase === "finance_duplicates"
+            ? await convergeFinanceDuplicatesPage(db, options)
+            : phase === "p2p_reimbursements"
+              ? await convergeP2pReimbursementsPage(db, options)
+              : await convergeRefundsPage(db, options);
+        report({
+          counts: {
+            changed:
+              "booked" in converged
+                ? converged.booked
+                : converged.merged + converged.questionsOpened,
+            skipped: converged.skipped,
+          },
+        });
+        if (
+          converged.skipped > 0 ||
+          ("questionsLeft" in converged && converged.questionsLeft)
+        )
+          report({ outcome: "deferred" });
+        const { next } = converged;
+        return next
+          ? {
+              kind: "return",
+              next: { ...cursor, financeAfter: next },
+            }
+          : {
+              kind: "continue",
+              next: startPhase(nextPhase, cursor.deferredMail, sweep),
+            };
+      }
+    }
+  });
+}
 
-  switch (phase) {
-    case "shipments": {
-      const page = await convergeShipmentsPage(
-        db,
-        cursor.after ? parseEntityId("shipment", cursor.after) : null,
-      );
-      const linked = cursor.shipmentLinked || page.linked;
-      const walks = cursor.shipmentWalks + (page.after ? 0 : 1);
-      // A package can resolve only through a sibling linked after its turn, and
-      // a delivery must not settle on that sibling first: walk again.
-      return page.after || (linked && walks < MAX_SHIPMENT_LINK_WALKS)
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipments", cursor.deferredMail, sweep),
-              after: page.after,
-              shipmentLinked: page.after ? linked : false,
-              shipmentWalks: walks,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shipment_deliveries": {
-      const after = await convergeShipmentDeliveriesPage(
-        db,
-        cursor.after ? parseEntityId("shipment", cursor.after) : null,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipment_deliveries", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shop_orders": {
-      const after = await relinkUnlinkedShopOrdersPage(
-        db,
-        cursor.after ? parseEntityId("shopOrder", cursor.after) : null,
-        claim,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shop_orders", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "shipment_emails": {
-      const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
-        db,
-        cursor.after ? parseEntityId("email", cursor.after) : null,
-        { trackingRefsOnly: !sweep.fullVerification },
-      );
-      if (page.emailIds.length > 0) {
-        await reconcileEmails(db, page.emailIds);
-      }
-      const after = page.nextAfter;
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("shipment_emails", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "photo_proposals": {
-      const after = await convergeOpenPhotoProposalsPage(
-        db,
-        cursor.after ? parseEntityId("run", cursor.after) : null,
-      );
-      return after
-        ? {
-            kind: "return",
-            next: {
-              ...startPhase("photo_proposals", cursor.deferredMail, sweep),
-              after,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "photo_duplicates": {
-      const converged = await convergePhotoPurchaseDuplicatesPage(db);
-      const more =
-        (converged.merged > 0 || converged.questionsOpened > 0) &&
-        converged.remaining > 0;
-      if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
-        sweep.incomplete = true;
-      return more
-        ? {
-            kind: "return",
-            next: startPhase("photo_duplicates", cursor.deferredMail, sweep),
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
-    case "finance_duplicates":
-    case "p2p_reimbursements":
-    case "refunds": {
-      if (
-        pageSteps > 0 &&
-        claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
-      ) {
-        return {
-          kind: "return",
-          next: cursor,
-        };
-      }
-      const options = { claim, after: cursor.financeAfter };
-      const converged =
-        phase === "finance_duplicates"
-          ? await convergeFinanceDuplicatesPage(db, options)
-          : phase === "p2p_reimbursements"
-            ? await convergeP2pReimbursementsPage(db, options)
-            : await convergeRefundsPage(db, options);
-      if (
-        converged.skipped > 0 ||
-        ("questionsLeft" in converged && converged.questionsLeft)
-      )
-        sweep.incomplete = true;
-      const { next } = converged;
-      return next
-        ? {
-            kind: "return",
-            next: {
-              ...cursor,
-              financeAfter: next,
-              incomplete: sweep.incomplete,
-            },
-          }
-        : {
-            kind: "continue",
-            next: startPhase(nextPhase, cursor.deferredMail, sweep),
-          };
-    }
+/**
+ * Ask again once Mail import slots may have freed. The page fails, and so runs
+ * again, when the queue does not take it: nothing else records what is owed.
+ */
+async function retryWhenSlotsFree(wake: "mail" | "repair"): Promise<void> {
+  const queued = await enqueuePurchaseDiscovery(wake, {
+    delaySeconds: MAIL_CAPACITY_RETRY_SECONDS,
+  });
+  if (!queued)
+    throw new Error("Could not queue the Mail import capacity retry.");
+}
+
+/**
+ * One page of a fresh mail wake: the newest-first pass alone, waiting a while
+ * for a free Mail import slot. Every other phase is left to a full sweep.
+ */
+async function admitFreshMail(
+  db: Database,
+  cursor: DiscoveryCursor,
+  claim: DirectPageClaim,
+): Promise<
+  Pick<DirectPageResult, "availableAt"> & {
+    next: DiscoveryCursor | null;
+    errors: readonly unknown[];
   }
+> {
+  const mail = await observeDatabasePhase(
+    "purchase_discovery",
+    "pending_emails",
+    async (report) => {
+      if (!gmailOAuthConfigured() || !(await hasEmailReadyForMailImport(db))) {
+        report({ outcome: "skipped" });
+        return null;
+      }
+      report({
+        counts: { pages: 1, retries: cursor.capacityWaits > 0 ? 1 : 0 },
+      });
+      const mail = await importPendingEmails(db, {
+        pending: cursor.pending,
+        newestOnly: true,
+        claim,
+      });
+      if (mail.errors.length) report({ outcome: "error" });
+      else if (!mail.pending.done)
+        report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
+      return mail;
+    },
+  );
+  if (!mail) return { next: null, errors: [] };
+  const { errors, pending } = mail;
+  if (pending.done) return { next: null, errors };
+  if (!mail.capacityReached)
+    return { next: { ...cursor, pending, capacityWaits: 0 }, errors };
+  if (cursor.capacityWaits >= MAX_MAIL_CAPACITY_WAITS) {
+    await retryWhenSlotsFree("mail");
+    return { next: null, errors };
+  }
+  return {
+    next: { ...cursor, pending, capacityWaits: cursor.capacityWaits + 1 },
+    availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+    errors,
+  };
 }
 
 /**
  * Mail import admission first (newest `pending` Emails, then the unsettled
- * recheck sweep), then the domain convergence passes. Each pass advances over
- * its records even when a page is ineligible. The domain convergence passes
- * run without Gmail; only mail import needs it.
+ * recheck sweep), then every domain convergence pass. Each pass advances
+ * over its records even when a page is ineligible. The domain convergence
+ * passes run without Gmail; only mail import needs it.
  */
 export async function discoverPurchases(
   db: Database,
   raw: PageJson | null,
   claim: DirectPageClaim,
-): Promise<DirectPageResult> {
-  let cursor = discoveryCursor.parse(raw ?? {});
-  if (raw === null && cursor.sweepStartedAt === null) {
-    const now = new Date();
-    const existing = await readDiscoveryWatermark(db);
-    const fullVerification =
-      !existing ||
-      now.getTime() - Date.parse(existing.lastFullVerificationAt) >=
-        FULL_VERIFICATION_INTERVAL_MS;
-    cursor = {
-      ...cursor,
-      sweepStartedAt: now.toISOString(),
-      watermarkAt:
-        fullVerification || existing.incomplete ? null : existing.lastSweepAt,
-      fullVerification,
-    };
+): Promise<
+  DirectPageResult & {
+    /** The walk is over, but ready mail still waits for its own pass. */
+    mailWaits?: boolean;
   }
+> {
+  let cursor = discoveryCursor.parse(raw ?? {});
+  if (raw === null)
+    cursor = { ...cursor, sweepStartedAt: new Date().toISOString() };
   const sweep: SweepMetadata = {
     sweepStartedAt: cursor.sweepStartedAt,
     mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
-    watermarkAt: cursor.watermarkAt,
-    fullVerification: cursor.fullVerification,
-    incomplete: cursor.incomplete,
+    mailWanted: cursor.mailWanted,
   };
   const errors: unknown[] = [];
   const page = (
@@ -610,29 +505,157 @@ export async function discoverPurchases(
         }
       : {}),
   });
-  // The wake an Email sends while this chain runs is dropped, so each page
-  // admits what was stored since the last newest-first pass. Mail deferred for
-  // an order a live Run holds waits for the next sweep once the overlap ends.
-  const admitStoredMail = async () => {
-    if (!sweep.mailPassAt || !gmailOAuthConfigured()) return;
-    const since = Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS;
-    try {
-      if (!(await hasEmailReadyForMailImport(db, new Date(since)))) return;
-      const startedAt = new Date().toISOString();
-      const mail = await importPendingEmails(db, { newestOnly: true, claim });
-      errors.push(...mail.errors);
-      // Without a free slot or enough time, a later page tries again.
-      if (mail.pending.done) sweep.mailPassAt = startedAt;
-    } catch (error) {
-      // An extra pass never ends the sweep.
-      errors.push(error);
+  if (cursor.mailOnly) {
+    const mail = await admitFreshMail(db, cursor, claim);
+    errors.push(...mail.errors);
+    return page(mail.next, mail.availableAt ?? undefined);
+  }
+  // Each page admits what was stored since the last newest-first pass, so
+  // fresh mail never waits for the walk to end. A wake asks about older mail
+  // too. Mail deferred for an order a live Run holds waits for the wake that
+  // Run's end sends.
+  const admitStoredMail = () =>
+    observeDatabasePhase(
+      "purchase_discovery",
+      "admit_stored_mail",
+      async (report) => {
+        if (!gmailOAuthConfigured()) {
+          sweep.mailWanted = false;
+          report({ outcome: "skipped" });
+          return;
+        }
+        if (!sweep.mailWanted && !sweep.mailPassAt) return;
+        const since =
+          sweep.mailWanted || !sweep.mailPassAt
+            ? undefined
+            : new Date(Date.parse(sweep.mailPassAt) - STORED_MAIL_OVERLAP_MS);
+        try {
+          if (!(await hasEmailReadyForMailImport(db, since))) {
+            sweep.mailWanted = false;
+            report({ outcome: "skipped" });
+            return;
+          }
+          const startedAt = new Date().toISOString();
+          report({ counts: { pages: 1 } });
+          const mail = await importPendingEmails(db, {
+            newestOnly: true,
+            claim,
+          });
+          errors.push(...mail.errors);
+          if (mail.errors.length) report({ outcome: "error" });
+          else if (!mail.pending.done)
+            report({ outcome: mail.capacityReached ? "waiting" : "deferred" });
+          // Without a free slot or enough time, a later page tries again.
+          sweep.mailWanted = !mail.pending.done;
+          if (mail.pending.done) sweep.mailPassAt = startedAt;
+          return mail;
+        } catch (error) {
+          // An extra pass never ends the sweep.
+          errors.push(error);
+          report({ outcome: "error" });
+        }
+      },
+    );
+  const waitForMailCapacity = (
+    next: DiscoveryCursor,
+    waits: number,
+  ): StepOutcome => {
+    if (waits < MAX_MAIL_CAPACITY_WAITS)
+      return {
+        kind: "return",
+        next: { ...next, capacityWaits: waits + 1 },
+        availableAt: new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
+      };
+    log.info("Mail import capacity stayed full; continuing convergence", {
+      waits,
+    });
+    return { kind: "continue", next: startPhase("shipments", true, sweep) };
+  };
+  const admitSweepMail = async (
+    position: DiscoveryCursor,
+  ): Promise<StepOutcome> => {
+    // A joined wake may point to mail ahead of the pending keyset. Serve it
+    // before using that checkpoint, even on a phase-first continuation.
+    if (
+      position.phase === "pending_emails" &&
+      position.pending?.afterId &&
+      sweep.mailWanted
+    ) {
+      const fresh = await admitStoredMail();
+      position = {
+        ...position,
+        mailWanted: sweep.mailWanted,
+        mailPassAt: sweep.mailPassAt,
+      };
+      if (fresh?.capacityReached)
+        return waitForMailCapacity(position, position.capacityWaits);
+      if (
+        (fresh && !fresh.pending.done) ||
+        Date.now() >= claim.deadline.getTime()
+      )
+        return { kind: "return", next: position };
     }
+    const mail = await observeDatabasePhase(
+      "purchase_discovery",
+      position.phase,
+      async (report) => {
+        if (!gmailOAuthConfigured()) {
+          report({ outcome: "skipped" });
+          return null;
+        }
+        report({
+          counts: {
+            pages: 1,
+            retries: position.capacityWaits > 0 || position.retained ? 1 : 0,
+          },
+        });
+        // A page draining pending mail can also start the retained scan.
+        // Keep the combined repository call under its entry phase.
+        const mail = await importPendingEmails(db, {
+          pending: position.pending,
+          after: position.emailAfter,
+          resume: position.retained,
+          learnSenders: true,
+          claim,
+        });
+        if (mail.errors.length) report({ outcome: "error" });
+        else if (mail.capacityReached) report({ outcome: "waiting" });
+        else if (mail.resume || !mail.pending.done)
+          report({ outcome: "deferred" });
+        return mail;
+      },
+    );
+    if (!mail) {
+      log.info("Gmail discovery skipped: Google OAuth is not configured");
+      return { kind: "continue", next: startPhase("shipments", false, sweep) };
+    }
+    errors.push(...mail.errors);
+    const next: DiscoveryCursor = {
+      ...startPhase(
+        mail.pending.done ? "unsettled_emails" : "pending_emails",
+        false,
+        sweep,
+      ),
+      pending: mail.pending,
+      emailAfter: mail.after,
+      retained: mail.resume,
+    };
+    if (mail.capacityReached)
+      return waitForMailCapacity(next, position.capacityWaits);
+    if (mail.after || mail.resume || !mail.pending.done)
+      return { kind: "return", next };
+    return { kind: "continue", next: startPhase("shipments", false, sweep) };
   };
   let pageSteps = 0;
   for (;;) {
+    await claim.renew();
     if (cursor.phase !== "pending_emails" && !cursor.phaseFirst) {
       await admitStoredMail();
-      cursor = { ...cursor, mailPassAt: sweep.mailPassAt };
+      cursor = {
+        ...cursor,
+        mailPassAt: sweep.mailPassAt,
+        mailWanted: sweep.mailWanted,
+      };
       if (Date.now() >= claim.deadline.getTime())
         return page({ ...cursor, phaseFirst: true });
     }
@@ -640,44 +663,10 @@ export async function discoverPurchases(
     switch (cursor.phase) {
       case "pending_emails":
       case "unsettled_emails": {
-        if (!gmailOAuthConfigured()) {
-          log.info("Gmail discovery skipped: Google OAuth is not configured");
-          cursor = startPhase("shipments", false, sweep);
-          break;
-        }
-        const mail = await importPendingEmails(db, {
-          pending: cursor.pending,
-          after: cursor.emailAfter,
-          resume: cursor.retained,
-          learnSenders: true,
-          claim,
-        });
-        errors.push(...mail.errors);
-        const mailCursor: DiscoveryCursor = {
-          ...startPhase(
-            mail.pending.done ? "unsettled_emails" : "pending_emails",
-            false,
-            sweep,
-          ),
-          pending: mail.pending,
-          emailAfter: mail.after,
-          retained: mail.resume,
-        };
-        if (mail.capacityReached) {
-          if (cursor.capacityWaits < MAX_MAIL_CAPACITY_WAITS)
-            return page(
-              { ...mailCursor, capacityWaits: cursor.capacityWaits + 1 },
-              new Date(Date.now() + MAIL_CAPACITY_BACKOFF_MS),
-            );
-          log.info("Mail import capacity stayed full; continuing convergence", {
-            waits: cursor.capacityWaits,
-          });
-          cursor = startPhase("shipments", true, sweep);
-          break;
-        }
-        if (mail.after || mail.resume || !mail.pending.done)
-          return page(mailCursor);
-        cursor = startPhase("shipments", false, sweep);
+        const outcome = await admitSweepMail(cursor);
+        if (outcome.kind === "return")
+          return page(outcome.next, outcome.availableAt);
+        cursor = outcome.next;
         break;
       }
       case "shipments":
@@ -704,34 +693,25 @@ export async function discoverPurchases(
         break;
       }
       case "browser_evidence": {
-        await expireBrowserEvidenceApprovals(db);
-        if (
-          cursor.deferredMail &&
-          gmailOAuthConfigured() &&
-          (await hasEmailReadyForMailImport(db)) &&
-          (await hasMailImportRunCapacity(db))
-        )
-          return page(startPhase("pending_emails", false, sweep));
-        if (cursor.sweepStartedAt) {
-          const now = new Date();
-          const prev = await readDiscoveryWatermark(db);
-          await writeDiscoveryWatermark(
-            db,
-            {
-              lastSweepAt: cursor.incomplete
-                ? (prev?.lastSweepAt ?? new Date(0).toISOString())
-                : cursor.sweepStartedAt,
-              lastFullVerificationAt: cursor.fullVerification
-                ? cursor.sweepStartedAt
-                : (prev?.lastFullVerificationAt ?? cursor.sweepStartedAt),
-              incomplete: cursor.incomplete,
-            },
-            now,
-          );
-        }
-        // Last, so only the slot's release can still drop a wake.
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "browser_evidence",
+          async (report) => {
+            report({ counts: { pages: 1 } });
+            await expireBrowserEvidenceApprovals(db);
+          },
+        );
+        // The recheck stopped for want of a slot. It also covers mail tried
+        // before, which no fresh mail wake looks at.
+        if (cursor.deferredMail && gmailOAuthConfigured())
+          await retryWhenSlotsFree("repair");
+        // Mail stored after this look sends its own wake, which the gate keeps.
+        sweep.mailWanted ||= cursor.deferredMail;
         await admitStoredMail();
-        return page(null);
+        return {
+          ...page(null),
+          ...(sweep.mailWanted ? { mailWaits: true } : {}),
+        };
       }
       default: {
         const unreachable: never = cursor.phase;

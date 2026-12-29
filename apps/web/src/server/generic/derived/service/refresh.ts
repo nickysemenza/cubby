@@ -137,6 +137,12 @@ async function refreshDeclaration(
       sourceRevision?.broadBaseline,
       { mode: options.fenceMode },
     );
+    if (revisionFence.staleAtCapture) {
+      // The publication this skips would still have proved and renewed the lease.
+      await fence?.(db);
+      fenced = true;
+      break;
+    }
     if (isDerivedSink(compute)) {
       const prepared = await compute.prepare(db, chunk);
       let published: boolean;
@@ -351,6 +357,8 @@ export async function refreshDerivedForWrite(
   writes: readonly DerivedWrite[],
   options: {
     fence?: PublishFence;
+    /** Report each fenced declaration before later refresh work can fail. */
+    onFenced?: (target: string, tables: readonly string[]) => void;
     reconcilers?: DerivedReconcilers;
     capturedRows?: readonly CapturedSourceRow[];
     broadBaseline?: ReadonlyMap<string, string>;
@@ -398,6 +406,7 @@ export async function refreshDerivedForWrite(
     if (result.fenced) {
       outcome.fenced.push(declaration.target);
       for (const table of result.contributingTables) fencedTablesSet.add(table);
+      options.onFenced?.(declaration.target, result.contributingTables);
       log.info(
         "skipped stale derived publication after source revision advanced",
         {

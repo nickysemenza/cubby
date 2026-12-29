@@ -13,6 +13,10 @@ import { z } from "zod";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  hasActiveJobTelemetry,
+  recordDatabaseJobOutcomes,
+} from "~/server/db/db-observability";
 import { readColumns } from "~/server/db/derived-capture";
 import {
   entityStoredDerivedDeclarations,
@@ -30,6 +34,7 @@ import { textArrayParam } from "~/server/db/helpers/array-param";
 import {
   boundTransaction,
   isTransaction,
+  parentTransactionDatabase,
   unwrapDb,
 } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -676,6 +681,17 @@ const publishedPage = (
   UNION ALL
   SELECT id, ${removed.snapshot}::pg_snapshot, ${receiptOutcomeSql("removed")} FROM unnest(${uuidArrayParam(removed.ids)}) AS gone(id)`;
 
+function recordQualityPublicationAfterCommit(
+  db: ReaderDb,
+  ids: readonly string[],
+  changed: number,
+) {
+  const qualityAttempted = new Set(ids).size;
+  return repositoryAfterCommit(db, async () => {
+    recordDatabaseJobOutcomes({ qualityAttempted, qualityChanged: changed });
+  });
+}
+
 /** Publish changed check states, and remove absent/tombstoned outputs from the same page. */
 export async function publishQualitySnapshots(
   db: ReaderDb,
@@ -712,6 +728,9 @@ export async function publishQualitySnapshots(
     : [];
   const superseded = new Set(newer.map(({ id }) => id));
   const { table } = storedEntryFor(kind);
+  // Only a managed transaction can enroll these counts at the outer commit.
+  const measurePublication =
+    hasActiveJobTelemetry() && parentTransactionDatabase(db) !== undefined;
   const covered = ids.filter((id) => !superseded.has(id));
   if (!covered.length) {
     if (newer.some(({ owed }) => owed))
@@ -724,6 +743,8 @@ export async function publishQualitySnapshots(
       kind,
       newer.map(({ id }) => id),
     );
+    if (measurePublication)
+      await recordQualityPublicationAfterCommit(db, ids, 0);
     return [];
   }
   // A batch can prepare before a session writes its research outcome.
@@ -833,6 +854,8 @@ export async function publishQualitySnapshots(
       invalidateQualityOverview,
       "observability.quality",
     );
+  if (measurePublication)
+    await recordQualityPublicationAfterCommit(db, ids, changed.length);
   return changed;
 }
 

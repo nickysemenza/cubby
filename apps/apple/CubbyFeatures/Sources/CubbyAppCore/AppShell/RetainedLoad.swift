@@ -21,7 +21,7 @@ package final class RetainedLoad<Value> {
     package private(set) var refreshError: String?
 
     private let context: String
-    private var generation = 0
+    @ObservationIgnored package private(set) var generation = 0
     private var request: Task<Bool, Never>?
 
     /// `context` names the read in diagnostics.

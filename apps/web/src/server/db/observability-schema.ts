@@ -123,8 +123,7 @@ export const messageIntakeReceipt = pgTable(
 
 /**
  * Durable Postgres snapshot store for heavy observability overviews (`sources`,
- * `quality`, `dashboard-counts`) and operational watermarks
- * (`purchase-discovery-watermark`). Served in O(1) (<200ms) for both UI and
+ * `quality`, `dashboard-counts`). Served in O(1) (<200ms) for both UI and
  * MCP with `computedAt` + explicit refresh; background refresh respects quiet
  * hours.
  */

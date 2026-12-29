@@ -32,6 +32,7 @@ import {
   withErrorReporting,
 } from "~/server/errors/report-error";
 import { withUnhandledErrorBody } from "~/server/errors/unhandled-error-body";
+import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
 import {
   isMaintenanceMode,
   maintenanceResponse,
@@ -39,6 +40,7 @@ import {
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
 import { testDurationOverrideMs } from "~/server/lib/test-duration-override";
+import { withHttpRequestTrace } from "~/server/observability/http-request";
 import {
   memoryCheckpoint,
   withWorkerInvocation,
@@ -108,6 +110,16 @@ const getOperationObservability = moduleLoader(
   "cf.importOperationObservability",
   () => import("~/lib/operation-observability"),
 );
+const publicDiscoveryRoutes = new Map([
+  [
+    "/.well-known/apple-app-site-association",
+    () => import("~/server/http/routes/well-known/apple-app-site-association"),
+  ],
+  [
+    "/.well-known/oauth-protected-resource",
+    () => import("~/server/http/routes/well-known/oauth-protected-resource"),
+  ],
+]);
 
 // Per-request holder for the console.error-intercepted error, scoped via
 // AsyncLocalStorage — mirrors withRequestDb's per-request pool store in
@@ -150,6 +162,32 @@ type HttpContext = {
   readonly exports?: object;
 };
 
+export function dispatchPublicDiscovery(request: Request, url: URL) {
+  // Keep normalization, other methods, and native-client refusals in Start.
+  // These exact GETs have no route middleware. The global CSRF and private
+  // cache middleware apply only to server functions.
+  if (request.method !== "GET") return;
+  const load = publicDiscoveryRoutes.get(url.pathname);
+  if (!load || appleClientUpdateRequired(request.headers)) return;
+
+  return (async () => {
+    try {
+      request.signal.throwIfAborted();
+      const result = await withHttpRequestTrace(request, "router", async () => {
+        const { handlers } = await load();
+        request.signal.throwIfAborted();
+        const response = await handlers.GET({ request, params: {} });
+        return { response };
+      });
+      return result.response;
+    } catch (error) {
+      // Use the same error response and reporting path as a Start route failure.
+      const { handleStartError } = await import("@tanstack/react-start/server");
+      return handleStartError(error);
+    }
+  })();
+}
+
 async function invokeApplication(
   request: Request,
   url: URL,
@@ -162,6 +200,8 @@ async function invokeApplication(
     const module = await getBrowserOperation();
     return module.handleBrowserOperationDispatch(request);
   }
+  const discovery = dispatchPublicDiscovery(request, url);
+  if (discovery) return discovery;
   const module = await getHandler();
   return module.default.fetch(request);
 }

@@ -375,7 +375,7 @@ describe("Analytics Engine telemetry", () => {
     ).not.toThrow();
   });
 
-  it("writes db_op operational/Hyperdrive metrics synchronously", () => {
+  it("writes db_op operational/Hyperdrive metrics and preserves the optional blob slots", () => {
     const writeDataPoint = vi.fn();
 
     recordDbOperationMetric(
@@ -386,11 +386,13 @@ describe("Analytics Engine telemetry", () => {
         statusCode: 200,
         operations: "product.list",
         release: "abc1234",
-        durationMs: 73.6,
+        durationMs: 373.6,
         metrics: {
           queryCount: 5,
-          queryActiveWallMs: 31.2,
-          queryMaxDurationMs: 14.8,
+          queryActiveWallMs: 331.2,
+          queryMaxDurationMs: 300.8,
+          slowestQueryId: "SELECT",
+          slowestQueryPhase: "control",
           acquireCount: 2,
           acquireActiveWallMs: 6.4,
           acquireMaxDurationMs: 4.1,
@@ -409,8 +411,11 @@ describe("Analytics Engine telemetry", () => {
         "200",
         "product.list",
         "abc1234",
+        "",
+        "SELECT",
+        "control",
       ],
-      doubles: [74, 5, 31, 15, 2, 6, 4, 2, 3, 200],
+      doubles: [374, 5, 331, 301, 2, 6, 4, 2, 3, 200],
     });
   });
 

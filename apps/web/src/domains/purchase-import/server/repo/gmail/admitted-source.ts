@@ -146,6 +146,8 @@ export async function publishGmailEvidence<T>(
     /** Extraction-preview publication is auxiliary evidence, not message handling. */
     recordHandlingReceipt?: boolean;
     observationId?: string | null;
+    /** The newly fetched original when publishing acquired evidence. */
+    acquiredOriginalChecksum?: string;
     /** Refill the exact body behind the same retained pointer without republishing classification. */
     restoreOriginalChecksum?: string;
     removed?: boolean;
@@ -287,6 +289,19 @@ export async function publishGmailEvidence<T>(
         )))
     )
       return decline("frozen", current ?? null);
+    // An import's roster resolves through this pointer even after the Run
+    // ends. Its immutable Email checksum cannot follow a changed original.
+    if (
+      input.acquiredOriginalChecksum !== undefined &&
+      current?.runId &&
+      current.orderMailId &&
+      current.checksum !== input.acquiredOriginalChecksum &&
+      (await deferClassificationRefresh(txDb, "classification_only", current))
+    ) {
+      if (requester?.purpose === "mail_discovery")
+        return decline("changed", current);
+      throw new Error("Email candidate original source changed");
+    }
     const lockedRunIds = new Set(
       lockedRuns
         .filter((row) => row.ledgerPartyId === partyId)

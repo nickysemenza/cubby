@@ -6,6 +6,7 @@ import { alias } from "drizzle-orm/pg-core";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { uuidArrayParam } from "~/server/db/helpers/query";
 import { image as searchTableimage } from "~/server/db/schema";
 import { aiAnalysis, image } from "~/server/db/schema";
 import { storedKeywords } from "~/server/generic/search/repo/search-read-port";
@@ -57,4 +58,19 @@ export const imageSearch = {
         ARRAY[]::text[] AS aliases, ${storedKeywords("image", "i")} AS keywords
       FROM "Image" i WHERE ${notDeleted(alias(searchTableimage, "i"))} AND ${entitySchema.enum.image} IN (${types}) AND ${requested?.match({ entity: "image", id: sql`i."id"` }) ?? sql`TRUE`} AND ${bounded(sql`i."createdAt"`)}`,
   embedding: loadEmbeddingText,
+  // Embedding only left-joins optional PDF markdown, so soft deletion alone
+  // decides existence without reading `AiAnalysis.result`.
+  liveIds: async (db, ids) => {
+    if (ids.length === 0) return [];
+    const rows = await unwrapDb(db)
+      .select({ id: image.id })
+      .from(image)
+      .where(
+        and(
+          notDeleted(image),
+          sql`${image.id} = ANY(${uuidArrayParam(ids.map((id) => parseEntityId("image", id)))})`,
+        ),
+      );
+    return rows.map((row) => row.id);
+  },
 } satisfies SearchReadPort;

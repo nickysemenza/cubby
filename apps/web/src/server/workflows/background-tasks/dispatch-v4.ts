@@ -8,6 +8,10 @@ import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
 import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
+  hasActiveJobTelemetry,
+  recordDatabaseJobOutcomes,
+} from "~/server/db/db-observability";
+import {
   databaseForTransaction,
   withTransaction,
 } from "~/server/db/helpers/core";
@@ -15,23 +19,33 @@ import { withWorkContext } from "~/server/errors/work-errors";
 import type { DerivedWrite } from "~/server/generic/derived/repo/write-targets";
 import {
   acquireCronGateSlot,
+  claimCronGateSweep,
   getCronGateStub,
   recordCronJobOutcome,
   readCronGateSetting,
   releaseCronGateSlot,
   writeCronGateSetting,
+  pauseCronGateSweep,
+  renewCronGateSweep,
+  settleCronGateSweep,
 } from "~/server/machinery/cron-gate/client";
-import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
+import type {
+  CronGateJobKey,
+  SweepClaimInput,
+  SweepClaimResult,
+} from "~/server/machinery/cron-gate/rpc";
 import {
   recordDerivedDrainMetric,
   recordPassPageMetric,
 } from "~/server/observability/analytics-engine";
 import { createLogger } from "~/server/observability/log";
 import {
+  discoveryChainCursor,
   enqueueBackgroundJob,
   MAX_QUEUE_DELAY_SECONDS,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
+import { observeDatabasePhase } from "~/server/worker/db-operation-metric";
 import type {
   DirectPageClaim,
   DirectPageResult,
@@ -39,6 +53,9 @@ import type {
 } from "~/server/workflows/background-tasks/direct-page";
 
 const log = createLogger("background-v4");
+
+/** The message's work is running elsewhere; deliver it again after a wait. */
+export type BackgroundJobDeferral = { retryInSeconds: number };
 
 /**
  * Each job family loads when a message of its kind arrives. A queue isolate
@@ -359,6 +376,13 @@ const SWEEP_SLOT_HOLDER_ID = "singleton";
 const SWEEP_SLOT_LEASE_TOKEN = "sweep-chain";
 /** A sweep page stops publishing well before its slot lapses: `SWEEP_PAGE_MAX_MS`. */
 export const SWEEP_SLOT_LEASE_MS = 60_000;
+const DISCOVERY_POOL = "purchase_discovery";
+/** How often a running discovery step renews its `SWEEP_SLOT_LEASE_MS` lease. */
+const DISCOVERY_HEARTBEAT_MS = 20_000;
+/** A step still running after this stops renewing, so a hung one frees the chain. */
+const DISCOVERY_MAX_RENEWAL_MS = 10 * 60_000;
+/** How long a sent continuation, or a failed step's retry, keeps its claim. */
+const DISCOVERY_HANDOFF_LEASE_MS = 5 * 60_000;
 /**
  * Wall-time budget for looping pages inside one queue message. Kept strictly
  * <= 20% of `SWEEP_SLOT_LEASE_MS` (60s) so one message never risks outliving
@@ -509,7 +533,6 @@ type SingletonSweepPool =
 
 type ActiveSweepPool =
   | SingletonSweepPool
-  | "purchase_discovery"
   | "retention"
   | `derived_target:${string}`;
 
@@ -586,6 +609,67 @@ function cursorsEqual(left: PageJson | null, right: PageJson | null): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+/** Loop pages until the walk ends, a page waits, or this message's budget is spent. */
+async function runSweepPages(
+  cursor: PageJson | null,
+  claim: DirectPageClaim,
+  runPage: (
+    cursor: PageJson | null,
+    claim: DirectPageClaim,
+  ) => Promise<DirectPageResult>,
+  options: {
+    respectQuietHours?: boolean;
+    budgetMs?: number;
+    maxPages?: number;
+    passName: string;
+  },
+): Promise<{
+  last: DirectPageResult;
+  /** Where a continuation message goes on; null once the walk is done. */
+  next: { cursor: PageJson | null; delaySeconds: number } | null;
+}> {
+  const loopStartedAt = Date.now();
+  const budgetMs = options.budgetMs ?? SWEEP_MULTI_PAGE_BUDGET_MS;
+  const maxPages = options.maxPages ?? SWEEP_MULTI_PAGE_MAX_PAGES;
+  let currentCursor = cursor;
+  let pagesRun = 0;
+  while (true) {
+    const pageCursor = currentCursor;
+    const res = await timedPage(
+      options.passName,
+      () => runPage(pageCursor, claim),
+      (page) => (page.availableAt ? "waiting" : "ok"),
+    );
+    if (res.itemError)
+      log.warn("sweep page skipped items", {
+        pass: options.passName,
+        error: res.itemError,
+      });
+    if (res.publish) await claim.fenced(res.publish);
+    pagesRun += 1;
+
+    if (res.done) return { last: res, next: null };
+
+    const nextCursor = res.cursor ?? null;
+    currentCursor = nextCursor;
+    if (
+      res.availableAt ||
+      (options.respectQuietHours === true && quietHoursEnd() !== null) ||
+      Date.now() - loopStartedAt >= budgetMs ||
+      pagesRun >= maxPages ||
+      cursorsEqual(pageCursor, nextCursor)
+    ) {
+      const delaySeconds = res.availableAt
+        ? Math.max(
+            0,
+            Math.ceil((res.availableAt.getTime() - Date.now()) / 1000),
+          )
+        : 0;
+      return { last: res, next: { cursor: nextCursor, delaySeconds } };
+    }
+  }
+}
+
 /**
  * Coalesces concurrent fresh sweep kickoffs onto one active chain per pool via
  * `CronGateDO` so rapid entity writes cannot fan out parallel full-table sweeps
@@ -641,81 +725,35 @@ async function runSingletonSweepPage(
       progress: { fresh: cursor === null, ...cursorProgress(cursor) },
     },
   );
-  const loopStartedAt = Date.now();
-  const budgetMs = options.budgetMs ?? SWEEP_MULTI_PAGE_BUDGET_MS;
-  const maxPages = options.maxPages ?? SWEEP_MULTI_PAGE_MAX_PAGES;
-  const claim = makeDirectClaim(db);
   let handoffToContinuation = false;
-  let currentCursor = cursor;
-  let lastResult: DirectPageResult | null = null;
-  let pagesRun = 0;
-
   try {
-    while (true) {
-      const pageCursor = currentCursor;
-      const res = await timedPage(
-        options.passName,
-        () => runPage(pageCursor, claim),
-        (page) => (page.availableAt ? "waiting" : "ok"),
-      );
-      if (res.itemError)
-        log.warn("sweep page skipped items", {
-          pass: options.passName,
-          error: res.itemError,
-        });
-      if (res.publish) await claim.fenced(res.publish);
-      lastResult = res;
-      pagesRun += 1;
-
-      if (res.done) break;
-
-      const nextCursor = res.cursor ?? null;
-      const waiting = Boolean(res.availableAt);
-      const quietStop =
-        options.respectQuietHours === true && quietHoursEnd() !== null;
-      const budgetReached = Date.now() - loopStartedAt >= budgetMs;
-      const maxPagesReached = pagesRun >= maxPages;
-      const cursorStalled = cursorsEqual(pageCursor, nextCursor);
-
-      currentCursor = nextCursor;
-
-      if (
-        waiting ||
-        quietStop ||
-        budgetReached ||
-        maxPagesReached ||
-        cursorStalled
-      ) {
-        const delaySeconds = res.availableAt
-          ? Math.max(
-              0,
-              Math.ceil((res.availableAt.getTime() - Date.now()) / 1000),
-            )
-          : 0;
-        if (delaySeconds > 0) {
-          await acquireCronGateSlot(
-            stub,
-            pool,
-            SWEEP_SLOT_HOLDER_ID,
-            SWEEP_SLOT_LEASE_TOKEN,
-            {
-              maxSlots: 1,
-              leaseMs: Math.max(
-                SWEEP_SLOT_LEASE_MS,
-                delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
-              ),
-              progress: { fresh: false, ...cursorProgress(nextCursor) },
-            },
-          );
-        }
-        const sent = await enqueueBackgroundJob(
-          options.next(nextCursor),
-          delaySeconds > 0 ? { delaySeconds } : undefined,
+    const { last, next } = await runSweepPages(
+      cursor,
+      makeDirectClaim(db),
+      runPage,
+      options,
+    );
+    if (next) {
+      const { cursor: nextCursor, delaySeconds } = next;
+      if (delaySeconds > 0) {
+        await acquireCronGateSlot(
+          stub,
+          pool,
+          SWEEP_SLOT_HOLDER_ID,
+          SWEEP_SLOT_LEASE_TOKEN,
+          {
+            maxSlots: 1,
+            leaseMs: delaySeconds * 1000 + SWEEP_SLOT_LEASE_MS,
+            progress: { fresh: false, ...cursorProgress(nextCursor) },
+          },
         );
-        handoffToContinuation = sent;
-        break;
       }
+      handoffToContinuation = await enqueueBackgroundJob(
+        options.next(nextCursor),
+        delaySeconds > 0 ? { delaySeconds } : undefined,
+      );
     }
+    return last;
   } finally {
     if (!handoffToContinuation) {
       await releaseCronGateSlot(
@@ -726,7 +764,251 @@ async function runSingletonSweepPage(
       );
     }
   }
-  return lastResult;
+}
+
+class SweepOwnershipLostError extends Error {
+  constructor() {
+    super("Another delivery owns this sweep now.");
+    this.name = "SweepOwnershipLostError";
+  }
+}
+
+/**
+ * Keep one claimed `purchase-discovery` step owned while its pages run. A
+ * heartbeat covers a page slower than the lease. Once another delivery owns
+ * the chain, or the lease lapses unanswered, `claim` stops the page at its
+ * next check. Postgres itself holds no fence: the write in flight finishes.
+ */
+function holdDiscoveryStep(
+  db: Database,
+  gate: ReturnType<typeof getCronGateStub>,
+  token: string,
+  expiresAtMs: number,
+) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  const startedAt = Date.now();
+  let ownedUntil = expiresAtMs;
+  const extend = async (leaseMs = SWEEP_SLOT_LEASE_MS) => {
+    signal.throwIfAborted();
+    const hold = await renewCronGateSweep(gate, DISCOVERY_POOL, token, leaseMs);
+    if (!hold.held) controller.abort(new SweepOwnershipLostError());
+    else ownedUntil = hold.expiresAtMs;
+    signal.throwIfAborted();
+  };
+  /** Run `work` under a heartbeat that has stopped by the time this returns. */
+  const whileOwned = async <T>(work: () => Promise<T>): Promise<T> => {
+    const { call, leased, runEffect } =
+      await import("~/server/lib/effect-runtime");
+    // A renewal that fails is asked again at the page's next check.
+    const beat = async () => {
+      if (Date.now() - startedAt < DISCOVERY_MAX_RENEWAL_MS) await extend();
+    };
+    return runEffect(leased(DISCOVERY_HEARTBEAT_MS, call(beat), call(work)));
+  };
+  const check = async () => {
+    signal.throwIfAborted();
+    if (ownedUntil - Date.now() < SWEEP_SLOT_LEASE_MS / 2) await extend();
+  };
+  const direct = makeDirectClaim(db);
+  const claim: DirectPageClaim = {
+    ...direct,
+    signal,
+    fence: check,
+    renew: async () => {
+      await check();
+      return true;
+    },
+    fenced: async (work) => {
+      await check();
+      return direct.fenced(work);
+    },
+  };
+  return { claim, extend, whileOwned };
+}
+
+type DiscoveryDelivery = { manual: boolean; messageId?: string };
+
+/** What a `purchase-discovery` message asks CronGate for, and by what name. */
+function discoveryRequest(
+  cursor: PageJson | null,
+  { manual, messageId = crypto.randomUUID() }: DiscoveryDelivery,
+): Pick<SweepClaimInput, "ask" | "from" | "atMs"> {
+  const { chain, wake, at, sweepStartedAt } =
+    discoveryChainCursor.safeParse(cursor ?? {}).data ?? {};
+  if (chain) return { ask: "continue", from: chain };
+  // The scheduled tick retries the same household date under new queue IDs.
+  if (wake === "sweep" && at !== undefined && !manual)
+    return { ask: wake, from: `daily:${at}`, atMs: at };
+  const from = messageId;
+  if (wake) return { ask: wake, from, atMs: at };
+  // An older Worker's bare message may be a repair, so a running walk does not
+  // answer it. Only a member's request is certain to be a plain start.
+  if (cursor === null) return { ask: manual ? "sweep" : "repair", from };
+  return {
+    ask: "adopt",
+    from,
+    atMs: sweepStartedAt ? Date.parse(sweepStartedAt) : undefined,
+  };
+}
+
+/**
+ * Run the next step of the one `purchase-discovery` chain. `CronGateDO` lets
+ * exactly one message claim each step (`claimSweep`) and alone records what
+ * the chain owes and for whom. The cursor holds only the walk's position.
+ */
+async function runPurchaseDiscovery(
+  db: Database,
+  messageCursor: PageJson | null,
+  delivery: DiscoveryDelivery,
+): Promise<BackgroundJobDeferral | undefined> {
+  const gate = getCronGateStub();
+  const request = discoveryRequest(messageCursor, delivery);
+  const { ask } = request;
+  const token = crypto.randomUUID();
+  const owned = await claimCronGateSweep(gate, DISCOVERY_POOL, {
+    ...request,
+    token,
+    leaseMs: SWEEP_SLOT_LEASE_MS,
+    manual: delivery.manual,
+    progress: cursorProgress(messageCursor),
+  });
+  if (owned.status === "busy")
+    return {
+      retryInSeconds: Math.max(
+        1,
+        Math.ceil((owned.retryAtMs - Date.now()) / 1000),
+      ),
+    };
+  if (owned.status !== "owned") {
+    log.info("purchase discovery message joined or left the running sweep", {
+      ask,
+      outcome: owned.status,
+    });
+    return undefined;
+  }
+
+  const step = holdDiscoveryStep(db, gate, token, owned.expiresAtMs);
+  const sendNext = async (cursor: PageJson | null, delaySeconds = 0) => {
+    const position =
+      cursor && typeof cursor === "object" && !Array.isArray(cursor)
+        ? cursor
+        : {};
+    const sent = await enqueueBackgroundJob(
+      {
+        version: 4,
+        kind: "scheduled_job",
+        jobKey: "purchase-discovery",
+        cursor: { ...position, chain: token },
+      },
+      delaySeconds > 0 ? { delaySeconds } : undefined,
+    );
+    if (!sent) throw new Error("Could not queue the next discovery page.");
+  };
+  let mailWaits = false;
+  try {
+    const quietEnd = owned.manual ? null : quietHoursEnd();
+    if (quietEnd) {
+      // The clock or the chain's member interest can change after preflight.
+      // Only this claim's token can pause its step before any page starts.
+      const { paused } = await pauseCronGateSweep(gate, DISCOVERY_POOL, token);
+      if (paused)
+        return {
+          retryInSeconds: Math.max(
+            1,
+            Math.ceil((quietEnd.getTime() - Date.now()) / 1000),
+          ),
+        };
+    }
+    const runPage = async (cursor: PageJson | null, claim: DirectPageClaim) => {
+      if (cursor === null) {
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "fx_snap",
+          async (report) => {
+            const changed = await snapUnsettledForeignPurchasesFx(db);
+            report({ counts: { changed } });
+          },
+        );
+        await observeDatabasePhase(
+          "purchase_discovery",
+          "retained_classification",
+          () => admitRetainedMailClassification(db, claim.fenced),
+        );
+        await observeDatabasePhase("purchase_discovery", "receipts", () =>
+          admitReceipts(db),
+        );
+        if (
+          await observeDatabasePhase(
+            "purchase_discovery",
+            "daily_questions",
+            () => admitDailyQuestions(db),
+          )
+        )
+          await enqueueBackgroundJob({ version: 4, kind: "push_deliver" });
+      }
+      const page = await discoverPurchases(db, cursor, claim);
+      mailWaits = page.mailWaits === true;
+      return page;
+    };
+    const { next } = await step.whileOwned(() =>
+      runSweepPages(
+        discoveryStepCursor(messageCursor, owned),
+        step.claim,
+        runPage,
+        {
+          passName: "purchase.discovery",
+          respectQuietHours: !owned.manual && quietEnd === null,
+        },
+      ),
+    );
+    if (next) {
+      await step.extend(next.delaySeconds * 1000 + DISCOVERY_HANDOFF_LEASE_MS);
+      await sendNext(next.cursor, next.delaySeconds);
+      return undefined;
+    }
+    const settled = await settleCronGateSweep(gate, DISCOVERY_POOL, token, {
+      done: true,
+      leaseMs: DISCOVERY_HANDOFF_LEASE_MS,
+      mailWaits,
+    });
+    if (settled.more) await sendNext(null);
+    return undefined;
+  } catch (error) {
+    if (error instanceof SweepOwnershipLostError) {
+      log.warn("purchase discovery step lost its sweep", { ask });
+      return undefined;
+    }
+    // Keep routine wakes with the chain while this message retries.
+    await settleCronGateSweep(gate, DISCOVERY_POOL, token, {
+      done: false,
+      leaseMs: DISCOVERY_HANDOFF_LEASE_MS,
+    }).catch((settleError) => {
+      log.warn("purchase discovery step could not free its claim", {
+        error: getErrorMessage(settleError),
+      });
+    });
+    throw error;
+  }
+}
+
+/** Where a claimed step starts: `null` begins a full walk. */
+function discoveryStepCursor(
+  messageCursor: PageJson | null,
+  owned: Extract<SweepClaimResult, { status: "owned" }>,
+): PageJson | null {
+  if (owned.restart)
+    return owned.full ? null : { phase: "pending_emails", mailOnly: true };
+  if (
+    !messageCursor ||
+    typeof messageCursor !== "object" ||
+    Array.isArray(messageCursor)
+  )
+    return messageCursor;
+  const { chain: _chain, ...position } = messageCursor;
+  return owned.mail && owned.full
+    ? { ...position, mailWanted: true }
+    : position;
 }
 
 const QUIET_HOURS_SINGLETON_SWEEPS = new Set<SingletonSweepPool>([
@@ -762,13 +1044,48 @@ function makeDirectClaim(db: Database): DirectPageClaim {
 }
 
 /**
+ * Whether quiet hours hold back a `purchase-discovery` message. CronGate knows
+ * if a member waits for its walk, even one who asked after it was sent.
+ */
+async function pausedOvernight(
+  message: Extract<BackgroundJobMessage, { kind: "scheduled_job" }>,
+  messageId: string | undefined,
+): Promise<boolean> {
+  if (quietHoursEnd() === null || message.manual) return false;
+  const { from } = discoveryRequest(message.cursor ?? null, {
+    manual: false,
+    messageId,
+  });
+  try {
+    const { paused } = await pauseCronGateSweep(
+      getCronGateStub(),
+      DISCOVERY_POOL,
+      from,
+    );
+    return paused;
+  } catch (error) {
+    // The claimed step must confirm it can run before it starts any page.
+    log.warn("purchase discovery could not ask for a pause", {
+      error: getErrorMessage(error),
+    });
+    return false;
+  }
+}
+
+/**
  * Handles v4 background jobs that require NO Postgres connection (e.g.,
  * `calendar_invalidate`), preventing unnecessary Neon wakeups (ADR 0036).
  * Returns `true` if the message was handled without opening Postgres.
  */
 export async function handleZeroDbBackgroundJob(
   message: BackgroundJobMessage,
+  messageId?: string,
 ): Promise<boolean> {
+  if (
+    message.kind === "scheduled_job" &&
+    message.jobKey === "purchase-discovery"
+  )
+    return pausedOvernight(message, messageId);
   if (message.kind !== "calendar_invalidate") return false;
   const state = await calendarFeedStateFor(message.origin);
   await state.markDirty(message.reason);
@@ -786,7 +1103,8 @@ async function runScheduledJob(
   jobKey: CronGateJobKey,
   cursor: PageJson | null = null,
   manual = false,
-): Promise<void> {
+  messageId?: string,
+): Promise<BackgroundJobDeferral | undefined> {
   const startedAtMs = Date.now();
   const stub = getCronGateStub();
   try {
@@ -961,35 +1279,11 @@ async function runScheduledJob(
         break;
       }
       case "purchase-discovery": {
-        await runSingletonSweepPage(
-          db,
-          "purchase_discovery",
-          cursor,
-          async (currentCursor, claim) => {
-            if (currentCursor === null) {
-              await snapUnsettledForeignPurchasesFx(db);
-              await admitRetainedMailClassification(db, claim.fenced);
-              await admitReceipts(db);
-              if (await admitDailyQuestions(db))
-                await enqueueBackgroundJob({
-                  version: 4,
-                  kind: "push_deliver",
-                });
-            }
-            return discoverPurchases(db, currentCursor, claim);
-          },
-          {
-            passName: "purchase.discovery",
-            respectQuietHours: !manual,
-            next: (nextCursor) => ({
-              version: 4,
-              kind: "scheduled_job",
-              jobKey: "purchase-discovery",
-              cursor: nextCursor,
-              ...(manual ? { manual: true } : {}),
-            }),
-          },
-        );
+        const deferral = await runPurchaseDiscovery(db, cursor, {
+          manual,
+          messageId,
+        });
+        if (deferral) return deferral;
         break;
       }
       case "embedding-sync":
@@ -1033,6 +1327,7 @@ async function runScheduledJob(
       finishedAtMs: Date.now(),
       status: "ok",
     });
+    return undefined;
   } catch (error) {
     await recordCronJobOutcome(stub, jobKey, {
       startedAtMs,
@@ -1051,9 +1346,25 @@ async function runScheduledJob(
 export async function executeBackgroundJobV4(
   db: Database,
   message: BackgroundJobMessage,
+  /** The queue's own message ID, the same on every redelivery. */
+  messageId?: string,
   attempts = 1,
-): Promise<void> {
-  return withWorkContext(() => runBackgroundJobV4(db, message, attempts));
+): Promise<BackgroundJobDeferral | undefined> {
+  return withWorkContext(async () => {
+    if (message.kind !== "scheduled_job") {
+      await runBackgroundJobV4(db, message, attempts);
+      return undefined;
+    }
+    return timedPage(`scheduled.${message.jobKey}`, () =>
+      runScheduledJob(
+        db,
+        message.jobKey,
+        message.cursor ?? null,
+        message.manual === true,
+        messageId,
+      ),
+    );
+  });
 }
 
 const renewConversionPage = lazyJob(
@@ -1194,9 +1505,31 @@ async function runDerivedDrainJob(
   }
 }
 
+async function dispatchFieldFill(
+  db: Database,
+  message: Extract<BackgroundJobMessage, { kind: "field_fill" }>,
+) {
+  const outcomes = await runFieldFillJob(db, {
+    entity: shortcodeEntitySchema.parse(message.entity),
+    recordId: message.recordId,
+    fields: message.fields,
+    runId: message.runId,
+  });
+  if (hasActiveJobTelemetry()) {
+    const counts = { written: 0, review: 0, kept: 0, skipped: 0 };
+    for (const { result } of outcomes) counts[result]++;
+    recordDatabaseJobOutcomes({
+      fieldFillWritten: counts.written,
+      fieldFillReview: counts.review,
+      fieldFillKept: counts.kept,
+      fieldFillSkipped: counts.skipped,
+    });
+  }
+}
+
 async function runBackgroundJobV4(
   db: Database,
-  message: BackgroundJobMessage,
+  message: Exclude<BackgroundJobMessage, { kind: "scheduled_job" }>,
   attempts: number,
 ): Promise<void> {
   switch (message.kind) {
@@ -1213,13 +1546,7 @@ async function runBackgroundJobV4(
     case "taxonomy_refresh":
       return refreshTaxonomyPredictions(db, message);
     case "field_fill":
-      await runFieldFillJob(db, {
-        entity: shortcodeEntitySchema.parse(message.entity),
-        recordId: message.recordId,
-        fields: message.fields,
-        runId: message.runId,
-      });
-      return;
+      return dispatchFieldFill(db, message);
     case "record_analysis":
       await runRecordAnalysisJob(db, {
         entity: message.entity,
@@ -1416,16 +1743,6 @@ async function runBackgroundJobV4(
       }
       return;
     }
-    case "scheduled_job":
-      await timedPage(`scheduled.${message.jobKey}`, () =>
-        runScheduledJob(
-          db,
-          message.jobKey,
-          message.cursor ?? null,
-          message.manual === true,
-        ),
-      );
-      return;
     case "device_ring":
       await ringDueDeviceWork(db);
       return;

@@ -12,9 +12,12 @@ import {
 } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { Client } from "pg";
 import { createRepoEntity } from "tooling/factories/repo";
+import { expectStatementBudget } from "tooling/test/statement-budget";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
+import { z } from "zod";
 
 import { emailReviewsRead as emailReview } from "~/domains/email/server/repo/email-decision-sql";
 import { updateEmailStateWhere } from "~/domains/email/server/repo/email-state-mutations";
@@ -62,10 +65,15 @@ import {
   vendorAccount,
   purchase,
 } from "~/server/db/schema";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
+import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import {
   createProductIdentityFixture,
   makeProductInput,
 } from "~/server/testing/repo.fixtures";
+import type { BackgroundJobMessage } from "~/server/worker/background-jobs";
+import type { PageJson } from "~/server/workflows/background-tasks/direct-page";
+import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
 import { discoverPurchases } from "~/server/workflows/catch-up";
 
 import { startControlledMailImport } from "../operations/gmail/controlled-import";
@@ -108,6 +116,17 @@ import {
   MAIL_TRANSIENT_RETRIES_PER_REVISION,
 } from "./mail-run-membership";
 import { setSenderAttribution } from "./sender-attribution";
+
+// A client binds `query` when it connects, so watch before the pool opens.
+let onStatement: ((text: string) => void) | undefined;
+const query = Client.prototype.query;
+Object.assign(Client.prototype, {
+  query(this: Client, ...args: unknown[]) {
+    const statement = z.object({ text: z.string() }).safeParse(args[0]).data;
+    if (statement) onStatement?.(statement.text);
+    return Reflect.apply(query, this, args);
+  },
+});
 
 // Admission must bind original sources without a known Vendor, order, or Mac;
 // replay cannot create a second Run, and stale/foreign sources cannot enter it.
@@ -707,6 +726,146 @@ describe("mail research admission", () => {
       checksum: mail.rawChecksum,
     };
   }
+
+  const newestDone = {
+    receivedAt: null,
+    afterId: null,
+    skipped: [],
+    done: true,
+  };
+
+  // Separate read transactions took 61 statements for this page.
+  it("rechecks an unchanged page in few statements", async () => {
+    const w = await waitingMail("SYN-QUIET-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    const page = await expectStatementBudget(
+      () =>
+        importPendingEmails(ctx.db, {
+          pending: newestDone,
+          learnSenders: true,
+        }),
+      { statements: 22, parameters: 110 },
+    );
+    expect(page).toMatchObject({ errors: [], resume: null });
+  });
+
+  // One read transaction still stops, and resumes, where separate ones did.
+  it.each([
+    {
+      during: "the newest-first pass reads a held-back mailbox's switch",
+      statement: '"AppSettings"',
+      newest: true,
+      heldBack: true,
+      expected: { pending: { done: false }, resume: null },
+    },
+    {
+      during: "the recheck reads a held-back mailbox's switch",
+      statement: '"AppSettings"',
+      heldBack: true,
+      expected: { resume: { stage: 0 } },
+    },
+    {
+      during: "the page is read",
+      statement: '"Email"."orderMailId" is not null',
+      expected: { resume: { mailbox: null, stage: 0 } },
+    },
+    {
+      during: "the page has no first admission",
+      statement: '"EmailRetrievalFailure"',
+      expected: { resume: { stage: 0 } },
+    },
+    {
+      during: "the last read of a page without a verified sender",
+      statement: '"Run"."skillRevision" <>',
+      expected: { resume: null },
+    },
+    {
+      during: "the sender recheck finds no order number",
+      statement: 'select "orderMailId", "orderKeys"',
+      verified: true,
+      expected: { resume: { stage: 4 } },
+    },
+  ])(
+    "keeps its place when time runs out while $during",
+    async ({ statement, newest, heldBack, verified, expected }) => {
+      const w = await waitingMail(verified ? "" : "SYN-EDGE-1");
+      if (verified)
+        await getDb(ctx.db)
+          .update(vendor)
+          .set({ orderEmailSenders: ["receipts@shop.example"] })
+          .where(eq(vendor.id, w.awaited.id));
+      await w.admit();
+      await w.wait(null, {
+        kind: "unresolved",
+        reason: "Synthetic gap.",
+        category: "missing_evidence",
+      });
+      // After a member's cancel, a known sender alone readmits nothing.
+      if (heldBack || verified)
+        await getDb(ctx.db)
+          .update(run)
+          .set({
+            status: "failed",
+            failureCode: heldBack ? "agent_transient" : "user_cancelled",
+          })
+          .where(eq(run.purpose, "mail_import"));
+      let expired = false;
+      const late: string[] = [];
+      const deadline = new Date();
+      deadline.getTime = () => (expired ? 0 : Number.MAX_SAFE_INTEGER);
+      onStatement = (text) => {
+        if (expired) late.push(text);
+        else expired = text.includes(statement);
+      };
+      try {
+        const page = await importPendingEmails(ctx.db, {
+          pending: newest ? undefined : newestDone,
+          claim: { deadline },
+        });
+        expect(expired).toBe(true);
+        expect(page).toMatchObject({ errors: [], ...expected });
+        // No sender attribution starts once time is out.
+        expect(late.filter((text) => text.includes("scoped_emails"))).toEqual(
+          [],
+        );
+      } finally {
+        onStatement = undefined;
+      }
+    },
+  );
+
+  it("admits once when a page keeps running out of time and resuming", async () => {
+    const w = await waitingMail("SYN-CUT-1");
+    await w.admit();
+    await w.wait(w.awaited.id);
+    await createPurchaseEventRecord(ctx.db, "purchase", {
+      vendorId: w.awaited.id,
+      vendorAccountId: w.awaited.accountId,
+      orderId: "SYN-CUT-1",
+    });
+    const stages: number[] = [];
+    let page: Awaited<ReturnType<typeof importPendingEmails>> | undefined;
+    // Each call may check the clock once more than the one before it.
+    for (let checks = 1; !page || page.resume; checks++) {
+      if (checks > 40) throw new Error("The page never finished");
+      let left = checks;
+      const deadline = new Date();
+      deadline.getTime = () => (left-- > 0 ? Number.MAX_SAFE_INTEGER : 0);
+      page = await importPendingEmails(ctx.db, {
+        pending: newestDone,
+        after: page?.after ?? null,
+        resume: page?.resume ?? null,
+        claim: { deadline },
+      });
+      expect(page.errors).toEqual([]);
+      if (page.resume) stages.push(page.resume.stage);
+    }
+    expect(stages).toEqual([...stages].sort((a, b) => a - b));
+    expect(new Set(stages).size).toBeGreaterThan(1);
+    // The first admission and the one its order caused.
+    expect(await dispatches()).toHaveLength(2);
+  });
 
   it.each([
     { order: "older", decided: "nothing", wakes: true },
@@ -3139,12 +3298,13 @@ describe("newest-first pending admission", () => {
       ).map((source) => source.orderMailId),
     }));
 
-  it("admits the newest pending Emails first and resumes the older rest once a slot frees", async () => {
-    const party = await member();
-    const mails = await pendingMail(party, 13);
-    // Three of the four coordinator slots are busy: one Run fits.
+  /** Running Mail imports that hold `count` of the four coordinator slots. */
+  async function holdSlots(
+    party: Awaited<ReturnType<typeof member>>,
+    count: number,
+  ) {
     const busy = [];
-    for (let index = 0; index < 3; index++)
+    for (let index = 0; index < count; index++)
       busy.push(
         await insertWithShortcode(ctx.db, "run", {
           ledgerPartyId: party.id,
@@ -3161,6 +3321,25 @@ describe("newest-first pending admission", () => {
           input: { kind: "mail_research", sources: [] },
         }),
       );
+    return busy;
+  }
+
+  const freeSlots = (busy: Awaited<ReturnType<typeof holdSlots>>) =>
+    getDb(ctx.db)
+      .update(run)
+      .set({ status: "completed", endedAt: new Date() })
+      .where(
+        inArray(
+          run.id,
+          busy.map((row) => row.id),
+        ),
+      );
+
+  it("admits the newest pending Emails first and resumes the older rest once a slot frees", async () => {
+    const party = await member();
+    const mails = await pendingMail(party, 13);
+    // Three of the four coordinator slots are busy: one Run fits.
+    const busy = await holdSlots(party, 3);
     const first = await importPendingEmails(ctx.db);
     expect(first).toMatchObject({
       errors: [],
@@ -3183,15 +3362,7 @@ describe("newest-first pending admission", () => {
       .where(eq(emailTable.orderMailId, mails[12]!.id));
     expect(oldest).toEqual({ runId: null, status: "pending" });
 
-    await getDb(ctx.db)
-      .update(run)
-      .set({ status: "completed", endedAt: new Date() })
-      .where(
-        inArray(
-          run.id,
-          busy.map((row) => row.id),
-        ),
-      );
+    await freeSlots(busy);
     const resumed = await importPendingEmails(ctx.db, {
       pending: first.pending,
     });
@@ -3295,9 +3466,31 @@ describe("newest-first pending admission", () => {
         const wake = expect.objectContaining({
           body: expect.objectContaining({ jobKey: "purchase-discovery" }),
         });
-        expect(sent).toContainEqual({
-          body: expect.objectContaining({ jobKey: "purchase-discovery" }),
-          delaySeconds: 3600,
+        const retry = sent.find((message) => message.delaySeconds === 3600);
+        expect(retry).toEqual(wake);
+        // Another sweep in between finds the original still held back, so it
+        // must not answer the retry.
+        const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+        const claim = (ask: "sweep" | "repair", minutes: number, at?: number) =>
+          gate.claimSweep("purchase_discovery", {
+            ask,
+            from: `synthetic-${ask}`,
+            token: `synthetic-${ask}-token`,
+            leaseMs: 60_000,
+            atMs: at,
+            nowMs: Date.now() + minutes * 60_000,
+          });
+        expect(await claim("sweep", 15)).toMatchObject({ status: "owned" });
+        await gate.settleSweep("purchase_discovery", "synthetic-sweep-token", {
+          done: true,
+          leaseMs: 60_000,
+        });
+        const { at: eligibleAt } = z
+          .object({ cursor: z.object({ at: z.number() }) })
+          .parse(retry?.body).cursor;
+        expect(await claim("repair", 61, eligibleAt)).toMatchObject({
+          status: "owned",
+          full: true,
         });
         sent.length = 0;
         expect(
@@ -3319,6 +3512,149 @@ describe("newest-first pending admission", () => {
         );
       },
     );
+  });
+
+  describe("when no Mail import slot frees", () => {
+    const outage = "Synthetic queue outage";
+    const refuse: { body: unknown; delaySeconds?: number }[] = Object.assign(
+      [],
+      {
+        push: () => {
+          throw new Error(outage);
+        },
+      },
+    );
+    it("finishes the sweep only after queuing the deferred recheck", async () => {
+      await holdSlots(await member(), 4);
+      // No Email waits for its first import, so nothing else would ask again.
+      const at = {
+        phase: "unsettled_emails",
+        pending: { done: true },
+        capacityWaits: 40,
+        sweepStartedAt: new Date().toISOString(),
+      };
+      await expect(sweepPage(at, undefined, refuse)).rejects.toThrow(outage);
+
+      const sent: { body: unknown; delaySeconds?: number }[] = [];
+      const before = Date.now();
+      expect(await sweepPage(at, undefined, sent)).toMatchObject({
+        done: true,
+      });
+      expect(sent).toEqual([
+        {
+          body: expect.objectContaining({
+            jobKey: "purchase-discovery",
+            cursor: { wake: "repair", at: expect.any(Number) },
+          }),
+          delaySeconds: 1800,
+        },
+      ]);
+      // Later than this walk's own start, which therefore cannot answer it.
+      const { at: owedAt } = z
+        .object({ cursor: z.object({ at: z.number() }) })
+        .parse(sent[0]!.body).cursor;
+      expect(owedAt).toBeGreaterThanOrEqual(before);
+    });
+
+    it("fails a fresh mail page whose last retry the queue refuses", async () => {
+      const party = await member();
+      await pendingMail(party, 1);
+      await holdSlots(party, 4);
+      const at = { phase: "pending_emails", mailOnly: true, capacityWaits: 40 };
+      await expect(sweepPage(at, undefined, refuse)).rejects.toThrow(outage);
+      const sent: { body: unknown; delaySeconds?: number }[] = [];
+      expect(await sweepPage(at, undefined, sent)).toMatchObject({
+        done: true,
+      });
+      expect(sent).toEqual([
+        {
+          body: expect.objectContaining({ cursor: { wake: "mail" } }),
+          delaySeconds: 1800,
+        },
+      ]);
+    });
+
+    it("starts over at the newest Email when one arrives during a walk's last mail pass", async () => {
+      const party = await member();
+      const [older] = await pendingMail(party, 1);
+      const busy = await holdSlots(party, 4);
+      const queued: BackgroundJobMessage[] = [];
+      const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+      const env = fromPartial<Env>({
+        GOOGLE_CLIENT_ID: "synthetic-google-id",
+        GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+        CRON_GATE: { idFromName: () => fromPartial({}), get: () => gate },
+        BACKGROUND_QUEUE: {
+          sendBatch: async (
+            batch: Iterable<{ body: BackgroundJobMessage }>,
+          ) => {
+            for (const { body } of batch) queued.push(body);
+          },
+        },
+      });
+      const deliver = (cursor: PageJson) =>
+        withCfEnv(env, () =>
+          executeBackgroundJobV4(
+            ctx.db,
+            {
+              version: 4,
+              kind: "scheduled_job",
+              jobKey: "purchase-discovery",
+              cursor,
+            },
+            crypto.randomUUID(),
+          ),
+        );
+      const continuation = () => {
+        const chain = z.looseObject({ chain: z.string() }).catchall(z.json());
+        const [cursor] = queued.splice(0).flatMap((message) => {
+          const parsed =
+            message.kind === "scheduled_job" && chain.safeParse(message.cursor);
+          return parsed && parsed.success ? [parsed.data] : [];
+        });
+        if (!cursor) throw new Error("The mail pass did not continue.");
+        return cursor;
+      };
+      await deliver({
+        phase: "browser_evidence",
+        deferredMail: true,
+        sweepStartedAt: new Date().toISOString(),
+      });
+      // The walk has nothing left but mail, which waits for a slot.
+      await deliver(continuation());
+      const waiting = continuation();
+      expect(waiting).toMatchObject({ phase: "pending_emails" });
+      queued.length = 0;
+
+      // Many pages later, past the older Email, a newer one arrives.
+      const [row] = await getDb(ctx.db)
+        .select({ id: emailTable.id })
+        .from(emailTable)
+        .where(eq(emailTable.orderMailId, older!.id));
+      const arrived = await retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId: mailbox,
+        messageId: "synthetic-arrived",
+        checksum: "f".repeat(64),
+        subject: "Synthetic newer receipt",
+        bodyText: "Synthetic newer receipt",
+        receivedAt: new Date(Date.UTC(2026, 9, 2, 12)),
+      });
+      await deliver({ wake: "mail" });
+      await freeSlots(busy);
+      await deliver({
+        ...waiting,
+        pending: {
+          receivedAt: "2026-09-29 12:00:00+00",
+          afterId: row!.id,
+          skipped: [],
+          done: false,
+        },
+      });
+      expect((await importRuns()).flatMap((entry) => entry.sources)).toContain(
+        arrived?.id,
+      );
+    });
   });
 
   it("moves on to the next phase when looking for stored mail uses up a page", async () => {

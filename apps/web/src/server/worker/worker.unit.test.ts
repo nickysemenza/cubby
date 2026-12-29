@@ -6,9 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { getAppOrigin, getAuthBindings, withCfEnv } from "~/server/cf-env";
 import { PINNED_CHROME_EXTENSION_ORIGIN } from "~/server/http/capture-origin";
 import { sessionTokenHash } from "~/server/http/doorbell-session-cache";
+import { handlers as appleAssociation } from "~/server/http/routes/well-known/apple-app-site-association";
+import { handlers as oauthResource } from "~/server/http/routes/well-known/oauth-protected-resource";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
-import { handleHttpRequest } from "./http";
+import { dispatchPublicDiscovery, handleHttpRequest } from "./http";
 import { FORWARD_ID_HEADER, forwardToPlaced } from "./placed";
 import { handleQueueInvocation } from "./queue";
 import { handleScheduledInvocation } from "./scheduled";
@@ -48,6 +50,59 @@ const version = {
   timestamp: "2026-01-01T00:00:00Z",
 };
 const context = { waitUntil: (_task: Promise<unknown>) => {} };
+
+describe("Worker public discovery", () => {
+  it.each([
+    ["/.well-known/apple-app-site-association", appleAssociation.GET],
+    ["/.well-known/oauth-protected-resource", oauthResource.GET],
+  ] as const)("serves the existing GET handler for %s", async (path, get) => {
+    const hyperdrive = {
+      connectionString: "postgres://synthetic:synthetic@127.0.0.1:1/synthetic",
+    };
+    const request = new Request(`https://fixture.example${path}?source=test`, {
+      headers: {
+        "cf-ray": "1234567890abcdef-SJC",
+        origin: "https://client.example",
+      },
+    });
+    const expected = await get({ request, params: {} });
+    const response = await handleHttpRequest(
+      request,
+      fromPartial<Env>({
+        CF_VERSION_METADATA: version,
+        HYPERDRIVE: hyperdrive,
+        HYPERDRIVE_CACHED: hyperdrive,
+        HYPERDRIVE_CACHED_STATEMENT_TIMEOUT_MS: "1000",
+      }),
+      context,
+    );
+
+    expect(response.status).toBe(expected.status);
+    expect(await response.text()).toBe(await expected.text());
+    expect(Object.fromEntries(response.headers)).toMatchObject(
+      Object.fromEntries(expected.headers),
+    );
+    expect(response.headers.get("x-request-id")).toBe("1234567890abcdef-SJC");
+    expect(response.headers.get("x-cubby-worker-version")).toBe(version.id);
+    expect(response.headers.get("server-timing")).toContain("db-query;dur=0");
+  });
+
+  it.each([
+    ["HEAD", "/.well-known/apple-app-site-association"],
+    ["POST", "/.well-known/apple-app-site-association"],
+    ["OPTIONS", "/.well-known/oauth-protected-resource"],
+    ["GET", "/.well-known/oauth-protected-resource/"],
+    ["GET", "/.well-known/oauth-protected-resource/api/mcp"],
+    ["GET", "/.well-known/oauth-protected-resource", "cubby-apple/0.0.1"],
+  ])("leaves %s %s to the router", (method, path, userAgent?: string) => {
+    const url = new URL(path, "https://fixture.example");
+    const request = new Request(url, {
+      method,
+      headers: userAgent ? { "user-agent": userAgent } : undefined,
+    });
+    expect(dispatchPublicDiscovery(request, url)).toBeUndefined();
+  });
+});
 
 describe("Worker event composition", () => {
   it("keeps concurrent binding scopes isolated and restores the caller", async () => {

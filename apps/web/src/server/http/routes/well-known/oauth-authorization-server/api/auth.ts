@@ -1,7 +1,5 @@
-import {
-  authServerMetadataHandler,
-  preflightHandler,
-} from "~/server/http/oauth/metadata";
+import { authServerMetadataHandler } from "~/server/http/oauth/issuer-metadata";
+import { preflightHandler } from "~/server/http/oauth/metadata";
 import type { ServerRouteHandlers } from "~/server/http/routes/route-types";
 
 // RFC 8414's path-insertion form for issuer `<origin>/api/auth`. The plugin

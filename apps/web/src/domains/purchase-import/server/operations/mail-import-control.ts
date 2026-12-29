@@ -82,6 +82,12 @@ export async function changeMailImport(
       [
         {
           kind: "maintenance.purchase-discovery",
+          wake: "mail",
+          requestedAt: new Date().toISOString(),
+        },
+        {
+          kind: "maintenance.purchase-discovery",
+          wake: "repair",
           requestedAt: new Date().toISOString(),
         },
       ],

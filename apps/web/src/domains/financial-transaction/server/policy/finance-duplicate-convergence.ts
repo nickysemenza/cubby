@@ -1,6 +1,6 @@
 import { normalizeOrderKey } from "~/domains/purchase-money/server/policy/order-identity";
 import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
-import { plainDateDaysBetween } from "~/lib/household-date";
+import { plainDateDaysBetween, shiftPlainDate } from "~/lib/household-date";
 
 import {
   fungibleMerchantKey,
@@ -478,7 +478,7 @@ export function findDuplicatePurchaseCandidates(input: {
 
 // --- Refund Auto-Linking ---------------------------------------------------
 
-/** Days around a posted refund a paid Purchase on the same account may fall. */
+/** Days around a posted refund in which a paid Purchase may have a charge. */
 export const REFUND_MATCH_WINDOW = {
   daysBefore: 90,
   daysAfter: 3,
@@ -552,22 +552,44 @@ export function matchRefundToPurchase(
   const absAmount = -refund.amountMinor;
   if (absAmount < 100n) return null;
 
-  const matching = candidates.filter((candidate) => {
-    if (candidate.remainingChargeMinor < absAmount) return false;
-    const hasEligibleChargeDate = candidate.chargeDates.some((chargeDate) => {
-      const daysAfterCharge = plainDateDaysBetween(chargeDate, refund.date);
-      return (
-        daysAfterCharge >= -REFUND_MATCH_WINDOW.daysAfter &&
-        daysAfterCharge <= REFUND_MATCH_WINDOW.daysBefore
-      );
-    });
-    if (!hasEligibleChargeDate) return false;
-    return refundMatchesPurchaseMerchant(refund, candidate);
-  });
+  const chargeWindow =
+    refund.date.length === 10
+      ? {
+          from: shiftPlainDate(refund.date, -REFUND_MATCH_WINDOW.daysBefore),
+          to: shiftPlainDate(refund.date, REFUND_MATCH_WINDOW.daysAfter),
+        }
+      : null;
+  const hasOrderedBounds =
+    chargeWindow !== null && chargeWindow.from <= chargeWindow.to;
+  const isEligibleChargeDate = (chargeDate: string) => {
+    // Canonical four-digit dates compare in calendar order. Retain the day
+    // calculation for dates outside that range and Date.UTC's years 0–99.
+    if (
+      hasOrderedBounds &&
+      chargeDate.length === 10 &&
+      chargeDate >= "0100-01-01"
+    ) {
+      return chargeDate >= chargeWindow.from && chargeDate <= chargeWindow.to;
+    }
+    const daysAfterCharge = plainDateDaysBetween(chargeDate, refund.date);
+    return (
+      daysAfterCharge >= -REFUND_MATCH_WINDOW.daysAfter &&
+      daysAfterCharge <= REFUND_MATCH_WINDOW.daysBefore
+    );
+  };
 
-  if (matching.length !== 1) return null;
+  let match: RefundPurchaseCandidate | undefined;
+  for (const candidate of candidates) {
+    if (candidate.remainingChargeMinor < absAmount) continue;
+    if (!candidate.chargeDates.some(isEligibleChargeDate)) continue;
+    if (!refundMatchesPurchaseMerchant(refund, candidate)) continue;
+    if (match) return null;
+    match = candidate;
+  }
+
+  if (!match) return null;
   return {
-    purchaseId: matching[0]!.purchaseId,
-    purchaseShortcode: matching[0]!.purchaseShortcode,
+    purchaseId: match.purchaseId,
+    purchaseShortcode: match.purchaseShortcode,
   };
 }

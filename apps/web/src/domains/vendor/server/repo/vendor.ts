@@ -1262,6 +1262,7 @@ export const updateVendor = defineMutationWriter({
         [
           {
             kind: "maintenance.purchase-discovery",
+            wake: "repair",
             requestedAt: new Date().toISOString(),
           },
         ],

@@ -352,20 +352,65 @@ export async function enqueueBackgroundJobs(
 const log = createLogger("background-jobs");
 
 /**
- * Best-effort wake of the singleton `purchase-discovery` sweep after a handoff
- * leaves Email ready for Mail import, so it need not wait for the next cron
- * tick. A chain already running absorbs the wake (`CronGateDO` slot check).
+ * What a `purchase-discovery` message's cursor says about its sweep chain,
+ * beside the walk's own position. An older Worker ignores these fields, and
+ * its own messages carry neither `chain` nor `wake`.
  */
-export async function wakePurchaseDiscovery(reason: string, delaySeconds = 0) {
+export const discoveryChainCursor = z.object({
+  /** Token of the delivery that sent this continuation. */
+  chain: z.string().min(1).optional(),
+  /** Admit fresh mail alone, repair for evidence from `at`, or start the daily walk. */
+  wake: z.enum(["mail", "repair", "sweep"]).optional(),
+  at: z.number().optional(),
+  /** When the walk began. An older Worker's cursor may lack it. */
+  sweepStartedAt: z.iso.datetime().optional().catch(undefined),
+});
+
+type DiscoveryWake = NonNullable<z.infer<typeof discoveryChainCursor>["wake"]>;
+type DiscoveryWakeOptions = {
+  delaySeconds?: number;
+  /** When a repair's evidence becomes ready. A walk begun earlier cannot answer it. */
+  at?: number;
+};
+
+/**
+ * New evidence waits this long for its neighbors, so a burst of imports
+ * shares one full walk. Mail never waits for it.
+ */
+export const DISCOVERY_REPAIR_DELAY_SECONDS = 5 * 60;
+
+/**
+ * Wake `purchase-discovery`: `mail` admits Emails ready for Mail import now,
+ * `repair` walks every phase again for evidence older records may need, and
+ * `sweep` is the daily walk, which one already running answers. `CronGateDO`
+ * keeps a wake that finds the sweep running.
+ */
+export async function enqueuePurchaseDiscovery(
+  wake: DiscoveryWake,
+  {
+    delaySeconds = wake === "repair" ? DISCOVERY_REPAIR_DELAY_SECONDS : 0,
+    at = Date.now(),
+  }: DiscoveryWakeOptions = {},
+): Promise<boolean> {
+  return enqueueBackgroundJob(
+    {
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      cursor: { wake, ...(wake === "repair" ? { at } : {}) },
+    },
+    { delaySeconds },
+  );
+}
+
+/** Best-effort {@link enqueuePurchaseDiscovery}, so mail need not wait for the next cron tick. */
+export async function wakePurchaseDiscovery(
+  reason: string,
+  wake: DiscoveryWake = "mail",
+  options?: DiscoveryWakeOptions,
+) {
   try {
-    await enqueueBackgroundJob(
-      {
-        version: BACKGROUND_JOB_MESSAGE_VERSION,
-        kind: "scheduled_job",
-        jobKey: "purchase-discovery",
-      },
-      { delaySeconds },
-    );
+    await enqueuePurchaseDiscovery(wake, options);
   } catch (error) {
     log.warn("purchase_discovery_wake_failed", {
       reason,

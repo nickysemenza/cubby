@@ -322,8 +322,9 @@ struct TodayView: View {
     @State private var loadedHost: String?
     @State private var householdDay = HouseholdDay.string(for: .now)
     @State private var creation: TodayCreation?
-    @State private var activeSync: (host: String, day: String, task: Task<Void, Never>)?
-    @State private var lastSyncCompleted: (host: String, day: String, at: ContinuousClock.Instant)?
+    @State private var activeSync: (host: String, day: String, session: Int, task: Task<Void, Never>)?
+    @State private var lastSyncCompleted:
+        (host: String, day: String, session: Int, at: ContinuousClock.Instant)?
 
     var body: some View {
         Group {
@@ -471,14 +472,17 @@ struct TodayView: View {
         else { return }
 
         let host = model.host
+        let session = model.sessionGeneration
         if trigger != .explicit, !dayChanged {
-            if let active = activeSync, active.host == host, active.day == currentDay {
+            if let active = activeSync, active.host == host, active.day == currentDay,
+                active.session == session
+            {
                 await active.task.value
                 return
             }
             if trigger == .sceneActive,
                 let last = lastSyncCompleted,
-                last.host == host, last.day == currentDay,
+                last.host == host, last.day == currentDay, last.session == session,
                 ContinuousClock.now - last.at < .seconds(2)
             {
                 return
@@ -490,70 +494,78 @@ struct TodayView: View {
         let reloadCatalog = trigger == .explicit
         let includeCounts = trigger == .explicit || model.browseCounts.needsLoad(for: host)
         let browseCounts = model.browseCounts
+        activeSync?.task.cancel()
+        today.prepareEvents(for: calendarDay)
+        // A retry or mutation can start a newer read for one section while this batch runs.
+        let tasksGeneration = today.tasks.generation
+        let eventsGeneration = today.events.generation
+        let nutritionGeneration = nutrition.load.generation
+        let needsYouRevision = needsYou.revision
+        let countsGeneration = browseCounts.generation
 
         let task = Task { @MainActor in
+            @MainActor func isCurrent() -> Bool {
+                !Task.isCancelled && model.host == host && model.sessionGeneration == session
+                    && householdDay == currentDay
+            }
+
             let includePlotCatalog: Bool
             if reloadCatalog {
                 includePlotCatalog = true
             } else {
                 includePlotCatalog = !(await client.hasFreshPlotCatalog())
             }
+            guard isCurrent() else { return }
             async let mealsRefresh: Void = today.refreshMeals()
             // Dedicated pulse read (never batched) so quiet-hours auth keeps Neon asleep,
             // then shared with the Home Screen widget and delivery Live Activity on iOS.
             async let pulseOutcome: Result<HouseholdPulse, any Error> = pulse.refresh()
-            let batchOutcome: Result<TodayBatchResult, any Error>
             do {
-                batchOutcome = .success(
-                    try await client.fetchTodayBatch(
-                        day: currentDay,
-                        calendarDay: calendarDay,
-                        includeCounts: includeCounts,
-                        includePlotCatalog: includePlotCatalog))
+                try await client.loadTodayBatch(
+                    day: currentDay,
+                    calendarDay: calendarDay,
+                    includeCounts: includeCounts,
+                    includePlotCatalog: includePlotCatalog
+                ) { @MainActor update in
+                    guard isCurrent() else { return }
+                    switch update {
+                    case .tasks(let result) where today.tasks.generation == tasksGeneration:
+                        today.tasks.apply(result)
+                    case .events(let result) where today.events.generation == eventsGeneration:
+                        today.events.apply(result)
+                    case .nutrition(let result) where nutrition.load.generation == nutritionGeneration:
+                        nutrition.apply(result)
+                    case .needsYou(let result) where needsYou.revision == needsYouRevision:
+                        needsYou.apply(result)
+                    case .counts(let result) where browseCounts.generation == countsGeneration:
+                        browseCounts.apply(result, host: host)
+                    default:
+                        break
+                    }
+                }
             } catch {
-                batchOutcome = .failure(error)
+                return
             }
 
-            guard !Task.isCancelled else { return }
-            switch batchOutcome {
-            case .success(let batch):
-                today.applyBatched(
-                    tasks: batch.tasks, events: batch.events, calendarDay: calendarDay)
-                nutrition.apply(batch.nutrition)
-                needsYou.apply(batch.needsYou)
-                if let countsOutcome = batch.counts {
-                    browseCounts.apply(countsOutcome, host: host)
-                }
-            case .failure(let error):
-                guard !error.isCancellation else { return }
-                today.applyBatched(
-                    tasks: .failure(error), events: .failure(error), calendarDay: calendarDay)
-                nutrition.apply(.failure(error))
-                needsYou.apply(.failure(error))
-                if includeCounts {
-                    browseCounts.apply(.failure(error), host: host)
-                }
-            }
-
+            guard isCurrent() else { return }
             let settledPulse = await pulseOutcome
+            guard isCurrent() else { return }
             #if os(iOS)
-                if !Task.isCancelled {
-                    await HouseholdPulseCoordinator.shared.ingest(settledPulse, now: now)
-                }
+                await HouseholdPulseCoordinator.shared.ingest(settledPulse, now: now)
             #else
                 _ = settledPulse
             #endif
 
-            // `fetchTodayBatch` already seeded `plotCatalogCache` when `plot.catalog` ran, so
+            // `loadTodayBatch` already seeded `plotCatalogCache` when `plot.catalog` succeeded, so
             // `trends.refresh(reloadCatalog: false)` proceeds directly to `plot.query`.
             async let trendsRefresh: Void = trends.refresh(reloadCatalog: false, now: now)
             _ = await (mealsRefresh, trendsRefresh)
         }
-        activeSync = (host, currentDay, task)
+        activeSync = (host, currentDay, session, task)
         await task.value
         if activeSync?.task == task {
             activeSync = nil
-            lastSyncCompleted = (host, currentDay, ContinuousClock.now)
+            lastSyncCompleted = (host, currentDay, session, ContinuousClock.now)
         }
     }
 }
