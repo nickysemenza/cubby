@@ -2,22 +2,36 @@
  * Secrets Store bindings answer asynchronously, while Cubby reads its secrets
  * as plain `Env` strings. Each entry point resolves them once here.
  */
-let cached: { version: string; auth: string; token: string } | undefined;
+const fields = {
+  AUTH_SECRET: "BETTER_AUTH_SECRET",
+  CLOUDFLARE_TOKEN: "AI_GATEWAY_API_KEY",
+  GOOGLE_SECRET: "GOOGLE_CLIENT_SECRET",
+  APNS_KEY: "APNS_KEY_ID",
+  APNS_TEAM: "APNS_TEAM_ID",
+  APNS_SIGNING_KEY: "APNS_PRIVATE_KEY",
+} as const;
+type StoreBinding = keyof typeof fields;
+type StoreValues = Record<(typeof fields)[StoreBinding], string>;
+
+// SAFETY: `fields` is a literal, so its own keys are exactly its key type.
+const storeBindings = Object.keys(fields) as StoreBinding[];
+
+let cached: { version: string; values: StoreValues } | undefined;
 
 /**
  * The environment with its Secrets Store values filled in. Local and test
  * Workers have no store bindings and keep their plain values.
  */
 export function withStoreSecrets(env: Env): Env | Promise<Env> {
-  return env.AUTH_SECRET && env.CLOUDFLARE_TOKEN ? resolve(env) : env;
+  return storeBindings.every((name) => env[name]) ? resolve(env) : env;
 }
 
-async function read(env: Env) {
-  const [auth, token] = await Promise.all([
-    env.AUTH_SECRET.get(),
-    env.CLOUDFLARE_TOKEN.get(),
-  ]);
-  return { version: env.CF_VERSION_METADATA.id, auth, token };
+async function read(env: Env): Promise<StoreValues> {
+  const entries = await Promise.all(
+    storeBindings.map(async (name) => [fields[name], await env[name].get()]),
+  );
+  // SAFETY: every field in the table was read above.
+  return Object.fromEntries(entries) as StoreValues;
 }
 
 async function resolve(env: Env): Promise<Env> {
@@ -25,14 +39,11 @@ async function resolve(env: Env): Promise<Env> {
   // Cache values, never the pending read: another request cannot await I/O
   // that this one started.
   const values =
-    cached && cached.version === version ? cached : await read(env);
-  cached = values;
-  const { AUTH_SECRET: _auth, CLOUDFLARE_TOKEN: _token, ...rest } = env;
-  // SAFETY: only the two store bindings are removed; their resolved values
+    cached && cached.version === version ? cached.values : await read(env);
+  cached = { version, values };
+  const resolved: Partial<Env> = { ...env, ...values };
+  for (const name of storeBindings) delete resolved[name];
+  // SAFETY: only the store bindings are removed; their resolved values
   // replace them, and a resolved environment passes through unchanged.
-  return {
-    ...rest,
-    BETTER_AUTH_SECRET: values.auth,
-    AI_GATEWAY_API_KEY: values.token,
-  } as Env;
+  return resolved as Env;
 }

@@ -13,7 +13,9 @@ export const env = createEnv({
     R2_KEY_PREFIX: z.string().min(1).default("cubby-dev"),
     // Dev/E2E: skip the upcitemdb fallback and answer from UpcLookupCache only.
     UPC_UPSTREAM_DISABLED: z.enum(["true", "false"]).default("false"),
-    BETTER_AUTH_SECRET: z.string().min(1),
+    // Deployed Workers read this from Secrets Store, never from process.env;
+    // `getAuthConfiguration` requires it.
+    BETTER_AUTH_SECRET: z.string().min(1).optional(),
     BETTER_AUTH_URL: z.string().url().optional(),
     // Personal instance: signup is closed unless this is explicitly "true".
     ALLOW_SIGNUP: z.enum(["true", "false"]).default("false"),
