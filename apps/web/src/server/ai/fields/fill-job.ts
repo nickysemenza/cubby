@@ -127,7 +127,8 @@ import {
 } from "./repo/plan";
 import {
   isProductSavedContext,
-  savedSuggestionContext,
+  savedRecordContext,
+  type SavedSuggestionContext,
 } from "./repo/saved-context";
 
 /** The rules a job write is stamped with; the `fields` reconciler's last version. */
@@ -714,7 +715,7 @@ function hasFieldBasis(
   entity: string,
   field: FieldPlan,
   row: FieldsRow,
-  context: Awaited<ReturnType<typeof savedSuggestionContext>>,
+  context: SavedSuggestionContext,
 ) {
   return (
     field.scoped ||
@@ -751,17 +752,22 @@ export async function runFieldFillJob(
   if (!row) return [];
   await refreshGarmentSwatch(db, plan, targets, recordId, row);
   const subject = recordScopeKey(plan.entity, recordId);
+  // A reviewed field is never written, so neither its past values nor another
+  // record's hold on it can change the verdict.
+  const writes = targets.some((field) => field.apply === "auto");
   const [decisions, inheritedByRecord, replaced] = await Promise.all([
     readFieldDecisions(db, plan.entity, subject),
-    loadInheritedFields(db, plan, [recordId]),
-    readReplaced(db, plan, recordId),
+    writes
+      ? loadInheritedFields(db, plan, [recordId])
+      : new Map<string, Set<string>>(),
+    writes ? readReplaced(db, plan, recordId) : new Map<string, string[]>(),
   ]);
   const inherited = inheritedByRecord.get(recordId) ?? new Set<string>();
   const outcomes: FieldFillOutcome[] = [];
-  const context = await savedSuggestionContext(
+  const context = await savedRecordContext(
     db,
     plan.entity,
-    String(row.shortcode),
+    { id: recordId, code: String(row.shortcode) },
     targets.map((field) => field.key),
   );
   const admitsField = createRowClassificationGate(db, plan.entity, row);
