@@ -602,7 +602,9 @@ export async function* productCapturePlans(
     );
     for (const line of lines) {
       const plan = await planLine(db, line, grant, prior.id, only);
-      if (plan) yield plan;
+      if (!plan) continue;
+      if (!only && (await staleCaptureAlreadyTried(db, member, plan))) continue;
+      yield plan;
     }
   }
   if (scan && proven.length < PAGE_SIZE) scan.next = null;
@@ -686,7 +688,10 @@ async function* orderOnlyCapturePlans(
         recoveryOf: only?.recoveryOf,
         retryOf: only?.retryOf,
       });
-      if (plan) yield plan;
+      if (!plan) continue;
+      if (!only && (await staleCaptureAlreadyTried(db, grant.member, plan)))
+        continue;
+      yield plan;
     }
   }
 }
@@ -853,6 +858,36 @@ export const productCaptureKey = (plan: Plan, revision: string) =>
     plan.recoveryOf ?? null,
     ...(plan.retryOf ? [plan.retryOf] : []),
   ]).then((hash) => CAPTURE_PRODUCT_KEY + hash);
+
+/** A stale source consumes one plan, including its access proof. New evidence
+ * or a different proof gets a new key and can still enter normal admission. */
+async function staleCaptureAlreadyTried(
+  db: Database,
+  member: CaptureMember,
+  plan: Plan,
+) {
+  const { productId } = plan.line;
+  // includes-deleted: the admission key remains spent when a Run is removed.
+  const stale = await repositoryQueries(db)
+    .select({ key: run.clientKey })
+    .from(run)
+    .where(
+      and(
+        capturesForProduct(member, productId),
+        eq(captureEvidenceKey, plan.evidenceKey),
+        eq(run.status, runStatus.enum.completed),
+        sql`${run.input}->>'result' = ${productCaptureResult.enum.stale_source}`,
+      ),
+    );
+  if (!stale.length) return false;
+  const target = await readProductResearchTarget(
+    db,
+    parseEntityId("product", productId),
+  );
+  if (!target) return true;
+  const key = await productCaptureKey(plan, target.revision);
+  return stale.some((attempt) => attempt.key === key);
+}
 
 export function productCaptureBusy(db: Database, member: CaptureMember) {
   return repositoryQueries(db).$count(

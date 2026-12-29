@@ -276,6 +276,64 @@ describe("Capture Product evidence", () => {
     ).not.toContainEqual(expect.objectContaining({ proof: "exact_variant" }));
   });
 
+  it("holds a conflicting exact variant brand while retaining independent facts", () => {
+    const observed = page(listing, {
+      text: proofText,
+      jsonLdSummary: browserJsonLdSummary(
+        [
+          {
+            ...node,
+            isVariantOf: {
+              "@type": "ProductGroup",
+              name: title + " Family",
+              brand: "Synthetic Rival",
+            },
+          },
+        ],
+        false,
+      ),
+    });
+    const sku = { sku: node.sku };
+    expect(
+      exactListingFacts(observed, listing, { ...ordered, ...sku }, sku).map(
+        ({ field }) => field,
+      ),
+    ).toEqual(["model", "size", "color", "identifier"]);
+  });
+
+  it("keeps only declared group facts when the heading and order match the family title", () => {
+    const observed = page(listing, {
+      text: proofText,
+      jsonLdSummary: browserJsonLdSummary(
+        [
+          {
+            ...node,
+            name: title + " – Steel",
+            isVariantOf: {
+              "@type": "ProductGroup",
+              name: title,
+              brand: node.brand,
+              model: node.model,
+            },
+          },
+        ],
+        false,
+      ),
+    });
+    const sku = { sku: node.sku };
+    expect(
+      exactListingFacts(
+        observed,
+        listing,
+        { ...ordered, ...sku },
+        { ...sku, color: "Steel" },
+      ).map(({ field, proof }) => [field, proof]),
+    ).toEqual([
+      ["brand", "product_family"],
+      ["model", "product_family"],
+    ]);
+  });
+
   it("keeps a plain Product's corroborated brand and category without an ordered SKU", () => {
     const observed = page(listing, {
       text: proofText + "\nCategory: Kettles",

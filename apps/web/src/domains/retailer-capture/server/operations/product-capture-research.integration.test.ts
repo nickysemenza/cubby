@@ -1267,6 +1267,94 @@ ${PRODUCT}`,
     },
   );
 
+  it.each(["public result", "accepted line", "fresh login proof"] as const)(
+    "skips an unchanged stale Capture attempt before locking with %s",
+    async (scenario) => {
+      const orderOnly = scenario !== "public result";
+      const { grant, kettle, publicRun, home, known, next, loginProof } =
+        await setup(orderOnly);
+      if (orderOnly) {
+        await q()
+          .delete(runOperation)
+          .where(eq(runOperation.runId, publicRun.id));
+        await q().delete(run).where(eq(run.id, publicRun.id));
+        await q()
+          .update(product)
+          .set({ name: "Canvas Tote Printed With Jamie Example" })
+          .where(eq(product.id, kettle.id));
+      }
+      const initial = await load(
+        await admitProductCaptureResearch(ctx.db, grant),
+      );
+      const command = await next();
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: false });
+      expect(
+        await reportBrowserCommandResult(ctx.db, grant, command.id, {
+          outcome: "failed",
+          claimToken: command.claimToken,
+          errorCode: "timeout",
+          errorMessage: "Synthetic page interrupted",
+        }),
+      ).toEqual({ accepted: false, status: "cancelled" });
+      const stale = productCaptureInput.parse(
+        (await load(command.runShortcode)).input,
+      );
+      expect(stale).toMatchObject({
+        publicRunId: orderOnly ? null : publicRun.id,
+        result: "stale_source",
+      });
+      await setRepairWritesSwitch(ctx.db, { enabled: true, unattended: true });
+
+      const moneyLock = vi.spyOn(
+        await import("~/server/db/money-lock"),
+        "withMoneyLock",
+      );
+      expect(await admitProductCaptureResearch(ctx.db, grant)).toBeNull();
+      expect.soft(moneyLock).not.toHaveBeenCalled();
+      expect(await admitProductCaptureResearch(ctx.db, grant)).toBeNull();
+      expect.soft(moneyLock).not.toHaveBeenCalled();
+
+      if (scenario === "public result") return;
+      if (scenario === "accepted line") {
+        await q()
+          .update(sourceOrderObservation)
+          .set({
+            checksum: await sha256Hex("corrected synthetic order evidence"),
+          })
+          .where(
+            sql`${sourceOrderObservation.id} = ${stale.binding.observationId}`,
+          );
+      } else {
+        await pay(home, known);
+        await q()
+          .insert(browserOrderLocator)
+          .values({
+            vendorId: home.vendor.id,
+            ledgerPartyId: home.party.id,
+            purchaseId: known.id,
+            orderKey: "order:" + KNOWN_ORDER,
+            orderId: KNOWN_ORDER,
+            detailUrl: pageOf(KNOWN_ORDER),
+            verifiedAt: new Date(),
+          });
+        await loginProof();
+      }
+
+      const refreshed = await load(
+        await admitProductCaptureResearch(ctx.db, grant),
+      );
+      expect(refreshed.clientKey).not.toBe(initial.clientKey);
+      const retried = productCaptureInput.parse(refreshed.input);
+      expect(retried.revision).toBe(stale.revision);
+      expect(retried.evidenceKey === stale.evidenceKey).toBe(
+        scenario === "fresh login proof",
+      );
+      expect(retried.knownOrder?.purchaseId ?? null).toBe(
+        scenario === "fresh login proof" ? known.id : null,
+      );
+    },
+  );
+
   it("keeps purchase repair open when Product research reaches a sign-in", async () => {
     const { grant, home, next } = await setup(true);
     const waiting = await load(

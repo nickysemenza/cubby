@@ -10,6 +10,7 @@ import { z } from "zod";
 
 import {
   familyListingValue,
+  variantListingFamilyValue,
   listingAxes,
   listingAxesAgree,
   listingBarcodesAgree,
@@ -271,19 +272,17 @@ function matchingCapturedListing(
   const structure = readCapturedListingStructure(page.jsonLdSummary);
   if (!structure) return;
   const { family, product } = structure;
-  const listing = product ?? family;
-  if (!listing?.name) return;
   if (!sameCapturedListingAddress(product?.url, source, false)) return;
   if (!sameCapturedListingAddress(family?.url, source, true)) return;
   const targetTitle = foldTitle(title);
-  if (
-    !targetTitle ||
-    foldTitle(listing.name) !== targetTitle ||
-    !page.headings.map(foldTitle).includes(targetTitle)
-  )
+  if (!targetTitle || !page.headings.map(foldTitle).includes(targetTitle))
     return;
+  const namedProduct =
+    product?.name && foldTitle(product.name) === targetTitle ? product : null;
+  const listing = namedProduct ?? family;
+  if (!listing?.name || foldTitle(listing.name) !== targetTitle) return;
 
-  return { ...structure, listing };
+  return { ...structure, product: namedProduct, listing };
 }
 
 function capturedFamilyField(
@@ -354,7 +353,11 @@ export function exactListingFacts(
   const origin = { observedAt: page.observedAt, sourceUrl: address };
   const facts: CapturedProductFact[] = [];
   for (const field of listingFamilyFields) {
-    const variantValue = exact ? listing[field] : undefined;
+    const variantValue = variantListingFamilyValue(
+      field,
+      family,
+      exact ? listing : undefined,
+    );
     const value = variantValue ?? capturedFamilyField(matched, field);
     if (!value) continue;
     const excerpt = shown(field, value);

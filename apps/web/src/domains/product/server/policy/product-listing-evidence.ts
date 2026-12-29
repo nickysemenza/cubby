@@ -221,6 +221,24 @@ export function familyListingValue(
     : undefined;
 }
 
+/** An exact variant may supply its own model or category, but a brand
+ * that contradicts the declared family cannot establish brand identity. */
+export function variantListingFamilyValue(
+  field: (typeof listingFamilyFields)[number],
+  family: StructuredProductListing | null,
+  variant: StructuredProductListing | undefined,
+) {
+  const value = variant?.[field];
+  if (
+    field === "brand" &&
+    family?.brand &&
+    value &&
+    !sameListingText(family.brand, value)
+  )
+    return undefined;
+  return value;
+}
+
 function productFields(
   node: Node,
   gtins: ReadonlyMap<Node, string>,

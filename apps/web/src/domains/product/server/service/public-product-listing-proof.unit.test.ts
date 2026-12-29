@@ -113,6 +113,21 @@ describe("public product listing proof", () => {
     expect(proof(page, { bindings })).toEqual([]);
   });
 
+  it("holds a conflicting exact variant brand while retaining independent facts", () => {
+    const page = document(
+      { ...group, hasVariant: [blue, { ...steel, brand: "Synthetic Rival" }] },
+      `<h1>${steel.name}</h1><p>Brand: Synthetic Rival</p><p>Category: Kettles</p><p>SKU: ${steel.sku}</p><p>Color: Steel</p>`,
+      selectedUrl,
+    );
+    const bindings = [{ ...binding, url: selectedUrl, sku: steel.sku }];
+    const facts = proof(page, { bindings });
+    expect(facts.map(({ field }) => field)).toEqual([
+      "category",
+      "color",
+      "identifier",
+    ]);
+  });
+
   it("rejects a conflicting GTIN anywhere in the structured family", () => {
     const page = defaultPage();
     const structured = page.structured!;

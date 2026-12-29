@@ -11,6 +11,7 @@ import {
   sameListingText as sameText,
   singleListingGtin,
   familyListingValue,
+  variantListingFamilyValue,
   hasConflictingListingGtin,
   readListingGtinEvidence,
   readProductListingStructure,
@@ -365,7 +366,8 @@ export function verifyPublicProductListing({
       family || field === "brand"
         ? familyListingValue(field, root, variants)
         : undefined;
-    const value = shared ?? exactVariant?.[field];
+    const value =
+      shared ?? variantListingFamilyValue(field, family, exactVariant);
     if (
       field === "model" &&
       target.model &&
