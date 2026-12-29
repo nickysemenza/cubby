@@ -20,6 +20,7 @@ import {
 import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/mail-coverage";
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { propagateShipmentPurchaseToShopOrders } from "~/domains/purchase-money/server/repo/fulfillment-graph";
+import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
@@ -1346,6 +1347,54 @@ it("keeps a partially_fulfilled Shop order ambiguous in resolveOrderShipmentTarg
     candidates: [openShipment.shortcode],
     reason: "partial_order",
   });
+});
+
+it("holds a priced replay when shipment evidence disagrees with its token owner and the seller is ambiguous", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor, {
+    vendor: { name: "Example parent company" },
+  });
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const raw = shopOrderFixture();
+  const q = getDb(ctx.db);
+  const initial = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder({ ...raw, fulfillment: { events: [shopParcelScan] } }),
+    seller.id,
+  );
+  expect(initial.purchaseId).toBeTruthy();
+  await q
+    .update(shopOrder)
+    .set({ linkedPurchaseId: null, vendorId: null, financialChecksum: null });
+  await q
+    .delete(entityExternalId)
+    .where(eq(entityExternalId.source, "shopify"));
+  await insertWithShortcode(ctx.db, "vendor", {
+    name: "Example brand",
+    website: `https://${raw.seller.domain}/collections/example-brand`,
+  });
+  const other = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    purchaserOverrideId: party.id,
+    orderId: "SYN-OTHER",
+    date: "2026-09-01",
+  });
+  await retainOrderAliases(ctx.db, other.id, [
+    { source: "shopify", kind: "order_status_token", value: "disputed-token" },
+  ]);
+  const replay = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/disputed-token",
+  });
+
+  await expect(
+    intakeShopOrder(ctx.db, ctx.actor, party.id, run, replay),
+  ).rejects.toMatchObject({ reason: "EXTERNAL_ID_CONFLICT" });
+  const [stored] = await q.select().from(shopOrder);
+  expect(stored?.linkedPurchaseId).toBeNull();
+  expect(stored?.financialChecksum).toBeNull();
 });
 
 it("retains a refused priced upgrade without stamping its checksum or claiming a new alias", async () => {

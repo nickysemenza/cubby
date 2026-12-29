@@ -883,18 +883,21 @@ async function assertShopIntakeIdentity(
     );
 }
 
-async function assertResolvedShopEmailIdentity(
+async function assertResolvedShopIdentity(
   tx: Database,
   row: MappedShopOrder["row"],
   linkedPurchaseId: PurchaseId | null,
+  previousPurchaseId: PurchaseId | null | undefined,
 ) {
   if (
-    row.source === "email" &&
-    (await shopIdentityConflict(tx, row, linkedPurchaseId))
+    row.source !== "email" &&
+    (!linkedPurchaseId || linkedPurchaseId === previousPurchaseId)
   )
+    return;
+  if (await shopIdentityConflict(tx, row, linkedPurchaseId))
     throw createAppError(
       "EXTERNAL_ID_CONFLICT",
-      "Email evidence conflicts with Shop order identity.",
+      "Resolved Purchase conflicts with Shop order identity.",
     );
 }
 
@@ -933,7 +936,12 @@ export function intakeShopOrder(
       vendorId,
       ledgerPartyId,
     );
-    await assertResolvedShopEmailIdentity(tx, row, values.linkedPurchaseId);
+    await assertResolvedShopIdentity(
+      tx,
+      row,
+      values.linkedPurchaseId,
+      previous?.linkedPurchaseId,
+    );
     const saved = previous
       ? (
           await q

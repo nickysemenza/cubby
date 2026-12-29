@@ -549,6 +549,42 @@ it.each([
   },
 );
 
+it("holds split order aliases and continues relinking subsequent orders", async () => {
+  const first = await addPurchase();
+  const second = await addPurchase();
+  const disputed = await addOrder();
+  const good = await addOrder();
+  const goodPurchase = await addPurchase();
+  const q = getDb(ctx.db);
+  await q
+    .update(shopOrder)
+    .set({
+      source: "shopify",
+      shopifyOrderId: "split-platform",
+      orderStatusToken: "split-token",
+    })
+    .where(eq(shopOrder.id, disputed.id));
+  await ensureExternalSources(ctx.db, ["shopify"]);
+  await retainOrderAliases(ctx.db, first, [
+    { source: "shopify", kind: "platform_order_id", value: "split-platform" },
+  ]);
+  await retainOrderAliases(ctx.db, second, [
+    { source: "shopify", kind: "order_status_token", value: "split-token" },
+  ]);
+  await attach(good, await addParcel(goodPurchase));
+
+  expect(await relinkUnlinkedShopOrdersPage(ctx.db, null)).toBeNull();
+  const rows = await q
+    .select({ id: shopOrder.id, linkedPurchaseId: shopOrder.linkedPurchaseId })
+    .from(shopOrder);
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { id: disputed.id, linkedPurchaseId: null },
+      { id: good.id, linkedPurchaseId: goodPurchase },
+    ]),
+  );
+});
+
 it.each(["owner", "vendor", "matching"] as const)(
   "checks live native alias targets with %s evidence",
   async (scenario) => {

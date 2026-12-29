@@ -61,6 +61,7 @@ import { findPurchaseForShopOrderViaEmails } from "../repo/shop-order-emails";
 import { readShopSellerIdentifiers } from "../repo/shop-seller-identifiers";
 import {
   shopIdentityConflict,
+  shopOrderAliasOwner,
   shopSellerIdentityConflict,
 } from "./order-identity";
 
@@ -434,7 +435,8 @@ async function resolveShopOrderRelink(
     if (purchaseId) return { purchaseId, vendorId };
   } else if (order.source !== "shipment") {
     const aliases = shopifyOrderAliases(order);
-    const aliased = await purchaseForOrderAliases(db, aliases);
+    const { owner: aliased, conflict } = await shopOrderAliasOwner(db, order);
+    if (conflict) return { purchaseId: null, vendorId };
     if (aliased) {
       const [target] = await getDb(db)
         .select({ id: purchase.id })
