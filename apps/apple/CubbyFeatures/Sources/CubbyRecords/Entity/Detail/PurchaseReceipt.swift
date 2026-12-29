@@ -252,6 +252,12 @@ struct PurchaseReceiptLine: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("relation.row.expense.\(row.id)")
 
+            if row.raw.recordValue("future")?.boolValue == true {
+                Label("Planned expense · Excluded from total", icon: .info)
+                    .font(.footnote)
+                    .foregroundStyle(CubbyTokens.foregroundSecondary)
+            }
+
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 if let quantity = PurchaseReceipt.quantity(in: row) {
                     Label(quantity, icon: .number)
