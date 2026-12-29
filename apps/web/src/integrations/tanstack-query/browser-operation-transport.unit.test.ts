@@ -206,6 +206,99 @@ describe("browser operation transport", () => {
     );
   });
 
+  it("admits queued reads in order as four batches become tails, up to six requests", async () => {
+    const tails: ReadableStreamDefaultController<string>[] = [];
+    const firstSingleton = Promise.withResolvers<void>();
+    const nextBatch = Promise.withResolvers<void>();
+    const line = (i: number) => ({
+      i,
+      r: { ok: true, value: { ok: true, data: i } },
+    });
+    const write = (
+      stream: ReadableStreamDefaultController<string>,
+      i: number,
+    ) => stream.enqueue(`${JSON.stringify(line(i))}\n`);
+    const { sent, fetchMock } = stubDispatch(async (body) => {
+      if (!body.batch) {
+        if (body.operation === "entity.list") await firstSingleton.promise;
+        return Response.json({ ok: true, data: body.operation });
+      }
+      if (tails.length === 4) {
+        await nextBatch.promise;
+        return ndjson(body.batch.map((_, i) => line(i)));
+      }
+      const stream = new ReadableStream<string>({
+        start: (controller) => {
+          tails.push(controller);
+        },
+      });
+      return new Response(stream.pipeThrough(new TextEncoderStream()), {
+        headers: { "content-type": "application/x-ndjson" },
+      });
+    });
+    const initial = Array.from({ length: 16 }, () =>
+      dispatchBrowserOperation("dashboard.counts", {}, transport()),
+    );
+    await vi.waitFor(() => expect(tails).toHaveLength(4));
+
+    const first = dispatchBrowserOperation(
+      "entity.list",
+      {},
+      {
+        headers: { authorization: "Bearer synthetic-a" },
+        batch: false,
+      },
+    );
+    // The next batch shares the same header group as all four tail streams.
+    const next = Array.from({ length: 4 }, () =>
+      dispatchBrowserOperation("entity.connectedRecords", {}, transport()),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const last = dispatchBrowserOperation(
+      "entity.connections",
+      {},
+      {
+        headers: { authorization: "Bearer synthetic-b" },
+        batch: false,
+      },
+    );
+
+    try {
+      await Promise.resolve();
+      expect(sent).toHaveLength(4);
+      for (const stream of tails.slice(0, 2)) {
+        for (let i = 0; i < 3; i += 1) write(stream, i);
+      }
+      await vi.waitFor(() => expect(sent).toHaveLength(5));
+      expect(sent[4]?.operation).toBe("entity.list");
+      for (const stream of tails.slice(2)) {
+        for (let i = 0; i < 3; i += 1) write(stream, i);
+      }
+      await vi.waitFor(() => expect(sent).toHaveLength(6));
+      expect(sent[5]?.batch?.[0]?.operation).toBe("entity.connectedRecords");
+      firstSingleton.resolve();
+      await expect(last).resolves.toEqual({
+        ok: true,
+        data: "entity.connections",
+      });
+      expect(
+        new Headers(fetchMock.mock.calls[4]?.[1].headers).get("authorization"),
+      ).toBe("Bearer synthetic-a");
+      expect(
+        new Headers(fetchMock.mock.calls[6]?.[1].headers).get("authorization"),
+      ).toBe("Bearer synthetic-b");
+    } finally {
+      firstSingleton.resolve();
+      nextBatch.resolve();
+      for (const stream of tails) {
+        write(stream, 3);
+        stream.close();
+      }
+      await Promise.all([...initial, first, ...next, last]);
+    }
+  });
+
   it("sends queries issued in the same tick as one request", async () => {
     const { sent, fetchMock } = stubDispatch();
     // Each call carries its own operation trace headers, as production does.
