@@ -4,6 +4,10 @@ import { entitySchema } from "@cubby/schemas/entity";
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { RecordTrace } from "@cubby/schemas/observability";
 import {
+  CAPTURE_PRODUCT_KIND,
+  productCaptureResult,
+} from "@cubby/schemas/product-capture-research";
+import {
   runPurpose,
   runStatus,
   runStatusLabel,
@@ -21,7 +25,6 @@ import { memberVisibleEntitySql } from "~/server/entity-kernel/repo/member-visib
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
 const productKind = entitySchema.enum.product;
-const captureResearchKind = "product_capture_research";
 // Read one extra row per slice to distinguish complete coverage from truncation.
 const recentRunsPerStatus = 128;
 const statuses = sql.join(
@@ -41,6 +44,7 @@ const catalogRow = z.object({
   researchStatus: runStatus.nullable(),
   researchAt: z.iso.datetime().nullable(),
   researchKind: z.string().nullable(),
+  captureResult: productCaptureResult.nullable().catch(null),
 });
 
 /** One indexed batch over the purchase's distinct live product links. */
@@ -63,7 +67,9 @@ export function readPurchaseTraceCatalog(
       ) AS purposes(purpose)
       CROSS JOIN LATERAL (
         SELECT r.shortcode, r.id, r."createdAt", r.trigger, r.status, r.purpose,
-          r.input->>'kind' AS kind, r.input->>'targetKind' AS target, r.input->>'productId' AS product
+          r.input->>'kind' AS kind, r.input->>'targetKind' AS target, r.input->>'productId' AS product,
+          CASE WHEN r.purpose=${runPurpose.enum.product_enrichment}
+            AND r.status=${runStatus.enum.completed} THEN r.input->>'result' END AS capture_result
         FROM "Run" r
         WHERE r.purpose=purposes.purpose AND r."ledgerPartyId"=${member}::uuid
           AND r.status=states.status AND ${notDeleted("r")} AND EXISTS (SELECT FROM products)
@@ -76,7 +82,7 @@ export function readPurchaseTraceCatalog(
         GROUP BY purpose, status HAVING count(*) > ${recentRunsPerStatus}
       ) truncated
     ), research AS (
-      SELECT DISTINCT ON (p.id) p.id, r.shortcode, r.status, r."createdAt", r.kind
+      SELECT DISTINCT ON (p.id) p.id, r.shortcode, r.status, r."createdAt", r.kind, r.capture_result
       FROM recent_runs r JOIN products p ON r.product=p.id::text
       CROSS JOIN research_coverage coverage
       -- Any omitted Run can be as recent as the cutoff, including timestamp ties.
@@ -84,7 +90,7 @@ export function readPurchaseTraceCatalog(
         AND r.trigger=${runTrigger.enum.scheduled} AND (
         (r.purpose=${runPurpose.enum.purchase_repair} AND r.target=${productKind}
           AND r.kind IN (${productRepairKind.enum.included_product_research}, ${productRepairKind.enum.public_product_research}))
-        OR (r.purpose=${runPurpose.enum.product_enrichment} AND r.kind=${captureResearchKind})
+        OR (r.purpose=${runPurpose.enum.product_enrichment} AND r.kind=${CAPTURE_PRODUCT_KIND})
         )
       ORDER BY p.id, r."createdAt" DESC, r.id DESC
     )
@@ -96,7 +102,8 @@ export function readPurchaseTraceCatalog(
       c.outcome->>'status' AS outcome, c.outcome#>>'{waits,0,reason}' AS wait,
       coalesce(c.outcome->>'reason' = 'attempt_interrupted', false) AS interrupted,
       s.shortcode AS "researchRun", s.status AS "researchStatus",
-      ${isoTimestampSql(sql`s."createdAt"`)} AS "researchAt", s.kind AS "researchKind"
+      ${isoTimestampSql(sql`s."createdAt"`)} AS "researchAt", s.kind AS "researchKind",
+      s.capture_result AS "captureResult"
     FROM products p JOIN "Entity" e ON e.id=p.id AND e.kind=${productKind}
       AND ${notDeleted("e")} AND ${memberVisibleEntitySql(member)}
     LEFT JOIN "QualitySnapshot" q ON q."entityId"=e.id AND q.kind=e.kind
@@ -129,6 +136,16 @@ const catalogLabels = {
   retry_due: "Retry due",
   lookup_recorded: "Lookup recorded",
 } satisfies Record<CatalogState, string>;
+
+const captureResultLabels = {
+  sign_in: "Waiting for store sign-in",
+  challenge: "Store check required",
+  timeout: "Store page timed out",
+  identity: "Account unconfirmed",
+  unresolved: "Details still missing",
+  stale_source: "Access or evidence changed",
+  verified: "Evidence saved",
+} satisfies Record<z.infer<typeof productCaptureResult>, string>;
 
 // Only these display messages cross the wire. Provider errors, identifiers,
 // candidate records and claim tokens can all contain private evidence.
@@ -255,7 +272,7 @@ export function buildPurchaseTraceEvidence(
     catalog: catalog.map((row) => {
       const state = catalogState(row);
       const route =
-        row.researchKind === captureResearchKind ? "capture" : "public";
+        row.researchKind === CAPTURE_PRODUCT_KIND ? "capture" : "public";
       const research =
         row.researchRun && row.researchStatus && row.researchAt
           ? ({
@@ -264,7 +281,13 @@ export function buildPurchaseTraceEvidence(
                 route === "capture"
                   ? "Scheduled Capture research"
                   : "Scheduled public research",
-              status: runStatusLabel(row.researchStatus),
+              status:
+                route === "capture" &&
+                row.researchStatus === runStatus.enum.completed
+                  ? row.captureResult
+                    ? captureResultLabels[row.captureResult]
+                    : "Run ended"
+                  : runStatusLabel(row.researchStatus),
               at: row.researchAt,
               run: {
                 entity: "run",

@@ -1,4 +1,8 @@
 import { userId } from "@cubby/schemas/identifiers";
+import {
+  CAPTURE_PRODUCT_KIND,
+  productCaptureResult,
+} from "@cubby/schemas/product-capture-research";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, sql } from "drizzle-orm";
@@ -181,6 +185,7 @@ async function insertRun(params: {
   coordinatorModel?: string | null;
   createdAt?: Date;
   endedAt?: Date;
+  status?: "completed" | "running";
   input?: Record<string, unknown>;
 }) {
   return insertFieldsFixture(ctx.db, "run", {
@@ -201,7 +206,7 @@ async function insertRun(params: {
     input: params.input as never,
     createdAt: params.createdAt,
     endedAt: params.endedAt,
-    status: "completed",
+    status: params.status ?? "completed",
   });
 }
 
@@ -226,6 +231,85 @@ async function insertOtherMember() {
 }
 
 describe("recordTrace hops and fieldHops", () => {
+  it("reports completed Capture results without exposing private research details", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const purchase = await insertFieldsFixture(ctx.db, "purchase", {
+      vendorId: vendor.id,
+    });
+    const expected = {
+      sign_in: "Waiting for store sign-in",
+      challenge: "Store check required",
+      timeout: "Store page timed out",
+      identity: "Account unconfirmed",
+      unresolved: "Details still missing",
+      stale_source: "Access or evidence changed",
+      verified: "Evidence saved",
+    } satisfies Record<(typeof productCaptureResult.options)[number], string>;
+    const cases = [
+      ...productCaptureResult.options.map((result) => ({
+        result,
+        runStatus: "completed" as const,
+        label: expected[result],
+      })),
+      {
+        result: "synthetic-private-result",
+        runStatus: "completed",
+        label: "Run ended",
+      },
+      { result: undefined, runStatus: "completed", label: "Run ended" },
+      {
+        result: productCaptureResult.enum.verified,
+        runStatus: "running",
+        label: "Running",
+      },
+    ] as const;
+
+    const expectedResearch = new Map<string, [string, string]>();
+    for (const [index, { result, runStatus, label }] of cases.entries()) {
+      const product = await insertFieldsFixture(ctx.db, "product", {
+        name: `Synthetic research product ${index}`,
+      });
+      await insertFieldsFixture(ctx.db, "expense", {
+        name: "Synthetic receipt line",
+        lineKind: "principal",
+        costType: "services",
+        purchaseId: purchase.id,
+        productId: product.id,
+      });
+      const run = await insertRun({
+        purpose: "product_enrichment",
+        trigger: "scheduled",
+        status: runStatus,
+        actorName: "Cubby",
+        actorUserId: ctx.actor.userId,
+        actorEmail: "sample@example.test",
+        party,
+        input: {
+          kind: CAPTURE_PRODUCT_KIND,
+          productId: product.id,
+          result,
+          orderNumber: "synthetic-private-order",
+          directUrl: "https://store.example.test/synthetic-private-path",
+        },
+      });
+      expectedResearch.set(product.shortcode, [label, run.shortcode]);
+    }
+
+    const trace = await readRecordTrace(ctx.db, purchase.shortcode, party.id);
+    const catalog = trace.purchaseEvidence?.catalog ?? [];
+    expect(
+      new Map(
+        catalog.map(({ product, research }) => [
+          product.shortcode,
+          [research?.status, research?.run.shortcode],
+        ]),
+      ),
+    ).toEqual(expectedResearch);
+    expect(JSON.stringify(trace.purchaseEvidence)).not.toContain(
+      "synthetic-private-",
+    );
+  });
+
   it("suppresses older research when a newer status can fall outside the read", async () => {
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const purchase = await insertFieldsFixture(ctx.db, "purchase", {
@@ -570,7 +654,7 @@ describe("recordTrace hops and fieldHops", () => {
     const capture = await addResearch(
       party,
       "12:06:10",
-      "product_capture_research",
+      CAPTURE_PRODUCT_KIND,
       "scheduled",
       "product_enrichment",
     );
@@ -619,7 +703,7 @@ describe("recordTrace hops and fieldHops", () => {
         dueAt: null,
         research: {
           route: "capture",
-          status: "Completed",
+          status: "Run ended",
           run: { shortcode: capture.shortcode },
         },
       },
@@ -638,6 +722,7 @@ describe("recordTrace hops and fieldHops", () => {
     expect(otherTrace.purchaseEvidence?.catalog.at(-1)?.research).toMatchObject(
       {
         route: "public",
+        status: "Completed",
         run: { shortcode: otherResearch.shortcode },
       },
     );
