@@ -14,12 +14,12 @@ import {
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
-import { computeProductOwners } from "~/domains/inventory/server/repo/ownership";
 import {
-  emptyWardrobeCare,
-  loadWardrobeCare,
-  saveWardrobeCare,
-} from "~/domains/inventory/server/repo/wardrobe-care";
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
+import { computeProductOwners } from "~/domains/inventory/server/repo/ownership";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import {
   readPurchaseLinePeople,
@@ -158,18 +158,24 @@ describe("a product's owner", () => {
       },
       TEST_ACTOR,
     );
-    const reminder = { id: parseShortcodeFor("task", task.output.id), dueDate };
+    const reminder = {
+      id: parseShortcodeFor("task", task.output.id),
+      tag: "Needs tailoring",
+      dueDate,
+      done: false,
+    };
     await withTransactionDatabase(ctx.db, (db) =>
-      saveWardrobeCare(db, entry.id, {
-        ...emptyWardrobeCare,
-        tailoringCount: 1,
-        reminder,
+      saveInventoryShelfCare(db, entry.id, {
+        ...emptyInventoryShelfCare,
+        groups: [{ tags: [reminder.tag], quantity: 1 }],
+        reminders: [reminder],
       }),
     );
     return {
       reminder,
       read: async () =>
-        (await loadWardrobeCare(ctx.db, [entry.id])).get(entry.id)?.reminder,
+        (await loadInventoryShelfCare(ctx.db, [entry.id])).get(entry.id)
+          ?.reminders[0],
       clear: () => deleteTasks(ctx.db, [reminder.id], TEST_ACTOR),
     };
   }
@@ -229,7 +235,7 @@ describe("a product's owner", () => {
     expect(await subject.owners()).toEqual(["Unknown"]);
   });
 
-  it("holds purchase-line ownership changes and undo while inherited stock has a live reminder", async () => {
+  it("protects private notes and linked tasks during purchase-line ownership changes and undo", async () => {
     const owner = await createLedgerParty(
       ctx.db,
       { name: "Synthetic account owner", kind: "member", notes: null },
@@ -251,7 +257,7 @@ describe("a product's owner", () => {
         },
         TEST_ACTOR,
       );
-    const hold = /before changing the garment’s owner/;
+    const hold = /before changing this stock’s owner/;
     const first = await remind(subject, owner.output.id);
     await expect(setOwner(other)).rejects.toThrow(hold);
     await expect(
@@ -278,6 +284,24 @@ describe("a product's owner", () => {
     await undoProductOwner(ctx.db, subject.productId, same.undo, TEST_ACTOR);
     expect(await first.read()).toEqual(first.reminder);
     await first.clear();
+
+    const entry = subject.entries.at(-1);
+    if (!entry) throw new Error("Expected synthetic stock");
+    const savedCare = (await loadInventoryShelfCare(ctx.db, [entry.id])).get(
+      entry.id,
+    );
+    if (!savedCare) throw new Error("Expected saved stock tags");
+    await withTransactionDatabase(ctx.db, (db) =>
+      saveInventoryShelfCare(db, entry.id, {
+        ...savedCare,
+        notes: "Private stock notes",
+      }),
+    );
+    await expect(setOwner(other)).rejects.toThrow(hold);
+    expect(await subject.beneficiaries()).toEqual(original);
+    await withTransactionDatabase(ctx.db, (db) =>
+      saveInventoryShelfCare(db, entry.id, savedCare),
+    );
 
     const { undo } = await setOwner(other);
     if (!undo) throw new Error("Expected an undo for the new owner");

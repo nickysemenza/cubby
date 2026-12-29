@@ -134,14 +134,17 @@ const NON_ENTITY_FK_TARGETS = {
  * once its edge becomes graph-visible.
  */
 const NON_GRAPH_ENTITY_FK_EXEMPTIONS = {
-  "InventoryWardrobeCare.inventoryEntryId": {
+  "InventoryStockCare.inventoryEntryId": {
     classification: "ownership",
-    reason: "fit notes and care counts belong to one inventory entry",
+    reason: "stock tags and notes belong to one inventory entry",
   },
-  "InventoryWardrobeCare.reminderTaskId": {
+  "InventoryTagTask.inventoryEntryId": {
+    classification: "ownership",
+    reason: "each task link belongs to a tag on one inventory entry",
+  },
+  "InventoryTagTask.taskId": {
     classification: "metadata",
-    reason:
-      "Wardrobe links directly to the optional tailoring task from garment care",
+    reason: "inventory presents an optional task linked to the applied tag",
   },
   "ProjectReportDraft.projectId": {
     classification: "metadata",

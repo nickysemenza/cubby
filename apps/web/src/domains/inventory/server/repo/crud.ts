@@ -67,6 +67,7 @@ import {
   amountToColumns,
   buildPartialUpdateValues,
 } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   inventoryEntry,
@@ -96,6 +97,13 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 
 import { assertLiveTargets, inventoryAuditRow } from "./helpers";
 import {
+  assertNoInventoryShelfRemindersForDeletion,
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+  inventoryShelfCareAfterRecount,
+} from "./inventory-shelf-care";
+import {
   inventoryDetailProduct,
   inventoryEntryOwnershipFields,
   requireLoadedProductPricing,
@@ -110,14 +118,8 @@ import {
 } from "./ownership";
 import {
   applyInventoryOwnershipInTransaction,
-  assertWardrobeOwnerUnchanged,
+  assertInventoryShelfOwnerUnchanged,
 } from "./ownership-mutations";
-import {
-  assertNoWardrobeRemindersForDeletion,
-  loadWardrobeCare,
-  saveWardrobeCare,
-  wardrobeCareAfterRecount,
-} from "./wardrobe-care";
 
 export const checkUniqueProductDuplicate = async (
   db: Database,
@@ -603,6 +605,8 @@ export const updateInventoryEntry = defineMutationWriter({
     const writesOwnership =
       data.ownershipMode !== undefined || data.ownerLedgerPartyId !== undefined;
     const receipt = await withTransaction(db, async (tx) => {
+      if (writesOwnership || data.productId !== undefined)
+        await acquireMoneyLock(tx);
       if (writesOwnership) await enterRemovalGate(tx);
       const txDb = databaseForTransaction(tx);
       // Guard against re-pointing the entry at a soft-deleted product/location.
@@ -676,27 +680,31 @@ export const updateInventoryEntry = defineMutationWriter({
       const changesPlacement =
         data.placement !== undefined && data.placement !== before.placement;
       if (changesProduct || changesPlacement) {
-        await assertNoWardrobeRemindersForDeletion(
+        await assertNoInventoryShelfRemindersForDeletion(
           tx,
           { kind: "inventory", ids: [id] },
           "changing the product or stock placement",
         );
       }
       if (
-        writesOwnership &&
-        (rawOwnership.ownershipMode !== before.ownershipMode ||
-          rawOwnership.ownerLedgerPartyId !== before.ownerLedgerPartyId)
+        changesProduct ||
+        rawOwnership.ownershipMode !== before.ownershipMode ||
+        rawOwnership.ownerLedgerPartyId !== before.ownerLedgerPartyId
       ) {
-        await assertWardrobeOwnerUnchanged(tx, before, rawOwnership);
+        await assertInventoryShelfOwnerUnchanged(tx, before, {
+          ...before,
+          ...rawOwnership,
+          productId: data.productId ?? before.productId,
+        });
       }
       const care =
         data.amount === undefined
           ? undefined
-          : (await loadWardrobeCare(tx, [id])).get(id);
+          : (await loadInventoryShelfCare(tx, [id])).get(id);
       const nextCare =
         data.amount === undefined
           ? care
-          : wardrobeCareAfterRecount(
+          : inventoryShelfCareAfterRecount(
               care,
               parseInventoryAmount(before),
               data.amount,
@@ -726,8 +734,13 @@ export const updateInventoryEntry = defineMutationWriter({
         id,
       );
 
-      if (nextCare && nextCare !== care)
-        await saveWardrobeCare(tx, id, nextCare);
+      if (nextCare !== care) {
+        await saveInventoryShelfCare(
+          tx,
+          id,
+          nextCare ?? emptyInventoryShelfCare,
+        );
+      }
       const changes = computeChanges(
         inventoryAuditRow(before),
         inventoryAuditRow(updated),
@@ -903,5 +916,8 @@ export const deleteInventoryEntries = (
     ids,
     actor,
     beforeDelete: (tx, ids) =>
-      assertNoWardrobeRemindersForDeletion(tx, { kind: "inventory", ids }),
+      assertNoInventoryShelfRemindersForDeletion(tx, {
+        kind: "inventory",
+        ids,
+      }),
   });

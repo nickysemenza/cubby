@@ -34,19 +34,19 @@ import {
   undoProductOwnerOut,
 } from "@cubby/schemas/inventory-ownership";
 import {
+  editInventoryShelfInput,
+  editInventoryShelfOut,
+  inventoryShelfInput,
+  inventoryShelfOut,
+  undoInventoryShelfInput,
+  undoInventoryShelfOut,
+} from "@cubby/schemas/inventory-shelf";
+import {
   resolveScanStraysInput,
   resolveScanStraysOut,
   scanAtLocationInput,
   scanAtLocationOut,
 } from "@cubby/schemas/scan";
-import {
-  editWardrobeInput,
-  editWardrobeOut,
-  undoWardrobeInput,
-  undoWardrobeOut,
-  wardrobeInput,
-  wardrobeOut,
-} from "@cubby/schemas/wardrobe";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -55,12 +55,12 @@ const inventoryItemsRead = z.array(inventoryFieldEnvelopeSchemas.detail);
 export const inventoryContract = defineContract(
   "inventory",
   {
-    wardrobe: query({
-      native: { method: "wardrobe" },
+    inventoryShelf: query({
+      native: { method: "inventoryShelf" },
       exposure: "view",
       readPolicy: "strong",
-      input: wardrobeInput,
-      output: wardrobeOut,
+      input: inventoryShelfInput,
+      output: inventoryShelfOut,
       cache: {
         tags: [
           ["inventory"],
@@ -73,20 +73,20 @@ export const inventoryContract = defineContract(
         ],
       },
     }),
-    editWardrobe: mutation({
-      native: { method: "editWardrobe" },
+    editInventoryShelf: mutation({
+      native: { method: "editInventoryShelf" },
       exposure: "view",
-      note: "Wardrobe presents shared-product impact and physical disposal confirmation before saving an edit.",
-      input: editWardrobeInput,
-      output: editWardrobeOut,
+      note: "Inventory views present shared-product impact and require confirmation for physical disposal.",
+      input: editInventoryShelfInput,
+      output: editInventoryShelfOut,
       invalidates: ["inventory", "product", "task", "expense"],
     }),
-    undoWardrobe: mutation({
-      native: { method: "undoWardrobe" },
+    undoInventoryShelf: mutation({
+      native: { method: "undoInventoryShelf" },
       exposure: "view",
-      note: "Undo a save using the copy of its undo token held by the Wardrobe view.",
-      input: undoWardrobeInput,
-      output: undoWardrobeOut,
+      note: "Undo an inventory shelf edit using its undo token.",
+      input: undoInventoryShelfInput,
+      output: undoInventoryShelfOut,
       invalidates: ["inventory", "product", "task", "expense"],
     }),
     receiveExpense: mutation({

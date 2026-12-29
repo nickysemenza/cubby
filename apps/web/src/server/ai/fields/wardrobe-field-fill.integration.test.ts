@@ -12,10 +12,10 @@ import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processin
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
 import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import {
-  editWardrobe,
-  undoWardrobe,
-} from "~/domains/inventory/server/repo/wardrobe-write";
-import { loadWardrobeVersions } from "~/domains/inventory/server/repo/wardrobe-write-state";
+  editInventoryShelf,
+  undoInventoryShelf,
+} from "~/domains/inventory/server/repo/inventory-shelf-write";
+import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { updateProduct } from "~/domains/product/server/repo/crud";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
@@ -146,7 +146,7 @@ describe("Wardrobe photo field fills", () => {
     )[0];
 
   it.each(["colorFamily", "title"] as const)(
-    "does not enqueue a photo field or swatch write from a Wardrobe %s correction or its undo",
+    "keeps apparel photo field and swatch jobs quiet during an inventory shelf %s correction and its undo",
     async (field) => {
       const before = await apparelProduct({
         colorFamily: field === "colorFamily" ? "Red" : "Blue",
@@ -173,10 +173,11 @@ describe("Wardrobe photo field fills", () => {
         },
         ctx.actor,
       );
-      const version = (await loadWardrobeVersions(ctx.db, [item.id])).get(
+      const version = (await loadInventoryShelfVersions(ctx.db, [item.id])).get(
         item.id,
       );
-      if (!version) throw new Error("Missing synthetic wardrobe version");
+      if (!version)
+        throw new Error("Missing synthetic inventory shelf version");
       const queue = captureBackgroundQueue();
       const fillJobs = () =>
         queue.messages.filter(
@@ -187,7 +188,7 @@ describe("Wardrobe photo field fills", () => {
         );
       const correctedTitle = "Synthetic Wardrobe Renamed Garment";
       try {
-        const saved = await editWardrobe(ctx.db, ctx.actor, {
+        const saved = await editInventoryShelf(ctx.db, ctx.actor, {
           inventoryId: parseShortcodeFor("inventory", item.shortcode),
           version,
           requestId: crypto.randomUUID(),
@@ -205,7 +206,7 @@ describe("Wardrobe photo field fills", () => {
           secondaryColorFamily: null,
           colorSwatchHex: null,
         });
-        await undoWardrobe(ctx.db, ctx.actor, {
+        await undoInventoryShelf(ctx.db, ctx.actor, {
           undoToken: saved.undoToken,
           requestId: crypto.randomUUID(),
         });

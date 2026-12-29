@@ -4,11 +4,11 @@ import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
 import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
-import { readWardrobe } from "~/domains/inventory/server/repo/wardrobe-read";
+import { readInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-read";
 import {
-  editWardrobe,
-  undoWardrobe,
-} from "~/domains/inventory/server/repo/wardrobe-write";
+  editInventoryShelf,
+  undoInventoryShelf,
+} from "~/domains/inventory/server/repo/inventory-shelf-write";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
@@ -393,7 +393,10 @@ describe("apparel colorway search", () => {
         .sort();
     const readItem = async () => {
       const [visible] = (
-        await readWardrobe(ctx.db, ctx.actor, { inventoryId: entry.shortcode })
+        await readInventoryShelf(ctx.db, ctx.actor, {
+          scope: "me",
+          inventoryId: entry.shortcode,
+        })
       ).items;
       if (!visible) throw new Error("The synthetic garment disappeared.");
       return visible;
@@ -402,7 +405,7 @@ describe("apparel colorway search", () => {
     await refresh();
     expect(await hits("navy")).toEqual(targetIds);
 
-    const corrected = await editWardrobe(ctx.db, ctx.actor, {
+    const corrected = await editInventoryShelf(ctx.db, ctx.actor, {
       inventoryId: entry.shortcode,
       version: (await readItem()).version,
       requestId: crypto.randomUUID(),
@@ -412,14 +415,14 @@ describe("apparel colorway search", () => {
     expect(await hits("navy")).toEqual([]);
     expect(await hits("black")).toEqual(targetIds);
 
-    await undoWardrobe(ctx.db, ctx.actor, {
+    await undoInventoryShelf(ctx.db, ctx.actor, {
       undoToken: corrected.undoToken,
       requestId: crypto.randomUUID(),
     });
     await refresh();
     expect(await hits("navy")).toEqual(targetIds);
 
-    const cleared = await editWardrobe(ctx.db, ctx.actor, {
+    const cleared = await editInventoryShelf(ctx.db, ctx.actor, {
       inventoryId: entry.shortcode,
       version: (await readItem()).version,
       requestId: crypto.randomUUID(),
@@ -434,7 +437,7 @@ describe("apparel colorway search", () => {
       secondaryColorFamily: null,
     });
 
-    await undoWardrobe(ctx.db, ctx.actor, {
+    await undoInventoryShelf(ctx.db, ctx.actor, {
       undoToken: cleared.undoToken,
       requestId: crypto.randomUUID(),
     });

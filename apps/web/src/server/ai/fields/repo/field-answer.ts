@@ -1,7 +1,7 @@
 /** The saved Answer shape shared by field producers and review readers. */
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
-import { garmentSwatchHex } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { productSwatchHex } from "@cubby/schemas/product-color";
 import {
   CHAT_CLASSIFIER_MODEL,
   INCLUDED_DECISION_MODEL,
@@ -91,7 +91,7 @@ export const fieldAnswer = z.object({
     .nullable(),
   /** Why there is or is not a proposal: `pick`, `guess`, `none`, or a skip reason. */
   outcome: z.string(),
-  swatchHex: garmentSwatchHex.optional(),
+  swatchHex: productSwatchHex.optional(),
 });
 export type FieldAnswer = z.infer<typeof fieldAnswer>;
 

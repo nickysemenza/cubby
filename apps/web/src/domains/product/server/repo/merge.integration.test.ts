@@ -1,7 +1,7 @@
 import { GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
 import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
-import type { EditWardrobeInput } from "@cubby/schemas/wardrobe";
+import type { EditInventoryShelfInput } from "@cubby/schemas/inventory-shelf";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
@@ -15,12 +15,12 @@ import {
   insertInventoryEntry,
 } from "~/domains/inventory/server/repo/crud";
 import {
-  emptyWardrobeCare,
-  loadWardrobeCare,
-  saveWardrobeCare,
-} from "~/domains/inventory/server/repo/wardrobe-care";
-import { editWardrobe } from "~/domains/inventory/server/repo/wardrobe-write";
-import { loadWardrobeVersions } from "~/domains/inventory/server/repo/wardrobe-write-state";
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
+import { editInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-write";
+import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { createLocation } from "~/domains/location/server/repo/crud";
 import {
   mergeProducts,
@@ -42,7 +42,7 @@ import {
   entityAttachment,
   entityExternalId,
   inventoryEntry,
-  inventoryWardrobeCare,
+  inventoryTagTask,
   planting,
   product,
   productUnitMappings,
@@ -1125,13 +1125,12 @@ describe("mergeProducts", () => {
     expect(await liveEntries(loser.id)).toHaveLength(0);
   });
 
-  it("transfers a folded stock reminder and lets Wardrobe clear it from the survivor", async () => {
-    const shelf = await seedLocation("Synthetic wardrobe shelf");
-    const categoryId = taxonomyId("apparel");
-    const keeper = await seedProduct("Synthetic jacket", { categoryId });
-    const loser = await seedProduct("Synthetic coat", { categoryId });
+  it("transfers a folded stock reminder and detaches it when the survivor loses its tag", async () => {
+    const shelf = await seedLocation("Synthetic equipment shelf");
+    const keeper = await seedProduct("Synthetic pump");
+    const loser = await seedProduct("Synthetic compressor");
     const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
-      name: "Synthetic wardrobe owner",
+      name: "Synthetic stock owner",
       kind: "member",
       userId: TEST_ACTOR.userId,
     });
@@ -1151,30 +1150,30 @@ describe("mergeProducts", () => {
     const source = await stock(loser.id);
     const edit = async (
       entry: typeof source,
-      change: EditWardrobeInput["change"],
+      change: EditInventoryShelfInput["change"],
     ) => {
-      const version = (await loadWardrobeVersions(ctx.db, [entry.id])).get(
-        entry.id,
-      );
-      if (!version) throw new Error("Missing synthetic wardrobe version");
-      return editWardrobe(ctx.db, TEST_ACTOR, {
+      const version = (
+        await loadInventoryShelfVersions(ctx.db, [entry.id])
+      ).get(entry.id);
+      if (!version) throw new Error("Missing synthetic stock version");
+      return editInventoryShelf(ctx.db, TEST_ACTOR, {
         inventoryId: parseShortcodeFor("inventory", entry.shortcode),
         version,
         requestId: crypto.randomUUID(),
         change,
       });
     };
+    const tag = "Needs service";
     await edit(source, {
-      kind: "actions",
-      tailoringCount: 1,
-      bothCount: 0,
-      discardCount: 0,
+      kind: "tags",
+      groups: [{ tags: [tag], quantity: 1 }],
     });
-    await edit(source, { kind: "reminder", dueDate: "2030-01-02" });
-    const original = (await loadWardrobeCare(ctx.db, [source.id])).get(
+    await edit(source, { kind: "reminder", tag, dueDate: "2030-01-02" });
+    const original = (await loadInventoryShelfCare(ctx.db, [source.id])).get(
       source.id,
     );
-    if (!original?.reminder) throw new Error("Missing synthetic reminder");
+    const [reminder] = original?.reminders ?? [];
+    if (!original || !reminder) throw new Error("Missing synthetic reminder");
 
     await expect(
       mergeProducts(
@@ -1183,21 +1182,32 @@ describe("mergeProducts", () => {
         TEST_ACTOR,
       ),
     ).resolves.toMatchObject({ inventoryMerged: 1 });
-    const care = await loadWardrobeCare(ctx.db, [source.id, target.id]);
+    const care = await loadInventoryShelfCare(ctx.db, [source.id, target.id]);
     expect(care.get(target.id)).toEqual(original);
-    expect(care.get(source.id)).toEqual({ ...original, reminder: null });
-    const [archivedCare] = await getDb(ctx.db)
-      .select({ reminderTaskId: inventoryWardrobeCare.reminderTaskId })
-      .from(inventoryWardrobeCare)
-      .where(eq(inventoryWardrobeCare.inventoryEntryId, source.id));
-    expect(archivedCare).toEqual({ reminderTaskId: null });
+    expect(care.get(source.id)).toEqual({ ...original, reminders: [] });
+    const archivedLinks = await getDb(ctx.db)
+      .select({ taskId: inventoryTagTask.taskId })
+      .from(inventoryTagTask)
+      .where(eq(inventoryTagTask.inventoryEntryId, source.id));
+    expect(archivedLinks).toEqual([]);
 
-    await edit(target, { kind: "reminder", dueDate: null });
+    await edit(target, { kind: "tags", groups: [] });
+    expect(
+      (await loadInventoryShelfCare(ctx.db, [target.id])).get(target.id),
+    ).toBeUndefined();
     const [cleared] = await getDb(ctx.db)
-      .select({ deletedAt: task.deletedAt })
+      .select({
+        deletedAt: task.deletedAt,
+        status: task.status,
+        dueDate: task.dueDate,
+      })
       .from(task)
-      .where(eq(task.shortcode, original.reminder.id));
-    expect(cleared?.deletedAt).toBeInstanceOf(Date);
+      .where(eq(task.shortcode, reminder.id));
+    expect(cleared).toEqual({
+      deletedAt: null,
+      status: "not_started",
+      dueDate: reminder.dueDate,
+    });
   });
 
   it("rolls back a fold when acquisition evidence changes the reminder’s effective owner", async () => {
@@ -1241,13 +1251,21 @@ describe("mergeProducts", () => {
       trade: "crafts",
       due: { start: dueDate, end: null },
     });
+    const tag = "Needs tailoring";
     const care = {
-      ...emptyWardrobeCare,
-      tailoringCount: 1,
-      reminder: { id: parseShortcodeFor("task", reminder.output.id), dueDate },
+      ...emptyInventoryShelfCare,
+      groups: [{ tags: [tag], quantity: 1 }],
+      reminders: [
+        {
+          id: parseShortcodeFor("task", reminder.output.id),
+          tag,
+          dueDate,
+          done: false,
+        },
+      ],
     };
     await withTransactionDatabase(ctx.db, (db) =>
-      saveWardrobeCare(db, source.id, care),
+      saveInventoryShelfCare(db, source.id, care),
     );
 
     await expect(
@@ -1259,10 +1277,10 @@ describe("mergeProducts", () => {
         },
         TEST_ACTOR,
       ),
-    ).rejects.toThrow(/before changing the garment’s owner/);
+    ).rejects.toThrow(/before changing this stock’s owner/);
     expect(await liveEntries(loser.id)).toEqual([source]);
     expect(
-      (await loadWardrobeCare(ctx.db, [source.id])).get(source.id),
+      (await loadInventoryShelfCare(ctx.db, [source.id])).get(source.id),
     ).toEqual(care);
   });
 

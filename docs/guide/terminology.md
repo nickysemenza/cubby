@@ -653,14 +653,23 @@ _Avoid_: derived, computed, default; "Use no value"
 The Inventory entries whose Owner is the viewing member. Wardrobe narrows My stuff to the apparel category family. Books (`books` family) and Records (`music` family) include both the viewing member (`@me`) and explicitly shared stock (`@household`); another member's stuff is My stuff with that member as Owner.
 _Avoid_: my products, belongings
 
+**Inventory saved view**:
+A saved view selects stock and declares how to show it. Collections open as photo grids. Operational views such as Needs a home open as rows. Changing layouts keeps the same selection of stock.
+
 **Wardrobe**:
-The apparel saved view opens on the viewing member’s stock. A brand narrows the current results. Opening the full vendor leaves that scope. A change to the title, type, size, brand or colors applies to everyone who owns that exact Product. Fit notes and care markers stay with the Inventory entry.
+The apparel saved view opens on the viewing member’s stock. A brand narrows the current results. Opening the full vendor leaves that scope. A change to the title, type, size, brand or colors applies to everyone who owns that exact Product. Fit notes stay with the Inventory entry.
 
 **Color family**:
-A searchable color shared across garments. A patterned item can match two families. The maker’s shade stays on the Product. Two agreeing photo angles can fill an undecided family. A measured swatch can illustrate that family only while it agrees. A member’s correction or explicit None takes precedence.
+A searchable Product color. A patterned item can match two families. The maker’s shade stays on the Product. For apparel, two agreeing photo angles can fill an undecided family. A measured swatch can illustrate that family only while it agrees. A member’s correction or explicit None takes precedence.
 
-**Needs tailoring and To discard**:
-Both markers can apply to the same piece. A tailoring reminder is optional. Marking a piece To discard keeps it in stock until someone confirms it has left.
+**Inventory tag**:
+A label on physical stock, visible to everyone who can see that entry. Product tags describe compatibility across copies. Inventory tags can describe a single copy. If one of three shirts needs both cleaning and tailoring, it counts once under each tag and the entry still holds three shirts. A tag on measured stock covers the whole entry. To discard leaves the item in stock until someone confirms disposal.
+
+**Tag preset**:
+A suggestion inherited through the Product Category tree. A member can pin or hide a tag on a category. The nearest choice wins. Changes to presets never change tags already on stock.
+
+**Linked task**:
+An optional Task for a tag on one Inventory entry. Clearing the tag detaches the Task and preserves its history. Completing the Task keeps the tag until someone clears it. Taking a coat to the tailor can be complete while the coat still needs work.
 
 **Background result alert**:
 An optional message telling a household member what Cubby added through unattended processing. Related additions share one result, and several results can arrive as a digest. A member hears only about records that are Mine to them, or whose owner is unknown. When another member's package is delivered, they hear whose it is and nothing else.

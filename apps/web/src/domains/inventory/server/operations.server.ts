@@ -40,6 +40,11 @@ import {
   inventoryInsights,
   inventoryLocationCategoryMatrix,
 } from "~/domains/inventory/server/repo/insights";
+import { readInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-read";
+import {
+  editInventoryShelf,
+  undoInventoryShelf,
+} from "~/domains/inventory/server/repo/inventory-shelf-write";
 import {
   setInventoryOwnership,
   confirmInventoryOwnership,
@@ -51,11 +56,6 @@ import {
 } from "~/domains/inventory/server/repo/product-owner";
 import { receiveExpenseInventory } from "~/domains/inventory/server/repo/receive";
 import { getStockElsewhere } from "~/domains/inventory/server/repo/scan";
-import { readWardrobe } from "~/domains/inventory/server/repo/wardrobe-read";
-import {
-  editWardrobe,
-  undoWardrobe,
-} from "~/domains/inventory/server/repo/wardrobe-write";
 import { getReceivingContext } from "~/domains/inventory/server/service/receiving-context.service";
 import {
   resolveScanStrays as resolveScanStraysService,
@@ -521,12 +521,12 @@ export async function receiveExpenseInventoryWorkflow(
 }
 
 export const inventoryHandlers = implementOperationDomain(inventoryContract, {
-  wardrobe: (context, input) =>
-    readWardrobe(context.db, context.actorContext, input),
-  editWardrobe: (context, input) =>
-    editWardrobe(context.db, context.actorContext, input),
-  undoWardrobe: (context, input) =>
-    undoWardrobe(context.db, context.actorContext, input),
+  inventoryShelf: (context, input) =>
+    readInventoryShelf(context.db, context.actorContext, input),
+  editInventoryShelf: (context, input) =>
+    editInventoryShelf(context.db, context.actorContext, input),
+  undoInventoryShelf: (context, input) =>
+    undoInventoryShelf(context.db, context.actorContext, input),
   receiveExpense: async (context, input) => {
     const result = await receiveExpenseInventoryWorkflow(
       context.db,

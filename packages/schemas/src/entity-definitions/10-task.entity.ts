@@ -101,21 +101,21 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
-      column: "InventoryWardrobeCare.reminderTaskId",
-      from: "row:InventoryWardrobeCare",
+      column: "InventoryTagTask.taskId",
+      from: "row:InventoryTagTask",
       to: "task",
       ownership: {
         kind: "excluded",
-        reason: "Wardrobe transactions own care transfers and undo snapshots.",
+        reason: "Inventory transactions own tag task transfers and undo.",
       },
       toEnd: {
         role: "reference",
-        label: "wardrobe reminder",
-        description: "A tailoring reminder linked to garment care.",
+        label: "stock tag task link",
+        description: "A reminder task linked to an applied stock tag.",
         liveness: {
           kind: "allow-target-deleted",
           reason:
-            "Wardrobe readers omit deleted reminders. Hard deletion clears the link.",
+            "Inventory readers omit deleted tasks. Hard deletion removes the task link.",
         },
       },
     }),

@@ -1,5 +1,5 @@
-import { garmentColorFamily } from "@cubby/schemas/garment";
 import type { GarmentPhotoObservation } from "@cubby/schemas/image-processing";
+import { productColorFamily } from "@cubby/schemas/product-color";
 
 export const garmentDecisionFields = [
   "colorFamily",
@@ -39,7 +39,7 @@ function independentViews(photos: readonly GarmentPhoto[]): boolean {
 
 function explicitColorway(color: unknown) {
   return typeof color === "string"
-    ? garmentColorFamily.options.find(
+    ? productColorFamily.options.find(
         (family) => family.toLowerCase() === color.trim().toLowerCase(),
       )
     : undefined;

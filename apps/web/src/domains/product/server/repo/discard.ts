@@ -44,11 +44,11 @@ import { uniq } from "es-toolkit";
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
-  assertWardrobeReminderRetained,
-  loadWardrobeCare,
-  saveWardrobeCare,
-  wardrobeCareAfterDiscard,
-} from "~/domains/inventory/server/repo/wardrobe-care";
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  saveInventoryShelfCare,
+  inventoryShelfCareAfterDiscard,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { describeDiscard } from "~/domains/product/server/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import {
@@ -209,56 +209,53 @@ const writeDiscardLine = async (
     //
     // {@link discardFromInventoryEntries} is the ONE caller that refuses it
     // instead — see the guard there for why a multi-row selection is not the
-    // place to trust a number over the shelf. Wardrobe care also needs an
-    // exact number of pieces to keep each marker cohort consistent.
+    // place to trust a number over the shelf. Tag groups track only the stock
+    // that was recorded, so cap the quantity removed from them at that amount.
     const discarded = Math.abs(input.quantity);
     const remaining = entry.amountValue - discarded;
-    const care = (await loadWardrobeCare(tx, [entry.id])).get(entry.id);
-    const nextCare = care
-      ? wardrobeCareAfterDiscard(
-          care,
-          entry.amountValue,
-          discarded,
-          entry.amountUnit,
-        )
-      : undefined;
-    assertWardrobeReminderRetained(care, nextCare);
-    if (remaining > 0) {
-      await tx
-        .update(inventoryEntry)
-        .set({ amountValue: remaining })
-        .where(eq(inventoryEntry.id, entry.id));
-      if (nextCare) await saveWardrobeCare(tx, entry.id, nextCare);
+    const care = (await loadInventoryShelfCare(tx, [entry.id])).get(entry.id);
+    const nextCare =
+      care && entry.amountValue > 0
+        ? inventoryShelfCareAfterDiscard(
+            care,
+            entry.amountValue,
+            Math.min(discarded, entry.amountValue),
+            entry.amountUnit,
+          )
+        : undefined;
+    const removed = remaining <= 0;
+    const updated = await tx
+      .update(inventoryEntry)
+      .set(removed ? { deletedAt: new Date() } : { amountValue: remaining })
+      .where(eq(inventoryEntry.id, entry.id))
+      .returning();
+    if (care) {
+      await saveInventoryShelfCare(
+        tx,
+        entry.id,
+        nextCare ?? emptyInventoryShelfCare,
+      );
+    }
+    if (removed) {
+      await cascadeRemoval(tx, {
+        entity: "inventory",
+        ids: [entry.id],
+        audit: { actor },
+        removed: updated.map((row) => ({ ...row, deletedAt: null })),
+      });
+    } else {
       await logAuditEntry(tx, actor, {
         entityKind: "inventory",
         entityId: entry.id,
         action: "update",
       });
-      inventory = {
-        entryId: entry.id,
-        entryShortcode: entry.shortcode,
-        removed: false,
-        remainingValue: remaining,
-      };
-    } else {
-      const removed = await tx
-        .update(inventoryEntry)
-        .set({ deletedAt: new Date() })
-        .where(eq(inventoryEntry.id, entry.id))
-        .returning();
-      await cascadeRemoval(tx, {
-        entity: "inventory",
-        ids: [entry.id],
-        audit: { actor },
-        removed: removed.map((row) => ({ ...row, deletedAt: null })),
-      });
-      inventory = {
-        entryId: entry.id,
-        entryShortcode: entry.shortcode,
-        removed: true,
-        remainingValue: null,
-      };
     }
+    inventory = {
+      entryId: entry.id,
+      entryShortcode: entry.shortcode,
+      removed,
+      remainingValue: removed ? null : remaining,
+    };
   }
 
   return {

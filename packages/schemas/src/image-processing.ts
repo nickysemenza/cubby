@@ -9,7 +9,8 @@ import {
 import { suggestionChildHandle } from "./suggestion-reference";
 import { withNativeMeta } from "@cubby/schemas/values/native-schema-meta";
 import { z } from "zod";
-import { garmentColorFamily, garmentType } from "./garment";
+import { garmentType } from "./garment";
+import { productColorFamily } from "./product-color";
 import {
   imageProcessingJobKind,
   imageProcessingJobState,
@@ -86,8 +87,8 @@ export const imageDescriptionClaim = z.object({
 export const garmentPhotoObservation = z.object({
   view: z.enum(["front", "back", "side", "detail", "unknown"]),
   type: garmentType.nullable(),
-  primary: garmentColorFamily.nullable(),
-  secondary: garmentColorFamily.nullable(),
+  primary: productColorFamily.nullable(),
+  secondary: productColorFamily.nullable(),
   /** Whether the garment is obscured, poorly lit, reflective, or its colors are hard to separate from the scene. */
   colorUncertain: z.boolean(),
 });

@@ -1,12 +1,21 @@
 import { systemActor, type ActorContext } from "@cubby/schemas/context";
 import type { ExpenseId } from "@cubby/schemas/identifiers";
 import type { LedgerAttributionInput } from "@cubby/schemas/ledger-party";
-import { and, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  exists,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 
 import { rejectPurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
-import { assertNoWardrobeRemindersForDeletion } from "~/domains/inventory/server/repo/wardrobe-care";
+import { assertInventoryShelfCareOwnerChangeAllowed } from "~/domains/inventory/server/repo/slot";
 import { lockLedgerPartiesForReference } from "~/domains/ledger-party/server/repo/ledger-party-reference";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -17,7 +26,8 @@ import {
   expense,
   expenseAttribution,
   inventoryEntry,
-  inventoryWardrobeCare,
+  inventoryStockCare,
+  inventoryTagTask,
   ledgerParty,
   task,
 } from "~/server/db/schema";
@@ -65,14 +75,13 @@ type AttributionOptions = {
   newExpense?: true;
 };
 
-async function loadInheritedStockWithReminders(
+async function loadProductsWithPrivateInheritedStock(
   tx: DrizzleTransaction,
   expenseIds: ExpenseId[],
 ) {
   if (!expenseIds.length) return [];
   return tx
     .selectDistinct({
-      id: inventoryEntry.id,
       productId: inventoryEntry.productId,
     })
     .from(expense)
@@ -97,18 +106,22 @@ async function loadInheritedStockWithReminders(
         ),
       ),
     )
-    .innerJoin(
-      inventoryWardrobeCare,
-      eq(inventoryWardrobeCare.inventoryEntryId, inventoryEntry.id),
+    .leftJoin(
+      inventoryStockCare,
+      eq(inventoryStockCare.inventoryEntryId, inventoryEntry.id),
     )
-    .innerJoin(task, eq(task.id, inventoryWardrobeCare.reminderTaskId))
+    .leftJoin(
+      inventoryTagTask,
+      eq(inventoryTagTask.inventoryEntryId, inventoryEntry.id),
+    )
+    .leftJoin(task, and(eq(task.id, inventoryTagTask.taskId), notDeleted(task)))
     .where(
       and(
         inArray(expense.id, expenseIds),
         notDeleted(expense),
         notDeleted(inventoryEntry),
         eq(inventoryEntry.ownershipMode, "inherit"),
-        notDeleted(task),
+        or(isNotNull(inventoryStockCare.notes), isNotNull(task.id)),
       ),
     );
 }
@@ -136,9 +149,8 @@ export async function replaceExpenseAttributionRoles(
   options: AttributionOptions = {},
 ) {
   if (!replacements.length) return;
-  // Wardrobe creates and clears reminders under the exclusive money lock, so
-  // the live links cannot be reassigned between these reads and this write.
-  const stock = await loadInheritedStockWithReminders(
+  // The shelf writer takes the exclusive money lock when adding notes or task links.
+  const protectedStock = await loadProductsWithPrivateInheritedStock(
     tx,
     options.newExpense
       ? []
@@ -146,7 +158,7 @@ export async function replaceExpenseAttributionRoles(
           role === "beneficiary" ? [expenseId] : [],
         ),
   );
-  const productIds = [...new Set(stock.map(({ productId }) => productId))];
+  const productIds = protectedStock.map(({ productId }) => productId);
   const ownersBefore = await loadInheritedProductOwners(tx, productIds);
   const parties = await lockLedgerPartiesForReference(
     tx,
@@ -195,21 +207,12 @@ export async function replaceExpenseAttributionRoles(
       actor,
       options,
     );
-  if (stock.length) {
+  if (productIds.length) {
     const ownersAfter = await loadInheritedProductOwners(tx, productIds);
-    await assertNoWardrobeRemindersForDeletion(
-      tx,
-      {
-        kind: "inventory",
-        ids: stock
-          .filter(
-            ({ productId }) =>
-              ownersBefore.get(productId)?.id !==
-              ownersAfter.get(productId)?.id,
-          )
-          .map(({ id }) => id),
-      },
-      "changing the garment’s owner",
+    assertInventoryShelfCareOwnerChangeAllowed(
+      productIds.some(
+        (id) => ownersBefore.get(id)?.id !== ownersAfter.get(id)?.id,
+      ),
     );
   }
 }

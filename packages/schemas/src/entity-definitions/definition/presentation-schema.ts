@@ -15,6 +15,27 @@ import {
 import { buildSectionSchemas, type DeclaredSection } from "./sections-schema";
 import type { ResolvedRecordPage } from "../../record-page";
 
+const inventoryPresentationSchema = z.strictObject({
+  layout: z.enum(["grid", "rows"]),
+  facets: z.array(z.enum(["maker", "color", "type", "tag", "category"])),
+  cardFields: z.array(
+    z.enum([
+      "maker",
+      "color",
+      "category",
+      "location",
+      "quantity",
+      "artists",
+      "productTags",
+      "owner",
+    ]),
+  ),
+  quickAction: z
+    .enum(["moveTo", "adjustAmount", "confirmOwner", "verify"])
+    .optional(),
+  features: z.array(z.enum(["outfits", "garment"])),
+});
+
 export const buildPresentationSchemas = (p: SchemaPrimitives) => {
   const sectionSchemas = buildSectionSchemas(p);
   const { nonEmptyString, bool, list, sourceRefMetadataSchema, derivedKey } = p;
@@ -418,6 +439,8 @@ export const buildPresentationSchemas = (p: SchemaPrimitives) => {
               ),
               /** The list view (`table`, `shelf`, ...) the view opens in. */
               view: orNull(nonEmptyString()),
+              /** Default layout and available controls in the inventory shelf. */
+              inventoryPresentation: inventoryPresentationSchema.optional(),
               /** The `model.grouping` field the view opens grouped by. */
               groupBy: listGroupByDimensionsSchema.optional().default([]),
               /** The Pivot cell share (`?share=`) the view opens with. */

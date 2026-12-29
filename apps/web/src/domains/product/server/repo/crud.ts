@@ -77,9 +77,9 @@ import { loadImageAnalysisSummaries } from "~/domains/image/server/repo/image-an
 import { productHasDisplayableImageSql } from "~/domains/image/server/repo/image-displayability";
 import { hydrateImageReadProjection } from "~/domains/image/server/repo/image-read-projection";
 import { loadIngredientRecipeUsages } from "~/domains/ingredient/server/repo/recipe-usages";
+import { assertNoInventoryShelfRemindersForDeletion } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { productOwnerFilterSql } from "~/domains/inventory/server/repo/ownership";
 import { loadStoredInventoryValuations } from "~/domains/inventory/server/repo/valuation";
-import { assertNoWardrobeRemindersForDeletion } from "~/domains/inventory/server/repo/wardrobe-care";
 import { parseLocationType } from "~/domains/location/server/repo/parse-type";
 import {
   loadLocationAncestorsWithIds,
@@ -2953,7 +2953,7 @@ export const deleteProducts = (
       ids,
       actor,
       beforeDelete: async (tx, ids) => {
-        await assertNoWardrobeRemindersForDeletion(tx, {
+        await assertNoInventoryShelfRemindersForDeletion(tx, {
           kind: "product",
           ids,
         });

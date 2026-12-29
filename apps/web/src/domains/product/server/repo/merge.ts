@@ -8,7 +8,6 @@ import {
   type ExternalIdKind,
   externalIdKind,
 } from "@cubby/schemas/external-id";
-import { measuredGarmentColorFamily } from "@cubby/schemas/garment";
 import {
   type InventoryId,
   type ProductId,
@@ -19,6 +18,7 @@ import {
 import type { LedgerPartyId } from "@cubby/schemas/identifiers";
 import type { InventoryPlacement } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
+import type { InventoryShelfCare } from "@cubby/schemas/inventory-shelf";
 import {
   impliedProductFeature,
   type MergeProductsInput,
@@ -28,7 +28,7 @@ import {
   isProjectResourceFeature,
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
-import type { WardrobeCare } from "@cubby/schemas/wardrobe";
+import { measuredProductColorFamily } from "@cubby/schemas/product-color";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
@@ -36,15 +36,15 @@ import { sumBy, uniq } from "es-toolkit";
 import { validateLiveInheritedPolicies } from "~/domains/expense/server/repo/inheritance-validation";
 import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
-import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
 import {
-  assertNoUndatedWardrobeReminders,
-  assertNoWardrobeRemindersForDeletion,
-  loadWardrobeCare,
-  mergeWardrobeCare,
-  saveWardrobeCare,
-} from "~/domains/inventory/server/repo/wardrobe-care";
-import { lockWardrobeReminders } from "~/domains/inventory/server/repo/wardrobe-write-state";
+  assertNoUndatedInventoryShelfReminders,
+  loadInventoryShelfCare,
+  mergeInventoryShelfCare,
+  saveInventoryShelfCare,
+} from "~/domains/inventory/server/repo/inventory-shelf-care";
+import { lockInventoryShelfReminders } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
+import { assertInventoryShelfCareOwnerChangeAllowed } from "~/domains/inventory/server/repo/slot";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
@@ -86,7 +86,7 @@ import {
   expense,
   ingredient,
   inventoryEntry,
-  inventoryWardrobeCare,
+  inventoryTagTask,
   importSourceProduct,
   location,
   mealFoodEntry,
@@ -216,7 +216,7 @@ function matchingPhotoShade(
 ): string | null {
   return row.colorFamily &&
     row.colorSwatchHex &&
-    measuredGarmentColorFamily(row.colorSwatchHex) === row.colorFamily
+    measuredProductColorFamily(row.colorSwatchHex) === row.colorFamily
     ? row.colorSwatchHex
     : null;
 }
@@ -325,7 +325,7 @@ const inventorySlot = (row: InventoryRow) =>
 const planInventoryFold = (args: {
   keeperRows: InventoryRow[];
   loserRows: InventoryRow[];
-  careById: ReadonlyMap<InventoryId, WardrobeCare>;
+  careById: ReadonlyMap<InventoryId, InventoryShelfCare>;
 }) => {
   // Keyed by placement as well as location: the loser's spare on the shelf and
   // the keeper's unit wired into the wall are the same product in the same room
@@ -340,7 +340,7 @@ const planInventoryFold = (args: {
       .filter((row) => row.amount.unit !== into.amount.unit)
       .map((row) => ({ row, into })),
   );
-  const mergedCare = new Map<InventoryId, WardrobeCare>();
+  const mergedCare = new Map<InventoryId, InventoryShelfCare>();
   const careConflicts: Array<{ row: InventoryRow; message: string }> = [];
   for (const { into, rows } of plan.absorb) {
     let care = args.careById.get(into.id);
@@ -348,7 +348,7 @@ const planInventoryFold = (args: {
     for (const row of rows) {
       if (row.amount.unit !== amount.unit) break;
       try {
-        care = mergeWardrobeCare(
+        care = mergeInventoryShelfCare(
           care,
           amount,
           args.careById.get(row.id),
@@ -686,7 +686,7 @@ interface ProductMergePlan {
   losers: ProductMergeRow[];
   inventory: ReturnType<typeof planInventoryFold> & {
     rows: InventoryRow[];
-    inheritedReminderRows: InventoryRow[];
+    inheritedPrivateCareRows: InventoryRow[];
   };
   components: ComponentMergePlan;
   unitMappings: ReturnType<typeof planUnitMappingFold>;
@@ -880,9 +880,9 @@ async function buildProductMergePlan(
   }));
   const inventoryIds = inventoryRows.map((row) => row.id);
   if (isTransaction(dbHandle)) {
-    await lockWardrobeReminders(dbHandle, inventoryIds);
+    await lockInventoryShelfReminders(dbHandle, inventoryIds);
   }
-  const inventoryCare = await loadWardrobeCare(dbHandle, inventoryIds);
+  const inventoryCare = await loadInventoryShelfCare(dbHandle, inventoryIds);
   const componentRows = await loadComponentRows(db);
   const unitMappingRows = (
     await db
@@ -1145,11 +1145,11 @@ async function buildProductMergePlan(
     losers,
     inventory: {
       rows: inventoryRows,
-      inheritedReminderRows: inventoryRows.filter(
-        (row) =>
-          row.ownershipMode === "inherit" &&
-          inventoryCare.get(row.id)?.reminder,
-      ),
+      inheritedPrivateCareRows: inventoryRows.filter((row) => {
+        if (row.ownershipMode !== "inherit") return false;
+        const care = inventoryCare.get(row.id);
+        return !!(care?.notes || care?.reminders.length);
+      }),
       ...planInventoryFold({
         ...partitionByKeeper(inventoryRows, input.keepId),
         careById: inventoryCare,
@@ -1549,9 +1549,9 @@ export const mergeProducts = async (
       }
     }
 
-    const reminderOwners = await loadInheritedProductOwners(
+    const careOwners = await loadInheritedProductOwners(
       tx,
-      uniq(plan.inventory.inheritedReminderRows.map((row) => row.productId)),
+      uniq(plan.inventory.inheritedPrivateCareRows.map((row) => row.productId)),
     );
 
     const discardedUnitMappings: string[] = [];
@@ -1638,10 +1638,10 @@ export const mergeProducts = async (
     // If a merged loser brought an Expense and the keeper held stock (or vice
     // versa), link the surviving physical copy's acquisition Expense now.
     await convergePhysicalCopyAcquisitionLinks(tx, [keepId], actor);
-    await assertMergedReminderOwnersUnchanged(
+    await assertMergedCareOwnersUnchanged(
       tx,
       plan.inventory,
-      reminderOwners,
+      careOwners,
       keepId,
     );
     const hasLinkedIngredient = [keeper, ...losers].some(
@@ -1659,7 +1659,7 @@ export const mergeProducts = async (
   });
 };
 
-async function assertMergedReminderOwnersUnchanged(
+async function assertMergedCareOwnersUnchanged(
   tx: DrizzleTransaction,
   inventory: ProductMergePlan["inventory"],
   before: Awaited<ReturnType<typeof loadInheritedProductOwners>>,
@@ -1667,18 +1667,10 @@ async function assertMergedReminderOwnersUnchanged(
 ): Promise<void> {
   if (before.size === 0) return;
   const after = (await loadInheritedProductOwners(tx, [keepId])).get(keepId);
-  const survivors = new Map(
-    inventory.absorb.flatMap(({ into, rows }) =>
-      rows.map((row) => [row.id, into.id] as const),
+  assertInventoryShelfCareOwnerChangeAllowed(
+    inventory.inheritedPrivateCareRows.some(
+      (row) => before.get(row.productId)?.id !== after?.id,
     ),
-  );
-  const changed = inventory.inheritedReminderRows
-    .filter((row) => before.get(row.productId)?.id !== after?.id)
-    .map((row) => survivors.get(row.id) ?? row.id);
-  await assertNoWardrobeRemindersForDeletion(
-    tx,
-    { kind: "inventory", ids: uniq(changed) },
-    "changing the garment’s owner",
   );
 }
 
@@ -1884,8 +1876,8 @@ const previewMergeProductsFromPlan = async (
     ),
     customImpact(
       "block",
-      "block-wardrobe-care-conflict",
-      "stock entries with conflicting garment care",
+      "block-inventory-shelf-care-conflict",
+      "stock entries with conflicting tags, notes, or linked tasks",
       evaluated.careConflicts.map(({ message }) => message).join(" "),
       byProduct(evaluated.careConflicts.map(({ row }) => row)),
       "InventoryEntry.productId",
@@ -2366,7 +2358,7 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
       );
     },
     foldInventory: async () => {
-      await assertNoUndatedWardrobeReminders(
+      await assertNoUndatedInventoryShelfReminders(
         tx,
         inventoryPlan.absorb.flatMap(({ into, rows }) => [
           into.id,
@@ -2431,24 +2423,11 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
           })
           .where(eq(inventoryEntry.id, into.id));
         const care = inventoryPlan.mergedCare.get(into.id);
-        if (care) await saveWardrobeCare(tx, into.id, care);
-        if (care?.reminder) {
-          // Absorbed stock keeps its other care history. Its live Task now
-          // belongs exclusively to the survivor so Wardrobe can clear it.
-          const reminder = tx
-            .select({ id: task.id })
-            .from(task)
-            .where(eq(task.shortcode, care.reminder.id));
-          await tx
-            .update(inventoryWardrobeCare)
-            .set({ reminderTaskId: null })
-            .where(
-              and(
-                inArray(inventoryWardrobeCare.inventoryEntryId, absorbedIds),
-                inArray(inventoryWardrobeCare.reminderTaskId, reminder),
-              ),
-            );
-        }
+        if (care) await saveInventoryShelfCare(tx, into.id, care);
+        // The absorbed rows are soft-deleted, so their links need clearing.
+        await tx
+          .delete(inventoryTagTask)
+          .where(inArray(inventoryTagTask.inventoryEntryId, absorbedIds));
         const entries: AuditEntryInput[] = [
           {
             entityKind: "inventory",

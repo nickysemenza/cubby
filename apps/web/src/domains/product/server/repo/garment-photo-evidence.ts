@@ -1,5 +1,4 @@
 import { entitySchema } from "@cubby/schemas/entity";
-import { measuredGarmentColorFamily } from "@cubby/schemas/garment";
 import { imageSourceEvidence } from "@cubby/schemas/image-capture-fields";
 import {
   garmentPhotoObservation,
@@ -7,6 +6,7 @@ import {
   imageDerivativeStatus,
 } from "@cubby/schemas/image-processing";
 import { productImagePurpose } from "@cubby/schemas/image-summary";
+import { measuredProductColorFamily } from "@cubby/schemas/product-color";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
@@ -129,9 +129,9 @@ export async function measureGarmentSwatch(
   );
   if (!first?.cutout || !second?.cutout) return null;
   const sample = await sampleCutout(first.cutout);
-  if (!sample || measuredGarmentColorFamily(sample) !== family) return null;
+  if (!sample || measuredProductColorFamily(sample) !== family) return null;
   const check = await sampleCutout(second.cutout);
-  if (!check || measuredGarmentColorFamily(check) !== family) return null;
+  if (!check || measuredProductColorFamily(check) !== family) return null;
   const close = [1, 3, 5].every(
     (offset) =>
       Math.abs(

@@ -138,12 +138,14 @@ package struct EntityListView: View {
     private let initialFilters: EntityFilterState
     private let initialSavedView: SavedView?
     private let usesBrowseSelection: Bool
+    private let usesInventoryShelf: Bool
 
     package init(
         key: EntityKey, filters: EntityFilterState = EntityFilterState(), savedViewID: String? = nil,
         model: GenericEntityListModel? = nil,
         presentation: BrowsePresentation = .list,
-        usesBrowseSelection: Bool = false
+        usesBrowseSelection: Bool = false,
+        usesInventoryShelf: Bool = true
     ) {
         self.key = key
         self.initialFilters = filters
@@ -151,6 +153,7 @@ package struct EntityListView: View {
             EntityCatalog[key].presentation.savedViews.first { $0.id == id }
         }
         self.usesBrowseSelection = usesBrowseSelection
+        self.usesInventoryShelf = usesInventoryShelf
         // Reached via `.navigationDestination(for: Route.self)` (`Route.entityList`, a fresh
         // path entry per distinct `key`/`filters`) or, on macOS, `.id(key)`-scoped in
         // `RootSplitView` — both guarantee a full remount, never a stale `model` reused in place.
@@ -270,8 +273,10 @@ package struct EntityListView: View {
 
     package var body: some View {
         #if os(iOS)
-            if key == .inventory, initialSavedView?.id == "wardrobe" {
-                WardrobeView()
+            // Deep links may carry arbitrary kernel filters, including installed placements and
+            // relationship filters. Keep their original list query.
+            if key == .inventory, usesInventoryShelf, initialFilters.isEmpty, model == nil {
+                InventoryShelfView(savedView: initialSavedView)
             } else {
                 genericBody
             }
@@ -339,7 +344,7 @@ package struct EntityListView: View {
                 let created = GenericEntityListModel(
                     descriptor: descriptor, client: appModel.client,
                     sort: initialSavedView?.sortParameter,
-                    filters: descriptor.openingFilters(savedView: initialSavedView, explicit: initialFilters),
+                    filters: openingFilters,
                     view: initialSavedView?.listView(in: descriptor) ?? renderableViews.first ?? .table,
                     groupDimensions: initialSavedView?.groupBy)
                 created.catchUp.images = appModel.imageChanges.revision
@@ -403,6 +408,16 @@ package struct EntityListView: View {
                 .equatable()
             }
         #endif
+    }
+
+    private var openingFilters: EntityFilterState {
+        var filters = descriptor.openingFilters(savedView: initialSavedView, explicit: initialFilters)
+        if key == .inventory, initialSavedView != nil {
+            for (name, values) in initialFilters.values {
+                filters.set(values, for: name)
+            }
+        }
+        return filters
     }
 
     @ToolbarContentBuilder
@@ -966,12 +981,6 @@ package struct EntityListView: View {
         Menu("Saved views", systemImage: CubbyIcon.filter.systemName) {
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
-                    #if os(iOS)
-                        if key == .inventory, savedView.id == "wardrobe" {
-                            appModel.navigator.push(.entityList(.inventory, savedView: savedView.id))
-                            return
-                        }
-                    #endif
                     Task { await model.apply(savedView: savedView) }
                 } label: {
                     if model.activeSavedView?.id == savedView.id {

@@ -6,6 +6,7 @@ import { and, asc, eq } from "drizzle-orm";
 import { readExpenseById } from "~/domains/expense/server/repo/crud";
 import { replaceExpenseAttributionRole } from "~/domains/expense/server/repo/expense-attribution";
 import {
+  assertInventoryShelfCareOwnerChangeAllowed,
   assertValidRawInventoryOwnership,
   type InventoryRawOwnership,
 } from "~/domains/inventory/server/repo/slot";
@@ -38,42 +39,56 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 
 import { inventoryAuditRow, inventoryAuditUpdate } from "./helpers";
 import {
+  assertNoUndatedInventoryShelfReminders,
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  mergeInventoryShelfCare,
+  saveInventoryShelfCare,
+  splitInventoryShelfCare,
+} from "./inventory-shelf-care";
+import {
   assertIndividualOwner,
   loadEffectiveInventoryOwnership,
 } from "./ownership";
-import {
-  assertNoUndatedWardrobeReminders,
-  assertNoWardrobeRemindersForDeletion,
-  loadWardrobeCare,
-  mergeWardrobeCare,
-  saveWardrobeCare,
-  splitWardrobeCare,
-} from "./wardrobe-care";
 
 type InventoryOwnershipRow = InventoryRawOwnership &
   Pick<typeof inventoryEntry.$inferSelect, "id" | "productId">;
 
-export async function assertWardrobeOwnerUnchanged(
+async function changesEffectiveInventoryOwner(
   tx: DrizzleTransaction,
   before: InventoryOwnershipRow,
-  ownership: InventoryRawOwnership,
-): Promise<void> {
+  after: InventoryOwnershipRow,
+): Promise<boolean> {
+  if (
+    before.productId === after.productId &&
+    before.ownershipMode === after.ownershipMode &&
+    before.ownerLedgerPartyId === after.ownerLedgerPartyId
+  ) {
+    return false;
+  }
   const previous = (await loadEffectiveInventoryOwnership(tx, [before])).get(
     before.id,
   );
-  const next = (
-    await loadEffectiveInventoryOwnership(tx, [{ ...before, ...ownership }])
-  ).get(before.id);
-  if (previous?.effectiveOwner?.id !== next?.effectiveOwner?.id) {
-    await assertNoWardrobeRemindersForDeletion(
-      tx,
-      { kind: "inventory", ids: [before.id] },
-      "changing the garment’s owner",
+  const next = (await loadEffectiveInventoryOwnership(tx, [after])).get(
+    after.id,
+  );
+  return previous?.effectiveOwner?.id !== next?.effectiveOwner?.id;
+}
+
+export async function assertInventoryShelfOwnerUnchanged(
+  tx: DrizzleTransaction,
+  before: InventoryOwnershipRow,
+  after: InventoryOwnershipRow,
+): Promise<void> {
+  const care = (await loadInventoryShelfCare(tx, [before.id])).get(before.id);
+  if (care?.notes || care?.reminders.length) {
+    assertInventoryShelfCareOwnerChangeAllowed(
+      await changesEffectiveInventoryOwner(tx, before, after),
     );
   }
 }
 
-const withOwnershipConfirmation = async <Result>(
+const withInventoryOwnershipWrite = async <Result>(
   db: Database,
   confirm: (tx: DrizzleTransaction) => Promise<Result>,
 ): Promise<Result> =>
@@ -172,25 +187,29 @@ export const applyInventoryOwnershipInTransaction = async (
       "Confirming ownership must leave the leased inventory entry intact.",
     );
   const fullTransfer = transferValue === sourceAmount.value;
-  if (fullTransfer) await assertWardrobeOwnerUnchanged(tx, source, ownership);
-  if (target || !fullTransfer) {
-    await assertNoUndatedWardrobeReminders(
-      tx,
-      target ? [source.id, target.id] : [source.id],
-    );
-  }
   const movedAmount = { value: transferValue, unit: sourceAmount.unit };
-  const care = await loadWardrobeCare(
-    tx,
-    target ? [source.id, target.id] : [source.id],
-  );
-  const { remaining: remainingCare, moved: movedCare } = splitWardrobeCare(
-    care.get(source.id),
+  const careIds = target ? [source.id, target.id] : [source.id];
+  const care = await loadInventoryShelfCare(tx, careIds);
+  const sourceCare = care.get(source.id);
+  const ownerChanges =
+    !!(sourceCare?.notes || sourceCare?.reminders.length) &&
+    (await changesEffectiveInventoryOwner(tx, source, {
+      ...source,
+      ...ownership,
+    }));
+  if (fullTransfer) assertInventoryShelfCareOwnerChangeAllowed(ownerChanges);
+  if (target || !fullTransfer) {
+    await assertNoUndatedInventoryShelfReminders(tx, careIds);
+  }
+  const { remaining: remainingCare, moved } = splitInventoryShelfCare(
+    sourceCare,
     sourceAmount,
     transferValue,
   );
-  if (!fullTransfer && movedCare?.reminder)
-    await assertWardrobeOwnerUnchanged(tx, source, ownership);
+  if (ownerChanges) {
+    assertInventoryShelfCareOwnerChangeAllowed(!!moved?.reminders.length);
+  }
+  const movedCare = ownerChanges && moved ? { ...moved, notes: null } : moved;
   const audit: AuditEntryInput[] = [];
   const resultIds: InventoryId[] = [];
 
@@ -202,7 +221,7 @@ export const applyInventoryOwnershipInTransaction = async (
         `Cannot combine ${sourceAmount.unit} with ${targetAmount.unit}; reconcile the units first.`,
       );
     }
-    const mergedCare = mergeWardrobeCare(
+    const mergedCare = mergeInventoryShelfCare(
       care.get(target.id),
       targetAmount,
       movedCare,
@@ -218,7 +237,7 @@ export const applyInventoryOwnershipInTransaction = async (
       amountToColumns(nextTargetAmount),
       eq(inventoryEntry.id, target.id),
     );
-    if (mergedCare) await saveWardrobeCare(tx, target.id, mergedCare);
+    if (mergedCare) await saveInventoryShelfCare(tx, target.id, mergedCare);
     const changes = computeChanges(
       inventoryAuditRow(target),
       inventoryAuditRow(updatedTarget),
@@ -247,7 +266,7 @@ export const applyInventoryOwnershipInTransaction = async (
       ...ownership,
       ...amountToColumns(movedAmount),
     });
-    if (movedCare) await saveWardrobeCare(tx, created.id, movedCare);
+    if (movedCare) await saveInventoryShelfCare(tx, created.id, movedCare);
     audit.push({
       entityKind: "inventory",
       entityId: created.id,
@@ -278,7 +297,13 @@ export const applyInventoryOwnershipInTransaction = async (
       amountToColumns(remaining),
       eq(inventoryEntry.id, source.id),
     );
-    if (remainingCare) await saveWardrobeCare(tx, source.id, remainingCare);
+    if (remainingCare !== sourceCare) {
+      await saveInventoryShelfCare(
+        tx,
+        source.id,
+        remainingCare ?? emptyInventoryShelfCare,
+      );
+    }
     const changes = computeChanges(
       inventoryAuditRow(source),
       inventoryAuditRow(updatedSource),
@@ -298,7 +323,7 @@ export const setInventoryOwnership = async (
   quantity: number | undefined,
   actor: ActorContext,
 ): Promise<InventoryId[]> =>
-  await withTransaction(db, async (tx) =>
+  await withInventoryOwnershipWrite(db, async (tx) =>
     applyInventoryOwnershipInTransaction(
       tx,
       id,
@@ -358,7 +383,7 @@ export const confirmInventoryOwnership = async (
   quantity: number | undefined,
   actor: ActorContext,
 ): Promise<InventoryId[]> =>
-  await withOwnershipConfirmation(db, async (tx) => {
+  await withInventoryOwnershipWrite(db, async (tx) => {
     const { row, effective, ownerId } = await loadConfirmedInventoryOwner(
       tx,
       id,
@@ -423,7 +448,7 @@ export const confirmInventoryExpenseBeneficiary = async (
   expectedEvidenceFingerprint: string,
   actor: ActorContext,
 ) =>
-  await withOwnershipConfirmation(db, async (tx) => {
+  await withInventoryOwnershipWrite(db, async (tx) => {
     const { ownerShortcode } = await loadConfirmedInventoryOwner(
       tx,
       inventoryId,

@@ -46,7 +46,8 @@ import { productAttachmentImageOut } from "./field-primitives.js";
 import { productImagePurpose } from "../image-summary.js";
 import { money } from "@cubby/schemas/money";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
-import { garmentColorFamily, garmentSwatchHex, garmentType } from "../garment";
+import { garmentType } from "../garment";
+import { productColorFamily, productSwatchHex } from "../product-color";
 import { productLabelNutrition } from "@cubby/schemas/nutrition";
 import {
   moneyNullable,
@@ -1085,7 +1086,7 @@ Rules:
           nullable: true,
           control: {
             kind: "select",
-            options: garmentColorFamily.options.map((value) => ({
+            options: productColorFamily.options.map((value) => ({
               value,
               label: value,
               role: "category" as const,
@@ -1103,7 +1104,7 @@ Rules:
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
-          validation: optionalVal(garmentColorFamily.nullable()),
+          validation: optionalVal(productColorFamily.nullable()),
         },
         {
           key: "secondaryColorFamily",
@@ -1112,7 +1113,7 @@ Rules:
           nullable: true,
           control: {
             kind: "select",
-            options: garmentColorFamily.options.map((value) => ({
+            options: productColorFamily.options.map((value) => ({
               value,
               label: value,
               role: "category" as const,
@@ -1130,7 +1131,7 @@ Rules:
             },
           },
           display: { columnGroup: "Apparel", listHidden: true },
-          validation: optionalVal(garmentColorFamily.nullable()),
+          validation: optionalVal(productColorFamily.nullable()),
         },
         {
           key: "garmentType",
@@ -1166,7 +1167,7 @@ Rules:
           kind: "text",
           nullable: true,
           display: { list: false },
-          validation: readOnly(garmentSwatchHex.nullable()),
+          validation: readOnly(productSwatchHex.nullable()),
         },
         {
           key: "fit",

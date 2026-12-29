@@ -1,0 +1,390 @@
+import {
+  garmentSearchTerms,
+  garmentTermForms,
+  garmentType,
+} from "@cubby/schemas/garment";
+import type {
+  InventoryShelfInput,
+  InventoryShelfItem,
+  InventoryShelfOut,
+} from "@cubby/schemas/inventory-shelf";
+import {
+  nearbyProductColors,
+  productColorFamily,
+} from "@cubby/schemas/product-color";
+
+const UNKNOWN = "@unknown";
+const ALL = "@all";
+
+type FacetItem = Pick<
+  InventoryShelfItem,
+  | "maker"
+  | "type"
+  | "colorFamily"
+  | "secondaryColorFamily"
+  | "quantity"
+  | "unit"
+> & {
+  categoryPath: NonNullable<InventoryShelfItem["category"]>[];
+  groups: InventoryShelfItem["care"]["groups"];
+};
+type Choice = InventoryShelfOut["facets"]["colors"][number];
+type ChoiceValue = Pick<Choice, "value" | "label">;
+type Tally = Pick<Choice, "count" | "quantity"> & { unit: string };
+
+function tally(tally: Tally, unit: string, quantity: number) {
+  if (tally.count === 0) tally.unit = unit;
+  tally.count++;
+  // The empty unit marks an aggregate with incomparable measurements.
+  if (tally.unit !== unit) {
+    tally.unit = "";
+    tally.quantity = 0;
+  } else {
+    tally.quantity += quantity;
+  }
+}
+
+const facetSpecs = [
+  { field: "maker", key: "makers", label: "makers", unknown: "Unknown maker" },
+  { field: "color", key: "colors", label: "colors", unknown: "Unknown color" },
+  { field: "type", key: "types", label: "types", unknown: "Unknown type" },
+  { field: "tag", key: "tags", label: "tags", unknown: null },
+  { field: "category", key: "categories", label: "categories", unknown: null },
+] as const;
+
+export function selectInventoryShelfRows<Row extends FacetItem>(
+  rows: readonly Row[],
+  input: InventoryShelfInput,
+  selectedLabels: { maker?: string; category?: string },
+  shownFacets: readonly string[],
+): Pick<InventoryShelfOut, "count" | "quantity" | "facets" | "choices"> & {
+  rows: Row[];
+} {
+  const facets = facetSpecs.map((spec) => ({
+    ...spec,
+    selected: input[spec.field],
+    shown: shownFacets.includes(spec.field),
+    options: new Map<string, ChoiceValue & Tally>(),
+    all: { unit: "", count: 0, quantity: 0 },
+  }));
+  const matching: Row[] = [];
+  const total = { unit: "", count: 0, quantity: 0 };
+  const colorChoices = productColorFamily.options.map((value) => ({
+    value,
+    matches: new Set([
+      value,
+      ...(input.includeNearbyColors ? nearbyProductColors(value) : []),
+    ]),
+  }));
+
+  for (const row of rows) {
+    const colorFamilies = [row.colorFamily, row.secondaryColorFamily];
+    const colors = colorChoices
+      .filter(({ matches }) =>
+        colorFamilies.some((family) => family !== null && matches.has(family)),
+      )
+      .map(({ value }) => ({ value, label: value }));
+    const tags = new Map<string, number>();
+    for (const group of row.groups) {
+      for (const tag of new Set(group.tags))
+        tags.set(tag, (tags.get(tag) ?? 0) + group.quantity);
+    }
+    const options: Record<(typeof facetSpecs)[number]["field"], ChoiceValue[]> =
+      {
+        maker: row.maker
+          ? [{ value: row.maker.id, label: row.maker.name }]
+          : [{ value: UNKNOWN, label: "Unknown maker" }],
+        type: row.type
+          ? [{ value: row.type, label: row.type }]
+          : [{ value: UNKNOWN, label: "Unknown type" }],
+        color: colors.length
+          ? colors
+          : [{ value: UNKNOWN, label: "Unknown color" }],
+        tag: [...tags.keys()].map((tag) => ({ value: tag, label: tag })),
+        category: row.categoryPath.map(({ id, name }) => ({
+          value: id,
+          label: name,
+        })),
+      };
+    const misses = facets.filter(
+      ({ field, selected }) =>
+        selected !== undefined &&
+        !options[field].some(({ value }) => value === selected),
+    );
+    const quantity =
+      input.tag === undefined ? row.quantity : (tags.get(input.tag) ?? 0);
+    if (misses.length === 0) {
+      matching.push(row);
+      tally(total, row.unit, quantity);
+    }
+    for (const facet of facets) {
+      if (!facet.shown || misses.some(({ field }) => field !== facet.field))
+        continue;
+      const allQuantity = facet.field === "tag" ? row.quantity : quantity;
+      tally(facet.all, row.unit, allQuantity);
+      for (const option of options[facet.field]) {
+        const choice = facet.options.get(option.value) ?? {
+          ...option,
+          count: 0,
+          quantity: 0,
+          unit: "",
+        };
+        tally(
+          choice,
+          row.unit,
+          facet.field === "tag" ? (tags.get(option.value) ?? 0) : quantity,
+        );
+        facet.options.set(option.value, choice);
+      }
+    }
+  }
+
+  const choices = facets.map(
+    ({ key, field, shown, selected, unknown, options, all, label }) => {
+      if (!shown) return [key, []] as const;
+      const selectedLabel =
+        selected === UNKNOWN
+          ? unknown
+          : field === "maker" || field === "category"
+            ? selectedLabels[field]
+            : selected;
+      if (selected !== undefined && !options.has(selected)) {
+        options.set(selected, {
+          value: selected,
+          label: selectedLabel ?? selected,
+          count: 0,
+          quantity: 0,
+          unit: "",
+        });
+      }
+      return [
+        key,
+        [
+          {
+            value: ALL,
+            label: `All ${label}`,
+            count: all.count,
+            quantity: all.quantity,
+          },
+          ...[...options.values()]
+            .sort((a, b) => a.label.localeCompare(b.label))
+            .map(({ unit: _unit, ...choice }) => choice),
+        ],
+      ] as const;
+    },
+  );
+  return {
+    rows: matching,
+    count: total.count,
+    quantity: total.quantity,
+    facets: {
+      makers: [],
+      colors: [],
+      types: [],
+      tags: [],
+      categories: [],
+      ...Object.fromEntries(choices),
+    },
+    choices: {
+      colors: [...productColorFamily.options],
+      types: [...garmentType.options],
+    },
+  };
+}
+
+const normalize = (text: string) =>
+  text.normalize("NFKD").toLowerCase().replace(/\p{M}/gu, "");
+
+const canonicalName = (text: string) =>
+  text.normalize("NFKC").trim().toLowerCase();
+
+const categoryKey = (text: string) =>
+  canonicalName(text).replace(/[\s\-\u2010\u2011]+/gu, " ");
+
+const categoryTypes = garmentType.options.map((type) => ({
+  type,
+  keys: garmentTermForms(type).map(categoryKey),
+}));
+
+export function legacyInventoryShelfColor(colorway: string | null) {
+  const name = canonicalName(colorway ?? "");
+  return productColorFamily.options.find(
+    (family) => canonicalName(family) === name,
+  );
+}
+
+export function legacyInventoryShelfType(category: string | undefined) {
+  const key = categoryKey(category ?? "");
+  const matches = categoryTypes.filter(({ keys }) => keys.includes(key));
+  return matches.length === 1 ? matches[0]?.type : undefined;
+}
+
+const normalizedWords = (text: string): string[] =>
+  normalize(text).match(/[\p{L}\p{N}]+/gu) ?? [];
+
+const singleLetter = /^\p{L}$/u;
+
+function descriptorPattern(terms: readonly string[]) {
+  const phrases = [
+    ...new Set(
+      terms.map((term) => normalizedWords(term).join("[^\\p{L}\\p{N}]+")),
+    ),
+  ].sort((a, b) => b.length - a.length);
+  return new RegExp(
+    `(?<![\\p{L}\\p{N}])(?:${phrases.join("|")})(?![\\p{L}\\p{N}])`,
+    "gu",
+  );
+}
+
+const colorDescriptors = descriptorPattern(productColorFamily.options);
+const termsByType = new Map(
+  garmentType.options.map((type) => [
+    type,
+    garmentSearchTerms(type).flatMap(garmentTermForms),
+  ]),
+);
+const typeTerms = [...termsByType.values()].flat();
+// The generated singular forms of Shorts and Tights are also common adjectives.
+const typeDescriptors = descriptorPattern(
+  typeTerms.filter((term) => !["short", "tight"].includes(normalize(term))),
+);
+const typesWithInitials = typeTerms.flatMap((value) => {
+  const [first, ...rest] = normalizedWords(value);
+  return first && singleLetter.test(first) && rest.length > 0
+    ? [[first, ...rest].join("")]
+    : [];
+});
+
+function indexWords(fields: readonly (string | null | undefined)[]): string[] {
+  const tokens = new Set<string>();
+  for (const field of fields) {
+    if (!field) continue;
+    for (const word of normalizedWords(field)) tokens.add(word);
+    for (const chunk of field.split(/\s+/u)) {
+      const words = normalizedWords(chunk);
+      if (words.length > 1) tokens.add(words.join(""));
+    }
+  }
+  return [...tokens];
+}
+
+function makerKeys(name: string | undefined) {
+  const words = normalizedWords(name ?? "");
+  const keys = [words.join("")];
+  for (const [start, word] of words.entries()) {
+    if (!singleLetter.test(word)) continue;
+    let end = start + 1;
+    while (end < words.length && singleLetter.test(words[end]!)) end++;
+    keys.push(words.slice(start, end + 1).join(""));
+  }
+  return keys;
+}
+
+type SearchableItem = Pick<
+  InventoryShelfItem,
+  | "title"
+  | "maker"
+  | "type"
+  | "size"
+  | "colorFamily"
+  | "secondaryColorFamily"
+  | "colorway"
+> & {
+  categoryNames: string[];
+  catalog?: {
+    isApparel: boolean;
+    fields: readonly (string | null)[];
+  };
+};
+
+export type InventoryShelfDescriptorDecisions = {
+  primaryColor: boolean;
+  secondaryColor: boolean;
+  type: boolean;
+};
+
+export function inventoryShelfTextFilter(text: string | undefined) {
+  const query = normalizedWords(text ?? "");
+  return (
+    row: SearchableItem,
+    decisions?: InventoryShelfDescriptorDecisions,
+    fallback?: Partial<Pick<SearchableItem, "colorFamily" | "type">>,
+  ) => {
+    if (query.length === 0) return true;
+
+    if (row.catalog && !row.catalog.isApparel) {
+      const indexed = [
+        ...indexWords([
+          row.title,
+          row.maker?.name,
+          row.colorway,
+          row.colorFamily,
+          row.secondaryColorFamily,
+          ...row.categoryNames,
+          ...row.catalog.fields,
+        ]),
+        ...makerKeys(row.maker?.name),
+      ];
+      return query.every((term) =>
+        indexed.some((token) => token.startsWith(term)),
+      );
+    }
+
+    const hasPrimaryColorDecision =
+      (row.colorFamily !== null && !fallback?.colorFamily) ||
+      decisions?.primaryColor;
+    const hasTypeDecision =
+      (row.type !== null && !fallback?.type) || decisions?.type;
+    // Catalog title, taxonomy and retailer colorway can predate a correction.
+    // Keep their useful text and let current structured fields supply descriptors.
+    let title = normalize(row.title);
+    if (
+      hasPrimaryColorDecision ||
+      row.secondaryColorFamily !== null ||
+      decisions?.secondaryColor
+    )
+      title = title.replace(colorDescriptors, " ");
+    if (hasTypeDecision) title = title.replace(typeDescriptors, " ");
+    const makers = makerKeys(row.maker?.name);
+    const indexed = [
+      ...indexWords([
+        title,
+        row.maker?.name,
+        row.size,
+        row.colorFamily,
+        row.secondaryColorFamily,
+        hasPrimaryColorDecision ? null : row.colorway,
+        ...(row.type ? (termsByType.get(row.type) ?? []) : []),
+        ...(hasTypeDecision ? [] : row.categoryNames),
+      ]),
+      ...makers,
+      ...indexWords(row.catalog?.fields ?? []),
+    ];
+    const sizes = normalizedWords(row.size ?? "");
+
+    for (let start = 0; start < query.length; start++) {
+      const term = query[start]!;
+      if (!singleLetter.test(term)) {
+        if (!indexed.some((token) => token.startsWith(term))) return false;
+        continue;
+      }
+      if (sizes.includes(term)) continue;
+
+      // An isolated letter must match a real size. Initials can also join
+      // into a maker name or a garment term such as T-shirt.
+      let end = start + 1;
+      while (end < query.length && singleLetter.test(query[end]!)) end++;
+      const joined = query.slice(start, end + 1).join("");
+      const knownType =
+        typesWithInitials.some((key) => key.startsWith(joined)) &&
+        indexed.some((token) => token.startsWith(joined));
+      if (
+        joined.length < 2 ||
+        (!knownType && !makers.some((key) => key.startsWith(joined)))
+      )
+        return false;
+      start = end;
+    }
+    return true;
+  };
+}

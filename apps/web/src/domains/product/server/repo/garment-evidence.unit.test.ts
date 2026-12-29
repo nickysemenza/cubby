@@ -1,8 +1,8 @@
+import { garmentSearchTerms } from "@cubby/schemas/garment";
 import {
-  agreeingGarmentSwatch,
-  garmentSearchTerms,
-  nearbyGarmentColors,
-} from "@cubby/schemas/garment";
+  agreeingProductSwatch,
+  nearbyProductColors,
+} from "@cubby/schemas/product-color";
 import { describe, expect, it } from "vite-plus/test";
 
 import { decideField } from "~/server/ai/policy/field-rules";
@@ -186,11 +186,11 @@ describe("garment field evidence", () => {
 
 describe("garment display and search vocabulary", () => {
   it("only uses a measured shade when it agrees with the effective family", () => {
-    expect(agreeingGarmentSwatch("Navy", "#22395f")).toBe("#22395F");
-    expect(agreeingGarmentSwatch("Black", "#22395f")).toBe(
-      agreeingGarmentSwatch("Black", null),
+    expect(agreeingProductSwatch("Navy", "#22395f")).toBe("#22395F");
+    expect(agreeingProductSwatch("Black", "#22395f")).toBe(
+      agreeingProductSwatch("Black", null),
     );
-    expect(agreeingGarmentSwatch(null, "#22395f")).toBeNull();
+    expect(agreeingProductSwatch(null, "#22395f")).toBeNull();
   });
 
   it("exposes broader garment terms and separate nearby families", () => {
@@ -201,7 +201,7 @@ describe("garment display and search vocabulary", () => {
       expect.arrayContaining(["sandal", "shoe"]),
     );
     expect(garmentSearchTerms(null)).toEqual([]);
-    expect(nearbyGarmentColors("Black")).toContain("Navy");
-    expect(nearbyGarmentColors("Black")).not.toContain("Black");
+    expect(nearbyProductColors("Black")).toContain("Navy");
+    expect(nearbyProductColors("Black")).not.toContain("Black");
   });
 });

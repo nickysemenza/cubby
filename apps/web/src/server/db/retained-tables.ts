@@ -201,8 +201,11 @@ export * from "./tables/media";
 export * from "./tables/outings";
 export * from "./tables/runs";
 export * from "./tables/shipments";
-export * from "./tables/wardrobe-care";
-export { wardrobeWriteReceipt } from "./tables/wardrobe-write";
+export {
+  inventoryStockCare,
+  inventoryTagTask,
+} from "./tables/inventory-shelf-care";
+export { inventoryShelfWriteReceipt } from "./tables/inventory-shelf-write";
 
 /**
  * Materialized UPC-provider answers, keyed by the stable barcode rather than a

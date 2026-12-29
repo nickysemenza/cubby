@@ -5,8 +5,8 @@ import {
   financeReviewContext,
   undecidedFieldValue,
 } from "@cubby/schemas/field-suggestion-policy";
-import { measuredGarmentColorFamily } from "@cubby/schemas/garment";
 import { parseEntityId, runEntityId } from "@cubby/schemas/identifiers";
+import { measuredProductColorFamily } from "@cubby/schemas/product-color";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
@@ -681,7 +681,7 @@ async function refreshGarmentSwatch(
     !targets.some(({ key }) => key === "colorFamily") ||
     typeof family !== "string" ||
     (typeof row.colorSwatchHex === "string" &&
-      measuredGarmentColorFamily(row.colorSwatchHex) === family)
+      measuredProductColorFamily(row.colorSwatchHex) === family)
   )
     return;
   const photos = await loadGarmentPhotoEvidence(db, recordId);
@@ -694,7 +694,7 @@ async function refreshGarmentSwatch(
       !row ||
       row.colorFamily !== family ||
       (typeof row.colorSwatchHex === "string" &&
-        measuredGarmentColorFamily(row.colorSwatchHex) === family)
+        measuredProductColorFamily(row.colorSwatchHex) === family)
     )
       return;
     const current = await loadGarmentPhotoEvidence(tx, recordId, true);

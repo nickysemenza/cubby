@@ -14,7 +14,7 @@ import type {
   InventoryPlacement,
 } from "@cubby/schemas/inventory";
 import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
-import type { WardrobeCare } from "@cubby/schemas/wardrobe";
+import type { InventoryShelfCare } from "@cubby/schemas/inventory-shelf";
 import { and, asc, eq, inArray, max, or } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 import { match } from "ts-pattern";
@@ -50,17 +50,18 @@ import {
   inventoryAuditRow,
   inventoryAuditUpdate,
 } from "./helpers";
-import { assertIndividualOwner } from "./ownership";
 import {
-  assertNoUndatedWardrobeReminders,
-  assertWardrobeReminderRetained,
-  loadWardrobeCare,
-  mergeWardrobeCare,
-  saveWardrobeCare,
-  splitWardrobeCare,
-  wardrobeCareAfterRecount,
-} from "./wardrobe-care";
-import { lockWardrobeReminders } from "./wardrobe-write-state";
+  assertNoUndatedInventoryShelfReminders,
+  assertInventoryShelfReminderRetained,
+  emptyInventoryShelfCare,
+  loadInventoryShelfCare,
+  mergeInventoryShelfCare,
+  saveInventoryShelfCare,
+  splitInventoryShelfCare,
+  inventoryShelfCareAfterRecount,
+} from "./inventory-shelf-care";
+import { lockInventoryShelfReminders } from "./inventory-shelf-write-state";
+import { assertIndividualOwner } from "./ownership";
 
 type InventoryRow = typeof inventoryEntry.$inferSelect;
 
@@ -111,7 +112,7 @@ export const getInventoryLocationSnapshotToken = async (
         notDeleted(inventoryEntry),
       ),
     );
-  const care = await loadWardrobeCare(
+  const care = await loadInventoryShelfCare(
     db,
     rows.map((row) => row.id),
   );
@@ -250,7 +251,7 @@ const applyAddedInventoryItem = async (
   locationId: LocationId,
   item: ResolvedInventoryBulkAddItem,
   existing: InventoryRow | undefined,
-  care: WardrobeCare | undefined,
+  care: InventoryShelfCare | undefined,
 ): Promise<AddedInventoryResult> => {
   if (existing) {
     const before = parseInventoryAmount(existing);
@@ -264,7 +265,7 @@ const applyAddedInventoryItem = async (
       value: before.value + item.amount.value,
       unit: before.unit,
     };
-    wardrobeCareAfterRecount(care, before, nextAmount);
+    const nextCare = inventoryShelfCareAfterRecount(care, before, nextAmount);
     const updateCols: Partial<typeof inventoryEntry.$inferInsert> = {
       ...amountToColumns(nextAmount),
     };
@@ -278,6 +279,13 @@ const applyAddedInventoryItem = async (
       updateCols,
       eq(inventoryEntry.id, existing.id),
     );
+    if (nextCare !== care) {
+      await saveInventoryShelfCare(
+        tx,
+        updated.id,
+        nextCare ?? emptyInventoryShelfCare,
+      );
+    }
     const changes = computeChanges(
       inventoryAuditRow(existing),
       inventoryAuditRow(updated),
@@ -357,7 +365,7 @@ export const addInventoryEntries = async (
         existingItems.map((entry) => [inventorySlotKey(entry), entry]),
       );
 
-      const care = await loadWardrobeCare(
+      const care = await loadInventoryShelfCare(
         tx,
         existingItems.map((entry) => entry.id),
       );
@@ -434,7 +442,7 @@ type PlannedRow = {
   unit: string;
   /** The row as loaded, for `computeChanges`. Null for a row this move creates. */
   original: InventoryRow | null;
-  care: WardrobeCare | undefined;
+  care: InventoryShelfCare | undefined;
 };
 
 type InventoryMovePlan = {
@@ -446,7 +454,7 @@ type InventoryMovePlan = {
 const buildInventoryMovePlan = (
   sourceEntries: InventoryRow[],
   destinationEntries: InventoryRow[],
-  care: Map<InventoryId, WardrobeCare>,
+  care: Map<InventoryId, InventoryShelfCare>,
 ): InventoryMovePlan => {
   const plannedBySlot = new Map<string, PlannedRow>();
   for (const entry of [...sourceEntries, ...destinationEntries]) {
@@ -530,13 +538,13 @@ const applyInventoryMoveItem = (
     if (target?.id) plan.splitOrFoldIds.add(target.id);
   }
   const amount = { value: source.value, unit: source.unit };
-  const { remaining: remainingCare, moved } = splitWardrobeCare(
+  const { remaining: remainingCare, moved } = splitInventoryShelfCare(
     source.care,
     amount,
     moveQuantity,
   );
   if (target) {
-    target.care = mergeWardrobeCare(
+    target.care = mergeInventoryShelfCare(
       target.care,
       { value: target.value, unit: target.unit },
       moved,
@@ -580,7 +588,7 @@ const persistInventoryMovePlan = async (
   payload: ResolvedMoveInventoryEntriesPayload,
   sourceEntries: InventoryRow[],
   destinationEntries: InventoryRow[],
-  care: Map<InventoryId, WardrobeCare>,
+  care: Map<InventoryId, InventoryShelfCare>,
   plan: InventoryMovePlan,
   resultSlots: string[],
   actor: ActorContext,
@@ -631,7 +639,7 @@ const persistInventoryMovePlan = async (
           ownerLedgerPartyId: row.ownerLedgerPartyId,
           ...amountToColumns({ value: row.value, unit: row.unit }),
         });
-        if (row.care) await saveWardrobeCare(tx, created.id, row.care);
+        if (row.care) await saveInventoryShelfCare(tx, created.id, row.care);
         idBySlot.set(key, created.id);
         occupantBySlot.set(key, created.id);
         auditEntries.push({
@@ -654,8 +662,12 @@ const persistInventoryMovePlan = async (
         },
         eq(inventoryEntry.id, row.id),
       );
-      if (row.care && row.care !== care.get(row.id)) {
-        await saveWardrobeCare(tx, row.id, row.care);
+      if (row.care !== care.get(row.id)) {
+        await saveInventoryShelfCare(
+          tx,
+          row.id,
+          row.care ?? emptyInventoryShelfCare,
+        );
       }
       occupantBySlot.delete(inventorySlotKey(row.original));
       occupantBySlot.set(key, row.id);
@@ -776,8 +788,8 @@ export const moveInventoryEntries = async (
         targetLocationIds.includes(entry.locationId),
       );
       const lockedIds = locked.map((entry) => entry.id);
-      await lockWardrobeReminders(tx, lockedIds);
-      const care = await loadWardrobeCare(tx, lockedIds);
+      await lockInventoryShelfReminders(tx, lockedIds);
+      const care = await loadInventoryShelfCare(tx, lockedIds);
       const plan = buildInventoryMovePlan(
         sourceEntries,
         destinationEntries,
@@ -791,7 +803,9 @@ export const moveInventoryEntries = async (
         const targetSlot = applyInventoryMoveItem(plan, item);
         if (!resultSlots.includes(targetSlot)) resultSlots.push(targetSlot);
       }
-      await assertNoUndatedWardrobeReminders(tx, [...plan.splitOrFoldIds]);
+      await assertNoUndatedInventoryShelfReminders(tx, [
+        ...plan.splitOrFoldIds,
+      ]);
 
       // Persist only after the complete in-memory plan is valid. Consumed rows
       // are deleted first to free unique slots, then the remaining DAG writes.
@@ -887,8 +901,8 @@ export const reconcileLocationSession = async (
         .orderBy(asc(inventoryEntry.id))
         .for("update");
       const existingIds = existing.map((entry) => entry.id);
-      await lockWardrobeReminders(tx, existingIds);
-      const sourceCare = await loadWardrobeCare(tx, existingIds);
+      await lockInventoryShelfReminders(tx, existingIds);
+      const sourceCare = await loadInventoryShelfCare(tx, existingIds);
       const latestRows = await tx
         .select({ latest: max(inventoryEntry.updatedAt) })
         .from(inventoryEntry)
@@ -965,8 +979,8 @@ export const reconcileLocationSession = async (
               .for("update")
           : [];
       const targetIds = targetRows.map((entry) => entry.id);
-      await lockWardrobeReminders(tx, targetIds);
-      const targetCare = await loadWardrobeCare(tx, targetIds);
+      await lockInventoryShelfReminders(tx, targetIds);
+      const targetCare = await loadInventoryShelfCare(tx, targetIds);
       // Keyed by placement too, or a relocate folds a stock row into a fixture
       // of the same product at the destination and hard-deletes the source —
       // silent data loss with no error.
@@ -1013,7 +1027,7 @@ export const reconcileLocationSession = async (
           })
           .with({ kind: "adjust" }, async ({ amount: adjusted }) => {
             const care = sourceCare.get(before.id);
-            const nextCare = wardrobeCareAfterRecount(
+            const nextCare = inventoryShelfCareAfterRecount(
               care,
               parseInventoryAmount(before),
               adjusted,
@@ -1024,8 +1038,13 @@ export const reconcileLocationSession = async (
               { ...amountToColumns(adjusted), verifiedAt: now },
               eq(inventoryEntry.id, before.id),
             );
-            if (nextCare && nextCare !== care)
-              await saveWardrobeCare(tx, updated.id, nextCare);
+            if (nextCare !== care) {
+              await saveInventoryShelfCare(
+                tx,
+                updated.id,
+                nextCare ?? emptyInventoryShelfCare,
+              );
+            }
             recomputeNeeded = true;
             resultIds.push(updated.id);
             const changes = computeChanges(
@@ -1036,7 +1055,7 @@ export const reconcileLocationSession = async (
             auditEntries.push(inventoryAuditUpdate(before.id, changes));
           })
           .with({ kind: "remove" }, async () => {
-            assertWardrobeReminderRetained(sourceCare.get(before.id));
+            assertInventoryShelfReminderRetained(sourceCare.get(before.id));
             const removed = await tx
               .update(inventoryEntry)
               .set({ deletedAt: now })
@@ -1064,11 +1083,11 @@ export const reconcileLocationSession = async (
                   `Cannot relocate ${sourceAmount.unit} into ${targetAmount.unit}; reconcile the units first.`,
                 );
               }
-              await assertNoUndatedWardrobeReminders(tx, [
+              await assertNoUndatedInventoryShelfReminders(tx, [
                 before.id,
                 target.id,
               ]);
-              const mergedCare = mergeWardrobeCare(
+              const mergedCare = mergeInventoryShelfCare(
                 targetCare.get(target.id),
                 targetAmount,
                 sourceCare.get(before.id),
@@ -1085,7 +1104,7 @@ export const reconcileLocationSession = async (
                 eq(inventoryEntry.id, target.id),
               );
               if (mergedCare) {
-                await saveWardrobeCare(tx, target.id, mergedCare);
+                await saveInventoryShelfCare(tx, target.id, mergedCare);
                 targetCare.set(target.id, mergedCare);
               }
               const targetChanges = computeChanges(
