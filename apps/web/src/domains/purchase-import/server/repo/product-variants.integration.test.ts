@@ -5,12 +5,17 @@
  * holds.
  */
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
-import { parseShortcodeFor } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
+import type {
+  ExtractedPurchaseLine,
+  ImportWriterInput,
+} from "@cubby/schemas/purchase-import";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { resolveProductIdentifierSource } from "~/domains/product/server/repo/product-identifier-source";
 import {
   findProvenProducts,
   findUnstatedVariants,
@@ -24,6 +29,7 @@ import { prepareProductCandidates } from "../operations/import-orders";
 import {
   lineProductResolver,
   resolveAcceptedReceiptProduct,
+  resolvePreparedImportProducts,
   writableBrand,
 } from "./writer";
 
@@ -69,7 +75,10 @@ describe("order lines beside Product variants", () => {
       });
     return { brand, seller, make, barcode };
   }
-  const line = (title: string, more: { size?: string; sku?: string } = {}) => ({
+  const line = (
+    title: string,
+    more: { size?: string; sku?: string; amount?: number } = {},
+  ) => ({
     title,
     amount: 20,
     quantity: 1,
@@ -284,6 +293,289 @@ describe("order lines beside Product variants", () => {
         expect(await resolver.resolve(bound, decision)).toBe(red.id);
         expect(await resolver.resolve(other, unresolved)).toBeNull();
       });
+    });
+  });
+
+  describe("same-order shared identifier resolution", () => {
+    const SHARED_SKU = "SYN-RED-1";
+    const checksum = "a".repeat(64);
+
+    async function preparedOrderTarget(
+      seller: { id: ReturnType<typeof parseEntityId<"vendor">>; name: string },
+      lines: ExtractedPurchaseLine[],
+    ) {
+      const party = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic Member",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const input: ImportWriterInput = {
+        runId: parseEntityId("run", "00000000-0000-4000-8000-000000000001"),
+        ledgerPartyId: party.id,
+        vendorId: seller.id,
+        vendorAccountId: null,
+        source: {
+          kind: "receipt_photo",
+          externalKey: "synthetic:shared-sku-order",
+          checksum,
+        },
+        extraction: {
+          status: "ready",
+          candidate: {
+            orderId: "SYN-ORDER-1",
+            orderedAt: "2026-09-20T12:00:00.000Z",
+            merchant: seller.name,
+            currency: "USD",
+            printedGrandTotal: lines.reduce(
+              (total, entry) => total + (entry.amount ?? 0),
+              0,
+            ),
+            lines,
+            payments: [],
+            allShipmentsDelivered: true,
+          },
+        },
+        primaryDocumentImageId: null,
+        screenshotImageId: null,
+      };
+      return {
+        purchaseId: null,
+        capture: { orderKey: "syn-order-1", input },
+      };
+    }
+
+    it("creates explicit new sibling variants on an unowned shared SKU without claiming it or mislinking a third line", async () => {
+      const { seller, make } = await setup();
+      const red2018 = await make(null, { vintage: "2018" });
+      const lines = [
+        line("Synthetic Red 2018", { sku: SHARED_SKU }),
+        line("Synthetic Red 2019", { sku: SHARED_SKU, amount: 22 }),
+        line("Synthetic Red 2020", { sku: SHARED_SKU, amount: 24 }),
+      ];
+      const target = await preparedOrderTarget(seller, lines);
+      const resolved = await resolvePreparedImportProducts(
+        ctx.db,
+        seller.id,
+        [
+          {
+            lineIndex: 0,
+            line: lines[0]!,
+            resolution: {
+              kind: "existing",
+              productId: parseShortcodeFor("product", red2018.shortcode),
+            },
+          },
+          { lineIndex: 1, line: lines[1]!, resolution: { kind: "new" } },
+          { lineIndex: 2, line: lines[2]!, resolution: { kind: "new" } },
+        ],
+        true,
+        ctx.actor,
+        target,
+      );
+
+      const id0 = resolved.products.get(0);
+      const id1 = resolved.products.get(1);
+      const id2 = resolved.products.get(2);
+      expect(id0).toBe(red2018.id);
+      expect(id1).toBeTruthy();
+      expect(id2).toBeTruthy();
+      expect(new Set([id0, id1, id2]).size).toBe(3);
+      expect(resolved.createdProductIds).toEqual([id1, id2]);
+
+      const rows = await getDb(ctx.db)
+        .select({ id: product.id, name: product.name })
+        .from(product);
+      expect(new Map(rows.map((row) => [row.id, row.name]))).toEqual(
+        new Map([
+          [red2018.id, "Synthetic Red"],
+          [id1!, "Synthetic Red 2019"],
+          [id2!, "Synthetic Red 2020"],
+        ]),
+      );
+
+      // Neither existing nor newly created variants may claim a SKU already
+      // proven shared across distinct variants in the same order.
+      const claims = await getDb(ctx.db)
+        .select({
+          entityId: entityExternalId.entityId,
+          externalId: entityExternalId.externalId,
+        })
+        .from(entityExternalId)
+        .where(eq(entityExternalId.externalId, SHARED_SKU));
+      expect(claims).toEqual([]);
+    });
+
+    it("returns a structured conflict instead of an unhandled error when a new second variant reuses an already-owned SKU", async () => {
+      const { seller, make } = await setup();
+      const red2018 = await make(null, { vintage: "2018" });
+      await withTransaction(ctx.db, async (tx) => {
+        const source = await resolveProductIdentifierSource(tx, {
+          vendorId: seller.id,
+        });
+        await ensureExternalSources(tx, [source]);
+        await tx.insert(entityExternalId).values({
+          entityId: red2018.id,
+          entityKind: "product",
+          source,
+          kind: "retailer_sku",
+          externalId: SHARED_SKU,
+          isPrimary: true,
+        });
+      });
+
+      const lines = [
+        line("Synthetic Red 2018", { sku: SHARED_SKU }),
+        line("Synthetic Red 2019", { sku: SHARED_SKU, amount: 22 }),
+      ];
+      const target = await preparedOrderTarget(seller, lines);
+      await expect(
+        resolvePreparedImportProducts(
+          ctx.db,
+          seller.id,
+          [
+            {
+              lineIndex: 0,
+              line: lines[0]!,
+              resolution: {
+                kind: "existing",
+                productId: parseShortcodeFor("product", red2018.shortcode),
+              },
+            },
+            { lineIndex: 1, line: lines[1]!, resolution: { kind: "new" } },
+          ],
+          true,
+          ctx.actor,
+          target,
+        ),
+      ).rejects.toMatchObject({
+        reason: "CONSTRAINT_VIOLATION",
+        message: expect.stringContaining(red2018.shortcode),
+      });
+
+      const rows = await getDb(ctx.db).select({ id: product.id }).from(product);
+      expect(rows).toEqual([{ id: red2018.id }]);
+    });
+
+    it("reuses an exact matching variant or ordinary Product on the same SKU, and keeps a third unresolved line after a split from mislinking", async () => {
+      const { seller, make } = await setup();
+      const red2018 = await make(null, { vintage: "2018" });
+      const exactLines = [
+        line("Synthetic Red 2018", { sku: SHARED_SKU }),
+        line("Synthetic Red 2018", { sku: SHARED_SKU }),
+      ];
+      const exactResolved = await resolvePreparedImportProducts(
+        ctx.db,
+        seller.id,
+        [
+          {
+            lineIndex: 0,
+            line: exactLines[0]!,
+            resolution: {
+              kind: "existing",
+              productId: parseShortcodeFor("product", red2018.shortcode),
+            },
+          },
+          { lineIndex: 1, line: exactLines[1]!, resolution: { kind: "new" } },
+        ],
+        true,
+        ctx.actor,
+        await preparedOrderTarget(seller, exactLines),
+      );
+      expect(exactResolved.products.get(0)).toBe(red2018.id);
+      expect(exactResolved.products.get(1)).toBe(red2018.id);
+      expect(exactResolved.createdProductIds).toEqual([]);
+
+      // After a shared SKU resolves to both red2018 and a new red2019, a third
+      // unresolved line stays null, a repeated 2019 new line reuses red2019,
+      // and a repeated existing red2018 line binds cleanly without claiming SKU.
+      const line0 = line("Synthetic Red 2018", { sku: SHARED_SKU });
+      const line1 = line("Synthetic Red 2019", { sku: SHARED_SKU, amount: 22 });
+      const line2 = line("Synthetic Red 2020", { sku: SHARED_SKU, amount: 24 });
+      const line3 = line("Synthetic Red 2019", { sku: SHARED_SKU, amount: 22 });
+      const line4 = line("Synthetic Red 2018", { sku: SHARED_SKU });
+      const baseDecision = {
+        lineKind: "principal" as const,
+        variantDoubt: false,
+        unresolvedReason: null,
+        probability: 1,
+        kitKind: "single" as const,
+        reversalKind: null,
+      };
+      const existing2018 = {
+        ...baseDecision,
+        productId: red2018.id,
+        promote: false,
+        reviewedExisting: { retainedMatch: false },
+      };
+      const newLine = {
+        ...baseDecision,
+        productId: null,
+        promote: true,
+      };
+      const unresolvedLine = {
+        ...baseDecision,
+        productId: null,
+        promote: false,
+        unresolvedReason: "unknown variant",
+      };
+      await withTransaction(ctx.db, async (tx) => {
+        const resolver = lineProductResolver(
+          tx,
+          seller.id,
+          [
+            { line: line0, decision: existing2018 },
+            { line: line1, decision: newLine },
+            { line: line2, decision: unresolvedLine },
+            { line: line3, decision: newLine },
+            { line: line4, decision: existing2018 },
+          ],
+          { actor: ctx.actor },
+        );
+        expect(await resolver.resolve(line0, existing2018)).toBe(red2018.id);
+        const created2019 = await resolver.resolve(line1, newLine);
+        expect(created2019).toBeTruthy();
+        expect(created2019).not.toBe(red2018.id);
+        expect(await resolver.resolve(line2, unresolvedLine)).toBeNull();
+        expect(await resolver.resolve(line3, newLine)).toBe(created2019);
+        expect(await resolver.resolve(line4, existing2018)).toBe(red2018.id);
+        await resolver.flush();
+      });
+
+      const claims = await getDb(ctx.db)
+        .select({ externalId: entityExternalId.externalId })
+        .from(entityExternalId)
+        .where(eq(entityExternalId.externalId, SHARED_SKU));
+      expect(claims).toEqual([]);
+    });
+
+    it("still reuses an ordinary Product across a shared SKU on the same order", async () => {
+      const { seller, make } = await setup(null);
+      const plain = await make(null, { vintage: "2018" });
+      const lines = [
+        line("Synthetic Red", { sku: "SYN-PLAIN-1" }),
+        line("Synthetic Red", { sku: "SYN-PLAIN-1" }),
+      ];
+      const resolved = await resolvePreparedImportProducts(
+        ctx.db,
+        seller.id,
+        [
+          {
+            lineIndex: 0,
+            line: lines[0]!,
+            resolution: {
+              kind: "existing",
+              productId: parseShortcodeFor("product", plain.shortcode),
+            },
+          },
+          { lineIndex: 1, line: lines[1]!, resolution: { kind: "new" } },
+        ],
+        true,
+        ctx.actor,
+        await preparedOrderTarget(seller, lines),
+      );
+      expect(resolved.products.get(0)).toBe(plain.id);
+      expect(resolved.products.get(1)).toBe(plain.id);
+      expect(resolved.createdProductIds).toEqual([]);
     });
   });
 });
