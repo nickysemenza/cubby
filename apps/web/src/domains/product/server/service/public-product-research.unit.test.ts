@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { researchPublicProduct } from "~/domains/purchase-agent/server/service/product-research";
 import { extractHtmlStructuredMetadata } from "~/server/generic/web-fetch/service/readable-markdown";
 
+import type { ProvenProductResearchFact } from "../repo/product-research-facts";
+import type { PublicProductListingBinding } from "./public-product-listing-proof";
 import {
   publicProductResearchService,
   type PublicProductResearchAttempt,
@@ -18,6 +20,24 @@ const call = {
   generation: "generation-1",
   focus: "listing",
 } as const;
+
+const boundListing = {
+  productId: "product-1",
+  host: "example.com",
+  url,
+  lineName: name,
+  sku: null,
+  issuer: null,
+  identifier: null,
+} satisfies PublicProductListingBinding;
+
+function labelledListing(brand = "Synthetic Brand", sku?: string) {
+  const product = { "@type": "Product", name, brand, sku };
+  return new Response(
+    `<html><head><script type="application/ld+json">${JSON.stringify(product)}</script></head><body><h1>${name}</h1><p>Brand: ${brand}</p><p>This public listing has ordinary store details and a description of the kettle's materials and construction.</p></body></html>`,
+    { headers: { "content-type": "text/html" } },
+  );
+}
 
 function page({
   code = gtin,
@@ -79,6 +99,8 @@ function fixture(
     size: "2 L",
     color: "Steel",
     unattended: false,
+    admissionKey: null as string | null,
+    listingBindings: [] as PublicProductListingBinding[],
   };
   const state = {
     ownerRunId: "run-1",
@@ -86,6 +108,20 @@ function fixture(
     grantId: "grant-1",
   };
   const attempts: PublicProductResearchAttempt[] = [];
+  const complete = vi.fn(
+    async (
+      attempt: PublicProductResearchAttempt,
+      _facts?: readonly ProvenProductResearchFact[],
+    ) => {
+      const index = attempts.findIndex(
+        (entry) =>
+          entry.revision === attempt.revision &&
+          entry.callId === attempt.callId,
+      );
+      if (index === -1) throw new Error("Missing reservation");
+      attempts[index] = attempt;
+    },
+  );
   let tail: Promise<unknown> = Promise.resolve();
   const host: PublicProductResearchHost = {
     withTarget(generation, operation) {
@@ -103,15 +139,7 @@ function fixture(
           insert: async (attempt) => {
             attempts.push(attempt);
           },
-          complete: async (attempt) => {
-            const index = attempts.findIndex(
-              (entry) =>
-                entry.revision === attempt.revision &&
-                entry.callId === attempt.callId,
-            );
-            if (index === -1) throw new Error("Missing reservation");
-            attempts[index] = attempt;
-          },
+          complete,
         });
       });
       tail = next;
@@ -140,7 +168,16 @@ function fixture(
       sources: [{ url, title: "UNTRUSTED_TITLE", quote }],
     }),
   }));
-  return { service, ask, fetcher, target, state, attempts, quickAction };
+  return {
+    service,
+    ask,
+    fetcher,
+    target,
+    state,
+    attempts,
+    quickAction,
+    complete,
+  };
 }
 
 describe("public Product research", () => {
@@ -167,6 +204,179 @@ describe("public Product research", () => {
     await researchPublicProduct(service, call, ask);
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(ask).not.toHaveBeenCalled();
+  });
+
+  it("proves shared facts directly from a bound listing before hosted search and reuses the result", async () => {
+    const { target, service, fetcher, ask, complete } = fixture(
+      vi.fn(async () => labelledListing()),
+    );
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [boundListing],
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toMatchObject({
+      preview: { sourceUrl: url, excerpt: "Brand: Synthetic Brand" },
+    });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result }),
+      [
+        expect.objectContaining({
+          field: "brand",
+          value: "Synthetic Brand",
+          proof: "product_family",
+          sourceUrl: url,
+          excerpt: "Brand: Synthetic Brand",
+        }),
+      ],
+    );
+    expect(await researchPublicProduct(service, call, ask)).toEqual(result);
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("settles a readable bound listing that lacks a complete field to save", async () => {
+    const { target, service, fetcher, ask, complete } = fixture();
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [boundListing],
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toEqual({
+      status: "unverified",
+      reason: "source_unverified",
+      citationFailure: "identity",
+    });
+    expect(complete).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ result }),
+      undefined,
+    );
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to catalog-only search if the bound listing cannot be opened", async () => {
+    const fetcher = vi.fn(async () => page());
+    fetcher.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const { target, service, ask, complete } = fixture(fetcher);
+    const oldUrl = "https://example.com/products/synthetic-old";
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [
+        { ...boundListing, url: oldUrl, sku: "SYN-PRIVATE-SKU" },
+      ],
+    });
+    const result = await researchPublicProduct(service, call, ask);
+    expect(result).toMatchObject({ preview: { sourceUrl: url } });
+    expect(complete.mock.calls[0]?.[1]).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.stringify(ask.mock.calls)).not.toContain("synthetic-old");
+    expect(JSON.stringify(ask.mock.calls)).not.toContain("SYN-PRIVATE-SKU");
+  });
+
+  it("rechecks live listing authority before completing a direct read", async () => {
+    const fetcher = vi.fn(async () => labelledListing());
+    const { target, service, ask, complete } = fixture(fetcher);
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [boundListing],
+    });
+    fetcher.mockImplementationOnce(async () => {
+      target.listingBindings = [];
+      return labelledListing();
+    });
+    expect(await researchPublicProduct(service, call, ask)).toEqual({
+      status: "unverified",
+      reason: "stale_target",
+    });
+    expect(complete).not.toHaveBeenCalled();
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { host: boundListing.host, provesBrand: true },
+    { host: "unrelated.example", provesBrand: false },
+    { host: null, provesBrand: false },
+  ])(
+    "checks store authority on cited listings with binding host $host",
+    async ({ host, provesBrand }) => {
+      const sku = "SYN-KETTLE-1";
+      const { service, target, complete } = fixture(
+        vi.fn(async () => labelledListing("Synthetic Brand", sku)),
+      );
+      Object.assign(target, {
+        unattended: true,
+        gtins: [],
+        brand: null,
+        model: null,
+        listingBindings: host
+          ? [{ ...boundListing, url: null, sku, host }]
+          : [],
+      });
+      const ask = vi.fn(async () => ({
+        text: JSON.stringify({
+          answer: "Synthetic listing",
+          sources: [
+            { title: name, url, quote: `${name} Brand: Synthetic Brand` },
+          ],
+        }),
+      }));
+      const result = await researchPublicProduct(service, call, ask);
+      expect(result).toMatchObject({ preview: { sourceUrl: url } });
+      const facts = complete.mock.calls[0]?.[1];
+      expect(facts?.map(({ field, value }) => ({ field, value }))).toEqual(
+        provesBrand
+          ? [{ field: "brand", value: "Synthetic Brand" }]
+          : undefined,
+      );
+    },
+  );
+
+  it("reopens an unattended attempt on an admission change with the same public terms", async () => {
+    const { service, target, ask, attempts } = fixture();
+    const lineA = { ...boundListing, url: null, sku: "SYN-LOCAL-A" };
+    const lineB = { ...boundListing, url: null, sku: "SYN-LOCAL-B" };
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [lineA, lineB],
+      admissionKey: "SYN-ADMISSION-1",
+    });
+    await researchPublicProduct(service, call, ask);
+    target.listingBindings = [lineB, lineA];
+    await researchPublicProduct(service, { ...call, callId: "reordered" }, ask);
+    expect(ask).toHaveBeenCalledTimes(1);
+    target.admissionKey = "SYN-ADMISSION-2";
+    await researchPublicProduct(
+      service,
+      { ...call, callId: "new-admission" },
+      ask,
+    );
+    expect(ask).toHaveBeenCalledTimes(2);
+    expect(ask.mock.calls[0]).toEqual(ask.mock.calls[1]);
+    expect(attempts).toHaveLength(2);
+    expect(attempts[0]?.revision).not.toBe(attempts[1]?.revision);
+    expect(JSON.stringify(ask.mock.calls)).not.toMatch(
+      /SYN-(?:LOCAL|ADMISSION)/u,
+    );
+  });
+
+  it("preserves the manual attempt revision when a local admission key and bindings change", async () => {
+    const { target, service, ask, attempts } = fixture();
+    await researchPublicProduct(service, call, ask);
+    target.admissionKey = "SYN-ADMISSION-1";
+    target.listingBindings = [boundListing];
+    await researchPublicProduct(
+      service,
+      { ...call, callId: "new-admission" },
+      ask,
+    );
+    expect(attempts).toHaveLength(1);
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 
   it("searches from five catalog fields when an item has no barcode", async () => {

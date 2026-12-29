@@ -9,6 +9,7 @@ import {
 } from "../repo/public-product-listing-source";
 import {
   compactListingText,
+  hasConflictingListingGtin,
   readProductListingStructure,
   type StructuredProductListing,
 } from "./public-product-listing-structure";
@@ -150,6 +151,7 @@ function readListingPage(page: WebFetchDocument, requestedUrl: string) {
     page.format !== "html" ||
     page.status !== 200 ||
     !page.structured ||
+    page.structured.jsonLdProducts.some(hasConflictingListingGtin) ||
     !sameDeclaredListing(
       page.structured.canonicalUrl ?? undefined,
       final,

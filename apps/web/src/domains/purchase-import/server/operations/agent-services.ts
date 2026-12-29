@@ -614,7 +614,10 @@ export function runServicesFor(
   }
   return {
     productResearch: {
-      reserve: productResearch.reserve,
+      reserve: (input) =>
+        withCfEnv(env, () =>
+          runWithExecutionCtx(ctx, () => productResearch.reserve(input)),
+        ),
       verify: (input) =>
         withCfEnv(env, () =>
           runWithExecutionCtx(ctx, () => productResearch.verify(input)),

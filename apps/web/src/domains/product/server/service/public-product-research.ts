@@ -3,6 +3,7 @@ import type { WebResearchAnswer } from "@cubby/schemas/purchase-agent-services";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
+import { groupBy } from "es-toolkit";
 
 import type {
   ProductResearchCall,
@@ -16,6 +17,14 @@ import {
   type WebFetchResult,
 } from "~/server/generic/web-fetch/service/gateway";
 
+import type { ProvenProductResearchFact } from "../repo/product-research-facts";
+import {
+  publicProductListingUrl,
+  verifyPublicProductListing,
+  type PublicProductListingBinding,
+} from "./public-product-listing-proof";
+import { hasConflictingListingGtin } from "./public-product-listing-structure";
+
 type ResearchTarget = {
   id: string;
   /** Live registered product GTINs, read by the host from the catalog. */
@@ -26,6 +35,8 @@ type ResearchTarget = {
   size?: string | null;
   color?: string | null;
   unattended?: boolean;
+  admissionKey?: string | null;
+  listingBindings?: readonly PublicProductListingBinding[];
 };
 
 /** One recorded discovery attempt. A null result still spends the attempt. */
@@ -48,6 +59,7 @@ type ResearchTransaction = {
   recordReuse(attempt: PublicProductResearchAttempt): Promise<void>;
   complete(
     attempt: PublicProductResearchAttempt & { result: ProductResearchResult },
+    provenFacts?: readonly ProvenProductResearchFact[],
   ): Promise<void>;
 };
 
@@ -70,6 +82,28 @@ const unverified = (
 
 const compact = (text: string): string => text.replace(/\s+/gu, " ").trim();
 
+function bindingRevision(bindings: readonly PublicProductListingBinding[]) {
+  return [
+    ...new Set(
+      bindings.map((binding) =>
+        JSON.stringify([
+          binding.productId,
+          binding.host,
+          binding.url,
+          binding.lineName,
+          binding.sku,
+          binding.issuer,
+          binding.identifier && [
+            binding.identifier.source,
+            binding.identifier.kind,
+            binding.identifier.externalId,
+          ],
+        ]),
+      ),
+    ),
+  ].sort();
+}
+
 async function exactTarget(target: ResearchTarget) {
   const gtins = new Set(
     target.gtins.map(normalizeGtin).filter((gtin) => gtin !== null),
@@ -80,6 +114,10 @@ async function exactTarget(target: ResearchTarget) {
   // Keep the established GTIN revision for manual previews. Background
   // discovery uses catalog text and keeps registered identifiers local.
   const terms = target.unattended ? cleanPublicProductTerms(target) : null;
+  const listingBindings =
+    target.unattended && !target.gtins.length
+      ? (target.listingBindings ?? [])
+      : [];
   const search = terms
     ? { terms }
     : !target.unattended && gtin
@@ -92,6 +130,8 @@ async function exactTarget(target: ResearchTarget) {
     model,
     terms,
     search,
+    target,
+    listingBindings,
     unattended: target.unattended === true,
     revision: await sha256Hex(
       JSON.stringify(
@@ -100,6 +140,8 @@ async function exactTarget(target: ResearchTarget) {
               target.id,
               [...gtins].sort((left, right) => left.localeCompare(right)),
               terms,
+              target.admissionKey ?? null,
+              bindingRevision(listingBindings),
             ]
           : [target.id, gtin, brand, model],
       ),
@@ -168,9 +210,17 @@ const site = (url: URL) => url.hostname.replace(/^www\./u, "");
 
 async function fetchCitation(
   url: URL,
-  allowBrowser: boolean,
+  {
+    allowBrowser,
+    boundListing = false,
+  }: { allowBrowser: boolean; boundListing?: boolean },
   ports?: WebFetchPorts,
 ) {
+  const sameSource = (candidate: URL) =>
+    site(candidate) === site(url) &&
+    (!boundListing ||
+      candidate.pathname.replace(/\/$/u, "") ===
+        url.pathname.replace(/\/$/u, ""));
   const response = await fetchWebResource(
     {
       url,
@@ -179,7 +229,7 @@ async function fetchCitation(
       useBrowser: allowBrowser ? "js_shell" : false,
       onRedirect: (redirect) => {
         const allowed = citationUrl(redirect.href);
-        if (!allowed || site(allowed) !== site(url))
+        if (!allowed || !sameSource(allowed))
           throw new Error(
             "Product citation redirected outside its public source",
           );
@@ -195,7 +245,7 @@ async function fetchCitation(
   const final = page && citationUrl(page.finalUrl);
   return {
     rendered: response?.browser.attempted === true,
-    page: final && page && site(final) === site(url) ? { page, final } : null,
+    page: final && page && sameSource(final) ? { page, final } : null,
   };
 }
 
@@ -276,6 +326,8 @@ function verifyCitation(
     excerpt: quote,
     observedAt: new Date().toISOString(),
   };
+  const products = page.structured?.jsonLdProducts;
+  if (products?.some(hasConflictingListingGtin)) return { failure: "identity" };
   if (page.tier === "browser_run") {
     const sameLabel =
       expected.gtin && matchesLabel(page.markdown, quote, expected.gtin);
@@ -283,7 +335,6 @@ function verifyCitation(
   }
 
   // Family and recommendation pages can mix fields from different variants.
-  const products = page.structured?.jsonLdProducts;
   const listing = products?.length === 1 ? products[0] : undefined;
   if (!listing) return { failure: "ambiguous" };
   const text = compact(page.markdown);
@@ -351,13 +402,115 @@ function reconcileFacts(
   };
 }
 
+type ResearchVerification = {
+  result: ProductResearchResult;
+  provenFacts?: readonly ProvenProductResearchFact[];
+};
+
+function factValue(fact: ProvenProductResearchFact) {
+  return fact.field === "identifier"
+    ? JSON.stringify([
+        fact.value.source,
+        fact.value.kind,
+        fact.value.externalId,
+      ])
+    : compact(fact.value).toLowerCase();
+}
+
+function listingVerification(
+  fallback: ProductResearchResult,
+  facts: readonly ProvenProductResearchFact[],
+): ResearchVerification {
+  const byField = groupBy(facts, ({ field }) => field);
+  const provenFacts = Object.values(byField).flatMap(([first, ...others]) =>
+    first && others.every((fact) => factValue(fact) === factValue(first))
+      ? [first]
+      : [],
+  );
+  const [first] = provenFacts;
+  if (!first) return { result: fallback };
+  const { sourceUrl, observedAt, excerpt } = first;
+  return {
+    result: {
+      status: "unverified",
+      reason: "source_unverified",
+      citationFailure: "identity",
+      preview: { sourceUrl, observedAt, excerpt, matchBasis: "product_terms" },
+    },
+    provenFacts,
+  };
+}
+
+function provePublicListing(
+  expected: ExpectedTarget,
+  url: URL,
+  page: Page,
+  quote?: string,
+) {
+  return verifyPublicProductListing({
+    target: expected.target,
+    bindings: expected.listingBindings,
+    requestedUrl: url.href,
+    page,
+    quote,
+    observedAt: new Date().toISOString(),
+  });
+}
+
+function boundListingUrls(expected: ExpectedTarget) {
+  const urls = new Map<string, URL>();
+  for (const binding of expected.listingBindings) {
+    if (binding.productId !== expected.target.id || !binding.url) continue;
+    const url = publicProductListingUrl(binding.url);
+    if (url && site(url) === binding.host && citationUrl(url.href))
+      urls.set(url.href, url);
+  }
+  return [...urls.values()]
+    .sort((left, right) => left.href.localeCompare(right.href))
+    .slice(0, 2);
+}
+
+async function verifyBoundListings(
+  expected: ExpectedTarget,
+  urls: readonly URL[],
+  ports?: WebFetchPorts,
+): Promise<ResearchVerification | null> {
+  let readable = false;
+  const facts: ProvenProductResearchFact[] = [];
+  for (const url of urls) {
+    const { page: read } = await fetchCitation(
+      url,
+      { allowBrowser: false, boundListing: true },
+      ports,
+    );
+    if (
+      read?.page.status !== 200 ||
+      !read.page.structured?.jsonLdProducts.some(({ name }) => name)
+    )
+      continue;
+    readable = true;
+    if (read.page.structured.jsonLdProducts.some(hasConflictingListingGtin))
+      continue;
+    facts.push(...provePublicListing(expected, url, read.page));
+  }
+  if (!readable) return null;
+  return listingVerification(
+    {
+      status: "unverified",
+      reason: "source_unverified",
+      citationFailure: "identity",
+    },
+    facts,
+  );
+}
+
 async function verifyPublicProductSources(
   expected: ExpectedTarget,
   sources: WebResearchAnswer["sources"],
   ports?: WebFetchPorts,
   previous?: ProductResearchResult,
-): Promise<ProductResearchResult> {
-  if (!sources.length) return unverified("no_cited_source");
+): Promise<ResearchVerification> {
+  if (!sources.length) return { result: unverified("no_cited_source") };
 
   const seen = new Set<string>();
   let preview: Preview | undefined;
@@ -365,6 +518,7 @@ async function verifyPublicProductSources(
   let rendered = false;
   let verified: VerifiedResult | undefined;
   const facts: Fact[] = [];
+  const listingFacts: ProvenProductResearchFact[] = [];
   for (const source of sources.slice(0, 2)) {
     const url = citationUrl(source.url);
     if (!url || seen.has(url.href)) continue;
@@ -382,29 +536,36 @@ async function verifyPublicProductSources(
 
     const read = await fetchCitation(
       url,
-      !rendered && !expected.unattended,
+      { allowBrowser: !rendered && !expected.unattended },
       ports,
     );
     rendered ||= read.rendered;
     if (!read.page) continue;
     const check = verifyCitation(expected, read.page, quote);
     if ("verified" in check) {
-      if (!expected.unattended) return check.verified;
+      if (!expected.unattended) return { result: check.verified };
       verified ??= check.verified;
       facts.push(...check.facts);
       continue;
     }
+    if (expected.listingBindings.length)
+      listingFacts.push(
+        ...provePublicListing(expected, url, read.page.page, quote),
+      );
     preview ??= check.preview;
     if (citationStrength[check.failure] > citationStrength[citationFailure])
       citationFailure = check.failure;
   }
-  if (verified) return reconcileFacts(verified, facts);
-  return {
-    status: "unverified",
-    reason: "source_unverified",
-    ...(preview && { preview }),
-    citationFailure,
-  };
+  if (verified) return { result: reconcileFacts(verified, facts) };
+  return listingVerification(
+    {
+      status: "unverified",
+      reason: "source_unverified",
+      ...(preview && { preview }),
+      citationFailure,
+    },
+    listingFacts,
+  );
 }
 
 /** The structured value and the explicitly labelled visible field must agree.
@@ -450,80 +611,60 @@ export function publicProductResearchService(
   host: PublicProductResearchHost,
   ports?: WebFetchPorts,
 ): ProductResearchService {
+  function complete(
+    call: ProductResearchCall,
+    revision: string,
+    { result, provenFacts }: ResearchVerification,
+  ) {
+    return host.withTarget(call.generation, async (tx) => {
+      const current = await findAttempt(tx, call, revision);
+      if (!current) return unverified("stale_target");
+      if (current.attempt.result) return current.attempt.result;
+      await tx.complete({ ...current.attempt, result }, provenFacts);
+      return result;
+    });
+  }
   return {
     async reserve(call) {
-      return (
-        (await host.withTarget(call.generation, async (tx) => {
-          const exact = await exactTarget(tx.target);
-          if (!exact)
-            return {
-              kind: "settled",
-              result: unverified(
-                tx.target.unattended
-                  ? "no_safe_search_terms"
-                  : "no_exact_identifier",
-              ),
-            } as const;
-          const replay = await tx.findCall(call.callId);
-          if (
-            replay &&
-            (replay.revision !== exact.revision ||
-              (replay.ownerRunId === tx.ownerRunId &&
-                (replay.generation !== call.generation ||
-                  replay.grantId !== tx.grantId)))
-          )
-            return {
-              kind: "settled",
-              result: unverified("stale_target"),
-            } as const;
-          if (replay && replay.focus !== call.focus)
-            return {
-              kind: "settled",
-              result: unverified("call_conflict"),
-            } as const;
-          const attempts = await tx.list(exact.revision);
-          const existing =
-            replay ?? attempts.find((entry) => entry.focus === call.focus);
-          if (
-            existing?.result &&
-            (existing.ownerRunId !== tx.ownerRunId ||
-              existing.generation !== call.generation)
-          )
-            await tx.recordReuse({
-              ...call,
-              revision: exact.revision,
-              ownerRunId: tx.ownerRunId,
-              grantId: tx.grantId,
-              result: existing.result,
-            });
-          if (existing || attempts.length >= 2)
-            return {
-              kind: "settled",
-              result: existing?.result ?? unverified("already_attempted"),
-            } as const;
-          await tx.insert({
-            ...call,
-            revision: exact.revision,
-            ownerRunId: tx.ownerRunId,
-            grantId: tx.grantId,
-            result: null,
-          });
-          return {
-            kind: "reserved",
-            ...exact.search,
-            revision: exact.revision,
-          } as const;
-        })) ?? { kind: "settled", result: unverified("stale_target") }
+      const reservation = await host.withTarget(call.generation, (tx) =>
+        reserveAttempt(tx, call),
       );
+      if (!reservation)
+        return { kind: "settled", result: unverified("stale_target") };
+      if (reservation.kind === "settled") return reservation;
+      const { exact } = reservation;
+      const { revision } = exact;
+      const boundUrls = boundListingUrls(exact);
+      if (boundUrls.length) {
+        const verified = await verifyBoundListings(exact, boundUrls, ports);
+        if (verified) {
+          const result = await complete(call, revision, verified);
+          return {
+            kind: "settled",
+            result: result ?? unverified("stale_target"),
+          };
+        }
+        // The direct read spent time outside the transaction. Recheck authority
+        // before handing the sanitized terms to the hosted search.
+        const current = await host.withTarget(call.generation, (tx) =>
+          findAttempt(tx, call, revision),
+        );
+        if (!current || current.attempt.result)
+          return {
+            kind: "settled",
+            result: current?.attempt.result ?? unverified("stale_target"),
+          };
+      }
+      return { kind: "reserved", ...exact.search, revision };
     },
     async verify({ sources, revision, fundingRefused, ...call }) {
-      const check = (tx: ResearchTransaction) =>
-        findAttempt(tx, call, revision);
-      const active = await host.withTarget(call.generation, check);
+      const active = await host.withTarget(call.generation, (tx) =>
+        findAttempt(tx, call, revision),
+      );
       if (!active) return unverified("stale_target");
       if (active.attempt.result) return active.attempt.result;
-      const result = fundingRefused
-        ? unverified("funding_unavailable")
+      const verified = fundingRefused
+        ? { result: unverified("funding_unavailable") }
         : await verifyPublicProductSources(
             active.exact,
             sources,
@@ -531,16 +672,61 @@ export function publicProductResearchService(
             active.previous,
           );
       return (
-        (await host.withTarget(call.generation, async (tx) => {
-          const current = await check(tx);
-          if (!current) return unverified("stale_target");
-          if (current.attempt.result) return current.attempt.result;
-          await tx.complete({ ...current.attempt, result });
-          return result;
-        })) ?? unverified("stale_target")
+        (await complete(call, revision, verified)) ?? unverified("stale_target")
       );
     },
   };
+}
+
+async function reserveAttempt(
+  tx: ResearchTransaction,
+  call: ProductResearchCall,
+) {
+  const settled = (result: ProductResearchResult) =>
+    ({ kind: "settled", result }) as const;
+  const exact = await exactTarget(tx.target);
+  if (!exact)
+    return settled(
+      unverified(
+        tx.target.unattended ? "no_safe_search_terms" : "no_exact_identifier",
+      ),
+    );
+  const replay = await tx.findCall(call.callId);
+  if (
+    replay &&
+    (replay.revision !== exact.revision ||
+      (replay.ownerRunId === tx.ownerRunId &&
+        (replay.generation !== call.generation ||
+          replay.grantId !== tx.grantId)))
+  )
+    return settled(unverified("stale_target"));
+  if (replay && replay.focus !== call.focus)
+    return settled(unverified("call_conflict"));
+  const attempts = await tx.list(exact.revision);
+  const existing =
+    replay ?? attempts.find((entry) => entry.focus === call.focus);
+  if (
+    existing?.result &&
+    (existing.ownerRunId !== tx.ownerRunId ||
+      existing.generation !== call.generation)
+  )
+    await tx.recordReuse({
+      ...call,
+      revision: exact.revision,
+      ownerRunId: tx.ownerRunId,
+      grantId: tx.grantId,
+      result: existing.result,
+    });
+  if (existing || attempts.length >= 2)
+    return settled(existing?.result ?? unverified("already_attempted"));
+  await tx.insert({
+    ...call,
+    revision: exact.revision,
+    ownerRunId: tx.ownerRunId,
+    grantId: tx.grantId,
+    result: null,
+  });
+  return { kind: "reserved", exact } as const;
 }
 
 async function findAttempt(

@@ -31,6 +31,10 @@ function hasType(node: Node, type: string): boolean {
 export const compactListingText = (text: string) =>
   text.replace(/\s+/gu, " ").trim();
 
+export function hasConflictingListingGtin(listing: object): boolean {
+  return "gtinConflict" in listing && listing.gtinConflict === true;
+}
+
 function fullText(value: unknown, max = 48): string | undefined {
   if (typeof value !== "string") return;
   const text = compactListingText(value);

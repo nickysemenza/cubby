@@ -103,6 +103,22 @@ const selectedPage = (jsonLd: unknown = group) =>
   );
 
 describe("public product listing proof", () => {
+  it("rejects a conflicting GTIN anywhere in the structured family", () => {
+    const page = defaultPage();
+    const structured = page.structured!;
+    expect(
+      proof({
+        ...page,
+        structured: {
+          ...structured,
+          jsonLdProducts: structured.jsonLdProducts.map((listing, index) =>
+            index === 0 ? { ...listing, gtinConflict: true } : listing,
+          ),
+        },
+      }),
+    ).toEqual([]);
+  });
+
   it("reads individual family facts directly when the rendered default is another variant", () => {
     expect(proof(defaultPage())).toEqual([
       {
