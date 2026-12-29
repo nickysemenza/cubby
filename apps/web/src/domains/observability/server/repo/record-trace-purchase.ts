@@ -272,7 +272,9 @@ export function buildPurchaseTraceEvidence(
     catalog: catalog.map((row) => {
       const state = catalogState(row);
       const route =
-        row.researchKind === CAPTURE_PRODUCT_KIND ? "capture" : "public";
+        row.researchKind === CAPTURE_PRODUCT_KIND
+          ? "capture"
+          : "public_research";
       const research =
         row.researchRun && row.researchStatus && row.researchAt
           ? ({

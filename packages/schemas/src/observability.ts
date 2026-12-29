@@ -671,7 +671,7 @@ export const purchaseTraceCatalog = z.object({
   dueAt: stamp,
   research: z
     .object({
-      route: z.enum(["public", "capture"]),
+      route: z.enum(["public_research", "capture"]),
       label: z.string(),
       status: z.string(),
       at: z.iso.datetime(),

@@ -721,7 +721,7 @@ describe("recordTrace hops and fieldHops", () => {
     );
     expect(otherTrace.purchaseEvidence?.catalog.at(-1)?.research).toMatchObject(
       {
-        route: "public",
+        route: "public_research",
         status: "Completed",
         run: { shortcode: otherResearch.shortcode },
       },
