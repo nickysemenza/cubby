@@ -539,6 +539,7 @@ describe("coordinator idle settlement", () => {
     agentServices?: Promise<unknown>;
     settledRepairSignals: () => Promise<unknown>;
     sendsOut: () => boolean;
+    pageCalls: number;
     claimToken?: string;
     claimGeneration?: string;
     placedService?: { call: RunServiceCall };
@@ -863,6 +864,7 @@ describe("coordinator idle settlement", () => {
       host.claimToken = "dispatch";
     });
     await stub.work(claim("dispatch"), callback("work"));
+    expect(host.pageCalls).toBe(4);
     expect(sent).toEqual([
       "dispatch:dispatch",
       "loopback:dispatch",

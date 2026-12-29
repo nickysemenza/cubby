@@ -18,7 +18,12 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
+import {
+  AGENT_AUTHORIZATION_REQUIRED,
+  AGENT_AUTHORIZATION_WAIT,
+  coordinatorModelFor,
+  importRunAgentIdentity,
+} from "@cubby/schemas/import-run-agent";
 import { retainedMailClassificationWait } from "@cubby/schemas/mailbox-research";
 import {
   repairReceiptResult,
@@ -149,6 +154,7 @@ import {
   dataExceptionRecord,
   externalSource,
   financialTransactionAllocation,
+  ledgerParty,
   product,
   purchase,
   run,
@@ -289,6 +295,74 @@ describe("non-agent host service authority", () => {
     };
     return withRemoteRunServices(host, stub, runId, claim, () => true);
   }
+
+  it("preserves authorization and scope results through the coordinator RPC", async () => {
+    const { owned, party, env, host } = await services();
+    const db = getDb(ctx.db);
+    const generation = crypto.randomUUID();
+    const agentSessionId = importRunAgentIdentity(owned.id, "mail_import");
+    const patchRun = (patch: Partial<typeof run.$inferInsert>) =>
+      db.update(run).set(patch).where(eq(run.id, owned.id));
+    const readAuthorizationState = async () => {
+      const [row] = await db
+        .select({
+          status: run.status,
+          failureCode: run.failureCode,
+          dispatchError: run.dispatchError,
+        })
+        .from(run)
+        .where(eq(run.id, owned.id));
+      return row;
+    };
+    await patchRun({
+      purpose: "mail_import",
+      coordinatorModel: coordinatorModelFor("mail_import"),
+      agentSessionId,
+      dispatchEventId: generation,
+    });
+    let sentGeneration = crypto.randomUUID();
+    const remote = coordinatorServices(env, host, owned.id, () => ({
+      token: "synthetic-turn",
+      generation: sentGeneration,
+    }));
+
+    const { unreportedReason } =
+      await import("~/server/errors/unreported-error");
+    for (const check of [remote.authorize, remote.loadScope]) {
+      await expect(check()).rejects.toMatchObject({ name: "ClaimLapsedError" });
+      expect(await check().catch(unreportedReason)).toBe("superseded");
+    }
+    expect(await readAuthorizationState()).toMatchObject({ status: "running" });
+
+    sentGeneration = generation;
+    expect(await remote.loadScope()).toEqual(await host.loadScope());
+    const setPartyDeleted = (deletedAt: Date | null) =>
+      db
+        .update(ledgerParty)
+        .set({ deletedAt })
+        .where(eq(ledgerParty.id, party.id));
+    await setPartyDeleted(new Date());
+    const { toPublicErrorPayload } = await import("~/server/errors/app-error");
+    const localFailure = await host.loadScope().catch(toPublicErrorPayload);
+    expect(localFailure).toMatchObject({ reason: "RUN_CONTROL_UNSUPPORTED" });
+    expect(await remote.loadScope().catch(toPublicErrorPayload)).toEqual(
+      localFailure,
+    );
+    await setPartyDeleted(null);
+    await expect(remote.authorize()).rejects.toThrow(
+      "Purchase Agent authorization is required",
+    );
+    expect(await readAuthorizationState()).toEqual({
+      status: "paused_auth",
+      failureCode: AGENT_AUTHORIZATION_REQUIRED,
+      dispatchError: AGENT_AUTHORIZATION_WAIT,
+    });
+
+    await patchRun({ status: "running" });
+    await authorizePurchaseAgent(ctx.db, ctx.actor.userId);
+    await expect(remote.authorize()).resolves.toBeUndefined();
+    expect(await readAuthorizationState()).toMatchObject({ status: "running" });
+  });
 
   it("rejects broad MCP on a non-agent Run before delegation or endpoint dispatch", async () => {
     const { host } = await services();

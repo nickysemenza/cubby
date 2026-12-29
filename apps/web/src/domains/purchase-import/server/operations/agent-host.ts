@@ -1061,6 +1061,7 @@ class PurchaseImportRunAgentHost
     claim: PurchaseCoordinatorClaim,
     work: () => Promise<T>,
     refused: T,
+    startsPage = false,
   ): Promise<T> {
     return this.admit(async () => {
       if (this.retiring) return refused;
@@ -1081,10 +1082,13 @@ class PurchaseImportRunAgentHost
         this.claimGeneration !== claim.generation
       ) {
         this.clearPlacedService();
+        if (startsPage || !this.activeWork) this.pageCalls = 0;
       }
       this.claimToken = claim.token;
       this.claimGeneration = claim.generation;
-      this.turns.stopSendingAt(claim.sendBefore);
+      this.turns.stopSendingAt(
+        this.pageCalls >= PAGE_CALL_CHECKPOINT_THRESHOLD ? 0 : claim.sendBefore,
+      );
       try {
         return await work();
       } catch (error) {
@@ -1144,7 +1148,6 @@ class PurchaseImportRunAgentHost
       claim,
       async () => {
         if (callService) this.setPlacedService(claim, callService);
-        this.pageCalls = 0;
         const parked = this.turns.parked;
         if (parked?.state === "waiting" && parked.at > Date.now()) {
           await this.clearAdmission(claim.token, parked.at);
@@ -1330,6 +1333,7 @@ class PurchaseImportRunAgentHost
         }
       },
       { state: "idle" },
+      true,
     );
   }
 
