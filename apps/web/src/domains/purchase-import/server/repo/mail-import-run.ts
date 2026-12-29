@@ -2326,7 +2326,7 @@ async function orderKeyAdmission<
       if (!originals.some((mail) => mail.id === id)) unreadable.add(id);
     // When a first failure's hold ends. After a longer one, the next sweep retries.
     if (unreadable.size)
-      await wakePurchaseDiscovery("unreadable_original", 60 * 60);
+      await wakePurchaseDiscovery("unreadable_original", "repair", 60 * 60);
     for (const [id, keys] of await transaction((tx) =>
       readEmailMailKeysForMails(tx, originals),
     ))

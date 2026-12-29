@@ -51,6 +51,60 @@ export type CronGateSlotOptions = {
   progress?: CronGateSweepProgressInput;
 };
 
+/**
+ * What a delivery asks of a sweep chain:
+ * - `continue`: run the chain's next step; `from` is the token that sent it.
+ * - `mail`: admit fresh mail now.
+ * - `repair`: evidence recorded at `atMs` needs a full walk that begins later.
+ * - `sweep`: a full walk; one already running answers it.
+ * - `adopt`: a continuation an older Worker sent without a token.
+ */
+export type SweepAsk = "continue" | "mail" | "repair" | "sweep" | "adopt";
+
+export type SweepClaimInput = {
+  ask: SweepAsk;
+  /** The sending delivery's token, or this message's own ID for a new request. */
+  from: string;
+  /** Unique to this delivery. It owns the chain until another token replaces it. */
+  token: string;
+  leaseMs: number;
+  atMs?: number;
+  manual?: boolean;
+  progress?: Omit<CronGateSweepProgressInput, "fresh">;
+  nowMs?: number;
+};
+
+export type SweepClaimResult =
+  | {
+      status: "owned";
+      expiresAtMs: number;
+      /** Whether the chain is a full walk, or fresh mail alone. */
+      full: boolean;
+      /** Begin the walk again; the message's own cursor is spent. */
+      restart: boolean;
+      /** Fresh mail arrived since the last step claimed. */
+      mail: boolean;
+      manual: boolean;
+    }
+  /** Another delivery owns the chain and now owes this request. */
+  | { status: "noted" }
+  /** This message's twin is still running. Try again once its lease ends. */
+  | { status: "busy"; retryAtMs: number }
+  /** The chain moved past this message. */
+  | { status: "stale" };
+
+export type SweepHold =
+  | { held: true; expiresAtMs: number; manual: boolean }
+  | { held: false };
+
+export type SweepSettlement = {
+  held: boolean;
+  /** The chain still owes work and expects a continuation from this token. */
+  more: boolean;
+  /** A member asked for that work. */
+  manual: boolean;
+};
+
 export type CronGateJobKey = LiveScheduledJobKey;
 
 export type CronGateJobRecord = {
@@ -74,6 +128,8 @@ export type CronGateTickResult =
       day: string;
       hourSlot: string;
       dueJobs: CronGateJobKey[];
+      /** Purchase discovery owes work whose message was lost; wake it. */
+      lostDiscovery?: boolean;
     };
 
 /** Where a singleton sweep chain stands, recorded as each page acquires its slot. */
@@ -144,6 +200,26 @@ export interface CronGateRpc {
     leaseToken: string,
   ): Promise<boolean>;
   activeSlotCount(pool: string, nowMs?: number): Promise<number>;
+  /** Atomically own a sweep chain's next step, or leave the request with its owner. */
+  claimSweep(pool: string, input: SweepClaimInput): Promise<SweepClaimResult>;
+  /** Extend the lease while `token` still owns the chain. */
+  renewSweep(
+    pool: string,
+    token: string,
+    leaseMs: number,
+    nowMs?: number,
+  ): Promise<SweepHold>;
+  /**
+   * End `token`'s step. `done` ends the walk and reports whether a request
+   * noted meanwhile still needs a continuation; otherwise the step failed, and
+   * only a redelivery of its own message can claim it before `leaseMs` passes.
+   */
+  settleSweep(
+    pool: string,
+    token: string,
+    outcome: { done: boolean; leaseMs: number },
+    nowMs?: number,
+  ): Promise<SweepSettlement>;
   recordJobOutcome(
     jobKey: CronGateJobKey,
     outcome: {

@@ -6,12 +6,19 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 import { quietHoursEnd } from "~/lib/household-date";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
+import { createTestSqlStorage } from "~/server/machinery/cron-gate/cron-gate.fixtures";
+import { CronGateDurableObjectImpl } from "~/server/machinery/cron-gate/durable-object-impl";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
 import { executeBackgroundJobV4 } from "~/server/workflows/background-tasks/dispatch-v4";
+import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publish";
 import { discoverPurchases } from "~/server/workflows/catch-up";
 
-import type { BackgroundJobMessage } from "./background-jobs";
+import {
+  DISCOVERY_REPAIR_DELAY_SECONDS,
+  type BackgroundJobMessage,
+} from "./background-jobs";
 import { handleScheduledInvocation } from "./scheduled";
 
 const ctx = withTestDb();
@@ -89,26 +96,16 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
   }
 
   const queued: { body: BackgroundJobMessage; delaySeconds?: number }[] = [];
-  const acquireSlot = vi.fn(async () => ({
-    acquired: true as const,
-    activeCount: 1,
-    expiresAtMs: Date.now() + 60_000,
-  }));
-  const releaseSlot = vi.fn(async () => {});
-  const gateStub = fromPartial({
-    activeSlotCount: async () => 0,
-    acquireSlot,
-    releaseSlot,
-    recordJobOutcome: async () => {},
-  });
+  const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
+  const claimSweep = vi.spyOn(gate, "claimSweep");
   const env = fromPartial<Env>({
     CF_VERSION_METADATA: { id: "synthetic" },
     GOOGLE_CLIENT_ID: "synthetic-google-id",
     GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
     CRON_GATE: {
       idFromName: () => fromPartial({}),
-      get: () => gateStub,
-      getByName: () => gateStub,
+      get: () => gate,
+      getByName: () => gate,
     },
     BACKGROUND_QUEUE: {
       sendBatch: async (
@@ -127,10 +124,10 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       manual: true,
     });
     // Multi-page singleton sweep loops both shipment pages and remaining phases
-    // inside one queue delivery under a single CronGateDO lease.
+    // inside one queue delivery under a single CronGateDO claim.
     expect(queued).toEqual([]);
-    expect(acquireSlot).toHaveBeenCalledTimes(1);
-    expect(releaseSlot).toHaveBeenCalledTimes(1);
+    expect(claimSweep).toHaveBeenCalledTimes(1);
+    expect((await gate.status()).activeSlots).toEqual({});
 
     // Fill all 4 active mail_import Run slots and verify delayed backoff + cap.
     const party = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -154,7 +151,6 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       });
     }
     queued.length = 0;
-    acquireSlot.mockClear();
     await executeBackgroundJobV4(ctx.db, {
       version: 4,
       kind: "scheduled_job",
@@ -170,16 +166,13 @@ it("paginates purchase-discovery through all phases and backs off when mail_impo
       cursor: { phase: "pending_emails", capacityWaits: 1 },
     });
     // `/system/pipelines` reads the wait off the chain's lease progress.
-    expect(acquireSlot).toHaveBeenLastCalledWith(
-      "purchase_discovery",
-      expect.anything(),
-      expect.anything(),
+    await executeBackgroundJobV4(ctx.db, queued[0]!.body);
+    expect((await gate.status()).sweeps).toEqual([
       expect.objectContaining({
-        progress: expect.objectContaining({
-          phase: "pending_emails (waiting on capacity)",
-        }),
+        pool: "purchase_discovery",
+        phase: "pending_emails (waiting on capacity)",
       }),
-    );
+    ]);
 
     // Past the wait cap, mail admission yields to the convergence passes.
     const capped = await discoverPurchases(
@@ -208,16 +201,7 @@ it.each([
   async (_, spentMs, phase, phaseFirst) => {
     vi.useFakeTimers({ toFake: ["Date"], now: new Date() });
     const queued: BackgroundJobMessage[] = [];
-    const gateStub = fromPartial({
-      activeSlotCount: async () => 0,
-      acquireSlot: async () => ({
-        acquired: true as const,
-        activeCount: 1,
-        expiresAtMs: Date.now() + 60_000,
-      }),
-      releaseSlot: async () => {},
-      recordJobOutcome: async () => {},
-    });
+    const gate = new CronGateDurableObjectImpl(createTestSqlStorage());
     let spent = false;
     const env = fromPartial<Env>({
       CF_VERSION_METADATA: { id: "synthetic" },
@@ -230,8 +214,8 @@ it.each([
       GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
       CRON_GATE: {
         idFromName: () => fromPartial({}),
-        get: () => gateStub,
-        getByName: () => gateStub,
+        get: () => gate,
+        getByName: () => gate,
       },
       BACKGROUND_QUEUE: {
         sendBatch: async (batch: Iterable<{ body: BackgroundJobMessage }>) => {
@@ -290,4 +274,47 @@ it("runs purchase-discovery convergence passes without Google OAuth", async () =
     claim,
   );
   expect(last).toEqual({ cursor: null, done: true });
+});
+
+it("wakes each discovery scope once per commit and polls the mailbox once", async () => {
+  const sent: { body: unknown; delaySeconds?: number }[] = [];
+  const env = fromPartial<Env>({
+    BACKGROUND_QUEUE: {
+      sendBatch: async (
+        batch: Iterable<{ body: unknown; delaySeconds?: number }>,
+      ) => {
+        sent.push(...batch);
+      },
+    },
+  });
+  const wake = (scope: "mail" | "repair") => ({
+    kind: "maintenance.purchase-discovery" as const,
+    wake: scope,
+    requestedAt: new Date().toISOString(),
+  });
+  await withCfEnv(env, () =>
+    withTransactionDatabase(ctx.db, async (tx) => {
+      await publishBackgroundTasks(tx, [wake("mail"), wake("repair")], {
+        source: "synthetic",
+      });
+      await publishBackgroundTasks(tx, [wake("mail")], { source: "synthetic" });
+      expect(sent).toEqual([]);
+    }),
+  );
+  const job = { version: 4, kind: "scheduled_job" };
+  const discovery = { ...job, jobKey: "purchase-discovery" };
+  expect(sent).toHaveLength(3);
+  expect(sent).toEqual(
+    expect.arrayContaining([
+      { body: { ...discovery, cursor: { wake: "mail" } } },
+      {
+        body: {
+          ...discovery,
+          cursor: { wake: "repair", at: expect.any(Number) },
+        },
+        delaySeconds: DISCOVERY_REPAIR_DELAY_SECONDS,
+      },
+      { body: { ...job, jobKey: "mailbox-discovery" } },
+    ]),
+  );
 });

@@ -211,8 +211,21 @@ export type ExecuteRunStepJobResult =
   | { status: "skipped"; detail: string }
   | { status: "continued"; delaySeconds?: number; detail?: string }
   | { status: "waiting"; delaySeconds?: number; detail?: string }
-  | { status: "paused"; detail?: string }
+  | {
+      status: "paused";
+      detail?: string;
+      /** The Run left `running` during this step, which frees its import slot. */
+      stoppedRunning?: true;
+    }
   | { status: "terminal"; runStatus: string; detail?: string };
+
+/**
+ * Whether the step ended its Run's hold on a Mail import slot. An idle or
+ * continued step leaves the Run `running`, so nothing opened up.
+ */
+export const freesImportSlot = (outcome: ExecuteRunStepJobResult): boolean =>
+  outcome.status === "terminal" ||
+  (outcome.status === "paused" && outcome.stoppedRunning === true);
 
 const progressAttemptSchema = z.object({
   attempt: z.number().int().nonnegative(),
@@ -698,7 +711,11 @@ async function executeCoordinatorStep(
       return { status: "terminal", runStatus: latest.status };
     }
     if (latest.status !== "running") {
-      return { status: "paused", detail: `run_status_${latest.status}` };
+      return {
+        status: "paused",
+        detail: `run_status_${latest.status}`,
+        stoppedRunning: true,
+      };
     }
     // The agent may already have freed the slot. Never clear a later
     // page's failure or the counter of a restarted Run.
@@ -2435,11 +2452,10 @@ export async function executeRunStepJob(
       outcome.status === "terminal" && outcome.runStatus === "completed";
     // A completed Run owes its summary (ADR 0036): one `record_analysis` job.
     if (completed) await queueRunSummary(db, runId);
-    // A freed Mail import slot takes the next ready Email now; the singleton
-    // sweep ignores the wake while a chain already runs.
+    // A freed Mail import slot takes the next ready Email now.
     if (
       purpose === "mail_import" &&
-      outcome.status === "terminal" &&
+      freesImportSlot(outcome) &&
       (await hasEmailReadyForMailImport(db))
     )
       await wakePurchaseDiscovery("mail_import_settled");

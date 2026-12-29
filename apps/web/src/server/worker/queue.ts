@@ -22,6 +22,7 @@ import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   backgroundJobLabel,
   backgroundJobMessageSchema,
+  discoveryChainCursor,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 import type { BackgroundQueueBatch } from "~/server/workflows/background-queue-types";
@@ -384,6 +385,12 @@ function isFreshSweepKickoff(job: BackgroundJobMessage): string | null {
     !job.manual
   )
     return job.jobKey === "retention" ? "retention" : "purchase_discovery";
+  if (
+    job.kind === "scheduled_job" &&
+    job.jobKey === "purchase-discovery" &&
+    discoveryChainCursor.safeParse(job.cursor).data?.wake === "mail"
+  )
+    return "purchase_discovery:mail";
   return null;
 }
 
@@ -603,15 +610,27 @@ async function runQueueInvocation(
                           },
                           async () => {
                             try {
-                              await withInvocationDbOperationMetric(
-                                env,
-                                {
-                                  route: backgroundJobLabel(entry.job),
-                                  workload,
-                                },
-                                () => executeBackgroundJobV4(db, entry.job),
-                                "db_job",
-                              );
+                              const deferral =
+                                await withInvocationDbOperationMetric(
+                                  env,
+                                  {
+                                    route: backgroundJobLabel(entry.job),
+                                    workload,
+                                  },
+                                  () =>
+                                    executeBackgroundJobV4(
+                                      db,
+                                      entry.job,
+                                      entry.message.id,
+                                    ),
+                                  "db_job",
+                                );
+                              if (deferral) {
+                                entry.message.retry({
+                                  delaySeconds: deferral.retryInSeconds,
+                                });
+                                return;
+                              }
                               entry.message.ack();
                               anySucceeded = true;
                             } catch (error) {

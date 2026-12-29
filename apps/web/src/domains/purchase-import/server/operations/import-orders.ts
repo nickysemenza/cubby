@@ -3914,6 +3914,7 @@ async function commitInRun(
             [
               {
                 kind: "maintenance.purchase-discovery",
+                wake: "repair",
                 requestedAt: new Date().toISOString(),
               },
             ],

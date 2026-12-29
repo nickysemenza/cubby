@@ -348,20 +348,52 @@ export async function enqueueBackgroundJobs(
 const log = createLogger("background-jobs");
 
 /**
- * Best-effort wake of the singleton `purchase-discovery` sweep after a handoff
- * leaves Email ready for Mail import, so it need not wait for the next cron
- * tick. A chain already running absorbs the wake (`CronGateDO` slot check).
+ * What a `purchase-discovery` message's cursor says about its sweep chain,
+ * beside the walk's own position. A cursor with neither field comes from an
+ * older Worker, which in turn ignores both.
  */
-export async function wakePurchaseDiscovery(reason: string, delaySeconds = 0) {
+export const discoveryChainCursor = z.object({
+  /** Token of the delivery that sent this continuation. */
+  chain: z.string().min(1).optional(),
+  /** Admit fresh mail alone, or walk every phase for evidence recorded by `at`. */
+  wake: z.enum(["mail", "repair"]).optional(),
+  at: z.number().optional(),
+});
+
+/**
+ * New evidence waits this long for its neighbors, so a burst of imports
+ * shares one full walk. Mail never waits for it.
+ */
+export const DISCOVERY_REPAIR_DELAY_SECONDS = 5 * 60;
+
+/**
+ * Wake `purchase-discovery`: `mail` admits Emails ready for Mail import now,
+ * and `repair` walks every phase again for evidence older records may need.
+ * `CronGateDO` keeps a wake that finds the sweep running.
+ */
+export async function enqueuePurchaseDiscovery(
+  wake: "mail" | "repair",
+  delaySeconds = wake === "repair" ? DISCOVERY_REPAIR_DELAY_SECONDS : 0,
+): Promise<boolean> {
+  return enqueueBackgroundJob(
+    {
+      version: BACKGROUND_JOB_MESSAGE_VERSION,
+      kind: "scheduled_job",
+      jobKey: "purchase-discovery",
+      cursor: { wake, ...(wake === "repair" ? { at: Date.now() } : {}) },
+    },
+    { delaySeconds },
+  );
+}
+
+/** Best-effort {@link enqueuePurchaseDiscovery}, so mail need not wait for the next cron tick. */
+export async function wakePurchaseDiscovery(
+  reason: string,
+  wake: "mail" | "repair" = "mail",
+  delaySeconds?: number,
+) {
   try {
-    await enqueueBackgroundJob(
-      {
-        version: BACKGROUND_JOB_MESSAGE_VERSION,
-        kind: "scheduled_job",
-        jobKey: "purchase-discovery",
-      },
-      { delaySeconds },
-    );
+    await enqueuePurchaseDiscovery(wake, delaySeconds);
   } catch (error) {
     log.warn("purchase_discovery_wake_failed", {
       reason,
