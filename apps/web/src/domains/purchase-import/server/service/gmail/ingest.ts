@@ -1206,7 +1206,7 @@ async function acquireEligible(
     const publishCurrent = () =>
       publishOrDecline(
         db,
-        publication,
+        { ...publication, acquiredOriginalChecksum: checksum },
         async (tx, current, { recordObservation, recordEmail }) => {
           await input.selectedSearch?.assertCurrent(tx);
           if (
@@ -1364,15 +1364,14 @@ async function acquireEligible(
             await recordEmailClassificationApplication(tx, observation.id);
           if (
             decision.classification === "related" &&
-            (session ||
-              input.reclassify ||
-              (current?.checksum !== checksum && current?.runId))
+            (session || input.reclassify)
           )
             await publishBackgroundTasks(
               tx,
               [
                 {
                   kind: "maintenance.purchase-discovery",
+                  wake: "mail",
                   requestedAt: new Date().toISOString(),
                 },
               ],

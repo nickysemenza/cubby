@@ -1,7 +1,11 @@
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import * as Sentry from "@sentry/cloudflare";
 
-import { householdLocalDate, quietHoursEnd } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  quietHoursEnd,
+} from "~/lib/household-date";
 import { refreshAiModelPricingSnapshot } from "~/server/ai/pricing";
 import { withCfEnv } from "~/server/cf-env";
 import { isMaintenanceMode } from "~/server/http/maintenance";
@@ -11,7 +15,10 @@ import { liveScheduledJobDescriptor } from "~/server/machinery/schedule-descript
 import { withWorkerInvocation } from "~/server/observability/isolate-activity";
 import { createLogger, withLogContext } from "~/server/observability/log";
 import { CRON_SCHEDULES } from "~/server/worker-identity";
-import { enqueueBackgroundJob } from "~/server/worker/background-jobs";
+import {
+  enqueueBackgroundJob,
+  enqueuePurchaseDiscovery,
+} from "~/server/worker/background-jobs";
 
 import { TELEMETRY_SCHEMA_VERSION } from "./response-headers";
 
@@ -67,10 +74,11 @@ async function runScheduledInvocation(
               throw new Error(`Unexpected cron trigger: ${controller.cron}`);
             const now = new Date();
             const tick = new Date(controller.scheduledTime);
+            const day = householdLocalDate(tick);
             if (
               quietHoursEnd(now) ||
               quietHoursEnd(tick) ||
-              householdLocalDate(tick) !== householdLocalDate(now)
+              day !== householdLocalDate(now)
             )
               return;
             const cronGate = env.CRON_GATE.getByName("household", {
@@ -86,13 +94,29 @@ async function runScheduledInvocation(
             for (const jobKey of tickResult.dueJobs) {
               const staggerMinutes =
                 liveScheduledJobDescriptor(jobKey)?.staggerMinutes ?? 0;
-              await enqueueBackgroundJob(
-                { version: 4, kind: "scheduled_job", jobKey },
-                staggerMinutes > 0
-                  ? { delaySeconds: staggerMinutes * 60 }
-                  : undefined,
-              );
+              const delaySeconds = staggerMinutes * 60;
+              if (jobKey === "purchase-discovery")
+                await enqueueBackgroundJob(
+                  {
+                    version: 4,
+                    kind: "scheduled_job",
+                    jobKey,
+                    cursor: {
+                      wake: "sweep",
+                      at: householdDateTime(day, 7 * 60).getTime(),
+                    },
+                  },
+                  { delaySeconds },
+                );
+              else
+                await enqueueBackgroundJob(
+                  { version: 4, kind: "scheduled_job", jobKey },
+                  { delaySeconds },
+                );
             }
+            // The wake takes over what the lost walk owed, mail or full.
+            if (tickResult.lostDiscovery)
+              await enqueuePurchaseDiscovery("mail");
             // Refresh the projected <5 KB models.dev pricing snapshot out of
             // band on the hourly daytime cron so cold isolates read from
             // caches.default / CronGateDO instead of downloading 7 MB.

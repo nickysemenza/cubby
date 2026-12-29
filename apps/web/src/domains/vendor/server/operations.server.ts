@@ -46,6 +46,7 @@ export const vendorHandlers = implementOperationDomain(vendorContract, {
         [
           {
             kind: "maintenance.purchase-discovery",
+            wake: "repair",
             requestedAt: new Date().toISOString(),
           },
         ],

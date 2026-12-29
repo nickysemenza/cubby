@@ -16,6 +16,7 @@ import {
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
+  enqueuePurchaseDiscovery,
 } from "~/server/worker/background-jobs";
 
 import { scheduleEmbeddingSync, schedulePhotoEmbeddingSync } from "./embedding";
@@ -59,18 +60,21 @@ export async function publishBackgroundTasks(
         await repositoryAfterCommit(
           tx,
           async () => {
-            await enqueueBackgroundJob({
-              version: BACKGROUND_JOB_MESSAGE_VERSION,
-              kind: "scheduled_job",
-              jobKey: "purchase-discovery",
-            });
+            await enqueuePurchaseDiscovery(task.wake);
+          },
+          `maintenance.purchase-discovery:${task.wake}`,
+        );
+        // One mailbox poll per commit, whichever wakes it carries.
+        await repositoryAfterCommit(
+          tx,
+          async () => {
             await enqueueBackgroundJob({
               version: BACKGROUND_JOB_MESSAGE_VERSION,
               kind: "scheduled_job",
               jobKey: "mailbox-discovery",
             });
           },
-          "maintenance.purchase-discovery",
+          "maintenance.mailbox-discovery",
         );
         continue;
       }

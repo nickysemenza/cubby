@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vite-plus/test";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { setCfEnv } from "~/server/cf-env";
+import { withDatabaseOperationMetrics } from "~/server/db/db-observability";
 import {
   DERIVED_BROAD_ENTITY_ID,
   derivedWriteOpSchema,
@@ -27,7 +28,14 @@ import { loadStoredDerived } from "~/server/generic/derived/repo/read";
 import { rebuildDeclarations } from "~/server/generic/derived/repo/rebuild";
 import {
   acquireDrainLease,
+  captureSourceRevisionFence,
+  deleteCapturedWrites,
   DERIVED_SOURCE_LOCK_PREFIX,
+  DrainLeaseLost,
+  drainLeaseRemainingMs,
+  groupCapturedWrites,
+  isSourceRevisionFresh,
+  readBroadSentinelVersions,
   readCapturedWrites,
   releaseDrainLease,
   renewDrainLease,
@@ -39,7 +47,10 @@ import { catchUpDerivedPage } from "~/server/generic/derived/service/catch-up";
 import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { rebuildSnapshotPage } from "~/server/generic/derived/service/rebuild";
 import { readDerivedRecomputeStatus } from "~/server/generic/derived/service/recompute-status";
-import { sweepDerivedTargetPage } from "~/server/generic/derived/service/refresh";
+import {
+  refreshDerivedForWrite,
+  sweepDerivedTargetPage,
+} from "~/server/generic/derived/service/refresh";
 import { captureBackgroundQueue } from "~/server/testing/background-queue";
 import {
   executeBackgroundJobV4,
@@ -314,6 +325,106 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
       estimate: 400,
       stale: false,
     });
+  });
+
+  it.each(["captured row", "broad sentinel"] as const)(
+    "refuses a batch whose %s advanced before it started without preparing it, and still proves the lease",
+    async (advanced) => {
+      const item = await project(`stale before start ${advanced}`);
+      await drainAll();
+      await updateProjectCost(item.id, 200);
+      const capturedRows = await readCapturedWrites(ctx.db, 100);
+      const broadBaseline = await readBroadSentinelVersions(ctx.db);
+
+      const fresh = await captureSourceRevisionFence(
+        ctx.db,
+        ["Project"],
+        capturedRows,
+        broadBaseline,
+      );
+      expect(fresh.staleAtCapture).toBe(false);
+      await withDatabaseOperationMetrics(async (metrics) => {
+        expect(await isSourceRevisionFresh(ctx.db, fresh)).toBe(true);
+        expect(metrics.queryCount).toBe(1);
+      });
+
+      if (advanced === "captured row") await updateProjectCost(item.id, 300);
+      else
+        await requestDerivedRefresh(ctx.db, {
+          table: "Project",
+          ids: [DERIVED_BROAD_ENTITY_ID],
+        });
+      expect(await isSourceRevisionFresh(ctx.db, fresh)).toBe(false);
+      const stale = await captureSourceRevisionFence(
+        ctx.db,
+        ["Project"],
+        capturedRows,
+        broadBaseline,
+      );
+      expect(stale.staleAtCapture).toBe(true);
+      expect(await isSourceRevisionFresh(ctx.db, stale)).toBe(false);
+
+      let prepared = 0;
+      const computes = {
+        ...testComputes,
+        "project.rollups": async () => {
+          prepared += 1;
+          return new Map();
+        },
+      };
+      const refresh = (holder: string) =>
+        refreshDerivedForWrite(
+          ctx.db,
+          computes,
+          groupCapturedWrites(capturedRows),
+          {
+            fence: (tx) => renewDrainLease(tx, holder, 60_000),
+            capturedRows,
+            broadBaseline,
+          },
+        );
+
+      const holder = crypto.randomUUID();
+      expect(await acquireDrainLease(ctx.db, holder, 10_000)).toBe(true);
+      try {
+        const outcome = await refresh(holder);
+        expect(outcome.fenced).toContain("project.rollups");
+        expect(outcome.fencedTables).toContain("Project");
+        expect(outcome.refreshed).toBe(0);
+        expect(await drainLeaseRemainingMs(ctx.db)).toBeGreaterThan(10_000);
+        await expect(refresh(crypto.randomUUID())).rejects.toBeInstanceOf(
+          DrainLeaseLost,
+        );
+        expect(prepared).toBe(0);
+      } finally {
+        await releaseDrainLease(ctx.db, holder);
+      }
+
+      await drainDerivedWrites(ctx.db, testComputes);
+      await queue.drain(ctx.db, { maxTasks: 1000 });
+      expect(await readEstimate(item.id)).toEqual({
+        estimate: advanced === "captured row" ? 300 : 200,
+        stale: false,
+      });
+    },
+  );
+
+  it("refuses a fence once its captured row is deleted, and after it is written again", async () => {
+    const item = await project("deleted and rewritten");
+    await drainAll();
+    await updateProjectCost(item.id, 200);
+    const capturedRows = await readCapturedWrites(ctx.db, 100);
+    const fence = await captureSourceRevisionFence(
+      ctx.db,
+      ["Project"],
+      capturedRows,
+      await readBroadSentinelVersions(ctx.db),
+    );
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(true);
+    await deleteCapturedWrites(ctx.db, capturedRows, async () => {});
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
+    await updateProjectCost(item.id, 300);
+    expect(await isSourceRevisionFresh(ctx.db, fence)).toBe(false);
   });
 
   it("fences out-of-order sequence commits where a lower version commits after a higher version was captured", async () => {
@@ -1813,6 +1924,124 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(outcomeV2.more).toBe(false);
     expect(afterRefreshBatches).toEqual([["Project"]]);
   });
+
+  it.each(["declaration", "handoff"] as const)(
+    "retains fenced rows and completes unrelated obligations after a later %s fails",
+    async (failurePoint) => {
+      const item = await project("mixed fence and failure");
+      const ingredient = await insertFieldsFixture(ctx.db, "ingredient", {
+        name: "Synthetic Mixed Failure Ingredient",
+      });
+      await drainAll();
+      await unwrapDb(ctx.db).execute(sql`
+        UPDATE "Project" SET "costEstimate" = 200, name = 'Synthetic Changed Project'
+        WHERE id = ${item.id}::uuid`);
+      await requestDerivedRefresh(ctx.db, {
+        table: "Ingredient",
+        ids: [
+          failurePoint === "handoff" ? DERIVED_BROAD_ENTITY_ID : ingredient.id,
+        ],
+      });
+
+      const failure = new Error(`Synthetic ${failurePoint} failure`);
+      const computes =
+        failurePoint === "declaration"
+          ? {
+              ...testComputes,
+              "search.project": derivedSink({
+                prepare: async () => {
+                  throw failure;
+                },
+                publish: async () => {},
+              }),
+            }
+          : testComputes;
+      let failedHandoff: string | undefined;
+      if (failurePoint === "handoff") {
+        setCfEnv(
+          fromPartial<Env>({
+            BACKGROUND_QUEUE: {
+              send: async (body: (typeof queue.messages)[number]) => {
+                if (
+                  body.version === 4 &&
+                  body.kind === "derived_target_sweep" &&
+                  !failedHandoff
+                ) {
+                  failedHandoff = body.target;
+                  throw failure;
+                }
+                queue.messages.push(body);
+              },
+            },
+          }),
+        );
+      }
+
+      const batches: { tables: string[]; broadTables: readonly string[] }[] =
+        [];
+      const options = {
+        afterRefresh: async (writes, broadTables) => {
+          batches.push({
+            tables: writes.map((write) => write.table),
+            broadTables,
+          });
+        },
+      } satisfies NonNullable<Parameters<typeof drainDerivedWrites>[2]>;
+      const ingredientBatch = {
+        tables: ["Ingredient"],
+        broadTables: failurePoint === "handoff" ? ["Ingredient"] : [],
+      };
+      const projectRow = (await readCapturedWrites(ctx.db, 100)).find(
+        (row) => row.table === "Project" && row.entityId === item.id,
+      );
+      expect(projectRow).toBeDefined();
+
+      const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
+      const client = await pool.connect();
+      let outcome: Awaited<ReturnType<typeof drainDerivedWrites>>;
+      try {
+        // Fence at commit without advancing the version. An erroneous final
+        // delete can remove this exact captured row.
+        await client.query("BEGIN");
+        await client.query(
+          "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
+          [`${DERIVED_SOURCE_LOCK_PREFIX}Project`],
+        );
+        outcome = await drainDerivedWrites(ctx.db, computes, options);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+        await pool.end();
+      }
+
+      expect(outcome.failure).toBe(failure);
+      expect(batches).toEqual([ingredientBatch]);
+      expect(outcome.fenced).toContain("project.rollups");
+      expect(outcome.drained).toBe(1);
+      expect(outcome.more).toBe(true);
+      expect(await readCapturedWrites(ctx.db, 100)).toEqual([projectRow]);
+      const sweepTargets = [
+        "project.rollups",
+        ...(failedHandoff ? [failedHandoff] : []),
+      ];
+      expect(outcome.broad).toEqual(expect.arrayContaining(sweepTargets));
+      expect(queue.messages).toEqual(
+        expect.arrayContaining(
+          sweepTargets.map((target) =>
+            expect.objectContaining({ kind: "derived_target_sweep", target }),
+          ),
+        ),
+      );
+
+      const recovered = await drainDerivedWrites(ctx.db, testComputes, options);
+      expect(recovered.failure).toBeUndefined();
+      expect(recovered.more).toBe(false);
+      expect(batches).toEqual([
+        ingredientBatch,
+        { tables: ["Project"], broadTables: [] },
+      ]);
+    },
+  );
 
   it("defers overlapping derived_catch_up wakes when active and restarts catch-up when earlier phases turn stale", async () => {
     // 1. Overlapping fresh derived_catch_up while CronGate slot is active MUST defer (not drop).

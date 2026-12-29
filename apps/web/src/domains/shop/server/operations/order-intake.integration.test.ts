@@ -792,7 +792,7 @@ it("targets an existing bank-lump Purchase instead of creating a duplicate", asy
   expect(allocations).toHaveLength(1);
 });
 
-it("heals unlinked Shopify variant lines on re-sync when financialChecksum is unchanged", async () => {
+it("heals an unlinked Shopify variant and retains a late alias on unchanged replay", async () => {
   const { party } = await memberImportWorld(ctx.db, ctx.actor);
   // Seed an exact-name product so the first sync holds the line unresolved.
   const blocker = await createEntity(
@@ -823,21 +823,40 @@ it("heals unlinked Shopify variant lines on re-sync when financialChecksum is un
     );
   expect(unlinkedBefore?.productId).toBeNull();
 
-  // Remove the ambiguity and re-sync with the exact same financialChecksum.
+  // Remove the ambiguity and replay with a new status token and the same financial checksum.
   const [blockerRow] = await q
     .select({ id: product.id })
     .from(product)
     .where(eq(product.shortcode, blocker.id));
   await deleteProducts(ctx.db, [blockerRow!.id], ctx.actor);
+  const replay = await mapShopOrder({
+    ...raw,
+    permalink_url: "https://shop.example/orders/late-status-token",
+  });
+  expect(replay.row.financialChecksum).toBe(mapped.row.financialChecksum);
   const run2 = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   const second = await intakeShopOrder(
     ctx.db,
     ctx.actor,
     party.id,
     run2,
-    mapped,
+    replay,
   );
   expect(second.purchaseId).toBe(first.purchaseId);
+  expect(
+    await q
+      .select({ entityId: entityExternalId.entityId })
+      .from(entityExternalId)
+      .where(
+        and(
+          notDeleted(entityExternalId),
+          eq(entityExternalId.entityKind, "purchase"),
+          eq(entityExternalId.source, "shopify"),
+          eq(entityExternalId.kind, "order_status_token"),
+          eq(entityExternalId.externalId, "late-status-token"),
+        ),
+      ),
+  ).toEqual([{ entityId: first.purchaseId }]);
   const healedLines = await q
     .select()
     .from(expense)

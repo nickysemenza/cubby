@@ -128,6 +128,19 @@ originals. Broad-acquired undecided Email appears as **History saved for scoped
 import** while off. A scoped import or matching new-mail thread can reopen it
 without a standing assignment or a change to existing verdicts.
 
+During the day, a newly classified related Email or a free Mail import slot
+wakes the newest-first mail pass. Vendor and order changes request a full
+discovery pass after five minutes so nearby changes can share one walk.
+If a walk is already running, CronGate remembers what arrived. The next
+step checks for ready mail, and another walk covers evidence that arrived
+after the current walk began.
+
+When every Mail import slot stays full, the walk goes on without the mail
+that waits and asks for another full pass half an hour after it ends. An
+unreadable original is tried again an hour after it fails. Overnight, a walk
+pauses unless a member asked for one with **Run now**; the morning walk takes
+over what it left.
+
 Daytime purchase discovery admits retained Emails whose relevance classifier
 still owes a verdict. The Reclassify Run uses the current checksum and reads
 stored Answers before requesting a model call. It admits up to 32 new classifier

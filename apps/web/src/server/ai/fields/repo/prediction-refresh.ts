@@ -82,7 +82,7 @@ export async function refreshCategoryPrecedents(
     flush: async (committed, changes) => {
       try {
         const rows = await categoryPrecedentPeers(committed, changes);
-        await enqueueBackgroundJobs(
+        const sent = await enqueueBackgroundJobs(
           rows.map(({ id }) => ({
             version: 4,
             kind: "field_fill",
@@ -91,6 +91,13 @@ export async function refreshCategoryPrecedents(
             fields: ["categoryId"],
           })),
         );
+        if (sent && rows.length >= 10)
+          log.info("field_fill_batch_enqueued", {
+            producer: "category_precedents",
+            queued: rows.length,
+            sources: { product: new Set(changes.map((c) => c.productId)).size },
+            targets: { product: rows.length },
+          });
       } catch (error) {
         log.error("category_precedent_refresh_failed", {
           error: getErrorMessage(error),

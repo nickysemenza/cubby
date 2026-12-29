@@ -224,6 +224,70 @@ describe("maintenance Run", () => {
     expect(document).toEqual({ retired: true });
   });
 
+  it("keeps the retirement count and cursor when a later batch fails and retries", async () => {
+    const db = getDb(ctx.db);
+    await db.execute(sql`DELETE FROM "SearchDocument"`);
+    const ids: string[] = [];
+    for (const name of ["Synthetic first orphan", "Synthetic second orphan"]) {
+      const { entityId } = await createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({ name }),
+        ctx.actor,
+      );
+      await refreshSearchDocument(ctx.db, "product", entityId);
+      await db.execute(sql`DELETE FROM "Product" WHERE id = ${entityId}::uuid`);
+      ids.push(entityId);
+    }
+    const [first, later] = ids.toSorted();
+    await db.execute(sql`
+      UPDATE "SearchDocument" SET body = 'Synthetic retirement failure'
+      WHERE "entityId" = ${later}::uuid
+    `);
+    await db.execute(sql`
+      ALTER TABLE "SearchDocument" ADD CONSTRAINT synthetic_retirement_failure
+      CHECK (body <> 'Synthetic retirement failure' OR "deletedAt" IS NULL) NOT VALID
+    `);
+
+    const id = await startPass();
+    const drivers = only("derived-refresh", {
+      searchCleanup: { pageSize: 1, maxBatches: 10 },
+    });
+    const params = { runId: id, attempt: await attemptOf(id) };
+    await expect(
+      advanceStepRun(ctx.db, params, drivers),
+    ).resolves.toMatchObject({
+      kind: "continue",
+    });
+    const checkpoint = {
+      done: 1,
+      pages: 1,
+      cursor: { entityKind: "product", entityId: first },
+    };
+    expect((await readRunSteps(ctx.db, id))[0]).toMatchObject(checkpoint);
+
+    await expect(
+      advanceStepRun(ctx.db, params, drivers),
+    ).rejects.toHaveProperty(
+      "cause.constraint",
+      "synthetic_retirement_failure",
+    );
+    expect((await readRunSteps(ctx.db, id))[0]).toMatchObject(checkpoint);
+    await db.execute(sql`
+      ALTER TABLE "SearchDocument" DROP CONSTRAINT synthetic_retirement_failure
+    `);
+    await drive(id, drivers);
+    expect((await readRunSteps(ctx.db, id))[0]).toMatchObject({
+      state: "done",
+      done: 2,
+      cursor: null,
+    });
+    const retired = await db.execute<{ entityId: string }>(sql`
+      SELECT "entityId"::text AS "entityId" FROM "SearchDocument"
+      WHERE "deletedAt" IS NOT NULL ORDER BY "SearchDocument"."entityId"
+    `);
+    expect(retired.rows.map((row) => row.entityId)).toEqual([first, later]);
+  });
+
   it("returns the active pass instead of starting a second one", async () => {
     const first = await launchMaintenanceRun(ctx.db, ctx.actor, "manual");
     const [again, concurrent] = await Promise.all([

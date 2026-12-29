@@ -46,6 +46,22 @@ export async function savedFinanceContexts(
   return new Map();
 }
 
+/** The linked facts of a record the caller just read, without resolving its
+ * code again. A record gone since then fails as a read by code does. */
+export async function savedRecordContext(
+  db: Database,
+  entity: string,
+  record: { id: string; code: string },
+  targets: readonly string[],
+): Promise<SavedSuggestionContext> {
+  if (targets.some((target) => financeReviewContext(entity, target))) {
+    const contexts = await savedFinanceContexts(db, entity, [record.id]);
+    const context = contexts.get(record.id);
+    if (context) return context;
+  }
+  return savedSuggestionContext(db, entity, record.code, targets);
+}
+
 export type SavedSuggestionContext = Awaited<
   ReturnType<typeof savedSuggestionContext>
 >;

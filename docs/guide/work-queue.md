@@ -276,6 +276,18 @@ The queue sends Run steps to hosted Pi and direct jobs such as embedding and
 cover lookup to domain operations. Apple devices claim image processing jobs
 and publish results separately.
 
+For [purchase discovery](import-journey.md), CronGate remembers the work
+still owed. The queue message carries the page cursor. Each delivery claims
+one step and renews its lease while it runs. A new request can join the walk
+without starting a second copy. If the next message never arrives, a daytime
+tick can restart the outstanding work after the lease expires.
+
+Parcel checks deliveries in provider order. Consecutive repeats can share a
+transaction when the stored evidence still agrees and no link or delivery
+mail needs attention. These checks advance sync and sighting times without
+adding another identical package observation. A changed delivery goes through
+full intake before the next group is checked.
+
 Work diagnostics groups stuck work by producer and failure cause. Gate
 diagnostics show current PostgreSQL waiters and the holder's transaction age,
 when visible. Try-lock retries, historical refusals and holder class have no

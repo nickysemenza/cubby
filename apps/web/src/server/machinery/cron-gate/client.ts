@@ -12,6 +12,11 @@ import type {
   CronGateSlotOptions,
   CronGateSlotResult,
   CronGateStatus,
+  SweepClaimInput,
+  SweepClaimResult,
+  SweepHold,
+  SweepOutcome,
+  SweepSettlement,
 } from "./rpc";
 
 export const COORDINATOR_SLOT_POOL = "coordinator";
@@ -115,6 +120,57 @@ export async function releaseCronGateSlot(
   } catch {
     // SILENT: Slot leases carry a bounded TTL and self-heal if release fails.
   }
+}
+
+/** Without a gate (tests) every sweep request owns its chain. */
+export async function claimCronGateSweep(
+  stub: CronGateRpc | null,
+  pool: string,
+  input: SweepClaimInput,
+): Promise<SweepClaimResult> {
+  if (!stub)
+    return {
+      status: "owned",
+      expiresAtMs: Date.now() + input.leaseMs,
+      full: input.ask !== "mail",
+      restart: input.ask !== "continue" && input.ask !== "adopt",
+      mail: false,
+      manual: input.manual ?? false,
+    };
+  return retryDoCall(() => stub.claimSweep(pool, input), { maxAttempts: 2 });
+}
+
+export async function renewCronGateSweep(
+  stub: CronGateRpc | null,
+  pool: string,
+  token: string,
+  leaseMs: number,
+): Promise<SweepHold> {
+  if (!stub) return { held: true, expiresAtMs: Date.now() + leaseMs };
+  return retryDoCall(() => stub.renewSweep(pool, token, leaseMs), {
+    maxAttempts: 2,
+  });
+}
+
+export async function settleCronGateSweep(
+  stub: CronGateRpc | null,
+  pool: string,
+  token: string,
+  outcome: SweepOutcome,
+): Promise<SweepSettlement> {
+  if (!stub) return { held: true, more: false };
+  return retryDoCall(() => stub.settleSweep(pool, token, outcome), {
+    maxAttempts: 2,
+  });
+}
+
+export async function pauseCronGateSweep(
+  stub: CronGateRpc | null,
+  pool: string,
+  from: string,
+): Promise<{ paused: boolean }> {
+  if (!stub) return { paused: true };
+  return retryDoCall(() => stub.pauseSweep(pool, from), { maxAttempts: 2 });
 }
 
 export async function recordCronJobOutcome(

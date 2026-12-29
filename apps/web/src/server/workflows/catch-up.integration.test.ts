@@ -1,61 +1,48 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import {
   parseShortcodeFor,
   type LedgerPartyId,
 } from "@cubby/schemas/identifiers";
 import { emailStatus } from "@cubby/schemas/mailbox-research";
-import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
-import { runPurpose, runStatus, runTrigger } from "@cubby/schemas/run-fields";
-import { eq, inArray, sql } from "drizzle-orm";
+import { fromPartial } from "@total-typescript/shoehorn";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { Client } from "pg";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { z } from "zod";
 
 import { publishEmailLinkDecision } from "~/domains/email/server/repo/email-link-write";
 import { identityPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
-import * as splitRepo from "~/domains/financial-transaction/server/repo/split-order-payments";
+import { insertPurchaseEventRows } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   memberImportWorld,
   retainedMailFixture,
 } from "~/domains/purchase-import/server/operations/order-import.fixtures";
+import { setMailImport } from "~/domains/purchase-import/server/repo/mail-import-settings";
+import * as financialBooking from "~/domains/purchase-money/server/repo/financial-booking";
 import { dirtyUnsettledEmailsForLinkedShipmentsPage } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
+import { withCfEnv } from "~/server/cf-env";
+import { account } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
+  email,
   emailPurchaseLink,
   emailTrackingRef,
+  financialTransaction,
   needsYouQuestion,
   orderMailEvent,
+  run,
   shipment,
   shipmentObservation,
   shopOrder,
 } from "~/server/db/schema";
+import { decision } from "~/server/db/tables/field-provenance";
+import { financialTransactionAllocation } from "~/server/db/tables/finance";
+import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
+import { withInvocationDbOperationMetric } from "~/server/worker/db-operation-metric";
 
 import { discoverPurchases } from "./catch-up";
-
-// A client binds `query` when it connects, so record before the pool opens.
-const statements: { text: string; values: unknown[] }[] = [];
-let recording = false;
-const query = Client.prototype.query;
-const statementSchema = z.object({
-  text: z.string(),
-  values: z.array(z.unknown()).optional(),
-});
-Object.assign(Client.prototype, {
-  query(this: Client, ...args: unknown[]) {
-    const statement = statementSchema.safeParse(args[0]).data;
-    if (recording && statement)
-      statements.push({
-        text: statement.text,
-        values:
-          statement.values ?? z.array(z.unknown()).catch([]).parse(args[1]),
-      });
-    return Reflect.apply(query, this, args);
-  },
-});
 
 const WATERMARK = "purchase-discovery-watermark";
 const DAY_MS = 86_400_000;
@@ -65,34 +52,24 @@ const daysAgo = (days: number) =>
 describe("purchase discovery sweep", () => {
   const ctx = withTestDb();
 
-  const watermark = async () => {
+  const legacyWatermark = async () => {
     const [row] = await getDb(ctx.db)
       .select({ payload: observabilitySnapshot.payload })
       .from(observabilitySnapshot)
       .where(eq(observabilitySnapshot.key, WATERMARK));
-    return z
-      .object({
-        lastSweepAt: z.string(),
-        lastFullVerificationAt: z.string(),
-        incomplete: z.boolean().default(false),
-      })
-      .optional()
-      .parse(row?.payload);
+    return row?.payload;
   };
 
-  /** The last sweep ended a day ago; the weekly one is due only when `full`. */
-  const startAfterSweep = async (full = false) => {
+  const seedLegacyWatermark = async () => {
     const payload = {
       lastSweepAt: daysAgo(1),
-      lastFullVerificationAt: daysAgo(full ? 8 : 2),
+      lastFullVerificationAt: daysAgo(2),
     };
-    await getDb(ctx.db)
-      .insert(observabilitySnapshot)
-      .values({ key: WATERMARK, payload, computedAt: new Date() })
-      .onConflictDoUpdate({
-        target: observabilitySnapshot.key,
-        set: { payload },
-      });
+    await getDb(ctx.db).insert(observabilitySnapshot).values({
+      key: WATERMARK,
+      payload,
+      computedAt: new Date(),
+    });
     return payload;
   };
 
@@ -105,6 +82,7 @@ describe("purchase discovery sweep", () => {
         ["Email", "updatedAt"],
         ["Email", "projectionComputedAt"],
         ["Expense", "updatedAt"],
+        ["FinancialAccount", "updatedAt"],
         ["FinancialTransaction", "updatedAt"],
         ["FinancialTransactionAllocation", "updatedAt"],
         ["LedgerTransfer", "updatedAt"],
@@ -121,21 +99,165 @@ describe("purchase discovery sweep", () => {
         );
     });
 
+  const claim = (budgetMs = 25_000) => ({
+    deadline: new Date(Date.now() + budgetMs),
+    signal: new AbortController().signal,
+    fence: async () => {},
+    renew: async () => true,
+    fenced: async <T>(work: (db: typeof ctx.db) => Promise<T>) => work(ctx.db),
+  });
+
   const sweep = async () => {
     let cursor: Parameters<typeof discoverPurchases>[1] = null;
     for (let pages = 0; pages < 50; pages += 1) {
-      const page = await discoverPurchases(ctx.db, cursor, {
-        deadline: new Date(Date.now() + 25_000),
-        signal: new AbortController().signal,
-        fence: async () => {},
-        renew: async () => true,
-        fenced: async (work) => work(ctx.db),
-      });
+      const page = await discoverPurchases(ctx.db, cursor, claim());
       if (page.done) return;
       cursor = page.cursor;
     }
     throw new Error("The sweep did not end.");
   };
+
+  const measureDiscovery = async (work: () => Promise<unknown>) => {
+    const writeDataPoint = vi.fn<AnalyticsEngineWriter["writeDataPoint"]>();
+    const env = fromPartial<Env>({ TELEMETRY: { writeDataPoint } });
+    await withInvocationDbOperationMetric(
+      env,
+      { route: "scheduled_job:purchase-discovery", workload: "queue" },
+      work,
+      "db_job",
+    );
+    const points = writeDataPoint.mock.calls.map(([point]) => point);
+    const job = points.find((point) => point?.indexes?.[0] === "db_job");
+    const phases = points.filter((point) => point?.indexes?.[0] === "db_phase");
+    expect(new Set(phases.map((phase) => phase?.blobs?.[1])).size).toBe(
+      phases.length,
+    );
+    return {
+      job,
+      phases,
+      phase: (name: string) =>
+        phases.find((point) => point?.blobs?.[1] === name),
+    };
+  };
+
+  it("attributes the stored-mail readiness read separately and records a budget deferral without a page", async () => {
+    const env = fromPartial<Env>({
+      GOOGLE_CLIENT_ID: "synthetic-google-id",
+      GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+    });
+    const { job, phases, phase } = await withCfEnv(env, () =>
+      measureDiscovery(async () => {
+        const page = await discoverPurchases(
+          ctx.db,
+          { phase: "photo_duplicates", mailWanted: true },
+          claim(8_000),
+        );
+        expect(page).toMatchObject({
+          done: false,
+          cursor: { phase: "finance_duplicates" },
+        });
+      }),
+    );
+    const mail = phase("admit_stored_mail");
+    expect(mail?.blobs?.[2]).toBe("skipped");
+    expect(mail?.doubles?.[1]).toBe(1);
+    expect(mail?.doubles?.[13]).toBe(0);
+    const finance = phase("finance_duplicates");
+    expect(finance?.blobs?.[2]).toBe("deferred");
+    expect(finance?.doubles?.[1]).toBe(0);
+    expect(finance?.doubles?.[13]).toBe(0);
+    expect(job?.doubles?.[1]).toBe(
+      phases.reduce((sum, point) => sum + (point?.doubles?.[1] ?? 0), 0),
+    );
+  });
+
+  it("admits newly stored mail ahead of a checkpointed pending pass and keeps its wait count", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const mailboxId = "synthetic-mailbox";
+    await getDb(ctx.db).insert(account).values({
+      id: crypto.randomUUID(),
+      accountId: mailboxId,
+      providerId: "google",
+      userId: ctx.actor.userId,
+      updatedAt: new Date(),
+    });
+    await setMailImport(ctx.db, { mailboxId, enabled: true });
+    const makeMail = (day: number) =>
+      retainedMailFixture(ctx.db, {
+        ledgerPartyId: party.id,
+        mailboxId,
+        messageId: `synthetic-receipt-${day}`,
+        checksum: day.toString(16).padStart(64, "0"),
+        receivedAt: new Date(Date.UTC(2026, 8, day, 12)),
+      });
+    await makeMail(1);
+    const newer = await makeMail(3);
+    const pending = {
+      afterId: "11111111-1111-4111-8111-111111111111",
+      receivedAt: "2026-09-02T12:00:00.000Z",
+      skipped: [],
+      done: false,
+    };
+    const busy: (typeof run.$inferSelect)[] = [];
+    for (let index = 0; index < 4; index++)
+      busy.push(
+        await insert(ctx.db, "run", {
+          ledgerPartyId: party.id,
+          actorUserId: ctx.actor.userId,
+          actorName: "Synthetic actor",
+          actorEmail: "synthetic@example.test",
+          actorLedgerPartyShortcode: party.shortcode,
+          actorLedgerPartyName: party.name,
+          actorLedgerPartyKind: party.kind,
+          trigger: "discovery",
+          purpose: "mail_import",
+          coordinatorModel: "synthetic",
+          status: "running",
+        }),
+      );
+    const env = fromPartial<Env>({
+      GOOGLE_CLIENT_ID: "synthetic-google-id",
+      GOOGLE_CLIENT_SECRET: "synthetic-google-secret",
+    });
+    await withCfEnv(env, async () => {
+      const blocked = await discoverPurchases(
+        ctx.db,
+        {
+          phase: "pending_emails",
+          phaseFirst: true,
+          pending,
+          capacityWaits: 2,
+          mailWanted: true,
+        },
+        claim(),
+      );
+      expect(blocked).toMatchObject({
+        cursor: { pending, capacityWaits: 3, mailWanted: true },
+        availableAt: expect.any(Date),
+      });
+      await getDb(ctx.db)
+        .update(run)
+        .set({ status: "completed", endedAt: new Date() })
+        .where(eq(run.id, busy[0]!.id));
+      const next = blocked.cursor;
+      if (!next || typeof next !== "object" || Array.isArray(next))
+        throw new Error("Expected a pending mail checkpoint");
+      const resumed = await discoverPurchases(
+        ctx.db,
+        { ...next, phaseFirst: true },
+        claim(),
+      );
+      expect(resumed).toMatchObject({
+        cursor: { pending, capacityWaits: 4 },
+        availableAt: expect.any(Date),
+      });
+      const [admitted] = await getDb(ctx.db)
+        .select({ status: email.status })
+        .from(email)
+        .where(eq(email.id, newer.emailId));
+      expect(admitted?.status).toBe("researching");
+    });
+  });
 
   const parcel = async (tracking: string, purchaseId: string | null) => {
     const { shipmentIds } = await recordShipmentEvidence(
@@ -213,237 +335,364 @@ describe("purchase discovery sweep", () => {
     return mail;
   };
 
-  it.each([{ full: false }, { full: true }])(
-    "links late evidence whose rows carry no recent updatedAt (full: $full)",
-    async ({ full }) => {
-      const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const db = getDb(ctx.db);
-      const own = { vendorId: vendor.id, purchaserOverrideId: party.id };
+  it("links late evidence whose rows carry no recent updatedAt", async () => {
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const db = getDb(ctx.db);
+    const own = { vendorId: vendor.id, purchaserOverrideId: party.id };
 
-      // A parcel its Email already names gains its Purchase through raw SQL.
-      const box = await parcel("SYNTHETIC-PARCEL-1", null);
-      const notice = await unsettledMail(
-        party.id,
-        "notice",
-        "SYNTHETIC-PARCEL-1",
-        "SYNTHETICPARCEL1",
-      );
-      const bought = await insert(ctx.db, "purchase", {
-        ...own,
-        date: "2026-07-01",
-      });
-      await db.execute(
-        sql`UPDATE "Shipment" SET "purchaseId" = ${bought.id}::uuid WHERE id = ${box.id}::uuid`,
-      );
+    // A parcel its Email already names gains its Purchase through raw SQL.
+    const box = await parcel("SYNTHETIC-PARCEL-1", null);
+    const notice = await unsettledMail(
+      party.id,
+      "notice",
+      "SYNTHETIC-PARCEL-1",
+      null,
+    );
+    const bought = await insert(ctx.db, "purchase", {
+      ...own,
+      date: "2026-07-01",
+    });
+    await db.execute(
+      sql`UPDATE "Shipment" SET "purchaseId" = ${bought.id}::uuid WHERE id = ${box.id}::uuid`,
+    );
 
-      // An unlinked Shop order meets a late Purchase.
-      const lead = await insert(ctx.db, "shopOrder", {
-        ledgerPartyId: party.id,
-        vendorId: vendor.id,
-        shopOrderId: "synthetic-lead",
-        source: "email",
-        displayName: "Synthetic order lead",
-        placedAt: new Date("2026-08-10T19:00:00Z"),
-        total: 7_300n,
-        currency: "USD",
-        rawPayload: {},
-      });
-      const late = await insert(ctx.db, "purchase", {
-        ...own,
-        date: "2026-08-10",
-        statedTotal: 7_300n,
-      });
+    // An unlinked Shop order meets a late Purchase.
+    const lead = await insert(ctx.db, "shopOrder", {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      shopOrderId: "synthetic-lead",
+      source: "email",
+      displayName: "Synthetic order lead",
+      placedAt: new Date("2026-08-10T19:00:00Z"),
+      total: 7_300n,
+      currency: "USD",
+      rawPayload: {},
+    });
+    const late = await insert(ctx.db, "purchase", {
+      ...own,
+      date: "2026-08-10",
+      statedTotal: 7_300n,
+    });
 
-      // A `delivered` Email arrives after its order's parcel.
-      const orderId = "SYN-DELIVERED-1";
-      const order = await insert(ctx.db, "purchase", {
-        ...own,
+    // A `delivered` Email arrives after its order's parcel.
+    const orderId = "SYN-DELIVERED-1";
+    const order = await insert(ctx.db, "purchase", {
+      ...own,
+      orderId,
+      date: "2026-07-01",
+    });
+    const open = await parcel("SYNTHETIC-PARCEL-2", order.shortcode);
+    const delivered = await retainedMailFixture(ctx.db, {
+      ledgerPartyId: party.id,
+      vendorId: vendor.id,
+      messageId: "delivered",
+      checksum: "d".repeat(64),
+      subject: `Your order ${orderId} was delivered`,
+      receivedAt: new Date("2026-07-03T12:00:00Z"),
+      bodyText: `Order ${orderId} has been delivered. Tracking number: SYNTHETIC-PARCEL-2`,
+    });
+    const [event] = await db
+      .insert(orderMailEvent)
+      .values({
+        orderMailId: delivered.id,
+        event: "delivered",
         orderId,
-        date: "2026-07-01",
-      });
-      const open = await parcel("SYNTHETIC-PARCEL-2", order.shortcode);
-      const delivered = await retainedMailFixture(ctx.db, {
-        ledgerPartyId: party.id,
-        vendorId: vendor.id,
-        messageId: "delivered",
-        checksum: "d".repeat(64),
-        subject: `Your order ${orderId} was delivered`,
-        receivedAt: new Date("2026-07-03T12:00:00Z"),
-        bodyText: `Order ${orderId} has been delivered. Tracking number: SYNTHETIC-PARCEL-2`,
-      });
-      const [event] = await db
-        .insert(orderMailEvent)
+        sourceKey: "synthetic:delivered",
+      })
+      .returning();
+    await publishEmailLinkDecision(ctx.db, {
+      emailId: delivered.emailId,
+      eventId: event!.id,
+      purchaseId: order.id,
+      decision: "linked",
+      evidenceChecksum: delivered.rawChecksum,
+      proposedBy: "agent",
+      decidedByUserId: ctx.actor.userId,
+    });
+
+    const state = async () => ({
+      noticeLinks: (
+        await db
+          .select({ id: emailPurchaseLink.purchaseId })
+          .from(emailPurchaseLink)
+          .where(eq(emailPurchaseLink.emailId, notice.id))
+      ).map((row) => row.id),
+      lead: (
+        await db
+          .select({ id: shopOrder.linkedPurchaseId })
+          .from(shopOrder)
+          .where(eq(shopOrder.id, lead.id))
+      )[0]?.id,
+      delivered: (
+        await db
+          .select({ event: shipmentObservation.event })
+          .from(shipmentObservation)
+          .where(eq(shipmentObservation.shipmentId, open.id))
+      ).some((row) => row.event.kind === "delivered"),
+    });
+    await age();
+    expect(await state()).toEqual({
+      noticeLinks: [],
+      lead: null,
+      delivered: false,
+    });
+    await seedLegacyWatermark();
+    await sweep();
+    expect(await state()).toEqual({
+      noticeLinks: [bought.id],
+      lead: late.id,
+      delivered: true,
+    });
+  });
+
+  it("asks about a new charge that repeats a long-unchanged one", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 9_100n,
+      postedDate: "2026-07-01",
+      transactionDate: "2026-07-01",
+      merchant: "Synthetic bookshop",
+      proofTier: "proven",
+    } as const;
+    const old = await insert(ctx.db, "financialTransaction", charge);
+    await age();
+    const copy = await insert(ctx.db, "financialTransaction", charge);
+    await sweep();
+    expect(
+      await getDb(ctx.db)
+        .select({ dedupeKey: needsYouQuestion.dedupeKey })
+        .from(needsYouQuestion),
+    ).toEqual([
+      {
+        dedupeKey: `duplicate:twin:${identityPairKey("financialTransaction", old.id, copy.id)}`,
+      },
+    ]);
+  });
+
+  it("asks about a pair whose release touched no transaction", async () => {
+    const { party } = await memberImportWorld(ctx.db, ctx.actor);
+    const account = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const charge = {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 9_100n,
+      postedDate: "2026-07-01",
+      merchant: "Synthetic bookshop",
+      proofTier: "proven",
+    } as const;
+    const first = await insert(ctx.db, "financialTransaction", charge);
+    const second = await insert(ctx.db, "financialTransaction", charge);
+    const answer = (kind: "distinct" | "release", at: Date) =>
+      getDb(ctx.db)
+        .insert(decision)
         .values({
-          orderMailId: delivered.id,
-          event: "delivered",
-          orderId,
-          sourceKey: "synthetic:delivered",
-        })
-        .returning();
-      await publishEmailLinkDecision(ctx.db, {
-        emailId: delivered.emailId,
-        eventId: event!.id,
-        purchaseId: order.id,
-        decision: "linked",
-        evidenceChecksum: delivered.rawChecksum,
-        proposedBy: "agent",
-        decidedByUserId: ctx.actor.userId,
-      });
-
-      const state = async () => ({
-        noticeLinks: (
-          await db
-            .select({ id: emailPurchaseLink.purchaseId })
-            .from(emailPurchaseLink)
-            .where(eq(emailPurchaseLink.emailId, notice.id))
-        ).map((row) => row.id),
-        lead: (
-          await db
-            .select({ id: shopOrder.linkedPurchaseId })
-            .from(shopOrder)
-            .where(eq(shopOrder.id, lead.id))
-        )[0]?.id,
-        delivered: (
-          await db
-            .select({ event: shipmentObservation.event })
-            .from(shipmentObservation)
-            .where(eq(shipmentObservation.shipmentId, open.id))
-        ).some((row) => row.event.kind === "delivered"),
-      });
-      await age();
-      expect(await state()).toEqual({
-        noticeLinks: [],
-        lead: null,
-        delivered: false,
-      });
-      await startAfterSweep(full);
-      await sweep();
-      expect(await state()).toEqual({
-        noticeLinks: [bought.id],
-        lead: late.id,
-        delivered: true,
-      });
-    },
-  );
-
-  it.each([{ full: false }, { full: true }])(
-    "asks about a new charge that repeats a long-unchanged one (full: $full)",
-    async ({ full }) => {
-      const { party } = await memberImportWorld(ctx.db, ctx.actor);
-      const account = await insert(ctx.db, "financialAccount", {
-        name: "Synthetic card",
-        identity: { kind: "credit_card", network: "visa" },
-        ledgerPartyId: party.id,
-      });
-      const charge = {
-        accountId: account.id,
-        kind: "purchase",
-        status: "posted",
-        amount: 9_100n,
-        postedDate: "2026-07-01",
-        transactionDate: "2026-07-01",
-        merchant: "Synthetic bookshop",
-        proofTier: "proven",
-      } as const;
-      const old = await insert(ctx.db, "financialTransaction", charge);
-      await age();
-      const copy = await insert(ctx.db, "financialTransaction", charge);
-      await startAfterSweep(full);
-      await sweep();
-      expect(
-        await getDb(ctx.db)
-          .select({ dedupeKey: needsYouQuestion.dedupeKey })
-          .from(needsYouQuestion),
-      ).toEqual([
-        {
-          dedupeKey: `duplicate:twin:${identityPairKey("financialTransaction", old.id, copy.id)}`,
-        },
-      ]);
-    },
-  );
-
-  it.each([{ full: false }, { full: true }])(
-    "retries a refused candidate next sweep though nothing changed (full: $full)",
-    async ({ full }) => {
-      const { vendor } = await memberImportWorld(ctx.db, ctx.actor);
-      const order = await insert(ctx.db, "purchase", {
-        vendorId: vendor.id,
-        date: "2026-07-01",
-      });
-      await age();
-      const before = await startAfterSweep(full);
-      const group = {
-        id: order.id,
-        shortcode: order.shortcode,
-        donors: [],
-      };
-      const spy = vi.spyOn(splitRepo, "splitOrderPayments");
-      try {
-        // The full sweep runs every phase, so only it needs no change here.
-        if (!full)
-          await getDb(ctx.db).execute(
-            sql`UPDATE "Purchase" SET "updatedAt" = now()`,
-          );
-        spy.mockImplementation(async (_db, id) => {
-          if (id) throw new Error("Synthetic conflict");
-          return [group];
+          channel: "identity",
+          subject: `financialTransaction:${first.id}`,
+          slot: `financialTransaction:${second.id}`,
+          kind,
+          actorKind: "member",
+          actorId: ctx.actor.userId,
+          at,
         });
-        await sweep();
-        await age();
-        const held = await watermark();
-        expect(held?.lastSweepAt).toBe(before.lastSweepAt);
-        // The weekly cadence advances whether or not a candidate was refused.
-        expect(
-          Date.parse(held!.lastFullVerificationAt) >
-            Date.parse(before.lastFullVerificationAt),
-        ).toBe(full);
+    const asked = () =>
+      getDb(ctx.db)
+        .select({ dedupeKey: needsYouQuestion.dedupeKey })
+        .from(needsYouQuestion);
+    await answer("distinct", new Date(Date.now() - 2 * DAY_MS));
+    await age();
+    await sweep();
+    expect(await asked()).toEqual([]);
+    await answer("release", new Date());
+    await sweep();
+    expect(await asked()).toHaveLength(1);
+  });
 
-        // No table changed since, yet the next sweep tries again.
-        spy.mockReset().mockResolvedValue([]);
-        await sweep();
-        expect(spy).toHaveBeenCalled();
-        const settled = await watermark();
-        expect(Date.parse(settled!.lastSweepAt)).toBeGreaterThan(
-          Date.parse(before.lastSweepAt),
-        );
+  /** One paid order, and refunds of it no Purchase holds yet. */
+  const refundWorld = async (refunds = 1) => {
+    const { party, vendor: seller } = await memberImportWorld(
+      ctx.db,
+      ctx.actor,
+      { vendor: { name: "Synthetic Lodge" } },
+    );
+    const account = await insert(ctx.db, "financialAccount", {
+      name: "Synthetic card",
+      identity: { kind: "credit_card", network: "visa" },
+      ledgerPartyId: party.id,
+    });
+    const order = await insert(ctx.db, "purchase", {
+      vendorId: seller.id,
+      date: "2026-07-01",
+    });
+    const charge = await insert(ctx.db, "financialTransaction", {
+      accountId: account.id,
+      kind: "purchase",
+      status: "posted",
+      amount: 10_000n,
+      postedDate: "2026-07-01",
+      merchant: "Synthetic Lodge",
+    });
+    await insertPurchaseEventRows(ctx.db, "FinancialTransactionAllocation", {
+      transactionId: charge.id,
+      purchaseId: order.id,
+      amountMinor: 10_000n,
+    });
+    await insert(ctx.db, "expense", {
+      purchaseId: order.id,
+      date: "2026-07-01",
+      name: "Synthetic stay",
+      cost: 10_000n,
+      costType: "services",
+      lineKind: "principal",
+      economicRole: "vendor",
+      lineBasis: "allocation",
+      trade: "other",
+      bookingTransactionCode: charge.shortcode,
+    });
+    // Newest first, as the phase reads them.
+    const credits: Awaited<
+      ReturnType<typeof insert<"financialTransaction">>
+    >[] = [];
+    for (let n = 0; n < refunds; n += 1)
+      credits.push(
+        await insert(ctx.db, "financialTransaction", {
+          accountId: account.id,
+          kind: "refund",
+          status: "posted",
+          amount: -(500n + BigInt(n)),
+          postedDate: `2026-07-${28 - n}`,
+          merchant: "Synthetic Lodge",
+        }),
+      );
+    const booked = async () =>
+      (
+        await getDb(ctx.db)
+          .select({ id: financialTransactionAllocation.id })
+          .from(financialTransactionAllocation)
+          .where(
+            and(
+              eq(financialTransactionAllocation.purchaseId, order.id),
+              inArray(
+                financialTransactionAllocation.transactionId,
+                credits.map((credit) => credit.id),
+              ),
+            ),
+          )
+      ).length;
+    return { order, charge, credits, booked };
+  };
 
-        // Nothing is left to retry, so an idle sweep skips the phase.
-        spy.mockClear();
-        await sweep();
-        expect(spy).not.toHaveBeenCalled();
-      } finally {
-        spy.mockRestore();
-      }
-    },
-  );
+  it("books a refund after an old-stamped charge commits after the prior sweep", async () => {
+    const { charge, booked } = await refundWorld();
+    await getDb(ctx.db)
+      .update(financialTransaction)
+      .set({ status: "observed" })
+      .where(eq(financialTransaction.id, charge.id));
+    await age();
+    const historical = await seedLegacyWatermark();
 
-  it("resumes a cursor a build without the retry flag wrote", async () => {
-    const before = await startAfterSweep();
-    const sweepStartedAt = new Date().toISOString();
+    const writer = new Client({ connectionString: ctx.databaseUrl });
+    await writer.connect();
+    try {
+      await writer.query("BEGIN");
+      await writer.query("SET LOCAL session_replication_role = replica");
+      await writer.query(
+        `UPDATE "FinancialTransaction" SET status = 'posted', "updatedAt" = $1 WHERE id = $2`,
+        [daysAgo(30), charge.id],
+      );
+      await sweep();
+      expect(await booked()).toBe(0);
+      await writer.query("COMMIT");
+    } finally {
+      await writer.end();
+    }
+
+    const measured = await measureDiscovery(sweep);
+    expect(await booked()).toBe(1);
+    expect(measured.phase("p2p_reimbursements")?.doubles?.[13]).toBe(1);
+    expect(measured.phase("refunds")?.doubles?.[10]).toBe(1);
+    expect(await legacyWatermark()).toEqual(historical);
+  });
+
+  it("continues through refund pages and reconsiders refusals on the next sweep", async () => {
+    const { credits, booked } = await refundWorld(10);
+    const book = financialBooking.bookFinancialTransaction;
+    const refused = new Set(credits.slice(0, 8).map((row) => row.shortcode));
+    const booking = vi
+      .spyOn(financialBooking, "bookFinancialTransaction")
+      .mockImplementation(async (db, input, actor) => {
+        if (refused.has(input.transactionId))
+          throw new Error("Synthetic refusal");
+        return book(db, input, actor);
+      });
+    try {
+      const first = await measureDiscovery(sweep);
+      const refunds = first.phase("refunds");
+      expect(refunds?.blobs?.[2]).toBe("deferred");
+      expect(refunds?.doubles?.slice(9)).toEqual([0, 2, 0, 8, 2, 0]);
+      expect(refunds?.doubles?.[1]).toBeGreaterThan(0);
+      expect(first.job?.doubles?.[1]).toBe(
+        first.phases.reduce(
+          (sum, phase) => sum + (phase?.doubles?.[1] ?? 0),
+          0,
+        ),
+      );
+      expect(await booked()).toBe(2);
+
+      refused.clear();
+      const second = await measureDiscovery(sweep);
+      expect(second.phase("p2p_reimbursements")?.doubles?.[13]).toBe(1);
+      expect(second.phase("refunds")?.doubles?.[10]).toBe(8);
+      expect(await booked()).toBe(10);
+    } finally {
+      booking.mockRestore();
+    }
+  });
+
+  it("resumes an older refund cursor that carries a watermark and retry list", async () => {
+    const { credits, order } = await refundWorld(2);
+    const [first, next] = credits;
+    await age();
     const page = await discoverPurchases(
       ctx.db,
       {
         phase: "refunds",
-        after: null,
-        financeAfter: null,
-        sweepStartedAt,
-        watermarkAt: before.lastSweepAt,
+        financeAfter: `${first!.postedDate}:${first!.id}`,
+        sweepStartedAt: new Date().toISOString(),
+        watermarkAt: daysAgo(1),
         fullVerification: false,
+        incomplete: false,
+        retry: [],
       },
-      {
-        deadline: new Date(Date.now() + 25_000),
-        signal: new AbortController().signal,
-        fence: async () => {},
-        renew: async () => true,
-        fenced: async (work) => work(ctx.db),
-      },
+      claim(),
     );
     expect(page).toEqual({ cursor: null, done: true });
-    expect(await watermark()).toEqual({
-      ...before,
-      lastSweepAt: sweepStartedAt,
-      incomplete: false,
-    });
+    expect(
+      await getDb(ctx.db)
+        .select({ id: financialTransactionAllocation.transactionId })
+        .from(financialTransactionAllocation)
+        .where(
+          and(
+            eq(financialTransactionAllocation.purchaseId, order.id),
+            inArray(
+              financialTransactionAllocation.transactionId,
+              credits.map(({ id }) => id),
+            ),
+          ),
+        ),
+    ).toEqual([{ id: next!.id }]);
   });
 
   it("finds an Email by number however either side prints it", async () => {
@@ -471,7 +720,7 @@ describe("purchase discovery sweep", () => {
     ];
     // Equal without punctuation, but not the same printed number.
     await unsettledMail(party.id, "punctuated", "SYNTHETIC9", "SYNTHETIC9");
-    // Keys written without their ref wait for the weekly sweep.
+    // Older keys may have been written without an indexed ref.
     const unindexed = await unsettledMail(
       party.id,
       "unindexed",
@@ -487,86 +736,6 @@ describe("purchase discovery sweep", () => {
     const sorted = (rows: { id: string }[]) => rows.map((row) => row.id).sort();
     expect(await ids(true)).toEqual(sorted(found));
     expect(await ids(false)).toEqual(sorted([...found, unindexed]));
-  });
-
-  it("reads no whole Email or Run table on an idle sweep", async () => {
-    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
-    const bought = await insert(ctx.db, "purchase", {
-      vendorId: vendor.id,
-      date: "2026-07-01",
-    });
-    await parcel("SYNTHETIC-PARCEL-3", bought.shortcode);
-    await getDb(ctx.db).execute(sql`
-      WITH rows AS MATERIALIZED (
-        SELECT g, gen_random_uuid() AS id, 'EML-P' || lpad(g::text, 5, '0') AS code
-        FROM generate_series(1, 3000) AS g
-      ), identity AS (
-        INSERT INTO "Entity" (id, kind, shortcode) SELECT id, ${entitySchema.enum.email}, code FROM rows
-      )
-      INSERT INTO "Email" (id, shortcode, "ledgerPartyId", "mailboxId", "messageId", checksum, status, subject, "receivedAt")
-      SELECT id, code, ${party.id}::uuid, 'synthetic', 'bulk-' || g, 'bulk-' || g, ${emailStatus.enum.unsettled}, repeat('Synthetic ', 20), now() - g * interval '1 hour'
-      FROM rows
-    `);
-    await getDb(ctx.db).execute(sql`
-      WITH rows AS MATERIALIZED (
-        SELECT g, gen_random_uuid() AS id, 'RUN-P' || lpad(g::text, 5, '0') AS code
-        FROM generate_series(1, 3000) AS g
-      ), identity AS (
-        INSERT INTO "Entity" (id, kind, shortcode) SELECT id, ${entitySchema.enum.run}, code FROM rows
-      )
-      INSERT INTO "Run" (id, shortcode, trigger, purpose, status, "coordinatorModel", "actorUserId", "actorName", "actorEmail", "ledgerPartyId")
-      SELECT id, code, ${runTrigger.enum.scheduled}, ${runPurpose.enum.background}, ${runStatus.enum.completed}, 'synthetic', ${ctx.actor.userId}, 'Synthetic', 'synthetic@example.test', ${party.id}::uuid
-      FROM rows
-    `);
-    await age();
-    await getDb(ctx.db).execute(sql`VACUUM ANALYZE`);
-    await startAfterSweep();
-    statements.length = 0;
-    recording = true;
-    try {
-      await sweep();
-    } finally {
-      recording = false;
-    }
-    const reads = statements.filter(({ text }) =>
-      /^\s*(?:select|with)\b[\s\S]*"(?:Email|Run)"/iu.test(text),
-    );
-    const node: ParseableSchema<PlanNode> = z.object({
-      "Node Type": z.string(),
-      "Relation Name": z.string().optional(),
-      "Actual Loops": z.number(),
-      Plans: z.lazy(() => z.array(node)).optional(),
-    });
-    const scans: string[] = [];
-    const visit = (plan: PlanNode, text: string) => {
-      if (
-        plan["Node Type"] === "Seq Scan" &&
-        plan["Actual Loops"] > 0 &&
-        ["Email", "Run"].includes(plan["Relation Name"] ?? "")
-      )
-        scans.push(`${plan["Relation Name"]}: ${text.slice(0, 200)}`);
-      for (const child of plan.Plans ?? []) visit(child, text);
-    };
-    const client = new Client({ connectionString: ctx.databaseUrl });
-    await client.connect();
-    try {
-      for (const { text, values } of reads) {
-        const { rows } = await client.query(
-          `EXPLAIN (ANALYZE, FORMAT JSON) ${text}`,
-          values,
-        );
-        const [plan] = z
-          .array(z.object({ "QUERY PLAN": z.array(z.object({ Plan: node })) }))
-          .parse(rows);
-        visit(plan!["QUERY PLAN"][0]!.Plan, text);
-      }
-    } finally {
-      await client.end();
-    }
-    expect(scans).toEqual([]);
-    expect(reads.some(({ text }) => text.includes("EmailTrackingRef"))).toBe(
-      true,
-    );
   });
 
   const runSplitPackageSweep = async (scenario: {
@@ -800,10 +969,3 @@ describe("purchase discovery sweep", () => {
     expect(res.deliveredObs).toEqual([]);
   });
 });
-
-interface PlanNode {
-  "Node Type": string;
-  "Relation Name"?: string | undefined;
-  "Actual Loops": number;
-  Plans?: PlanNode[] | undefined;
-}

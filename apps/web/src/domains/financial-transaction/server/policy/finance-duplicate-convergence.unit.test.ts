@@ -852,6 +852,37 @@ describe("matchRefundToPurchase", () => {
     ).toBeNull();
   });
 
+  it.each([
+    ["2024-05-29", "2024-02-28", false],
+    ["2024-05-29", "2024-02-29", true],
+    ["2024-05-29", "2024-06-01", true],
+    ["2024-05-29", "2024-06-02", false],
+    // Date.UTC interprets a year from 0 to 99 as 1900 to 1999.
+    ["0100-01-01", "0099-12-31", false],
+    ["1999-12-31", "0099-12-31", true],
+    ["9999-12-31", "10000-01-03", true],
+  ] as const)(
+    "checks a refund on %s against a charge on %s (eligible %s)",
+    (refundDate, chargeDate, matches) => {
+      const candidate = paidPurchase("BOUNDARY", { chargeDates: [chargeDate] });
+      expect(
+        matchRefundToPurchase(
+          {
+            amountMinor: -6_000n,
+            date: refundDate,
+            merchant: "Harbor Outfitters",
+            rawDescription: null,
+          },
+          [candidate],
+        ),
+      ).toEqual(
+        matches
+          ? { purchaseId: "BOUNDARY", purchaseShortcode: "PUR-BOUNDARY" }
+          : null,
+      );
+    },
+  );
+
   it("links a unique partial return and refuses ambiguous or over-capacity matches", () => {
     const only = paidPurchase("ONLY", {
       chargeAmountMinor: 40_000n,

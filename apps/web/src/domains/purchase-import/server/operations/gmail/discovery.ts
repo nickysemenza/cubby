@@ -1292,41 +1292,46 @@ export async function saveMailDiscoveryBatch(
       });
     if (!(await discoveryStillClaimed(db, params))) return { kind: "stopped" };
     // Reused classifications still need import admission when automatic
-    // import was previously off. Limit the replay to this selected Gmail page.
-    const pageImportMailIds =
-      claimed.input.controlled && messageIds.length
-        ? [
-            ...new Set([
-              ...ingested.orderMailIds,
-              ...(
-                await getDb(db)
-                  .select({ id: emailTable.orderMailId })
-                  .from(emailTable)
-                  .where(
-                    and(
-                      eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
-                      eq(emailTable.mailboxId, claimed.input.mailboxId),
-                      inArray(emailTable.messageId, messageIds),
-                      eq(emailTable.classification, "related"),
-                      inArray(
-                        emailTable.status,
-                        CONTROLLED_MAIL_SOURCE_STATUSES,
+    // import was previously off. Replay only this page's unchanged sources.
+    const controlledReplayIds = claimed.input.controlled
+      ? messageIds.filter(
+          (id) =>
+            !ingested.declined.some(
+              ({ messageId, reason }) =>
+                messageId === id && reason === "changed",
+            ),
+        )
+      : [];
+    const pageImportMailIds = controlledReplayIds.length
+      ? [
+          ...new Set([
+            ...ingested.orderMailIds,
+            ...(
+              await getDb(db)
+                .select({ id: emailTable.orderMailId })
+                .from(emailTable)
+                .where(
+                  and(
+                    eq(emailTable.ledgerPartyId, claimed.ledgerPartyId),
+                    eq(emailTable.mailboxId, claimed.input.mailboxId),
+                    inArray(emailTable.messageId, controlledReplayIds),
+                    eq(emailTable.classification, "related"),
+                    inArray(emailTable.status, CONTROLLED_MAIL_SOURCE_STATUSES),
+                    isNotNull(emailTable.orderMailId),
+                    or(
+                      isNull(emailTable.classificationVersion),
+                      ne(
+                        emailTable.classificationVersion,
+                        HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
                       ),
-                      isNotNull(emailTable.orderMailId),
-                      or(
-                        isNull(emailTable.classificationVersion),
-                        ne(
-                          emailTable.classificationVersion,
-                          HISTORICAL_MAIL_SOURCE_IDENTITY_VERSION,
-                        ),
-                      ),
-                      notDeleted(emailTable),
                     ),
-                  )
-              ).flatMap((row) => (row.id ? [row.id] : [])),
-            ]),
-          ]
-        : ingested.orderMailIds;
+                    notDeleted(emailTable),
+                  ),
+                )
+            ).flatMap((row) => (row.id ? [row.id] : [])),
+          ]),
+        ]
+      : ingested.orderMailIds;
     const retained = [
       ...new Set([...(page.retainedOrderMailIds ?? []), ...pageImportMailIds]),
     ];

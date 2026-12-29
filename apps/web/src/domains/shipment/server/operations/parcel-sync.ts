@@ -18,6 +18,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { unsupportedParcelCarrierReason } from "~/domains/shipment/server/repo/parcel-carrier-map";
+import { recordRepeatedParcelDeliveries } from "~/domains/shipment/server/repo/parcel-repeats";
 import {
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
@@ -96,6 +97,8 @@ export type ParcelSyncPorts = {
   fetch?: typeof fetch;
   telemetry?: ParcelFetchTelemetry;
   now?: () => Date;
+  /** Records the deliveries that repeat retained evidence; the rest take the full write. */
+  recordRepeats?: typeof recordRepeatedParcelDeliveries;
 };
 
 export type ParcelSyncSummary = Omit<ParcelSyncSummaryOut, "ledgerPartyId"> & {
@@ -111,6 +114,7 @@ type ConnectedAccount = {
   /** The connection this sync runs under; a newer key or disconnect stales it. */
   generation: number;
   provider: TrackingProvider;
+  recordRepeats: typeof recordRepeatedParcelDeliveries;
 };
 
 function defaultAccount(ledgerPartyId: string): ParcelSyncAccount | null {
@@ -203,6 +207,7 @@ async function discoverAccounts(
       meta,
       generation,
       provider: new ParcelTrackingProvider(client),
+      recordRepeats: ports.recordRepeats ?? recordRepeatedParcelDeliveries,
     });
   }
   try {
@@ -380,8 +385,14 @@ async function pullAccount(
     count >= PARCEL_CAP_WARNING_AT || connected.meta.capReachedAtMs != null;
   const today = householdLocalDate(now);
   const externalAccountKey = `parcel:${connected.ledgerPartyId}`;
-  const errors: string[] = [];
-  for (const raw of pulled.deliveries) {
+  const errors = new Map<number, string>();
+  const noteError = (index: number, error: unknown) =>
+    errors.set(index, getErrorMessage(error).slice(0, 200));
+  const deliveries = new Map<
+    NormalizedParcelDelivery,
+    { raw: ParcelDelivery; index: number }
+  >();
+  for (const [index, raw] of pulled.deliveries.entries()) {
     try {
       // Normalizing sits inside the boundary: one malformed delivery never stops the rest.
       const delivery = normalizeParcelDelivery(raw, {
@@ -394,25 +405,46 @@ async function pullAccount(
           (delivery.expectedDay !== null && delivery.expectedDay <= today))
       )
         summary.burst = true;
-      const outcome = await syncDelivery(db, connected, delivery, now);
-      if (outcome === "standalone") summary.standaloneShipments++;
-      else if (outcome === "updated") summary.updatedShipments++;
-      else if (outcome === "unmatched" && delivery.emptyDeliveredWarning)
-        summary.warnings.push(
-          `Parcel marks ${describeDelivery(raw)} completed with no scans, and no Shipment carries it.`,
-        );
+      deliveries.set(delivery, { raw, index });
     } catch (error) {
       // SILENT: one unreadable delivery is reported on the receipt; the rest still sync.
-      errors.push(getErrorMessage(error).slice(0, 200));
+      noteError(index, error);
     }
   }
+  await connected.recordRepeats(
+    db,
+    {
+      ledgerPartyId: connected.ledgerPartyId,
+      connectionGeneration: connected.generation,
+      at: now,
+    },
+    [...deliveries.keys()],
+    async (delivery) => {
+      const { raw, index } = deliveries.get(delivery)!;
+      try {
+        const outcome = await syncDelivery(db, connected, delivery, now);
+        if (outcome === "standalone") summary.standaloneShipments++;
+        else if (outcome === "updated") summary.updatedShipments++;
+        else if (outcome === "unmatched" && delivery.emptyDeliveredWarning)
+          summary.warnings.push(
+            `Parcel marks ${raw.carrier_code} …${delivery.providerTrackingNumber.slice(-4)} completed with no scans, and no Shipment carries it.`,
+          );
+      } catch (error) {
+        // SILENT: one failed delivery is reported on the receipt; the rest still sync.
+        noteError(index, error);
+      }
+    },
+  );
   if (pulled.malformed)
     addError(
       summary,
       `Parcel listed ${pulled.malformed} unreadable deliveries.`,
     );
-  if (errors.length)
-    addError(summary, `${errors.length} deliveries failed: ${errors[0]}`);
+  if (errors.size)
+    addError(
+      summary,
+      `${errors.size} deliveries failed: ${errors.get(Math.min(...errors.keys()))}`,
+    );
   const reconciled = await reconcileUncertainRegistrations(db, {
     provider: "parcel",
     ledgerPartyId: connected.ledgerPartyId,
@@ -435,11 +467,6 @@ async function pullAccount(
     });
   }
   return true;
-}
-
-/** A delivery named for a receipt: carrier and the last four of its reference. */
-function describeDelivery(raw: ParcelDelivery) {
-  return `${raw.carrier_code} …${raw.tracking_number.trim().slice(-4)}`;
 }
 
 /** Why auto-registration may not add to this account now, or null when it may. */
