@@ -54,14 +54,12 @@ const chapterCopy: Record<
     source: "Open Health",
   },
   spending: {
-    description:
-      "Visible household vendor expenses and booked credits. Totals use the expense ledger once.",
+    description: "Household expenses you can view, with credits subtracted.",
     empty: "Check Spending for dated, priced expenses you can view.",
     source: "Open Spending",
   },
   purchases: {
-    description:
-      "Orders and dated purchase activity evidenced by records in your scope.",
+    description: "Your orders, repeat purchases, returns, refunds and resales.",
     empty:
       "Check that your orders in Purchases have the right date and purchaser.",
     source: "Open Purchases",
@@ -82,11 +80,11 @@ const chapterCopy: Record<
     description:
       "Recorded project dates, completed tasks and visible expenses attributed to projects.",
     empty:
-      "Record project dates, complete a project task or link a booked expense to a project.",
+      "Record project dates, complete a project task or link an expense to a project.",
     source: "Open Projects",
   },
   travel: {
-    description: "Places and cities evidenced by dated outings you attended.",
+    description: "Places you visited on recorded outings.",
     empty:
       "Record an outing you attended and link its venue to include the visit.",
     source: "Open Outings",
