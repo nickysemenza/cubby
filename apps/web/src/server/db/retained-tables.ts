@@ -207,6 +207,7 @@ export {
   inventoryTagTask,
 } from "./tables/inventory-shelf-care";
 export { inventoryShelfWriteReceipt } from "./tables/inventory-shelf-write";
+export { productFit, productUse } from "./tables/wardrobe";
 
 /**
  * Materialized UPC-provider answers, keyed by the stable barcode rather than a

@@ -1,6 +1,7 @@
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyKit
+import CubbyRecordLists
 import CubbyRecords
 import SwiftUI
 
@@ -92,6 +93,10 @@ struct RootView: View {
                     if id != nil { openSettings() }
                 }
             #else
+                .fullScreenCover(item: wardrobeSession) { session in
+                    WardrobePresentation()
+                    .id(session.id)
+                }
                 .sheet(item: browserCompanionRequest) { request in
                     BrowserCompanionSettingsSheet(request: request)
                     .nativeSheet(.editor)
@@ -131,6 +136,12 @@ struct RootView: View {
     }
 
     #if os(iOS)
+        private var wardrobeSession: Binding<WardrobeSession?> {
+            Binding(
+                get: { model.navigator.wardrobeSession },
+                set: { model.navigator.wardrobeSession = $0 })
+        }
+
         /// Belt-and-suspenders for `AppDelegate`'s cold-launch Quick Action handling: in the
         /// ordinary case `AppModel.active` already exists by `willConnectTo` and the link is
         /// applied there directly, so this finds nothing. It only matters if that invariant is
@@ -143,3 +154,34 @@ struct RootView: View {
         }
     #endif
 }
+
+#if os(iOS)
+    private struct WardrobePresentation: View {
+        @Environment(AppModel.self) private var model
+        @State private var showingCamera = false
+
+        var body: some View {
+            WardrobeClosetView(
+                onReturn: { model.navigator.wardrobeSession = nil },
+                onCapture: { showingCamera = true }
+            )
+            .fullScreenCover(isPresented: $showingCamera) {
+                NavigationStack {
+                    CameraView(wardrobeCapture: true)
+                        .navigationBarTitleDisplayMode(.inline)
+                        .navigationDestination(for: Route.self) { route in
+                            RouteDestinationView(route: route, stack: .local)
+                        }
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) {
+                                Button("Close", systemImage: CubbyIcon.close.systemName) {
+                                    showingCamera = false
+                                }
+                                .accessibilityIdentifier("capture.close")
+                            }
+                        }
+                }
+            }
+        }
+    }
+#endif

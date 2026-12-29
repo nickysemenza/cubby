@@ -36,6 +36,7 @@ export const workRecordOwners = {
   run: { source: workRunReviewOwners },
   vendorAccount: { source: () => sql`ARRAY["VendorAccount"."ledgerPartyId"]` },
   email: { source: () => sql`ARRAY["Email"."ledgerPartyId"]` },
+  inventorySet: { source: () => sql`ARRAY["InventorySet"."authorMemberId"]` },
 } satisfies Partial<
   Record<
     ShortcodeEntity,

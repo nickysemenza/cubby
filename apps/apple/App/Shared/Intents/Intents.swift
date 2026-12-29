@@ -250,6 +250,22 @@ struct CookRecipeIntent: AppIntent {
     }
 }
 
+#if os(iOS)
+    struct OpenWardrobeIntent: AppIntent {
+        static let title: LocalizedStringResource = "Open Wardrobe"
+        static let description = IntentDescription("Opens your closet in Cubby.")
+        static let supportedModes: IntentModes = .foreground(.immediate)
+
+        func perform() async throws -> some IntentResult {
+            try await MainActor.run {
+                guard let model = AppModel.active else { throw IntentContext.Failure.signedOut }
+                model.navigator.open(.wardrobe)
+            }
+            return .result()
+        }
+    }
+#endif
+
 nonisolated struct CubbyShortcuts: AppShortcutsProvider {
     static let shortcutTileColor: ShortcutTileColor = .navy
 
@@ -327,6 +343,14 @@ nonisolated struct CubbyShortcuts: AppShortcutsProvider {
             shortTitle: "Cook",
             systemImageName: "frying.pan"
         )
+        #if os(iOS)
+            AppShortcut(
+                intent: OpenWardrobeIntent(),
+                phrases: ["Open my wardrobe in \(.applicationName)"],
+                shortTitle: "Wardrobe",
+                systemImageName: "tshirt.fill"
+            )
+        #endif
     }
 }
 

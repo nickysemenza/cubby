@@ -93,7 +93,7 @@ export function piCallTarget(
     complete: (context, options) =>
       tracePiCompletion(
         {
-          exporter: getOtlpExporter(),
+          exporter: call.privatePayload ? undefined : getOtlpExporter(),
           agentName: call.metadata.feature,
           agentId: call.metadata.operation,
           model: resolved,
@@ -107,7 +107,13 @@ export function piCallTarget(
           },
         },
         async () => {
-          const message = await models.complete(resolved, context, options);
+          const message = await models.complete(
+            resolved,
+            context,
+            call.privatePayload
+              ? { ...options, cacheRetention: "none" }
+              : options,
+          );
           // The provider SDK replaces fetch refusals with "Connection error".
           // Preserve the final admission/provider cause after its retries finish.
           if (

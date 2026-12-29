@@ -19,11 +19,14 @@ export { entitySchema, type Entity } from "./entity-core";
 type EntityImageValue = Uppercase<(typeof imageEntities)[number]>;
 const isEntityImageValue = (value: string): value is EntityImageValue =>
   imageEntities.some((entity) => entity.toUpperCase() === value);
-const entityImageValues = nonEmptyTuple<EntityImageValue>(
-  imageEntities
+const entityImageValues = nonEmptyTuple<EntityImageValue | "INVENTORYSET">([
+  ...imageEntities
     .map((entity) => entity.toUpperCase())
     .filter(isEntityImageValue),
-);
+  // The native presign route accepts look inspiration uploads for their
+  // dedicated save transaction. InventorySet has no generic image storage.
+  "INVENTORYSET",
+]);
 export const entityImage = z.enum(entityImageValues);
 export type EntityImage = z.infer<typeof entityImage>;
 

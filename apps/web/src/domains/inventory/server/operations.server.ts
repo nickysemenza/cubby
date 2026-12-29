@@ -520,7 +520,47 @@ export async function receiveExpenseInventoryWorkflow(
   });
 }
 
+import {
+  previewWardrobeStyle,
+  styleWardrobe,
+} from "./operations/wardrobe-style";
+import {
+  readWardrobeFitComparison,
+  readWardrobeFits,
+  readWardrobeInsights,
+  readWardrobeLooks,
+} from "./repo/wardrobe-read";
+import {
+  deleteWardrobeLook,
+  logWardrobeProductUse,
+  saveWardrobeLook,
+  setWardrobeProductFit,
+  undoWardrobe,
+} from "./repo/wardrobe-write";
+
 export const inventoryHandlers = implementOperationDomain(inventoryContract, {
+  wardrobeFits: (context, input) =>
+    readWardrobeFits(context.db, context.actorContext, input),
+  setProductFit: (context, input) =>
+    setWardrobeProductFit(context.db, context.actorContext, input),
+  wardrobeFitComparison: (context, input) =>
+    readWardrobeFitComparison(context.db, context.actorContext, input),
+  logProductUse: (context, input) =>
+    logWardrobeProductUse(context.db, context.actorContext, input),
+  undoWardrobe: (context, input) =>
+    undoWardrobe(context.db, context.actorContext, input),
+  wardrobeLooks: (context, input) =>
+    readWardrobeLooks(context.db, context.actorContext, input),
+  saveWardrobeLook: (context, input) =>
+    saveWardrobeLook(context.db, context.actorContext, input),
+  deleteWardrobeLook: (context, input) =>
+    deleteWardrobeLook(context.db, context.actorContext, input),
+  wardrobeInsights: (context, input) =>
+    readWardrobeInsights(context.db, context.actorContext, input),
+  wardrobeStylePreview: (context, input) =>
+    previewWardrobeStyle(context.db, context.actorContext, input),
+  styleWardrobe: (context, input) =>
+    styleWardrobe(context.db, context.actorContext, input),
   inventoryShelf: (context, input) =>
     readInventoryShelf(context.db, context.actorContext, input),
   editInventoryShelf: (context, input) =>

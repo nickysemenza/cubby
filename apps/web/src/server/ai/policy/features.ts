@@ -55,6 +55,10 @@ import {
   type TrackingPageExtraction,
 } from "@cubby/schemas/shipment-evidence";
 import { CHAT_CLASSIFIER_MODEL } from "@cubby/schemas/values/ai/models";
+import {
+  wardrobeStyleProviderOut,
+  type WardrobeStyleProviderOut,
+} from "@cubby/schemas/wardrobe";
 import { z } from "zod";
 
 import {
@@ -159,6 +163,7 @@ import {
   buildLocationDescriptionRequest,
   descriptionRequest,
 } from "./prompts/vision";
+import { buildWardrobeStylingRequest } from "./prompts/wardrobe-styling";
 
 export type {
   AiChatFeature,
@@ -668,6 +673,19 @@ export const MEAL_FOOD_ESTIMATE_FEATURE = defineFeature({
   promptVersion: "2026-12-14.1",
   schema: mealFoodEstimateModelOutputSchema,
 }) satisfies AiStructuredFeature<MealFoodEstimateModelOutput>;
+
+export const WARDROBE_STYLING_FEATURE = defineFeature({
+  request: buildWardrobeStylingRequest,
+  feature: "wardrobe-styling",
+  tier: "fast",
+  maxTokens: 1_200,
+  effort: "low",
+  cache: false,
+  collectPayload: false,
+  privatePayload: true,
+  promptVersion: "2026-12-29.1",
+  schema: wardrobeStyleProviderOut,
+}) satisfies AiStructuredFeature<WardrobeStyleProviderOut>;
 
 export const LOCATION_INVENTORY_DETECTION_FEATURE = defineFeature({
   request: buildInventoryDetectionRequest,

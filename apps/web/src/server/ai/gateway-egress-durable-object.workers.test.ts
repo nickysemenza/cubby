@@ -218,6 +218,29 @@ describe("Claude credit refusal", () => {
     },
   );
 
+  it("retains only a generic funding refusal for a private request", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const now = Date.parse("2099-10-01T02:00:00Z");
+    await stub.noteFundingResponse(
+      "openaiCredit",
+      400,
+      JSON.stringify({
+        error: {
+          code: "credit_balance_exhausted",
+          message: "Synthetic private request",
+        },
+      }),
+      now,
+      undefined,
+      true,
+    );
+
+    expect((await stub.fundingRefusals(now)).openaiCredit).toEqual({
+      until: aiBudgetWindow(new Date(now)).end.getTime(),
+      reason: "Provider credit is unavailable.",
+    });
+  });
+
   it("never records a non-funding failure", async () => {
     const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
     const now = Date.now();

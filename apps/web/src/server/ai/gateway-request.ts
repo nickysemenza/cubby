@@ -100,6 +100,8 @@ export interface GatewayControls {
   cacheTtl?: number;
   requestTimeoutMs?: number;
   collectPayload?: boolean;
+  /** Keep provider refusal bodies out of the shared egress ledger. */
+  privatePayload?: boolean;
 }
 
 /** {@link GatewayControls} scoped to one gateway, as `AI.run` takes them. */
