@@ -27,6 +27,7 @@ import {
 import { decision } from "~/server/db/tables/field-provenance";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
+import { prepareRows } from "./source-intake-stages";
 import {
   recordSourceTransactionRecords,
   updateSourceTransactionRecords,
@@ -426,13 +427,18 @@ describe("statement revisions", () => {
     });
     const untouched: Record<string, RowOverrides> = {
       "other-transaction": {
-        providerData: payload({ id: "unrelated", cleansed_description: "X" }),
+        providerData: payload({
+          id: "unrelated",
+          cleansed_description: "X",
+          original_description: "UNRELATED ORIGINAL",
+        }),
       },
       "other-account": {
         providerData: payload({
           id: "other-account",
           account_id: "unrelated",
           cleansed_description: "X",
+          originalStatement: "UNRELATED ORIGINAL",
         }),
       },
       "blank-payload": {
@@ -454,6 +460,21 @@ describe("statement revisions", () => {
       );
       expect((await observations(id))[0]?.rawDescription).toBe(kept);
     }
+    await record(
+      collection("blank-mismatched-original", [
+        row({
+          providerTransactionId: "blank-mismatched-original",
+          rawDescription: "",
+          providerData: payload({
+            id: "unrelated",
+            original_description: "UNRELATED ORIGINAL",
+          }),
+        }),
+      ]),
+    );
+    expect(await head("blank-mismatched-original")).toMatchObject({
+      rawDescription: "",
+    });
     // A CSV row has no provider ID, so its own description stands.
     await record(
       collection("csv", [
@@ -480,6 +501,110 @@ describe("statement revisions", () => {
         )
       ).conflicts,
     ).toMatchObject([{ reason: "revision_order_unknown", status: "new" }]);
+  });
+
+  it("keeps a verified original authorization hold out of the ledger, including retained cleansed text", async () => {
+    const { party, account } = await seedAccount();
+    const hold = "UBER * PENDING";
+    const providerData = (id: string, original: Record<string, string>) => ({
+      transaction: {
+        id,
+        account_id: ACCOUNT,
+        cleansed_description: "Uber",
+        ...original,
+      },
+    });
+    const postedWork = async (id: string) => {
+      const event = await owner(id);
+      return (
+        await readRecordWorkQueue(ctx.db, {
+          id: event.shortcode,
+          memberOnly: true,
+          memberPartyId: party.id,
+        })
+      ).items.filter((item) => item.key.startsWith("statement-posted:"));
+    };
+    const assertNotBooked = async (id: string) => {
+      const event = await owner(id);
+      expect(event.acceptedTransactionId).toBeNull();
+      expect(event.accountId).toBe(account.id);
+      await expect(
+        reconcileBankTransaction(ctx.db, event.currentObservationId!, {
+          actor: ctx.actor,
+        }),
+      ).resolves.toEqual({ kind: "skipped", reason: "authorization_hold" });
+      expect(await owner(id)).toEqual(event);
+      expect(await postedWork(id)).toEqual([]);
+    };
+    for (const [id, rawDescription, originalField] of [
+      ["blank-hold", "", "original_description"],
+      ["populated-hold", "Uber", "originalStatement"],
+      ["caller-hold", hold, null],
+    ] as const) {
+      await record(
+        collection(
+          id,
+          [
+            row({
+              providerTransactionId: id,
+              rawDescription,
+              providerData: providerData(
+                id,
+                originalField ? { [originalField]: hold } : {},
+              ),
+            }),
+          ],
+          at(1),
+        ),
+      );
+      expect(await head(id)).toMatchObject({ rawDescription: hold });
+      await assertNotBooked(id);
+    }
+
+    const retainedId = "retained-cleansed-hold";
+    const retained = await retainAsSubmitted(retainedId, "Uber", {
+      providerData: providerData(retainedId, { original_description: hold }),
+    });
+    expect(await record(retained.input)).toMatchObject({
+      inserted: 0,
+      unchanged: 1,
+      alreadyInThisBatch: 1,
+      conflicts: [],
+    });
+    expect(await owner(retainedId)).toEqual(retained.stored);
+    await assertNotBooked(retainedId);
+
+    const postedId = "posted-with-unrelated-original";
+    await record(
+      collection(postedId, [
+        row({
+          providerTransactionId: postedId,
+          rawDescription: "Uber",
+          providerData: providerData(postedId, {}),
+        }),
+      ]),
+    );
+    const posted = await owner(postedId);
+    await historicalEvidenceFixture(ctx.db, (historical) =>
+      historical.execute(sql`UPDATE "SourceTransactionRecord"
+        SET "providerData"=${JSON.stringify(providerData("unrelated", { original_description: hold }))}::jsonb
+        WHERE id=${posted.currentObservationId}`),
+    );
+    expect(await postedWork(postedId)).toHaveLength(1);
+
+    const unprovenCharge = await record(
+      collection("caller-hold-undated-charge", [
+        row({
+          providerTransactionId: "caller-hold",
+          rawDescription: "Uber",
+          providerData: providerData("caller-hold", {}),
+        }),
+      ]),
+    );
+    expect(unprovenCharge).toMatchObject({
+      inserted: 1,
+      conflicts: [{ reason: "revision_order_unknown" }],
+    });
   });
 
   it("replays collections retained under the caller's own description", async () => {
@@ -522,7 +647,10 @@ describe("statement revisions", () => {
       await record(collection(`${id}-revised`, [revised], at(2)));
       const versions = await observations(id);
       await choose(
-        versions.find((entry) => entry.rawDescription === description)!,
+        versions.find(
+          (entry) =>
+            entry.amount === 40 && entry.rawDescription === description,
+        )!,
         versions.find((entry) => entry.amount === 41)!,
       );
       const chosen = await owner(id);
@@ -532,12 +660,149 @@ describe("statement revisions", () => {
       ).toEqual([]);
       expect(await owner(id)).toEqual(chosen);
     }
-    // A later collection reads the payload and settles the wording.
+    // A display description leaves the original blank until the payload supplies it.
     const settles = await retainAsSubmitted("legacy-settles", "");
-    await record(collection("legacy-settled", settles.input.rows, at(2)));
+    await record(collection("legacy-display-only", settles.input.rows, at(2)));
+    expect(await head("legacy-settles")).toMatchObject({
+      rawDescription: "",
+      reviewState: "ready",
+    });
+    await record(
+      collection(
+        "legacy-settled",
+        [
+          {
+            ...settles.sent,
+            providerData: {
+              transaction: {
+                id: "legacy-settles",
+                account_id: ACCOUNT,
+                cleansed_description: "Cafe",
+                original_description: "SYNTHETIC CAFE",
+              },
+            },
+          },
+        ],
+        at(3),
+      ),
+    );
     expect(await head("legacy-settles")).toMatchObject({
       rawDescription: "SYNTHETIC CAFE",
       reviewState: "ready",
+    });
+  });
+
+  it("retains a later settlement when the old hold has the same stored description and facts", async () => {
+    await seedAccount();
+    const id = "legacy-hold-settlement";
+    const payload = (original: string) => ({
+      transaction: {
+        id,
+        account_id: ACCOUNT,
+        cleansed_description: "Uber",
+        original_description: original,
+      },
+    });
+    const hold = await retainAsSubmitted(id, "Uber", {
+      providerData: payload("UBER * PENDING"),
+    });
+    const settlement = collection(
+      "later-settlement",
+      [{ ...hold.sent, providerData: payload("Uber") }],
+      at(2),
+    );
+    const [prepared] = await prepareRows(settlement);
+    await historicalEvidenceFixture(ctx.db, (historical) =>
+      historical.execute(sql`UPDATE "FinancialEvidenceAlias" SET value=${prepared!.externalId}
+        WHERE "observationId"=${hold.stored.id} AND kind='externalId'`),
+    );
+    const first = await record(settlement);
+    expect(first).toMatchObject({ inserted: 1, revised: 1, conflicts: [] });
+    const settled = await owner(id);
+    expect(settled.currentObservationId).not.toBe(
+      hold.stored.currentObservationId,
+    );
+    expect(await head(id)).toMatchObject({
+      rawDescription: "Uber",
+      reviewState: "ready",
+    });
+    expect(
+      new Set((await observations(id)).map((entry) => entry.externalId)).size,
+    ).toBe(2);
+    expect(await record(settlement)).toMatchObject({
+      inserted: 0,
+      alreadyInThisBatch: 1,
+      conflicts: [],
+    });
+    expect(
+      await record(
+        collection("overlapping-settlement", settlement.rows, at(3)),
+      ),
+    ).toMatchObject({
+      inserted: 0,
+      alreadyInAnotherBatch: 1,
+      conflicts: [],
+    });
+    expect(await observations(id)).toHaveLength(2);
+    expect(await owner(id)).toMatchObject({
+      currentObservationId: settled.currentObservationId,
+    });
+    expect(await record(hold.input)).toMatchObject({
+      inserted: 0,
+      alreadyInThisBatch: 1,
+      conflicts: [],
+    });
+    expect(await owner(id)).toMatchObject({
+      currentObservationId: settled.currentObservationId,
+    });
+    await expect(
+      reconcileBankTransaction(ctx.db, settled.currentObservationId!, {
+        actor: ctx.actor,
+      }),
+    ).resolves.toMatchObject({ kind: "created" });
+  });
+
+  it("holds an existing charge when a retained collection replays with contrary authorization evidence", async () => {
+    await seedAccount();
+    const id = "contrary-replayed-hold";
+    const input = collection(
+      id,
+      [row({ providerTransactionId: id, cleansed: "Uber" })],
+      at(1),
+    );
+    const initial = await record(input);
+    const original = await owner(id);
+    const incoming = {
+      ...input,
+      rows: [{ ...input.rows[0]!, rawDescription: "UBER * PENDING" }],
+    };
+    const held = await record(incoming);
+    expect(held).toMatchObject({
+      batchId: initial.batchId,
+      inserted: 0,
+      rowCountStored: 1,
+      conflicts: [{ reason: "revision_order_unknown", status: "new" }],
+    });
+    expect(await owner(id)).toMatchObject({
+      factFingerprint: original.factFingerprint,
+      rawDescription: "Uber",
+      acceptedTransactionId: null,
+      reviewState: "revision_order_unknown",
+    });
+    expect(
+      await reconcileBankTransaction(ctx.db, original.id, { actor: ctx.actor }),
+    ).toEqual({
+      kind: "skipped",
+      reason: "not_current",
+    });
+    expect(await record(incoming)).toMatchObject({
+      inserted: 0,
+      conflicts: [{ reason: "revision_order_unknown", status: "existing" }],
+    });
+    expect(await record(input)).toMatchObject({
+      inserted: 0,
+      alreadyInThisBatch: 1,
+      conflicts: [{ reason: "revision_order_unknown", status: "existing" }],
     });
   });
 
@@ -972,7 +1237,8 @@ describe("statement revisions", () => {
         transaction: {
           id: "legacy-blank",
           account_id: "unmapped",
-          cleansed_description: "TRANSFER TO CHECKING",
+          cleansed_description: "Checking transfer",
+          original_description: "TRANSFER TO CHECKING",
         },
       },
     });

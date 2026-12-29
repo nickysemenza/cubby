@@ -55,25 +55,34 @@ const rawDescriptionPayload = z.object({
 });
 
 type RawDescriptionEvidence = {
+  source?: string | null;
+  providerTransactionId?: string | null;
+  providerAccountId?: string | null;
   rawDescription: string | null | undefined;
   merchant?: string | null;
   providerData?: unknown;
 };
 
+const originalPayloadDescription = (
+  payload: z.infer<typeof rawDescriptionPayload> | undefined,
+): string | null =>
+  nonEmptyText(payload?.original_description) ??
+  nonEmptyText(payload?.transaction?.original_description) ??
+  nonEmptyText(payload?.originalStatement) ??
+  nonEmptyText(payload?.transaction?.originalStatement);
+
 /** Keep the bank's descriptor separate from a display merchant. */
-export function resolveRawDescription({
-  rawDescription,
-  providerData,
-}: RawDescriptionEvidence): string {
+export function resolveRawDescription(row: RawDescriptionEvidence): string {
+  const { source, rawDescription, providerData } = row;
+  if (source === "monarch") {
+    return (
+      monarchPayloadDescriptions(source, row)?.original ??
+      (nonEmptyText(rawDescription) ? rawDescription! : "")
+    );
+  }
   if (nonEmptyText(rawDescription)) return rawDescription!;
   const { data: payload } = rawDescriptionPayload.safeParse(providerData);
-  return (
-    nonEmptyText(payload?.original_description) ??
-    nonEmptyText(payload?.transaction?.original_description) ??
-    nonEmptyText(payload?.originalStatement) ??
-    nonEmptyText(payload?.transaction?.originalStatement) ??
-    ""
-  );
+  return originalPayloadDescription(payload) ?? "";
 }
 
 /** The pre-normalization compatibility value used only to replay immutable batches. */
@@ -116,18 +125,17 @@ export function legacyRawDescription({
  * the caller's copy of it. Null unless the payload is the very transaction the
  * row names, on an account that does not contradict it.
  */
-export function monarchPayloadDescription(
+export function monarchPayloadDescriptions(
   source: string,
-  row: Pick<
-    RecordSourceTransactionRecordsInput["rows"][number],
-    "providerTransactionId" | "providerAccountId" | "providerData"
-  >,
-): string | null {
+  row: RawDescriptionEvidence,
+) {
   const id = row.providerTransactionId;
   if (source !== "monarch" || !id) return null;
   const payload = rawDescriptionPayload.safeParse(row.providerData);
   if (!payload.success || payload.data.transaction?.id !== id) return null;
-  const claims = providerIdentityClaims(row.providerData);
+  const claims = providerIdentityClaims(
+    z.json().safeParse(row.providerData).data,
+  );
   const accounts = new Set(claims.accounts);
   if (row.providerAccountId) accounts.add(row.providerAccountId);
   if (
@@ -136,7 +144,13 @@ export function monarchPayloadDescription(
     claims.providerIds.some((claimed) => claimed !== id)
   )
     return null;
-  return nonEmptyText(payload.data.transaction.cleansed_description);
+  const original = originalPayloadDescription(payload.data);
+  const cleansed = nonEmptyText(payload.data.transaction.cleansed_description);
+  const raw = nonEmptyText(row.rawDescription);
+  // Display cleanup cannot fill a blank original or hide a caller's hold.
+  const preferred =
+    original ?? (raw && !isAuthorizationHold(raw) ? cleansed : null);
+  return { original, cleansed, preferred };
 }
 
 /**
@@ -338,7 +352,10 @@ type ChosenRow = {
    */
   observation: Observation | undefined;
   member: Member | undefined;
+  conflictingReplay?: boolean;
 };
+
+type ReplayRow = PreparedRow & { submittedHold: boolean };
 
 /**
  * Whether a collection member was retained from exactly this submission. The
@@ -354,12 +371,29 @@ const memberRepeats = (
     : membership.requestFingerprint === facts.requestFingerprint;
 
 /** A collection retained before intake took the payload's description replays under its own facts. */
-function retainedSubmission(row: PreparedRow, members: Member[]): PreparedRow {
+function retainedSubmission(
+  source: string,
+  row: PreparedRow,
+  members: Member[],
+): ReplayRow {
   const retains = (facts: FrozenFacts) =>
     members.some((member) => memberRepeats(member, facts));
   const submitted = retains(row) ? undefined : row.submitted.find(retains);
-  return submitted ? { ...row, ...submitted } : row;
+  return {
+    ...row,
+    ...submitted,
+    submittedHold: isAuthorizationHold(
+      resolveRawDescription({ ...row.row, source }),
+    ),
+  };
 }
+
+const conflictsWithRetainedHold = (
+  incoming: ReplayRow,
+  observation: Observation,
+) =>
+  incoming.submittedHold !==
+  isAuthorizationHold(resolveRawDescription(observation));
 
 const reexportedPosition = (
   identity: PreparedRow["identity"],
@@ -367,7 +401,7 @@ const reexportedPosition = (
 ) => identity?.kind === "positioned" && identity.scope !== owner.identityScope;
 
 function chooseRows(
-  prepared: PreparedRow[],
+  prepared: ReplayRow[],
   { source, members, byKey, retained, existingBatch }: SourceIntakeLoaded,
 ): ChosenRow[] {
   const chosen = prepared.map((incoming): ChosenRow => {
@@ -403,6 +437,10 @@ function chooseRows(
         owner: undefined,
         observation: member.observation,
         member,
+        conflictingReplay: conflictsWithRetainedHold(
+          incoming,
+          member.observation,
+        ),
       };
     }
     const owner = byKey.get(incoming.key);
@@ -438,7 +476,16 @@ function chooseRows(
         "A retained collection observation is tombstoned; replay cannot replace it.",
       );
     if (member)
-      return { incoming, owner, observation: member.observation, member };
+      return {
+        incoming,
+        owner,
+        observation: member.observation,
+        member,
+        conflictingReplay: conflictsWithRetainedHold(
+          incoming,
+          member.observation,
+        ),
+      };
     if (owner?.supersededByEventId)
       constraintViolation(
         "New collection evidence cannot revive a replaced source occurrence.",
@@ -461,8 +508,8 @@ function chooseRows(
       owner.identityScope !== incoming.identity.scope;
     const observation = reexport
       ? undefined
-      : (versions.find(
-          (saved) => saved.factFingerprint === incoming.factFingerprint,
+      : (versions.find((saved) =>
+          matchesStoredFacts(source, saved, incoming),
         ) ??
         versions.find((saved) => restatesObservation(source, saved, incoming)));
     if (
@@ -552,17 +599,29 @@ type HeadState = Pick<
   | "version"
 > & { id: string };
 
-/**
- * Whether an incoming row says exactly what a stored observation says once the
- * stored row's description is also read from its payload. Observations retained
- * before intake did so keep the caller's text, and a different fingerprint.
- */
+/** Older frozen facts can have the same stored text and different bank originals. */
+const matchesStoredFacts = (
+  source: string,
+  saved: Observation,
+  incoming: PreparedRow,
+): boolean =>
+  saved.factFingerprint === incoming.factFingerprint &&
+  resolveRawDescription(saved) ===
+    resolveRawDescription({ ...incoming.row, source });
+
+/** Older rows can also express the same payload facts under a different fingerprint. */
 function restatesObservation(
   source: string,
   saved: Observation,
-  { row, factFingerprint }: PreparedRow,
+  incoming: PreparedRow,
 ): boolean {
-  if (saved.factFingerprint === factFingerprint) return true;
+  if (matchesStoredFacts(source, saved, incoming)) return true;
+  const { row } = incoming;
+  if (
+    isAuthorizationHold(resolveRawDescription(saved)) !==
+    isAuthorizationHold(resolveRawDescription({ ...row, source }))
+  )
+    return false;
   return (
     saved.providerTransactionId === (row.providerTransactionId ?? null) &&
     saved.providerAccountId === (row.providerAccountId ?? null) &&
@@ -573,10 +632,7 @@ function restatesObservation(
     saved.sourceCategory === row.sourceCategory &&
     saved.providerStatus === row.providerStatus &&
     saved.providerNotes === row.providerNotes &&
-    monarchPayloadDescription(source, {
-      ...saved,
-      providerData: z.json().parse(saved.providerData),
-    }) === row.rawDescription
+    monarchPayloadDescriptions(source, saved)?.preferred === row.rawDescription
   );
 }
 
@@ -591,6 +647,7 @@ type RevisionFacts = Pick<
   | "providerNotes"
 > & {
   amount: bigint;
+  providerTransactionId?: string | null;
   providerAccountId?: string | null;
   providerData?: unknown;
 };
@@ -658,8 +715,8 @@ function rewordsDescription(
       statementProviderAccountId(source, to.providerAccountId, to.providerData)
   )
     return false;
-  const before = resolveRawDescription(from);
-  const after = resolveRawDescription(to);
+  const before = resolveRawDescription({ ...from, source });
+  const after = resolveRawDescription({ ...to, source });
   if (isAuthorizationHold(before) || isAuthorizationHold(after)) return false;
   // A blank stored description already books under its payload's text.
   if (before === after) return true;
@@ -699,6 +756,32 @@ function planHeads(
     const stored =
       row.owner ??
       locked.find((owner) => owner.id === row.observation?.eventId);
+    if (row.conflictingReplay) {
+      // Hold a current occurrence without rewriting its retained observation or membership.
+      if (
+        !stored ||
+        (stored.reviewState === "ready" &&
+          stored.currentObservationId !== row.observation?.id)
+      )
+        constraintViolation(
+          "This retained collection now describes the observation differently as an authorization hold. Submit the new evidence in a separate collection.",
+        );
+      if (stored.reviewState === "ready") {
+        return {
+          row,
+          stored,
+          reviewState: "revision_order_unknown",
+          change: {
+            owner: { id: stored.id, shortcode: stored.shortcode },
+            head: null,
+            accountId: stored.accountId,
+            reviewState: "revision_order_unknown",
+            lastObservedAt: stored.lastObservedAt,
+            version: stored.version + 1,
+          },
+        };
+      }
+    }
     if (!ownerRef || row.member)
       return {
         row,
@@ -732,7 +815,7 @@ function planHeads(
     );
     const differentFacts =
       owner.currentObservationId !== null &&
-      current?.factFingerprint !== row.incoming.factFingerprint;
+      (!current || !matchesStoredFacts(source, current, row.incoming));
     // A collection that states no time proves no order against stored evidence.
     const observedLater =
       explicitlyObserved && observedAt > owner.lastObservedAt;
@@ -761,22 +844,24 @@ function planHeads(
       current !== undefined &&
       String(current.amount) ===
         String(moneyToMinor(-row.incoming.row.providerAmount));
+    const currentDescription = current ? resolveRawDescription(current) : "";
+    const incomingDescription = resolveRawDescription({
+      ...row.incoming.row,
+      source,
+    });
     const sameFinancialFacts =
       row.incoming.identity?.kind === "provider" &&
       current &&
       sameAmount &&
       current.statementDate === row.incoming.row.statementDate &&
       current.rawDescription === row.incoming.row.rawDescription &&
+      currentDescription === incomingDescription &&
       current.accountDescriptor === row.incoming.row.accountDescriptor &&
       (current.providerAccountId == null ||
         account == null ||
         current.providerAccountId === account);
-    const currentHold =
-      current !== undefined &&
-      isAuthorizationHold(resolveRawDescription(current));
-    const incomingHold = isAuthorizationHold(
-      resolveRawDescription(row.incoming.row),
-    );
+    const currentHold = isAuthorizationHold(currentDescription);
+    const incomingHold = isAuthorizationHold(incomingDescription);
     const stalePendingReplay =
       row.incoming.identity?.kind === "provider" &&
       !identityConflict &&
@@ -824,7 +909,8 @@ function planHeads(
     const keepsAccount = () =>
       accountWhileCurrent(owner.currentObservationId)?.id ===
       accountWhileCurrent(
-        row.observation?.factFingerprint === row.incoming.factFingerprint
+        row.observation &&
+          matchesStoredFacts(source, row.observation, row.incoming)
           ? row.observation.id
           : null,
       )?.id;
@@ -858,7 +944,7 @@ function planHeads(
       owner.withdrawnAt === null &&
       observedLater &&
       // Only a description this payload gives can replace a stored one.
-      monarchPayloadDescription(source, row.incoming.row) !== null;
+      Boolean(monarchPayloadDescriptions(source, row.incoming.row)?.preferred);
     // A row that lost its status never takes the head back from one that had it.
     const statusRegression =
       (current?.providerStatus === "posted" &&
@@ -903,7 +989,8 @@ function planHeads(
     // Joining an earlier reading would lose the one that must now be chosen.
     const stands =
       (reworded || disputed) &&
-      row.observation?.factFingerprint !== row.incoming.factFingerprint
+      (!row.observation ||
+        !matchesStoredFacts(source, row.observation, row.incoming))
         ? { ...row, observation: undefined }
         : row;
     const observation = observationRefOf(stands);
@@ -1115,7 +1202,7 @@ export function planSourceIntake(
 ): SourceIntakePlan {
   const { source, existingBatch, observedAt, members, byKey, locked } = loaded;
   const explicitlyObserved = input.import.observedAt !== undefined;
-  const prepared = rows.map((row) => retainedSubmission(row, members));
+  const prepared = rows.map((row) => retainedSubmission(source, row, members));
   const rowOutcomes = planHeads(
     chooseRows(prepared, loaded),
     loaded,
@@ -1248,7 +1335,16 @@ export function planSourceIntake(
             providerAmount: moneyToMinor(incoming.row.providerAmount),
           },
           aliases: {
-            externalId: aliasSource.externalId,
+            // Earlier imports could give a hold the same frozen facts and alias as its charge.
+            externalId:
+              row.owner &&
+              loaded.retained.some(
+                (saved) =>
+                  saved.eventId === row.owner?.id &&
+                  saved.factFingerprint === incoming.factFingerprint,
+              )
+                ? `${aliasSource.externalId}:${incoming.requestFingerprint}`
+                : aliasSource.externalId,
             legacyExternalId: aliasSource.legacyExternalId,
             scopeEvidence: {
               identityKind: identity.kind,
@@ -1263,11 +1359,13 @@ export function planSourceIntake(
   );
   if (headChanges.length)
     writes.push({ kind: "update_heads", changes: headChanges });
-  const memberships = chosen.map((row): PlannedMembership => ({
-    observation: observationRefOf(row),
-    rowPosition: row.incoming.row.rowPosition ?? null,
-    requestFingerprint: row.incoming.requestFingerprint,
-  }));
+  const memberships = chosen
+    .filter((row) => !row.conflictingReplay)
+    .map((row): PlannedMembership => ({
+      observation: observationRefOf(row),
+      rowPosition: row.incoming.row.rowPosition ?? null,
+      requestFingerprint: row.incoming.requestFingerprint,
+    }));
   if (memberships.length)
     writes.push({ kind: "upsert_memberships", rows: memberships });
   writes.push({ kind: "audit_occurrences", before: locked });

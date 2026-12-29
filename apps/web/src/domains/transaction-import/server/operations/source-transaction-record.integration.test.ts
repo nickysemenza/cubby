@@ -264,6 +264,15 @@ describe("finance.record evidence admission", () => {
     expect(
       await recordSourceTransactionRecords(ctx.db, copied, ctx.actor),
     ).toMatchObject({ inserted: 0, unchanged: 1, conflicts: [] });
+    await expect(
+      recordSourceTransactionRecords(
+        ctx.db,
+        described("synthetic-copied", "UBER * PENDING", row.rawDescription),
+        ctx.actor,
+      ),
+    ).rejects.toThrow(
+      "An authorization hold does not verify the assigned charge",
+    );
     // A collection retained under the caller's copy still replays in a session,
     // and only that collection does.
     const [prepared] = await prepareRows(copied);

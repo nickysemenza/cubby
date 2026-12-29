@@ -13,9 +13,13 @@ import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { sql } from "drizzle-orm";
 
+import { isAuthorizationHold } from "~/domains/financial-transaction/server/policy/bank-status";
 import { verifyMemberSessionRun } from "~/domains/run/server/repo/member-session";
 import { insertOperation } from "~/domains/run/server/repo/run-operation";
-import type { PreparedRow } from "~/domains/transaction-import/server/policy/source-intake-plan";
+import {
+  resolveRawDescription,
+  type PreparedRow,
+} from "~/domains/transaction-import/server/policy/source-intake-plan";
 import type { Database } from "~/server/db";
 import { textArrayParam } from "~/server/db/helpers/array-param";
 import { getDb } from "~/server/db/helpers/core";
@@ -49,6 +53,11 @@ export async function verifySessionStatement(
     throw new Error(
       "A Member session refresh needs one existing provider row with an explicit status.",
     );
+  const source = input.import.source;
+  if (isAuthorizationHold(resolveRawDescription({ ...row, source })))
+    throw new Error(
+      "An authorization hold does not verify the assigned charge.",
+    );
   const runId = await resolveOrThrow(db, "run", input.memberSession.run);
   const target = await resolveOrThrow(
     db,
@@ -60,7 +69,6 @@ export async function verifySessionStatement(
     sql`SELECT id FROM "Run" WHERE id=${runId}::uuid FOR NO KEY UPDATE`,
   );
   await verifyMemberSessionRun(db, actor, runId);
-  const source = input.import.source;
   const { rows } = await q.execute<{ owner: string }>(sql`
     SELECT o.id::text AS owner
     FROM "SourceTransactionRecord" o JOIN "SourceTransactionRecord" r ON r.id=o."currentObservationId"

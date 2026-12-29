@@ -10,7 +10,7 @@ import { z } from "zod";
 import { bankDecisionSubjects } from "~/domains/financial-transaction/server/policy/bank-reconciliation";
 import {
   conflictReceipts,
-  monarchPayloadDescription,
+  monarchPayloadDescriptions,
   type FrozenFacts,
   type Identity,
   resolveRawDescription,
@@ -168,15 +168,18 @@ export async function prepareRows(
     );
   const rows = await Promise.all(
     input.rows.map(async (rawRow) => {
-      const described = resolveRawDescription(rawRow);
-      const payloadDescription = monarchPayloadDescription(source, rawRow);
+      const described = resolveRawDescription({
+        rawDescription: rawRow.rawDescription,
+        providerData: rawRow.providerData,
+      });
+      const payloadDescriptions = monarchPayloadDescriptions(source, rawRow);
       const identity = provenIdentity(source, fingerprint, rawRow);
       const freeze = (rawDescription: string) =>
         freezeFacts(source, { ...rawRow, rawDescription }, identity);
       const originalSupplied = rawRow.rawDescription.trim().length > 0;
-      const canonical = originalSupplied
-        ? (payloadDescription ?? described)
-        : described;
+      const canonical =
+        payloadDescriptions?.preferred ??
+        (source === "monarch" && !originalSupplied ? "" : described);
       const frozen = await freeze(canonical);
       // A retained collection can replay its original fingerprint without rewriting it.
       const legacyDescription = legacyRawDescription(rawRow);
@@ -185,7 +188,8 @@ export async function prepareRows(
           ...new Set([
             rawRow.rawDescription,
             legacyDescription,
-            payloadDescription,
+            described,
+            payloadDescriptions?.cleansed ?? null,
           ]),
         ]
           .filter((text): text is string => text !== null && text !== canonical)
