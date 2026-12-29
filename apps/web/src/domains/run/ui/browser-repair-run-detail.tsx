@@ -1375,7 +1375,9 @@ export function RepairChangesSection({
   const { model, proposal, localOutcomesOverride, undoingKey, handleUndo } =
     controller;
   if (!model) return null;
-  const writes = browserState.repairWrites ?? [];
+  const writes = (browserState.repairWrites ?? []).filter(
+    (write) => write.kind !== "save_product_fact",
+  );
   const asked = browserState.repairAsked ?? [];
   const hasAnything =
     writes.length > 0 || asked.length > 0 || model.actions.length > 0;
@@ -1440,13 +1442,11 @@ export function RepairChangesSection({
                     ? "Added a store page to"
                     : write.kind === "link_products"
                       ? "Linked"
-                      : write.kind === "save_product_fact"
-                        ? `Saved ${write.field} “${write.value}” on`
-                        : write.kind === "save_product_cover"
-                          ? "Added a cover photo to"
-                          : write.kind === "save_order_page"
-                            ? "Saved the order page of"
-                            : `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`}
+                      : write.kind === "save_product_cover"
+                        ? "Added a cover photo to"
+                        : write.kind === "save_order_page"
+                          ? "Saved the order page of"
+                          : `Added ${write.itemCount} item${write.itemCount === 1 ? "" : "s"} to`}
                 </span>
                 {!("pageOnly" in write) && write.kind === "link_products" ? (
                   <>

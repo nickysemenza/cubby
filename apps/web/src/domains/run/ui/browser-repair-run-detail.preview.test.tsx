@@ -1,5 +1,8 @@
 import { agentConversationSchema } from "@cubby/schemas/agent-conversation";
-import type { BrowserLiveState } from "@cubby/schemas/browser-repair";
+import type {
+  BrowserLiveState,
+  RunRepairWrite,
+} from "@cubby/schemas/browser-repair";
 import { entityFieldEnvelopeSchemas } from "@cubby/schemas/entity-field-envelopes";
 import { runShortcode } from "@cubby/schemas/identifiers";
 import { testShortcode } from "@cubby/schemas/testing";
@@ -17,11 +20,16 @@ import { createEditorBrowserTestHarness } from "#web/tests/editor-metadata.fixtu
 import { installFeatures } from "~/domains/registry";
 import type { RunDetail } from "~/domains/run/run.contract";
 import { RecordPageBody } from "~/entity/entity-detail/page/record-page-body";
+import { sectionPlace } from "~/entity/entity-detail/section-place.fixtures";
+import { entityPreviewQueryOptions } from "~/entity/entity-query";
 import { entityReadFixture } from "~/entity/fields/field-envelope.fixtures";
 import { ensureAllEntityWebPlugins } from "~/entity/plugin-registry";
 import { overrideOperationDispatch } from "~/integrations/tanstack-query/operation-call";
+import { STRONG_READ_HEADER } from "~/lib/read-consistency";
 import { syntheticEndedRunHealth } from "~/lib/test/run-health.fixtures";
 import { FloatingInspectorLayout } from "~/ui/surfaces/floating-inspector";
+
+import { RunWorkflow } from "./run-workflow";
 
 installFeatures();
 await ensureAllEntityWebPlugins();
@@ -155,6 +163,220 @@ afterEach(() => {
   window.location.hash = "";
   vi.restoreAllMocks();
 });
+
+const fact = {
+  kind: "save_product_fact",
+  field: "model",
+  value: "Trail-240",
+  productShortcode: testShortcode("product", "research-preview-product"),
+  receiptRef: `repair_${"a".repeat(32)}`,
+  sourceUrl:
+    "https://maker.example.test/orders/private-synthetic-path?q=hidden",
+  observedAt: "2026-11-01T00:00:00Z",
+  evidenceHash: "a".repeat(64),
+  undone: false,
+} satisfies RunRepairWrite;
+
+it.each(["purchase_repair", "product_enrichment"] as const)(
+  "confirms and refreshes an individual Product research undo in %s",
+  async (purpose) => {
+    await page.viewport(1120, 780);
+    harness = createEditorBrowserTestHarness();
+    const companion = {
+      ...fact,
+      field: "size",
+      value: "2 L",
+      receiptRef: `repair_${"b".repeat(32)}`,
+    } satisfies RunRepairWrite;
+    const read = {
+      ...baseRun,
+      purpose,
+      trigger: "scheduled",
+      status: "completed",
+      endedAt: "2026-11-01T00:00:42Z",
+    } as const;
+    const record = entityReadFixture(entityFieldEnvelopeSchemas.run.detail, {
+      id: RUN_ID,
+      status: "completed",
+      purpose,
+    });
+    const product = entityReadFixture(
+      entityFieldEnvelopeSchemas.product.detail,
+      {
+        id: fact.productShortcode,
+        name: "Synthetic Kettle",
+      },
+    );
+    harness.queryClient.setQueryData(
+      entityPreviewQueryOptions("product", fact.productShortcode).queryKey,
+      product,
+    );
+    const repair = {
+      visitedPages: [],
+      observationsUsed: 0,
+      maxObservations: 10,
+      pendingIntervention: null,
+      latestProposal: null,
+      repairWrites: [fact, companion],
+    };
+    const requests: unknown[] = [];
+    const refreshes: Array<string | null> = [];
+    const response = Promise.withResolvers<void>();
+    let undone = false;
+    restore = overrideOperationDispatch(async (operation, input, transport) => {
+      if (operation === "run.work") return { ok: true, data: read };
+      if (operation === "run.workSnapshot") {
+        refreshes.push(new Headers(transport.headers).get(STRONG_READ_HEADER));
+        return {
+          ok: true,
+          data: {
+            ...read,
+            runId: RUN_ID,
+            targetsTotal: 1,
+            targetsCompleted: 1,
+            workProgress: {
+              current: {
+                phase: "research",
+                label: "Checked Product",
+                unit: "Product",
+                processed: 1,
+                total: 1,
+                failures: 0,
+                sampledAt: read.endedAt,
+                ratePerSecond: null,
+                finished: true,
+                state: "completed",
+                etaSeconds: null,
+                resumesAt: null,
+                estimateState: null,
+              },
+              completed: [],
+            },
+            waitingOn: null,
+            stepFailures: [],
+            mailReclassification: null,
+            mailDiscovery: null,
+            repairWrites: [{ ...fact, undone }, companion],
+          },
+        };
+      }
+      if (operation === "run.undoRepairWrite") {
+        requests.push(input);
+        if (requests.length === 1) {
+          await response.promise;
+          return {
+            ok: false,
+            error: {
+              message:
+                "This Product fact or its dependencies changed after it was saved.",
+              code: "CONFLICT",
+              reason: "CONSTRAINT_VIOLATION",
+            },
+          };
+        }
+        undone = true;
+        return {
+          ok: true,
+          data: {
+            productShortcode: fact.productShortcode,
+            receiptRef: fact.receiptRef,
+            replayed: false,
+          },
+        };
+      }
+      if (operation === "entity.detail")
+        return {
+          ok: true,
+          data:
+            (input as { entity: string }).entity === "product" ? product : null,
+        };
+      if (operation === "entityReport.getMany") {
+        const { slots } = input as { slots: string[] };
+        return {
+          ok: true,
+          data: {
+            reports: slots.map((slot) => ({ slot, report: { blocks: [] } })),
+          },
+        };
+      }
+      return { ok: true, data: {} };
+    });
+    const fetch = window.fetch.bind(window);
+    vi.spyOn(window, "fetch").mockImplementation((...args) => {
+      if (String(args[0]).includes(`/runs/${RUN_ID}/agent`))
+        return Promise.resolve(
+          Response.json({
+            runId: RUN_ID,
+            status: "idle",
+            generating: false,
+            messages: [],
+            settlements: [],
+            browserState: repair,
+          }),
+        );
+      return fetch(...args);
+    });
+    render(
+      <main className="mx-auto max-w-3xl p-6">
+        <RunWorkflow record={record} place={sectionPlace()} />
+      </main>,
+      { wrapper: harness.wrapper },
+    );
+    const changes = within(
+      await screen.findByRole("region", { name: "Product research" }),
+    );
+    expect(changes.getByText(/Model “Trail-240”/)).toBeVisible();
+    expect(changes.getByText(/Size “2 L”/)).toBeVisible();
+    expect(changes.getAllByText("Source: maker.example.test")).toHaveLength(2);
+    const links = await changes.findAllByRole("link");
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      expect.stringContaining(fact.productShortcode),
+      expect.stringContaining(fact.productShortcode),
+    ]);
+    expect(
+      screen.getByRole("list", { name: "Saved Product facts" }).innerHTML,
+    ).not.toContain("private-synthetic-path");
+    const capture = import.meta.env.VITE_RUN_FACT_CAPTURE as string | undefined;
+    if (capture) await page.screenshot({ path: `${capture}-${purpose}.png` });
+
+    await userEvent.click(changes.getByRole("button", { name: "Undo model" }));
+    let dialog = within(
+      await screen.findByRole("alertdialog", { name: "Undo model?" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(requests).toEqual([]);
+
+    await userEvent.click(changes.getByRole("button", { name: "Undo model" }));
+    dialog = within(
+      await screen.findByRole("alertdialog", { name: "Undo model?" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Undo model" }));
+    expect(dialog.getByRole("button", { name: "Undoing…" })).toBeDisabled();
+    response.resolve();
+    expect(await changes.findByRole("alert")).toHaveTextContent(
+      "dependencies changed",
+    );
+    expect(changes.queryByText("Undone")).toBeNull();
+
+    await userEvent.click(changes.getByRole("button", { name: "Undo model" }));
+    dialog = within(
+      await screen.findByRole("alertdialog", { name: "Undo model?" }),
+    );
+    await userEvent.click(dialog.getByRole("button", { name: "Undo model" }));
+    expect(await changes.findByText("Undone")).toBeVisible();
+    expect(changes.queryByRole("button", { name: "Undo model" })).toBeNull();
+    expect(changes.getByRole("button", { name: "Undo size" })).toBeEnabled();
+    expect(requests).toEqual(
+      Array.from({ length: 2 }, () => ({
+        productShortcode: fact.productShortcode,
+        receiptRef: fact.receiptRef,
+      })),
+    );
+    expect(
+      refreshes.filter((consistency) => consistency === "strong"),
+    ).toHaveLength(2);
+  },
+);
 
 it("keeps one repair workflow on the page, preserves drafts across tabs and run completion, resets on replacement question, and has no duplicate DOM ids with inspector open", async () => {
   await page.viewport(1440, 900);
