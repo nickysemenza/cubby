@@ -114,7 +114,10 @@ import {
   isWorkflowInterrupted,
   withWorkflowExecution,
 } from "~/server/workflows/runs/execution";
-import { loadCoordinatorRuntime } from "~/server/workflows/runs/hosted-coordinator";
+import {
+  getPlacedRunServiceCall,
+  loadCoordinatorRuntime,
+} from "~/server/workflows/runs/hosted-coordinator";
 import {
   mailDiscoveryBackpressure,
   MailDiscoveryBackpressureError,
@@ -615,6 +618,7 @@ async function executeCoordinatorStep(
       hostedClaim,
     );
 
+    const callService = getPlacedRunServiceCall();
     let outcome: CoordinatorPage;
     try {
       if (row.coordinatorStartedAt === null) {
@@ -626,14 +630,14 @@ async function executeCoordinatorStep(
           generation,
           type: "start_or_resume",
         });
-        await deliverPurchaseDispatch(event, hostEnv);
+        await deliverPurchaseDispatch(event, hostEnv, callService);
       }
 
       memoryCheckpoint("worker.coordinator.start", {}, row.id);
       const agentId = importRunAgentIdentity(row.id, parsedPurpose);
       // A page can run for minutes: hold no Postgres pool across the RPC.
       outcome = await withInvocationDbReleased(() =>
-        hostEnv.coordinator(agentId).work(hostedClaim),
+        hostEnv.coordinator(agentId).work(hostedClaim, callService),
       );
       memoryCheckpoint("worker.coordinator.return", {}, row.id);
       await Promise.allSettled(pending);

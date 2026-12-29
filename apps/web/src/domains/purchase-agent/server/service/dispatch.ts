@@ -2,11 +2,15 @@ import { importRunAgentIdentity } from "@cubby/schemas/import-run-agent";
 import type { PurchaseAgentEvent } from "@cubby/schemas/purchase-import";
 
 import { dispatchInputForEvent } from "./dispatch-input";
-import type { PurchaseDispatchEnvironment } from "./environment";
+import type {
+  PurchaseDispatchEnvironment,
+  RunServiceCall,
+} from "./environment";
 
 export async function deliverPurchaseDispatch(
   event: PurchaseAgentEvent,
   env: PurchaseDispatchEnvironment,
+  callService?: RunServiceCall,
 ): Promise<"dispatched" | "fenced" | "acknowledged_by_peer"> {
   const services = env.run(event.runId);
   if (await services.coordinatorRetired()) return "fenced";
@@ -29,7 +33,7 @@ export async function deliverPurchaseDispatch(
   );
   const { accepted } = await env
     .coordinator(scope.agentId)
-    .dispatch(input, env.claim);
+    .dispatch(input, env.claim, callService);
   if (accepted && event.type === "start_or_resume")
     await services.updateAgentProgress({
       eventId: `coordinator-started:${event.eventId}`,
