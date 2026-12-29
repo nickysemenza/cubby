@@ -340,12 +340,12 @@ describe("purchase discovery ownership", () => {
   });
 
   it("keeps one walk through a first page of 127s when mail arrives at 92s", async () => {
-    const sim = simulate({ firstPageMs: 127_000 });
+    const sim = simulate({ firstPageMs: 127_000, pages: 60 });
     sim.send(START());
     sim.at(92, () => sim.send(MAIL()));
     await sim.minutes(10);
     expect(sim.stats.peak).toBe(1);
-    expect(sim.walks).toEqual([EVERY_PAGE]);
+    expect(sim.walks).toEqual([Array.from({ length: 60 }, (_, page) => page)]);
     // The next message takes the mail on, long before the walk ends.
     expect(sim.mailServedInWalk).toHaveLength(1);
     await sim.idle();
