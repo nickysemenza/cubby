@@ -142,6 +142,31 @@ function fixture(
 }
 
 describe("public Product research", () => {
+  it("checks a bound public listing before sharing catalog terms with search", async () => {
+    const { target, service, fetcher, ask } = fixture();
+    Object.assign(target, {
+      unattended: true,
+      gtins: [],
+      listingBindings: [
+        {
+          productId: target.id,
+          host: "example.com",
+          url,
+          lineName: name,
+          sku: null,
+          issuer: null,
+          identifier: null,
+        },
+      ],
+    });
+    await researchPublicProduct(service, call, ask);
+    expect(ask).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await researchPublicProduct(service, call, ask);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
   it("searches from five catalog fields when an item has no barcode", async () => {
     const { service, ask, target } = fixture();
     target.gtins = [];
