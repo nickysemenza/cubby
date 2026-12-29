@@ -396,6 +396,12 @@ export type SourceRevisionFence = {
    */
   readonly trackDrainXmin: boolean;
   readonly drainRowXmin: string | null;
+  /**
+   * A captured row or broad baseline had already advanced when this was read.
+   * Versions never go back, and only the drain lease's holder deletes captured
+   * rows, so no publication under this fence can pass: skip its preparation.
+   */
+  readonly staleAtCapture: boolean;
 };
 
 /** Current monotonic versions of all active table-wide broad sentinel rows. */
@@ -438,6 +444,69 @@ async function readDrainRowXminForShareNowait(
 }
 
 /**
+ * Each table's digest and broad version, and whether any of `capturedRows` has
+ * advanced past the version it was read at, in one statement and snapshot.
+ * Every captured row's compute must be in `computes`: an advanced row then
+ * always has a group to report it. The captured check is an uncorrelated
+ * subquery, so it runs once and cannot multiply the rows the digest covers.
+ */
+async function readSourceRevisions(
+  db: RepositoryQueryInput,
+  computes: readonly string[],
+  capturedRows: readonly CapturedSourceRow[],
+) {
+  const seenRows = capturedRows.map(({ compute, entityId, version }) => ({
+    compute,
+    entityId,
+    version,
+  }));
+  const capturedAdvanced = seenRows.length
+    ? sql`(
+        SELECT EXISTS (
+          SELECT 1
+          FROM "DerivedDirtyTarget" captured
+          JOIN jsonb_to_recordset(${JSON.stringify(seenRows)}::jsonb) AS seen(
+            compute text,
+            "entityId" uuid,
+            version bigint
+          )
+            ON captured.compute = seen.compute
+           AND captured."entityId" = seen."entityId"
+          WHERE captured.op <> ${SWEEP}
+            AND captured.version > seen.version
+        )
+      )`
+    : sql`false`;
+  const { rows } = await getDb(db).execute<{
+    compute: string;
+    count: string;
+    digest: string;
+    broadVersion: string;
+    capturedAdvanced: boolean;
+  }>(sql`
+    SELECT
+      d.compute,
+      count(*)::text AS count,
+      coalesce(
+        md5(string_agg(d."entityId"::text || ':' || d.version::text, ',' ORDER BY d."entityId")),
+        ''
+      ) AS digest,
+      coalesce(
+        max(d.version) FILTER (WHERE d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid),
+        0
+      )::text AS "broadVersion",
+      ${capturedAdvanced} AS "capturedAdvanced"
+    FROM "DerivedDirtyTarget" d
+    WHERE d.compute = ANY(${textArrayParam(computes)})
+      AND d.op <> ${SWEEP}
+    GROUP BY d.compute`);
+  return {
+    rows,
+    capturedAdvanced: rows.some((row) => row.capturedAdvanced),
+  };
+}
+
+/**
  * Capture the source-revision snapshot across all contributing source tables
  * (and any explicitly observed captured rows) before running `compute()` or
  * `prepare()` outside the publish transaction.
@@ -459,6 +528,7 @@ export async function captureSourceRevisionFence(
       broadSentinelVersions: {},
       trackDrainXmin: false,
       drainRowXmin: null,
+      staleAtCapture: false,
     };
   }
   if (mode === "drain_xmin") {
@@ -470,6 +540,7 @@ export async function captureSourceRevisionFence(
       broadSentinelVersions: {},
       trackDrainXmin: true,
       drainRowXmin: await readDrainRowXmin(db),
+      staleAtCapture: false,
     };
   }
   const trackDrainXmin = options.trackDrainXmin === true;
@@ -493,34 +564,16 @@ export async function captureSourceRevisionFence(
       broadSentinelVersions: {},
       trackDrainXmin,
       drainRowXmin: trackDrainXmin ? await readDrainRowXmin(db) : null,
+      staleAtCapture: false,
     };
   }
-  const [{ rows }, drainRowXmin] = await Promise.all([
-    getDb(db).execute<{
-      compute: string;
-      count: string;
-      digest: string;
-      broadVersion: string;
-    }>(sql`
-      SELECT
-        d.compute,
-        count(*)::text AS count,
-        coalesce(
-          md5(string_agg(d."entityId"::text || ':' || d.version::text, ',' ORDER BY d."entityId")),
-          ''
-        ) AS digest,
-        coalesce(
-          max(d.version) FILTER (WHERE d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid),
-          0
-        )::text AS "broadVersion"
-      FROM "DerivedDirtyTarget" d
-      WHERE d.compute = ANY(${textArrayParam(computes)})
-        AND d.op <> ${SWEEP}
-      GROUP BY d.compute`),
+  const [{ rows, capturedAdvanced }, drainRowXmin] = await Promise.all([
+    readSourceRevisions(db, computes, relevantCapturedRows),
     trackDrainXmin ? readDrainRowXmin(db) : Promise.resolve(null),
   ]);
   const tableDigests: Record<string, { count: string; digest: string }> = {};
   const broadSentinelVersions: Record<string, string> = {};
+  let staleAtCapture = capturedAdvanced;
   for (const compute of computes) {
     tableDigests[compute] = { count: "0", digest: "" };
     broadSentinelVersions[compute] = broadBaseline?.get(compute) ?? "0";
@@ -531,10 +584,11 @@ export async function captureSourceRevisionFence(
       broadSentinelVersions[row.compute] = row.broadVersion;
     } else {
       const baseline = broadBaseline.get(row.compute) ?? "0";
-      broadSentinelVersions[row.compute] =
-        BigInt(baseline) < BigInt(row.broadVersion)
-          ? baseline
-          : row.broadVersion;
+      const advanced = BigInt(baseline) < BigInt(row.broadVersion);
+      broadSentinelVersions[row.compute] = advanced
+        ? baseline
+        : row.broadVersion;
+      if (advanced) staleAtCapture = true;
     }
   }
   return {
@@ -545,6 +599,7 @@ export async function captureSourceRevisionFence(
     broadSentinelVersions,
     trackDrainXmin,
     drainRowXmin,
+    staleAtCapture,
   };
 }
 
@@ -575,53 +630,13 @@ export async function isSourceRevisionFresh(
     if (currentDrainXmin !== fence.drainRowXmin) return false;
   }
 
-  if (!fence.capturedRows.length && !fence.tableComputes.length) return true;
-
-  if (fence.capturedRows.length > 0) {
-    const seenRows = fence.capturedRows.map((row) => ({
-      compute: row.compute,
-      entityId: row.entityId,
-      version: row.version,
-    }));
-    const { rows } = await getDb(tx).execute<{ stale: boolean }>(sql`
-      SELECT EXISTS (
-        SELECT 1
-        FROM "DerivedDirtyTarget" d
-        JOIN jsonb_to_recordset(${JSON.stringify(seenRows)}::jsonb) AS seen(
-          compute text,
-          "entityId" uuid,
-          version bigint
-        )
-          ON d.compute = seen.compute
-         AND d."entityId" = seen."entityId"
-        WHERE d.op <> ${SWEEP}
-          AND d.version > seen.version
-      ) AS stale`);
-    if (rows[0]?.stale === true) return false;
-  }
-
   if (fence.tableComputes.length > 0) {
-    const { rows } = await getDb(tx).execute<{
-      compute: string;
-      count: string;
-      digest: string;
-      broadVersion: string;
-    }>(sql`
-      SELECT
-        d.compute,
-        count(*)::text AS count,
-        coalesce(
-          md5(string_agg(d."entityId"::text || ':' || d.version::text, ',' ORDER BY d."entityId")),
-          ''
-        ) AS digest,
-        coalesce(
-          max(d.version) FILTER (WHERE d."entityId" = ${DERIVED_BROAD_ENTITY_ID}::uuid),
-          0
-        )::text AS "broadVersion"
-      FROM "DerivedDirtyTarget" d
-      WHERE d.compute = ANY(${textArrayParam(fence.tableComputes)})
-        AND d.op <> ${SWEEP}
-      GROUP BY d.compute`);
+    const { rows, capturedAdvanced } = await readSourceRevisions(
+      tx,
+      fence.tableComputes,
+      fence.capturedRows,
+    );
+    if (capturedAdvanced) return false;
     const currentByCompute = new Map(rows.map((row) => [row.compute, row]));
     for (const compute of fence.tableComputes) {
       const expected = fence.tableDigests[compute] ?? {
