@@ -52,7 +52,6 @@ import {
   getDb,
   withTransaction,
 } from "~/server/db/helpers/core";
-import { observabilitySnapshot } from "~/server/db/observability-schema";
 import {
   aiUsage,
   decision,
@@ -3525,13 +3524,7 @@ describe("newest-first pending admission", () => {
         },
       },
     );
-    const storedWatermark = () =>
-      getDb(ctx.db)
-        .select({ key: observabilitySnapshot.key })
-        .from(observabilitySnapshot)
-        .where(eq(observabilitySnapshot.key, "purchase-discovery-watermark"));
-
-    it("still owes the recheck of mail tried before, and records no walk until it is queued", async () => {
+    it("finishes the sweep only after queuing the deferred recheck", async () => {
       await holdSlots(await member(), 4);
       // No Email waits for its first import, so nothing else would ask again.
       const at = {
@@ -3541,7 +3534,6 @@ describe("newest-first pending admission", () => {
         sweepStartedAt: new Date().toISOString(),
       };
       await expect(sweepPage(at, undefined, refuse)).rejects.toThrow(outage);
-      expect(await storedWatermark()).toEqual([]);
 
       const sent: { body: unknown; delaySeconds?: number }[] = [];
       const before = Date.now();
@@ -3562,7 +3554,6 @@ describe("newest-first pending admission", () => {
         .object({ cursor: z.object({ at: z.number() }) })
         .parse(sent[0]!.body).cursor;
       expect(owedAt).toBeGreaterThanOrEqual(before);
-      expect(await storedWatermark()).toHaveLength(1);
     });
 
     it("fails a fresh mail page whose last retry the queue refuses", async () => {

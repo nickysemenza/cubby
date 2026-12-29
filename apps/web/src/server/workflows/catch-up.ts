@@ -1,6 +1,6 @@
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { runStatus } from "@cubby/schemas/run-fields";
-import { and, asc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, lt } from "drizzle-orm";
 import { z } from "zod";
 
 import { reconcileEmails } from "~/domains/email/server/repo/reconcile-email";
@@ -38,7 +38,6 @@ import {
 import type { Database } from "~/server/db";
 import type { DatabasePhase } from "~/server/db/db-observability";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { observabilitySnapshot } from "~/server/db/observability-schema";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { run as runTable } from "~/server/db/retained-tables";
 import { createLogger } from "~/server/observability/log";
@@ -65,121 +64,10 @@ const MAX_MAIL_CAPACITY_WAITS = 40;
 const MAIL_CAPACITY_RETRY_SECONDS = 30 * 60;
 /** Minimum remaining budget before starting a heavy finance convergence pass in the same invocation. */
 const HEAVY_PHASE_MIN_BUDGET_MS = 10_000;
-const DISCOVERY_WATERMARK_KEY = "purchase-discovery-watermark";
 /** Longest sibling chain one sweep links; the next sweep continues a longer one. */
 const MAX_SHIPMENT_LINK_WALKS = 10;
-const FULL_VERIFICATION_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
-/** Covers a write whose transaction began before a sweep and committed after. */
-const WATERMARK_OVERLAP_MS = 2 * 60_000;
 /** Covers an Email whose transaction began before a pass and committed after. */
 const STORED_MAIL_OVERLAP_MS = 2 * 60_000;
-
-/**
- * Phases a sweep may skip when nothing they read changed. Every other phase
- * always runs, because some of its inputs change without touching a table a
- * cheap check could name.
- */
-const gatedPhase = z.enum(["p2p_reimbursements", "refunds"]);
-
-type GatedPhase = z.infer<typeof gatedPhase>;
-
-/** Every table both gated phases read before they pick a candidate. */
-const GATED_PHASE_TABLES = [
-  "FinancialTransaction",
-  "FinancialTransactionAllocation",
-  "Purchase",
-  "Expense",
-  "FinancialAccount",
-  "Vendor",
-] as const;
-
-const discoveryWatermarkSchema = z.object({
-  lastSweepAt: z.string(),
-  lastFullVerificationAt: z.string(),
-  /** Some phase refused or left a candidate. A build without `retry` reads it. */
-  incomplete: z.boolean().default(false),
-  /** Gated phases that did, so the next sweep runs them without asking. */
-  retry: z.array(gatedPhase).optional(),
-});
-
-/** Phases to retry; a build without `retry` did not say which, so all of them. */
-const phasesToRetry = (state: {
-  incomplete: boolean;
-  retry?: GatedPhase[] | null | undefined;
-}): GatedPhase[] =>
-  state.retry ?? (state.incomplete ? [...gatedPhase.options] : []);
-
-type DiscoveryWatermark = z.infer<typeof discoveryWatermarkSchema>;
-
-async function readDiscoveryWatermark(
-  db: Database,
-): Promise<DiscoveryWatermark | null> {
-  try {
-    const [row] = await repositoryQueries(db)
-      .select({ payload: observabilitySnapshot.payload })
-      .from(observabilitySnapshot)
-      .where(eq(observabilitySnapshot.key, DISCOVERY_WATERMARK_KEY))
-      .limit(1);
-    if (!row) return null;
-    const parsed = discoveryWatermarkSchema.safeParse(row.payload);
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
-}
-
-async function writeDiscoveryWatermark(
-  db: Database,
-  watermark: DiscoveryWatermark,
-  now: Date,
-): Promise<void> {
-  try {
-    await repositoryQueries(db)
-      .insert(observabilitySnapshot)
-      .values({
-        key: DISCOVERY_WATERMARK_KEY,
-        version: 1,
-        payload: watermark,
-        computedAt: now,
-        dirty: false,
-      })
-      .onConflictDoUpdate({
-        target: observabilitySnapshot.key,
-        set: {
-          version: 1,
-          payload: watermark,
-          computedAt: now,
-          dirty: false,
-        },
-      });
-  } catch (error) {
-    log.warn("purchase_discovery_watermark_write_failed", {
-      error: error instanceof Error ? error.message : String(error),
-    });
-  }
-}
-
-/**
- * Whether any table feeding a gated phase was written since `since`. A weekly
- * full verification sweep runs every phase without asking.
- *
- * No `updatedAt` is indexed, so an idle check reads each table whole. Every
- * writer sets `updatedAt`, and the one hard delete, of an allocation, touches
- * its Purchase.
- */
-async function hasGatedPhaseActivitySince(
-  db: Database,
-  since: Date,
-): Promise<boolean> {
-  const checks = GATED_PHASE_TABLES.map(
-    (table) =>
-      sql`EXISTS (SELECT 1 FROM ${sql.identifier(table)} WHERE "updatedAt" >= ${since.toISOString()}::timestamptz LIMIT 1)`,
-  );
-  const res = await repositoryQueries(db).execute<{ active: boolean }>(
-    sql`SELECT (${sql.join(checks, sql` OR `)}) AS active`,
-  );
-  return Boolean(res.rows[0]?.active);
-}
 
 /**
  * Revive hosted `running` Runs whose post-commit `run_step` queue message was
@@ -299,12 +187,6 @@ const discoveryCursor = z.object({
   mailPassAt: z.string().nullable().default(null),
   /** Looking for stored mail used up the last page. */
   phaseFirst: z.boolean().default(false),
-  watermarkAt: z.string().nullable().default(null),
-  fullVerification: z.boolean().default(false),
-  /** Some phase refused or left a candidate, or a retry is still owed. */
-  incomplete: z.boolean().default(false),
-  /** Gated phases to run without asking; what is left goes to the next sweep. */
-  retry: z.array(gatedPhase).nullable().default(null),
   /** Run the newest-first mail pass alone, then stop. */
   mailOnly: z.boolean().default(false),
   /** Mail of any age may be ready, such as after a Mail import slot freed up. */
@@ -331,23 +213,14 @@ const startPhase = (
   sweepStartedAt: sweep?.sweepStartedAt ?? null,
   mailPassAt: sweep?.mailPassAt ?? null,
   phaseFirst: false,
-  watermarkAt: sweep?.watermarkAt ?? null,
-  fullVerification: sweep?.fullVerification ?? false,
-  incomplete: sweep?.incomplete ?? false,
-  retry: sweep?.retry ?? [],
   mailOnly: false,
   mailWanted: sweep?.mailWanted ?? false,
 });
 
 type SweepMetadata = Pick<
   DiscoveryCursor,
-  | "sweepStartedAt"
-  | "mailPassAt"
-  | "watermarkAt"
-  | "fullVerification"
-  | "incomplete"
-  | "mailWanted"
-> & { retry: GatedPhase[] };
+  "sweepStartedAt" | "mailPassAt" | "mailWanted"
+>;
 
 type ConvergencePhase =
   | "shipments"
@@ -357,7 +230,8 @@ type ConvergencePhase =
   | "photo_proposals"
   | "photo_duplicates"
   | "finance_duplicates"
-  | GatedPhase;
+  | "p2p_reimbursements"
+  | "refunds";
 
 type StepOutcome =
   | { kind: "continue"; next: DiscoveryCursor }
@@ -384,27 +258,10 @@ async function runConvergencePhase(
       refunds: "browser_evidence",
     };
     const nextPhase = nextPhaseMap[phase];
-    const gated = gatedPhase.safeParse(phase);
     if (
-      gated.success &&
-      cursor.financeAfter === null &&
-      cursor.watermarkAt !== null &&
-      !sweep.retry.includes(gated.data)
-    ) {
-      const since = new Date(
-        Date.parse(cursor.watermarkAt) - WATERMARK_OVERLAP_MS,
-      );
-      if (!(await hasGatedPhaseActivitySince(db, since))) {
-        report({ outcome: "skipped" });
-        return {
-          kind: "continue",
-          next: startPhase(nextPhase, cursor.deferredMail, sweep),
-        };
-      }
-    }
-
-    if (
-      (phase === "finance_duplicates" || gated.success) &&
+      (phase === "finance_duplicates" ||
+        phase === "p2p_reimbursements" ||
+        phase === "refunds") &&
       pageSteps > 0 &&
       claim.deadline.getTime() - Date.now() < HEAVY_PHASE_MIN_BUDGET_MS
     ) {
@@ -466,7 +323,6 @@ async function runConvergencePhase(
         const page = await dirtyUnsettledEmailsForLinkedShipmentsPage(
           db,
           cursor.after ? parseEntityId("email", cursor.after) : null,
-          { trackingRefsOnly: !sweep.fullVerification },
         );
         report({ counts: { candidates: page.emailIds.length } });
         if (page.emailIds.length > 0) {
@@ -493,13 +349,8 @@ async function runConvergencePhase(
             skipped: converged.skippedBlocked + converged.skippedDistinct,
           },
         });
-        if (
-          converged.skippedBlocked > 0 ||
-          (converged.remaining > 0 && !more)
-        ) {
+        if (converged.skippedBlocked > 0 || (converged.remaining > 0 && !more))
           report({ outcome: "deferred" });
-          sweep.incomplete = true;
-        }
         return more
           ? {
               kind: "return",
@@ -513,11 +364,6 @@ async function runConvergencePhase(
       case "finance_duplicates":
       case "p2p_reimbursements":
       case "refunds": {
-        if (cursor.financeAfter === null) {
-          if (gated.success && sweep.retry.includes(gated.data))
-            report({ counts: { retries: 1 } });
-          sweep.retry = sweep.retry.filter((owed) => owed !== phase);
-        }
         const options = { claim, after: cursor.financeAfter };
         const converged =
           phase === "finance_duplicates"
@@ -537,22 +383,13 @@ async function runConvergencePhase(
         if (
           converged.skipped > 0 ||
           ("questionsLeft" in converged && converged.questionsLeft)
-        ) {
+        )
           report({ outcome: "deferred" });
-          sweep.incomplete = true;
-          if (gated.success && !sweep.retry.includes(gated.data))
-            sweep.retry = [...sweep.retry, gated.data];
-        }
         const { next } = converged;
         return next
           ? {
               kind: "return",
-              next: {
-                ...cursor,
-                financeAfter: next,
-                incomplete: sweep.incomplete,
-                retry: sweep.retry,
-              },
+              next: { ...cursor, financeAfter: next },
             }
           : {
               kind: "continue",
@@ -629,9 +466,9 @@ async function admitFreshMail(
 
 /**
  * Mail import admission first (newest `pending` Emails, then the unsettled
- * recheck sweep), then the domain convergence passes. Each pass advances over
- * its records even when a page is ineligible. The domain convergence passes
- * run without Gmail; only mail import needs it.
+ * recheck sweep), then every domain convergence pass. Each pass advances
+ * over its records even when a page is ineligible. The domain convergence
+ * passes run without Gmail; only mail import needs it.
  */
 export async function discoverPurchases(
   db: Database,
@@ -644,31 +481,11 @@ export async function discoverPurchases(
   }
 > {
   let cursor = discoveryCursor.parse(raw ?? {});
-  if (raw === null && cursor.sweepStartedAt === null) {
-    const now = new Date();
-    const existing = await readDiscoveryWatermark(db);
-    const fullVerification =
-      !existing ||
-      now.getTime() - Date.parse(existing.lastFullVerificationAt) >=
-        FULL_VERIFICATION_INTERVAL_MS;
-    const retry = existing ? phasesToRetry(existing) : [];
-    cursor = {
-      ...cursor,
-      sweepStartedAt: now.toISOString(),
-      watermarkAt: fullVerification ? null : existing.lastSweepAt,
-      fullVerification,
-      // A build without `retry` that takes over this sweep keeps it owed.
-      incomplete: retry.length > 0,
-      retry,
-    };
-  }
+  if (raw === null)
+    cursor = { ...cursor, sweepStartedAt: new Date().toISOString() };
   const sweep: SweepMetadata = {
     sweepStartedAt: cursor.sweepStartedAt,
     mailPassAt: cursor.mailPassAt ?? cursor.sweepStartedAt,
-    watermarkAt: cursor.watermarkAt,
-    fullVerification: cursor.fullVerification,
-    incomplete: cursor.incomplete,
-    retry: phasesToRetry(cursor),
     mailWanted: cursor.mailWanted,
   };
   const errors: unknown[] = [];
@@ -888,22 +705,6 @@ export async function discoverPurchases(
         // before, which no fresh mail wake looks at.
         if (cursor.deferredMail && gmailOAuthConfigured())
           await retryWhenSlotsFree("repair");
-        if (cursor.sweepStartedAt) {
-          const now = new Date();
-          const prev = await readDiscoveryWatermark(db);
-          await writeDiscoveryWatermark(
-            db,
-            {
-              lastSweepAt: cursor.sweepStartedAt,
-              lastFullVerificationAt: cursor.fullVerification
-                ? cursor.sweepStartedAt
-                : (prev?.lastFullVerificationAt ?? cursor.sweepStartedAt),
-              incomplete: cursor.incomplete,
-              retry: sweep.retry,
-            },
-            now,
-          );
-        }
         // Mail stored after this look sends its own wake, which the gate keeps.
         sweep.mailWanted ||= cursor.deferredMail;
         await admitStoredMail();
