@@ -218,7 +218,11 @@ struct TodayModelTests {
         let pulse = TodayPulseModel(client: try makeClient(), host: "localhost:3000", watermark: watermark)
         _ = await pulse.refresh()
 
-        #expect(pulse.data?.caughtUpSentence == "No open questions · bank synced 3h ago")
+        #expect(pulse.statusSummary(openQuestionCount: 2)?.text == "2 open questions · bank synced 3h ago")
+        for count in [1, 0] {
+            #expect(pulse.statusSummary(openQuestionCount: count)?.text.hasPrefix("Bank synced ") == true)
+            #expect(pulse.statusSummary(openQuestionCount: count)?.tone == .ok)
+        }
         #expect(pulse.hasArrivals)
         #expect(pulse.hasOtherArrivals)
         #expect(pulse.arriving(for: .mine).map(\.shipmentShortcode) == ["SHIP-4K7M"])
@@ -477,20 +481,24 @@ struct TodayModelTests {
         {
           "meta": {
             "computedAt": "2026-11-30T17:00:00.000Z",
-            "fromCache": false,
+            "fromCache": true,
             "nightMode": false,
             "quietHoursActive": false,
             "quietHoursUntil": null
           },
           "data": {
-            "caughtUpSentence": "No open questions · bank synced 3h ago",
-            "statusTone": "ok",
-            "needsYouCount": 0,
+            "caughtUpSentence": "2 open questions · bank synced 3h ago",
+            "statusTone": "warn",
+            "needsYouCount": 2,
             "pausedWorkCount": 0,
             "blockedProviderCount": 0,
             "retryingCount": null,
             "paidAiWeekCents": 0,
-            "sourceHeartbeats": [],
+            "sourceHeartbeats": [{
+              "key": "bank", "label": "Bank feed", "expectedCadence": "Weekly",
+              "lastSeenAt": "2026-11-30T14:00:00.000Z", "status": "healthy",
+              "detail": "Last observed 3h ago"
+            }],
             "vitals": {
               "pantryRecountAgeDays": 12,
               "recipesMissingNutritionCount": 3,

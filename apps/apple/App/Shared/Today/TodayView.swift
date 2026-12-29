@@ -695,27 +695,30 @@ struct TodayContent: View {
     #endif
 
     @ViewBuilder private func statusLine(_ pulse: TodayPulseModel) -> some View {
-        if let data = pulse.data {
+        if pulse.data != nil {
             let retained = pulse.error != nil || pulse.meta?.fromCache == true
-            let dotColor: Color =
-                if retained {
-                    CubbyTokens.graphiteSecondary
-                } else {
-                    switch data.statusTone {
-                    case .ok, .unrecognized: CubbyTokens.positive
-                    case .warn: CubbyTokens.warning
-                    case .quiet: CubbyTokens.graphiteSecondary
-                    }
-                }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
-                    Circle()
-                        .fill(dotColor)
-                        .frame(width: 7, height: 7)
-                        .accessibilityHidden(true)
-                    Text(data.caughtUpSentence)
-                        .font(.footnote)
-                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                let openQuestionCount = needsYou?.error == nil ? needsYou?.digest?.totalCount : nil
+                if let summary = pulse.statusSummary(openQuestionCount: openQuestionCount) {
+                    let dotColor: Color =
+                        if retained {
+                            CubbyTokens.graphiteSecondary
+                        } else {
+                            switch summary.tone {
+                            case .ok, .unrecognized: CubbyTokens.positive
+                            case .warn: CubbyTokens.warning
+                            case .quiet: CubbyTokens.graphiteSecondary
+                            }
+                        }
+                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
+                        Circle()
+                            .fill(dotColor)
+                            .frame(width: 7, height: 7)
+                            .accessibilityHidden(true)
+                        Text(summary.text)
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    }
                 }
                 if retained, let computedAt = pulse.meta?.computedAt {
                     Text("Observed \(DatePresentation.format(computedAt, as: .monthDayTime))")
