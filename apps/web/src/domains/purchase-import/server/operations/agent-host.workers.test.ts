@@ -779,7 +779,7 @@ describe("coordinator idle settlement", () => {
     });
   });
 
-  it("retains the dispatch RPC callback until work starts and fences it by claim", async () => {
+  it("keeps the dispatch route until work is admitted, answers its pending call, and fences it by claim", async () => {
     const runId = crypto.randomUUID();
     const stub = env.PURCHASE_IMPORT_RUN.getByName(
       importRunAgentIdentity(runId, "mail_import"),
@@ -789,6 +789,7 @@ describe("coordinator idle settlement", () => {
     let host!: HostInternals;
     let kept: RunServiceCall | undefined;
     const receipt = { operationId: "synthetic-read" };
+    let pending: Promise<unknown> | undefined;
     await runInDurableObject(stub, async (instance, state) => {
       ({ host } = await mountTestSettlementHost(state, instance, {
         runId,
@@ -799,6 +800,8 @@ describe("coordinator idle settlement", () => {
           await expect(async () => await kept!(...probe)).rejects.toThrow(
             /disposed/i,
           );
+          expect(sent).toHaveLength(4);
+          await pending;
           await read(receipt);
         },
       }));
@@ -830,6 +833,9 @@ describe("coordinator idle settlement", () => {
       async (turn, _method, _args, caller) => {
         expect(await caller.holds()).toBe(true);
         sent.push(`${route}:${turn.token}`);
+        // Still unanswered when work() replaces the route.
+        if (sent.length === 4)
+          await new Promise((resolve) => setTimeout(resolve, 300));
         return { ok: true, value: null };
       };
 
@@ -846,13 +852,22 @@ describe("coordinator idle settlement", () => {
       host.claimToken = "other-token";
       await read(receipt);
       host.claimToken = "dispatch";
+      host.agentServices = Promise.resolve({
+        ...((await host.agentServices) as object),
+        checkCoordinatorAndFenceDispatch: async () => {
+          pending = read(receipt);
+          await new Promise((resolve) => setTimeout(resolve, 50));
+          return { retired: false };
+        },
+      });
     });
     await stub.work(claim("dispatch"), callback("work"));
-    expect(host.pageCalls).toBe(4);
+    expect(host.pageCalls).toBe(5);
     expect(sent).toEqual([
       "dispatch:dispatch",
       "loopback:dispatch",
       "loopback:other-token",
+      "dispatch:dispatch",
       "work:dispatch",
     ]);
     expect(host.placedService).toBeUndefined();

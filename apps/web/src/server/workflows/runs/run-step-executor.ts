@@ -598,8 +598,12 @@ async function executeCoordinatorStep(
     }
 
     const callService = getPlacedRunServiceCall();
-    if (purpose === "purchase_repair" && callService) {
-      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only placed repair steps warm the repair executor graph (#5075).
+    if (
+      purpose === "purchase_repair" &&
+      callService &&
+      row.coordinatorStartedAt === null
+    ) {
+      // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- only the first placed repair step warms the repair executor graph (#5075).
       void import("~/domains/purchase-import/server/operations/run-service-executor")
         .then(({ prepareRepairServices }) => prepareRepairServices())
         .catch(() => {

@@ -2137,9 +2137,10 @@ often switches keeps the old memory risk, so watch for
 
 **Service calls next to the database.** A placed step lends the coordinator a
 callback for the same claim through dispatch and the first page, so startup
-authorization, scope and repair reads run near Postgres. The placed step also
-warms the repair executor as it starts. Each placed request can start up to 16
-service calls, and later calls or retries after a lost answer use loopback.
+authorization, scope and repair reads run near Postgres. A Run's first placed
+step also warms the repair executor. Each placed request can start up to 16
+service calls. Later calls, and those after a lost answer, run near the
+coordinator until a new page lends its own callback.
 
 **Proof gap.** On live Runs compare `db.SELECT` time under `PurchaseRunServices`
 with placed work, and `service.start` to `model.send` with the 5.2-second

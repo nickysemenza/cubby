@@ -1102,7 +1102,6 @@ class PurchaseImportRunAgentHost
     assertNotInMaintenance(this.env);
     // Checked and set with no await between, so concurrent RPCs cannot both pass.
     if (this.activeWork) return { state: "busy" };
-    this.clearPlacedService();
     const page = withWorkerInvocation(
       "purchase-agent.work",
       async () => {
@@ -1120,7 +1119,10 @@ class PurchaseImportRunAgentHost
     try {
       outcome = await page;
     } finally {
-      if (this.activeWork === page) this.activeWork = undefined;
+      if (this.activeWork === page) {
+        this.activeWork = undefined;
+        this.clearPlacedService();
+      }
     }
     // The queue Worker can die while the agent finishes a page. Free its
     // slot here too so a browser result needn't wait out the lease. Both
@@ -1143,7 +1145,9 @@ class PurchaseImportRunAgentHost
     return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
+        // Until here a dispatch under the same claim keeps its own route.
         if (callService) this.setPlacedService(claim, callService);
+        else this.clearPlacedService();
         const parked = this.turns.parked;
         if (parked?.state === "waiting" && parked.at > Date.now()) {
           await this.clearAdmission(claim.token, parked.at);
