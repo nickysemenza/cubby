@@ -40,6 +40,9 @@ type GuardSessionImpl = typeof import("~/server/http/guard-session.boundary");
 type SourceReleaseBoundary = typeof import("#web/source-release-boundary");
 type SourceReleaseImpl = typeof import("~/server/http/source-release.boundary");
 
+type YearInReviewBoundary = typeof import("#web/year-in-review-boundary");
+type YearInReviewImpl = typeof import("~/server/http/year-in-review.boundary");
+
 export type VerifiedServerBoundaryModules = {
   "#web/browser-operation-dispatch": Check<
     BrowserOperationDispatchBoundary,
@@ -65,5 +68,10 @@ export type VerifiedServerBoundaryModules = {
     SourceReleaseBoundary,
     SourceReleaseImpl,
     Parity<SourceReleaseBoundary, SourceReleaseImpl>
+  >;
+  "#web/year-in-review-boundary": Check<
+    YearInReviewBoundary,
+    YearInReviewImpl,
+    Parity<YearInReviewBoundary, YearInReviewImpl>
   >;
 };

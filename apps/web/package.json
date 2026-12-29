@@ -25,7 +25,7 @@
     },
     "#web/year-in-review-boundary": {
       "types": "./src/domains/year-in-review/read-review-boundary.d.ts",
-      "default": "./src/domains/year-in-review/server/review.server.ts"
+      "default": "./src/server/http/year-in-review.boundary.ts"
     },
     "#web/route-chrome": {
       "types": "./src/lib/route-chrome.d.ts",
