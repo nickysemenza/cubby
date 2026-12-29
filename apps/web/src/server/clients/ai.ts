@@ -3,6 +3,7 @@ import type {
   LocationDescription,
   ProductIdentification,
 } from "@cubby/schemas/ai";
+import type { ProductRatingProfile } from "@cubby/schemas/product-rating-profiles";
 import type { RecipeFlowAiPlan } from "@cubby/schemas/recipe-flow";
 
 import {
@@ -63,10 +64,22 @@ class AiClient {
 
   async identifyProduct(
     imageUrls: string[],
+    fields: ProductRatingProfile["fields"],
     ctx: AiRunContext,
   ): Promise<ProductIdentification> {
-    const request = PRODUCT_IDENTIFICATION_FEATURE.request(imageUrls);
-    return runStructuredFeature(PRODUCT_IDENTIFICATION_FEATURE, request, ctx);
+    const request = PRODUCT_IDENTIFICATION_FEATURE.request(imageUrls, fields);
+    const read = await runStructuredFeature(
+      PRODUCT_IDENTIFICATION_FEATURE,
+      request,
+      ctx,
+    );
+    const known = new Set(fields.map(({ key }) => key));
+    return {
+      ...read,
+      attributes: read.attributes.filter(
+        ({ key, value }) => known.has(key) && value.trim() !== "",
+      ),
+    };
   }
 }
 

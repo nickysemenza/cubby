@@ -44,6 +44,11 @@ import { impliedProductFeature } from "@cubby/schemas/product";
 import { isServiceProductCategory } from "@cubby/schemas/product-category-fields";
 import { type RawProductCategorySummary } from "@cubby/schemas/product-category-fields";
 import { productQuantityVarianceState } from "@cubby/schemas/product-fields";
+import {
+  type ProductAttributes,
+  type ProductRatingProfileKey,
+  ratingProfileFor,
+} from "@cubby/schemas/product-rating-profiles";
 import type { RawProductPickerItem } from "@cubby/schemas/product-raw-read";
 import {
   rawProductDetail,
@@ -113,6 +118,7 @@ import {
   type ObservedProductCreationProof,
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
+import { isProductVariant } from "~/domains/product/server/repo/identity-peer";
 import { projectProductUnitPriceBatch } from "~/domains/product/server/repo/list-enrichment";
 import { productListFactsOrLiveSql } from "~/domains/product/server/repo/list-facts";
 import { buildNutritionDisplay } from "~/domains/product/server/repo/nutrition-display";
@@ -195,6 +201,7 @@ import {
   photoGroupProposal,
   planting,
   product,
+  productExperience,
   productCategory,
   productConversionCoverage,
   productUnitMappings,
@@ -202,7 +209,10 @@ import {
   wishlistItem,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { externalIdsLabel } from "~/server/entity-kernel/repo/detail-display-labels";
+import {
+  attributesLabel,
+  externalIdsLabel,
+} from "~/server/entity-kernel/repo/detail-display-labels";
 import { resolveEntityDisplayImages } from "~/server/entity-kernel/repo/entity-display-image";
 import { insertPayloadWithIdentity } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { createEntityReader } from "~/server/entity-kernel/repo/repository";
@@ -750,6 +760,29 @@ export const productScaffold = listScaffold<
                 );
         return new Map(loaded.map((row) => [row.id, row]));
       });
+      const ratingProfiles = bind.batch(async ({ db, rows }) => {
+        const ids = uniq(
+          rows.flatMap((row) =>
+            row.categoryId && Object.keys(row.attributes).length > 0
+              ? [row.categoryId]
+              : [],
+          ),
+        );
+        const loaded =
+          ids.length === 0
+            ? []
+            : await unwrapDb(db)
+                .select({
+                  id: productCategory.id,
+                  profile: effectiveFieldSql<ProductRatingProfileKey | null>(
+                    "productCategory",
+                    "ratingProfile",
+                  ),
+                })
+                .from(productCategory)
+                .where(inArray(productCategory.id, ids));
+        return new Map(loaded.map((row) => [row.id, row.profile]));
+      });
       // Read the published USDA facts; request readers never call the release DO.
       const food = bind.batch(async (page) => {
         const identities = await externalIds.load(page.idPage);
@@ -992,6 +1025,16 @@ export const productScaffold = listScaffold<
           (row, loaded) => ({
             externalIdsLabel: externalIdsLabel(
               mapProductExternalIds(loaded.get(row.id)),
+            ),
+          }),
+          { scope: "detail" },
+        ),
+        ratingProfiles.fields(
+          rawProductDetail.pick({ attributesLabel: true }),
+          (row, loaded) => ({
+            attributesLabel: attributesLabel(
+              row.attributes,
+              ratingProfileFor(row.categoryId && loaded.get(row.categoryId)),
             ),
           }),
           { scope: "detail" },
@@ -1484,7 +1527,11 @@ export const getProductPickerItemsByIds = async (
  */
 async function throwIfDuplicateProduct<TError>(
   db: Database,
-  data: { name: string; brandId: string | null } & {
+  data: {
+    name: string;
+    brandId: string | null;
+    size?: string | null;
+    attributes?: ProductAttributes;
     upc?: string | null;
   },
   error: TError,
@@ -1531,6 +1578,7 @@ async function throwIfDuplicateProduct<TError>(
           data.brandId === null
             ? sql`${product.brandId} IS NULL`
             : sql`(${product.brandId}::text = ${data.brandId} OR ${productBrandCodeSql(product.brandId)} = ${data.brandId})`,
+          isProductVariant(data),
           notDeleted(product),
         ),
       )
@@ -1897,6 +1945,8 @@ async function insertProductRecord<TOutput>(
         {
           name: data.name,
           brandId: data.brandId ?? null,
+          size: data.size,
+          attributes: data.attributes,
           upc: resolvePrimaryProductCodeInput(data.barcode) ?? undefined,
         },
         error,
@@ -2179,6 +2229,8 @@ export async function updateProduct<TOutput>(
   let effectiveIdentity: {
     name: string;
     brandId: VendorId | null;
+    size: string | null;
+    attributes: ProductAttributes;
     upc?: string | null;
   } | null = null;
 
@@ -2201,6 +2253,9 @@ export async function updateProduct<TOutput>(
       name: columnData.name ?? beforeProduct.name,
       brandId:
         resolvedBrandId === undefined ? beforeProduct.brandId : resolvedBrandId,
+      size:
+        columnData.size === undefined ? beforeProduct.size : columnData.size,
+      attributes: columnData.attributes ?? beforeProduct.attributes,
       upc: incomingGtin ?? undefined,
     };
     const updateData: Partial<typeof product.$inferInsert> = {
@@ -2898,6 +2953,10 @@ const PRODUCT_RETAINING_DEPENDENTS = {
   "WishlistItem.productId": liveColumnDependents(
     wishlistItem,
     wishlistItem.productId,
+  ),
+  "ProductExperience.productId": liveColumnDependents(
+    productExperience,
+    productExperience.productId,
   ),
 } satisfies Record<ProductRetainingEdgeKey, ProductDependentFetcher>;
 

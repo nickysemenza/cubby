@@ -7,6 +7,10 @@ import {
   type PurchaseId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
+import {
+  ratingProfileFor,
+  variantAttributeKeys,
+} from "@cubby/schemas/product-rating-profiles";
 import type { ExtractedPurchaseLine } from "@cubby/schemas/purchase-import";
 import type {
   LinkProductsRequest,
@@ -28,7 +32,11 @@ import {
   extractNetQuantities,
   extractVariantQualifiers,
 } from "~/domains/product/server/repo/product-identity-variant-guards";
-import { evaluateProvenIdentityMatch } from "~/domains/product/server/repo/proven-identity";
+import {
+  evaluateProvenIdentityMatch,
+  leavesVariantUnstated,
+  type ProvenIdentityFields,
+} from "~/domains/product/server/repo/proven-identity";
 import { productRows } from "~/domains/product/server/repo/repair-products";
 import {
   lineProductName,
@@ -824,6 +832,8 @@ async function weighListing(
     sizeSystem: string | null;
     color: string | null;
     model: string | null;
+    attributes: ProvenIdentityFields["attributes"];
+    ratingProfile: ProvenIdentityFields["ratingProfile"];
     url: string | null;
     barcode: boolean | null;
     issued: boolean | null;
@@ -893,7 +903,9 @@ async function weighListing(
         AND NOT bool_or("productId" IS NULL AND ${productLinkHeld(sql`past.id`)})
     ), item AS (
       SELECT item.id, item.shortcode, item.name, item.size, item."sizeSystem",
-        item.color, item.model, held.url, held.barcode, held.issued,
+        item.color, item.model, item.attributes,
+        ${effectiveFieldSql("productCategory", "ratingProfile", { id: sql`item."categoryId"` })} AS "ratingProfile",
+        held.url, held.barcode, held.issued,
         held.words, held.digits, ${named} AS named,
         item.id::text IN (SELECT id FROM title) AS remembered,
         coalesce(strpos(CASE WHEN held.issued OR held.words !~ '^[0-9 ]{1,5}$'
@@ -991,7 +1003,8 @@ async function weighListing(
             name: packs(label.exec(part)?.[0]) || `${item.name} ${part}`,
             model,
           },
-          { ...known, name: record, size: null },
+          // One part never states the variant; `doubtsOf` reads the title for it.
+          { ...known, name: record, size: null, attributes: null },
         ).variantConflict;
       })
     );
@@ -1123,6 +1136,15 @@ async function weighListing(
     else if (holder && !sharesTitleWord(item.name, holder[1]))
       ask(
         `${holder[1]} has this item's listing, but their names share no word.`,
+      );
+    // A store reuses one listing, code and title for every vintage.
+    if (known[0] && leavesVariantUnstated({ name: item.name }, known[0]))
+      ask(
+        `The item's title does not say it is this variant of ${chosen}: ${variantAttributeKeys(
+          ratingProfileFor(known[0].ratingProfile),
+        )
+          .flatMap((key) => known[0]?.attributes?.[key] ?? [])
+          .join(", ")}.`,
       );
     if (listing && !holder && !isRepeat(existing) && !isRemembered(existing)) {
       if (alike && !(isOffer && alike[0] === existing))

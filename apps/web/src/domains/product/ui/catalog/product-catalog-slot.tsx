@@ -3,6 +3,7 @@ import type { ProductCategoryShortcode } from "@cubby/schemas/identifiers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
+import { RatingsLink } from "~/domains/ranking/ui/products/ratings-link";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import type { ListSlotComponent } from "~/entity/entity-list/list-slot-types";
 import { getEntityFilters } from "~/entity/filter-manifest";
@@ -56,6 +57,7 @@ function SingleCategoryCatalogPane({
             name={catalogQuery.data.categoryName}
           />
         ) : null}
+        <RatingsLink categoryId={categoryId} />
       </Row>
       <CategoryCatalogView
         categoryId={categoryId}

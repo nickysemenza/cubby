@@ -6,6 +6,10 @@ import type { FieldSuggestionsInput } from "@cubby/schemas/ai";
 
 import { aiContract, aiStreamsContract } from "~/domains/ai/ai.contract";
 import { applyFinanceCategorySuggestion } from "~/domains/financial-transaction/server/repo/finance-suggestion-context";
+import {
+  loadRatingCategories,
+  ratingCategory,
+} from "~/domains/ranking/server/repo/product-ratings";
 import { decisionCatalogRows } from "~/server/ai/decision-catalog";
 import {
   approveDetectedInventoryItem,
@@ -156,13 +160,23 @@ export const aiHandlers = implementOperationDomain(aiContract, {
       },
       context.actorContext,
     ),
-  identifyProduct: async (context, input) =>
-    getAiClient().identifyProduct(input.imageUrls, {
+  identifyProduct: async (context, input) => {
+    const fields = input.categoryId
+      ? (
+          await ratingCategory(
+            context.db,
+            await loadRatingCategories(context.db),
+            input.categoryId,
+          )
+        ).profile.fields
+      : [];
+    return getAiClient().identifyProduct(input.imageUrls, fields, {
       db: context.db,
       ...aiCallOwner(context.actorContext),
       operation: "identifyProduct",
       cacheStatus: "none",
-    }),
+    });
+  },
   estimateMealFood: async (context, input) =>
     estimateMealFood(input, {
       db: context.db,

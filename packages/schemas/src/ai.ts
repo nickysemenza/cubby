@@ -38,6 +38,7 @@ import {
   imageShortcode,
   inventoryShortcode,
   locationShortcode,
+  productCategoryShortcode,
   productShortcode,
   spendingCategoryShortcode,
 } from "./identifiers";
@@ -219,6 +220,10 @@ export const productIdentificationSchema = z.object({
   manufacturer: z.string(),
   model: z.string().nullable(),
   packageForm: productPackageFormSchema.nullable(),
+  /** Net contents or size as printed, or null when it isn't legible. */
+  size: z.string().nullable(),
+  /** The category's rating fields that are printed on the item. */
+  attributes: z.array(z.object({ key: z.string(), value: z.string() })),
   confidence,
   reasoning: z.string(),
 });
@@ -226,6 +231,8 @@ export type ProductIdentification = z.infer<typeof productIdentificationSchema>;
 
 export const productIdentificationInput = z.object({
   imageUrls: z.array(z.string().url()).min(1).max(5),
+  /** Also read this category's rating fields. */
+  categoryId: productCategoryShortcode.optional(),
 });
 
 const MAX_MEAL_FOOD_DESCRIPTION_CHARS = 2_000;

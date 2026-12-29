@@ -74,6 +74,10 @@ import {
 } from "~/domains/product/server/repo/product-identity-convergence";
 import { productIdentityOverlap } from "~/domains/product/server/repo/product-identity-overlap";
 import {
+  leavesVariantUnstated,
+  productVariantColumns,
+} from "~/domains/product/server/repo/proven-identity";
+import {
   findProductIdentityReviewCandidates,
   findProductNameCandidatesByName,
   PRODUCT_IDENTITY_REVIEW_REASON,
@@ -671,7 +675,7 @@ type CandidateIdentityRow = {
   sizeSystem: string | null;
   color: string | null;
   fit: string | null;
-};
+} & Pick<ProductIdentityInput, "attributes" | "ratingProfile">;
 
 export async function prepareProductCandidates(
   db: Database,
@@ -799,6 +803,7 @@ export async function prepareProductCandidates(
       sizeSystem: product.sizeSystem,
       color: product.color,
       fit: product.fit,
+      ...productVariantColumns,
     })
     .from(product)
     .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
@@ -876,6 +881,7 @@ export async function prepareProductCandidates(
         sizeSystem: product.sizeSystem,
         color: product.color,
         fit: product.fit,
+        ...productVariantColumns,
       })
       .from(product)
       .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))
@@ -965,6 +971,8 @@ function candidateConvergenceIdentity(candidate: {
     sizeSystem: row?.sizeSystem ?? null,
     color: row?.color ?? null,
     fit: row?.fit ?? null,
+    attributes: row?.attributes,
+    ratingProfile: row?.ratingProfile,
   };
 }
 
@@ -1036,7 +1044,10 @@ function rankProductCandidates({
     if (!line.sku && !line.productUrl) return true;
     const proven =
       lookup.status === "unique" && lookup.winner?.productId === id;
-    const owned = exact.every((hit) => hit.id === id);
+    const row = identityById.get(id);
+    const owned =
+      exact.every((hit) => hit.id === id) &&
+      !(row && leavesVariantUnstated({ name: line.title }, row));
     if (line.sku || amazonAsin(line.productUrl))
       return owned && (exact.length > 0 || proven);
     return owned && proven && !line.itemNumber;

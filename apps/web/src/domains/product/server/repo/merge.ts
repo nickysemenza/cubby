@@ -29,6 +29,7 @@ import {
   projectResourceFeatureLabels,
 } from "@cubby/schemas/product-category-relations";
 import { measuredProductColorFamily } from "@cubby/schemas/product-color";
+import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
 import type { PgTable } from "drizzle-orm/pg-core";
 import { sumBy, uniq } from "es-toolkit";
@@ -55,6 +56,7 @@ import {
 import { markProductConversionCoverageInputStale } from "~/domains/product/server/repo/conversion-coverage";
 import { isGarmentDecisionField } from "~/domains/product/server/repo/garment-evidence";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
+import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
 import { discardMergedCatalogEntries } from "~/domains/product/server/repo/product-groups";
 import { normalizeProvenModel } from "~/domains/product/server/repo/proven-identity";
 import { unitMappingSides } from "~/domains/product/server/repo/unit-mappings";
@@ -97,6 +99,7 @@ import {
   productCategory,
   productCatalogEntry,
   productConversionCoverage,
+  productExperience,
   productUnitMappings,
   task,
   wishlistItem,
@@ -175,6 +178,8 @@ const CARRIED_COLUMNS = [
   // Undecided (null) is a legitimate state: a loser's kind fills an empty
   // keeper slot only, and a conflicting value keeps the keeper's.
   "kind",
+  // Merged key by key; different stated values block the merge.
+  "attributes",
 ] as const;
 type CarriedColumn = (typeof CARRIED_COLUMNS)[number];
 
@@ -201,6 +206,7 @@ const CARRIED_FIELD_LABELS = {
   expectedQuantity: "expected quantity",
   stockTracked: "stock-tracking decision",
   kind: "consumable or durable kind",
+  attributes: "attributes",
 } satisfies Record<CarriedColumn, string>;
 
 type ProductMergeSource = Pick<
@@ -739,6 +745,8 @@ interface ProductMergePlan {
   tags: string[];
   carried: ProductCarriedValues;
   carriedFields: CarriedColumn[];
+  /** A Product outside this merge that the filled-in survivor would duplicate. */
+  identityPeer: Awaited<ReturnType<typeof findProductIdentityPeer>>;
 }
 
 const partitionByKeeper = <Row extends { productId: ProductId }>(
@@ -856,6 +864,7 @@ async function buildProductMergePlan(
         expectedQuantity: product.expectedQuantity,
         stockTracked: product.stockTracked,
         kind: product.kind,
+        attributes: product.attributes,
       })
       .from(product)
       .where(and(inArray(product.id, requestedIds), notDeleted(product)))
@@ -1117,12 +1126,25 @@ async function buildProductMergePlan(
   for (const column of CARRIED_COLUMNS) {
     if (
       column !== "notes" &&
+      column !== "attributes" &&
       column !== "colorFamily" &&
       column !== "secondaryColorFamily" &&
       column !== "colorSwatchHex"
     ) {
       carryColumn(column);
     }
+  }
+  const attributes = Object.assign(
+    {},
+    ...losers.map((row) => row.attributes),
+    keeper.attributes,
+  ) as ProductAttributes;
+  if (
+    Object.keys(attributes).length > Object.keys(keeper.attributes).length &&
+    !options?.keeperHeldFields?.has("attributes")
+  ) {
+    carried.attributes = attributes;
+    carriedFields.push("attributes");
   }
 
   // Match the ordered families. A donor can fill a secondary only if its
@@ -1171,6 +1193,19 @@ async function buildProductMergePlan(
     carried.notes = notes;
     carriedFields.push("notes");
   }
+  const identityPeer =
+    carried.brandId || carried.size || carried.attributes
+      ? await findProductIdentityPeer(
+          db,
+          {
+            name: keeper.name,
+            brandId: carried.brandId ?? keeper.brandId,
+            size: carried.size ?? keeper.size,
+            attributes: carried.attributes ?? keeper.attributes,
+          },
+          [keeper.id, ...liveLoserIds],
+        )
+      : null;
 
   return {
     loserIds: liveLoserIds,
@@ -1237,6 +1272,7 @@ async function buildProductMergePlan(
     tags: uniq([...keeper.tags, ...losers.flatMap((row) => row.tags)]),
     carried,
     carriedFields,
+    identityPeer,
   };
 }
 
@@ -1300,6 +1336,20 @@ export const distinctRecordedModels = (
   return byKey.size > 1 ? [...byKey.values()] : [];
 };
 
+/** Attributes these Products state differently, such as two editions of one item. */
+const conflictingAttributes = (
+  rows: readonly Pick<ProductMergeRow, "attributes">[],
+): string[] => {
+  const values = new Map<string, Set<string>>();
+  for (const { attributes } of rows)
+    for (const [key, value] of Object.entries(attributes))
+      values.set(
+        key,
+        (values.get(key) ?? new Set()).add(value.trim().toLowerCase()),
+      );
+  return [...values].flatMap(([key, stated]) => (stated.size > 1 ? [key] : []));
+};
+
 /** Evaluate every merge blocker once so preview and atomic execution enforce the same rules. */
 const evaluateMergeBlockers = (
   plan: ProductMergePlan,
@@ -1311,6 +1361,8 @@ const evaluateMergeBlockers = (
       plan.keeper.model,
       ...plan.losers.map((row) => row.model),
     ]),
+    conflictingAttributes: conflictingAttributes([plan.keeper, ...plan.losers]),
+    identityPeer: plan.identityPeer,
     distinctIsbns: isbns.length > 1 ? isbns : [],
     inventoryMismatches: plan.inventory.mismatches,
     careConflicts: plan.inventory.careConflicts,
@@ -1334,6 +1386,18 @@ const validateProductMergePlan = async (
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       `Cannot merge Products recorded with different models (${blockers.distinctModels.join(", ")}): they name different variants. Correct a model first.`,
+    );
+  }
+  if (blockers.conflictingAttributes.length > 0) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `Cannot merge Products with different attributes (${blockers.conflictingAttributes.join(", ")}): they name different variants. Correct one first.`,
+    );
+  }
+  if (blockers.identityPeer) {
+    throw createAppError(
+      "CONSTRAINT_VIOLATION",
+      `The merged Product would duplicate ${blockers.identityPeer.shortcode}, which has the same name, Brand, size and attributes. Include it in the merge or correct one first.`,
     );
   }
   if (blockers.distinctIsbns.length > 0) {
@@ -1631,9 +1695,6 @@ export const mergeProducts = async (
       tags,
       ...buildPartialUpdateValues(carried),
     });
-    await tx.update(product).set(held.values).where(eq(product.id, keepId));
-    await held.settle(tx, actor, keepId, plan.keeper);
-
     const survivorChanges = productMergeSurvivorChanges(
       plan,
       loserIds,
@@ -1652,6 +1713,10 @@ export const mergeProducts = async (
       survivorChanges,
     });
     summary.merged = removed;
+    // After the losers are gone: a filled-in size or attribute can make the
+    // survivor what a loser was, and one live Product holds each identity.
+    await tx.update(product).set(held.values).where(eq(product.id, keepId));
+    await held.settle(tx, actor, keepId, plan.keeper);
     await validateLiveInheritedPolicies(tx, { kind: "product", ids: [keepId] });
 
     // Moved mappings, adopted food identity and kit composition all change the
@@ -1829,6 +1894,26 @@ const previewMergeProductsFromPlan = async (
       "Different recorded models name different variants of one line. Correct a model before merging these Products.",
       evaluated.distinctModels.length > 0
         ? byProduct(modelRows.map((row) => ({ productId: row.id })))
+        : {},
+    ),
+    customImpact(
+      "block",
+      "block-conflicting-attributes",
+      `different attributes (${evaluated.conflictingAttributes.join(", ")})`,
+      "Different stated attributes name different variants. Correct one before merging these Products.",
+      evaluated.conflictingAttributes.length > 0
+        ? byProduct(
+            [plan.keeper, ...plan.losers].map((row) => ({ productId: row.id })),
+          )
+        : {},
+    ),
+    customImpact(
+      "block",
+      "block-identity-peer",
+      `same name, Brand, size and attributes as ${evaluated.identityPeer?.shortcode ?? "another Product"}`,
+      "The merged Product would duplicate one outside this merge. Include it or correct one first.",
+      evaluated.identityPeer
+        ? byProduct([{ productId: evaluated.identityPeer.id }])
         : {},
     ),
     customImpact(
@@ -2542,6 +2627,21 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         loserIds: plan.loserIds,
         now,
       });
+    },
+    repointExperiences: async () => {
+      if (plan.loserIds.length === 0) return;
+      // Removed experiences can be restored, so they follow too.
+      await tx
+        .update(productExperience)
+        .set({ productId: keepId, updatedAt: now })
+        .where(inArray(productExperience.productId, plan.loserIds));
+    },
+    repointCorrectionSources: async () => {
+      if (plan.loserIds.length === 0) return;
+      await tx
+        .update(productExperience)
+        .set({ previousProductId: keepId, updatedAt: now })
+        .where(inArray(productExperience.previousProductId, plan.loserIds));
     },
     moveWishlistItems: async () => {
       if (plan.loserIds.length === 0) return;

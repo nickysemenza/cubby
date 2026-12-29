@@ -332,9 +332,13 @@ export async function ensureReceiptLineProducts(
     let productId: ProductId | null;
     try {
       productId = await withTransaction(tx, async (savepoint) => {
-        // A peer holding (name, Brand) keeps this Product unbranded.
+        // A peer that already is this Product keeps the new one unbranded.
         const brand = lineBrandId
-          ? await writableBrand(savepoint, name, lineBrandId)
+          ? await writableBrand(
+              savepoint,
+              { name, size: identityFields.size },
+              lineBrandId,
+            )
           : null;
         const product = await createProvenProduct(
           savepoint,

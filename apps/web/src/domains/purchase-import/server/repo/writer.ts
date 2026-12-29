@@ -11,12 +11,13 @@ import {
   type VendorId,
   type VendorShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ProductAttributes } from "@cubby/schemas/product-rating-profiles";
 import {
   type ExtractedPurchaseLine,
   type ImportWriterInput,
   type CommitPurchaseImportInput,
 } from "@cubby/schemas/purchase-import";
-import { and, eq, ne, or, sql, desc } from "drizzle-orm";
+import { and, eq, or, sql, desc } from "drizzle-orm";
 
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
@@ -36,12 +37,14 @@ import {
   type IdentityGuardFacts,
   type PendingOwner,
 } from "~/domains/product/server/repo/identity-guard";
+import { findProductIdentityPeer } from "~/domains/product/server/repo/identity-peer";
 import {
   lookupProductIdentifierSources,
   resolveProductIdentifierSource,
 } from "~/domains/product/server/repo/product-identifier-source";
 import {
   extractOrderLineStructuredIdentity,
+  findUnstatedVariants,
   type OrderLineStructuredIdentity,
   type SellerVendorRef,
 } from "~/domains/product/server/repo/proven-identity";
@@ -332,13 +335,17 @@ function missingIdentityFieldsPatch(
 }
 
 /**
- * The Brand reference a Product named `name` may take: null when the Vendor
- * is gone or another live Product already holds `(name, brandId)`, which
- * would violate `Product_name_brandId_key` and abort the money commit.
+ * The Brand reference this Product may take: null when the Vendor is gone or
+ * another live Product already is this name, size and attributes under that
+ * Brand, which would abort the money commit on `Product_name_brandId_key`.
  */
 export async function writableBrand(
   tx: DrizzleTransaction,
-  name: string,
+  identity: {
+    name: string;
+    size?: string | null;
+    attributes?: ProductAttributes;
+  },
   brandId: string,
   exceptProductId?: ProductId,
 ): Promise<VendorShortcode | null> {
@@ -349,18 +356,16 @@ export async function writableBrand(
     .where(and(eq(vendor.id, id), notDeleted(vendor)))
     .limit(1);
   if (!brand) return null;
-  const [peer] = await tx
-    .select({ id: product.id })
-    .from(product)
-    .where(
-      and(
-        notDeleted(product),
-        eq(product.name, name),
-        eq(product.brandId, id),
-        exceptProductId ? ne(product.id, exceptProductId) : undefined,
-      ),
-    )
-    .limit(1);
+  const peer = await findProductIdentityPeer(
+    tx,
+    {
+      name: identity.name,
+      brandId: id,
+      size: identity.size ?? null,
+      attributes: identity.attributes ?? {},
+    },
+    exceptProductId && [exceptProductId],
+  );
   return peer ? null : parseShortcodeFor("vendor", brand.shortcode);
 }
 
@@ -374,6 +379,7 @@ const identityColumns = {
   color: product.color,
   fit: product.fit,
   materialComposition: product.materialComposition,
+  attributes: product.attributes,
 };
 
 export type ResolverDecision = LineIdentityDecision;
@@ -381,11 +387,12 @@ export type ResolverDecision = LineIdentityDecision;
 /**
  * Resolves each line's Product in line order, as a per-line resolve would,
  * from reads batched across the lines in `requests`. A line whose SKU an
- * earlier line resolved reuses that Product; a second `new` line with the same
- * title reuses the Product this commit just created. Prepared existing
- * choices check live identity evidence and refuse conflicting owners.
- * New Products commit with their identifiers. `flush` writes the identifiers
- * learned for reviewed existing Products, locked at the first line that needs one.
+ * earlier line uniquely resolved reuses that Product when variant evidence
+ * permits; a second `new` line with the same title reuses the Product this
+ * commit just created. Prepared existing choices check live identity evidence
+ * and refuse conflicting owners. New Products commit with their unshared
+ * identifiers. `flush` writes the identifiers learned for reviewed existing
+ * Products, locked at the first line that needs one.
  */
 export function lineProductResolver(
   tx: DrizzleTransaction,
@@ -417,12 +424,14 @@ export function lineProductResolver(
   let liveReviewed = new Map<string, string>();
   const liveIdentity = new Map<
     string,
-    ProductIdentityFields & { name: string }
+    ProductIdentityFields & { name: string; attributes: ProductAttributes }
   >();
   let seller: Promise<SellerVendorRef | null> | null = null;
   let started = false;
   let registered = false;
-  const byIdentity = new Map<string, string>();
+  const byIdentity = new Map<string, ProductId[]>();
+  const createdByTitle = new Map<string, ProductId>();
+  const seenIdentifierOwners = new Map<string, Set<ProductId>>();
   const shortcodes = new Map<string, string>();
   const locked = new Set<string>();
   const pendingOwners = new Map<string, ProductId>();
@@ -517,8 +526,8 @@ export function lineProductResolver(
 
   /**
    * Backfill only the identity fields the bound Product lacks. A field a
-   * person set or cleared stays theirs, and a Brand another live Product
-   * already pairs with this name is skipped rather than aborting the commit.
+   * person set or cleared stays theirs, and a Brand or size that would make it
+   * the same as another live Product is skipped rather than aborting the commit.
    */
   const fillMissingIdentityFields = async (
     productId: ProductId,
@@ -552,11 +561,28 @@ export function lineProductResolver(
       keys,
     );
     for (const key of keys) if (held.has(key)) delete patch[key];
-    const { brandId: patchBrandId, ...columns } = patch;
-    const brand = patchBrandId
-      ? await writableBrand(tx, current.name, patchBrandId, productId)
+    const identity = {
+      name: current.name,
+      size: patch.size ?? current.size ?? null,
+      attributes: current.attributes,
+    };
+    const brand = patch.brandId
+      ? await writableBrand(tx, identity, patch.brandId, productId)
       : null;
     if (!brand) delete patch.brandId;
+    if (
+      patch.size &&
+      current.brandId &&
+      (await findProductIdentityPeer(
+        tx,
+        { ...identity, brandId: parseEntityId("vendor", current.brandId) },
+        [productId],
+      ))
+    ) {
+      delete patch.size;
+      delete patch.sizeSystem;
+    }
+    const { brandId: _brandId, ...columns } = patch;
     if (!Object.keys(patch).length) return;
     await updateProduct(
       databaseForTransaction(tx),
@@ -640,6 +666,59 @@ export function lineProductResolver(
     return corroborated;
   };
 
+  const recordResolved = (
+    productId: ProductId,
+    externalIdentity: string | null,
+    identifiers: readonly LearnedIdentifier[],
+  ) => {
+    if (externalIdentity) {
+      const resolved = byIdentity.get(externalIdentity);
+      if (!resolved) byIdentity.set(externalIdentity, [productId]);
+      else if (!resolved.includes(productId)) resolved.push(productId);
+    }
+    for (const identifier of identifiers) {
+      const key = learnedKey(identifier);
+      let seen = seenIdentifierOwners.get(key);
+      if (!seen) {
+        seen = new Set();
+        seenIdentifierOwners.set(key, seen);
+      }
+      seen.add(productId);
+    }
+  };
+
+  const isSharedIdentifier = (
+    identifier: LearnedIdentifier,
+    productId?: ProductId,
+  ) => {
+    const seen = seenIdentifierOwners.get(learnedKey(identifier));
+    if (!seen?.size) return false;
+    return productId ? seen.size > (seen.has(productId) ? 1 : 0) : true;
+  };
+
+  const eligibleSameOrderReuse = async (
+    line: ExtractedPurchaseLine,
+    decision: ResolverDecision,
+    resolvedEarlier: readonly ProductId[] | undefined,
+  ): Promise<ProductId | null> => {
+    if (!resolvedEarlier || resolvedEarlier.length !== 1) return null;
+    const candidate = resolvedEarlier[0]!;
+    if (decision.distinctFrom?.some(({ productId }) => productId === candidate))
+      return null;
+    // A shared SKU does not establish that both lines name the same variant.
+    if (
+      (
+        await findUnstatedVariants(
+          databaseForTransaction(tx),
+          { name: line.title },
+          [candidate],
+        )
+      ).size
+    )
+      return null;
+    return candidate;
+  };
+
   const learn = async (
     productId: ProductId,
     line: ExtractedPurchaseLine,
@@ -690,6 +769,7 @@ export function lineProductResolver(
           });
         continue;
       }
+      if (isSharedIdentifier(identifier, productId)) continue;
       const slot = primarySlotKey(productId, identifier);
       const isPrimary = !primaries.has(slot) && !pendingPrimaries.has(slot);
       pendingOwners.set(key, productId);
@@ -729,15 +809,28 @@ export function lineProductResolver(
         return null;
       if (!started) await start();
       const source = await sourceFor(line);
+      const identifiers = learnedIdentifiers(line, source);
       const externalIdentity = lineExternalIdentity(line, source);
       const resolvedEarlier = externalIdentity
         ? byIdentity.get(externalIdentity)
-        : null;
-      if (!decision.productId && resolvedEarlier) {
-        const id = parseEntityId("product", resolvedEarlier);
-        await checkExactOwners(id, line, source, guards.get(line)?.owners);
-        await fillMissingIdentityFields(id, line, source);
-        return id;
+        : undefined;
+      if (!decision.productId) {
+        const reusable = await eligibleSameOrderReuse(
+          line,
+          decision,
+          resolvedEarlier,
+        );
+        if (reusable) {
+          await checkExactOwners(
+            reusable,
+            line,
+            source,
+            guards.get(line)?.owners,
+          );
+          await fillMissingIdentityFields(reusable, line, source);
+          recordResolved(reusable, externalIdentity, identifiers);
+          return reusable;
+        }
       }
       if (decision.productId) {
         const reviewedId = parseEntityId("product", decision.productId);
@@ -756,10 +849,20 @@ export function lineProductResolver(
         if (!shortcode)
           throw new Error("The reviewed Product no longer exists.");
         shortcodes.set(reviewedId, shortcode);
-        if (resolvedEarlier && resolvedEarlier !== reviewedId)
+        if (
+          resolvedEarlier?.length === 1 &&
+          resolvedEarlier[0] !== reviewedId &&
+          !(
+            await findUnstatedVariants(
+              databaseForTransaction(tx),
+              { name: line.title },
+              resolvedEarlier,
+            )
+          ).size
+        )
           throw createAppError(
             "CONSTRAINT_VIOLATION",
-            `Line "${line.title}" shares an identifier with an earlier line resolved to ${shortcodes.get(resolvedEarlier)}.`,
+            `Line "${line.title}" shares an identifier with an earlier line resolved to ${shortcodes.get(resolvedEarlier[0]!)}.`,
           );
         if (
           options.verifyReceiptProduct &&
@@ -772,7 +875,14 @@ export function lineProductResolver(
           if (
             exact.length !== 1 ||
             exact[0]?.id !== reviewedId ||
-            review.some(({ id }) => id !== reviewedId)
+            review.some(({ id }) => id !== reviewedId) ||
+            (
+              await findUnstatedVariants(
+                databaseForTransaction(tx),
+                { name: line.title },
+                [reviewedId],
+              )
+            ).size
           )
             throw createAppError(
               "CONSTRAINT_VIOLATION",
@@ -787,17 +897,22 @@ export function lineProductResolver(
           decision.reviewedExisting,
         );
         await fillMissingIdentityFields(reviewedId, line, source);
-        if (externalIdentity) byIdentity.set(externalIdentity, reviewedId);
+        recordResolved(reviewedId, externalIdentity, identifiers);
         return reviewedId;
       }
       if (decision.lineKind !== "principal" || !decision.promote) return null;
-      const titleKey = `title:${line.title.trim().toLowerCase()}`;
-      const createdEarlier = byIdentity.get(titleKey);
+      const titleKey = line.title.trim().toLowerCase();
+      const createdEarlier = createdByTitle.get(titleKey);
       if (createdEarlier) {
-        const id = parseEntityId("product", createdEarlier);
-        await checkExactOwners(id, line, source, guards.get(line)?.owners);
-        await fillMissingIdentityFields(id, line, source);
-        return id;
+        await checkExactOwners(
+          createdEarlier,
+          line,
+          source,
+          guards.get(line)?.owners,
+        );
+        await fillMissingIdentityFields(createdEarlier, line, source);
+        recordResolved(createdEarlier, externalIdentity, identifiers);
+        return createdEarlier;
       }
       let facts = guards.get(line);
       if (!facts) {
@@ -808,7 +923,9 @@ export function lineProductResolver(
       }
       const seenSlots = new Set<string>();
       const externalIds = (
-        options.bindingOnly ? [] : learnedIdentifiers(line, source)
+        options.bindingOnly
+          ? []
+          : identifiers.filter((identifier) => !isSharedIdentifier(identifier))
       ).map((identifier) => {
         const slot = `${identifier.source}/${identifier.kind}`;
         const isPrimary = !seenSlots.has(slot);
@@ -819,10 +936,14 @@ export function lineProductResolver(
         options.bindingOnly
           ? {}
           : orderLineProductFields(line, await identityOf(line, source));
-      // A peer already holding (name, Brand) keeps this Product unbranded
+      // A peer that already is this Product keeps the new one unbranded
       // rather than aborting the money commit on Product_name_brandId_key.
       const brand = lineBrandId
-        ? await writableBrand(tx, line.title, lineBrandId)
+        ? await writableBrand(
+            tx,
+            { name: line.title, size: identityFields.size },
+            lineBrandId,
+          )
         : null;
       const created = await createProvenProduct(
         tx,
@@ -849,6 +970,7 @@ export function lineProductResolver(
         ...identityFields,
         brandId: created.brandId,
         name: line.title,
+        attributes: created.attributes,
       });
       onCreated?.(created.id);
       shortcodes.set(created.id, created.shortcode);
@@ -859,8 +981,8 @@ export function lineProductResolver(
           shortcode: created.shortcode,
         });
       }
-      if (externalIdentity) byIdentity.set(externalIdentity, created.id);
-      byIdentity.set(titleKey, created.id);
+      recordResolved(created.id, externalIdentity, identifiers);
+      createdByTitle.set(titleKey, created.id);
       return created.id;
     },
 

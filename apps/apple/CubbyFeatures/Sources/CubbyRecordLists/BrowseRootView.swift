@@ -66,8 +66,12 @@ package struct BrowseRootView<HealthDestination: View>: View {
         query.isEmpty || "Catalog Categories Matrix".localizedCaseInsensitiveContains(query)
     }
 
+    private var showsRatings: Bool {
+        query.isEmpty || "Ratings Rankings Compare Products".localizedCaseInsensitiveContains(query)
+    }
+
     private var hasAnyMatch: Bool {
-        showsPhotos || showsDiary || showsCatalog
+        showsPhotos || showsDiary || showsCatalog || showsRatings
             || !webDestinations.isEmpty
             || SidebarManifest.sections.contains { section in
                 section.id != "top" && !nativeDestinations(in: section).isEmpty
@@ -106,7 +110,8 @@ package struct BrowseRootView<HealthDestination: View>: View {
         ForEach(SidebarManifest.sections.filter { $0.id != "top" }) { section in
             let destinations = nativeDestinations(in: section)
             let includesCatalog = section.id == "pantry" && showsCatalog
-            if !destinations.isEmpty || includesCatalog {
+            let includesRatings = section.id == "pantry" && showsRatings
+            if !destinations.isEmpty || includesCatalog || includesRatings {
                 Section {
                     ForEach(destinations) { destination in
                         if destination.id == .health {
@@ -119,10 +124,14 @@ package struct BrowseRootView<HealthDestination: View>: View {
                             if key == .product, includesCatalog {
                                 catalogRow.listRowInsets(browseRowInsets)
                             }
+                            if key == .product, includesRatings {
+                                ratingsRow.listRowInsets(browseRowInsets)
+                            }
                         }
                     }
-                    if includesCatalog && !destinations.contains(where: { $0.entity == .product }) {
-                        catalogRow.listRowInsets(browseRowInsets)
+                    if !destinations.contains(where: { $0.entity == .product }) {
+                        if includesCatalog { catalogRow.listRowInsets(browseRowInsets) }
+                        if includesRatings { ratingsRow.listRowInsets(browseRowInsets) }
                     }
                 } header: {
                     headerTitle(section.label, domain: section.domain.map { AppDomain($0) })
@@ -257,16 +266,25 @@ package struct BrowseRootView<HealthDestination: View>: View {
     }
 
     private var catalogRow: some View {
-        NavigationLink(value: Route.catalogHome) {
+        productRow("Catalog", icon: .grid, route: .catalogHome, identifier: "library.inventory.catalog")
+    }
+
+    private var ratingsRow: some View {
+        productRow(
+            "Ratings", icon: .rankings, route: .productRatings, identifier: "library.inventory.ratings")
+    }
+
+    private func productRow(_ title: String, icon: CubbyIcon, route: Route, identifier: String) -> some View {
+        NavigationLink(value: route) {
             HStack(spacing: CubbyTokens.Space.md) {
-                Image(.grid)
+                Image(icon)
                     .foregroundStyle(AppDomain.pantry.color)
                     .cubbyIconSlot()
-                Text("Catalog")
+                Text(title)
                 Spacer(minLength: CubbyTokens.Space.sm)
             }
             .frame(minHeight: rowMinHeight)
-            .accessibilityIdentifier("library.inventory.catalog")
+            .accessibilityIdentifier(identifier)
         }
     }
 

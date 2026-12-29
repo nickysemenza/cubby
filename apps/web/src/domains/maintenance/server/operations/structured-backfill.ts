@@ -1,7 +1,7 @@
 /**
  * Set-based page writer for `backfillStructuredIdentity`: one page of Products
  * is planned against batch-loaded guards (live columns, field assignments in
- * force, Brand peers, live Brands) and written with one `UPDATE ... FROM
+ * force, identity peers, live Brands) and written with one `UPDATE ... FROM
  * jsonb_to_recordset`, one batched `AuditLog` insert and one batched
  * `Decision` insert. It applies the same rules as the per-Product
  * `updateProduct` path it replaces, which stays the fallback for a page the
@@ -15,10 +15,12 @@ import {
   type VendorId,
   vendorId as vendorIdSchema,
 } from "@cubby/schemas/identifiers";
+import { productAttributes } from "@cubby/schemas/product-rating-profiles";
 import { brandNameKey } from "@cubby/schemas/vendor";
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { productVariantSql } from "~/domains/product/server/repo/identity-peer";
 import {
   compareNormalizedSize,
   normalizeExactColor,
@@ -191,6 +193,7 @@ export const backfillProductRow = z.object({
   color: z.string().nullable(),
   size: z.string().nullable(),
   sizeSystem: z.string().nullable(),
+  attributes: productAttributes,
 });
 export type BackfillProductRow = z.infer<typeof backfillProductRow>;
 
@@ -278,8 +281,8 @@ export type BackfillGuards = {
   current: ReadonlyMap<string, BackfillProductRow>;
   /** Fields a person holds per Product (`assignmentsInForce`). */
   held: ReadonlyMap<string, ReadonlySet<string>>;
-  /** `productId\0brandId` pairs another live Product already holds by name. */
-  brandPeers: ReadonlySet<string>;
+  /** Products whose plan would make them the same as another live Product. */
+  identityPeers: ReadonlySet<string>;
   /** Brands (Vendors) still live. */
   liveBrands: ReadonlySet<string>;
 };
@@ -311,14 +314,40 @@ const NO_HELD: ReadonlySet<string> = new Set();
 const EMPTY_GUARDS: BackfillGuards = {
   current: new Map(),
   held: new Map(),
-  brandPeers: new Set(),
+  identityPeers: new Set(),
   liveBrands: new Set(),
 };
-const peerKey = (productId: string, brandId: string) =>
-  `${productId}\u0000${brandId}`;
 
 const hasPatch = (patch: BackfillPlan["patch"]) =>
   Object.keys(patch).length > 0;
+
+/**
+ * What `Product_name_brandId_key` would compare once this patch lands, or null
+ * when the patch changes none of it or leaves the Product unbranded.
+ */
+export function plannedIdentity(
+  current: BackfillProductRow,
+  patch: BackfillPlan["patch"],
+) {
+  const brandId = patch.brandId ?? current.brandId;
+  if (!brandId || !(patch.brandId || patch.size)) return null;
+  return {
+    name: current.name,
+    brandId: vendorIdSchema.parse(brandId),
+    size: patch.size ?? current.size,
+    attributes: current.attributes,
+  };
+}
+
+/** Leave out the filled field that would make a Product the same as another. */
+export function dropCollision(patch: BackfillPlan["patch"]) {
+  if (patch.brandId) {
+    delete patch.brandId;
+    return;
+  }
+  delete patch.size;
+  delete patch.sizeSystem;
+}
 
 /** Rows whose empty fields an agreed identity could fill, before any guard. */
 export function backfillCandidates(
@@ -335,8 +364,8 @@ export function backfillCandidates(
 
 /**
  * Plan one page in keyset order exactly as the per-Product loop does: a held
- * field is never filled, a Brand another live Product holds under the same
- * name (in the database or earlier in this page) is dropped as a collision,
+ * field is never filled, a Brand or size that would make it the same as another
+ * live Product (in the database or earlier in this page) is dropped as a collision,
  * a Product whose Brand is gone is skipped, and the page stops once `limit`
  * Products are planned.
  */
@@ -371,21 +400,19 @@ export function selectPageBackfills(
     );
     selection.skippedMemberCleared += plan.held.length;
     const patch = { ...plan.patch };
-    const nameBrand = patch.brandId
-      ? `${current.name}\u0000${patch.brandId}`
-      : null;
-    if (
-      patch.brandId &&
-      nameBrand &&
-      (guards.brandPeers.has(peerKey(row.id, patch.brandId)) ||
-        claimed.has(nameBrand))
-    ) {
-      delete patch.brandId;
+    const claimOf = () => {
+      const planned = plannedIdentity(current, patch);
+      return planned && JSON.stringify(planned);
+    };
+    const claim = claimOf();
+    if (claim && (guards.identityPeers.has(row.id) || claimed.has(claim))) {
+      dropCollision(patch);
       selection.skippedCollisions += 1;
     }
     if (!hasPatch(patch)) continue;
     if (patch.brandId && !guards.liveBrands.has(patch.brandId)) continue;
-    if (patch.brandId && nameBrand) claimed.add(nameBrand);
+    const kept = claimOf();
+    if (kept) claimed.add(kept);
     selection.planned.push({ before: current, patch });
   }
   // Reaching the limit stops the scan even on a page's last row, so the
@@ -395,7 +422,7 @@ export function selectPageBackfills(
 }
 
 /**
- * Batch-load a page's guards: live rows, held fields, Brand peers and live
+ * Batch-load a page's guards: live rows, held fields, identity peers and live
  * Brands. In a write (`lock`), Brands are share-locked before the Product rows
  * are locked, the order `updateProduct` and a Vendor merge both take.
  */
@@ -440,7 +467,7 @@ export async function loadBackfillGuards(
         (
           await q.execute<Record<string, unknown>>(sql`
             SELECT p.id::text AS id, p.shortcode, p.name, p."brandId"::text AS "brandId",
-              p.model, p.color, p.size, p."sizeSystem"
+              p.model, p.color, p.size, p."sizeSystem", p.attributes
             FROM "Product" p
             WHERE p.id = ANY(${uuidArrayParam(ids)}) AND ${notDeleted("p")}
             ${lockUpdate}`)
@@ -473,31 +500,37 @@ export async function loadBackfillGuards(
   }
   const probes = candidates.flatMap((row) => {
     const live = current.get(row.id);
-    const brand = agreed.get(row.id)?.brandId;
-    return live && brand && live.brandId === null
-      ? [{ id: live.id, name: live.name, brandId: brand }]
-      : [];
+    if (!live) return [];
+    const { patch } = planStructuredBackfill(
+      live,
+      agreed.get(row.id) ?? EMPTY_AGREED,
+      held.get(row.id) ?? NO_HELD,
+    );
+    const planned = plannedIdentity(live, patch);
+    return planned ? [{ id: live.id, ...planned }] : [];
   });
-  const brandPeers = new Set(
+  const identityPeers = new Set(
     probes.length
       ? z
-          .array(z.object({ id: z.string(), brandId: z.string() }))
+          .array(z.object({ id: z.string() }))
           .parse(
             (
               await q.execute<Record<string, unknown>>(sql`
-                SELECT probe.id::text AS id, probe."brandId"::text AS "brandId"
+                SELECT probe.id::text AS id
                 FROM jsonb_to_recordset(${JSON.stringify(probes)}::jsonb)
-                  AS probe(id uuid, name text, "brandId" uuid)
+                  AS probe(id uuid, name text, "brandId" uuid, size text, attributes jsonb)
                 WHERE EXISTS (
                   SELECT 1 FROM "Product" peer
                   WHERE peer.name = probe.name AND peer."brandId" = probe."brandId"
+                    AND ${productVariantSql(sql`peer.size`, sql`peer.attributes`)}
+                      = ${productVariantSql(sql`probe.size`, sql`probe.attributes`)}
                     AND peer.id <> probe.id AND ${notDeleted("peer")})`)
             ).rows,
           )
-          .map((row) => peerKey(row.id, row.brandId))
+          .map((row) => row.id)
       : [],
   );
-  return { current, held, brandPeers, liveBrands };
+  return { current, held, identityPeers, liveBrands };
 }
 
 // ---------------------------------------------------------------------------
@@ -608,7 +641,7 @@ async function writePlannedBackfills(
             AS v(id uuid, "brandId" uuid, model text, color text, size text, "sizeSystem" text)
           WHERE p.id = v.id AND ${notDeleted("p")}
           RETURNING p.id::text AS id, p.shortcode, p.name, p."brandId"::text AS "brandId",
-            p.model, p.color, p.size, p."sizeSystem"`)
+            p.model, p.color, p.size, p."sizeSystem", p.attributes`)
     ).rows,
   );
   const after = new Map(written.map((row) => [row.id, row]));

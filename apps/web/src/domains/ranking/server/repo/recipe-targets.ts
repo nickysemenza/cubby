@@ -82,9 +82,9 @@ export function selectTriedRecipes(
 
 export function buildRecipeTargets(
   recipes: readonly RecipePoolEntry[],
-): RankingTarget[] {
+): RankingTarget<"recipe">[] {
   return recipes
-    .map((entry): RankingTarget => {
+    .map((entry): RankingTarget<"recipe"> => {
       const shortcode = parseShortcodeFor("recipe", entry.shortcode);
       return {
         id: shortcode,
@@ -111,7 +111,7 @@ export async function loadRecipeTargets(
   memberId: LedgerPartyId,
   pool: RankingRecipePool,
   clock: IntakeClock,
-): Promise<RankingTarget[]> {
+): Promise<RankingTarget<"recipe">[]> {
   if (pool === "all") {
     const rows = await repositoryQueries(db)
       .select({ id: recipe.id, shortcode: recipe.shortcode, name: recipe.name })

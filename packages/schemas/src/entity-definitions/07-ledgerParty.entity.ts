@@ -392,6 +392,34 @@ const { definition, readSchemas } = defineEntityModel({
       },
     }),
     fkEdge({
+      column: "ProductExperienceParticipant.ledgerPartyId",
+      from: "row:ProductExperienceParticipant",
+      to: "ledgerParty",
+      ownership: {
+        kind: "via",
+        column: "ProductExperienceParticipant.experienceId",
+        table: "ProductExperience",
+        owner: "ProductExperience.productId",
+      },
+      toEnd: {
+        role: "history",
+        label: "product experiences",
+        description: "Per-member notes and scores on products they tried.",
+      },
+      order: 102,
+      onDelete: {
+        code: "block-product-experiences",
+        effect: "block",
+        description:
+          "A party with recorded product experiences cannot be deleted.",
+      },
+      onMerge: {
+        code: "preserve-product-experiences",
+        effect: "preserve",
+        description: "Notes and scores stay with the party that recorded them.",
+      },
+    }),
+    fkEdge({
       column: "RankingComparison.ledgerPartyId",
       from: "row:RankingComparison",
       to: "ledgerParty",

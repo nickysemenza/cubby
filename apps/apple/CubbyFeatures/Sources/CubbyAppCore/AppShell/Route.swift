@@ -34,6 +34,8 @@ package enum Route: Hashable, Codable {
     case explore(query: [String: String] = [:])
     /// Standalone Catalog home across the `ProductCategory` tree (Records › Inventory › Catalog).
     case catalogHome
+    /// Rate and compare the Products of one category (Records › Inventory › Ratings).
+    case productRatings
 }
 
 /// What a link or entry point asked the calendar to show; every part is optional.

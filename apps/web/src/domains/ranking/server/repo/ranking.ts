@@ -53,6 +53,7 @@ import {
   type RankingActor,
   type RankingMember,
 } from "./comparisons";
+import { loadProductRatings, type ProductRatings } from "./product-ratings";
 import { loadRecipeTargets } from "./recipe-targets";
 import { loadShowTargets } from "./show-targets";
 
@@ -96,8 +97,9 @@ async function loadRankingTargets(
   memberId: LedgerPartyId,
   pool: RankingRecipePool,
   clock: IntakeClock,
-  options: { publishedOnly?: boolean } = {},
+  options: { publishedOnly?: boolean; ratings?: ProductRatings | null } = {},
 ): Promise<RankingTarget[]> {
+  if (options.ratings) return options.ratings.targets(memberId);
   return scope === "outing_sets:shows"
     ? loadShowTargets(db, memberId, options)
     : loadRecipeTargets(db, memberId, pool, clock);
@@ -125,6 +127,7 @@ async function loadRankingState(
   db: Db,
   params: {
     scope: RankingScope;
+    categoryId: string | undefined;
     ledgerPartyId: LedgerPartyShortcode | undefined;
     recipePool: RankingRecipePool;
     includeComedy: boolean;
@@ -137,11 +140,16 @@ async function loadRankingState(
 ): Promise<RankingState> {
   const member = await resolveRankingMember(db, params.ledgerPartyId, actor);
   const clock = createIntakeClock(params.asOf);
+  const ratings =
+    params.scope === "products"
+      ? await loadProductRatings(db, params.categoryId, [member.id])
+      : null;
   const [targets, storedComparisons] = await Promise.all([
     loadRankingTargets(db, params.scope, member.id, params.recipePool, clock, {
       publishedOnly: params.publishedOnly,
+      ratings,
     }),
-    loadComparisonRows(db, [member.id], params.scope),
+    loadComparisonRows(db, [member.id], params.scope, ratings),
   ]);
   const concert = params.scope === "outing_sets:shows";
   const ranked = rankedTargetsFor(params.scope, targets, params.includeComedy);
@@ -156,6 +164,7 @@ async function loadRankingState(
     : storedComparisons;
   const revisionBase = {
     scope: params.scope,
+    categoryId: params.categoryId,
     ledgerPartyId: member.id,
     targets,
     comparisons,
@@ -202,6 +211,7 @@ export async function rankingLeaderboard(
     db,
     {
       scope: input.scope,
+      categoryId: input.categoryId,
       ledgerPartyId: input.ledgerPartyId,
       recipePool: input.recipePool,
       includeComedy: input.includeComedy,
@@ -299,6 +309,7 @@ export async function rankingNextMatch(
     db,
     {
       scope: input.scope,
+      categoryId: input.categoryId,
       ledgerPartyId: input.ledgerPartyId,
       recipePool: input.recipePool,
       includeComedy: input.includeComedy,
@@ -315,7 +326,12 @@ export async function rankingNextMatch(
     focusTargetIds: input.focusTargetIds,
     random: options.random,
   });
+  // Product comparisons are blind: nothing here may hint at an earlier opinion.
+  const blind = input.scope === "products";
+  const summary = (target: RankingTarget) =>
+    targetSummary(blind ? { ...target, seedRating: null } : target);
   const score = (target: RankingTarget) => {
+    if (blind) return null;
     const itemFit = computation.fit.items.get(target.fitId);
     return {
       theta: itemFit?.theta ?? target.seedTheta,
@@ -331,10 +347,14 @@ export async function rankingNextMatch(
     match: match
       ? {
           pairKey: pairKey(match.a.id, match.b.id),
-          targetA: targetSummary(match.a),
-          targetB: targetSummary(match.b),
+          targetA: summary(match.a),
+          targetB: summary(match.b),
           isRecheck: match.isRecheck,
-          reason: match.reason,
+          reason: !blind
+            ? match.reason
+            : match.isRecheck
+              ? "You compared these before. See if you still agree."
+              : "You haven't compared these yet.",
           aScore: score(match.a),
           bScore: score(match.b),
         }
@@ -356,11 +376,12 @@ export async function rankingConsensus(
     })
     .from(ledgerParty)
     .where(and(eq(ledgerParty.kind, "member"), notDeleted(ledgerParty)));
-  const rows = await loadComparisonRows(
-    db,
-    parties.map((party) => party.id),
-    input.scope,
-  );
+  const partyIds = parties.map((party) => party.id);
+  const ratings =
+    input.scope === "products"
+      ? await loadProductRatings(db, input.categoryId, partyIds)
+      : null;
+  const rows = await loadComparisonRows(db, partyIds, input.scope, ratings);
   const activeByMember = new Map<LedgerPartyId, StoredComparison[]>();
   for (const row of rows) {
     if (row.voidedAt !== null || row.outcome === "skip") continue;
@@ -381,7 +402,9 @@ export async function rankingConsensus(
 
   const targetsByMember = await Promise.all(
     voters.map((voter) =>
-      loadRankingTargets(db, input.scope, voter.id, input.recipePool, clock),
+      loadRankingTargets(db, input.scope, voter.id, input.recipePool, clock, {
+        ratings,
+      }),
     ),
   );
   const targetByFitId = new Map<string, RankingTarget>();
@@ -443,7 +466,12 @@ export async function rankingConsensus(
     return [
       {
         rank: index + 1,
-        target: targetSummary(target),
+        // A shared Product keeps no one member's date, place or score.
+        target: targetSummary(
+          ratings
+            ? { ...target, date: null, placeName: null, seedRating: null }
+            : target,
+        ),
         theta: entry.theta,
         se: entry.se,
         sufficient: entry.sufficient,

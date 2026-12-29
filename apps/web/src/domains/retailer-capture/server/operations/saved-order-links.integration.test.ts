@@ -70,8 +70,11 @@ describe("adding the links and photos of a booked order's page", () => {
   });
 
   /** One booked item, and the page of its order in a Run. */
-  async function ordered(beforeCommit?: () => Promise<void>) {
-    const item = await itemized();
+  async function ordered(
+    beforeCommit?: () => Promise<void>,
+    title = "Pine mug",
+  ) {
+    const item = await itemized([title]);
     const { home, target, run: active } = item;
     const [read] = await q()
       .select()
@@ -116,7 +119,7 @@ describe("adding the links and photos of a booked order's page", () => {
             domains: [HOST],
             vendorIds: [home.vendor.id],
           },
-          lines: [{ title: "Pine mug", amount: 5, ...row }],
+          lines: [{ title, amount: 5, ...row }],
           memory: null,
         },
         {
@@ -362,4 +365,113 @@ describe("adding the links and photos of a booked order's page", () => {
       expect(await products()).toBe(before);
     },
   );
+
+  // A store reuses one listing, SKU and title for every variant it sells.
+  describe("beside a Product that is one variant", () => {
+    /** The one Product known by this title, SKU or listing. */
+    async function known(
+      title: string,
+      ids: { sku?: string; seen?: string },
+      isVaried = true,
+    ) {
+      const saved = await ordered(undefined, title);
+      const category = await insert(ctx.db, "productCategory", {
+        name: "Synthetic cellar",
+        ratingProfile: isVaried ? "wine" : null,
+      });
+      // Reordered, the name alone does not find it.
+      const name = ids.sku || ids.seen ? `${title.slice(10)} Synthetic` : title;
+      const red = await stocked(saved.home, name, ids);
+      await q()
+        .update(product)
+        .set({
+          categoryId: parseEntityId("productCategory", category.id),
+          attributes: { vintage: "2018" },
+        })
+        .where(eq(product.shortcode, red));
+      const productOf = async () => {
+        const { productId } = await saved.line();
+        if (!productId) return null;
+        const [row] = await q()
+          .select({ shortcode: product.shortcode })
+          .from(product)
+          .where(eq(product.id, productId));
+        return row!.shortcode;
+      };
+      return { ...saved, red, productOf };
+    }
+    const SKU = "SYN-RED-1";
+    const paths = [
+      ["listing", { seen: LISTING }, { productUrl: LISTING }],
+      ["SKU", { sku: SKU }, { productUrl: LISTING, sku: SKU }],
+      ["title", {}, {}],
+    ] as const;
+
+    it.each(
+      paths.flatMap(([path, ids, row]) => [
+        { path, ids, row, says: "omits", title: "Synthetic Red" },
+        { path, ids, row, says: "contradicts", title: "Synthetic Red 2019" },
+      ]),
+    )(
+      "holds an item found by $path when its title $says the variant",
+      async ({ ids, row, title }) => {
+        const { enrich, productOf, offered } = await known(title, ids);
+        const before = [await listings(), await q().$count(product)];
+        expect(await enrich(row, true)).toMatchObject({
+          ambiguousLineCount: 1,
+          linkedProductsCount: 0,
+        });
+        expect(await productOf()).toBeNull();
+        expect([await listings(), await q().$count(product)]).toEqual(before);
+        expect(await offered()).toEqual([]);
+      },
+    );
+
+    it.each(
+      paths.flatMap(([path, ids, row]) => [
+        {
+          path,
+          ids,
+          row,
+          of: "that names it",
+          title: "Synthetic Red 2018",
+          isVaried: true,
+        },
+        {
+          path,
+          ids,
+          row,
+          of: "of an ordinary Product",
+          title: "Synthetic Red",
+          isVaried: false,
+        },
+      ]),
+    )(
+      "links an item $of, found by $path",
+      async ({ ids, row, title, isVaried }) => {
+        const { enrich, productOf, red } = await known(title, ids, isVaried);
+        expect(await enrich(row, true)).toMatchObject({
+          ambiguousLineCount: 0,
+          linkedProductsCount: 1,
+        });
+        expect(await productOf()).toBe(red);
+      },
+    );
+
+    it("still adds the listing to the variant a member linked", async () => {
+      const saved = await known("Synthetic Red", {});
+      await updateExpense(
+        ctx.db,
+        saved.code,
+        { productId: saved.red },
+        ctx.actor,
+      );
+      expect(await saved.enrich({ productUrl: LISTING }, true)).toMatchObject({
+        ambiguousLineCount: 0,
+        enrichedProductsCount: 1,
+      });
+      expect(await saved.productOf()).toBe(saved.red);
+      expect(await listings()).toEqual([LISTING]);
+    });
+  });
 });

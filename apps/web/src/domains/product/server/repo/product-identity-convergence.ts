@@ -38,6 +38,7 @@ import {
   normalizeSizeSystem,
   normalizeSizeValue,
   stripBrandFromText,
+  type ProvenIdentityFields,
   type VariantRelation,
   type VerifiedProductIdentifiers,
 } from "./proven-identity";
@@ -84,6 +85,9 @@ export type ProductIdentityInput = {
   color?: string | null;
   fit?: string | null;
   materialComposition?: string | null;
+  /** Stated on a stored Product; see {@link evaluateProvenIdentityMatch}. */
+  attributes?: Readonly<Record<string, string>> | null;
+  ratingProfile?: ProvenIdentityFields["ratingProfile"];
   /** Supplementary text (e.g. OCR label text) used only as fallback when structured fields are absent. */
   evidenceTexts?: readonly string[];
   /** Canonical external identifier tokens (ranking signal only; never proof). */
@@ -645,6 +649,8 @@ const provenFieldsOf = (input: ProductIdentityInput) => ({
   size: input.size,
   sizeSystem: input.sizeSystem,
   fit: input.fit,
+  attributes: input.attributes,
+  ratingProfile: input.ratingProfile,
   ...input.verifiedIdentifiers,
 });
 
@@ -1300,6 +1306,7 @@ export async function findPhotoPurchaseDuplicatePairs(
       color: product.color,
       fit: product.fit,
       materialComposition: product.materialComposition,
+      attributes: product.attributes,
       hasOwnPhoto: hasOwnPhotoSql(product.id),
       hasPhotoImport: hasPhotoImportSql(product.id),
       hasPurchase: hasPurchaseSql(product.id),
@@ -1355,6 +1362,7 @@ export async function findPhotoPurchaseDuplicatePairs(
     color: row.color,
     fit: row.fit,
     materialComposition: row.materialComposition,
+    attributes: row.attributes,
     externalIds: externalIdsByProduct.get(row.id) ?? [],
     verifiedIdentifiers: verifiedByProduct.get(row.id),
     hasOwnPhoto: row.hasOwnPhoto,

@@ -50,6 +50,7 @@ const pageRow = (row: {
   color: null,
   size: null,
   sizeSystem: null,
+  attributes: {},
 });
 
 describe("structured identity backfill page", () => {
@@ -164,6 +165,66 @@ describe("structured identity backfill page", () => {
     ]);
   });
 
+  it.each(["set", "per Product"] as const)(
+    "tells variants apart and drops only a size that would duplicate one (%s)",
+    async (path) => {
+      const { id: brandId } = await insertFieldsFixture(ctx.db, "vendor", {
+        name: "Synthetic Variant Works",
+      });
+      const make = (values: {
+        brandId?: string;
+        size?: string;
+        attributes?: Record<string, string>;
+      }) =>
+        insertFieldsFixture(ctx.db, "product", {
+          name: "Synthetic Variant",
+          ...values,
+        } as never);
+      await make({ brandId, size: "M", attributes: { edition: "1" } });
+      const other = { attributes: { edition: "2" } };
+      const twin = { brandId, attributes: { edition: "1" } };
+      const [unbranded, sizeless] = [await make(other), await make(twin)];
+      const rows = [
+        { ...pageRow(unbranded), ...other },
+        { ...pageRow(sizeless), ...twin },
+      ] as BackfillProductRow[];
+      const outcome = await writeBackfillPage(
+        ctx.db,
+        ctx.actor,
+        rows,
+        new Map([
+          [unbranded.id, agreed({ brandId, size: "M" })],
+          [sizeless.id, agreed({ size: "M", model: "SV-1" })],
+        ]),
+        50,
+        path === "set"
+          ? undefined
+          : async () => {
+              throw Object.assign(new Error("duplicate key value"), {
+                code: "23505",
+                constraint: "Product_name_brandId_key",
+              });
+            },
+      );
+      expect(outcome).toMatchObject({ updated: 2, skippedCollisions: 1 });
+      const stored = await getDb(ctx.db)
+        .select({
+          id: product.id,
+          brandId: product.brandId,
+          size: product.size,
+          model: product.model,
+        })
+        .from(product)
+        .where(inArray(product.id, [unbranded.id, sizeless.id]));
+      expect(new Map(stored.map(({ id, ...row }) => [id, row]))).toEqual(
+        new Map([
+          [unbranded.id, { brandId, size: "M", model: null }],
+          [sizeless.id, { brandId, size: null, model: "SV-1" }],
+        ]),
+      );
+    },
+  );
+
   it("replays the page per Product when the set write hits a unique violation", async () => {
     const lamp = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic Desk Lamp",
@@ -245,7 +306,7 @@ describe("structured identity backfill page", () => {
     );
     expect(guards.current.get(kettle.id)?.name).toBe("Synthetic Kettle");
     expect([...guards.liveBrands]).toEqual([maker.id]);
-    expect(guards.brandPeers.size).toBe(0);
+    expect(guards.identityPeers.size).toBe(0);
   });
 
   it("never queues field_fill without a committed transaction", async () => {

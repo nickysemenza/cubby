@@ -147,6 +147,8 @@ import {
   outingSet,
   outingSetArtist,
   outingSetAttendance,
+  productExperience,
+  productExperienceParticipant,
   rankingComparison,
 } from "~/server/db/schema";
 import {
@@ -1179,6 +1181,36 @@ async function seedOutingAndRankingRows(
       outcome: "a",
       isRecheck: false,
       idempotencyKey: "delete-policy:recipe-comparison",
+    });
+  }
+
+  if (ids.ledgerPartyId) {
+    const tried = async (name: string) => {
+      const { id: productId } = await insertWithShortcode(db, "product", {
+        name,
+      });
+      const [experience] = await getDb(db)
+        .insert(productExperience)
+        .values({ productId, placeId, idempotencyKey: `delete-policy:${name}` })
+        .returning({ id: productExperience.id });
+      await getDb(db).insert(productExperienceParticipant).values({
+        experienceId: experience!.id,
+        ledgerPartyId: ids.ledgerPartyId!,
+      });
+      return { productId, experienceIds: [experience!.id] };
+    };
+    const a = await tried("Synthetic rated delete-policy product");
+    const b = await tried("Synthetic other rated delete-policy product");
+    await getDb(db).insert(rankingComparison).values({
+      ledgerPartyId: ids.ledgerPartyId,
+      scope: "products",
+      productAId: a.productId,
+      productBId: b.productId,
+      experienceAIds: a.experienceIds,
+      experienceBIds: b.experienceIds,
+      outcome: "a",
+      isRecheck: false,
+      idempotencyKey: "delete-policy:product-comparison",
     });
   }
 }

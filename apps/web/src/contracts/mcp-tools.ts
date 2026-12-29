@@ -67,6 +67,7 @@ import { photoImportContract } from "~/domains/photo-import/photo-import.contrac
 import { plotContract } from "~/domains/plot/plot.contract";
 import { productContract } from "~/domains/product/product.contract";
 import { purchaseImportContract } from "~/domains/purchase-import/purchase-import.contract";
+import { rankingContract } from "~/domains/ranking/ranking.contract";
 import {
   recipeContract,
   recipeAvailabilityContract,
@@ -332,11 +333,11 @@ export const MCP_TOOL_DESCRIPTIONS = {
   },
   ranking_read: {
     description:
-      "Read pairwise ranking leaderboards, next recommended matchups, comparison history, head-to-head insights, and equal-weight household consensus.",
+      "Read pairwise ranking leaderboards, next recommended matchups, comparison history, head-to-head insights, equal-weight household consensus, rateable product categories, and the experiences, notes and scores members logged for products.",
   },
   ranking: {
     description:
-      "Record or void pairwise ranking comparisons for attended outing sets and eaten recipes.",
+      "Log, edit and correct times members tried a product with their scores and notes, and record or void pairwise ranking comparisons for attended outing sets, eaten recipes and tried products.",
   },
   utility_read: {
     description:
@@ -423,6 +424,9 @@ export const MCP_ACTION_OVERRIDES = {
   ),
   // Already compacted by nutrient detail. Generic row selection drops nutrition.
   "meal.intakeRange": mcpActionOverride(mealContract.ops.intakeRange, {
+    page: { items: "items", fullRows: true },
+  }),
+  "ranking.experiences": mcpActionOverride(rankingContract.ops.experiences, {
     page: { items: "items", fullRows: true },
   }),
   "health.browse": mcpActionOverride(healthContract.ops.browse, {

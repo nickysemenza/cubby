@@ -44,6 +44,7 @@ import {
 } from "../identifier-fields.js";
 import { productAttachmentImageOut } from "./field-primitives.js";
 import { productImagePurpose } from "../image-summary.js";
+import { productAttributes } from "../product-rating-profiles.js";
 import { money } from "@cubby/schemas/money";
 import { resolvedListSchema } from "@cubby/schemas/field-resolution";
 import { garmentType } from "../garment";
@@ -752,6 +753,139 @@ const { definition, readSchemas } = defineEntityModel(
           },
         },
       }),
+      fkEdge({
+        column: "ProductExperience.productId",
+        from: "row:ProductExperience",
+        to: "product",
+        ownership: { kind: "column", column: "ProductExperience.productId" },
+        toEnd: {
+          role: "history",
+          label: "experiences",
+          description:
+            "Occasions when members tried this product, with their notes and scores.",
+        },
+        order: 16,
+        onDelete: {
+          code: "block-live-experiences",
+          effect: "block",
+          description:
+            "A product members have tried can't be deleted because their notes, scores and comparisons depend on it.",
+          reason: "CONSTRAINT_VIOLATION",
+          label: "experiences",
+          handler: {
+            module: "~/domains/product/server/repo/crud",
+            export: "refuseProductDeletion",
+            argument: "ProductExperience.productId",
+          },
+        },
+        onMerge: {
+          code: "repoint-experiences",
+          effect: "repoint",
+          description:
+            "Experiences, including removed ones, move onto the surviving product, and members' comparisons follow them.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "repointExperiences",
+          },
+        },
+      }),
+      fkEdge({
+        column: "ProductExperience.previousProductId",
+        from: "row:ProductExperience",
+        to: "product",
+        ownership: { kind: "column", column: "ProductExperience.productId" },
+        toEnd: {
+          role: "metadata",
+          label: "corrected experiences",
+          description:
+            "Experiences first recorded on this product and later moved off it.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason: "Correction history keeps the product it moved from.",
+          },
+        },
+        order: 17,
+        onDelete: {
+          code: "preserve-correction-source",
+          effect: "preserve",
+          description: "Corrected experiences keep where they moved from.",
+        },
+        onMerge: {
+          code: "repoint-correction-source",
+          effect: "repoint",
+          description: "The correction can be undone onto the survivor.",
+          handler: {
+            module: "~/domains/product/server/repo/merge",
+            export: "productMergeEdgeHandlers",
+            member: "repointCorrectionSources",
+          },
+        },
+      }),
+      fkEdge({
+        column: "RankingComparison.productAId",
+        from: "row:RankingComparison",
+        to: "product",
+        ownership: {
+          kind: "excluded",
+          reason: "Append-only pairwise ranking vote, not entity ownership.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "ranking comparisons (A)",
+          description: "Pairwise comparisons cast on this product as target A.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
+          },
+        },
+        order: 18,
+        onDelete: {
+          code: "preserve-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Votes stay in history and stop counting once nobody has tried a live product.",
+        },
+        onMerge: {
+          code: "preserve-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Votes count for the survivor through the experiences that move to it.",
+        },
+      }),
+      fkEdge({
+        column: "RankingComparison.productBId",
+        from: "row:RankingComparison",
+        to: "product",
+        ownership: {
+          kind: "excluded",
+          reason: "Append-only pairwise ranking vote, not entity ownership.",
+        },
+        toEnd: {
+          role: "metadata",
+          label: "ranking comparisons (B)",
+          description: "Pairwise comparisons cast on this product as target B.",
+          liveness: {
+            kind: "allow-target-deleted",
+            reason:
+              "A vote keeps the product it was cast on; reads follow the voter's own experiences.",
+          },
+        },
+        order: 19,
+        onDelete: {
+          code: "preserve-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Votes stay in history and stop counting once nobody has tried a live product.",
+        },
+        onMerge: {
+          code: "preserve-ranking-comparisons",
+          effect: "preserve",
+          description:
+            "Votes count for the survivor through the experiences that move to it.",
+        },
+      }),
     ],
 
     names: { singular: "Product", plural: "Products" },
@@ -1078,6 +1212,26 @@ Rules:
           control: { kind: "text", width: "half" },
           display: { columnGroup: "Apparel", width: "sm", listHidden: true },
           validation: clearableText,
+        },
+        {
+          key: "attributes",
+          column: {
+            defaultOverride: "generated",
+            defaultSql: "'{}'::jsonb",
+            type: {
+              module: "@cubby/schemas/product-rating-profiles",
+              export: "ProductAttributes",
+            },
+          },
+          kind: "json",
+          description:
+            "Confirmed facts for this product by attribute key, such as vintage or region. Its category's rating profile names the usual keys. Leave out a value nobody confirmed; an update replaces the whole record.",
+          display: { list: false, detailLabelPath: "attributesLabel" },
+          validation: {
+            read: productAttributes.default({}),
+            create: productAttributes.default({}),
+            update: productAttributes.optional(),
+          },
         },
         {
           key: "colorFamily",
@@ -2234,6 +2388,10 @@ Rules:
           output: false,
         },
         {
+          ...labelField("attributesLabel", "Product attributes"),
+          output: false,
+        },
+        {
           output: false,
           key: "quantityVariance",
           kind: "number",
@@ -2853,8 +3011,16 @@ Rules:
     },
     storage: {
       indexes: [
+        // A Brand reuses a name across sizes and stated attributes (two years of
+        // one bottling), so those are part of which Product a name means.
         {
-          on: ["name", "brandId"],
+          name: "Product_name_brandId_key",
+          on: [
+            "name",
+            "brandId",
+            // Hashed: attributes can outgrow a B-tree entry.
+            { sql: "md5(coalesce({size}, '') || {attributes}::text)" },
+          ],
           unique: true,
           where: "{deletedAt} IS NULL",
         },

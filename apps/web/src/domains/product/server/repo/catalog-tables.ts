@@ -28,6 +28,10 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { productGroupFacts } from "@cubby/schemas/product-group";
+import {
+  productRatingProfileKey,
+  ratingProfileFor,
+} from "@cubby/schemas/product-rating-profiles";
 import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
@@ -36,6 +40,7 @@ import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/r
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
 import type { Database } from "~/server/db";
+import { effectiveFieldSql } from "~/server/db/computed/effective-field";
 import { namesMakerSql, notDeleted } from "~/server/db/helpers/predicates";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -47,7 +52,11 @@ import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { hierarchyDescendantsSql } from "~/server/generic/list/repo/hierarchy";
 import { canonicalJson } from "~/server/lib/canonical-json";
 
-import { catalogCellText, currentCatalogCellsSql } from "./catalog-table-cells";
+import {
+  catalogCellText,
+  catalogColumnsWithAttributes,
+  currentCatalogCellsSql,
+} from "./catalog-table-cells";
 import {
   finalizeCatalogTableSection,
   type RawCatalogRow,
@@ -632,7 +641,8 @@ export async function readProductCatalog(
     );
   const [catRes, tables, prodRes] = await Promise.all([
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
-      SELECT id, shortcode, name FROM "ProductCategory"
+      SELECT id, shortcode, name, ${effectiveFieldSql("productCategory", "ratingProfile")} AS "ratingProfile"
+      FROM "ProductCategory"
       WHERE id = ${categoryId}::uuid AND ${notDeleted("ProductCategory")} LIMIT 1`),
     loadCategoryTables(db, categoryId),
     repositoryQueries(db).execute<Record<string, unknown>>(sql`
@@ -651,6 +661,7 @@ export async function readProductCatalog(
       id: productCategoryId,
       shortcode: productCategoryShortcode,
       name: z.string(),
+      ratingProfile: productRatingProfileKey.nullable(),
     })
     .safeParse(catRes.rows[0]);
   if (!category.success)
@@ -715,6 +726,7 @@ export async function readProductCatalog(
     }),
   );
 
+  const profile = ratingProfileFor(category.data.ratingProfile);
   const validTableIds = new Set(tables.map((t) => t.id));
   const byTable = new Map<string, CatalogProductRow[]>();
   const unplaced: CatalogProductRow[] = [];
@@ -730,7 +742,7 @@ export async function readProductCatalog(
     cols: StoredCatalogTable["columns"],
     rows: CatalogProductRow[],
   ): CatalogTableSectionOut => {
-    const specColumns = cols
+    const specColumns = catalogColumnsWithAttributes(cols, rows, profile)
       .filter((col) => rows.some((r) => catalogCellText(r, col.key)))
       .map((col) => ({
         ...col,

@@ -23,6 +23,7 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 
 import { digestValue } from "~/domains/financial-transaction/server/policy/booking-fingerprint";
 import { createPurchaseEventRecords } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
+import { findUnstatedVariants } from "~/domains/product/server/repo/proven-identity";
 import { ingestRetailerCapture } from "~/domains/purchase-import/server/operations/ingest-retailer-capture";
 import { requestOrderLineEnrichment } from "~/domains/purchase-import/server/repo/order-line-enrichment";
 import {
@@ -956,7 +957,12 @@ async function enrichLines(
             );
             if (found.kind === "ambiguous") return "ambiguous";
             if (found.kind === "matched") {
-              if (!(await isVariant(tx, found.id))) return "ambiguous";
+              // A store reuses one listing, SKU and title for every variant.
+              if (
+                !(await isVariant(tx, found.id)) ||
+                (await findUnstatedVariants(tx, { name }, [found.id])).size
+              )
+                return "ambiguous";
               known = found;
             } else if (sku && !url) {
               // A SKU is kept only beside a listing, so a Product made without

@@ -28,6 +28,7 @@ import {
   extractOrderLineStructuredIdentity,
   findProvenProducts,
   loadVerifiedIdentifiers,
+  productVariantColumns,
   type ProvenIdentityFields,
   type ProvenProductMatch,
 } from "~/domains/product/server/repo/proven-identity";
@@ -343,6 +344,7 @@ async function loadTargetProfiles(
       size: product.size,
       sizeSystem: product.sizeSystem,
       fit: product.fit,
+      ...productVariantColumns,
     })
     .from(product)
     .leftJoin(vendor, and(eq(vendor.id, product.brandId), notDeleted(vendor)))

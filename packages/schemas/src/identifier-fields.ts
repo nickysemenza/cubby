@@ -93,6 +93,8 @@ export const outingSetAttendanceId = brandedId("OutingSetAttendanceId");
 export type OutingSetAttendanceId = z.infer<typeof outingSetAttendanceId>;
 export const rankingComparisonId = brandedId("RankingComparisonId");
 export type RankingComparisonId = z.infer<typeof rankingComparisonId>;
+export const productExperienceId = brandedId("ProductExperienceId");
+export type ProductExperienceId = z.infer<typeof productExperienceId>;
 
 export type RecipeId = EntityId<"recipe">;
 export type ImageId = EntityId<"image">;

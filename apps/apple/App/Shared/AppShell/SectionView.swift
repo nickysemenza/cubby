@@ -9,6 +9,7 @@ import CubbyKit
 import CubbyPhoto
 import CubbyRecordLists
 import CubbyRecordUI
+import CubbyRecordWorkflows
 import CubbyRecords
 import SwiftUI
 
@@ -120,6 +121,7 @@ struct AppRouteDestinationView: View {
         case .photos: PhotosRootView()
         case .explore(let query): ExploreWorkspaceView(initialQuery: query)
         case .catalogHome: CatalogHomeView(standalone: true)
+        case .productRatings: ProductRatingsView()
         }
     }
 }

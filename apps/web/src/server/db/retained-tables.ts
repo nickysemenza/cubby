@@ -199,6 +199,7 @@ export * from "./tables/imports";
 export * from "./tables/mail";
 export * from "./tables/media";
 export * from "./tables/outings";
+export * from "./tables/product-experiences";
 export * from "./tables/runs";
 export * from "./tables/shipments";
 export {

@@ -276,6 +276,49 @@ describe("evaluateProvenIdentityMatch", () => {
     expect(match.conflicts).toContain(conflict);
   });
 
+  it("doesn't merge stored Products whose stated attributes differ or are unknown", () => {
+    const match = (a: string | null, b: string | null) =>
+      evaluateProvenIdentityMatch(
+        ...([a, b].map((edition) =>
+          jacket({ gtins: [GTIN], attributes: edition ? { edition } : {} }),
+        ) as [ProvenIdentityFields, ProvenIdentityFields]),
+      );
+    expect(match("First", "first ").proven).toBe(true);
+    for (const other of ["Second", null])
+      expect(match("First", other)).toMatchObject({
+        proven: false,
+        conflicts: ["attributes"],
+      });
+  });
+
+  it("needs evidence to name the variant of a Product whose category has them", () => {
+    const stored = (vintage?: string): ProvenIdentityFields => ({
+      name: "Synthetic Red",
+      gtins: [GTIN],
+      attributes: vintage ? { vintage } : {},
+      ratingProfile: "wine",
+    });
+    const line = (name: string) => ({ name, gtins: [GTIN] });
+    expect(
+      evaluateProvenIdentityMatch(line("Synthetic Red"), stored("2018")),
+    ).toMatchObject({ proven: false, variantUnstated: true });
+    expect(
+      evaluateProvenIdentityMatch(line("Synthetic Red 2018"), stored("2018")),
+    ).toMatchObject({ proven: true, variantUnstated: false });
+    // An ordinary Product's barcode still settles it, whatever facts it states.
+    for (const ordinary of [
+      stored(),
+      { ...stored("2018"), ratingProfile: null },
+    ])
+      expect(
+        evaluateProvenIdentityMatch(line("Synthetic Red"), ordinary).proven,
+      ).toBe(true);
+    // Sharing nothing isn't an unanswered question.
+    expect(
+      evaluateProvenIdentityMatch({ name: "Synthetic Red" }, stored("2018")),
+    ).toMatchObject({ proven: false, variantUnstated: false });
+  });
+
   it("proves a shared GTIN across encodings and lets it outrank title quantity", () => {
     const match = evaluateProvenIdentityMatch(
       { name: "Trail Mix Original 12 oz", gtins: ["036000291452"] },

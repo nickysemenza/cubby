@@ -23,6 +23,11 @@ import {
   productCategoryFeature,
   rawProductCategorySummary,
 } from "../product-category-fields.js";
+import {
+  PRODUCT_RATING_PROFILES,
+  productRatingProfileKey,
+  productRatingProfileKeys,
+} from "../product-rating-profiles.js";
 import { defineEntity, defineEntityModel } from "./definition.js";
 import { labelField } from "./label-field.js";
 
@@ -134,7 +139,7 @@ const { definition, readSchemas } = defineEntityModel({
         {
           id: "defaults",
           title: "Defaults",
-          fields: ["feature", "stockTracked", "commodity"],
+          fields: ["feature", "stockTracked", "commodity", "ratingProfile"],
         },
         {
           id: "inventory-tags",
@@ -214,7 +219,14 @@ const { definition, readSchemas } = defineEntityModel({
         kind: "facts",
         id: "about",
         title: "About",
-        fields: ["description", "aliases", "feature", "groupOnly", "sortOrder"],
+        fields: [
+          "description",
+          "aliases",
+          "feature",
+          "ratingProfile",
+          "groupOnly",
+          "sortOrder",
+        ],
       },
     ],
     // The breadcrumb draws every category above this one.
@@ -723,6 +735,66 @@ Rules:
           ],
         },
         validation: optionalVal(z.boolean().nullable()),
+      },
+      {
+        // Plain text in Postgres: profiles are declared in code, so adding one
+        // needs no migration.
+        key: "ratingProfile",
+        column: {
+          type: {
+            module: "@cubby/schemas/product-rating-profiles",
+            export: "ProductRatingProfileKey",
+          },
+        },
+        kind: "enum",
+        nullable: true,
+        description:
+          "Which attributes, wording and shared ranks this category uses when members rate its products. Unset inherits the nearest ancestor's profile; with none, each product has its own rank.",
+        control: {
+          kind: "select",
+          options: productRatingProfileKeys.map((value) => ({
+            value,
+            label: PRODUCT_RATING_PROFILES[value].labels.product,
+          })),
+        },
+        display: {
+          columnGroup: "Classification",
+          listHidden: true,
+          optionRole: "category",
+          optionColor: "neutral-status",
+          optionGlyph: "productCategory",
+        },
+        resolution: {
+          reset: { ratingProfile: null },
+          redundancy: "eligible",
+          inherit: { from: ["hierarchy"] },
+        },
+        explanation: {
+          ruleId: "productCategory.effective-rating-profile",
+          description:
+            "A category's own rating profile wins; otherwise the nearest live ancestor with one supplies it.",
+          resolver: "field",
+          projections: {
+            list: "ratingProfile",
+            detail: "ratingProfile",
+            summary: "ratingProfile",
+          },
+          sourceDependencies: [
+            {
+              path: "fields.ratingProfile.current.assignment.value",
+              label: "Category profile",
+            },
+            {
+              path: "fields.ratingProfile.current.controls.reset.preview.result.decision.outcome.value",
+              label: "Ancestor profile",
+            },
+            {
+              path: "fields.ratingProfile.result.decision.provenance.source",
+              label: "Source category",
+            },
+          ],
+        },
+        validation: optionalVal(productRatingProfileKey.nullable()),
       },
       {
         key: "groupOnly",

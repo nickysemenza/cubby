@@ -1,3 +1,4 @@
+import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import {
   parseShortcodeFor,
   userId,
@@ -642,6 +643,58 @@ describe("photo product candidates", () => {
       points: expect.any(Number),
     });
   });
+
+  // Failure: ranking proved again, from the shared barcode alone, a vintage
+  // that the catalog proof had left for the member to choose.
+  it.each([
+    ["wine", "Synthetic Red", "inferred"],
+    ["wine", "Synthetic Red 2019", "inferred"],
+    ["wine", "Synthetic Red 2018", "proven"],
+    [null, "Synthetic Red", "proven"],
+  ] as const)(
+    "in a %s category, a barcode makes the 2018 for “%s” %s",
+    async (ratingProfile, name, proofTier) => {
+      const category = await insertWithShortcode(ctx.db, "productCategory", {
+        name: "Synthetic cellar",
+        ratingProfile,
+      });
+      const red = await insertWithShortcode(ctx.db, "product", {
+        name: "Synthetic Red",
+        categoryId: category.id,
+        attributes: { vintage: "2018" },
+      });
+      const gtin = {
+        source: GTIN_SOURCE,
+        kind: GTIN_KIND,
+        externalId: "00036000291452",
+      } as const;
+      await ensureExternalSources(ctx.db, [GTIN_SOURCE]);
+      await getDb(ctx.db)
+        .insert(entityExternalId)
+        .values({
+          ...gtin,
+          entityId: red.id,
+          entityKind: "product",
+          isPrimary: true,
+        });
+      const [candidate] = await findPhotoProductCandidates(
+        ctx.db,
+        { name, externalIds: [gtin] },
+        ctx.actor,
+      );
+      const isProven = proofTier === "proven";
+      expect(candidate).toMatchObject({
+        id: red.shortcode,
+        proofTier,
+        provenBasis: isProven ? "gtin" : null,
+      });
+      expect(
+        candidate?.match.factors?.some(
+          ({ label }) => label === "Proven identity",
+        ),
+      ).toBe(isProven);
+    },
+  );
 
   it("shows returned, concession, and unknown-quantity lines without claiming the photo is absent", async () => {
     const item = await createProductIdentityFixture(

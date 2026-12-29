@@ -373,6 +373,28 @@ const { definition, readSchemas } = defineEntityModel(
           },
         },
       }),
+      fkEdge({
+        column: "ProductExperience.imageId",
+        from: "row:ProductExperience",
+        to: "image",
+        ownership: { kind: "column", column: "ProductExperience.productId" },
+        toEnd: {
+          role: "media",
+          label: "product experience photos",
+          description: "The photo taken when a member tried a product.",
+        },
+        order: 13,
+        onDelete: {
+          code: "clearFk",
+          effect: "detach",
+          description: "The experience stays without its photo.",
+          handler: {
+            module: "~/domains/image/server/repo/image",
+            export: "clearImageEdge",
+            argument: "ProductExperience.imageId",
+          },
+        },
+      }),
     ],
 
     names: { singular: "Image", plural: "Images" },

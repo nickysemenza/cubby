@@ -408,6 +408,40 @@ describe("catalog tables", () => {
     ).toBeNull();
   });
 
+  it("shows a Product's stated attributes over parsed cells, through rebuilds", async () => {
+    const cat = await category("Stated Cat");
+    const maker = await brand("Stated Forge");
+    const screw = await item("Pan Screw #8-32 1 in", cat.id, {
+      brandId: maker,
+    });
+    const id = screw.id;
+    await updateProduct(
+      ctx.db,
+      id,
+      { attributes: { thread: "#10-24", finishColor: "Brass" } },
+      ctx.actor,
+    );
+    for (const _rebuild of [1, 2]) {
+      await layoutCatalog(
+        ctx.db,
+        ctx.actor,
+        { dryRun: false, categoryIds: [cat.shortcode] },
+        fastenerPorts,
+      );
+      const [table] = (await readProductCatalog(ctx.db, cat.id)).tables;
+      expect(table!.specColumns.map(({ key }) => key)).toEqual([
+        "thread",
+        "length",
+        "finishColor",
+      ]);
+      expect(table!.rows[0]!.specs).toMatchObject({
+        thread: { text: "#10-24" },
+        length: { text: "1 in" },
+        finishColor: { text: "Brass" },
+      });
+    }
+  });
+
   it("undoes per category in order, out of order, and with upkeep in between (B)", async () => {
     const cat = await category("Undo Cat");
     const maker = await brand("BrassCo");

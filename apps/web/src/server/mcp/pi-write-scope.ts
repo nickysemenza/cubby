@@ -1182,6 +1182,7 @@ async function checkCommit(
   const {
     externalIdKey,
     findProductsByExternalIds,
+    findUnstatedVariants,
     lineIdentifierRequests,
     loadSellerVendor,
     lookupProductIdentifierSources,
@@ -1203,10 +1204,16 @@ async function checkCommit(
   );
   const seller = await loadSellerVendor(db, first.vendorId, source);
   for (const { line, pairs, productId } of targets) {
-    const owners = new Set(
-      pairs.flatMap((pair) =>
-        (hits.get(externalIdKey(pair)) ?? []).map((hit) => hit.shortcode),
-      ),
+    const owned = pairs.flatMap((pair) => hits.get(externalIdKey(pair)) ?? []);
+    const owners = new Set(owned.map((hit) => hit.shortcode));
+    const unstated = await findUnstatedVariants(
+      db,
+      { name: line.title },
+      owned.map((hit) => hit.id),
+    );
+    requireProof(
+      unstated.size === 0,
+      `line "${line.title}" does not say which variant it is, and its external identifier may be shared by others. Leave the item unresolved.`,
     );
     // Live proof, never the prepare-time candidate snapshot, and only when
     // no Product already owns one of the line's identifiers. Require the line

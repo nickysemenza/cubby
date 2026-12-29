@@ -12,6 +12,7 @@ import { toast } from "sonner";
 
 import { ProductChromeRefreshAction } from "~/domains/browser-companion/ui/chrome-actions";
 import { ReceiptInvestigationDetailActions } from "~/domains/browser-companion/ui/receipt-investigation";
+import { RatingsLink } from "~/domains/ranking/ui/products/ratings-link";
 import type { DetailRecordOf } from "~/entity/entity-detail/detail-record";
 import { EntityIcon } from "~/entity/entity-identity";
 import { entityListFor } from "~/entity/entity-list-query";
@@ -195,6 +196,9 @@ export function ProductHeaderActions({
     <Row gap="xs" wrap className="w-full">
       <ReceiptInvestigationDetailActions entity="product" record={record} />
       <ProductWishlistToggle productId={record.id} />
+      {record.category ? (
+        <RatingsLink categoryId={record.category.id} productId={record.id} />
+      ) : null}
       <ProductChromeRefreshAction record={record} />
     </Row>
   );

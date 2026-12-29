@@ -49,6 +49,7 @@ import {
   evaluateProvenIdentityMatch,
   findProvenProducts,
   loadVerifiedIdentifiers,
+  productVariantColumns,
   type ProvenIdentityFields,
   type ProvenProductMatch,
 } from "~/domains/product/server/repo/proven-identity";
@@ -1105,6 +1106,7 @@ async function loadTargetIdentities(
       size: product.size,
       sizeSystem: product.sizeSystem,
       fit: product.fit,
+      ...productVariantColumns,
     })
     .from(product)
     .where(and(inArray(product.id, [...productIds]), notDeleted(product)));

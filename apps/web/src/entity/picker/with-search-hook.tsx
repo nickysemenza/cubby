@@ -275,10 +275,14 @@ function useLocationListSource(searchQuery: string, enabled: boolean) {
  * batched quantity evidence, without paying for the full product graph. Used
  * for both the blank and the typed query — `splitBlankTyped: false` below.
  */
-function useProductListSource(searchQuery: string, enabled: boolean) {
+function useProductListSource(
+  searchQuery: string,
+  enabled: boolean,
+  scope?: EntitySearchScope | null,
+) {
   const query = useInfiniteQuery({
     ...product.search.infiniteQueryOptions(
-      { filters: { nameFilter: searchQuery }, pagination },
+      { filters: { ...scope, nameFilter: searchQuery }, pagination },
       {
         pageParamSchema: z.number().int().nonnegative(),
         initialPageParam: 0,

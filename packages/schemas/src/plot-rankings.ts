@@ -9,6 +9,10 @@ import {
 import { outingSetTypeSchema } from "./outing-fields";
 import { rankingScopeSchema } from "./ranking";
 
+/** Plots draw shows and recipes; Product rankings stay in Rankings. */
+const plotRankingScopeSchema = rankingScopeSchema.exclude(["products"]);
+export type PlotRankingScope = z.infer<typeof plotRankingScopeSchema>;
+
 const plotRankingRecipePoolSchema = z.enum(["tried", "all"]);
 export type PlotRankingRecipePool = z.infer<typeof plotRankingRecipePoolSchema>;
 
@@ -37,7 +41,7 @@ export const plotRankingsInputSchema = z
     /** Household member whose personal ranking is read; defaults to the signed-in member. */
     member: ledgerPartyShortcode.optional(),
     /** Ranking scope for evolution and method comparison; food reports always use `recipes`. */
-    scope: rankingScopeSchema.default("outing_sets:shows"),
+    scope: plotRankingScopeSchema.default("outing_sets:shows"),
     recipePool: plotRankingRecipePoolSchema.default("tried"),
     includeComedy: z.boolean().default(false),
     includeRecency: z.boolean().default(true),
@@ -172,7 +176,7 @@ const plotHeadToHeadCellSchema = z.object({
 export type PlotHeadToHeadCell = z.infer<typeof plotHeadToHeadCellSchema>;
 
 const plotRankingEvolutionSchema = z.object({
-  scope: rankingScopeSchema,
+  scope: plotRankingScopeSchema,
   historyKind: z.literal("retrospective_replay"),
   historyDisclosure: z.string(),
   scaleKind: plotRankingScaleKindSchema,
@@ -316,7 +320,7 @@ export type PlotMethodComparisonRow = z.infer<
 >;
 
 const plotRankingMethodComparisonSchema = z.object({
-  scope: rankingScopeSchema,
+  scope: plotRankingScopeSchema,
   scaleKind: plotRankingScaleKindSchema,
   coverage: z.object({
     totalEligible: z.number().int().min(0),
@@ -343,7 +347,7 @@ export const plotRankingsOutputSchema = z.object({
   dateFrom: plainDate,
   dateTo: plainDate,
   asOf: plainDate,
-  scope: rankingScopeSchema,
+  scope: plotRankingScopeSchema,
   member: plotRankingMemberSchema,
   availableMembers: z.array(plotRankingMemberSchema),
   warnings: z.array(z.string()),

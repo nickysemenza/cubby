@@ -26,6 +26,7 @@ import {
   productCategoryFeature,
   rawProductCategorySummary,
 } from "@cubby/schemas/product-category-fields";
+import type { ProductRatingProfileKey } from "@cubby/schemas/product-rating-profiles";
 import { categoryMappingSchema } from "@cubby/schemas/spending-classification";
 import {
   and,
@@ -98,6 +99,8 @@ type CategoryFacts = {
   featureSource: { id: string; title: string } | null;
   stockFallback: CategoryDecision | null;
   commodityFallback: CategoryDecision | null;
+  ratingProfileFallback: ProductRatingProfileKey | null;
+  ratingProfileSource: { id: string; title: string } | null;
 };
 
 type CategoryPathRow = {
@@ -123,13 +126,16 @@ const inheritedFactsFor = async (
   ids: readonly string[],
 ): Promise<Map<string, CategoryFacts>> => {
   if (ids.length === 0) return new Map();
-  const featureSource = inheritedSourceSql("productCategory", "feature", "c");
+  const sourceOf = (field: "feature" | "ratingProfile") => sql`(
+    SELECT json_build_object('id', s."shortcode", ${"title"}::text, s."name") FROM "ProductCategory" s
+    WHERE s."id" = (${inheritedSourceSql("productCategory", field, "c")}->>'id')::uuid)`;
   const rows = await unwrapDb(db).execute<CategoryFacts & { id: string }>(sql`
     SELECT c."id",
       ${effectiveFieldSql("productCategory", "feature", "c")} AS feature,
       ${inheritedFieldSql("productCategory", "feature", "c")} AS "featureFallback",
-      (SELECT json_build_object('id', s."shortcode", ${"title"}::text, s."name") FROM "ProductCategory" s
-        WHERE s."id" = (${featureSource}->>'id')::uuid) AS "featureSource",
+      ${sourceOf("feature")} AS "featureSource",
+      ${inheritedFieldSql("productCategory", "ratingProfile", "c")} AS "ratingProfileFallback",
+      ${sourceOf("ratingProfile")} AS "ratingProfileSource",
       ${categoryDecisionSql("stockTracked", sql`c."id"`, { inherited: true })} AS "stockFallback",
       ${categoryDecisionSql("commodity", sql`c."id"`, { inherited: true })} AS "commodityFallback"
     FROM "ProductCategory" c
@@ -244,6 +250,15 @@ const categoryResolutions = (
   const fallbackValue = parseFeature(facts?.featureFallback ?? null);
   const source = facts?.featureSource ?? null;
   const value = storedValue ?? fallbackValue;
+  const ratingFallback = facts?.ratingProfileFallback ?? null;
+  const ratingSource = facts?.ratingProfileSource;
+  const ratingSourceEntity = ratingSource
+    ? {
+        entityKind: "productCategory" as const,
+        entityId: ratingSource.id,
+        name: ratingSource.title,
+      }
+    : null;
   return {
     feature: {
       mode: storedValue === null ? "inherit" : "explicit",
@@ -275,6 +290,20 @@ const categoryResolutions = (
       facts?.commodityFallback ?? null,
       "category decision",
     ),
+    ratingProfile: {
+      mode: row.ratingProfile === null ? "inherit" : "explicit",
+      storedValue: row.ratingProfile,
+      value: row.ratingProfile ?? ratingFallback,
+      fallbackValue: ratingFallback,
+      source:
+        row.ratingProfile !== null
+          ? "Set on this category"
+          : (ratingSource?.title ?? "Each product has its own rank"),
+      sourceEntity: row.ratingProfile === null ? ratingSourceEntity : null,
+      fallbackSource: ratingSourceEntity,
+      matchesFallback: row.ratingProfile === ratingFallback,
+      canReset: row.ratingProfile !== null,
+    },
   };
 };
 
@@ -575,6 +604,7 @@ export const createProductCategory = defineMutationWriter({
         feature: data.feature,
         stockTracked: data.stockTracked,
         commodity: data.commodity,
+        ratingProfile: data.ratingProfile,
         groupOnly: data.groupOnly ?? false,
         spendingCategoryMode: data.spendingCategoryMode,
         spendingCategoryId,
@@ -707,6 +737,7 @@ export const updateProductCategory = defineMutationWriter({
         feature: data.feature,
         stockTracked: data.stockTracked,
         commodity: data.commodity,
+        ratingProfile: data.ratingProfile,
         groupOnly: data.groupOnly,
       };
       const values = buildPartialUpdateValues(patch);

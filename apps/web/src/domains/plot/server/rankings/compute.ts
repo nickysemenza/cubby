@@ -14,10 +14,10 @@ import type {
   PlotRankingMethodComparison,
   PlotRankingMover,
   PlotRankingRecipePool,
+  PlotRankingScope,
   PlotRankingSession,
   PlotRankingTrack,
 } from "@cubby/schemas/plot";
-import type { RankingScope } from "@cubby/schemas/ranking";
 import type { RecipeYield } from "@cubby/schemas/recipe-shared";
 
 import {
@@ -49,6 +49,9 @@ import {
   starsFromTheta,
 } from "~/domains/ranking/lib/scale";
 import { householdLocalDate } from "~/lib/household-date";
+
+/** Plots draw shows and recipes, never Products. */
+export type PlotRankingTarget = RankingTarget<"outing" | "recipe">;
 import {
   countsAsActualIntake,
   resolveMealIntake,
@@ -74,8 +77,8 @@ function round3(value: number): number {
 }
 
 function makeSortKey(
-  scope: RankingScope,
-  targets: readonly RankingTarget[],
+  scope: PlotRankingScope,
+  targets: readonly PlotRankingTarget[],
   asOf: Date,
   includeRecency: boolean,
 ): RankSortKey {
@@ -85,7 +88,7 @@ function makeSortKey(
 }
 
 function displayStarsFor(
-  scope: RankingScope,
+  scope: PlotRankingScope,
   theta: number,
   targetDate: string | null,
   asOf: Date,
@@ -133,8 +136,8 @@ function findSessionIndexForInstant(
 }
 
 export interface BuildRankingEvolutionInput {
-  scope: RankingScope;
-  targets: readonly RankingTarget[];
+  scope: PlotRankingScope;
+  targets: readonly PlotRankingTarget[];
   comparisons: readonly StoredComparison[];
   dateFrom: string;
   dateTo: string;
@@ -156,8 +159,8 @@ interface SessionFitSnapshot {
 }
 
 function buildSessionReplays(params: {
-  scope: RankingScope;
-  targets: readonly RankingTarget[];
+  scope: PlotRankingScope;
+  targets: readonly PlotRankingTarget[];
   rankedFitIdSet: ReadonlySet<string>;
   judged: readonly (TimedComparison & { row: StoredComparison })[];
   skipRows: readonly StoredComparison[];
@@ -224,7 +227,7 @@ function buildSessionReplays(params: {
     const sessionDate = householdLocalDate(endedAt);
     const sessionId = `s${i + 1}`;
 
-    const poolTargets: RankingTarget[] = [];
+    const poolTargets: PlotRankingTarget[] = [];
     const newlyEnteredIds: string[] = [];
 
     for (const target of targets) {
@@ -318,7 +321,7 @@ function buildSessionReplays(params: {
 }
 
 function buildHeadToHeadMatrix(
-  matrixTargets: readonly RankingTarget[],
+  matrixTargets: readonly PlotRankingTarget[],
   ranks: ReadonlyMap<string, number>,
   comparisons: readonly StoredComparison[],
 ): { items: PlotHeadToHeadMatrixItem[]; cells: PlotHeadToHeadCell[] } {
@@ -706,7 +709,7 @@ export interface RecipeCostFact {
  * intake clock rules as tried-recipe eligibility.
  */
 export function buildFirstEatenDatesByFitId(
-  targets: readonly RankingTarget[],
+  targets: readonly PlotRankingTarget[],
   portions: readonly RecipeMealPortionFact[],
   clock: IntakeClock,
 ): Map<string, string | null> {
@@ -736,7 +739,7 @@ export function buildFirstEatenDatesByFitId(
 
 export interface BuildFoodFavoritesInput {
   recipePool: PlotRankingRecipePool;
-  targets: readonly RankingTarget[];
+  targets: readonly PlotRankingTarget[];
   comparisons: readonly StoredComparison[];
   portions: readonly RecipeMealPortionFact[];
   costFacts: readonly RecipeCostFact[];
@@ -1123,8 +1126,8 @@ export function computeSpearmanCorrelation(
 }
 
 export interface BuildMethodComparisonInput {
-  scope: RankingScope;
-  targets: readonly RankingTarget[];
+  scope: PlotRankingScope;
+  targets: readonly PlotRankingTarget[];
   computation: RankingComputation;
   consensus: ConsensusResult;
   participatingMembers: readonly PlotMethodComparisonMember[];
@@ -1304,7 +1307,7 @@ export function buildMethodComparison(
 }
 
 export function rankingCoverageWarnings(
-  scope: RankingScope,
+  scope: PlotRankingScope,
   coverage: Pick<
     PlotRankingEvolution["coverage"],
     "sessionCount" | "windowSessionCount"

@@ -23,7 +23,8 @@ type AdvisoryLockNamespace =
   | "health-member"
   | "email-reconcile"
   | "purchase-gap"
-  | "source-reminder";
+  | "source-reminder"
+  | "product-rating";
 
 /**
  * The text a transaction lock hashes. Suggestion slots that guard the same

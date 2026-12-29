@@ -14,7 +14,13 @@ import type {
 } from "@cubby/schemas/financial-transaction";
 import type { ImageProvenanceEvidence } from "@cubby/schemas/image-capture-fields";
 import type { NutritionTotals } from "@cubby/schemas/nutrition";
+import {
+  attributeLabel,
+  type ProductAttributes,
+  type ProductRatingProfile,
+} from "@cubby/schemas/product-rating-profiles";
 import { countLabel } from "@cubby/schemas/values/pluralize";
+import { uniq } from "es-toolkit";
 
 import { formatCurrency } from "~/lib/number-format";
 import { purchaseLabel, type PurchaseLabelInput } from "~/lib/purchase-label";
@@ -47,6 +53,23 @@ export const sourceAliasesLabel = (
   joined(
     aliases.map((alias) => `${alias.source}: ${alias.alias}`),
     ", ",
+  );
+
+/** Stated attributes in the order and words its category's profile gives them. */
+export const attributesLabel = (
+  attributes: ProductAttributes,
+  profile: ProductRatingProfile,
+): string | null =>
+  joined(
+    uniq([
+      ...profile.fields.map(({ key }) => key),
+      ...Object.keys(attributes).toSorted(),
+    ]).flatMap((key) =>
+      attributes[key]
+        ? [`${attributeLabel(key, profile)}: ${attributes[key]}`]
+        : [],
+    ),
+    "\n",
   );
 
 /** Shared identifier meaning, including issuer and saved role. */

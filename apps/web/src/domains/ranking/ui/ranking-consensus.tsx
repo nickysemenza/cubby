@@ -33,7 +33,9 @@ import {
   type ConsensusSortKey,
   formatTheta,
   nextSort,
+  RANKING_ITEM_LABEL,
   sortConsensus,
+  targetImage,
 } from "./ranking-format";
 
 function SufficiencyBadge({ sufficient }: { sufficient: boolean }) {
@@ -58,6 +60,7 @@ function ConsensusTarget({ entry }: { entry: RankingConsensusEntryOut }) {
             entity={target.entityKind}
             id={target.entityRef}
             name={target.label}
+            displayImage={targetImage(target)}
           />
         ) : (
           <span className="font-medium text-foreground">{target.label}</span>
@@ -75,8 +78,11 @@ function ConsensusTarget({ entry }: { entry: RankingConsensusEntryOut }) {
 /** Equal-weight household ranking over the targets every participant can rank. */
 export function RankingConsensus({
   input,
+  itemLabel,
 }: {
   input: z.input<typeof rankingConsensusInput>;
+  /** What the category calls its Products; defaults to the scope's noun. */
+  itemLabel?: string;
 }) {
   const [sort, setSort] = useState<SortState<ConsensusSortKey>>({
     key: "rank",
@@ -144,7 +150,7 @@ export function RankingConsensus({
                   onSort={onSort}
                 />
                 <TableHead>
-                  {data.scope === "recipes" ? "Recipe" : "Show"}
+                  {itemLabel ?? RANKING_ITEM_LABEL[data.scope]}
                 </TableHead>
                 <SortableHead
                   column="theta"

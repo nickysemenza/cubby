@@ -299,6 +299,7 @@ export function productReadSchemas<
     linkedArtists: z.array(productArtistRefOut).optional(),
     // Server-composed text for the External IDs detail row (`display.detailLabelPath`).
     externalIdsLabel: listLabel,
+    attributesLabel: listLabel,
     ...productQuantityFields,
   });
   return { output, list, detail };
