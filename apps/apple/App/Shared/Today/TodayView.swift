@@ -643,12 +643,16 @@ struct TodayContent: View {
                 LazyVStack(alignment: .leading, spacing: CubbyTokens.Space.xl) {
                     if let pulse { statusLine(pulse) }
                     CalendarWeekGlance(orders: $orders)
-                    if let needsYou, needsYou.showsAlertsOrStatus { needsYouGroup(needsYou) }
+                    if let needsYou {
+                        TodayNeedsYouSection(
+                            model: needsYou, maxPriorityGroups: Self.todayPriorityLimit,
+                            onOpenWork: openWork)
+                    }
                     eventsSection
                     TodayGroup(section: .tasks) { taskContent }
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
                         TodayNeedsYouRows(
-                            model: needsYou, style: .cards,
+                            model: needsYou, style: .inline,
                             maxPriorityGroups: Self.todayPriorityLimit,
                             onOpenWork: openWork)
                     }
@@ -688,21 +692,6 @@ struct TodayContent: View {
             .accessibilityIdentifier("today.sections")
         }
 
-        /// Needs you: a few priority action cards under the heading, with the full queue in Work.
-        private func needsYouGroup(_ needsYou: TodayNeedsYouModel) -> some View {
-            VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-                CubbySectionHeader(TodaySection.needsYou.rawValue) {
-                    if let count = needsYou.badgeCount, count > 0 {
-                        LiveCountBadge(count: count, attention: true)
-                    }
-                }
-                .padding(.horizontal, CubbyTokens.Space.xs)
-                TodayNeedsYouRows(
-                    model: needsYou, style: .cards,
-                    maxPriorityGroups: Self.todayPriorityLimit,
-                    onOpenWork: openWork)
-            }
-        }
     #endif
 
     @ViewBuilder private func statusLine(_ pulse: TodayPulseModel) -> some View {

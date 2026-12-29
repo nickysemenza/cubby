@@ -3,12 +3,36 @@ import CubbyDesignSystem
 import CubbyKit
 import CubbyRecordUI
 import CubbyRecords
+import Foundation
 import SwiftUI
 
+#if os(iOS)
+    struct TodayNeedsYouSection: View {
+        let model: TodayNeedsYouModel
+        let maxPriorityGroups: Int
+        let onOpenWork: () -> Void
+
+        var body: some View {
+            if model.showsAlertsOrStatus {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    CubbySectionHeader(TodaySection.needsYou.rawValue) {
+                        if let count = model.badgeCount, count > 0 {
+                            LiveCountBadge(count: count, attention: true)
+                        }
+                    }
+                    .padding(.horizontal, CubbyTokens.Space.xs)
+                    TodayNeedsYouRows(
+                        model: model, style: .inline,
+                        maxPriorityGroups: maxPriorityGroups, onOpenWork: onOpenWork)
+                }
+            }
+        }
+    }
+#endif
+
 struct TodayNeedsYouRows: View {
-    /// `rows` sit in a grouped section (Mac Today); `cards` draw each cluster as its own flat sheet
-    /// on the canvas (iPhone and iPad Today).
-    enum Style { case rows, cards }
+    /// Work and Mac use ordinary rows. iOS Today presents priority rows in one sheet.
+    enum Style { case rows, inline }
 
     let model: TodayNeedsYouModel
     var style: Style = .rows
@@ -25,11 +49,7 @@ struct TodayNeedsYouRows: View {
             let alerts = model.groups.filter(\.isAlert)
             let visibleAlerts =
                 expanded ? alerts : maxPriorityGroups.map { Array(alerts.prefix($0)) } ?? alerts
-            ForEach(visibleAlerts, id: \.clusterKey) { group in
-                NeedsYouClusterRow(
-                    group: group, isAlert: true, style: style, domain: model.domain,
-                    refresh: model.refresh)
-            }
+            priorityRows(visibleAlerts)
             let optional = model.groups.filter { !$0.isAlert }
             if expanded {
                 if !optional.isEmpty {
@@ -56,7 +76,7 @@ struct TodayNeedsYouRows: View {
                     missingFactsLabel(count: digest.missingFactCount)
                 }
                 .frame(minHeight: CubbyTokens.touchTarget)
-                .padding(.horizontal, style == .cards ? CubbyTokens.Space.xs : 0)
+                .padding(.horizontal, style == .inline ? CubbyTokens.Space.xs : 0)
             }
             if expanded, model.hasMore, !model.isRefreshing, model.error == nil {
                 LoadingIndicator(label: "Loading more questions")
@@ -68,6 +88,28 @@ struct TodayNeedsYouRows: View {
         if let error = model.error {
             InlineLoadFailure(message: error) { await model.refresh() }
         }
+    }
+
+    @ViewBuilder private func priorityRows(_ groups: [NeedsYouListResponseGroupsItem]) -> some View {
+        if style == .inline {
+            if let firstKey = groups.first?.clusterKey {
+                SheetCard(padding: 0, spacing: 0) {
+                    ForEach(groups, id: \.clusterKey) { group in
+                        if group.clusterKey != firstKey { SheetCardDivider() }
+                        priorityRow(group)
+                    }
+                }
+            }
+        } else {
+            ForEach(groups, id: \.clusterKey) { group in
+                priorityRow(group)
+            }
+        }
+    }
+
+    private func priorityRow(_ group: NeedsYouListResponseGroupsItem) -> some View {
+        NeedsYouClusterRow(
+            group: group, isAlert: true, style: style, domain: model.domain, refresh: model.refresh)
     }
 
     private func workQueueLink(title: String, action: @escaping () -> Void) -> some View {
@@ -82,7 +124,7 @@ struct TodayNeedsYouRows: View {
                     .foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
-            .padding(.horizontal, style == .cards ? CubbyTokens.Space.md : 0)
+            .padding(.horizontal, style == .inline ? CubbyTokens.Space.md : 0)
             .padding(.vertical, CubbyTokens.Space.xs)
             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
             .contentShape(Rectangle())
@@ -124,73 +166,19 @@ private struct NeedsYouClusterRow: View {
     @State private var showingReview = false
 
     var body: some View {
-        let primary = group.sample.primaryRef
         Button {
             showingReview = true
         } label: {
-            HStack(spacing: CubbyTokens.Space.sm) {
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    if isAlert {
-                        Image(.warning).symbolVariant(.fill)
-                            .foregroundStyle(CubbyTokens.warning)
-                            .cubbyIconSlot()
-                            .accessibilityLabel("Alert")
-                    } else if let entity = primary.flatMap({ EntityKey(rawValue: $0.entity.rawValue) }) {
-                        DomainMark(entity, style: .symbol, size: 15, hued: true)
-                            .cubbyIconSlot()
-                    }
-                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        Text(group.sample.prompt ?? "Needs your answer")
-                            .font(.subheadline.weight(isAlert ? .semibold : .regular))
-                            .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
-                        if let summary = group.sample.anomaly?.summary, !summary.isEmpty {
-                            Text(summary)
-                                .font(.caption)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .lineLimit(2)
-                        } else if let fact = group.sample.missingFact?.fact, !fact.isEmpty {
-                            Text(fact)
-                                .font(.caption)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .lineLimit(2)
-                        } else if let primary {
-                            let candidates = group.sample.candidateRefs
-                            Text(refsLine(primary: primary, candidates: candidates))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                                .lineLimit(1)
-                                .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
-                                .task(id: group.sample.id) {
-                                    for ref in [primary] + candidates.prefix(1) {
-                                        ref.recordReference?.requestTitle(in: appModel)
-                                    }
-                                }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: CubbyTokens.Space.sm) {
-                    if let anomaly = group.sample.anomaly {
-                        StatusPill(text: anomaly.codeLabel, tone: .warning)
-                    } else if let suggestion = group.sample.aiSuggestion {
-                        NeedsYouAIBadge(confidence: suggestion.confidence)
-                    }
-                    if style == .cards || !isAlert {
-                        Text(ValueFormat.count(group.count))
-                            .font(.caption.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    } else {
-                        LiveCountBadge(count: group.count, attention: true)
-                    }
-                    Text("Review")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(CubbyTokens.interaction)
+            Group {
+                if style == .inline && isAlert {
+                    inlineLabel
+                } else {
+                    queueLabel
                 }
             }
-            .padding(.horizontal, style == .cards ? CubbyTokens.Space.md : 0)
+            .padding(.horizontal, style == .inline ? CubbyTokens.Space.md : 0)
             .padding(.vertical, CubbyTokens.Space.xs)
             .frame(maxWidth: .infinity, minHeight: CubbyTokens.touchTarget, alignment: .leading)
-            .modifier(ClusterSurface(style: style))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -201,15 +189,109 @@ private struct NeedsYouClusterRow: View {
         }
     }
 
-    private struct ClusterSurface: ViewModifier {
-        let style: TodayNeedsYouRows.Style
-
-        func body(content: Content) -> some View {
-            if style == .cards {
-                content.sunroomSurface(.sheet, fill: CubbyTokens.surface)
-            } else {
-                content
+    private var inlineLabel: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            leadingMark
+            VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                Text(group.sample.prompt ?? "Needs your answer")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(CubbyTokens.foreground)
+                context
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                if let anomaly = group.sample.anomaly {
+                    Text(anomaly.codeLabel)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CubbyTokens.warningInk)
+                }
+                if let suggestion = group.sample.aiSuggestion {
+                    NeedsYouAIBadge(confidence: suggestion.confidence)
+                }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if group.count > 1 {
+                Text(ValueFormat.count(group.count))
+                    .font(.caption.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(CubbyTokens.graphiteSecondary)
+                    .accessibilityLabel("\(ValueFormat.count(group.count)) questions")
+                    .fixedSize()
+            }
+            Image(.chevronRight)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(CubbyTokens.interaction)
+                .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens review")
+    }
+
+    private var queueLabel: some View {
+        HStack(spacing: CubbyTokens.Space.sm) {
+            HStack(spacing: CubbyTokens.Space.sm) {
+                leadingMark
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                    Text(group.sample.prompt ?? "Needs your answer")
+                        .font(.subheadline.weight(isAlert ? .semibold : .regular))
+                        .foregroundStyle(isAlert ? CubbyTokens.foreground : CubbyTokens.graphiteSecondary)
+                    context
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: CubbyTokens.Space.sm) {
+                if let anomaly = group.sample.anomaly {
+                    StatusPill(text: anomaly.codeLabel, tone: .warning)
+                } else if let suggestion = group.sample.aiSuggestion {
+                    NeedsYouAIBadge(confidence: suggestion.confidence)
+                }
+                if isAlert {
+                    LiveCountBadge(count: group.count, attention: true)
+                } else {
+                    Text(ValueFormat.count(group.count))
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(CubbyTokens.graphiteSecondary)
+                }
+                Text("Review")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(CubbyTokens.interaction)
+            }
+        }
+    }
+
+    @ViewBuilder private var leadingMark: some View {
+        if isAlert {
+            Image(.warning).symbolVariant(.fill)
+                .foregroundStyle(CubbyTokens.warning)
+                .cubbyIconSlot()
+                .accessibilityLabel("Alert")
+        } else if let primary = group.sample.primaryRef,
+            let entity = EntityKey(rawValue: primary.entity.rawValue)
+        {
+            DomainMark(entity, style: .symbol, size: 15, hued: true)
+                .cubbyIconSlot()
+        }
+    }
+
+    @ViewBuilder private var context: some View {
+        let sample = group.sample
+        let inline = style == .inline && isAlert
+        let detail = [sample.anomaly?.summary, sample.missingFact?.fact, inline ? sample.reason : nil]
+            .compactMap { $0 }.first { !$0.isEmpty }
+        if let detail {
+            Text(detail)
+                .font(inline ? .caption.monospacedDigit() : .caption)
+                .lineLimit(inline ? nil : 2)
+        }
+        let candidates = sample.candidateRefs
+        if let primary = sample.primaryRef, detail == nil || (inline && !candidates.isEmpty) {
+            Text(refsLine(primary: primary, candidates: candidates))
+                .font(.caption.monospacedDigit())
+                .lineLimit(inline ? nil : 1)
+                .accessibilityIdentifier("today.needsYou.refs.\(group.clusterKey)")
+                .task(id: sample.id) {
+                    for ref in [primary] + candidates.prefix(1) {
+                        ref.recordReference?.requestTitle(in: appModel)
+                    }
+                }
         }
     }
 
@@ -232,3 +314,82 @@ private struct NeedsYouClusterRow: View {
     }
 
 }
+
+#if DEBUG && os(iOS)
+    #Preview("Needs you · Wednesday") {
+        TodayNeedsYouPreview(rows: [.refund, .trial])
+    }
+
+    #Preview("Needs you · Thursday") {
+        TodayNeedsYouPreview(rows: [.trial])
+    }
+
+    #Preview("Needs you · Quiet") {
+        TodayNeedsYouPreview(rows: [])
+    }
+
+    private struct TodayNeedsYouPreview: View {
+        enum Row: String {
+            case refund, trial
+
+            var group: [String: Any] {
+                let isRefund = self == .refund
+                return [
+                    "clusterKey": rawValue,
+                    "kind": "world_anomaly",
+                    "urgency": "alert",
+                    "count": 1,
+                    "sample": [
+                        "id": isRefund
+                            ? "00000000-0000-4000-8000-000000000001"
+                            : "00000000-0000-4000-8000-000000000002",
+                        "clusterKey": rawValue,
+                        "clusterCount": 1,
+                        "kind": "world_anomaly",
+                        "urgency": "alert",
+                        "prompt": isRefund ? "$38 refund overdue" : "Free trial ends Friday",
+                        "reason": isRefund ? "Alder Supply · Due Tuesday" : "Field Notes Plus · $9/mo",
+                        "createdAt": "2026-11-11T08:00:00Z",
+                        "primaryRef": [
+                            "entity": "purchase", "id": isRefund ? "ORD-preview1" : "ORD-preview2",
+                        ],
+                        "secondaryRef": NSNull(),
+                        "actions": [
+                            [
+                                "id": "acknowledge", "kind": "acknowledge_alert", "label": "Acknowledge",
+                                "standing": false,
+                            ]
+                        ],
+                    ],
+                ]
+            }
+        }
+
+        let rows: [Row]
+
+        var body: some View {
+            let appModel = AppModel.preview(signedIn: true)
+            let model = TodayNeedsYouModel(client: appModel.client)
+            model.apply(
+                Result {
+                    let data = try JSONSerialization.data(withJSONObject: [
+                        "totalCount": rows.count,
+                        "alertCount": rows.count,
+                        "missingFactCount": 0,
+                        "clusterCount": rows.count,
+                        "items": [],
+                        "groups": rows.map(\.group),
+                    ])
+                    let decoder = JSONDecoder()
+                    decoder.dateDecodingStrategy = .iso8601
+                    return try decoder.decode(NeedsYouListResponse.self, from: data)
+                })
+            return ScrollView {
+                TodayNeedsYouSection(model: model, maxPriorityGroups: 3, onOpenWork: {})
+                    .padding(CubbyTokens.Space.lg)
+            }
+            .background(CubbyTokens.canvas)
+            .environment(appModel)
+        }
+    }
+#endif
