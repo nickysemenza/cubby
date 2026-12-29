@@ -153,7 +153,8 @@ it("skips collection without a binding and isolates analytics writer errors", as
       "db_job",
     );
     expect(result).toBe(7);
-    expect(outer.queryCountByPhase).toEqual({ control: 1 });
+    expect(outer.queryCount).toBe(1);
+    expect(outer.phaseAggregates).toBeUndefined();
   });
 
   const { env: brokenEnv, writeDataPoint } = telemetry();

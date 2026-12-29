@@ -12,6 +12,10 @@ import * as ownedColumns from "./owned-columns";
 it.each([
   ["SELECT pg_advisory_xact_lock(hashtext($1))", "lock:advisory"],
   [
+    "SELECT CASE WHEN locks.ord = 1 THEN pg_advisory_xact_lock_shared(hashtext(locks.key)) ELSE pg_advisory_xact_lock(hashtextextended(locks.key, 0)) END FROM locks",
+    "lock:advisory",
+  ],
+  [
     "WITH a AS (SELECT 1) SELECT pg_catalog.pg_advisory_xact_lock($1)",
     "lock:advisory",
   ],
@@ -119,7 +123,6 @@ it("only lexes a new slowest query once and clears its label when a longer unlab
           queryMaxConcurrency: 2,
           queryParameterCount: 3,
           queryMaxParameterCount: 2,
-          queryCountByPhase: { control: 2, receipts: 1 },
         });
         expect(databaseMetricAttributes(outer)).toMatchObject({
           "db.query.slowest.id": expect.stringMatching(/^SELECT#[a-f0-9]{8}$/),

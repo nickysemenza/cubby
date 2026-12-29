@@ -769,7 +769,6 @@ describe("node-postgres tracing adapters", () => {
         expect(metrics).toMatchObject({
           queryCount: 2,
           queryMaxDurationMs: 310,
-          queryCountByPhase: { control: 1, shipments: 1 },
           slowestQueryId: expect.stringMatching(/^lock:row#[0-9a-f]{8}$/),
           slowestQueryPhase: "shipments",
         });

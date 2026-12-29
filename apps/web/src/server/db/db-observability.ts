@@ -105,7 +105,7 @@ const atPunct = (token: SqlToken | undefined, value: string) =>
 function shapeCategory(tokens: readonly SqlToken[], verb: string): string {
   for (let i = 0; i < tokens.length; i++) {
     const word = keyword(tokens[i]);
-    if (word === "select") {
+    if (word === "select" || word === "then" || word === "else") {
       let call = i + 1;
       while (atPunct(tokens[call], "(")) call++;
       if (
@@ -179,8 +179,6 @@ export type DatabaseOperationMetrics = {
   /** All started SQL, pool acquisition and client-queue work has settled. */
   isIdle(): boolean;
   queryCount: number;
-  /** Statements by explicitly scoped phase; unscoped work is control. */
-  queryCountByPhase: Record<string, number>;
   queryDurationSumMs: number;
   queryActiveWallMs: number;
   queryMaxDurationMs: number;
@@ -260,7 +258,6 @@ const emptyMetrics = (): StoredDatabaseOperationMetrics => {
     acquireStartedCount: 0,
     operations: [],
     queryCount: 0,
-    queryCountByPhase: {},
     queryDurationSumMs: 0,
     queryActiveWallMs: 0,
     queryMaxDurationMs: 0,
@@ -501,8 +498,6 @@ export const beginDatabaseQuery = (
   startedAt ??= performance.now();
   const phase = databasePhase.getStore() ?? "control";
   for (const metrics of collectors) {
-    metrics.queryCountByPhase[phase] =
-      (metrics.queryCountByPhase[phase] ?? 0) + 1;
     metrics.queryParameterCount += parameterCount;
     metrics.queryMaxParameterCount = Math.max(
       metrics.queryMaxParameterCount,
