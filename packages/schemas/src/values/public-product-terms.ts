@@ -21,7 +21,7 @@ const amount =
 const catalogSize =
   /^(?:[2-6]?x{1,6}[sl]|xs|s|m|l|xl|small|medium|large|(?:extra[- ]+)+(?:small|large)|one[- ]*size(?: fits all)?|osfa?|(?:us |uk |eu |jp )?\d{1,4}(?:[.,]\d{1,3})?(?:\s*(?:[x×/–-]\s*\d{1,4}(?:[.,]\d{1,3})?){1,2})?(?:\s*(?:mm|cm|m|in|ft|ml|cl|l|mg|kg|g|lb|oz|w|h|pack|ct|count))?)$/iu;
 const colorWord =
-  /^(?:amber|ash|beige|black|blue|bright|bronze|brown|brushed|burgundy|charcoal|clear|copper|coral|cream|dark|deep|gloss|gold|gray|green|grey|heather|indigo|ivory|khaki|lavender|light|maroon|matte|mint|multi|navy|natural|olive|orange|pale|pink|purple|red|rose|rust|sand|silver|slate|steel|tan|teal|translucent|turquoise|violet|white|yellow)$/iu;
+  /^(?:amber|ash|bone|beige|black|blue|bright|bronze|brown|brushed|burgundy|charcoal|clear|copper|coral|cream|dark|deep|gloss|gold|gray|green|grey|heather|indigo|ivory|khaki|lavender|light|maroon|matte|mint|multi|navy|natural|olive|orange|pale|pink|purple|red|rose|rust|sand|silver|slate|steel|tan|teal|translucent|turquoise|violet|white|yellow)$/iu;
 const audience = /\bfor (?:men|women|kids|boys|girls|adults)$/iu;
 const embroideredItem =
   /\bembroidered (?:hat|cap|beanie|shirt|t-shirt|sweater|hoodie|jacket|patch|tote|bag|towel)$/iu;
@@ -29,7 +29,7 @@ const titleSeparator = /\s+[-–—/]\s+|\s*[:|]\s*/u;
 const personalizationSurface =
   /\b(?:plaque|poster|mug|nameplate|keepsake|ornament|trophy|yard sign|greeting card)\b/iu;
 const variantWord =
-  /^(?:ceramic|stoneware|porcelain|paper|cotton|glass|plastic|stainless|metal|wood|wooden|standard|classic|mini|travel|insulated|short|tall|small|medium|large|matte|glossy|unisex|men|women|kids|boys|girls|adults|set|pair|single)$/iu;
+  /^(?:ceramic|stoneware|porcelain|paper|cotton|glass|plastic|stainless|metal|wood|wooden|standard|classic|mini|travel|insulated|short|tall|small|medium|large|matte|glossy|unisex|men|women|kids|boys|girls|adults|set|pair|single|refill|spool|cartridge|bottle|pouch)$/iu;
 const measuredVariant =
   /\b\d{1,4}(?:[.,]\d{1,3})?[- ]*(?:mm|cm|in|ft|ml|cl|l|mg|kg|g|lb|(?:fl\s*)?oz|packs?|pieces?|count|ct)\b/giu;
 const modelText =

@@ -14,6 +14,14 @@ const call = {
 } as const;
 
 describe("public catalog search terms", () => {
+  it("keeps packaging, color and weight but rejects free text between them", () => {
+    const name = "Powder - Pale Blue / Refill / 500g";
+    expect(cleanPublicProductTerms({ name })).toEqual({ name });
+    expect(
+      cleanPublicProductTerms({ name: name.replace("Refill", "Refill Jamie") }),
+    ).toBeNull();
+  });
+
   it.each([
     "Plaque - 123 Example Way",
     "Poster - PO Box 1234",
