@@ -25,7 +25,6 @@ import {
   eq,
   exists,
   inArray,
-  isNotNull,
   isNull,
   notInArray,
   notExists,
@@ -50,6 +49,7 @@ import {
   retainOrderAliases,
   retainUnclaimedOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
+import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
@@ -65,6 +65,7 @@ import {
   expense,
   financialTransactionAllocation,
   purchase,
+  sourceOrderObservation,
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
@@ -530,6 +531,42 @@ async function assertActiveShopRun(
     );
 }
 
+async function hasHeldShopFinancialReview(
+  tx: Database,
+  ledgerPartyId: LedgerPartyId,
+  shopOrderId: string,
+  purchaseId: PurchaseId,
+  checksum: string,
+) {
+  const fix = importReviewGap.proposedFix;
+  const [held] = await getDb(tx)
+    .select({ id: sourceOrderObservation.id })
+    .from(sourceOrderObservation)
+    .innerJoin(
+      importReviewGap,
+      sql`${fix}->>'observationId' = ${sourceOrderObservation.id}::text`,
+    )
+    .where(
+      and(
+        notDeleted(sourceOrderObservation),
+        eq(sourceOrderObservation.ledgerPartyId, ledgerPartyId),
+        eq(sourceOrderObservation.sourceKind, "shop_order"),
+        eq(sourceOrderObservation.sourceExternalKey, shopOrderId),
+        eq(sourceOrderObservation.checksum, checksum),
+        eq(importReviewGap.ledgerPartyId, ledgerPartyId),
+        eq(importReviewGap.entityKind, "purchase"),
+        eq(importReviewGap.entityId, purchaseId),
+        eq(importReviewGap.kind, "source_financial_changed"),
+        eq(importReviewGap.active, true),
+        sql`${fix}->>'kind' = 'reconcile_source_order'`,
+        sql`${fix}->>'purchaseId' = ${purchaseId}`,
+        sql`${fix}#>>'{source,checksum}' = ${checksum}`,
+      ),
+    )
+    .limit(1);
+  return Boolean(held);
+}
+
 async function prepareShopReplay(
   tx: Database,
   actor: ActorContext,
@@ -594,17 +631,36 @@ async function prepareShopReplay(
     );
     return { sourceOnly: true, id: previous.id, shortcode } as const;
   }
+  // Older rows could stamp the payload checksum before shipment convergence
+  // supplied a Purchase link. An exact pending review still holds that money.
+  if (
+    previous?.linkedPurchaseId &&
+    row.financialChecksum &&
+    previous.financialChecksum === row.financialChecksum &&
+    (await hasHeldShopFinancialReview(
+      tx,
+      ledgerPartyId,
+      row.shopOrderId,
+      previous.linkedPurchaseId,
+      row.financialChecksum,
+    ))
+  ) {
+    return {
+      sourceOnly: false,
+      previous: { ...previous, financialChecksum: null },
+    } as const;
+  }
   return { sourceOnly: false, previous } as const;
 }
 
-async function purchaseForShopReplay(
+async function shopOrderReplayValues(
   tx: Database,
-  row: MappedShopOrder["row"],
+  { row, candidate }: MappedShopOrder,
   previous: Awaited<ReturnType<typeof prepareShopReplay>>["previous"],
   vendorId: Awaited<ReturnType<typeof orderVendor>>,
   ledgerPartyId: LedgerPartyId,
 ) {
-  return (
+  const linkedPurchaseId =
     (row.source === "email"
       ? await resolveEmailShopPurchase(tx, row, vendorId, ledgerPartyId)
       : null) ??
@@ -615,8 +671,28 @@ async function purchaseForShopReplay(
           ledgerPartyId,
           vendorId,
         })
-      : null)
-  );
+      : null);
+  const unchangedPurchaseId =
+    linkedPurchaseId === previous?.linkedPurchaseId &&
+    previous?.financialChecksum === row.financialChecksum
+      ? linkedPurchaseId
+      : null;
+  return {
+    unchangedPurchaseId,
+    values: {
+      ...row,
+      ledgerPartyId,
+      vendorId,
+      linkedPurchaseId,
+      // Booking reads this checksum as part of its purchaser proof. It stays
+      // inside this transaction until booking succeeds or the hold clears it.
+      financialChecksum:
+        (candidate && vendorId) || unchangedPurchaseId
+          ? row.financialChecksum
+          : null,
+      lastSyncedAt: new Date(),
+    },
+  };
 }
 
 export function intakeShopOrder(
@@ -642,20 +718,13 @@ export function intakeShopOrder(
     if (replay.sourceOnly) return { purchaseId: null };
     const { previous } = replay;
     const vendorId = await orderVendor(tx, row, { actor, matchedVendorId });
-    const linkedPurchaseId = await purchaseForShopReplay(
+    const { unchangedPurchaseId, values } = await shopOrderReplayValues(
       tx,
-      row,
+      mapped,
       previous,
       vendorId,
       ledgerPartyId,
     );
-    const values = {
-      ...row,
-      ledgerPartyId,
-      vendorId,
-      linkedPurchaseId,
-      lastSyncedAt: new Date(),
-    };
     const saved = previous
       ? (
           await q
@@ -668,22 +737,30 @@ export function intakeShopOrder(
     let shipmentPurchaseId = saved.linkedPurchaseId;
     let aliasesRetainedFor: PurchaseId | null = null;
     const checksum = row.financialChecksum;
+    if (candidate && checksum && !vendorId && !unchangedPurchaseId) {
+      await finishUnresolvedShopOrder(
+        tx,
+        actorInRun(actor, runId),
+        previous,
+        saved,
+        row,
+        values.lastSyncedAt,
+      );
+      return { purchaseId: null };
+    }
     if (candidate && checksum && vendorId) {
-      if (
-        previous?.financialChecksum === checksum &&
-        previous.linkedPurchaseId
-      ) {
+      if (unchangedPurchaseId) {
         await retainOrderAliases(
           tx,
-          previous.linkedPurchaseId,
+          unchangedPurchaseId,
           candidate.orderAliases,
         );
-        aliasesRetainedFor = previous.linkedPurchaseId;
+        aliasesRetainedFor = unchangedPurchaseId;
         await healUnlinkedShopLines(
           tx,
           actorInRun(actor, runId),
           vendorId,
-          previous.linkedPurchaseId,
+          unchangedPurchaseId,
           candidate,
         );
       } else {
@@ -760,7 +837,7 @@ export function intakeShopOrder(
             .update(shopOrder)
             .set({
               linkedPurchaseId: previous?.linkedPurchaseId ?? null,
-              financialChecksum: previous?.linkedPurchaseId ? null : checksum,
+              financialChecksum: null,
             })
             .where(eq(shopOrder.id, saved.id));
           await finishUnresolvedShopOrder(
@@ -985,14 +1062,12 @@ export function retainUnresolvedShopOrder(
       ledgerPartyId,
       vendorId: previous?.vendorId ?? null,
       linkedPurchaseId: previous?.linkedPurchaseId ?? null,
-      // On a still-linked Purchase, never stamp a changed checksum as
-      // reconciled when booking rolled back, or the next identical payload
-      // would skip booking.
-      financialChecksum: previous?.linkedPurchaseId
-        ? previous.financialChecksum === row.financialChecksum
+      // Retain a checksum only when it already belongs to the linked booking.
+      financialChecksum:
+        previous?.linkedPurchaseId &&
+        previous.financialChecksum === row.financialChecksum
           ? row.financialChecksum
-          : null
-        : row.financialChecksum,
+          : null,
       lastSyncedAt,
     };
     const saved = previous
@@ -1030,9 +1105,23 @@ async function finishUnresolvedShopOrder(
     lastSyncedAt,
     shortcode,
   )) {
-    await withTransactionDatabase(tx, (sp) =>
-      recordShipmentEvidence(sp, { ...capture, purchaseId: null }, actor),
-    ).catch((error) => {
+    await withTransactionDatabase(tx, async (sp) => {
+      const [linked] = await getDb(sp)
+        .select({ code: purchase.shortcode })
+        .from(shopOrder)
+        .innerJoin(
+          purchase,
+          and(
+            eq(purchase.id, shopOrder.linkedPurchaseId),
+            notDeleted(purchase),
+          ),
+        )
+        .where(and(eq(shopOrder.id, saved.id), notDeleted(shopOrder)));
+      const purchaseId = linked
+        ? parseShortcodeFor("purchase", linked.code)
+        : null;
+      return recordShipmentEvidence(sp, { ...capture, purchaseId }, actor);
+    }).catch((error) => {
       if (!isRecoverableShopOrderRefusal(error)) throw error;
     });
   }
@@ -1069,7 +1158,7 @@ export async function reintakeUnlinkedShopifyOrders(
           eq(shopOrder.ledgerPartyId, ledgerPartyId),
           eq(shopOrder.source, "shopify"),
           isNull(shopOrder.linkedPurchaseId),
-          isNotNull(shopOrder.financialChecksum),
+          sql`${shopOrder.rawPayload}->'line_items'->0 IS NOT NULL`,
           excludeShopOrderIds?.size
             ? notInArray(shopOrder.shopOrderId, [...excludeShopOrderIds])
             : undefined,
@@ -1097,13 +1186,20 @@ export async function reintakeUnlinkedShopifyOrders(
         mapped.row.shopOrderId !== order.shopOrderId
       )
         continue;
-      const vendorId = await orderVendor(tx, mapped.row, {
-        matchedVendorId: order.vendorId ?? undefined,
-      });
-      if (!vendorId) continue;
-      const outcome = await withTransactionDatabase(tx, (sp) =>
-        intakeShopOrder(sp, actor, ledgerPartyId, runId, mapped, vendorId),
-      ).catch((error) => {
+      const outcome = await withTransactionDatabase(tx, async (sp) => {
+        const vendorId = await orderVendor(sp, mapped.row, {
+          matchedVendorId: order.vendorId ?? undefined,
+        });
+        if (!vendorId) return null;
+        return intakeShopOrder(
+          sp,
+          actor,
+          ledgerPartyId,
+          runId,
+          mapped,
+          vendorId,
+        );
+      }).catch((error) => {
         if (!isRecoverableShopOrderRefusal(error)) throw error;
         return null;
       });
