@@ -11,6 +11,7 @@ import { afterEach, expect, it, vi } from "vite-plus/test";
 
 import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import type { ShopRead, ShopOrders } from "~/domains/shop/server/policy/read";
+import { admissionClockOffset } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
@@ -74,17 +75,18 @@ async function mailRun({
     status: "completed",
     input: mailboxDiscoveryInput.parse({ mailboxId, scopedQueries: [] }),
   });
+  const now = new Date();
   await getDb(ctx.db)
     .update(run)
     .set({
       status,
       failureCode,
-      endedAt: null,
-      updatedAt: new Date(Date.now() - 60_000),
+      endedAt: status === "completed" ? now : null,
+      updatedAt: new Date(now.getTime() - 60_000),
       progress: sql`${JSON.stringify({
         ...mailboxDiscoveryProgress.parse({
           attempt: 1,
-          phase: "paused",
+          phase: status === "completed" ? "completed" : "paused",
           discoveryScope: { kind: "mailbox", mode: "new_mail" },
           ...(released ? { fundingReleasedAt: new Date().toISOString() } : {}),
         }),
@@ -115,12 +117,7 @@ function makeQueue(send = vi.fn(async (_message: unknown) => {})) {
   };
 }
 
-function daytime() {
-  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-29T20:00:00Z"));
-}
-
 it("keeps a cancelled discovery's cursor and sibling OAuth pause when its in-flight page stops", async () => {
-  daytime();
   await createMember();
   const paused = await mailRun({
     status: "paused_auth",
@@ -149,7 +146,6 @@ it("keeps a cancelled discovery's cursor and sibling OAuth pause when its in-fli
 });
 
 it("keeps the new attempt's cursor when an old page returns another page", async () => {
-  daytime();
   await createMember();
   const id = await mailRun();
   const newCursor = { phase: "list", index: 0 };
@@ -177,7 +173,6 @@ it("keeps the new attempt's cursor when an old page returns another page", async
 });
 
 it("releases a routine mailbox and advances its connection retry counter", async () => {
-  daytime();
   await createMember();
   const id = await mailRun();
   advanceHostedMailDiscoveryPage.mockRejectedValue(
@@ -208,7 +203,6 @@ it("releases a routine mailbox and advances its connection retry counter", async
 });
 
 it("only the delivery that consumes a persisted funding release processes its page", async () => {
-  daytime();
   await createMember();
   const id = await mailRun({
     status: "paused_auth",
@@ -287,7 +281,6 @@ it("only the delivery that consumes a persisted funding release processes its pa
 });
 
 it("replays completed Mail discovery cleanup after the provider discarded the cursor", async () => {
-  daytime();
   await createMember();
   const oauthPause = await mailRun({
     status: "paused_auth",
@@ -347,7 +340,6 @@ it("replays completed Mail discovery cleanup after the provider discarded the cu
 });
 
 it("keeps a newer funding pause when an old claimed release arrives", async () => {
-  daytime();
   await createMember();
   const id = await mailRun({
     status: "paused_auth",
@@ -368,7 +360,10 @@ it("keeps a newer funding pause when an old claimed release arrives", async () =
 });
 
 it("defers routine completion replay during quiet hours", async () => {
-  vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-12-29T08:00:00Z"));
+  // Integration setup shifts the admission clock to Pacific midday.
+  vi.spyOn(Date, "now").mockReturnValue(
+    Date.parse("2026-12-29T08:00:00Z") - admissionClockOffset(),
+  );
   await createMember();
   const id = await mailRun({ status: "completed" });
   const { env, send } = makeQueue();

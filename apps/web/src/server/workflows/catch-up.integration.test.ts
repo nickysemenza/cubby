@@ -39,6 +39,7 @@ import {
 } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
+import { createAppError } from "~/server/errors/app-error";
 import type { AnalyticsEngineWriter } from "~/server/observability/analytics-engine";
 import { withInvocationDbOperationMetric } from "~/server/worker/db-operation-metric";
 
@@ -634,7 +635,7 @@ describe("purchase discovery sweep", () => {
       .spyOn(financialBooking, "bookFinancialTransaction")
       .mockImplementation(async (db, input, actor) => {
         if (refused.has(input.transactionId))
-          throw new Error("Synthetic refusal");
+          throw createAppError("CONSTRAINT_VIOLATION", "Synthetic refusal");
         return book(db, input, actor);
       });
     try {
