@@ -686,6 +686,13 @@
   --shadow-overlay: var(--brand-elevation-popover);
 }
 
+/* Selection changes this paint on mounted rows and their sticky surfaces.
+   Keep it out of the computed styles of all the content inside those cells. */
+@property --table-record-surface {
+  syntax: "*";
+  inherits: false;
+}
+
 @layer components {
   .svg-child-defaults {
     @apply [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4;
@@ -862,39 +869,60 @@
   }
 
   .table-record-row {
-    --table-row-surface: var(--card);
-    background: var(--table-row-surface);
+    &,
+    & :is(.table-pinned-cell, .table-row-surface) {
+      --table-record-surface: var(--card);
+    }
+    background: var(--table-record-surface);
   }
   @media (hover: hover) and (pointer: fine) {
     .table-record-row:hover {
-      --table-row-surface: var(--row-hover);
-      background: var(--table-row-surface);
+      &,
+      & :is(.table-pinned-cell, .table-row-surface) {
+        --table-record-surface: var(--row-hover);
+      }
+      background: var(--table-record-surface);
       box-shadow: none;
     }
   }
   .table-record-row[data-current="true"] {
-    --table-row-surface: var(--row-current);
-    background: var(--table-row-surface);
+    &,
+    & :is(.table-pinned-cell, .table-row-surface) {
+      --table-record-surface: var(--row-current);
+    }
+    background: var(--table-record-surface);
   }
   .table-record-row[data-state="selected"] {
-    --table-row-surface: var(--row-selected);
-    background: var(--table-row-surface);
+    &,
+    & :is(.table-pinned-cell, .table-row-surface) {
+      --table-record-surface: var(--row-selected);
+    }
+    background: var(--table-record-surface);
   }
   @media (hover: hover) and (pointer: fine) {
     .table-record-row[data-state="selected"]:hover {
-      --table-row-surface: var(--row-selected-hover);
+      &,
+      & :is(.table-pinned-cell, .table-row-surface) {
+        --table-record-surface: var(--row-selected-hover);
+      }
     }
   }
   .table-record-row[data-current="true"][data-state="selected"] {
-    --table-row-surface: var(--row-current-selected);
+    &,
+    & :is(.table-pinned-cell, .table-row-surface) {
+      --table-record-surface: var(--row-current-selected);
+    }
   }
   @media (hover: hover) and (pointer: fine) {
     .table-record-row[data-current="true"][data-state="selected"]:hover {
-      --table-row-surface: var(--row-current-selected-hover);
+      &,
+      & :is(.table-pinned-cell, .table-row-surface) {
+        --table-record-surface: var(--row-current-selected-hover);
+      }
     }
   }
   .table-record-row .table-pinned-cell {
-    background: var(--table-row-surface);
+    background: var(--table-record-surface);
   }
 
   .thumbnail-ring::after {

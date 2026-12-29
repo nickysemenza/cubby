@@ -48,7 +48,7 @@ export function RowQuickAction<TRow extends { id: string | number }>({
           : String(row.id)
       }`}
       className={cn(
-        "shadow-[-10px_0_10px_-2px_var(--table-row-surface)]",
+        "table-row-surface shadow-[-10px_0_10px_-2px_var(--table-record-surface,var(--table-row-surface))]",
         !needs &&
           "opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100",
       )}
