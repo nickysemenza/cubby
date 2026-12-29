@@ -33,6 +33,7 @@ import {
 
 import { insertInventoryEntry } from "./crud";
 import { loadWardrobeCare } from "./wardrobe-care";
+import { readWardrobe } from "./wardrobe-read";
 import { wardrobeUndoPlan } from "./wardrobe-undo-plan";
 import { editWardrobe, undoWardrobe } from "./wardrobe-write";
 import { loadWardrobeVersions, wardrobeRevision } from "./wardrobe-write-state";
@@ -40,7 +41,7 @@ import { loadWardrobeVersions, wardrobeRevision } from "./wardrobe-write-state";
 describe("Wardrobe writes", () => {
   const ctx = withTestDb();
 
-  async function stock(quantity: number) {
+  async function stock(quantity: number, legacyColor = false) {
     const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
       name: "Synthetic Wardrobe Owner",
       kind: "member",
@@ -64,8 +65,8 @@ describe("Wardrobe writes", () => {
     const variant = await insertFieldsFixture(ctx.db, "product", {
       name: "Synthetic Pullover",
       categoryId: category.id,
-      color: "Evening Indigo",
-      colorFamily: "Navy",
+      color: legacyColor ? "Navy" : "Evening Indigo",
+      colorFamily: legacyColor ? null : "Navy",
     });
     const location = await createLocationFixture(
       ctx.db,
@@ -523,45 +524,121 @@ describe("Wardrobe writes", () => {
     expect((await readCare())?.reminder).toBeNull();
   });
 
-  it("splits an evidence-free stock slot and restores its original quantity on undo", async () => {
-    const item = await stock(2);
-    const separated = await editWardrobe(
+  it.each([
+    { source: "structured", legacyColor: false },
+    { source: "legacy", legacyColor: true },
+  ])(
+    "keeps the $source main color when splitting to set a secondary color and restores stock on undo",
+    async ({ legacyColor }) => {
+      const item = await stock(2, legacyColor);
+      const separated = await editWardrobe(
+        ctx.db,
+        ctx.actor,
+        await request(item, {
+          kind: "correction",
+          title: "Synthetic Cardigan",
+          secondaryColorFamily: "White",
+          separateQuantity: 1,
+        }),
+      );
+      const readStock = (code: string) =>
+        getDb(ctx.db)
+          .select()
+          .from(inventoryEntry)
+          .where(
+            and(eq(inventoryEntry.shortcode, code), notDeleted(inventoryEntry)),
+          );
+      expect(await readStock(item.shortcode)).toMatchObject([
+        { productId: item.variant.id, amountValue: 1 },
+      ]);
+      const [newItem] = await readStock(separated.inventoryId);
+      expect(newItem?.productId).not.toBe(item.variant.id);
+      expect(newItem?.amountValue).toBe(1);
+      expect(
+        await readWardrobe(ctx.db, ctx.actor, {
+          inventoryId: separated.inventoryId,
+        }),
+      ).toMatchObject({
+        items: [{ colorFamily: "Navy", secondaryColorFamily: "White" }],
+      });
+      expect(
+        await readWardrobe(ctx.db, ctx.actor, { inventoryId: item.shortcode }),
+      ).toMatchObject({
+        items: [{ colorFamily: "Navy", secondaryColorFamily: null }],
+      });
+      await undoWardrobe(ctx.db, ctx.actor, {
+        undoToken: separated.undoToken,
+        requestId: crypto.randomUUID(),
+      });
+      expect(await readStock(item.shortcode)).toMatchObject([
+        { productId: item.variant.id, amountValue: 2 },
+      ]);
+      expect(await readStock(separated.inventoryId)).toEqual([]);
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(product)
+          .where(and(eq(product.id, newItem!.productId), notDeleted(product))),
+      ).toEqual([]);
+    },
+  );
+
+  it("honors a cleared main color and holds a split that would hide the secondary color", async () => {
+    const item = await stock(2, true);
+    const split = {
+      kind: "correction",
+      title: "Synthetic Cardigan",
+      separateQuantity: 1,
+    } as const;
+    await expect(
+      editWardrobe(
+        ctx.db,
+        ctx.actor,
+        await request(item, {
+          ...split,
+          colorFamily: null,
+          secondaryColorFamily: "White",
+        }),
+      ),
+    ).rejects.toThrow("Choose a main color");
+
+    await editWardrobe(
       ctx.db,
       ctx.actor,
       await request(item, {
         kind: "correction",
-        title: "Synthetic Cardigan",
-        type: "Cardigan",
-        separateQuantity: 1,
+        clear: ["colorFamily"],
       }),
     );
-    const readStock = (code: string) =>
-      getDb(ctx.db)
-        .select()
-        .from(inventoryEntry)
-        .where(
-          and(eq(inventoryEntry.shortcode, code), notDeleted(inventoryEntry)),
-        );
-    expect(await readStock(item.shortcode)).toMatchObject([
-      { productId: item.variant.id, amountValue: 1 },
-    ]);
-    const [newItem] = await readStock(separated.inventoryId);
-    expect(newItem?.productId).not.toBe(item.variant.id);
-    expect(newItem?.amountValue).toBe(1);
-    await undoWardrobe(ctx.db, ctx.actor, {
-      undoToken: separated.undoToken,
-      requestId: crypto.randomUUID(),
-    });
-    expect(await readStock(item.shortcode)).toMatchObject([
-      { productId: item.variant.id, amountValue: 2 },
-    ]);
-    expect(await readStock(separated.inventoryId)).toEqual([]);
+    await expect(
+      editWardrobe(
+        ctx.db,
+        ctx.actor,
+        await request(item, {
+          ...split,
+          secondaryColorFamily: "White",
+        }),
+      ),
+    ).rejects.toThrow("Choose a main color");
     expect(
-      await getDb(ctx.db)
-        .select()
-        .from(product)
-        .where(and(eq(product.id, newItem!.productId), notDeleted(product))),
-    ).toEqual([]);
+      await readWardrobe(ctx.db, ctx.actor, { inventoryId: item.shortcode }),
+    ).toMatchObject({ items: [{ colorFamily: null, quantity: 2 }] });
+
+    const separated = await editWardrobe(
+      ctx.db,
+      ctx.actor,
+      await request(item, {
+        ...split,
+        clear: ["colorFamily", "secondaryColorFamily"],
+      }),
+    );
+    expect(
+      await readWardrobe(ctx.db, ctx.actor, {
+        inventoryId: separated.inventoryId,
+      }),
+    ).toMatchObject({
+      items: [{ colorFamily: null, secondaryColorFamily: null }],
+    });
   });
 
   it("holds a split undo when a task starts referencing the separated product", async () => {

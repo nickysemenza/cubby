@@ -23,6 +23,7 @@ import { inventoryEntry, product, vendor } from "~/server/db/schema";
 
 import { insertInventoryEntry, updateInventoryEntry } from "./crud";
 import { loadEffectiveInventoryOwnership } from "./ownership";
+import { legacyWardrobeColor } from "./wardrobe-read-facets";
 import {
   assertWardrobeDependenciesClear,
   wardrobeCareStockEdge,
@@ -137,8 +138,20 @@ const splitRetained = new Set([
   "ProductCatalogEntry.productId",
 ]);
 
+async function splitPrimaryColor(db: Database, variant: Product) {
+  if (variant.colorFamily !== null)
+    return garmentColorFamily.safeParse(variant.colorFamily).data;
+  const legacy = legacyWardrobeColor(variant.color);
+  if (!legacy) return undefined;
+  const assignments = await loadWardrobeAssignments(db, [variant.id]);
+  const primary = assignments.find((row) => row.slot === "colorFamily");
+  return primary?.kind === "none" || primary?.kind === "set"
+    ? undefined
+    : legacy;
+}
+
 // Existing product photos stay with their original variant. A distinct item
-// gets explicitly supplied facts and no purchase, identifiers, or images.
+// gets the corrected facts and no purchase, identifiers, or images.
 async function splitWardrobeVariant(
   db: Database,
   tx: DrizzleTransaction,
@@ -172,6 +185,12 @@ async function splitWardrobeVariant(
     throw wardrobeHold(
       "This stock has an acquisition link. Review the acquisition before separating it.",
     );
+  const colorFamily =
+    patch.colorFamily === undefined && patch.secondaryColorFamily !== undefined
+      ? await splitPrimaryColor(db, variant)
+      : patch.colorFamily;
+  if (patch.secondaryColorFamily && !colorFamily)
+    throw wardrobeHold("Choose a main color before setting a secondary color.");
   await assertWardrobeDependenciesClear(
     tx,
     "product",
@@ -192,6 +211,7 @@ async function splitWardrobeVariant(
     {
       ...patch,
       name: patch.name,
+      colorFamily,
       categoryId: variant.categoryId,
       ingredientId: null,
     },

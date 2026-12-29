@@ -90,6 +90,23 @@
                     .map(\.productId) == ["sandal"])
         }
 
+        @Test(arguments: ["no red", "no red-striped"])
+        func hyphenatedTitleExclusionsApplyToLooksAndSwaps(prompt: String) throws {
+            let pieces = [
+                piece("plain", title: "A linen dress", type: "Dress"),
+                piece("red-striped", title: "Red-striped dress", type: "Dress"),
+                piece("redwood", title: "Z Redwood dress", type: "Dress"),
+                piece("loafer", title: "Loafers", type: "Loafer"),
+            ]
+
+            let looks = WardrobeOutfitMatching.make(pieces: pieces, prompt: prompt, photoColor: nil)
+            let first = try #require(looks.first)
+            #expect(looks.map(\.productIDs) == [["plain", "loafer"], ["redwood", "loafer"]])
+            #expect(
+                WardrobeOutfitMatching.alternatives(for: pieces[0], in: first, pieces: pieces, prompt: prompt)
+                    .map(\.productId) == ["redwood"])
+        }
+
         @Test func looksAndSwapsDeduplicateAvailableStockByProductVariant() throws {
             let pieces = [
                 piece("dress-1", title: "Linen piece", type: "Dress", productId: "dress", quantity: 0),

@@ -1,4 +1,5 @@
 import {
+  type LedgerPartyId,
   type LedgerPartyShortcode,
   parseEntityId,
   parseShortcodeFor,
@@ -12,11 +13,22 @@ import {
   readExpenseById,
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
-import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
 import { computeProductOwners } from "~/domains/inventory/server/repo/ownership";
+import {
+  emptyWardrobeCare,
+  loadWardrobeCare,
+  saveWardrobeCare,
+} from "~/domains/inventory/server/repo/wardrobe-care";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
+import {
+  readPurchaseLinePeople,
+  setPurchaseLinePerson,
+} from "~/domains/purchase/server/repo/purchase-line-people";
+import { createTask, deleteTasks } from "~/domains/task/server/repo/crud";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
+import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   productSellersReport,
   productStockSummary,
@@ -52,14 +64,24 @@ describe("a product's owner", () => {
     label: string,
     beneficiary: LedgerPartyShortcode | null,
     places = 1,
+    vendorOwner?: LedgerPartyId,
   ) => {
     const product = await createProductFixture(
       ctx.db,
       makeProductInput({ name: `${label} product` }),
       TEST_ACTOR,
     );
+    const vendorId = await findOrCreateVendor(ctx.db, `${label} vendor`);
+    const vendorAccount = vendorOwner
+      ? await insertWithShortcode(ctx.db, "vendorAccount", {
+          vendorId,
+          ledgerPartyId: vendorOwner,
+          inventoryOwnerDefaultEnabled: true,
+        })
+      : null;
     const purchase = await insertWithShortcode(ctx.db, "purchase", {
-      vendorId: await findOrCreateVendor(ctx.db, `${label} vendor`),
+      vendorId,
+      vendorAccountId: vendorAccount?.id,
       date: "2026-09-01",
       displayLabel: label,
     });
@@ -77,20 +99,23 @@ describe("a product's owner", () => {
       ),
       TEST_ACTOR,
     );
+    const entries = [];
     for (let index = 0; index < places; index += 1) {
       const location = await createLocationFixture(
         ctx.db,
         makeLocationInput({ name: `${label} shelf ${index}` }),
         TEST_ACTOR,
       );
-      await createInventoryEntry(
-        ctx.db,
-        {
-          productId: product.entityId,
-          locationId: location.entityId,
-          amount: { value: 1, unit: "each" },
-        },
-        TEST_ACTOR,
+      entries.push(
+        await insertInventoryEntry(
+          ctx.db,
+          {
+            productId: product.entityId,
+            locationId: location.entityId,
+            amount: { value: 1, unit: "each" },
+          },
+          TEST_ACTOR,
+        ),
       );
     }
     const productId = parseEntityId("product", product.entityId);
@@ -98,6 +123,8 @@ describe("a product's owner", () => {
       productId,
       code: product.id,
       order: purchase.shortcode,
+      purchaseId: purchase.id,
+      entries,
       line,
       plan: () => readProductOwnerPlan(ctx.db, productId),
       owners: async () =>
@@ -108,6 +135,44 @@ describe("a product's owner", () => {
         (await readExpenseById(ctx.db, line.entityId)).beneficiaries,
     };
   };
+
+  async function remind(
+    subject: Awaited<ReturnType<typeof bought>>,
+    assigneeId: LedgerPartyShortcode,
+  ) {
+    const entry = subject.entries.at(-1);
+    if (!entry) throw new Error("Expected synthetic stock");
+    const dueDate = "2030-02-07";
+    const task = await createTask(
+      ctx.db,
+      {
+        name: "Alter synthetic coat",
+        status: "not_started",
+        trade: "crafts",
+        assigneeId,
+        projectId: null,
+        parentTaskId: null,
+        subjectProductId: null,
+        sortOrder: null,
+        due: { start: dueDate, end: null },
+      },
+      TEST_ACTOR,
+    );
+    const reminder = { id: parseShortcodeFor("task", task.output.id), dueDate };
+    await withTransactionDatabase(ctx.db, (db) =>
+      saveWardrobeCare(db, entry.id, {
+        ...emptyWardrobeCare,
+        tailoringCount: 1,
+        reminder,
+      }),
+    );
+    return {
+      reminder,
+      read: async () =>
+        (await loadWardrobeCare(ctx.db, [entry.id])).get(entry.id)?.reminder,
+      clear: () => deleteTasks(ctx.db, [reminder.id], TEST_ACTOR),
+    };
+  }
 
   it("preserves the seller, purchase and storage identities on a bought product", async () => {
     const subject = await bought("Shelved", null);
@@ -162,6 +227,71 @@ describe("a product's owner", () => {
     await undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR);
     expect(await subject.beneficiaries()).toEqual(before);
     expect(await subject.owners()).toEqual(["Unknown"]);
+  });
+
+  it("holds purchase-line ownership changes and undo while inherited stock has a live reminder", async () => {
+    const owner = await createLedgerParty(
+      ctx.db,
+      { name: "Synthetic account owner", kind: "member", notes: null },
+      TEST_ACTOR,
+    );
+    const other = await person("Synthetic next owner");
+    const subject = await bought("Synthetic coat", null, 2, owner.entityId);
+    const original = await subject.beneficiaries();
+    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
+    const setOwner = async (ownerId: LedgerPartyShortcode) =>
+      setProductOwner(
+        ctx.db,
+        subject.productId,
+        {
+          productId: subject.code,
+          ownerId,
+          writeTo: "purchaseLine",
+          fingerprint: (await subject.plan()).fingerprint,
+        },
+        TEST_ACTOR,
+      );
+    const hold = /before changing the garment’s owner/;
+    const first = await remind(subject, owner.output.id);
+    await expect(setOwner(other)).rejects.toThrow(hold);
+    await expect(
+      setPurchaseLinePerson(
+        ctx.db,
+        subject.purchaseId,
+        {
+          purchaseId: parseShortcodeFor("purchase", subject.order),
+          partyId: other,
+          expenseIds: [subject.line.output.id],
+          fingerprint: (
+            await readPurchaseLinePeople(ctx.db, subject.purchaseId)
+          ).fingerprint,
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(hold);
+    expect(await subject.beneficiaries()).toEqual(original);
+    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
+    expect(await first.read()).toEqual(first.reminder);
+
+    const same = await setOwner(owner.output.id);
+    if (!same.undo) throw new Error("Expected an undo for the new beneficiary");
+    await undoProductOwner(ctx.db, subject.productId, same.undo, TEST_ACTOR);
+    expect(await first.read()).toEqual(first.reminder);
+    await first.clear();
+
+    const { undo } = await setOwner(other);
+    if (!undo) throw new Error("Expected an undo for the new owner");
+    const second = await remind(subject, other);
+    await expect(
+      undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR),
+    ).rejects.toThrow(hold);
+    expect(await subject.owners()).toEqual(["Synthetic next owner"]);
+    expect(await subject.beneficiaries()).toMatchObject([{ partyId: other }]);
+    expect(await second.read()).toEqual(second.reminder);
+    await second.clear();
+    await undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR);
+    expect(await subject.beneficiaries()).toEqual(original);
+    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
   });
 
   it("refuses an undo once someone saved the same line again", async () => {

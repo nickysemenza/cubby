@@ -250,7 +250,10 @@ const termsByType = new Map(
   ]),
 );
 const typeTerms = [...termsByType.values()].flat();
-const typeDescriptors = descriptorPattern(typeTerms);
+// The generated singular forms of Shorts and Tights are also common adjectives.
+const typeDescriptors = descriptorPattern(
+  typeTerms.filter((term) => !["short", "tight"].includes(normalize(term))),
+);
 const typesWithInitials = typeTerms.flatMap((value) => {
   const [first, ...rest] = normalizedWords(value);
   return first && singleLetter.test(first) && rest.length > 0

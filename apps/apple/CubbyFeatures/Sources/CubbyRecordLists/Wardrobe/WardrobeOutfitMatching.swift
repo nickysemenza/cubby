@@ -202,8 +202,10 @@
             func allows(_ piece: WardrobeOutfitPiece) -> Bool {
                 guard piece.availableQuantity >= 1, let slot = piece.slot else { return false }
                 let name = "\(piece.title) \(piece.type ?? "")".lowercased()
-                let attributes = words("\(name) \(piece.color ?? "") \(piece.secondaryColor ?? "")")
-                guard exclusions.isDisjoint(with: attributes) else { return false }
+                let attributes = "\(name) \(piece.color ?? "") \(piece.secondaryColor ?? "")"
+                let attributeWords =
+                    words(attributes) + words(attributes.replacingOccurrences(of: "-", with: " "))
+                guard exclusions.isDisjoint(with: attributeWords) else { return false }
                 guard flatOnly && slot == .shoes else { return true }
                 return ["flat", "sneaker", "trainer", "loafer", "sandal", "flip-flop"].contains {
                     name.contains($0)

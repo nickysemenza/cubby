@@ -153,6 +153,20 @@ describe("wardrobe search", () => {
     expect(wardrobeTextFilter("t-shirt")(garment)).toBe(false);
   });
 
+  it.each([
+    ["Short Sleeve Crew", "short sleeve", "Canvas Shorts", "shorts"],
+    ["Tight Knit Crew", "tight knit", "Opaque Tights", "tights"],
+  ])(
+    "preserves adjectives in %s and removes stale plural types",
+    (title, text, staleTitle, staleType) => {
+      const tShirt = { ...garment, title, type: "T-shirt" as const };
+      expect(wardrobeTextFilter(text)(tShirt)).toBe(true);
+      expect(
+        wardrobeTextFilter(staleType)({ ...tShirt, title: staleTitle }),
+      ).toBe(false);
+    },
+  );
+
   it("matches singular and plural forms of the corrected type", () => {
     const skirt = {
       ...garment,
