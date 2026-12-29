@@ -56,6 +56,7 @@ function makeOrderObservation(
 type Preview = {
   text: string;
   truncated: boolean;
+  capturedImageCount?: number;
   omittedTextChars?: number;
   otherLinks?: string;
   images?: { ref: string; alt?: string; stagedMediaKey?: string }[];
@@ -123,6 +124,7 @@ describe("summarizeObservationForModel", () => {
     expect(preview.images).toEqual([
       { ref: "i3", alt: "Store card", stagedMediaKey: "IMG-CCCCC" },
     ]);
+    expect(preview.capturedImageCount).toBe(3);
     expect(preview.truncated).toBe(false);
     expect(JSON.stringify(preview)).not.toContain("https://shop.example/l");
   });
@@ -172,6 +174,7 @@ describe("summarizeObservationForModel", () => {
       kind: "order_list" as const,
       text,
       links: orders.map(({ linkRef }) => link(linkRef, "View order")),
+      images: [],
       positions,
       visibleOrders: orders,
     };
@@ -180,10 +183,31 @@ describe("summarizeObservationForModel", () => {
     expect(cut.visibleOrders).toEqual(orders);
     expect(cut.truncated).toBe(true);
     expect(cut.omittedTextChars).toBeGreaterThan(0);
+    expect(cut.capturedImageCount).toBe(0);
     expect(cut.text).not.toMatch(/\[[^\]]*$/u);
     const whole = previewOf(page);
     expect(whole.omittedTextChars).toBeUndefined();
+    expect(whole.capturedImageCount).toBe(0);
     expect(whole.text).toContain("[l60] View order");
+  });
+
+  it.each<Partial<BrowserCommandObservation>>([
+    { truncated: true },
+    {
+      incomplete: {
+        reason: "Still loading",
+        textChars: 0,
+        linkCount: 0,
+        retryable: true,
+      },
+    },
+    { challenge: { detected: true, reason: "login_required" } },
+  ])("omits the image count for a partial observation (%#)", (observation) => {
+    for (const compact of [true, false]) {
+      expect(
+        previewOf({ images: [], ...observation }, compact),
+      ).not.toHaveProperty("capturedImageCount");
+    }
   });
 
   it.each([true, false])(

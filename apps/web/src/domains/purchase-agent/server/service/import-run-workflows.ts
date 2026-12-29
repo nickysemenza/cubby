@@ -115,7 +115,9 @@ const MANUAL_REPAIR = `# Purchase investigation and repair
 Establish what the Run's target (\`purchase\`, \`vendor_account\` or \`product\`)
 really was from saved evidence and the member's own store pages. In \`repair\`
 mode save what a page or mail proves. In \`investigate\` mode change nothing and
-report what you would have changed. Report the rest with citations, then stop.
+report what you would have changed. If a costly match still depends on a fact
+only the member can check, include one question in the investigation report
+with the observed alternatives. Report the rest with citations, then stop.
 
 - \`fill_gaps\` researches only what is missing, stale or conflicting.
   \`refresh_all\` revisits every original source in scope, receipts and invoice
@@ -132,7 +134,8 @@ report what you would have changed. Report the rest with citations, then stop.
   search help or shopping pages, start from a raw mail link or tell repeated
   link labels apart by their order.
 - A Run may open ${BROWSER_READ_BATCH_SIZE} pages, a Vendor Account reconciliation ${ACCOUNT_RECONCILIATION_PAGE_LIMIT}. Never reread
-  a page with \`truncated: false\`.
+  a page with \`truncated: false\`. Even in a shortened preview,
+  \`capturedImageCount\` counts photos in the whole capture.
 - On a sign-in or challenge use \`ask_member\`, then \`browser_reread\`.
 - For a \`product\` target, report each listing value (title, brand, specs, SKU,
   photo) that Cubby lacks or has differently.

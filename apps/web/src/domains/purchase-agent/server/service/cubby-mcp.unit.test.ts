@@ -1554,17 +1554,20 @@ it("gives a Run on a saved page no tool to open a page or ask", () => {
 it("avoids a missing URL wait when either account date bounds new starts", async () => {
   const memo = vi.fn().mockRejectedValue(new Error("Reached handoff"));
   const api = fromPartial<ToolExecutionApi>({ memo });
+  const read = vi.fn();
   const ask = (bounds: { from?: string; to?: string }) => {
     const tool = browserRepairExtension({
       services: () => {
         throw Error("No browser needed");
       },
       generationFor: async () => "synthetic-generation",
-      loadContext: async () =>
-        fromPartial({
+      loadContext: async (_api, _context, page) => {
+        read(page);
+        return fromPartial({
           targetKind: "vendor_account",
           reconciliation: { mode: "fill_gaps", ...bounds },
-        }),
+        });
+      },
     }).tools?.find((t) => t.name === "ask_member");
     if (!tool) throw Error("Missing member tool");
     return tool.execute(
@@ -1578,6 +1581,7 @@ it("avoids a missing URL wait when either account date bounds new starts", async
   }
   expect(memo).not.toHaveBeenCalled();
   await expect(ask({})).rejects.toThrow("Reached handoff");
+  expect(read.mock.calls).toEqual([[undefined], [undefined], [undefined]]);
 });
 
 it("waits for a sign-in only when the Run does not search for its order", async () => {
@@ -1657,16 +1661,25 @@ it("rechecks a later saved listing before offering a member handoff", async () =
   const snapshot = vi.fn();
   const api = fromPartial<ToolExecutionApi>({ snapshot, memo });
   const args = { kind: "sign_in", prompt: "Sign in", openUrl };
-  await tool.execute(args, api, BACKGROUND_CONTEXT);
-  await tool.execute(
-    { ...args, sourcePage, openUrl: openUrl + "/other" },
-    api,
-    BACKGROUND_CONTEXT,
-  );
+  for (const input of [args, { ...args, sourcePage: {} }]) {
+    expect(await tool.execute(input, api, BACKGROUND_CONTEXT)).toMatchObject({
+      isError: true,
+    });
+    expect(reads.splice(0)).toEqual([undefined]);
+  }
+  expect(
+    await tool.execute(
+      { ...args, sourcePage, openUrl: openUrl + "/other" },
+      api,
+      BACKGROUND_CONTEXT,
+    ),
+  ).toMatchObject({ isError: true });
+  expect(reads.splice(0)).toEqual([undefined, sourcePage]);
   expect(memo).not.toHaveBeenCalled();
   await expect(
     tool.execute({ ...args, sourcePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Reached verified handoff");
+  expect(reads.splice(0)).toEqual([undefined, sourcePage]);
   const observed = (generation: string) =>
     snapshot.mockResolvedValue({
       pages: { p1: { generation, url: openUrl, links: {} } },
@@ -1675,11 +1688,12 @@ it("rechecks a later saved listing before offering a member handoff", async () =
   await expect(
     tool.execute({ ...args, sourcePage: stalePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Stale selection");
+  expect(reads.splice(0)).toEqual([undefined, stalePage]);
   observed("synthetic-generation");
   await expect(
     tool.execute({ ...args, sourcePage: stalePage }, api, BACKGROUND_CONTEXT),
   ).rejects.toThrow("Reached verified handoff");
-  expect(reads.at(-1)).toBeUndefined();
+  expect(reads).toEqual([undefined]);
 });
 
 it("parks on the shared browser command and its original deadline", async () => {

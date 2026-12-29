@@ -110,6 +110,9 @@ export function summarizeObservationForModel(
     kind: obs.kind,
     challenge: obs.challenge,
     ...(obs.incomplete && { incomplete: obs.incomplete }),
+    ...(!obs.truncated &&
+      !obs.incomplete &&
+      !obs.challenge.detected && { capturedImageCount: obs.images.length }),
     ...(Object.keys(obs.identifiers).length && {
       identifiers: obs.identifiers,
     }),
