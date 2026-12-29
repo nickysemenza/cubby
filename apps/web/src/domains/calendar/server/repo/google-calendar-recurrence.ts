@@ -83,6 +83,7 @@ export type ExpansionOptions = {
 
 /** Occurrences per series expansion; a guard against pathological rules. */
 const MAX_ITERATIONS = 50_000;
+const MS_PER_DAY = 86_400_000;
 const UNTITLED = "(No title)";
 
 // --- Skip rules ---------------------------------------------------------------
@@ -348,6 +349,22 @@ const overlaps = (
   occurrence.startDate < window.endDateExclusive &&
   occurrence.endDateExclusive > window.startDate;
 
+/** A conservative date cutoff in the same comparison domain as UNTIL. */
+const ruleExpiryCutoff = (windowStart: string, lookbackDays: number) => {
+  const cutoff = new Date(
+    Date.parse(`${windowStart}T00:00:00Z`) - lookbackDays * MS_PER_DAY,
+  );
+  const year = cutoff.getUTCFullYear();
+  return year >= 100 && year <= 9999 ? cutoff.toISOString().slice(0, 10) : null;
+};
+
+// Keep the iterator's validation and limit the shortcut to simple steps.
+// Rules with BY parts can also report malformed combinations during next().
+const canSkipExpiredRule = (recur: ICAL.Recur) =>
+  (recur.freq === "DAILY" || recur.freq === "WEEKLY") &&
+  recur.interval === 1 &&
+  Object.keys(recur.parts).length === 0;
+
 /** The exception index key: `(recurringEventId, originalStartKey)`. */
 const exceptionKey = (masterId: string, originalStartKey: string) =>
   `${masterId}\u0000${originalStartKey}`;
@@ -446,12 +463,12 @@ const toOccurrence = (
 
 /** Every slot start of an all-day master, as plain dates, up to `stopBefore`. */
 function* allDaySlots(
-  master: CalendarEventRecord,
+  startDate: string,
   lines: RecurrenceLines,
   zone: string,
   stopBefore: string,
+  expiresBefore: string | null,
 ): Generator<string> {
-  const startDate = master.startDate!;
   const month = Number(startDate.slice(5, 7));
   const day = Number(startDate.slice(8, 10));
   const excluded = new Set(lines.exdates.map((v) => valueToDate(v, zone)));
@@ -470,6 +487,14 @@ function* allDaySlots(
     const { recur, until } = prepareRule(rule, { month, day });
     const untilDate = until ? valueToDate(until, zone) : null;
     const iterator = recur.iterator(ICAL.Time.fromDateString(startDate));
+    if (
+      expiresBefore &&
+      untilDate &&
+      untilDate < expiresBefore &&
+      startDate >= "0100-01-01" &&
+      canSkipExpiredRule(recur)
+    )
+      continue;
     for (let i = 0; i < MAX_ITERATIONS; i += 1) {
       const next = iterator.next();
       if (!next) break;
@@ -507,6 +532,7 @@ function* timedSlots(
   lines: RecurrenceLines,
   zone: string,
   stopAfterKey: string,
+  expiresBeforeKey: string | null,
 ): Generator<TimedSlot> {
   const startKey = wallKey(startWall);
   const excludedInstants = new Set<number>();
@@ -553,6 +579,14 @@ function* timedSlots(
     const iterator = recur.iterator(
       ICAL.Time.fromData({ ...startWall, isDate: false }),
     );
+    if (
+      expiresBeforeKey &&
+      untilKey &&
+      untilKey < expiresBeforeKey &&
+      startWall.year >= 100 &&
+      canSkipExpiredRule(recur)
+    )
+      continue;
     for (let i = 0; i < MAX_ITERATIONS; i += 1) {
       const next = iterator.next();
       if (!next) break;
@@ -616,15 +650,16 @@ function expandMaster(
         ? Math.round(
             (Date.parse(`${master.endDateExclusive}T00:00:00Z`) -
               Date.parse(`${master.startDate}T00:00:00Z`)) /
-              86_400_000,
+              MS_PER_DAY,
           )
         : 1,
     );
     for (const date of allDaySlots(
-      master,
+      master.startDate,
       lines,
       zone,
       window.endDateExclusive,
+      ruleExpiryCutoff(window.startDate, span),
     )) {
       const key = dateKey(date);
       if (exceptions.has(exceptionKey(master.remoteEventId, key))) continue;
@@ -653,12 +688,19 @@ function expandMaster(
   );
   // Household days trail zone offsets by at most a day; stop two days past.
   const stopAfterKey = `${shiftPlainDate(window.endDateExclusive, 2)}T00:00:00`;
+  // Round the duration up to whole days. Allow five more days for the series
+  // and household offsets, skipped wall times (including date-line changes),
+  // and host-zone normalization while constructing TZDate.
+  const expiryDate = isValidZone(household)
+    ? ruleExpiryCutoff(window.startDate, Math.ceil(durationMs / MS_PER_DAY) + 5)
+    : null;
   for (const { ms: startMs } of timedSlots(
     startWall,
     master.startAt.getTime(),
     lines,
     zone,
     stopAfterKey,
+    expiryDate && `${expiryDate}T00:00:00`,
   )) {
     const endMs = startMs + durationMs;
     const key = utcKey(startMs);
