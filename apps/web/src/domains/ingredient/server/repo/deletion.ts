@@ -55,13 +55,37 @@ const findLiveRecipeUsagesOfIngredients = (
       ),
     );
 
+const refuseRecipeReferences = (
+  tx: DrizzleTransaction,
+  references: { ingredientId: IngredientId | null }[],
+) =>
+  assertNoDependents({
+    offendingParentIds: references.flatMap(({ ingredientId }) =>
+      ingredientId ? [ingredientId] : [],
+    ),
+    fetchNames: (failedIds: IngredientId[]) =>
+      tx
+        .select({ name: ingredient.name })
+        .from(ingredient)
+        .where(inArray(ingredient.id, failedIds)),
+    reason: "INGREDIENT_HAS_RECIPES",
+    message: (count, names) =>
+      `Cannot delete ${count} ingredient(s): ${names} are used in recipes.`,
+  });
+
 export const refuseLiveRecipeUsage = async (
   tx: DrizzleTransaction,
   ids: IngredientId[],
-) => {
-  const [used, options] = await Promise.all([
-    findLiveRecipeUsagesOfIngredients(tx, ids),
-    tx
+) =>
+  refuseRecipeReferences(tx, await findLiveRecipeUsagesOfIngredients(tx, ids));
+
+export const refuseLiveRecipeOptionUsage = async (
+  tx: DrizzleTransaction,
+  ids: IngredientId[],
+) =>
+  refuseRecipeReferences(
+    tx,
+    await tx
       .select({ ingredientId: recipeSectionIngredientOption.ingredientId })
       .from(recipeSectionIngredientOption)
       .innerJoin(
@@ -91,21 +115,7 @@ export const refuseLiveRecipeUsage = async (
           notDeleted(recipeSectionIngredientOption),
         ),
       ),
-  ]);
-  await assertNoDependents({
-    offendingParentIds: [...used, ...options].flatMap(({ ingredientId }) =>
-      ingredientId ? [ingredientId] : [],
-    ),
-    fetchNames: (failedIds: IngredientId[]) =>
-      tx
-        .select({ name: ingredient.name })
-        .from(ingredient)
-        .where(inArray(ingredient.id, failedIds)),
-    reason: "INGREDIENT_HAS_RECIPES",
-    message: (count, names) =>
-      `Cannot delete ${count} ingredient(s): ${names} are used in recipes.`,
-  });
-};
+  );
 
 /** Ingredient deletes take uuids: the adapter and the problems sweep hold them. */
 export const deleteIngredients = (
@@ -117,5 +127,4 @@ export const deleteIngredients = (
     entity: "ingredient",
     ids,
     actor,
-    beforeDelete: refuseLiveRecipeUsage,
   });

@@ -58,7 +58,7 @@ import { attachableImageEntityId } from "@cubby/schemas/image";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { recordSourceTransactionRecordsInput } from "@cubby/schemas/source-transaction-record";
 import { getColumnTable } from "drizzle-orm";
-import { eq, getTableColumns, type SQL, sql } from "drizzle-orm";
+import { eq, getTableColumns, inArray, type SQL, sql } from "drizzle-orm";
 import {
   getTableConfig,
   type PgColumn,
@@ -104,7 +104,11 @@ import {
   INCOMING_EDGES,
   type IncomingEdge,
 } from "~/server/db/entity-incoming-edges";
-import { databaseForTransaction, getDb } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  getDb,
+  withTransaction,
+} from "~/server/db/helpers/core";
 import { insertAndReturn } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import {
@@ -136,6 +140,9 @@ import {
   photoGroupProposal,
   photoRunImage,
   projectReportDraft,
+  recipeSection,
+  recipeSectionIngredient,
+  recipeSectionIngredientOption,
   utilityBill,
   sourceTransactionRecord,
   healthConnection,
@@ -1003,6 +1010,12 @@ async function seedLedgerSourceClaims(db: Database, ids: StagingIds) {
 /** Account resolution, explicit supersession, and retained intake memberships. */
 async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
   if (!ids.financialAccountId) return;
+  const descriptions = [
+    "Synthetic deletion predecessor",
+    "Synthetic deletion successor",
+    "Synthetic deletion history predecessor",
+    "Synthetic deletion history successor",
+  ];
   await recordSourceTransactionRecords(
     db,
     recordSourceTransactionRecordsInput.parse({
@@ -1010,40 +1023,46 @@ async function seedSourceTransactionRecord(db: Database, ids: StagingIds) {
         source: "delete-policy",
         label: "Synthetic deletion evidence",
         fingerprint: "delete-policy-1",
-        rowCountDeclared: 2,
+        rowCountDeclared: descriptions.length,
       },
-      rows: ["predecessor", "successor"].map((part, index) => ({
+      rows: descriptions.map((rawDescription, index) => ({
         rowPosition: index + 1,
         accountDescriptor: "Synthetic deletion account",
         statementDate: "2026-01-15",
         providerAmount: -10,
-        rawDescription: `Synthetic deletion ${part}`,
+        rawDescription,
       })),
     }),
     TEST_ACTOR,
   );
-  const [predecessor] = await getDb(db)
-    .select()
-    .from(sourceTransactionRecord)
-    .where(
-      eq(
-        sourceTransactionRecord.rawDescription,
-        "Synthetic deletion predecessor",
-      ),
-    )
-    .limit(1);
-  const [successor] = await getDb(db)
-    .select()
-    .from(sourceTransactionRecord)
-    .where(
-      eq(
-        sourceTransactionRecord.rawDescription,
-        "Synthetic deletion successor",
-      ),
-    )
-    .limit(1);
-  if (!predecessor || !successor)
-    throw new Error("Synthetic source record staging failed");
+  await withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
+    const records = await tx
+      .select()
+      .from(sourceTransactionRecord)
+      .where(inArray(sourceTransactionRecord.rawDescription, descriptions));
+    const [predecessor, successor, historyPredecessor, historySuccessor] =
+      descriptions.map((description) =>
+        records.find((record) => record.rawDescription === description),
+      );
+    if (!predecessor || !successor || !historyPredecessor || !historySuccessor)
+      throw new Error("Synthetic source record staging failed");
+
+    // Seed the proof directly so a separate assignment decision cannot block deletion.
+    await tx
+      .update(sourceTransactionRecord)
+      .set({
+        supersededByEventId: successor.eventId,
+        replacementObservationId: successor.id,
+      })
+      .where(eq(sourceTransactionRecord.id, predecessor.id));
+
+    // Give the preserve edge a deletable target without a replacement proof.
+    await tx
+      .update(sourceTransactionRecord)
+      .set({ supersededByEventId: historySuccessor.eventId })
+      .where(eq(sourceTransactionRecord.id, historyPredecessor.id));
+  });
 }
 
 /**
@@ -1760,7 +1779,7 @@ async function seedDeletePolicyStagingRows(
   await seedMealChildRows(db, ids);
   const ingredientCode = shortcodeByPrefix.get("ING-");
   if (ingredientCode) {
-    await executeEntity(buildKernelContext(db), {
+    const derived = await executeEntity(buildKernelContext(db), {
       action: "create",
       entity: "ingredient",
       data: {
@@ -1776,6 +1795,29 @@ async function seedDeletePolicyStagingRows(
         nutritionMode: "conserved",
       },
     });
+    if (ids.recipeId && ids.ingredientId) {
+      const optionIngredientId = await resolveOrThrow(
+        db,
+        "ingredient",
+        derived.item.id,
+      );
+      const section = await insertAndReturn(db, recipeSection, {
+        recipeId: ids.recipeId,
+      });
+      // The option's parent line must stay live when the matrix clears other blockers.
+      const line = await insertAndReturn(db, recipeSectionIngredient, {
+        recipeSectionId: section.id,
+        ingredientId: ids.ingredientId,
+        amounts: [{ value: 100, unit: "g" }],
+      });
+      await getDb(db)
+        .insert(recipeSectionIngredientOption)
+        .values({
+          recipeSectionIngredientId: line.id,
+          ingredientId: optionIngredientId,
+          amounts: [{ value: 50, unit: "g" }],
+        });
+    }
   }
   await seedShipmentReferences(db, shortcodeByPrefix);
   await seedLedgerSourceClaims(db, ids);

@@ -179,10 +179,14 @@ const { definition, readSchemas } = defineEntityModel(
         },
         order: 5,
         onDelete: {
-          code: "preserve-option-position",
-          effect: "preserve",
+          code: "block-live-recipe-option-usage",
+          effect: "block",
           description:
-            "Keep option rows in place to preserve saved meal selections. An option on a live recipe blocks ingredient deletion.",
+            "An option on a live recipe blocks ingredient deletion. Archived option rows keep their positions for saved meal selections.",
+          handler: {
+            module: "~/domains/ingredient/server/repo/deletion",
+            export: "refuseLiveRecipeOptionUsage",
+          },
         },
         onMerge: {
           code: "repoint-to-survivor",

@@ -11,6 +11,7 @@ import {
   ingredient,
   plant,
   product,
+  recipe as recipeTable,
   recipeSection,
   recipeSectionIngredient,
   recipeSectionIngredientOption,
@@ -220,6 +221,17 @@ describe("ingredient", () => {
       ingredientId: survivor.id,
       sortOrder: option.sortOrder,
     });
+
+    await getDb(ctx.db)
+      .update(recipeTable)
+      .set({ deletedAt: new Date() })
+      .where(eq(recipeTable.id, recipe.id));
+    await deleteIngredients(ctx.db, [survivor.id], ctx.actor);
+    const [archivedOption] = await getDb(ctx.db)
+      .select()
+      .from(recipeSectionIngredientOption)
+      .where(eq(recipeSectionIngredientOption.id, option.id));
+    expect(archivedOption).toEqual(saved);
   });
 
   it("keeps the canonical name and concurrent distinct aliases", async () => {
