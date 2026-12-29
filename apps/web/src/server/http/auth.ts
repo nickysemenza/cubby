@@ -129,14 +129,7 @@ function createAuth(env: AuthConfiguration) {
   }
 
   return betterAuth({
-    // After a rotation the versioned secret signs and encrypts. `secret` then
-    // only decrypts values stored before it, such as the OAuth signing key.
-    ...(env.BETTER_AUTH_LEGACY_SECRET
-      ? {
-          secrets: [{ version: 1, value: env.BETTER_AUTH_SECRET }],
-          secret: env.BETTER_AUTH_LEGACY_SECRET,
-        }
-      : { secret: env.BETTER_AUTH_SECRET }),
+    secret: env.BETTER_AUTH_SECRET,
     logger: {
       log(level, message, ...args) {
         if (shouldSuppressBetterAuthLog(level, message, args)) return;

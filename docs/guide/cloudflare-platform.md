@@ -6,7 +6,7 @@ Cubby runs as one Cloudflare Worker (`cubby`, placed in `aws:us-west-2` near Neo
 
 The auth signing secret (`AUTH_SECRET`) and the Cloudflare AI token (`AI_GATEWAY_TOKEN`) live in the account's [Secrets Store](https://developers.cloudflare.com/secrets-store/), so any Cubby Worker can bind them. `src/server/store-secrets.ts` reads them once per Worker version. An isolate keeps the values it read, so deploy again after changing one. The deploy token needs **Account Secrets Store Edit** to bind them.
 
-`BETTER_AUTH_SECRET` is the auth secret from before the move. It still verifies older sessions and decrypts the stored OAuth signing key. Local and test Workers have no Secrets Store and use plain `BETTER_AUTH_SECRET` and `AI_GATEWAY_API_KEY` values.
+Local and test Workers have no Secrets Store and use plain `BETTER_AUTH_SECRET` and `AI_GATEWAY_API_KEY` values.
 
 ## Cubby system map
 

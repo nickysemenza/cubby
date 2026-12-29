@@ -1,7 +1,6 @@
 import * as Sentry from "@sentry/cloudflare";
 
 import { registerMediaBlobStorage } from "~/server/generic/blob-storage/repo/media-bucket-storage";
-import { adoptLegacySession } from "~/server/http/legacy-session";
 import {
   registerWorkerSentryLogObserver,
   workerSentryOptions,
@@ -35,11 +34,9 @@ registerWorkerSentryLogObserver();
 
 export default Sentry.withSentry(workerSentryOptions, {
   fetch: async (request, bindings, ctx) => {
-    // Raw bindings: the resolved environment holds the new auth secret.
     if (new URL(request.url).pathname === COPY_SECRETS_PATH)
       return copyWorkerSecrets(request, bindings);
-    const env = await withStoreSecrets(bindings);
-    return handleHttpRequest(adoptLegacySession(request, env), env, ctx);
+    return handleHttpRequest(request, await withStoreSecrets(bindings), ctx);
   },
   queue: async (batch, env, ctx) =>
     handleQueueInvocation(batch, await withStoreSecrets(env), ctx),

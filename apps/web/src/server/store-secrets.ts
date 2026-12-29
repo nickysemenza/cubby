@@ -33,7 +33,6 @@ async function resolve(env: Env): Promise<Env> {
   return {
     ...rest,
     BETTER_AUTH_SECRET: values.auth,
-    BETTER_AUTH_LEGACY_SECRET: env.BETTER_AUTH_SECRET,
     AI_GATEWAY_API_KEY: values.ai,
   } as Env;
 }

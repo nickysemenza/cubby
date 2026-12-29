@@ -135,8 +135,6 @@ export const productionWorker = defineWorker({
       storeId: secretsStoreId,
       secretName: "cubby_ai_gateway_token",
     }),
-    // Retired: only verifies sessions and decrypts keys from before AUTH_SECRET.
-    BETTER_AUTH_SECRET: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),

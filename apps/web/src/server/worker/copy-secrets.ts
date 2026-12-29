@@ -1,3 +1,8 @@
+import { isNull } from "drizzle-orm";
+
+import { drizzle, withInvocationDb } from "~/server/db";
+import { jwks } from "~/server/db/auth.schema";
+
 const STORE_URL =
   "https://api.cloudflare.com/client/v4/accounts/9f10f078d35d86c78dedece2300a6b88/secrets_store/stores/8cda2c64bc934e8089ef63b295c9a945/secrets";
 
@@ -8,6 +13,9 @@ export const COPY_SECRETS_PATH = "/__internal/copy-secrets";
  * Store, because Cloudflare never returns a stored Worker secret. The caller's
  * token must be able to write to that store, so nobody without account access
  * can use this. Values go only to Cloudflare; the answer holds statuses.
+ *
+ * Once the store accepts them, this expires the OAuth signing key, which the
+ * previous auth secret encrypted. Better Auth then makes one it can read.
  */
 export async function copyWorkerSecrets(request: Request, env: Env) {
   const authorization = request.headers.get("authorization");
@@ -21,7 +29,6 @@ export async function copyWorkerSecrets(request: Request, env: Env) {
     ["APNS_KEY_ID", "cubby_apns_key_id"],
     ["APNS_TEAM_ID", "cubby_apns_team_id"],
     ["APNS_PRIVATE_KEY", "cubby_apns_private_key"],
-    ["BETTER_AUTH_SECRET", "cubby_auth_secret_retired"],
   ] as const) {
     const value = source[from];
     if (typeof value !== "string" || !value) {
@@ -42,5 +49,20 @@ export async function copyWorkerSecrets(request: Request, env: Env) {
     });
     results[name] = response.status;
   }
-  return Response.json(results, { headers: { "cache-control": "no-store" } });
+  if (
+    Object.values(results).some(
+      (status) => status === "missing" || status >= 300,
+    )
+  )
+    return Response.json({ results, signingKeys: "unchanged" });
+  await withInvocationDb(env.HYPERDRIVE.connectionString, () =>
+    drizzle
+      .update(jwks)
+      .set({ expiresAt: new Date() })
+      .where(isNull(jwks.expiresAt)),
+  );
+  return Response.json(
+    { results, signingKeys: "expired" },
+    { headers: { "cache-control": "no-store" } },
+  );
 }
