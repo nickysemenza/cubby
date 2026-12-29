@@ -1704,6 +1704,40 @@ async function resolveSourceBinding(
   return { sourcePackages, binding, ambiguous };
 }
 
+/** A disputed Shop identity may advance only an existing, live parcel binding. */
+export async function hasShopParcelBinding(
+  db: Database,
+  shopOrderCode: string,
+  trackingNumber: string,
+  purchaseId: PurchaseId | null,
+) {
+  if (!purchaseId) return false;
+  const { binding, ambiguous } = await resolveSourceBinding(
+    db,
+    `shop_order:${shopOrderCode}`,
+    trackingNumber,
+    trackingNumber,
+    trackingNumber,
+  );
+  if (!binding || ambiguous) return false;
+  const [live] = await getDb(db)
+    .select({ id: shipment.id })
+    .from(shipment)
+    .innerJoin(
+      purchase,
+      and(eq(purchase.id, shipment.purchaseId), notDeleted(purchase)),
+    )
+    .where(
+      and(
+        eq(shipment.id, binding.shipmentId),
+        notDeleted(shipment),
+        eq(purchase.id, purchaseId),
+      ),
+    )
+    .limit(1);
+  return Boolean(live);
+}
+
 export type PacketState = {
   insertedEvidence: Map<ShipmentRow["id"], string[]>;
   shipmentIds: ShortcodeFor<"shipment">[];

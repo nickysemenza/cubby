@@ -1,3 +1,5 @@
+import { actorInRun } from "@cubby/schemas/context";
+import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { RunId } from "@cubby/schemas/identifiers";
 import { shopSyncScope } from "@cubby/schemas/run-fields";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -11,6 +13,7 @@ import {
   purchaseForOrderAliases,
   retainOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
   intakeShopOrder,
   isRecoverableShopOrderRefusal,
@@ -31,10 +34,14 @@ import type {
   ShopPrefetchState,
   ShopRead,
 } from "~/domains/shop/server/policy/read";
+import { shopShipmentCaptures } from "~/domains/shop/server/policy/shipments";
 import { setCfEnv, withCfEnv } from "~/server/cf-env";
 import { getDb } from "~/server/db/helpers/core";
 import {
   purchase,
+  shipment,
+  shipmentObservation,
+  shipmentSourcePackage,
   run as runTable,
   shopOrder,
   shopSyncWindowReceipt,
@@ -1431,10 +1438,12 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
     // Purchase D and matching legacy checksum do not prove a booking.
     const pC = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: seedVendor.id,
+      purchaserOverrideId: party.id,
       date: "2026-07-02",
     });
     const pD = await insertWithShortcode(ctx.db, "purchase", {
       vendorId: seedVendor.id,
+      purchaserOverrideId: party.id,
       date: "2026-07-02",
     });
     await retainOrderAliases(ctx.db, pC.id, [
@@ -1455,9 +1464,43 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         shopifyOrderId: "ord-alias-held-2",
       }),
       permalink_url: "https://alias-vendor.example/orders/tok-alias-held-2",
+      fulfillment: {
+        events: [
+          {
+            id: "ev-held-existing",
+            tracking_number: "TRACK-HELD-EXISTING-2",
+            type: "delivered",
+            occurred_at: "2026-07-02T13:00:00Z",
+          },
+          {
+            id: "ev-held-detached",
+            tracking_number: "TRACK-HELD-DETACHED-2",
+            type: "delivered",
+            occurred_at: "2026-07-02T13:30:00Z",
+          },
+          {
+            id: "ev-held-fresh",
+            tracking_number: "TRACK-HELD-FRESH-2",
+            type: "in_transit",
+            occurred_at: "2026-07-02T14:00:00Z",
+          },
+        ],
+      },
     };
     const heldMapped = await mapShopOrder(heldOrder);
-    await insertWithShortcode(ctx.db, "shopOrder", {
+    const priorHeldOrder = {
+      ...heldOrder,
+      fulfillment: {
+        events: [
+          {
+            ...heldOrder.fulfillment.events[0]!,
+            id: "ev-held-prior",
+            type: "in_transit",
+          },
+        ],
+      },
+    };
+    const heldShopOrder = await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: party.id,
       source: "shopify",
       shopOrderId: "syn-alias-held-2",
@@ -1469,8 +1512,18 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       vendorId: seedVendor.id,
       linkedPurchaseId: pD.id,
       financialChecksum: heldMapped.row.financialChecksum,
-      rawPayload: {},
-      lastSyncedAt: new Date("2026-07-02T12:00:00Z"),
+      rawPayload: priorHeldOrder,
+      lastSyncedAt: new Date(),
+    });
+
+    const detachedParcel = await insertWithShortcode(ctx.db, "shipment", {
+      name: "Detached parcel",
+      purpose: "incoming",
+    });
+    await db.insert(shipmentSourcePackage).values({
+      shipmentId: detachedParcel.id,
+      sourceKey: `shop_order:${heldShopOrder.shortcode}`,
+      packageKey: "TRACK-HELD-DETACHED-2",
     });
 
     const multiOrder = {
@@ -1511,6 +1564,23 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
         party.id,
         "backfill",
       );
+      const [existingCapture] = shopShipmentCaptures(
+        priorHeldOrder,
+        heldShopOrder.lastSyncedAt,
+        parseShortcodeFor("shopOrder", heldShopOrder.shortcode),
+      );
+      await recordShipmentEvidence(
+        ctx.db,
+        {
+          ...existingCapture!,
+          purchaseId: parseShortcodeFor("purchase", pD.shortcode),
+        },
+        actorInRun(ctx.actor, runId),
+      );
+      const [existingParcel] = await db
+        .select()
+        .from(shipment)
+        .where(eq(shipment.trackingNumber, "TRACK-HELD-EXISTING-2"));
       const step = await executeRunStepJob(ctx.db, {
         runId,
         purpose: "shop_sync",
@@ -1533,7 +1603,28 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
       expect(retainedMulti?.linkedPurchaseId).toBeNull();
       expect(retainedHeld?.linkedPurchaseId).toBe(pD.id);
       expect(retainedHeld?.financialChecksum).toBeNull();
-      expect(retainedHeld?.rawPayload).toMatchObject({ id: heldOrder.id });
+      expect(retainedHeld?.rawPayload).toMatchObject({
+        id: heldOrder.id,
+        fulfillment: heldOrder.fulfillment,
+      });
+      expect(
+        await db
+          .select()
+          .from(shipment)
+          .where(eq(shipment.trackingNumber, "TRACK-HELD-FRESH-2")),
+      ).toEqual([]);
+      expect(
+        await db
+          .select()
+          .from(shipmentObservation)
+          .where(eq(shipmentObservation.shipmentId, existingParcel!.id)),
+      ).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            event: expect.objectContaining({ kind: "delivered" }),
+          }),
+        ]),
+      );
       expect(
         await purchaseForOrderAliases(ctx.db, [
           {
@@ -1543,6 +1634,21 @@ describe("executeRunStepJob shop_sync full-history backfill", () => {
           },
         ]),
       ).toBe(pC.id);
+      expect(
+        await db
+          .select()
+          .from(shipmentObservation)
+          .where(eq(shipmentObservation.shipmentId, detachedParcel.id)),
+      ).toEqual([]);
+      expect(
+        await purchaseForOrderAliases(ctx.db, [
+          {
+            source: "shopify",
+            kind: "platform_order_id",
+            value: "ord-alias-held-2",
+          },
+        ]),
+      ).toBeNull();
       expect(bookedClean?.linkedPurchaseId).not.toBeNull();
 
       const [completed] = await db

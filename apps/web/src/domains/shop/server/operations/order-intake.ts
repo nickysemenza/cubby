@@ -58,6 +58,7 @@ import {
 import { readImportSourceClaimFamily } from "~/domains/purchase-money/server/repo/source-claim-family";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
+import { hasShopParcelBinding } from "~/domains/shipment/server/repo/evidence-intake";
 import { findErrorCause } from "~/lib/error-diagnostics";
 import { householdLocalDate, shiftPlainDate } from "~/lib/household-date";
 import type { Database } from "~/server/db";
@@ -1277,11 +1278,43 @@ async function finishUnresolvedShopOrder(
   lastSyncedAt: Date,
 ) {
   const shortcode = parseShortcodeFor("shopOrder", saved.shortcode);
+  // Financial refusal alone does not invalidate parcel evidence. Conflicting
+  // order identities do: only a previously established source-package binding
+  // may receive more scans until the identity is reconciled.
+  const [linkedOrder] = await getDb(tx)
+    .select({ purchaseId: shopOrder.linkedPurchaseId })
+    .from(shopOrder)
+    .where(eq(shopOrder.id, saved.id));
+  let identityDisputed: boolean;
+  try {
+    const owner = await purchaseForOrderAliases(tx, shopifyOrderAliases(row));
+    identityDisputed = Boolean(
+      owner && linkedOrder?.purchaseId && owner !== linkedOrder.purchaseId,
+    );
+  } catch (error) {
+    const conflict = findErrorCause(
+      error,
+      (cause): cause is AppError =>
+        cause instanceof AppError && cause.reason === "EXTERNAL_ID_CONFLICT",
+    );
+    if (!conflict) throw error;
+    identityDisputed = true;
+  }
   for (const capture of shopShipmentCaptures(
     row.rawPayload,
     lastSyncedAt,
     shortcode,
   )) {
+    if (
+      identityDisputed &&
+      !(await hasShopParcelBinding(
+        tx,
+        shortcode,
+        capture.source.trackingNumber,
+        linkedOrder?.purchaseId ?? null,
+      ))
+    )
+      continue;
     await withTransactionDatabase(tx, async (sp) => {
       const [linked] = await getDb(sp)
         .select({ code: purchase.shortcode })
