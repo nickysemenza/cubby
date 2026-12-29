@@ -18,7 +18,17 @@ import {
   shipmentTrackingComparisonKey,
 } from "@cubby/schemas/shipment-fields";
 import { HOUSEHOLD_TIMEZONE } from "@cubby/schemas/values/client-constants";
-import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import {
+  and,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import { isPlaceholderShipmentName } from "~/domains/shipment/labels";
@@ -186,43 +196,54 @@ export async function shipmentTrackingRegistrations(
   );
 }
 
+type TrackingProviderSync = {
+  shipmentId: string;
+  carrierCode: string;
+  trackingNumber: string;
+  statusCode: number;
+  emptyDeliveredWarning: boolean;
+};
+
 /**
- * A provider pull saw this Shipment: keep its latest status code and the
- * empty-completed warning. A registration Cubby made stays `registered`; any
- * other state becomes `synced_from_provider`, since the provider now tracks it.
+ * A provider pull saw these Shipments, each named once: keep their latest
+ * status codes and empty-completed warnings. A registration Cubby made stays
+ * `registered`; any other state becomes `synced_from_provider`, since the
+ * provider now tracks it.
  */
-export async function recordTrackingProviderSync(
+export async function recordTrackingProviderSyncs(
   db: Database,
-  input: {
-    shipmentId: string;
+  account: {
     provider: TrackingApiProvider;
     ledgerPartyId: string;
-    carrierCode: string;
-    trackingNumber: string;
-    statusCode: number;
-    emptyDeliveredWarning: boolean;
     connectionGeneration: number;
     at: Date;
   },
+  synced: readonly TrackingProviderSync[],
 ) {
+  if (!synced.length) return;
   // An active registration on another member's account keeps that account.
   const keepsAccount = sql`${activeStatus()} AND ${shipmentTrackingRegistration.ledgerPartyId} IS NOT NULL AND ${shipmentTrackingRegistration.ledgerPartyId} <> excluded."ledgerPartyId"`;
   await getDb(db)
     .insert(shipmentTrackingRegistration)
-    .values({
-      shipmentId: parseEntityId("shipment", input.shipmentId),
-      provider: input.provider,
-      ledgerPartyId: input.ledgerPartyId,
-      carrierCode: input.carrierCode,
-      trackingNumber: input.trackingNumber,
-      connectionGeneration: input.connectionGeneration,
-      status: "synced_from_provider",
-      lastSyncedAt: input.at,
-      lastParcelStatusCode: input.statusCode,
-      emptyDeliveredWarning: input.emptyDeliveredWarning,
-      createdAt: input.at,
-      updatedAt: input.at,
-    })
+    .values(
+      // The row order `lockedRegistrationIds` also takes, so neither waits on the other in a cycle.
+      synced
+        .toSorted((a, b) => (a.shipmentId < b.shipmentId ? -1 : 1))
+        .map((row) => ({
+          shipmentId: parseEntityId("shipment", row.shipmentId),
+          provider: account.provider,
+          ledgerPartyId: account.ledgerPartyId,
+          carrierCode: row.carrierCode,
+          trackingNumber: row.trackingNumber,
+          connectionGeneration: account.connectionGeneration,
+          status: "synced_from_provider" as const,
+          lastSyncedAt: account.at,
+          lastParcelStatusCode: row.statusCode,
+          emptyDeliveredWarning: row.emptyDeliveredWarning,
+          createdAt: account.at,
+          updatedAt: account.at,
+        })),
+    )
     .onConflictDoUpdate({
       target: [
         shipmentTrackingRegistration.shipmentId,
@@ -238,14 +259,43 @@ export async function recordTrackingProviderSync(
         // The provider tracks it now; any in-flight add may no longer settle it.
         claimToken: null,
         claimedAt: null,
-        lastSyncedAt: input.at,
-        lastParcelStatusCode: input.statusCode,
-        emptyDeliveredWarning: input.emptyDeliveredWarning,
+        lastSyncedAt: account.at,
+        lastParcelStatusCode: sql`excluded."lastParcelStatusCode"`,
+        emptyDeliveredWarning: sql`excluded."emptyDeliveredWarning"`,
         lastError: null,
-        updatedAt: input.at,
+        updatedAt: account.at,
       },
     });
 }
+
+/** {@link recordTrackingProviderSyncs} for one Shipment. */
+export const recordTrackingProviderSync = (
+  db: Database,
+  {
+    provider,
+    ledgerPartyId,
+    connectionGeneration,
+    at,
+    ...synced
+  }: Parameters<typeof recordTrackingProviderSyncs>[1] & TrackingProviderSync,
+) =>
+  recordTrackingProviderSyncs(
+    db,
+    { provider, ledgerPartyId, connectionGeneration, at },
+    [synced],
+  );
+
+/** Locks the matching registrations in Shipment order before a multi-row update. */
+const lockedRegistrationIds = (db: Database, where: SQL | undefined) =>
+  inArray(
+    shipmentTrackingRegistration.id,
+    getDb(db)
+      .select({ id: shipmentTrackingRegistration.id })
+      .from(shipmentTrackingRegistration)
+      .where(where)
+      .orderBy(shipmentTrackingRegistration.shipmentId)
+      .for("update"),
+  );
 
 type RegistrationTarget = {
   shipmentId: string;
@@ -438,15 +488,21 @@ export async function releaseTrackingRegistrationsForAccount(
       updatedAt: input.at,
     })
     .where(
-      and(
-        eq(shipmentTrackingRegistration.provider, input.provider),
-        eq(shipmentTrackingRegistration.ledgerPartyId, input.ledgerPartyId),
-        inArray(shipmentTrackingRegistration.status, CONNECTION_BOUND_STATUSES),
-        ...(input.exceptGeneration === undefined
-          ? []
-          : [
-              sql`${shipmentTrackingRegistration.connectionGeneration} IS DISTINCT FROM ${input.exceptGeneration}`,
-            ]),
+      lockedRegistrationIds(
+        db,
+        and(
+          eq(shipmentTrackingRegistration.provider, input.provider),
+          eq(shipmentTrackingRegistration.ledgerPartyId, input.ledgerPartyId),
+          inArray(
+            shipmentTrackingRegistration.status,
+            CONNECTION_BOUND_STATUSES,
+          ),
+          ...(input.exceptGeneration === undefined
+            ? []
+            : [
+                sql`${shipmentTrackingRegistration.connectionGeneration} IS DISTINCT FROM ${input.exceptGeneration}`,
+              ]),
+        ),
       ),
     )
     .returning({ id: shipmentTrackingRegistration.id });
@@ -491,7 +547,7 @@ export async function reconcileUncertainRegistrations(
       lastSyncedAt: input.at,
       updatedAt: input.at,
     })
-    .where(and(scope, isListed))
+    .where(lockedRegistrationIds(db, and(scope, isListed)))
     .returning({ id: shipmentTrackingRegistration.id });
   const released = await getDb(db)
     .update(shipmentTrackingRegistration)
@@ -500,7 +556,7 @@ export async function reconcileUncertainRegistrations(
       lastError: "Parcel never listed this add; it will be retried.",
       updatedAt: input.at,
     })
-    .where(and(scope, sql`NOT (${isListed})`))
+    .where(lockedRegistrationIds(db, and(scope, sql`NOT (${isListed})`)))
     .returning({ id: shipmentTrackingRegistration.id });
   return { promoted: promoted.length, released: released.length };
 }
@@ -557,6 +613,22 @@ const AMAZON_PLACEHOLDER_NAMES = new Set([
   "Amazon Shipping",
 ]);
 
+/** What an Amazon delivery still adds to its Shipment: a missing order id, or a name over a placeholder. */
+export function amazonShipmentPatch(
+  row: Pick<typeof shipment.$inferSelect, "name" | "orderId">,
+  input: { orderId: string; description: string | null },
+): { orderId?: string; name?: string } {
+  const nextName =
+    AMAZON_PLACEHOLDER_NAMES.has(row.name) ||
+    isPlaceholderShipmentName(row.name)
+      ? input.description
+      : null;
+  return {
+    ...(row.orderId === null ? { orderId: input.orderId } : {}),
+    ...(nextName && nextName !== row.name ? { name: nextName } : {}),
+  };
+}
+
 /**
  * Fills missing `orderId` and untitled placeholder names on a Shipment backed
  * by an Amazon `amzlus` Parcel delivery, then tries order-id Purchase linking.
@@ -583,15 +655,7 @@ export async function hydrateAmazonParcelShipment(
     .where(and(eq(shipment.id, id), notDeleted(shipment)))
     .limit(1);
   if (!row) return;
-  const nextName =
-    AMAZON_PLACEHOLDER_NAMES.has(row.name) ||
-    isPlaceholderShipmentName(row.name)
-      ? (input.description ?? null)
-      : null;
-  const patch = {
-    ...(row.orderId === null ? { orderId: input.orderId } : {}),
-    ...(nextName && nextName !== row.name ? { name: nextName } : {}),
-  };
+  const patch = amazonShipmentPatch(row, input);
   if (Object.keys(patch).length > 0)
     await updateShipmentWhere(
       db,

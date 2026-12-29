@@ -1599,6 +1599,22 @@ export async function touchShipmentObservationSeenAt(
     .where(eq(shipmentObservation.id, id));
 }
 
+/** {@link touchShipmentObservationSeenAt} for every observation one poll repeated at `at`. */
+export async function touchShipmentObservationsSeenAt(
+  db: RepositoryQueryInput,
+  ids: readonly string[],
+  at: Date,
+): Promise<void> {
+  if (!ids.length) return;
+  await repositoryQueries(db)
+    .update(shipmentObservation)
+    .set({
+      firstSeenAt: sql`least(${shipmentObservation.firstSeenAt}, ${sql.param(at, shipmentObservation.firstSeenAt)})`,
+      lastSeenAt: sql`greatest(${shipmentObservation.lastSeenAt}, ${sql.param(at, shipmentObservation.lastSeenAt)})`,
+    })
+    .where(sql`${shipmentObservation.id} = ANY(${uuidArrayParam(ids)})`);
+}
+
 /** Mark one `"ShipmentObservation"` row superseded by a newer revision. */
 export async function supersedeShipmentObservationByIdWithIdentity(
   db: RepositoryQueryInput,
