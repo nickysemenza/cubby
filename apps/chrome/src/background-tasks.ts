@@ -2634,29 +2634,19 @@ const EVIDENCE_DISCOVERY_INTERVAL_MS = 15 * 60_000;
 
 export const lastCommandPollKey = (grantId: string) =>
   `lastCommandPoll:${grantId}`;
-export const lastTrackingKey = (grantId: string) => `lastTracking:${grantId}`;
+const lastTrackingKey = (grantId: string) => `lastTracking:${grantId}`;
 
-/**
- * Skip idle 1-minute `TASKS_ALARM` `commands/next` polls while the WebSocket
- * doorbell is healthy. A poll before the next evidence discovery deadline
- * cannot postpone that deadline. Once a poll has passed it, use the ordinary
- * fallback cadence if discovery was busy or unavailable.
- */
+/** Skip idle one-minute polls while the command doorbell is healthy. */
 export function shouldPollCommandsOnTasksAlarm(input: {
   doorbellHealthy: boolean;
   lastCommandPollAt: number | null;
-  lastTrackingAt?: number | null;
   nowMs?: number;
   fallbackIntervalMs?: number;
 }): boolean {
-  if (!input.doorbellHealthy) return true;
-  if (input.lastCommandPollAt === null) return true;
+  if (!input.doorbellHealthy || input.lastCommandPollAt === null) return true;
   const nowMs = input.nowMs ?? Date.now();
   const intervalMs = input.fallbackIntervalMs ?? DOORBELL_FALLBACK_POLL_MS;
-  if (nowMs - input.lastCommandPollAt >= intervalMs) return true;
-  if (input.lastTrackingAt == null) return false;
-  const discoveryDueAt = input.lastTrackingAt + EVIDENCE_DISCOVERY_INTERVAL_MS;
-  return input.lastCommandPollAt < discoveryDueAt && nowMs >= discoveryDueAt;
+  return nowMs - input.lastCommandPollAt >= intervalMs;
 }
 
 /**
@@ -2724,11 +2714,10 @@ export async function runAgentCommands(
           poll === "normal" && requestedGrant !== grantId
             ? Number((await chrome.storage.local.get(lastKey))[lastKey] ?? 0)
             : 0;
-        const pollAt = Date.now();
         const discoveryDue =
           poll === "normal" &&
           (requestedGrant === grantId ||
-            pollAt - lastTrackingAt >= EVIDENCE_DISCOVERY_INTERVAL_MS);
+            Date.now() - lastTrackingAt >= EVIDENCE_DISCOVERY_INTERVAL_MS);
         const { discover, body } = evidencePoll(
           origins,
           resumeParcel,
@@ -2768,11 +2757,11 @@ export async function runAgentCommands(
             await chrome.storage.local.set({
               [researchCursorKey]: res.body.productResearchCursor,
             });
-          if (poll === "normal" && !selectedEvidence) {
+          const polledAt = Date.now();
+          // Early polls and responses that served a command leave discovery due.
+          if (discoveryDue && !selectedEvidence && !res.body.command) {
             await chrome.storage.local.set({
-              // A request decided before discovery was due must not cover a
-              // deadline that passes while the request is in flight.
-              [lastCommandPollKey(grantId)]: pollAt,
+              [lastCommandPollKey(grantId)]: polledAt,
             });
           }
           if (res.body.command) {
@@ -2815,7 +2804,7 @@ export async function runAgentCommands(
             !evidence.data.busy &&
             busyEvidenceSlots.size === 1
           )
-            await chrome.storage.local.set({ [lastKey]: Date.now() });
+            await chrome.storage.local.set({ [lastKey]: polledAt });
           if (!claim) return;
           // Carry the reservation through observation and tab cleanup after
           // releasing the interactive lock.

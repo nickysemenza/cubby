@@ -621,53 +621,37 @@ test("shouldPollCommandsOnTasksAlarm gates idle polls on doorbell health and 15-
   ).toBe(true);
 });
 
-test("an early config poll does not postpone the scheduled discovery deadline", () => {
-  const trackingAt = Date.parse("2025-01-02T12:00:00Z");
-  const earlyPollAt = Date.parse("2025-01-02T12:14:57Z");
-  const alarmAt = Date.parse("2025-01-02T12:16:00Z");
-  const state = {
-    doorbellHealthy: true,
-    lastCommandPollAt: earlyPollAt,
-    lastTrackingAt: trackingAt,
-  };
-  expect(shouldPollCommandsOnTasksAlarm({ ...state, nowMs: earlyPollAt })).toBe(
-    false,
-  );
-  expect(shouldPollCommandsOnTasksAlarm({ ...state, nowMs: alarmAt })).toBe(
-    true,
-  );
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      ...state,
-      lastCommandPollAt: alarmAt,
-      nowMs: alarmAt + 60_000,
-    }),
-  ).toBe(false);
-  expect(
-    shouldPollCommandsOnTasksAlarm({
-      ...state,
-      lastTrackingAt: null,
-      nowMs: alarmAt,
-    }),
-  ).toBe(false);
-});
-
-for (const state of ["idle", "busy", "carrier disabled"] as const) {
-  test(`a healthy doorbell polls once when discovery becomes due with ${state}`, async () => {
+for (const state of [
+  "idle",
+  "busy",
+  "carrier disabled",
+  "quiet hours",
+] as const) {
+  test(`a healthy doorbell respects discovery cadence with ${state}`, async () => {
     const harness = await launch("consented");
     const { mock } = harness;
     try {
       mock.setConfig((config) => {
-        config.quietHours = { timeZone: "UTC", startHour: 0, endHour: 0 };
+        const hour = new Date().getUTCHours();
+        config.quietHours =
+          state === "quiet hours"
+            ? {
+                timeZone: "UTC",
+                startHour: (hour + 23) % 24,
+                endHour: (hour + 2) % 24,
+              }
+            : { timeZone: "UTC", startHour: 0, endHour: 0 };
         config.trackingSites = [
           { origin: "https://carrier.example", label: "Example Carrier" },
         ];
       });
       const options = await connect(harness);
       await expect.poll(() => mock.doorbell.connections.length).toBe(1);
-      await expect
-        .poll(() => mock.callsTo("commands/next").length)
-        .toBeGreaterThan(0);
+      if (state !== "quiet hours") {
+        await expect
+          .poll(() => mock.callsTo("commands/next").length)
+          .toBeGreaterThan(0);
+      }
       await waitForIdleRunner(harness);
       await disableTasksAlarm(harness);
       await options.close();
@@ -678,13 +662,21 @@ for (const state of ["idle", "busy", "carrier disabled"] as const) {
       await harness.worker.evaluate(
         async ({ pollKey, trackingKey, seeded, enabled }) => {
           await chrome.storage.local.set({
-            [pollKey]: seeded + 15 * 60_000 - 3000,
+            [pollKey]: seeded,
             [trackingKey]: seeded,
             "trackingChoice:https://carrier.example": enabled ? "on" : "off",
           });
         },
         { pollKey, trackingKey, seeded, enabled: state !== "carrier disabled" },
       );
+
+      if (state === "quiet hours") {
+        const polls = mock.callsTo("commands/next").length;
+        await fireAlarm(harness, "cubby-tasks");
+        await quiet(500);
+        expect(mock.callsTo("commands/next").length).toBe(polls);
+        return;
+      }
 
       const evidencePolls: unknown[] = [];
       mock.setEvidence((request) => {
@@ -706,6 +698,11 @@ for (const state of ["idle", "busy", "carrier disabled"] as const) {
           : { trackingOrigins: ["https://carrier.example"] }),
       });
       expect(evidencePolls[0]).not.toHaveProperty("pendingOnly");
+      expect(
+        Boolean(
+          (evidencePolls[0] as { trackingOrigins?: string[] }).trackingOrigins,
+        ),
+      ).toBe(state === "idle" || state === "busy");
       const lastTracking = await harness.worker.evaluate(
         async (key) => (await chrome.storage.local.get(key))[key],
         trackingKey,
@@ -744,13 +741,14 @@ test("a config response after the deadline still leaves discovery due", async ()
     const pollKey = lastCommandPollKey(grantId);
     const deadline = Date.now() + 8_000;
     await harness.worker.evaluate(
-      async ({ grantId, trackingAt }) => {
+      async ({ grantId, pollKey, trackingAt }) => {
         await chrome.storage.local.set({
+          [pollKey]: trackingAt,
           [`lastTracking:${grantId}`]: trackingAt,
           "trackingChoice:https://carrier.example": "on",
         });
       },
-      { grantId, trackingAt: deadline - DOORBELL_FALLBACK_POLL_MS },
+      { grantId, pollKey, trackingAt: deadline - DOORBELL_FALLBACK_POLL_MS },
     );
 
     const evidencePolls: unknown[] = [];
@@ -771,7 +769,7 @@ test("a config response after the deadline still leaves discovery due", async ()
       async (key) => (await chrome.storage.local.get(key))[key],
       pollKey,
     );
-    expect(earlyPoll).toBeLessThan(deadline);
+    expect(earlyPoll).toBe(deadline - DOORBELL_FALLBACK_POLL_MS);
 
     // Chrome schedules alarms against the real clock even while the worker's
     // discovery logic sees the simulated time.
@@ -850,17 +848,19 @@ test("skips idle cubby-tasks commands/next while doorbell is healthy, polls imme
     expect(mock.results[0]?.outcome).toBe("completed");
     await waitForIdleRunner(harness);
 
-    // Trigger one more fallback poll with no commands queued to prove evidence discovery runs.
+    // The command response did not give discovery a turn. The next alarm must
+    // still attempt it without resetting either clock.
     const evidenceBeforeFallback = evidenceClaims;
-    await harness.worker.evaluate(
-      async ({ key, staleAt }) => {
-        await chrome.storage.local.set({ [key]: staleAt });
-      },
-      { key: pollKey, staleAt: Date.now() - DOORBELL_FALLBACK_POLL_MS - 1_000 },
-    );
-    await fireAlarm(harness, "cubby-tasks");
     await expect
-      .poll(() => evidenceClaims)
+      .poll(
+        async () => {
+          // Pi's continuation can hold the runner when a tasks alarm fires.
+          if (evidenceClaims === evidenceBeforeFallback)
+            await fireAlarm(harness, "cubby-tasks");
+          return evidenceClaims;
+        },
+        { intervals: [250, 500, 1000] },
+      )
       .toBeGreaterThan(evidenceBeforeFallback);
     await waitForIdleRunner(harness);
 
