@@ -174,13 +174,15 @@ class PassPageBudgetError extends Error {
   }
 }
 
-function checkPassPageTime(claim?: PassDeadline): void {
-  if (!claim) return;
+function passPageTimeLeft(claim?: PassDeadline): boolean {
+  if (!claim) return true;
   const deadlineMs =
     claim.deadline instanceof Date ? claim.deadline.getTime() : claim.deadline;
-  if (Date.now() >= deadlineMs) {
-    throw new PassPageBudgetError();
-  }
+  return Date.now() < deadlineMs;
+}
+
+function checkPassPageTime(claim?: PassDeadline): void {
+  if (!passPageTimeLeft(claim)) throw new PassPageBudgetError();
 }
 
 async function limitPassPageTransaction(
@@ -2249,7 +2251,7 @@ const UNREADABLE_ORIGINAL = "The stored original could not be read.";
 
 /** Tried again after an hour, then after as long as it has been unreadable, up to a day. */
 const recentlyUnreadable = sql`coalesce((
-  SELECT now() - max(failure."createdAt") < least(interval '1 day',
+  SELECT statement_timestamp() - max(failure."createdAt") < least(interval '1 day',
     greatest(interval '1 hour', max(failure."createdAt") - min(failure."createdAt")))
   FROM "EmailRetrievalFailure" failure
   WHERE failure."emailId" = ${emailTable.id} AND failure.error = ${UNREADABLE_ORIGINAL}), false)`;
@@ -2304,6 +2306,7 @@ async function orderKeyAdmission<
   ledgerPartyId: string,
   pending: readonly Row[],
   errors: unknown[],
+  claim: PassDeadline | undefined,
 ) {
   const partyId = parseEntityId("ledgerParty", ledgerPartyId);
   const stale = pending.filter(
@@ -2333,6 +2336,7 @@ async function orderKeyAdmission<
     derived.get(row.id) ??
     (row.keysChecksum === row.checksum ? (row.orderKeys ?? []) : []);
   const printed = [...new Set(pending.flatMap(keysOf))];
+  checkPassPageTime(claim);
   const held = printed.length
     ? await transaction((tx) => liveHeldOrderKeys(tx, partyId, printed))
     : [];
@@ -2664,6 +2668,7 @@ async function admitNewestPendingEmails(
       if (!actorId) continue;
       checkPassPageTime(claim);
       if (!(await mailImportEnabled(tx, target.mailboxId))) continue;
+      checkPassPageTime(claim);
       if (await mailImportHeldBack(tx, target.ledgerPartyId)) continue;
       open.push({
         ledgerPartyId: target.ledgerPartyId,
@@ -2735,6 +2740,7 @@ async function admitNewestPendingEmails(
         target.ledgerPartyId,
         rows,
         errors,
+        claim,
       );
       const groupOf = new Map(
         groups.flatMap((group) => group.map((row) => [row.id, group[0]!.id])),
@@ -2905,6 +2911,9 @@ export async function importPendingEmails(
         }),
       ),
     ];
+    // Out of time, the page still gets a checkpoint to resume from.
+    if (senders.length && !passPageTimeLeft(options.claim))
+      return { page, knownAttributions: null };
     return {
       page,
       knownAttributions: senders.length
@@ -2997,11 +3006,12 @@ export async function importPendingEmails(
   const completeStep = () => {
     const completed = steps.shift();
     if (!completed || steps[0]?.stage === completed.stage) return;
-    checkpoint.stage = completed.stage + 1;
+    checkpoint.stage = steps[0]?.stage ?? 5;
     finished.clear();
   };
 
   try {
+    if (!knownAttributions) throw new PassPageBudgetError();
     if (
       options.learnSenders &&
       checkpoint.mailbox === null &&
@@ -3094,7 +3104,11 @@ export async function importPendingEmails(
               ),
             )
             .orderBy(asc(emailTable.createdAt), asc(emailTable.id));
-          if (!pending.length) return null;
+          if (!pending.length) {
+            // Out of time, a resume looks for first admissions again.
+            checkPassPageTime(options.claim);
+            return null;
+          }
           return async () => {
             const { groups } = await orderKeyAdmission(
               db,
@@ -3102,6 +3116,7 @@ export async function importPendingEmails(
               target.ledgerPartyId,
               pending,
               errors,
+              options.claim,
             );
             const groupOf = new Map(
               groups.flatMap((group) =>
@@ -3472,7 +3487,6 @@ export async function importPendingEmails(
       {
         stage: 4,
         read: async (tx) => {
-          if (!recheckIdentities.length) return null;
           const senderRows = await getDb(tx)
             .select({
               id: orderMail.id,
@@ -3559,6 +3573,7 @@ export async function importPendingEmails(
               ].map(([id, keys]) => [id, keys.orderKeys]),
             );
             const orderIds = [...new Set([...identifiers.values()].flat())];
+            checkPassPageTime(options.claim);
             const imported = orderIds.length
               ? await transaction((tx) =>
                   importedPurchaseRechecks(tx, target.ledgerPartyId, {
@@ -3681,9 +3696,13 @@ export async function importPendingEmails(
         if (!actorId || checkpoint.stage === 5) continue;
         checkPassPageTime(options.claim);
         if (!(await mailImportEnabled(tx, target.mailboxId))) continue;
+        checkPassPageTime(options.claim);
         if (await mailImportHeldBack(tx, target.ledgerPartyId)) continue;
         steps = mailboxSteps(target, actorId).filter(
-          ({ stage }) => stage >= checkpoint.stage,
+          ({ stage }) =>
+            stage >= checkpoint.stage &&
+            // The sender recheck has nothing to read without an identity.
+            (stage !== 4 || recheckIdentities.length > 0),
         );
       }
     };
