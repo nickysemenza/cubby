@@ -2,6 +2,8 @@ import type { CatalogTableSectionOut } from "@cubby/schemas/catalog-table";
 import { testShortcode } from "@cubby/schemas/testing";
 import { describe, expect, it } from "vite-plus/test";
 
+import { catalogValue } from "~/domains/product/catalog-value";
+
 import {
   finalizeCatalogTableSection,
   type RawCatalogRow,
@@ -46,6 +48,68 @@ function makeTableWithRows(
 }
 
 describe("finalizeCatalogTableSection", () => {
+  it("leaves ambiguous or inconsistent values as stated", () => {
+    expect(catalogValue("lean_fat_ratio", "82% Lean/20% Fat")).toBe(
+      "82% Lean/20% Fat",
+    );
+    expect(catalogValue("lean_fat_ratio", "105% Lean")).toBe("105% Lean");
+    expect(catalogValue("meat_type", "Ground Bison and Pork")).toBe(
+      "Ground Bison and Pork",
+    );
+    expect(catalogValue("cut", "Ground Bison")).toBe("Ground Bison");
+  });
+
+  it("keeps source spec text and shares canonical options within the matching key", () => {
+    const ratios = [
+      "82/18",
+      "82% Lean",
+      "82% Lean 18% Fat",
+      "82% Lean/18% Fat",
+      "82% Lean, 18% Fat",
+      "82% Lean - 18% Fat",
+      "91/9",
+      "91% lean",
+      "91% lean / 9% fat",
+      "91% lean 9% fat",
+      "91% lean – 9% fat",
+      "91% lean — 9% fat",
+    ];
+    const columns: CatalogTableSectionOut["specColumns"] = [
+      {
+        key: "lean_fat_ratio",
+        label: "Lean/fat",
+        kind: "text",
+        align: "start",
+      },
+      { key: "meat_type", label: "Meat type", kind: "text", align: "start" },
+      { key: "other", label: "Other", kind: "text", align: "start" },
+    ];
+    const specs = (i: number) => ({
+      lean_fat_ratio: { text: ratios[i]!, sortValue: null },
+      meat_type: {
+        text: ["Ground Bison", "bison", "Ground Turkey", "TURKEY"][i % 4]!,
+        sortValue: null,
+      },
+      other: { text: ratios[i]!, sortValue: null },
+    });
+    const table = makeTableWithRows(ratios.length, specs, columns);
+    expect(table.filterColumns.map(({ options }) => options)).toEqual([
+      ["82/18", "91/9"],
+      ["Bison", "Turkey"],
+      expect.arrayContaining(ratios),
+    ]);
+    expect(table.rows.map(({ specs }) => specs.lean_fat_ratio?.text)).toEqual(
+      ratios,
+    );
+    const small = makeTableWithRows(2, specs, columns);
+    expect(small.filterColumns).toEqual([]);
+    expect(small.rows[1]?.specs).toMatchObject({
+      lean_fat_ratio: { text: "82% Lean", filterOption: "82/18" },
+      meat_type: { text: "bison", filterOption: "Bison" },
+      other: { text: "82% Lean", filterOption: null },
+    });
+  });
+
   describe("filter chips rule (2 to 12 distinct values, at least 8 rows)", () => {
     const columns: CatalogTableSectionOut["specColumns"] = [
       { key: "single", label: "Single", kind: "text", align: "start" },

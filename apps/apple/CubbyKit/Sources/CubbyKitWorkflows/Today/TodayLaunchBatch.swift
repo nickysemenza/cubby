@@ -56,10 +56,11 @@ extension CubbyClient {
             countsIndex = items.count
             items.append(OperationBatchItem(operationID: "dashboard.counts"))
         }
+        let catalogInput = PlotCatalogInput()
         var catalogIndex: Int?
         if includePlotCatalog {
             catalogIndex = items.count
-            items.append(try Self.batchItem("plot.catalog", body: HealthScope()))
+            items.append(try Self.batchItem("plot.catalog", body: catalogInput))
         }
 
         let outcomes = try await sendBatch(items)
@@ -81,7 +82,7 @@ extension CubbyClient {
             Self.decodeBatchOutcome(outcomes[index])
         }
         if case .success(let catalog)? = plotCatalog {
-            await seedPlotCatalog(catalog, for: HealthScope())
+            await seedPlotCatalog(catalog, for: catalogInput)
         }
         return TodayBatchResult(
             tasks: tasks,

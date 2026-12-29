@@ -150,6 +150,43 @@ struct PlotAdapterTests {
         #expect(frame.lanes[0].points[1].value == 0)
     }
 
+    @Test func purchasedWeightKeepsMissingTotalsAndFormatsKnownPounds() throws {
+        var output = try JSONDecoder().decode(PlotQueryOutput.self, from: Data(Self.output.utf8))
+        var lane = try #require(output.series.first)
+        lane.metric = .expensePurchasedWeight
+        lane.unit = .pounds
+        lane.values = [nil, nil, nil]
+        lane.total = nil
+        lane.compareValues = [nil, nil, nil]
+        lane.compareTotal = nil
+        output.series = [lane]
+
+        let missing = try #require(PlotAdapter.frame(output).lanes.first)
+        #expect(missing.figure == nil)
+        #expect(missing.compareFigure == nil)
+        #expect(missing.points.map(\.valueText) == ["—", "—", "—"])
+
+        var second = lane
+        second.id = "s-other-weight"
+        output.series.append(second)
+        #expect(PlotAdapter.frame(output).summary == "2 series")
+
+        lane.values = [2.5, nil, 0]
+        lane.total = 2.5
+        output.series = [lane]
+        let known = try #require(PlotAdapter.frame(output).lanes.first)
+        #expect(known.figureText == "2.5 lb")
+        #expect(known.points.map(\.valueText) == ["2.5 lb", "—", "0 lb"])
+
+        lane.metric = .expensePurchasedWeightUnknownCount
+        lane.unit = .count
+        lane.aggregation = .count
+        lane.values = [0, 2, 0]
+        lane.total = 2
+        output.series = [lane]
+        #expect(PlotAdapter.frame(output).lanes.first?.figureText == "2")
+    }
+
     @Test func figuresTotalAdditiveSeriesAndAverageObservations() throws {
         let frame = try frame()
         #expect(frame.lanes[0].figure == 16550)

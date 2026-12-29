@@ -496,7 +496,7 @@ struct TodayView: View {
             if reloadCatalog {
                 includePlotCatalog = true
             } else {
-                includePlotCatalog = !(await client.hasFreshPlotCatalog(HealthScope()))
+                includePlotCatalog = !(await client.hasFreshPlotCatalog())
             }
             async let mealsRefresh: Void = today.refreshMeals()
             // Dedicated pulse read (never batched) so quiet-hours auth keeps Neon asleep,

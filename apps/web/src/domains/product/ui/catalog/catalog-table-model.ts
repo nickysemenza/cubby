@@ -231,7 +231,11 @@ function sortComparableForRow(
     typeof cell?.sortValue === "number" && Number.isFinite(cell.sortValue)
       ? cell.sortValue
       : null;
-  return { empty: false, numeric, text };
+  return {
+    empty: false,
+    numeric,
+    text: numeric === null ? (cell?.filterOption ?? text) : text,
+  };
 }
 
 /** Compare two rows under `sort`; empty values always sort last. */

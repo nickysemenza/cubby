@@ -26,6 +26,7 @@ import {
 import { runEntityPlotSource } from "./sources/entity-measures";
 import { runExpensePlotSource } from "./sources/expense";
 import { runHealthPlotSource } from "./sources/health";
+import { readPlotCatalogSpecs } from "./sources/purchased-weight";
 import { runShipmentPlotSource } from "./sources/shipment";
 import { runUtilityPlotSource } from "./sources/utility";
 import { buildTimeSpine, computeCompareRange } from "./spine";
@@ -62,9 +63,12 @@ async function checkHealthAuthorized(
 
 export async function getPlotCatalog(
   context: AuthenticatedOperationContext,
-  input?: { member?: LedgerPartyShortcode },
+  input?: { member?: LedgerPartyShortcode; includeCatalogSpecs?: boolean },
 ): Promise<PlotCatalogOutput> {
-  const healthAuthorized = await checkHealthAuthorized(context, input?.member);
+  const [healthAuthorized, catalogSpecTables] = await Promise.all([
+    checkHealthAuthorized(context, input?.member),
+    input?.includeCatalogSpecs ? readPlotCatalogSpecs(context) : undefined,
+  ]);
   const metrics = healthAuthorized
     ? [...PLOT_METRICS]
     : PLOT_METRICS.filter((m) => !m.requiresHealthAccess);
@@ -78,6 +82,7 @@ export async function getPlotCatalog(
     metrics,
     presets,
     healthAuthorized,
+    ...(catalogSpecTables && { catalogSpecTables }),
   };
 }
 
@@ -88,6 +93,8 @@ function findFirstPopulatedBucketIndex(
   for (let i = 0; i < bucketCount; i++) {
     // Rollups can contain activity outside the displayed groups.
     for (const s of series) {
+      if (s.meta?.unknownCounts?.[i] || s.meta?.compareUnknownCounts?.[i])
+        return i;
       const v = s.values[i];
       if (v === null || v === undefined || !Number.isFinite(v)) continue;
       if (s.missingPolicy === "zero" && v === 0) continue;
@@ -130,6 +137,8 @@ export function trimLeadingEmptyBuckets(input: {
     meta: s.meta && {
       ...s.meta,
       sampleCounts: s.meta.sampleCounts?.slice(firstIdx),
+      unknownCounts: s.meta.unknownCounts?.slice(firstIdx),
+      compareUnknownCounts: s.meta.compareUnknownCounts?.slice(firstIdx),
       dayMasks: s.meta.dayMasks?.slice(firstIdx),
       eligibleCounts: s.meta.eligibleCounts?.slice(firstIdx),
       quality: s.meta.quality?.slice(firstIdx),

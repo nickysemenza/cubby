@@ -504,7 +504,8 @@ public enum CatalogTableModel {
                 !trimmed.isEmpty
             else { return .empty }
             let numeric = cell.sortValue.flatMap { $0.isFinite ? $0 : nil }
-            return .value(numeric: numeric, text: trimmed)
+            let text = numeric == nil ? (cell.filterOption ?? trimmed) : trimmed
+            return .value(numeric: numeric, text: text)
         }
     }
 

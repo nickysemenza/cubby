@@ -148,9 +148,43 @@ struct PlotCatalogCacheAndBatchTests {
         }
 
         // Follow-up `cachedPlotCatalog` hits the cache seeded by the batch without a network call.
-        #expect(await client.hasFreshPlotCatalog(HealthScope()))
-        let cached = try await client.cachedPlotCatalog(HealthScope())
+        #expect(await client.hasFreshPlotCatalog())
+        let cached = try await client.cachedPlotCatalog()
         #expect(cached.healthAuthorized == true)
         #expect(requestPaths.withLock { $0.count } == 1)
+    }
+
+    @Test func catalogSpecsBypassTheRegularMemberCache() async throws {
+        defer { BatchAndCacheStub.handler.withLock { $0 = nil } }
+        let requests = Mutex(0)
+        let member = "LPY-AAAA"
+        let enriched = #"{"metrics":[],"presets":[],"healthAuthorized":true,"catalogSpecTables":[]}"#
+        BatchAndCacheStub.handler.withLock {
+            $0 = { request in
+                #expect(request.url?.path == "/api/operations/plot.catalog")
+                let fields = StubNetworking.operationFields(of: request)
+                #expect(fields["member"]?.stringValue == member)
+                #expect(fields["includeCatalogSpecs"] == .bool(true))
+                requests.withLock { $0 += 1 }
+                return .operation(request, (200, Data(enriched.utf8)))
+            }
+        }
+
+        let client = try Self.makeClient()
+        let regularInput = PlotCatalogInput(member: member)
+        let specInput = PlotCatalogInput(member: member, includeCatalogSpecs: true)
+        let regular = try JSONDecoder.cubby().decode(
+            PlotCatalogOutput.self, from: Data(Self.sampleCatalogJSON.utf8))
+        await client.seedPlotCatalog(regular, for: regularInput)
+
+        #expect(await client.hasFreshPlotCatalog(regularInput))
+        #expect(!(await client.hasFreshPlotCatalog(specInput)))
+        let withSpecs = try await client.cachedPlotCatalog(specInput)
+        #expect(withSpecs.catalogSpecTables == [])
+        await client.seedPlotCatalog(withSpecs, for: specInput)
+
+        #expect(try await client.cachedPlotCatalog(regularInput) == regular)
+        #expect(!(await client.hasFreshPlotCatalog(specInput)))
+        #expect(requests.withLock { $0 } == 1)
     }
 }

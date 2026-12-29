@@ -45,9 +45,14 @@ export const plotContract = defineContract(
       native: { method: "plotCatalog" },
       output: plotCatalogOutputSchema,
       description:
-        "List all available plotting metrics and code-defined chart presets across Finance, Health, Coaching, Shipments, Kitchen, Household, Garden, and System domains. Health and Coaching metrics are filtered by caller authorization.",
+        "List available plotting metrics and chart presets. Set includeCatalogSpecs to discover the product category shortcodes, table titles and column keys available for purchased weight plots. Health and Coaching metrics are filtered by caller authorization.",
       cache: {
-        tags: [["spendingCategory"], ["ledgerParty"]],
+        tags: [
+          ["spendingCategory"],
+          ["ledgerParty"],
+          ["product"],
+          ["productCategory"],
+        ],
         profile: "live-status",
       },
     }),
@@ -124,7 +129,7 @@ export const plotContract = defineContract(
       native: { method: "plotQuery" },
       output: plotQueryOutputSchema,
       description:
-        "Query up to six measures by day, week or month. Group by up to three compatible dimensions. Spending uses integer cents. Package waits use calendar days and verified carrier transit uses hours.",
+        "Query up to six measures by day, week or month. Set compare to prior_year for year-over-year results. Spending uses integer cents. For purchased weight in pounds, use expense.purchased_weight. Use expense.purchased_weight_unknown_count to chart missing weight evidence. Group by catalogSpec and supply series.catalogSpec with categoryId, tableTitle and columnKey. Filter with filters.catalogSpec using categoryId, tableTitle, columnKey and value (null for missing). Either selection scopes purchases to the specified table. Package waits use calendar days and verified carrier transit uses hours.",
       cache: {
         tags: [
           ...metricTags,
@@ -133,6 +138,8 @@ export const plotContract = defineContract(
           ["task"],
           ["gardenEntry"],
           ["inventory"],
+          ["product"],
+          ["productCategory"],
           ["ai", "usage"],
           ["health"],
           ["coaching"],

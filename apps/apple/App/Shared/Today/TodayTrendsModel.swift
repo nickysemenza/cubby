@@ -53,7 +53,7 @@ final class TodayTrendsModel {
     /// (explicit pull-to-refresh); routine launches, activations, and minute pulses reuse it.
     func refresh(reloadCatalog: Bool = false, now: Date = .now) async {
         await load.refresh { [self] in
-            let catalog = try await client.cachedPlotCatalog(HealthScope(), forceRefresh: reloadCatalog)
+            let catalog = try await client.cachedPlotCatalog(forceRefresh: reloadCatalog)
             try Task.checkCancellation()
             shortLabels = Dictionary(
                 catalog.metrics.map { ($0.id, $0.shortLabel) }, uniquingKeysWith: { first, _ in first })

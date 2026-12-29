@@ -187,6 +187,7 @@ export function withSeriesDimensions(
       ...request,
       groupBy: undefined,
       dimensions: undefined,
+      catalogSpec: undefined,
       topN: undefined,
     };
   }
@@ -195,6 +196,8 @@ export function withSeriesDimensions(
       ...request,
       groupBy: unique[0],
       dimensions: undefined,
+      catalogSpec:
+        unique[0] === "catalogSpec" ? request.catalogSpec : undefined,
       topN: request.topN ?? 7,
     };
   }
@@ -202,6 +205,9 @@ export function withSeriesDimensions(
     ...request,
     groupBy: undefined,
     dimensions: unique,
+    catalogSpec: unique.includes("catalogSpec")
+      ? request.catalogSpec
+      : undefined,
     topN: request.topN ?? 7,
   };
 }
@@ -426,6 +432,10 @@ function cloneSeriesRequest(s: PlotSeriesRequest): PlotSeriesRequest {
       ? { groupBy: s.groupBy }
       : {}),
     ...(s.dimensions !== undefined ? { dimensions: [...s.dimensions] } : {}),
+    ...(s.catalogSpec !== undefined &&
+    getSeriesDimensions(s).includes("catalogSpec")
+      ? { catalogSpec: { ...s.catalogSpec } }
+      : {}),
     ...(s.topN !== undefined ? { topN: s.topN } : {}),
     ...(s.filters && Object.keys(s.filters).length > 0
       ? { filters: { ...s.filters } }
@@ -483,6 +493,7 @@ function canonicalSeriesForCompare(
     if (s.seriesKey) out.seriesKey = s.seriesKey;
     if (s.groupBy) out.groupBy = s.groupBy;
     if (s.dimensions && s.dimensions.length > 0) out.dimensions = s.dimensions;
+    if (s.catalogSpec) out.catalogSpec = s.catalogSpec;
     if (s.topN !== undefined) out.topN = s.topN;
     if (s.filters && Object.keys(s.filters).length > 0) {
       const sortedFilters: Record<string, unknown> = {};
@@ -718,10 +729,13 @@ function repairSeriesList(
         }
         if (desc) {
           const rawDims = Array.isArray(rawObj.dimensions)
-            ? rawObj.dimensions.filter((d): d is PlotGroupBy =>
-                desc.supportedGroupBys.includes(d as PlotGroupBy),
+            ? rawObj.dimensions.filter(
+                (d): d is PlotGroupBy =>
+                  d !== "catalogSpec" &&
+                  desc.supportedGroupBys.includes(d as PlotGroupBy),
               )
             : typeof rawObj.groupBy === "string" &&
+                rawObj.groupBy !== "catalogSpec" &&
                 desc.supportedGroupBys.includes(rawObj.groupBy as PlotGroupBy)
               ? [rawObj.groupBy as PlotGroupBy]
               : [];
@@ -818,8 +832,10 @@ function repairSeriesList(
         });
       }
       const rawDims = getSeriesDimensions(req);
-      const validDims = rawDims.filter((d) =>
-        desc.supportedGroupBys.includes(d),
+      const validDims = rawDims.filter(
+        (d) =>
+          desc.supportedGroupBys.includes(d) &&
+          (d !== "catalogSpec" || req.catalogSpec),
       );
       if (validDims.length !== rawDims.length) {
         repairs.push({

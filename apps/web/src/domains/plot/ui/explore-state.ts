@@ -68,6 +68,7 @@ export const EXPLORE_DOMAIN_LABELS: Record<PlotDomain, string> = {
 };
 
 export const EXPLORE_GROUP_BY_LABELS: Record<PlotGroupBy, string> = {
+  catalogSpec: "Catalog spec",
   spendingCategory: "Category",
   vendor: "Vendor",
   project: "Project",
@@ -240,6 +241,7 @@ function groupByToFilterKey(
   groupBy: PlotGroupBy,
   metric: PlotMetricDescriptor,
 ): ExploreFilterKey | null {
+  if (groupBy === "catalogSpec") return null;
   const supported = new Set<ExploreFilterKey>(metric.supportedFilters);
   if (supported.has(groupBy as ExploreFilterKey)) {
     return groupBy as ExploreFilterKey;

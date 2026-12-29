@@ -17,6 +17,104 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 describe("inventory catalog grouping", () => {
   const ctx = withTestDb();
 
+  it("groups catalog aliases together before paging", async () => {
+    const req = requireActor(
+      createTestRequestContext(ctx.db, { auth: { userId: ctx.actor.userId } }),
+    );
+    const category = await insertFieldsFixture(ctx.db, "productCategory", {
+      name: "Synthetic ground meats",
+    });
+    const home = await insertFieldsFixture(ctx.db, "location", {
+      name: "Synthetic storage",
+      type: "room",
+    });
+    const location = await insertFieldsFixture(ctx.db, "location", {
+      name: "Synthetic freezer",
+      type: "room",
+      parentId: home.id,
+    });
+    const db = getDb(ctx.db);
+    const [table] = await db
+      .insert(catalogTable)
+      .values({
+        categoryId: category.id,
+        title: "Ground meats",
+        columns: [
+          { key: "meat_type", label: "Meat type", kind: "text" },
+          { key: "lean_fat_ratio", label: "Lean/fat ratio", kind: "text" },
+        ],
+      })
+      .returning();
+    const specs = [
+      ["Ground Bison", "82% Lean, 18% Fat"],
+      ["Bison", "82% Lean - 18% Fat"],
+      ["Ground Turkey", "91% Lean"],
+    ] as const;
+    const products = [];
+    for (const [index, [type, ratio]] of specs.entries()) {
+      products.push(
+        await insertFieldsFixture(ctx.db, "product", {
+          name: `Synthetic ${type} ${ratio} ${index}`,
+          categoryId: category.id,
+        }),
+      );
+    }
+    const hashes = new Map(
+      (await loadCategoryCatalogInputs(ctx.db, [category.id])).map(
+        ({ id, inputsHash }) => [id, inputsHash],
+      ),
+    );
+    for (const [index, product] of products.entries()) {
+      const [type, ratio] = specs[index]!;
+      await db.insert(productCatalogEntry).values({
+        productId: product.id,
+        factsHash: "",
+        tableId: table!.id,
+        cellsHash: hashes.get(product.id)!,
+        cells: {
+          meat_type: { value: type, from: "name" },
+          lean_fat_ratio: { value: ratio, from: "name" },
+        },
+      });
+      await executeEntityAs(req, "create", {
+        entity: "inventory",
+        data: {
+          productId: product.shortcode,
+          locationId: location.shortcode,
+          ownerLedgerPartyId: null,
+          amount: { value: 1, unit: "each" },
+        },
+      });
+    }
+
+    const read = (pageIndex: number, key: string) =>
+      executeEntityAs(req, "list", {
+        entity: "inventory",
+        filters: {
+          categoryFilter: [category.shortcode],
+          placementFilter: ["stock"],
+        },
+        groupBy: [{ key }],
+        pagination: { pageIndex, pageSize: 1 },
+      });
+
+    for (const [key, first, second] of [
+      ["catalog:text:meat%20type", "Bison", "Turkey"],
+      ["catalog:text:lean%2Ffat%20ratio", "82/18", "91/9"],
+    ] as const) {
+      const [page1, page2] = await Promise.all([read(0, key), read(1, key)]);
+      expect(
+        page1.meta.groups?.map(({ label, count }) => [label, count]),
+      ).toEqual([
+        [first, 2],
+        [second, 1],
+      ]);
+      expect(
+        [page1, page2].map(({ meta }) => meta.memberships?.[0]?.path),
+      ).toEqual([[`catalog-value:${first}`], [`catalog-value:${first}`]]);
+    }
+  });
+
   it("reads child-only grouping columns for the subtree without loading any product rows", async () => {
     const parent = await insertFieldsFixture(ctx.db, "productCategory", {
       name: "3D printing supplies",
