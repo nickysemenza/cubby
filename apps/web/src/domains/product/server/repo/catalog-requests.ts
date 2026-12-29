@@ -2,6 +2,7 @@ import { parseEntityId, type ProductId } from "@cubby/schemas/identifiers";
 import { and, eq, min, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
+import { tableDirtyCompute } from "~/server/db/derived-write-schema";
 import { runAfterCommit } from "~/server/db/helpers/core";
 import { uuidArrayParam } from "~/server/db/helpers/query";
 import {
@@ -10,6 +11,7 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { productCatalogLookup } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
+import { qualityDirtyExistsSql } from "~/server/generic/data-quality/repo/stored";
 import {
   BACKGROUND_JOB_MESSAGE_VERSION,
   enqueueBackgroundJob,
@@ -17,7 +19,15 @@ import {
 
 const MAX_CATALOG_ATTEMPTS = 5;
 const awaitingQuality = sql`${productCatalogLookup.outcome}->>'status' = 'awaiting_quality'`;
-const currentQuality = () => sql`EXISTS(SELECT 1 FROM "QualitySnapshot" q
+const currentQuality =
+  () => sql`NOT ${qualityDirtyExistsSql("product", sql`${productCatalogLookup.productId}`)}
+  -- includes-deleted: a removed identifier can change published Product quality.
+  AND NOT EXISTS (
+    SELECT 1 FROM "EntityExternalId" identifier JOIN "DerivedDirtyTarget" dirty
+      ON dirty.compute = ${tableDirtyCompute("EntityExternalId")} AND dirty."entityId" = identifier.id
+    WHERE identifier."entityId" = ${productCatalogLookup.productId}
+  )
+  AND EXISTS(SELECT 1 FROM "QualitySnapshot" q
   WHERE q."entityId"=${productCatalogLookup.productId} AND q.kind=${"product"}
     AND q."rulesVersion"=${storedEntryFor("product").rulesVersion})`;
 
@@ -66,9 +76,9 @@ async function wakeCatalogLookup() {
 /** Recover parked requests, including legacy waits that used up their budget. */
 export async function resumeCatalogQualityWaits(
   db: Database,
-  ids?: readonly string[],
+  ids: readonly string[],
 ) {
-  if (ids?.length === 0) return 0;
+  if (!ids.length) return 0;
   const resumed = await repositoryQueries(db)
     .update(productCatalogLookup)
     .set({
@@ -78,9 +88,7 @@ export async function resumeCatalogQualityWaits(
     })
     .where(
       and(
-        ids
-          ? sql`${productCatalogLookup.productId} = ANY(${uuidArrayParam(ids)})`
-          : undefined,
+        sql`${productCatalogLookup.productId} = ANY(${uuidArrayParam(ids)})`,
         awaitingQuality,
         currentQuality(),
       ),
@@ -115,45 +123,58 @@ export async function nextCatalogLookupAt(db: Database): Promise<Date | null> {
   return row?.at ?? null;
 }
 
-export async function claimCatalogLookups(db: Database, limit: number) {
-  // The due time also serves as the lease if the worker exits after claim.
-  await repositoryQueries(db)
-    .update(productCatalogLookup)
-    .set({
-      outcome: { status: "failed", reason: "attempt_interrupted" },
-      requestId: sql`gen_random_uuid()`,
-      nextAttemptAt: null,
-    })
-    .where(
-      sql`${productCatalogLookup.attempts} >= ${MAX_CATALOG_ATTEMPTS}
-        AND ${productCatalogLookup.nextAttemptAt} <= now()
-        AND (${awaitingQuality}) IS NOT TRUE`,
-    );
+export async function claimCatalogLookups(
+  db: Database,
+  limit: number,
+  recover = false,
+) {
+  // Due work and recovery share a page budget. The due time also serves as
+  // the lease if the worker exits after claim.
   const result = await repositoryQueries(db).execute<{
     published: boolean;
+    expired: boolean;
     productId: string;
     requestId: string;
     attempts: number;
   }>(sql`
     WITH due AS (
-      SELECT "productId", ${currentQuality()} AS published FROM "ProductCatalogLookup"
+      SELECT "productId", attempts >= ${MAX_CATALOG_ATTEMPTS} AND (${awaitingQuality}) IS NOT TRUE AS expired
+      FROM "ProductCatalogLookup"
       WHERE "nextAttemptAt" <= now()
-        AND (attempts < ${MAX_CATALOG_ATTEMPTS} OR ${awaitingQuality})
       ORDER BY "nextAttemptAt","productId" LIMIT ${limit} FOR UPDATE SKIP LOCKED
+    ), recovered AS (
+      SELECT "productId", false AS expired FROM "ProductCatalogLookup"
+      WHERE ${recover} AND ("nextAttemptAt" IS NULL OR "nextAttemptAt" > now())
+        AND ${awaitingQuality} AND (${currentQuality()})
+      ORDER BY "productId" LIMIT (${limit} - (SELECT count(*) FROM due)) FOR UPDATE SKIP LOCKED
+    ), selected AS (
+      SELECT ready.*, NOT ready.expired AND (${currentQuality()}) AS published
+      FROM (SELECT * FROM due UNION ALL SELECT * FROM recovered) ready
+      JOIN "ProductCatalogLookup" USING ("productId")
     )
     UPDATE "ProductCatalogLookup" lookup SET
-      "attemptedAt"=CASE WHEN due.published THEN now() ELSE lookup."attemptedAt" END,
-      attempts=CASE WHEN due.published THEN least(lookup.attempts + 1, ${MAX_CATALOG_ATTEMPTS}) ELSE lookup.attempts END,
+      "attemptedAt"=CASE WHEN selected.published THEN now() ELSE lookup."attemptedAt" END,
+      attempts=CASE WHEN selected.published THEN least(lookup.attempts + 1, ${MAX_CATALOG_ATTEMPTS}) ELSE lookup.attempts END,
       "requestId"=gen_random_uuid(),
-      "nextAttemptAt"=CASE WHEN due.published THEN now()+interval '15 minutes' END,
-      outcome=CASE WHEN NOT due.published THEN '{"status":"awaiting_quality"}'::jsonb
+      "nextAttemptAt"=CASE WHEN selected.published THEN now()+interval '15 minutes' END,
+      outcome=CASE WHEN selected.expired THEN '{"status":"failed","reason":"attempt_interrupted"}'::jsonb
+        WHEN NOT selected.published THEN '{"status":"awaiting_quality"}'::jsonb
         WHEN lookup.outcome->>'status' = 'awaiting_quality' THEN NULL ELSE lookup.outcome END
-    FROM due WHERE due."productId"=lookup."productId"
-    RETURNING lookup."productId",lookup."requestId",lookup.attempts,due.published`);
+    FROM selected WHERE selected."productId"=lookup."productId"
+    RETURNING lookup."productId",lookup."requestId",lookup.attempts,selected.published,selected.expired`);
   return result.rows.map((row) => ({
     ...row,
     productId: parseEntityId("product", row.productId),
   }));
+}
+
+/** Check the deadline after acquiring the row, including time spent waiting for its lock. */
+export function liveCatalogLeaseSql(productId: ProductId, requestId: string) {
+  return sql`WITH held AS MATERIALIZED (
+    SELECT "nextAttemptAt" FROM "ProductCatalogLookup"
+    WHERE "productId" = ${productId} AND "requestId" = ${requestId}
+    FOR UPDATE
+  ) SELECT 1 AS held FROM held WHERE "nextAttemptAt" > clock_timestamp()`;
 }
 
 export async function finishCatalogLookup(
@@ -175,6 +196,7 @@ export async function finishCatalogLookup(
       and(
         eq(productCatalogLookup.productId, claim.productId),
         eq(productCatalogLookup.requestId, claim.requestId),
+        sql`EXISTS (${liveCatalogLeaseSql(claim.productId, claim.requestId)})`,
       ),
     );
 }

@@ -11,6 +11,10 @@ import {
   productionImageStoragePorts,
 } from "~/domains/image/server/repo/image-storage";
 import {
+  fillCatalogGtin,
+  loadCatalogIdentityCandidates,
+} from "~/domains/product/server/repo/catalog-identity";
+import {
   claimCatalogLookups,
   finishCatalogLookup,
   nextCatalogLookupAt,
@@ -33,6 +37,8 @@ import { commitOrderEvidence } from "~/domains/purchase-money/server/repo/order-
 import { settleOrderEvidence } from "~/domains/purchase-money/server/repo/settle-order-evidence";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import type { Database } from "~/server/db";
+import { derivedDirtyTarget } from "~/server/db/derived-write-schema";
+import { withAfterCommitScope } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   repositoryQueries,
@@ -110,6 +116,7 @@ class ImageSeams {
 describe("order-line enrichment", () => {
   const ctx = withTestDb();
   const q = () => repositoryQueries(ctx.db);
+  const clearCapturedQualityInputs = () => q().delete(derivedDirtyTarget);
 
   async function world(actor: ActorContext) {
     const member = await insertWithShortcode(ctx.db, "ledgerParty", {
@@ -544,6 +551,7 @@ describe("order-line enrichment", () => {
     expect(await nextCatalogLookupAt(ctx.db)).toBeNull();
 
     // Simulate a committed snapshot whose after-commit wake was lost.
+    await clearCapturedQualityInputs();
     await q()
       .insert(qualitySnapshot)
       .values(
@@ -555,11 +563,16 @@ describe("order-line enrichment", () => {
         })),
       );
     const sweep = await runDirectProductCoverLookup(ctx.db, {
-      scheduled: true,
+      recoverQualityWaits: true,
     });
     expect(sweep.claimed).toBe(10);
     expect(sweep.nextAt).toBeInstanceOf(Date);
-    expect(await runDirectProductCoverLookup(ctx.db)).toMatchObject({
+    expect(await q().select().from(productCatalogLookup)).toContainEqual(
+      expect.objectContaining({ outcome: { status: "awaiting_quality" } }),
+    );
+    expect(
+      await runDirectProductCoverLookup(ctx.db, { recoverQualityWaits: true }),
+    ).toMatchObject({
       claimed: 1,
       nextAt: null,
     });
@@ -584,6 +597,7 @@ describe("order-line enrichment", () => {
         rulesVersion: storedEntryFor("product").rulesVersion,
         checks: { product_external_id: "gap" },
       });
+    await clearCapturedQualityInputs();
     await q().update(productCatalogLookup).set({ attempts: 4 });
     const [claim] = await claimCatalogLookups(ctx.db, 1);
     expect(claim).toMatchObject({ productId: id, attempts: 5 });
@@ -594,8 +608,22 @@ describe("order-line enrichment", () => {
     await q()
       .update(productCatalogLookup)
       .set({ nextAttemptAt: new Date(0) });
-    expect(await runCatalogPage(ctx.db)).toBe(0);
+    const [candidate] = await loadCatalogIdentityCandidates(ctx.db, [id]);
+    expect(
+      await fillCatalogGtin(
+        ctx.db,
+        {
+          productId: id,
+          requestId: claim!.requestId,
+          expected: candidate!.facts,
+          gtin: "00012345678905",
+          sourceUrl: null,
+        },
+        ctx.actor,
+      ),
+    ).toEqual({ status: "unchanged", reason: "binding_changed" });
     await finishCatalogLookup(ctx.db, claim!, { status: "no_match" });
+    expect(await runCatalogPage(ctx.db)).toBe(1);
 
     expect(await q().select().from(productCatalogLookup)).toMatchObject([
       {
@@ -604,6 +632,48 @@ describe("order-line enrichment", () => {
         outcome: { status: "failed", reason: "attempt_interrupted" },
       },
     ]);
+  });
+
+  it("parks a request when the same-version quality snapshot has outstanding Product work", async () => {
+    const row = await insertWithShortcode(ctx.db, "product", {
+      name: "Synthetic stale quality",
+    });
+    const id = parseEntityId("product", row.id);
+    const snapshot = {
+      entityId: id,
+      kind: "product" as const,
+      rulesVersion: storedEntryFor("product").rulesVersion,
+      checks: { product_brand: "pass" as const },
+    };
+    await q().insert(qualitySnapshot).values(snapshot);
+    await requestCatalogLookups(ctx.db, [id], "synthetic identity revision");
+    expect(await runCatalogPage(ctx.db)).toBe(1);
+    expect(await q().select().from(productCatalogLookup)).toMatchObject([
+      {
+        attempts: 0,
+        nextAttemptAt: null,
+        outcome: { status: "awaiting_quality" },
+      },
+    ]);
+    const queue = captureBackgroundQueue();
+    try {
+      await withAfterCommitScope(async () => {
+        expect(
+          await publishQualitySnapshots(ctx.db, {
+            kind: "product",
+            ids: [id],
+            rows: [snapshot],
+          }),
+        ).toEqual([]);
+        await clearCapturedQualityInputs();
+      });
+      expect(queue.messages).toEqual([
+        { version: 4, kind: "product_cover_lookup" },
+      ]);
+    } finally {
+      queue.restore();
+    }
+    expect(await runCatalogPage(ctx.db)).toBe(1);
   });
 
   it("fills an absent GTIN only from one exact catalog variant and returns contradictions", async () => {
@@ -665,14 +735,17 @@ describe("order-line enrichment", () => {
     }));
     const queue = captureBackgroundQueue();
     try {
-      await repositoryTransactionDatabase(ctx.db, async (tx) => {
-        for (const row of rows)
-          await publishQualitySnapshots(tx, {
-            kind: "product",
-            ids: [row.entityId],
-            rows: [row],
-          });
-        expect(queue.messages).toEqual([]);
+      await withAfterCommitScope(async () => {
+        await repositoryTransactionDatabase(ctx.db, async (tx) => {
+          for (const row of rows)
+            await publishQualitySnapshots(tx, {
+              kind: "product",
+              ids: [row.entityId],
+              rows: [row],
+            });
+          expect(queue.messages).toEqual([]);
+        });
+        await clearCapturedQualityInputs();
       });
       await publishQualitySnapshots(ctx.db, { kind: "product", ids, rows });
       expect(queue.messages).toEqual([

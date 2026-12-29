@@ -9,6 +9,7 @@ import { aiRunOwner } from "~/server/ai/policy/call-owner";
 import type { Database } from "~/server/db/database";
 import {
   databaseForTransaction,
+  withAfterCommitScope,
   withTransaction,
 } from "~/server/db/helpers/core";
 import { withWorkContext } from "~/server/errors/work-errors";
@@ -17,7 +18,9 @@ import {
   acquireCronGateSlot,
   getCronGateStub,
   recordCronJobOutcome,
+  readCronGateSetting,
   releaseCronGateSlot,
+  writeCronGateSetting,
 } from "~/server/machinery/cron-gate/client";
 import type { CronGateJobKey } from "~/server/machinery/cron-gate/rpc";
 import {
@@ -27,6 +30,7 @@ import {
 import { createLogger } from "~/server/observability/log";
 import {
   enqueueBackgroundJob,
+  MAX_QUEUE_DELAY_SECONDS,
   type BackgroundJobMessage,
 } from "~/server/worker/background-jobs";
 import type {
@@ -139,20 +143,95 @@ const runDirectProductCoverLookup = lazyJob(
   "runDirectProductCoverLookup",
 );
 
-async function dispatchProductCoverLookup(db: Database, scheduled = false) {
-  const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
-    scheduled,
-  });
-  // Routine queue wakes that find no work stop here. The scheduled sweep
-  // can recover a lost retry or a lease left by an interrupted worker.
-  if (!nextAt || (!scheduled && claimed === 0)) return;
-  const now = Date.now();
-  if (quietHoursEnd() || (nextAt.getTime() > now && quietHoursEnd(nextAt)))
+const PRODUCT_CATALOG_WAKE = "productCatalogWake";
+const PRODUCT_CATALOG_WAKE_GRACE_MS = 15 * 60_000;
+
+async function dispatchProductCoverLookup(
+  db: Database,
+  scheduled = false,
+  wakeToken?: string,
+  recoverQualityWaits = false,
+) {
+  const gate = getCronGateStub();
+  if (
+    wakeToken &&
+    gate &&
+    (await readCronGateSetting(gate, PRODUCT_CATALOG_WAKE)) !== wakeToken
+  )
     return;
-  await enqueueBackgroundJob(
-    { version: 4, kind: "product_cover_lookup" },
-    { delaySeconds: (nextAt.getTime() - now) / 1_000 },
+  const recovering = scheduled || recoverQualityWaits;
+  const { claimed, nextAt } = await runDirectProductCoverLookup(db, {
+    recoverQualityWaits: recovering,
+  });
+  const now = Date.now();
+  if (
+    !nextAt ||
+    quietHoursEnd() ||
+    (nextAt.getTime() > now && quietHoursEnd(nextAt))
+  ) {
+    if (gate && wakeToken)
+      await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, null, {
+        ifCurrent: wakeToken,
+      });
+    return;
+  }
+  const delaySeconds = Math.min(
+    MAX_QUEUE_DELAY_SECONDS,
+    Math.max(
+      claimed || scheduled ? 0 : 1,
+      Math.ceil((nextAt.getTime() - now) / 1_000),
+    ),
   );
+  const job = {
+    version: 4,
+    kind: "product_cover_lookup",
+    ...(recovering && nextAt.getTime() <= now
+      ? { recoverQualityWaits: true }
+      : {}),
+  } as const;
+  if (!gate) {
+    if (claimed || scheduled) await enqueueBackgroundJob(job, { delaySeconds });
+    return;
+  }
+
+  const deadline = now + delaySeconds * 1_000;
+  const reservation = `${deadline}:${crypto.randomUUID()}`;
+  let current = await readCronGateSetting(gate, PRODUCT_CATALOG_WAKE);
+  for (;;) {
+    if (wakeToken && current !== wakeToken) return;
+    const currentDeadline = Number(current?.split(":")[0]);
+    if (
+      !wakeToken &&
+      currentDeadline >=
+        now - (scheduled ? 0 : PRODUCT_CATALOG_WAKE_GRACE_MS) &&
+      currentDeadline <= deadline
+    )
+      return;
+    const result = await writeCronGateSetting(
+      gate,
+      PRODUCT_CATALOG_WAKE,
+      reservation,
+      { ifCurrent: current },
+    );
+    if (result.applied || result.value === reservation) break;
+    current = result.value;
+  }
+  try {
+    if (
+      !(await enqueueBackgroundJob(
+        { ...job, wakeToken: reservation },
+        { delaySeconds },
+      ))
+    )
+      throw new Error("Could not queue the Product lookup continuation.");
+  } catch (error) {
+    // Only restore a token we received, since a concurrent producer may also
+    // have failed to send the reservation we replaced.
+    await writeCronGateSetting(gate, PRODUCT_CATALOG_WAKE, wakeToken ?? null, {
+      ifCurrent: reservation,
+    });
+    throw error;
+  }
 }
 const runProductGroupJob = lazyJob(
   () => import("~/domains/product/server/service/product-groups"),
@@ -1047,18 +1126,22 @@ async function runDerivedDrainJob(db: Database): Promise<void> {
   let lastOutcome: Awaited<ReturnType<typeof drainDerivedWrites>> | null = null;
 
   while (true) {
+    // Quality wakes must see the captured inputs retired, even when the
+    // recomputation leaves the snapshot itself unchanged.
     const outcome = await timedPage("derived.drain", () =>
-      drainDerivedWrites(db, computes, {
-        groupBursts: gate !== null,
-        reconcilers: {
-          emailState: async (database, ids) => {
-            await reconcileEmailStates(database, ids);
+      withAfterCommitScope(() =>
+        drainDerivedWrites(db, computes, {
+          groupBursts: gate !== null,
+          reconcilers: {
+            emailState: async (database, ids) => {
+              await reconcileEmailStates(database, ids);
+            },
           },
-        },
-        afterRefresh: async (writes, broadTables) => {
-          await runDerivedDrainObligations(db, writes, broadTables);
-        },
-      }),
+          afterRefresh: async (writes, broadTables) => {
+            await runDerivedDrainObligations(db, writes, broadTables);
+          },
+        }),
+      ),
     );
     lastOutcome = outcome;
     pagesRun += 1;
@@ -1180,6 +1263,13 @@ async function runBackgroundJobV4(
         },
       );
       const finished = finalPage?.done === true;
+      // By-ID markers stay pending until the whole target pass settles.
+      if (finished && target === "product.dataQuality")
+        await enqueueBackgroundJob({
+          version: 4,
+          kind: "product_cover_lookup",
+          recoverQualityWaits: true,
+        });
       if (finished)
         log.info("derived target sweep finished", {
           target,
@@ -1281,7 +1371,12 @@ async function runBackgroundJobV4(
       await dispatchDueCloudImageJobs(db, { wake: wakeCloudImageJobs });
       return;
     case "product_cover_lookup": {
-      await dispatchProductCoverLookup(db);
+      await dispatchProductCoverLookup(
+        db,
+        false,
+        message.wakeToken,
+        message.recoverQualityWaits,
+      );
       return;
     }
     case "recipe_cover": {

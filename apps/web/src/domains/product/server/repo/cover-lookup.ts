@@ -292,12 +292,22 @@ const sameRequest = (claim: ProductCoverLookupClaim) =>
  * their next attempt out. A crash after the claim therefore retries later and
  * still counts, so a poisoned request cannot loop past the cap.
  */
-export async function claimDueProductCoverLookups(
-  db: Database,
-  limit: number,
-): Promise<ProductCoverLookupClaim[]> {
+export async function claimDueProductCoverLookups(db: Database, limit: number) {
   const q = repositoryQueries(db);
-  await q
+  const expired = q
+    .select({ productId: productCoverLookup.productId })
+    .from(productCoverLookup)
+    .where(
+      and(
+        eq(productCoverLookup.status, "pending"),
+        lte(productCoverLookup.nextAttemptAt, sql`now()`),
+        sql`${productCoverLookup.attempts} >= ${PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS}`,
+      ),
+    )
+    .orderBy(asc(productCoverLookup.nextAttemptAt))
+    .limit(limit)
+    .for("update", { skipLocked: true });
+  const retired = await q
     .update(productCoverLookup)
     .set({
       status: "failed",
@@ -305,13 +315,9 @@ export async function claimDueProductCoverLookups(
       completedAt: sql`now()`,
       lastError: sql`coalesce(${productCoverLookup.lastError}, 'Attempt interrupted')`,
     })
-    .where(
-      and(
-        eq(productCoverLookup.status, "pending"),
-        lte(productCoverLookup.nextAttemptAt, sql`now()`),
-        sql`${productCoverLookup.attempts} >= ${PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS}`,
-      ),
-    );
+    .where(sql`${productCoverLookup.productId} IN ${expired}`)
+    .returning({ productId: productCoverLookup.productId });
+  if (retired.length === limit) return { retired: retired.length, claims: [] };
   const due = q
     .select({ productId: productCoverLookup.productId })
     .from(productCoverLookup)
@@ -319,10 +325,11 @@ export async function claimDueProductCoverLookups(
       and(
         eq(productCoverLookup.status, "pending"),
         lte(productCoverLookup.nextAttemptAt, sql`now()`),
+        sql`${productCoverLookup.attempts} < ${PRODUCT_COVER_LOOKUP_MAX_ATTEMPTS}`,
       ),
     )
     .orderBy(asc(productCoverLookup.nextAttemptAt))
-    .limit(limit)
+    .limit(limit - retired.length)
     .for("update", { skipLocked: true });
   const rows = await q
     .update(productCoverLookup)
@@ -332,10 +339,13 @@ export async function claimDueProductCoverLookups(
     })
     .where(sql`${productCoverLookup.productId} IN ${due}`)
     .returning(claimColumns);
-  return rows.map((row) => ({
-    ...row,
-    productId: parseEntityId("product", row.productId),
-  }));
+  return {
+    retired: retired.length,
+    claims: rows.map((row) => ({
+      ...row,
+      productId: parseEntityId("product", row.productId),
+    })),
+  };
 }
 
 /** The earliest pending retry, so the Pass can ask to be woken then. */

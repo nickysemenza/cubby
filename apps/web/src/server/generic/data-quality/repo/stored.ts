@@ -251,7 +251,10 @@ export function hasScopedDirtyChecks(entity: ScoredEntity): boolean {
  * Anchors on `w.compute = ANY(allComputes)` so PostgreSQL uses the PK index
  * `(compute, entityId)` and applies column/predicate filters only to matching rows.
  */
-export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
+export function qualityDirtyExistsSql(
+  entity: ScoredEntity,
+  entityId?: SQL,
+): SQL {
   const checks = qualityDirtyChecks(entity);
   const allComputes = [
     ...checks.unconditionalComputes,
@@ -259,6 +262,7 @@ export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
     ...checks.predicateScopedTables.map((t) => t.compute),
   ].sort();
   if (allComputes.length === 0) return sql`false`;
+  const scope = entityId ? sql`AND w."entityId" = ${entityId}` : sql``;
   if (
     checks.columnScopedTables.length === 0 &&
     checks.predicateScopedTables.length === 0
@@ -266,6 +270,7 @@ export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
     return sql`EXISTS (
       SELECT 1 FROM "DerivedDirtyTarget" w
       WHERE w.compute = ANY(${textArrayParam(allComputes)})
+      ${scope}
     )`;
   }
   const updateOp = sqlEnumConstant(
@@ -289,6 +294,7 @@ export function qualityDirtyExistsSql(entity: ScoredEntity): SQL {
   return sql`EXISTS (
     SELECT 1 FROM "DerivedDirtyTarget" w
     WHERE w.compute = ANY(${textArrayParam(allComputes)})
+      ${scope}
       AND (${sql.join(branches, sql` OR `)})
   )`;
 }
@@ -719,6 +725,11 @@ export async function publishQualitySnapshots(
         db,
         publishedPage(rows, [], { ids: [], snapshot: null }),
       );
+    await wakeAfterProductQualityPublication(
+      db,
+      kind,
+      newer.map(({ id }) => id),
+    );
     return [];
   }
   // A batch can prepare before a session writes its research outcome.
@@ -817,11 +828,11 @@ export async function publishQualitySnapshots(
       ),
     );
   const changed = [...written, ...removed];
-  if (kind === "product" && written.length) {
-    const { wakeCatalogOnQualityPublication } =
-      await loadProductQualityPublicationHooks();
-    await wakeCatalogOnQualityPublication(db, written);
-  }
+  await wakeAfterProductQualityPublication(
+    db,
+    kind,
+    rows.map(({ entityId }) => entityId),
+  );
   if (changed.length)
     await repositoryAfterCommit(
       db,
@@ -829,6 +840,17 @@ export async function publishQualitySnapshots(
       "observability.quality",
     );
   return changed;
+}
+
+async function wakeAfterProductQualityPublication(
+  db: ReaderDb,
+  kind: ScoredEntity,
+  ids: readonly string[],
+) {
+  if (kind !== "product" || ids.length === 0) return;
+  const { wakeCatalogOnQualityPublication } =
+    await loadProductQualityPublicationHooks();
+  await wakeCatalogOnQualityPublication(db, ids);
 }
 
 /**

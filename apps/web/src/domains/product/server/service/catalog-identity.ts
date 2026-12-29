@@ -377,14 +377,20 @@ export async function fillProductIdentityFromCatalog(
 
 /** Only newly requested products are eligible. A scheduled cover pass also
  * drains these requests if the after-commit wake was lost. */
+export const CATALOG_LOOKUP_PAGE_SIZE = 10;
+
 export async function runCatalogPage(
   db: Database,
   ports?: CatalogIdentityPorts,
+  recover = false,
 ) {
-  const limit = 10;
-  const claims = await claimCatalogLookups(db, limit);
+  const claims = await claimCatalogLookups(
+    db,
+    CATALOG_LOOKUP_PAGE_SIZE,
+    recover,
+  );
   const ready = claims.filter((row) => row.published);
-  const waiting = claims.filter((row) => !row.published);
+  const waiting = claims.filter((row) => !row.published && !row.expired);
   await resumeCatalogQualityWaits(
     db,
     waiting.map((row) => row.productId),

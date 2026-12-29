@@ -20,10 +20,7 @@ import {
   stageCatalogImage,
   type StagedCatalogImage,
 } from "~/domains/image/server/repo/image-storage";
-import {
-  nextCatalogLookupAt,
-  resumeCatalogQualityWaits,
-} from "~/domains/product/server/repo/catalog-requests";
+import { nextCatalogLookupAt } from "~/domains/product/server/repo/catalog-requests";
 import {
   cancelProductCoverLookup,
   claimDueProductCoverLookups,
@@ -39,7 +36,10 @@ import {
   isOrderLineCoverCode,
   upgradeShopifyThumbnailUrl,
 } from "~/domains/product/server/repo/order-line-cover";
-import { runCatalogPage } from "~/domains/product/server/service/catalog-identity";
+import {
+  CATALOG_LOOKUP_PAGE_SIZE,
+  runCatalogPage,
+} from "~/domains/product/server/service/catalog-identity";
 import { createUpcLookupService } from "~/domains/product/server/service/upc-lookup";
 import type { Database } from "~/server/db";
 import { createLogger } from "~/server/observability/log";
@@ -73,6 +73,7 @@ export type Fenced = <T>(work: (tx: Database) => Promise<T>) => Promise<T>;
 
 export interface ProductCoverLookupPage {
   claimed: number;
+  retired: number;
   failures: Error[];
   /** The page stopped before finding nothing due; more may be due now. */
   more: boolean;
@@ -162,11 +163,17 @@ export async function runProductCoverLookupPage(
 ): Promise<ProductCoverLookupPage> {
   const failures: Error[] = [];
   let claimed = 0;
+  let retired = 0;
   let drained = false;
-  while (claimed < options.limit) {
-    if (claimed > 0 && options.expired?.()) break;
+  while (claimed + retired < options.limit) {
+    if (claimed + retired > 0 && options.expired?.()) break;
     await options.beforeItem?.();
-    const [claim] = await fenced((tx) => claimDueProductCoverLookups(tx, 1));
+    const {
+      claims: [claim],
+      retired: newlyRetired,
+    } = await fenced((tx) => claimDueProductCoverLookups(tx, 1));
+    retired += newlyRetired;
+    if (newlyRetired) continue;
     if (!claim) {
       drained = true;
       break;
@@ -191,6 +198,7 @@ export async function runProductCoverLookupPage(
   const more = !drained;
   return {
     claimed,
+    retired,
     failures,
     more,
     nextAt: more ? null : await nextProductCoverLookupAt(db),
@@ -200,10 +208,13 @@ export async function runProductCoverLookupPage(
 /** Runs one bounded product cover lookup page directly (ADR 0036). */
 export async function runDirectProductCoverLookup(
   db: Database,
-  options: { scheduled?: boolean } = {},
-): Promise<Omit<ProductCoverLookupPage, "more">> {
-  if (options.scheduled) await resumeCatalogQualityWaits(db);
-  const catalogClaimed = await runCatalogPage(db);
+  options: { recoverQualityWaits?: boolean } = {},
+): Promise<Omit<ProductCoverLookupPage, "more" | "retired">> {
+  const catalogClaimed = await runCatalogPage(
+    db,
+    undefined,
+    options.recoverQualityWaits,
+  );
   const page = await runProductCoverLookupPage(
     db,
     productCoverLookupPorts(db),
@@ -211,7 +222,9 @@ export async function runDirectProductCoverLookup(
     { limit: PRODUCT_COVER_LOOKUP_PAGE_SIZE },
   );
   const [catalogAt, coverAt] = await Promise.all([
-    nextCatalogLookupAt(db),
+    options.recoverQualityWaits && catalogClaimed === CATALOG_LOOKUP_PAGE_SIZE
+      ? new Date()
+      : nextCatalogLookupAt(db),
     page.more ? nextProductCoverLookupAt(db) : page.nextAt,
   ]);
   const nextAt =
@@ -221,7 +234,7 @@ export async function runDirectProductCoverLookup(
         : coverAt
       : (catalogAt ?? coverAt);
   return {
-    claimed: page.claimed + catalogClaimed,
+    claimed: page.claimed + page.retired + catalogClaimed,
     failures: page.failures,
     nextAt,
   };
