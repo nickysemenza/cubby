@@ -711,6 +711,9 @@ describe("coordinator idle settlement", () => {
       });
       try {
         await instance.startNow();
+        // The first step leaves before module loading can block the isolate.
+        expect(host.repairWarmup).toBeUndefined();
+        await vi.waitFor(() => expect(host.repairWarmup).toBeDefined());
         const { agentModules, repairWarmup } = host;
         expect(agentModules).toBeDefined();
         expect(repairWarmup).toBeDefined();

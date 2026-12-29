@@ -297,6 +297,9 @@ type RunAgent =
 /** How long one live fence read answers this instance's fetches and alarms. */
 const NOT_RETIRED_TTL_MS = 5 * 60_000;
 
+/** Time for a started Run's first step to leave before its modules load. */
+const FORWARD_HEAD_START_MS = 100;
+
 /**
  * One import Run's coordinator Durable Object. Execution entry points refuse a
  * retired Run before loading the agent; its Lifecycle jobs wake it through
@@ -1273,8 +1276,15 @@ class PurchaseImportRunAgentHost
     const runId = parseImportRunAgentIdentity(name);
     // The placed step calls back into this object, so leave it outside the RPC.
     if (!runId) return;
+    memoryCheckpoint("agent.start", {}, runId);
     forwardMemberRunStep(this.env, this.ctx, runId, "purchase_repair");
-    this.warmRepair();
+    // Evaluating the modules blocks this isolate for seconds, and the forward
+    // leaves only once it yields. Let the forward go first.
+    this.ctx.waitUntil(
+      new Promise((resolve) => setTimeout(resolve, FORWARD_HEAD_START_MS)).then(
+        () => this.warmRepair(),
+      ),
+    );
   }
 
   async dispatch(
