@@ -199,6 +199,10 @@ describe("Shop order tracking evidence filters", () => {
         ...carrierEmail("synthetic-malformed-event"),
         fulfillment: { events: [parcel(12), "invalid event"] },
       },
+      carrierEmail("synthetic-malformed-repeat", parcel(21), {
+        ...parcel(21),
+        status: {},
+      }),
       carrierEmail("synthetic-unnumbered-event", parcel(13), {
         status: "IN_TRANSIT",
       }),

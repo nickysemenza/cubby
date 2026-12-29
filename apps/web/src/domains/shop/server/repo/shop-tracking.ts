@@ -46,6 +46,39 @@ function nonBlankTextSql(value: SQL) {
     THEN nullif(regexp_replace(${value} #>> '{}', '^[[:space:]]+|[[:space:]]+$', '', 'g'), '') END`;
 }
 
+/** Match the eventFields object read by shopShipmentCaptures. */
+function validShopEventSql(event: SQL) {
+  const id = sql`${event}->'id'`;
+  const numericId = sql`(${id} #>> '{}')::numeric`;
+  const tracking = sql`${event}->'tracking'`;
+  const textFields = [
+    "tracking_number",
+    "tracking_url",
+    "carrier",
+    "type",
+    "status",
+    "delivery_status",
+    "occurred_at",
+    "updated_at",
+    "description",
+  ];
+
+  return sql`jsonb_typeof(${event}) = 'object'
+    AND (CASE WHEN jsonb_typeof(${id}) = ${"number"}
+      THEN ${numericId} BETWEEN 0 AND ${Number.MAX_SAFE_INTEGER}
+        AND ${numericId} = trunc(${numericId})
+      ELSE ${optionalJsonTypeSql(id, "string")} END)
+    AND ${optionalJsonTypeSql(tracking, "object")}
+    AND ${optionalJsonTypeSql(sql`${tracking}->'number'`, "string")}
+    AND ${optionalJsonTypeSql(sql`${tracking}->'carrier'`, "string")}
+    AND ${sql.join(
+      textFields.map((field) =>
+        optionalJsonTypeSql(sql`${event}->${field}::text`, "string"),
+      ),
+      sql` AND `,
+    )}`;
+}
+
 /** Shop list membership derived from the retained payload and its parcel evidence. */
 export function shopTrackingEvidenceSql(): SQL<boolean> {
   const raw = shopOrder.rawPayload;
@@ -97,12 +130,7 @@ export function shopTrackingEvidenceSql(): SQL<boolean> {
       -- Follow shopShipmentCaptures: prefer fulfillment events and fall back to
       -- the parent's number when an event doesn't state one.
       SELECT DISTINCT
-        CASE WHEN jsonb_typeof(event.value) = 'object'
-          AND ${optionalJsonTypeSql(sql`event.value->'tracking_number'`, "string")}
-          AND ${optionalJsonTypeSql(sql`event.value->'tracking'`, "object")}
-          AND ${optionalJsonTypeSql(sql`event.value->'tracking'->'number'`, "string")}
-          AND ${optionalJsonTypeSql(sql`event.value->'carrier'`, "string")}
-          AND ${optionalJsonTypeSql(sql`event.value->'tracking'->'carrier'`, "string")}
+        CASE WHEN ${validShopEventSql(sql`event.value`)}
           AND char_length(parcel.number) <= 300
           THEN ${shipmentTrackingKeySql(sql`parcel.number`)} END AS tracking_key,
         coalesce(${knownCarrierSql(eventCarrier)}, lower(${eventCarrier})) AS carrier
