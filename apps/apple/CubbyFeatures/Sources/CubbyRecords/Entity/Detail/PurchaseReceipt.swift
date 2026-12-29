@@ -133,18 +133,29 @@ enum PurchaseReceipt {
         return expense.raw.recordValue("printedQuantity")?.doubleValue.map(ValueFormat.number)
     }
 
+    private static func incurredCounts(in purchase: EntityRow) -> (count: Double, unpriced: Double)? {
+        guard let count = purchase.raw.recordValue("incurredExpenseCount")?.doubleValue,
+            let unpriced = purchase.raw.recordValue("unpricedIncurredExpenseCount")?.doubleValue
+        else { return nil }
+        return (count, unpriced)
+    }
+
     static func unpricedLineNote(in purchase: EntityRow) -> String? {
-        guard let count = purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue, count > 0 else {
-            return nil
-        }
+        let incurred = incurredCounts(in: purchase)
+        if incurred?.count == 0 { return "No incurred expenses" }
+        guard let count = incurred?.unpriced ?? purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue,
+            count > 0
+        else { return nil }
         return count == 1 ? "1 expense line unpriced" : "\(ValueFormat.count(count)) expense lines unpriced"
     }
 
     static func expenseTotalLabel(in purchase: EntityRow) -> String? {
-        guard let unpriced = purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue, unpriced > 0
-        else {
-            return "Expense lines"
+        if let incurred = incurredCounts(in: purchase) {
+            if incurred.count == 0 || incurred.unpriced == incurred.count { return nil }
+            return incurred.unpriced > 0 ? "Priced lines subtotal" : "Expense lines"
         }
+        guard let unpriced = purchase.raw.recordValue("unpricedExpenseCount")?.doubleValue, unpriced > 0
+        else { return "Expense lines" }
         if purchase.raw.recordValue("expenseCount")?.doubleValue == unpriced { return nil }
         return "Priced lines subtotal"
     }

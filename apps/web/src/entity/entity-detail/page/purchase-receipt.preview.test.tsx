@@ -67,6 +67,8 @@ const purchaseRecord = (
       date: "2026-12-28",
       statedTotal: 36,
       unpricedExpenseCount: allUnpriced ? count : count > 2 ? 1 : 0,
+      incurredExpenseCount: status === "mismatch" ? count - 1 : count,
+      unpricedIncurredExpenseCount: allUnpriced ? count : count > 2 ? 1 : 0,
       createdAt: new Date("2026-12-29T15:03:00Z"),
       fields: {
         reconciliation: computed("match" as const),
@@ -444,9 +446,9 @@ it.each([
             ?.textContent?.includes("$32.00"),
         ),
       ).toBe(planned);
-      expect(screen.queryAllByText("All expenses unpriced")).toHaveLength(
-        allUnpriced ? 2 : 0,
-      );
+      expect(
+        screen.queryAllByText("All incurred expenses unpriced"),
+      ).toHaveLength(allUnpriced ? 2 : 0);
       expect(
         Boolean(
           document

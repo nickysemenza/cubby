@@ -120,6 +120,39 @@ struct PurchaseReceiptTests {
     }
 
     @Test
+    func purchaseTotalUsesIncurredCountsAndPreservesKnownZero() throws {
+        let purchase = try readRow(
+            .purchase,
+            """
+            {"id": "PUR-TEST1", "displayName": "Mixed order", "expenseCount": 2,
+             "unpricedExpenseCount": 1, "incurredExpenseCount": 1,
+             "unpricedIncurredExpenseCount": 1, "expenseTotal": 0}
+            """)
+        #expect(PurchaseReceipt.unpricedLineNote(in: purchase) == "1 expense line unpriced")
+        #expect(PurchaseReceipt.expenseTotalLabel(in: purchase) == nil)
+
+        let planned = try readRow(
+            .purchase,
+            """
+            {"id": "PUR-TEST2", "displayName": "Planned order", "expenseCount": 1,
+             "unpricedExpenseCount": 0, "incurredExpenseCount": 0,
+             "unpricedIncurredExpenseCount": 0, "expenseTotal": 0}
+            """)
+        #expect(PurchaseReceipt.unpricedLineNote(in: planned) == "No incurred expenses")
+        #expect(PurchaseReceipt.expenseTotalLabel(in: planned) == nil)
+
+        let zero = try readRow(
+            .purchase,
+            """
+            {"id": "PUR-TEST3", "displayName": "Free order", "expenseCount": 2,
+             "unpricedExpenseCount": 1, "incurredExpenseCount": 1,
+             "unpricedIncurredExpenseCount": 0, "expenseTotal": 0}
+            """)
+        #expect(PurchaseReceipt.unpricedLineNote(in: zero) == nil)
+        #expect(PurchaseReceipt.expenseTotalLabel(in: zero) == "Expense lines")
+    }
+
+    @Test
     func linkedExpenseShowsSignedQuantityAndItsMassUnit() throws {
         let linked = try readRow(
             .expense,

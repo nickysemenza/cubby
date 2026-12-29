@@ -275,11 +275,30 @@ function ReceiptLine({
 }
 
 export function purchaseExpensePricing(record: object) {
-  const unpriced = readRecordField(record, "unpricedExpenseCount", number) ?? 0;
+  const incurred = readRecordField(record, "incurredExpenseCount", number);
+  const unpricedIncurred = readRecordField(
+    record,
+    "unpricedIncurredExpenseCount",
+    number,
+  );
+  const hasIncurredCounts = incurred != null && unpricedIncurred != null;
+  if (hasIncurredCounts && incurred === 0) return "no-incurred";
+  const unpriced = hasIncurredCounts
+    ? unpricedIncurred
+    : (readRecordField(record, "unpricedExpenseCount", number) ?? 0);
   if (unpriced === 0) return "priced";
-  return unpriced === readRecordField(record, "expenseCount", number)
-    ? "unpriced"
-    : "partial";
+  const count = hasIncurredCounts
+    ? incurred
+    : readRecordField(record, "expenseCount", number);
+  return unpriced === count ? "unpriced" : "partial";
+}
+
+export function purchaseExpensePricingNote(
+  pricing: ReturnType<typeof purchaseExpensePricing>,
+) {
+  if (pricing === "unpriced") return "All incurred expenses unpriced";
+  if (pricing === "no-incurred") return "No incurred expenses";
+  return null;
 }
 
 export function PurchaseReceiptLines({
@@ -296,6 +315,7 @@ export function PurchaseReceiptLines({
   const quality = readRecordField(record, "dataQuality", dataQuality.nullish());
   const total = readRecordField(record, "expenseTotal", number);
   const pricing = purchaseExpensePricing(record);
+  const pricingNote = purchaseExpensePricingNote(pricing);
   const ordered = rows.map((row) => ({
     row,
     kind: readRecordField(row, "lineKind", expenseLineKindSchema.nullish()),
@@ -318,15 +338,15 @@ export function PurchaseReceiptLines({
           ))}
         </ul>
       </RecordPillHost>
-      {total == null && pricing !== "unpriced" ? null : (
+      {total == null && pricingNote == null ? null : (
         <div className="purchase-receipt-total">
           <span>
             {pricing === "partial"
               ? "Priced expense subtotal"
               : "Expense total"}
           </span>
-          {pricing === "unpriced" ? (
-            <span className="text-muted-foreground">All expenses unpriced</span>
+          {pricingNote ? (
+            <span className="text-muted-foreground">{pricingNote}</span>
           ) : (
             <ReceiptAmount value={total} />
           )}
