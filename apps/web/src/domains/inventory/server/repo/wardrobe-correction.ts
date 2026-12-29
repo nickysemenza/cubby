@@ -197,6 +197,7 @@ async function splitWardrobeVariant(
     },
     { kind: "manual" },
     actor,
+    { enqueueFieldFill: false },
   );
   // The owning create writer skips null declarations on create. Wardrobe
   // explicitly supplied these clears, so settle them through the update writer.
@@ -210,6 +211,7 @@ async function splitWardrobeVariant(
       clears,
       actor,
       async (_tx, row) => row,
+      { enqueueFieldFill: false },
     );
 
   let entryId: InventoryId;
@@ -301,7 +303,9 @@ export async function applyWardrobeCorrection(
       "This correction affects other owners’ stock. Review and confirm the shared change.",
     );
   const prior = await priorCorrection(db, tx, variant, patch);
-  await updateProduct(db, variant.id, patch, actor, async (_tx, row) => row);
+  await updateProduct(db, variant.id, patch, actor, async (_tx, row) => row, {
+    enqueueFieldFill: false,
+  });
   return {
     entryId: entry.id,
     inverse: { kind: "product" as const, ...prior },
@@ -330,6 +334,7 @@ export async function restoreWardrobeCorrection(
     inverse.patch,
     actor,
     async (_tx, row) => row,
+    { enqueueFieldFill: false },
   );
   await appendDecisions(
     db,

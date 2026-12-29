@@ -95,6 +95,37 @@ describe("garment field evidence", () => {
     ).toBeNull();
   });
 
+  it("requires compatible garment identity in both supporting views and the saved facts", () => {
+    const dressFront: GarmentPhoto = {
+      ...front,
+      observation: { ...front.observation, type: "Dress", primary: "Blue" },
+    };
+    const secondView = (type: GarmentPhoto["observation"]["type"]) => ({
+      ...back,
+      observation: { ...dressFront.observation, view: "back" as const, type },
+    });
+    for (const [row, photos] of [
+      [{}, [dressFront, secondView("Shirt")]],
+      [{}, [dressFront, secondView(null)]],
+      [{ garmentType: "Boot" }, [dressFront, secondView("Dress")]],
+    ] as const) {
+      expect(garmentEvidenceValue("colorFamily", row, photos)).toBeNull();
+      expect(
+        garmentEvidenceValue(
+          "secondaryColorFamily",
+          { ...row, colorFamily: "Blue" },
+          photos,
+        ),
+      ).toBeNull();
+    }
+    expect(
+      garmentEvidenceValue("colorFamily", { garmentType: "Dress" }, [
+        dressFront,
+        secondView("Dress"),
+      ]),
+    ).toBe("Blue");
+  });
+
   it("treats a literal colorway as a conflict check and still requires two views", () => {
     expect(
       garmentEvidenceValue("colorFamily", { color: "BLACK" }, [front]),

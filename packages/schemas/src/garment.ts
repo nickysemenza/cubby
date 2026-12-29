@@ -1,3 +1,4 @@
+import pluralize from "pluralize";
 import { z } from "zod";
 
 const colorSwatches = {
@@ -91,6 +92,10 @@ export const garmentType = z.enum(
 export function garmentSearchTerms(type: string | null): string[] {
   const parsed = garmentType.safeParse(type);
   return parsed.success ? [parsed.data, ...typeTerms[parsed.data]] : [];
+}
+
+export function garmentTermForms(term: string): string[] {
+  return [...new Set([term, pluralize.singular(term), pluralize.plural(term)])];
 }
 
 const nearbyPairs = [

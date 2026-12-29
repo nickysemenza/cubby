@@ -23,3 +23,6 @@ export const prepare_analysis_png = media.managed(
   bindings.prepare_analysis_png,
 );
 export const prepare_model_image = media.managed(bindings.prepare_model_image);
+export const sample_garment_swatch = media.managed(
+  bindings.sample_garment_swatch,
+);

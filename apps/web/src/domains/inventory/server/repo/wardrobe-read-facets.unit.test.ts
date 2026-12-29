@@ -131,10 +131,18 @@ describe("wardrobe search", () => {
     };
     expect(wardrobeTextFilter("navy coat")(legacy)).toBe(true);
     expect(
-      wardrobeTextFilter("navy")(legacy, { color: true, type: false }),
+      wardrobeTextFilter("navy")(legacy, {
+        primaryColor: true,
+        secondaryColor: false,
+        type: false,
+      }),
     ).toBe(false);
     expect(
-      wardrobeTextFilter("coat")(legacy, { color: false, type: true }),
+      wardrobeTextFilter("coat")(legacy, {
+        primaryColor: false,
+        secondaryColor: false,
+        type: true,
+      }),
     ).toBe(false);
   });
 
@@ -143,6 +151,19 @@ describe("wardrobe search", () => {
     expect(wardrobeTextFilter("t shirt")(tShirt)).toBe(true);
     expect(wardrobeTextFilter("t-shi")(tShirt)).toBe(true);
     expect(wardrobeTextFilter("t-shirt")(garment)).toBe(false);
+  });
+
+  it("matches singular and plural forms of the corrected type", () => {
+    const skirt = {
+      ...garment,
+      title: "Garden Dresses",
+      type: "Skirt" as const,
+      categoryNames: ["Apparel", "Dresses"],
+    };
+    for (const text of ["garden skirt", "garden skirts"])
+      expect(wardrobeTextFilter(text)(skirt)).toBe(true);
+    for (const text of ["dress", "dresses"])
+      expect(wardrobeTextFilter(text)(skirt)).toBe(false);
   });
 });
 

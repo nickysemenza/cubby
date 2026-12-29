@@ -1,5 +1,7 @@
 import {
   parseShortcodeFor,
+  type LedgerPartyId,
+  type LedgerPartyShortcode,
   type LocationId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
@@ -8,12 +10,13 @@ import { eq } from "drizzle-orm";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { createTask, deleteTasks } from "~/domains/task/server/repo/crud";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
-import { inventoryEntry, product } from "~/server/db/schema";
+import { inventoryEntry, product, task } from "~/server/db/schema";
 import {
   createLocationFixture,
   createProductFixture,
@@ -26,7 +29,12 @@ import {
   moveInventoryEntries,
   reconcileLocationSession,
 } from "./bulk";
-import { deleteInventoryEntries, insertInventoryEntry } from "./crud";
+import {
+  deleteInventoryEntries,
+  insertInventoryEntry,
+  updateInventoryEntry,
+} from "./crud";
+import { setInventoryOwnership } from "./ownership-mutations";
 import {
   emptyWardrobeCare,
   loadWardrobeCare,
@@ -44,18 +52,29 @@ describe("wardrobe care stock transactions", () => {
     locationId: LocationId,
     value: number,
     care: Partial<WardrobeCare>,
+    ownerLedgerPartyId?: LedgerPartyId,
   ) =>
     withTransactionDatabase(ctx.db, async (db) => {
       const { id } = await insertInventoryEntry(
         db,
-        { productId, locationId, amount: { value, unit: "each" } },
+        {
+          productId,
+          locationId,
+          amount: { value, unit: "each" },
+          ...(ownerLedgerPartyId
+            ? { ownershipMode: "explicit", ownerLedgerPartyId }
+            : {}),
+        },
         TEST_ACTOR,
       );
       await saveWardrobeCare(db, id, { ...emptyWardrobeCare, ...care });
       return id;
     });
 
-  const seedReminder = async (name: string) => {
+  const seedReminder = async (
+    name: string,
+    assigneeId: LedgerPartyShortcode | null = null,
+  ) => {
     const dueDate = "2027-02-07";
     const task = await createTask(
       ctx.db,
@@ -63,7 +82,7 @@ describe("wardrobe care stock transactions", () => {
         name,
         status: "not_started",
         trade: "crafts",
-        assigneeId: null,
+        assigneeId,
         projectId: null,
         parentTaskId: null,
         subjectProductId: null,
@@ -74,6 +93,159 @@ describe("wardrobe care stock transactions", () => {
     );
     return { id: parseShortcodeFor("task", task.output.id), dueDate };
   };
+
+  it.each(["move", "reconcile"] as const)(
+    "preserves exactly one live reminder during a %s fold",
+    async (method) => {
+      const garment = await seedProduct("Synthetic vest");
+      const shelf = await seedLocation("Synthetic vest shelf");
+      const drawer = await seedLocation("Synthetic vest drawer");
+      const reminder = await seedReminder("Alter synthetic vest");
+      const source = await seedEntry(garment.entityId, shelf.entityId, 1, {
+        tailoringCount: 1,
+        reminder,
+      });
+      const target = await seedEntry(garment.entityId, drawer.entityId, 1, {});
+      const fold = async () => {
+        if (method === "move") {
+          return moveInventoryEntries(
+            ctx.db,
+            {
+              items: [
+                { inventoryEntryId: source, targetLocationId: drawer.entityId },
+              ],
+            },
+            TEST_ACTOR,
+          );
+        }
+        return reconcileLocationSession(
+          ctx.db,
+          {
+            locationId: shelf.entityId,
+            expectedInventoryEntryIds: [source],
+            snapshotUpdatedAt: null,
+            snapshotToken: await getInventoryLocationSnapshotToken(
+              ctx.db,
+              shelf.entityId,
+            ),
+            resolutions: [
+              {
+                kind: "relocate",
+                inventoryEntryId: source,
+                targetLocationId: drawer.entityId,
+              },
+            ],
+          },
+          TEST_ACTOR,
+        );
+      };
+
+      const setDate = (dueDate: string | null) =>
+        getDb(ctx.db)
+          .update(task)
+          .set({ dueDate })
+          .where(eq(task.shortcode, reminder.id));
+      await setDate(null);
+      await expect(fold()).rejects.toThrow(/undated tailoring reminder/);
+      expect(
+        (await loadWardrobeCare(ctx.db, [source])).get(source)?.reminder,
+      ).toEqual({ id: reminder.id, dueDate: null });
+
+      await setDate(reminder.dueDate);
+      await fold();
+      expect([...(await loadWardrobeCare(ctx.db, [source, target]))]).toEqual([
+        [target, { ...emptyWardrobeCare, tailoringCount: 1, reminder }],
+      ]);
+    },
+  );
+
+  it.each(["dated", "undated"] as const)(
+    "holds owner changes while a %s tailoring task is live",
+    async (dateState) => {
+      const garment = await seedProduct("Synthetic coat");
+      const shelf = await seedLocation("Synthetic coat rack");
+      const owner = await createLedgerParty(
+        ctx.db,
+        { name: "Synthetic first owner", kind: "member", notes: null },
+        TEST_ACTOR,
+      );
+      const other = await createLedgerParty(
+        ctx.db,
+        { name: "Synthetic second owner", kind: "member", notes: null },
+        TEST_ACTOR,
+      );
+      const reminder = await seedReminder(
+        "Alter synthetic coat",
+        parseShortcodeFor("ledgerParty", owner.output.id),
+      );
+      const source = await seedEntry(
+        garment.entityId,
+        shelf.entityId,
+        1,
+        {
+          tailoringCount: 1,
+          reminder,
+        },
+        owner.entityId,
+      );
+      if (dateState === "undated") {
+        await getDb(ctx.db)
+          .update(task)
+          .set({ dueDate: null })
+          .where(eq(task.shortcode, reminder.id));
+      }
+      const transfer = () =>
+        setInventoryOwnership(
+          ctx.db,
+          source,
+          {
+            mode: "explicit",
+            ownerId: parseShortcodeFor("ledgerParty", other.output.id),
+          },
+          undefined,
+          TEST_ACTOR,
+        );
+      const hold = /before changing the garment’s owner/;
+      await expect(transfer()).rejects.toThrow(hold);
+      await expect(
+        updateInventoryEntry(
+          ctx.db,
+          source,
+          {
+            ownerLedgerPartyId: other.entityId,
+            amount: { value: 2, unit: "each" },
+          },
+          TEST_ACTOR,
+        ),
+      ).rejects.toThrow(hold);
+      const target = await seedEntry(
+        garment.entityId,
+        shelf.entityId,
+        1,
+        {},
+        other.entityId,
+      );
+      await expect(transfer()).rejects.toThrow(hold);
+      const [remaining] = await getDb(ctx.db)
+        .select()
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.id, source));
+      expect(remaining).toMatchObject({
+        ownerLedgerPartyId: owner.entityId,
+        amountValue: 1,
+        deletedAt: null,
+      });
+      const care = await loadWardrobeCare(ctx.db, [source, target]);
+      expect(care.get(source)?.reminder).toEqual({
+        ...reminder,
+        dueDate: dateState === "undated" ? null : reminder.dueDate,
+      });
+      expect(care.get(target)?.reminder).toBeUndefined();
+
+      await deleteTasks(ctx.db, [reminder.id], TEST_ACTOR);
+      await expect(transfer()).resolves.toEqual([target]);
+    },
+  );
 
   it("keeps marked pieces through a move fold and rejects an ambiguous recount", async () => {
     const garment = await seedProduct("Synthetic shirt");
@@ -204,7 +376,7 @@ describe("wardrobe care stock transactions", () => {
     const removeProduct = () =>
       deleteProducts(ctx.db, [garment.entityId], TEST_ACTOR);
     const message =
-      /Clear the tailoring reminder in Wardrobe or delete “Alter synthetic jacket” in Tasks/;
+      /“Alter synthetic jacket” in Tasks before deleting this record/;
 
     await expect(removeProduct()).rejects.toThrow(message);
     await expect(

@@ -1,9 +1,17 @@
 import { and, sql } from "drizzle-orm";
+import { taxonomyId } from "tooling/test/product-category-fixtures";
 import { withTestDb } from "tooling/test/test-setup";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 
+import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import { readWardrobe } from "~/domains/inventory/server/repo/wardrobe-read";
+import {
+  editWardrobe,
+  undoWardrobe,
+} from "~/domains/inventory/server/repo/wardrobe-write";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
-import { unwrapDb } from "~/server/db/helpers/core";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { unwrapDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { product } from "~/server/db/schema";
 import {
@@ -12,6 +20,7 @@ import {
 } from "~/server/generic/search/repo/search-lexical";
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
+import { drainFixtureDerivedWrites } from "~/server/testing/derived-refresh";
 import {
   createInventoryFixture,
   createLocationFixture,
@@ -328,5 +337,108 @@ describe("search with stopwords in a name", () => {
     expect(Number(stored.rows[0]?.count)).toBeGreaterThanOrEqual(
       records.length,
     );
+  });
+});
+
+describe("apparel colorway search", () => {
+  const ctx = withTestDb();
+
+  it("uses corrected and cleared colors in Product and Inventory search", async () => {
+    const [member, location, item] = await Promise.all([
+      insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic viewer",
+        kind: "member",
+        userId: ctx.actor.userId,
+      }),
+      createLocationFixture(
+        ctx.db,
+        makeLocationInput({ name: "Synthetic closet" }),
+        ctx.actor,
+      ),
+      createProductIdentityFixture(
+        ctx.db,
+        makeProductInput({
+          name: "Synthetic canvas shell",
+          categoryId: taxonomyId("apparel"),
+          color: "Navy",
+          garmentType: "Jacket",
+        }),
+        ctx.actor,
+      ),
+    ]);
+    const entry = await withTransactionDatabase(ctx.db, (db) =>
+      insertInventoryEntry(
+        db,
+        {
+          productId: item.entityId,
+          locationId: location.entityId,
+          placement: "stock",
+          amount: { value: 1, unit: "each" },
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: member.id,
+        },
+        ctx.actor,
+      ),
+    );
+    const refs = [
+      { entityKind: "product", entityId: item.entityId },
+      { entityKind: "inventory", entityId: entry.id },
+    ] as const;
+    const targetIds: string[] = refs.map((ref) => ref.entityId).sort();
+    const refresh = () => drainFixtureDerivedWrites(ctx.db);
+    const hits = async (query: string) =>
+      (await findLexicalSearchCandidates(ctx.db, { query, limit: 20 }))
+        .filter((hit) => targetIds.includes(hit.entityId))
+        .map((hit) => hit.entityId)
+        .sort();
+    const readItem = async () => {
+      const [visible] = (
+        await readWardrobe(ctx.db, ctx.actor, { inventoryId: entry.shortcode })
+      ).items;
+      if (!visible) throw new Error("The synthetic garment disappeared.");
+      return visible;
+    };
+
+    await refresh();
+    expect(await hits("navy")).toEqual(targetIds);
+
+    const corrected = await editWardrobe(ctx.db, ctx.actor, {
+      inventoryId: entry.shortcode,
+      version: (await readItem()).version,
+      requestId: crypto.randomUUID(),
+      change: { kind: "correction", colorFamily: "Black" },
+    });
+    await refresh();
+    expect(await hits("navy")).toEqual([]);
+    expect(await hits("black")).toEqual(targetIds);
+
+    await undoWardrobe(ctx.db, ctx.actor, {
+      undoToken: corrected.undoToken,
+      requestId: crypto.randomUUID(),
+    });
+    await refresh();
+    expect(await hits("navy")).toEqual(targetIds);
+
+    const cleared = await editWardrobe(ctx.db, ctx.actor, {
+      inventoryId: entry.shortcode,
+      version: (await readItem()).version,
+      requestId: crypto.randomUUID(),
+      change: { kind: "correction", clear: ["colorFamily"] },
+    });
+    await refresh();
+    expect(await hits("navy")).toEqual([]);
+    expect(await hits("outerwear")).toEqual(targetIds);
+    expect(await readItem()).toMatchObject({
+      colorway: "Navy",
+      colorFamily: null,
+      secondaryColorFamily: null,
+    });
+
+    await undoWardrobe(ctx.db, ctx.actor, {
+      undoToken: cleared.undoToken,
+      requestId: crypto.randomUUID(),
+    });
+    await refresh();
+    expect(await hits("navy")).toEqual(targetIds);
   });
 });

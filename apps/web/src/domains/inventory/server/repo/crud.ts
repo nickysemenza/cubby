@@ -108,7 +108,10 @@ import {
   inventoryOwnerFilterSql,
   loadStoredInventoryOwnershipTraces,
 } from "./ownership";
-import { applyInventoryOwnershipInTransaction } from "./ownership-mutations";
+import {
+  applyInventoryOwnershipInTransaction,
+  assertWardrobeOwnerUnchanged,
+} from "./ownership-mutations";
 import {
   assertNoWardrobeRemindersForDeletion,
   loadWardrobeCare,
@@ -597,8 +600,10 @@ export const updateInventoryEntry = defineMutationWriter({
     actor: ActorContext,
   ) => {
     const ownershipOnly = isOwnershipOnlyUpdate(data);
+    const writesOwnership =
+      data.ownershipMode !== undefined || data.ownerLedgerPartyId !== undefined;
     const receipt = await withTransaction(db, async (tx) => {
-      if (ownershipOnly) await enterRemovalGate(tx);
+      if (writesOwnership) await enterRemovalGate(tx);
       const txDb = databaseForTransaction(tx);
       // Guard against re-pointing the entry at a soft-deleted product/location.
       await assertLiveTargets(tx, {
@@ -670,16 +675,24 @@ export const updateInventoryEntry = defineMutationWriter({
         data.productId !== undefined && data.productId !== before.productId;
       const changesPlacement =
         data.placement !== undefined && data.placement !== before.placement;
-      const care =
-        data.amount !== undefined || changesProduct || changesPlacement
-          ? (await loadWardrobeCare(tx, [id])).get(id)
-          : undefined;
-      if (care?.reminder && (changesProduct || changesPlacement)) {
-        throw createAppError(
-          "CONSTRAINT_VIOLATION",
-          "Clear the tailoring reminder before changing the product or stock placement.",
+      if (changesProduct || changesPlacement) {
+        await assertNoWardrobeRemindersForDeletion(
+          tx,
+          { kind: "inventory", ids: [id] },
+          "changing the product or stock placement",
         );
       }
+      if (
+        writesOwnership &&
+        (rawOwnership.ownershipMode !== before.ownershipMode ||
+          rawOwnership.ownerLedgerPartyId !== before.ownerLedgerPartyId)
+      ) {
+        await assertWardrobeOwnerUnchanged(tx, before, rawOwnership);
+      }
+      const care =
+        data.amount === undefined
+          ? undefined
+          : (await loadWardrobeCare(tx, [id])).get(id);
       const nextCare =
         data.amount === undefined
           ? care
@@ -703,10 +716,7 @@ export const updateInventoryEntry = defineMutationWriter({
         sourcePurchaseId: data.sourcePurchaseId,
         // Either ownership field writes both, so an owner picked alongside other
         // edits still implies explicit (and a cleared one, inherit).
-        ...(data.ownershipMode !== undefined ||
-        data.ownerLedgerPartyId !== undefined
-          ? rawOwnership
-          : {}),
+        ...(writesOwnership ? rawOwnership : {}),
       });
 
       const updated = await updateLiveAndReturn(

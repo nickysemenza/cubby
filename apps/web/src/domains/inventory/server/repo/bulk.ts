@@ -52,6 +52,7 @@ import {
 } from "./helpers";
 import { assertIndividualOwner } from "./ownership";
 import {
+  assertNoUndatedWardrobeReminders,
   assertWardrobeReminderRetained,
   loadWardrobeCare,
   mergeWardrobeCare,
@@ -59,6 +60,7 @@ import {
   splitWardrobeCare,
   wardrobeCareAfterRecount,
 } from "./wardrobe-care";
+import { lockWardrobeReminders } from "./wardrobe-write-state";
 
 type InventoryRow = typeof inventoryEntry.$inferSelect;
 
@@ -438,6 +440,7 @@ type PlannedRow = {
 type InventoryMovePlan = {
   plannedBySlot: Map<string, PlannedRow>;
   slotByEntryId: Map<InventoryId, string>;
+  splitOrFoldIds: Set<InventoryId>;
 };
 
 const buildInventoryMovePlan = (
@@ -468,6 +471,7 @@ const buildInventoryMovePlan = (
     slotByEntryId: new Map(
       sourceEntries.map((entry) => [entry.id, inventorySlotKey(entry)]),
     ),
+    splitOrFoldIds: new Set(),
   };
 };
 
@@ -521,6 +525,10 @@ const applyInventoryMoveItem = (
   const target = plan.plannedBySlot.get(targetSlot);
   const movingUnit = item.quantity?.unit ?? source.unit;
   assertMoveUnitsMatch(movingUnit, source, target);
+  if (target || moveQuantity < source.value) {
+    if (source.id) plan.splitOrFoldIds.add(source.id);
+    if (target?.id) plan.splitOrFoldIds.add(target.id);
+  }
   const amount = { value: source.value, unit: source.unit };
   const { remaining: remainingCare, moved } = splitWardrobeCare(
     source.care,
@@ -767,10 +775,9 @@ export const moveInventoryEntries = async (
       const destinationEntries = locked.filter((entry) =>
         targetLocationIds.includes(entry.locationId),
       );
-      const care = await loadWardrobeCare(
-        tx,
-        locked.map((entry) => entry.id),
-      );
+      const lockedIds = locked.map((entry) => entry.id);
+      await lockWardrobeReminders(tx, lockedIds);
+      const care = await loadWardrobeCare(tx, lockedIds);
       const plan = buildInventoryMovePlan(
         sourceEntries,
         destinationEntries,
@@ -784,6 +791,7 @@ export const moveInventoryEntries = async (
         const targetSlot = applyInventoryMoveItem(plan, item);
         if (!resultSlots.includes(targetSlot)) resultSlots.push(targetSlot);
       }
+      await assertNoUndatedWardrobeReminders(tx, [...plan.splitOrFoldIds]);
 
       // Persist only after the complete in-memory plan is valid. Consumed rows
       // are deleted first to free unique slots, then the remaining DAG writes.
@@ -878,10 +886,9 @@ export const reconcileLocationSession = async (
         )
         .orderBy(asc(inventoryEntry.id))
         .for("update");
-      const sourceCare = await loadWardrobeCare(
-        tx,
-        existing.map((entry) => entry.id),
-      );
+      const existingIds = existing.map((entry) => entry.id);
+      await lockWardrobeReminders(tx, existingIds);
+      const sourceCare = await loadWardrobeCare(tx, existingIds);
       const latestRows = await tx
         .select({ latest: max(inventoryEntry.updatedAt) })
         .from(inventoryEntry)
@@ -957,10 +964,9 @@ export const reconcileLocationSession = async (
               .orderBy(asc(inventoryEntry.id))
               .for("update")
           : [];
-      const targetCare = await loadWardrobeCare(
-        tx,
-        targetRows.map((entry) => entry.id),
-      );
+      const targetIds = targetRows.map((entry) => entry.id);
+      await lockWardrobeReminders(tx, targetIds);
+      const targetCare = await loadWardrobeCare(tx, targetIds);
       // Keyed by placement too, or a relocate folds a stock row into a fixture
       // of the same product at the destination and hard-deletes the source —
       // silent data loss with no error.
@@ -1058,6 +1064,10 @@ export const reconcileLocationSession = async (
                   `Cannot relocate ${sourceAmount.unit} into ${targetAmount.unit}; reconcile the units first.`,
                 );
               }
+              await assertNoUndatedWardrobeReminders(tx, [
+                before.id,
+                target.id,
+              ]);
               const mergedCare = mergeWardrobeCare(
                 targetCare.get(target.id),
                 targetAmount,

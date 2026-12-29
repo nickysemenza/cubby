@@ -1,6 +1,7 @@
 import {
   garmentColorFamily,
   garmentSearchTerms,
+  garmentTermForms,
   garmentType,
   nearbyGarmentColors,
 } from "@cubby/schemas/garment";
@@ -9,7 +10,6 @@ import type {
   WardrobeItem,
   WardrobeOut,
 } from "@cubby/schemas/wardrobe";
-import pluralize from "pluralize";
 
 const UNKNOWN = "@unknown";
 const ALL = "@all";
@@ -209,9 +209,7 @@ const categoryKey = (text: string) =>
 
 const categoryTypes = garmentType.options.map((type) => ({
   type,
-  keys: [type, pluralize.singular(type), pluralize.plural(type)].map(
-    categoryKey,
-  ),
+  keys: garmentTermForms(type).map(categoryKey),
 }));
 
 export function legacyWardrobeColor(colorway: string | null) {
@@ -245,7 +243,13 @@ function descriptorPattern(terms: readonly string[]) {
 }
 
 const colorDescriptors = descriptorPattern(garmentColorFamily.options);
-const typeTerms = garmentType.options.flatMap(garmentSearchTerms);
+const termsByType = new Map(
+  garmentType.options.map((type) => [
+    type,
+    garmentSearchTerms(type).flatMap(garmentTermForms),
+  ]),
+);
+const typeTerms = [...termsByType.values()].flat();
 const typeDescriptors = descriptorPattern(typeTerms);
 const typesWithInitials = typeTerms.flatMap((value) => {
   const [first, ...rest] = normalizedWords(value);
@@ -291,7 +295,8 @@ type SearchableItem = Pick<
 > & { categoryNames: string[] };
 
 export type WardrobeDescriptorDecisions = {
-  color: boolean;
+  primaryColor: boolean;
+  secondaryColor: boolean;
   type: boolean;
 };
 
@@ -304,16 +309,20 @@ export function wardrobeTextFilter(text: string | undefined) {
   ) => {
     if (query.length === 0) return true;
 
-    const hasColorDecision =
+    const hasPrimaryColorDecision =
       (row.colorFamily !== null && !fallback?.colorFamily) ||
-      row.secondaryColorFamily !== null ||
-      decisions?.color;
+      decisions?.primaryColor;
     const hasTypeDecision =
       (row.type !== null && !fallback?.type) || decisions?.type;
     // Catalog title, taxonomy and retailer colorway can predate a correction.
     // Keep their useful text and let current structured fields supply descriptors.
     let title = normalize(row.title);
-    if (hasColorDecision) title = title.replace(colorDescriptors, " ");
+    if (
+      hasPrimaryColorDecision ||
+      row.secondaryColorFamily !== null ||
+      decisions?.secondaryColor
+    )
+      title = title.replace(colorDescriptors, " ");
     if (hasTypeDecision) title = title.replace(typeDescriptors, " ");
     const makers = makerKeys(row.maker?.name);
     const indexed = [
@@ -323,8 +332,8 @@ export function wardrobeTextFilter(text: string | undefined) {
         row.size,
         row.colorFamily,
         row.secondaryColorFamily,
-        hasColorDecision ? null : row.colorway,
-        ...garmentSearchTerms(row.type),
+        hasPrimaryColorDecision ? null : row.colorway,
+        ...(row.type ? (termsByType.get(row.type) ?? []) : []),
         ...(hasTypeDecision ? [] : row.categoryNames),
       ]),
       ...makers,

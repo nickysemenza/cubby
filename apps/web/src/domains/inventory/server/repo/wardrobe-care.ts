@@ -5,7 +5,7 @@ import {
   type ProductId,
 } from "@cubby/schemas/identifiers";
 import type { EditWardrobeInput, WardrobeCare } from "@cubby/schemas/wardrobe";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { unwrapDb } from "~/server/db/helpers/core";
@@ -33,6 +33,11 @@ type CareChange = Extract<
 
 const careError = (message: string) =>
   createAppError("CONSTRAINT_VIOLATION", message);
+
+const undatedReminderError = () =>
+  careError(
+    "Review the undated tailoring reminder in Tasks before making this change.",
+  );
 
 export async function loadWardrobeCare(
   db: CareDb,
@@ -64,7 +69,7 @@ export async function loadWardrobeCare(
         bothCount: row.both,
         fitNotes: row.fitNotes,
         reminder:
-          row.reminderShortcode !== null && row.dueDate !== null
+          row.reminderShortcode !== null
             ? {
                 id: parseShortcodeFor("task", row.reminderShortcode),
                 dueDate: row.dueDate,
@@ -75,11 +80,38 @@ export async function loadWardrobeCare(
   );
 }
 
+async function lockLiveWardrobeReminderLinks(db: CareDb, ids: InventoryId[]) {
+  if (!ids.length) return [];
+  return unwrapDb(db)
+    .select({ shortcode: task.shortcode, dueDate: task.dueDate })
+    .from(inventoryWardrobeCare)
+    .innerJoin(task, eq(task.id, inventoryWardrobeCare.reminderTaskId))
+    .where(
+      and(
+        inArray(inventoryWardrobeCare.inventoryEntryId, ids),
+        notDeleted(task),
+      ),
+    )
+    .orderBy(asc(task.id))
+    .for("update", { of: task });
+}
+
+/** Reconcile undated reminders in Tasks before moving their care links. */
+export async function assertNoUndatedWardrobeReminders(
+  tx: DrizzleTransaction,
+  ids: InventoryId[],
+): Promise<void> {
+  const links = await lockLiveWardrobeReminderLinks(tx, ids);
+  if (links.some(({ dueDate }) => dueDate === null))
+    throw undatedReminderError();
+}
+
 export async function assertNoWardrobeRemindersForDeletion(
   tx: DrizzleTransaction,
   selection:
     | { kind: "inventory"; ids: InventoryId[] }
     | { kind: "product"; ids: ProductId[] },
+  action = "deleting this record",
 ): Promise<void> {
   if (selection.ids.length === 0) return;
   const matches =
@@ -89,7 +121,7 @@ export async function assertNoWardrobeRemindersForDeletion(
   // Archive rows can still refer to a live Task. Keep that link discoverable
   // until the member clears the reminder.
   const [reminder] = await tx
-    .select({ name: task.name })
+    .select({ name: task.name, dueDate: task.dueDate })
     .from(inventoryWardrobeCare)
     .innerJoin(
       inventoryEntry,
@@ -101,7 +133,9 @@ export async function assertNoWardrobeRemindersForDeletion(
     .limit(1);
   if (reminder) {
     throw careError(
-      `Clear the tailoring reminder in Wardrobe or delete “${reminder.name}” in Tasks before deleting this record.`,
+      reminder.dueDate === null
+        ? `Review the undated tailoring reminder “${reminder.name}” in Tasks before ${action}.`
+        : `Clear the tailoring reminder in Wardrobe or delete “${reminder.name}” in Tasks before ${action}.`,
     );
   }
 }
@@ -118,6 +152,15 @@ export async function saveWardrobeCare(
   id: InventoryId,
   care: WardrobeCare,
 ): Promise<void> {
+  const [linked] = await lockLiveWardrobeReminderLinks(db, [id]);
+  const undated = linked?.dueDate === null ? linked : undefined;
+  if (
+    undated &&
+    (care.reminder?.id !== undated.shortcode || care.tailoringCount === 0)
+  ) {
+    throw undatedReminderError();
+  }
+
   if (
     !care.tailoringCount &&
     !care.discardCount &&
@@ -138,7 +181,9 @@ export async function saveWardrobeCare(
       .where(
         and(
           eq(task.shortcode, care.reminder.id),
-          eq(task.dueDate, care.reminder.dueDate),
+          care.reminder.dueDate === null
+            ? isNull(task.dueDate)
+            : eq(task.dueDate, care.reminder.dueDate),
           notDeleted(task),
         ),
       );
@@ -324,6 +369,11 @@ export function mergeWardrobeCare(
   incoming: WardrobeCare | undefined,
   incomingAmount: Amount,
 ): WardrobeCare | undefined {
+  if (
+    target?.reminder?.dueDate === null ||
+    incoming?.reminder?.dueDate === null
+  )
+    throw undatedReminderError();
   if (!target && !incoming) return undefined;
   assertWholeEach(targetAmount.value, targetAmount.unit);
   assertWholeEach(incomingAmount.value, incomingAmount.unit);
@@ -383,6 +433,7 @@ export function assertWardrobeReminderRetained(
   after?: WardrobeCare,
 ): void {
   if (before?.reminder && !after?.reminder) {
+    if (before.reminder.dueDate === null) throw undatedReminderError();
     throw careError(
       "Clear the tailoring reminder in Wardrobe before removing these pieces.",
     );

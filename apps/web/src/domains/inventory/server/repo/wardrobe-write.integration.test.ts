@@ -10,6 +10,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { deleteTasks, updateTask } from "~/domains/task/server/repo/crud";
 import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
@@ -23,6 +24,7 @@ import {
   task,
   user,
 } from "~/server/db/schema";
+import { wardrobeWriteReceipt } from "~/server/db/tables/wardrobe-write";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
   createLocationFixture,
@@ -31,8 +33,9 @@ import {
 
 import { insertInventoryEntry } from "./crud";
 import { loadWardrobeCare } from "./wardrobe-care";
+import { wardrobeUndoPlan } from "./wardrobe-undo-plan";
 import { editWardrobe, undoWardrobe } from "./wardrobe-write";
-import { loadWardrobeVersions } from "./wardrobe-write-state";
+import { loadWardrobeVersions, wardrobeRevision } from "./wardrobe-write-state";
 
 describe("Wardrobe writes", () => {
   const ctx = withTestDb();
@@ -210,7 +213,7 @@ describe("Wardrobe writes", () => {
     ).rejects.toThrow("Wardrobe changed");
   });
 
-  it("retries a full discard once and restores the original stock and tailoring task", async () => {
+  async function stockWithReminder() {
     const item = await stock(1);
     await editWardrobe(
       ctx.db,
@@ -229,6 +232,27 @@ describe("Wardrobe writes", () => {
     );
     const readCare = async () =>
       (await loadWardrobeCare(ctx.db, [item.id])).get(item.id);
+    const reminder = (await readCare())?.reminder;
+    if (!reminder) throw new Error("No synthetic tailoring reminder.");
+    return { item, reminder, readCare };
+  }
+
+  const clearMarkers = {
+    kind: "actions",
+    tailoringCount: 0,
+    discardCount: 1,
+    bothCount: 0,
+  } as const;
+  const discardItem = {
+    kind: "discard",
+    quantity: 1,
+    confirmed: true,
+  } as const;
+  const clearReminder = { kind: "reminder", dueDate: null } as const;
+  const reschedule = { kind: "reminder", dueDate: "2030-01-03" } as const;
+
+  it("retries a full discard once and restores the original stock and tailoring task", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
     const before = await readCare();
     expect(before?.reminder?.dueDate).toBe("2030-01-02");
     const countExits = () =>
@@ -286,7 +310,7 @@ describe("Wardrobe writes", () => {
         await getDb(ctx.db)
           .select()
           .from(task)
-          .where(eq(task.shortcode, before!.reminder!.id))
+          .where(eq(task.shortcode, reminder.id))
       )[0];
     expect((await readTask())?.deletedAt).toBeInstanceOf(Date);
     const undoRequest = {
@@ -301,6 +325,202 @@ describe("Wardrobe writes", () => {
     ).toBe(item.id);
     expect(await readCare()).toEqual(before);
     expect((await readTask())?.deletedAt).toBeNull();
+  });
+
+  it("holds marker removal after the reminder has been completed in Tasks", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    await updateTask(ctx.db, reminder.id, { status: "done" }, ctx.actor);
+    await expect(
+      editWardrobe(ctx.db, ctx.actor, await request(item, clearMarkers)),
+    ).rejects.toThrow("tailoring reminder changed in Tasks");
+    expect(await readCare()).toMatchObject({ tailoringCount: 1, reminder });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(task)
+        .where(eq(task.shortcode, reminder.id)),
+    ).toMatchObject([{ status: "done", deletedAt: null }]);
+  });
+
+  it("holds discard after the reminder is assigned to another member", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    const otherUser = testUserId("synthetic-reminder-other");
+    await getDb(ctx.db).insert(user).values({
+      id: otherUser,
+      name: "Synthetic Other Assignee",
+      email: "reminder-other@example.test",
+    });
+    const assignee = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic Other Assignee",
+      kind: "member",
+      userId: otherUser,
+    });
+    await updateTask(
+      ctx.db,
+      reminder.id,
+      { assigneeId: parseShortcodeFor("ledgerParty", assignee.shortcode) },
+      ctx.actor,
+    );
+    await expect(
+      editWardrobe(ctx.db, ctx.actor, await request(item, discardItem)),
+    ).rejects.toThrow("tailoring reminder changed in Tasks");
+    expect(await readCare()).toMatchObject({ tailoringCount: 1, reminder });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(task)
+        .where(eq(task.shortcode, reminder.id)),
+    ).toMatchObject([{ assigneeId: assignee.id, deletedAt: null }]);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(eq(expense.productId, item.variant.id)),
+    ).toEqual([]);
+  });
+
+  it("holds a clear or reschedule after a date-only edit in Tasks and a Wardrobe refresh", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    await updateTask(
+      ctx.db,
+      reminder.id,
+      { due: { start: "2030-01-10", end: null } },
+      ctx.actor,
+    );
+    for (const change of [clearReminder, reschedule]) {
+      await expect(
+        editWardrobe(ctx.db, ctx.actor, await request(item, change)),
+      ).rejects.toThrow("tailoring reminder changed in Tasks");
+    }
+    expect((await readCare())?.reminder).toEqual({
+      id: reminder.id,
+      dueDate: "2030-01-10",
+    });
+  });
+
+  it("holds reminder removal after the task is added to a project", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    const project = await insertFieldsFixture(ctx.db, "project", {
+      name: "Synthetic tailoring project",
+    });
+    await updateTask(
+      ctx.db,
+      reminder.id,
+      { projectId: parseShortcodeFor("project", project.shortcode) },
+      ctx.actor,
+    );
+    await expect(
+      editWardrobe(ctx.db, ctx.actor, await request(item, clearReminder)),
+    ).rejects.toThrow("tailoring reminder changed in Tasks");
+    expect((await readCare())?.reminder).toEqual(reminder);
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(task)
+        .where(eq(task.shortcode, reminder.id)),
+    ).toMatchObject([{ projectId: project.id, deletedAt: null }]);
+  });
+
+  it("can clear a simple reminder after a Wardrobe reschedule and undo", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    const saved = await editWardrobe(
+      ctx.db,
+      ctx.actor,
+      await request(item, reschedule),
+    );
+    await undoWardrobe(ctx.db, ctx.actor, {
+      undoToken: saved.undoToken,
+      requestId: crypto.randomUUID(),
+    });
+    expect((await readCare())?.reminder).toEqual(reminder);
+    await editWardrobe(ctx.db, ctx.actor, await request(item, clearReminder));
+    expect((await readCare())?.reminder).toBeNull();
+  });
+
+  it("preserves an undated reminder through care saves and undo and holds changes to the link", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    await updateTask(ctx.db, reminder.id, { due: null }, ctx.actor);
+    const undated = { id: reminder.id, dueDate: null };
+    expect((await readCare())?.reminder).toEqual(undated);
+    const saved = await editWardrobe(
+      ctx.db,
+      ctx.actor,
+      await request(item, { kind: "fitNotes", notes: "Synthetic sleeve fit" }),
+    );
+    expect(await readCare()).toMatchObject({
+      fitNotes: "Synthetic sleeve fit",
+      reminder: undated,
+    });
+    await undoWardrobe(ctx.db, ctx.actor, {
+      undoToken: saved.undoToken,
+      requestId: crypto.randomUUID(),
+    });
+    expect(await readCare()).toMatchObject({
+      fitNotes: null,
+      reminder: undated,
+    });
+    for (const change of [
+      clearMarkers,
+      discardItem,
+      clearReminder,
+      reschedule,
+    ]) {
+      await expect(
+        editWardrobe(ctx.db, ctx.actor, await request(item, change)),
+      ).rejects.toThrow("Review the undated tailoring reminder in Tasks");
+    }
+    expect((await readCare())?.reminder).toEqual(undated);
+  });
+
+  it("holds undo for a legacy removed reminder whose parent is deleted", async () => {
+    const { item, reminder, readCare } = await stockWithReminder();
+    const cleared = await editWardrobe(
+      ctx.db,
+      ctx.actor,
+      await request(item, clearReminder),
+    );
+    const parent = await insertFieldsFixture(ctx.db, "task", {
+      name: "Synthetic parent task",
+      status: "not_started",
+      trade: "crafts",
+    });
+    const client = getDb(ctx.db);
+    // Model a receipt written before Wardrobe checked outgoing task references.
+    const [tombstone] = await client
+      .update(task)
+      .set({ parentTaskId: parent.id })
+      .where(eq(task.shortcode, reminder.id))
+      .returning({ revision: wardrobeRevision(task) });
+    const receiptKey = and(
+      eq(wardrobeWriteReceipt.userId, ctx.actor.userId),
+      eq(wardrobeWriteReceipt.requestId, cleared.undoToken),
+    );
+    const [receipt] = await client
+      .select()
+      .from(wardrobeWriteReceipt)
+      .where(receiptKey);
+    const plan = wardrobeUndoPlan.parse(receipt?.inverse);
+    if (!plan.reminder || !tombstone)
+      throw new Error("No synthetic reminder receipt.");
+    plan.reminder.revision = tombstone.revision;
+    await client
+      .update(wardrobeWriteReceipt)
+      .set({ inverse: plan })
+      .where(receiptKey);
+    await deleteTasks(
+      ctx.db,
+      [parseShortcodeFor("task", parent.shortcode)],
+      ctx.actor,
+    );
+
+    await expect(
+      undoWardrobe(ctx.db, ctx.actor, {
+        undoToken: cleared.undoToken,
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toThrow("tailoring reminder changed in Tasks");
+    expect(await resolveLiveShortcode(ctx.db, reminder.id, "task")).toBeNull();
+    expect((await readCare())?.reminder).toBeNull();
   });
 
   it("splits an evidence-free stock slot and restores its original quantity on undo", async () => {

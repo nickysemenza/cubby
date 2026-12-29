@@ -125,7 +125,9 @@ export async function fieldQuestionInput(
     const keys = new Set([
       ...field.basis,
       field.key,
-      ...(field.key === "colorFamily" ? ["secondaryColorFamily"] : []),
+      ...(field.key === "garmentType"
+        ? []
+        : ["garmentType", "color", "colorFamily", "secondaryColorFamily"]),
     ]);
     return {
       entity: plan.entity,
@@ -247,7 +249,12 @@ export async function fieldPredictionHash(
             ),
     };
   } else {
-    basis = { ...input, models: fieldPredictionModels };
+    basis = {
+      ...input,
+      models: fieldPredictionModels,
+      // Older garment answers could rely on conflicting garment types.
+      ...(input.garmentPhotos && { garmentEvidenceRevision: 2 }),
+    };
   }
   if (bestGuess && catalog !== "withIcons") {
     basis = { ...basis, bestGuess: true };

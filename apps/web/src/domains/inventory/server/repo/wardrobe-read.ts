@@ -161,15 +161,14 @@ async function readDescriptorDecisions(db: Database, productIds: ProductId[]) {
   for (const assignment of await loadWardrobeAssignments(db, productIds)) {
     if (assignment.kind !== "none" && assignment.kind !== "set") continue;
     const current = decisions.get(assignment.subject) ?? {
-      color: false,
+      primaryColor: false,
+      secondaryColor: false,
       type: false,
     };
     if (assignment.slot === "garmentType") current.type = true;
-    if (
-      assignment.slot === "colorFamily" ||
-      assignment.slot === "secondaryColorFamily"
-    )
-      current.color = true;
+    if (assignment.slot === "colorFamily") current.primaryColor = true;
+    if (assignment.slot === "secondaryColorFamily")
+      current.secondaryColor = true;
     decisions.set(assignment.subject, current);
   }
   return decisions;
@@ -204,9 +203,7 @@ async function readWardrobeSnapshot(
   const decisions = await readDescriptorDecisions(db, [
     ...new Set(
       scoped.flatMap(({ row }) =>
-        row.type === null || (row.color === null && row.secondaryColor === null)
-          ? [row.productId]
-          : [],
+        row.type === null || row.color === null ? [row.productId] : [],
       ),
     ),
   ]);
@@ -215,7 +212,7 @@ async function readWardrobeSnapshot(
     const held = decisions.get(recordScopeKey("product", row.productId));
     const fallback = {
       colorFamily:
-        row.color === null && row.secondaryColor === null && !held?.color
+        row.color === null && !held?.primaryColor
           ? legacyWardrobeColor(row.colorway)
           : undefined,
       type:
@@ -251,8 +248,9 @@ async function readWardrobeSnapshot(
       size: row.size,
       colorway: row.colorway,
       colorFamily,
-      secondaryColorFamily:
-        garmentColorFamily.safeParse(row.secondaryColor).data ?? null,
+      secondaryColorFamily: colorFamily
+        ? (garmentColorFamily.safeParse(row.secondaryColor).data ?? null)
+        : null,
       colorSwatchHex: agreeingGarmentSwatch(colorFamily, row.swatch),
       location: {
         id: parseShortcodeFor("location", row.locationCode),

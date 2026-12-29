@@ -2,14 +2,16 @@ import { entitySchema } from "@cubby/schemas/entity";
 import { GTIN_KIND, GTIN_SOURCE } from "@cubby/schemas/external-id";
 import { garmentSearchTerms } from "@cubby/schemas/garment";
 import { parseEntityId } from "@cubby/schemas/identifiers";
-import { sql, and, inArray } from "drizzle-orm";
+import { sql, and, inArray, type SQLWrapper } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
+import { categoryFeatureSql } from "~/domains/product-category/server/repo/category-feature";
 import {
   loadStoredNutritionProducts,
   productNutritionFact,
 } from "~/domains/product/server/repo/nutrition-facts";
 import { loadProductPlacementFacts } from "~/domains/product/server/repo/quantity-ledger";
+import { recordScopeKey } from "~/server/ai/fields/repo/provenance-keys";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { productBrandNameSql } from "~/server/db/computed/product-brand-sql";
 import { categorySummarySql } from "~/server/db/computed/product-category-sql";
@@ -29,6 +31,40 @@ import type {
 import { liveAliasSql } from "~/server/lib/live-row";
 import { wasm, wasmServerFormat } from "~/server/wasm";
 
+// The retailer colorway is a fallback for the primary apparel color.
+// Probe the latest assignment by slot so a release restores the fallback.
+function searchableColorwaySql(row: {
+  id: SQLWrapper;
+  categoryId: SQLWrapper;
+  color: SQLWrapper;
+  colorFamily: SQLWrapper;
+}) {
+  const subjectPrefix = recordScopeKey("product", "");
+  return sql<string | null>`CASE
+    WHEN ${row.color} IS NOT NULL AND ${categoryFeatureSql(sql`${row.categoryId}`, "apparel")}
+    THEN CASE
+      WHEN ${row.colorFamily} IS NOT NULL THEN NULL
+      WHEN (
+        SELECT d.kind FROM "Decision" d
+        WHERE d.subject = ${subjectPrefix} || ${row.id}::text
+          AND d.channel = ${"assignment"} AND d.slot = ${"colorFamily"}
+        ORDER BY d.at DESC, d.id DESC
+        LIMIT 1
+      ) IN (${"set"}, ${"none"}) THEN NULL
+      ELSE ${row.color}
+    END
+    ELSE ${row.color}
+  END`;
+}
+
+// Embedding text also supplies the lexical document body.
+export function productSearchBodyColorSql(row: typeof product) {
+  return sql<string | null>`COALESCE(
+    ${searchableColorwaySql(row)},
+    NULLIF(concat_ws(', ', ${row.colorFamily}, ${row.secondaryColorFamily}), '')
+  )`;
+}
+
 async function loadEmbeddingText(
   db: Database | DrizzleTransaction,
   options: EmbeddingLoadOptions = {},
@@ -40,7 +76,7 @@ async function loadEmbeddingText(
       model: product.model,
       size: product.size,
       sizeSystem: product.sizeSystem,
-      color: product.color,
+      color: productSearchBodyColorSql(product),
       fit: product.fit,
       materialComposition: product.materialComposition,
       careInstructions: product.careInstructions,
@@ -81,7 +117,7 @@ const GARMENT_TYPE_PREFIX = "__cubby_garment_type__:";
 
 export const productSearchKeywordsSql = sql`ARRAY[
   ${MAKER_PREFIX} || ${productBrandNameSql(sql`p."brandId"`)},
-  p."color", p."colorFamily", p."secondaryColorFamily",
+  ${searchableColorwaySql(alias(product, "p"))}, p."colorFamily", p."secondaryColorFamily",
   ${GARMENT_TYPE_PREFIX} || p."garmentType"::text
 ]::text[]`;
 

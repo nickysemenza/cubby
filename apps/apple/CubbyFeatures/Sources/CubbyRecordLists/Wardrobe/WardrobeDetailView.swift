@@ -146,9 +146,12 @@
                         Divider()
                         editRow(
                             "Tailoring reminder",
-                            value: item.care.reminder.map { ValueFormat.plainDate($0.dueDate.rawValue) },
+                            value: item.care.reminder.map { reminder in
+                                reminder.dueDate.map { ValueFormat.plainDate($0.rawValue) } ?? "No due date"
+                            },
                             section: .reminder
                         )
+                        .disabled(item.care.reminder != nil && item.care.reminder?.dueDate == nil)
                         if let reminder = item.care.reminder {
                             Button("Open reminder") {
                                 openedRecord = RecordSelection(key: .task, id: reminder.id)

@@ -182,7 +182,10 @@ struct RecordPageContent: View {
     }
 
     private func excludedFactKeys(for sectionID: String) -> Set<String> {
-        usesCompactTaskChecklist && sectionID == "about" ? ["due", "assigneeId"] : []
+        if usesCompactTaskChecklist && sectionID == "about" { return ["due", "assigneeId"] }
+        guard usesCompactInventory else { return [] }
+        let overviewKeys = compactInventoryOverviewFields.visibleFields.map(\.key)
+        return Set(overviewKeys).subtracting(missingChecks(for: sectionID).keys)
     }
 
     private func load(_ output: String) -> DetailPagePlanner.ReadLoad? {
@@ -508,7 +511,9 @@ struct RecordPageContent: View {
                     row: row,
                     hidesStateReason: suppressesHeaderStateReason,
                     requestedID: requestedID,
-                    onAddPhoto: onAddPhoto
+                    onAddPhoto: onAddPhoto,
+                    title: usesCompactInventory ? row.raw.pathText("product.name") : nil,
+                    showsHeaderCaption: !usesCompactInventory
                 ) { EmptyView() }
             }
             if descriptor.key == .run {
@@ -648,14 +653,38 @@ struct RecordPageContent: View {
 
     // MARK: Phone Facts (figures -> first 4 facts -> All details fold)
 
+    private var compactInventoryOverviewFields: FieldsSectionView {
+        var keys = ["amount"]
+        if let location = descriptor.field("locationId"),
+            let reference = EntityFieldValue.reference(in: row.raw, field: location),
+            !RecordBreadcrumb(row: row).links.contains(where: {
+                $0.entity == reference.entity && $0.id == reference.id
+            })
+        {
+            keys.append("locationId")
+        }
+        if let owner = descriptor.field("ownerLedgerPartyId") {
+            let envelope = FieldEnvelope.of(row.raw, field: owner)
+            let isExplicitHousehold = envelope?.decision?.outcome == .empty(.explicitNone)
+            if EntityFieldValue.reference(in: row.raw, field: owner) != nil || isExplicitHousehold {
+                keys.append(owner.key)
+            }
+        }
+        return FieldsSectionView(
+            descriptor: descriptor,
+            row: row,
+            keys: keys,
+            exactKeys: true,
+            showsUnrecordedSummary: false)
+    }
+
+    @ViewBuilder
     private var compactInventoryOverview: some View {
-        SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
-            FieldsSectionView(
-                descriptor: descriptor,
-                row: row,
-                keys: ["locationId", "amount"],
-                exactKeys: true,
-                showsUnrecordedSummary: false)
+        let fields = compactInventoryOverviewFields
+        if fields.hasVisibleRows {
+            SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
+                fields
+            }
         }
     }
 
@@ -704,14 +733,21 @@ struct RecordPageContent: View {
 
     @ViewBuilder
     private func figuresCards(plan: DetailPagePlanner.Plan) -> some View {
+        let showsInventoryAmount =
+            usesCompactInventory
+            && compactInventoryOverviewFields.visibleFields.contains { $0.key == "amount" }
         ForEach(plan.side) { figSection in
             if case .figures(let items) = figSection.body {
+                let figures =
+                    showsInventoryAmount
+                    ? items.filter { $0.outputKey != "field:amount" || $0.jump != nil }
+                    : items
                 RecordPageFiguresView(
                     descriptor: descriptor,
                     row: row,
                     title: figSection.title,
                     retry: figSection.retry,
-                    figures: items,
+                    figures: figures,
                     loads: loads,
                     loadOf: load,
                     relationSections: relationSections,

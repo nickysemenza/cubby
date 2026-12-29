@@ -288,8 +288,16 @@ export async function undoWardrobe(
       );
     if (plan.exit)
       await restoreWardrobeExit(transactionDb, tx, actor, entry, plan.exit);
-    if (plan.reminder)
-      await undoWardrobeReminder(transactionDb, tx, actor, id, plan.reminder);
+    const reminderRevision = plan.reminder
+      ? await undoWardrobeReminder(
+          transactionDb,
+          tx,
+          actor,
+          member.id,
+          id,
+          plan.reminder,
+        )
+      : null;
     if (!plan.correction) {
       await saveWardrobeCare(transactionDb, id, plan.care ?? emptyWardrobeCare);
       await touchUpdatedAt(tx, inventoryEntry, [id]);
@@ -313,7 +321,7 @@ export async function undoWardrobe(
       userId: actor.userId,
       requestId: input.requestId,
       fingerprint,
-      result,
+      result: reminderRevision ? { ...result, reminderRevision } : result,
     });
     await recordChange(tx, {
       kind: "source",

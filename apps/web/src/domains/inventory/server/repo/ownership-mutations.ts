@@ -42,11 +42,36 @@ import {
   loadEffectiveInventoryOwnership,
 } from "./ownership";
 import {
+  assertNoUndatedWardrobeReminders,
+  assertNoWardrobeRemindersForDeletion,
   loadWardrobeCare,
   mergeWardrobeCare,
   saveWardrobeCare,
   splitWardrobeCare,
 } from "./wardrobe-care";
+
+type InventoryOwnershipRow = InventoryRawOwnership &
+  Pick<typeof inventoryEntry.$inferSelect, "id" | "productId">;
+
+export async function assertWardrobeOwnerUnchanged(
+  tx: DrizzleTransaction,
+  before: InventoryOwnershipRow,
+  ownership: InventoryRawOwnership,
+): Promise<void> {
+  const previous = (await loadEffectiveInventoryOwnership(tx, [before])).get(
+    before.id,
+  );
+  const next = (
+    await loadEffectiveInventoryOwnership(tx, [{ ...before, ...ownership }])
+  ).get(before.id);
+  if (previous?.effectiveOwner?.id !== next?.effectiveOwner?.id) {
+    await assertNoWardrobeRemindersForDeletion(
+      tx,
+      { kind: "inventory", ids: [before.id] },
+      "changing the garment’s owner",
+    );
+  }
+}
 
 const withOwnershipConfirmation = async <Result>(
   db: Database,
@@ -146,6 +171,14 @@ export const applyInventoryOwnershipInTransaction = async (
       "RUN_CONTROL_REFUSED",
       "Confirming ownership must leave the leased inventory entry intact.",
     );
+  const fullTransfer = transferValue === sourceAmount.value;
+  if (fullTransfer) await assertWardrobeOwnerUnchanged(tx, source, ownership);
+  if (target || !fullTransfer) {
+    await assertNoUndatedWardrobeReminders(
+      tx,
+      target ? [source.id, target.id] : [source.id],
+    );
+  }
   const movedAmount = { value: transferValue, unit: sourceAmount.unit };
   const care = await loadWardrobeCare(
     tx,
@@ -156,6 +189,8 @@ export const applyInventoryOwnershipInTransaction = async (
     sourceAmount,
     transferValue,
   );
+  if (!fullTransfer && movedCare?.reminder)
+    await assertWardrobeOwnerUnchanged(tx, source, ownership);
   const audit: AuditEntryInput[] = [];
   const resultIds: InventoryId[] = [];
 
@@ -191,7 +226,7 @@ export const applyInventoryOwnershipInTransaction = async (
     );
     audit.push(inventoryAuditUpdate(target.id, changes));
     resultIds.push(target.id);
-  } else if (transferValue === sourceAmount.value) {
+  } else if (fullTransfer) {
     const updated = await updateAndReturn(
       tx,
       inventoryEntry,
@@ -221,7 +256,7 @@ export const applyInventoryOwnershipInTransaction = async (
     resultIds.push(created.id);
   }
 
-  if (transferValue === sourceAmount.value && target) {
+  if (fullTransfer && target) {
     const removed = await tx
       .delete(inventoryEntry)
       .where(eq(inventoryEntry.id, source.id))

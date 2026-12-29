@@ -22,7 +22,10 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { mediaWasm } from "~/server/wasm-media";
 
-import type { GarmentPhoto } from "./garment-evidence";
+import {
+  corroboratedGarmentColor,
+  type GarmentPhoto,
+} from "./garment-evidence";
 
 const maxPhotos = 8;
 const evidenceRow = z.object({
@@ -96,7 +99,7 @@ export async function loadGarmentPhotoEvidence(
 
 async function sampleCutout(cutout: NonNullable<GarmentPhoto["cutout"]>) {
   const object = await getMediaObject(cutout.key);
-  if (!object || object.size > 3 * 1024 * 1024) return null;
+  if (!object || object.size > 6 * 1024 * 1024) return null;
   const bytes = await object.arrayBuffer();
   if ((await sha256Hex(bytes)) !== cutout.hash) return null;
   return mediaWasm.sample_garment_swatch(new Uint8Array(bytes)) ?? null;
@@ -106,22 +109,14 @@ async function sampleCutout(cutout: NonNullable<GarmentPhoto["cutout"]>) {
  * measurements. The catalog falls back to a family swatch without this proof. */
 export async function measureGarmentSwatch(
   family: string,
+  row: Readonly<Record<string, unknown>>,
   photos: readonly GarmentPhoto[],
 ): Promise<string | null> {
-  if (
-    photos.some(
-      ({ observation }) =>
-        !observation.colorUncertain &&
-        observation.primary != null &&
-        observation.primary !== family,
-    )
-  )
-    return null;
-  const candidates = photos.filter(
+  const color = corroboratedGarmentColor(row, photos);
+  if (color?.primary !== family) return null;
+  const candidates = color.supporting.filter(
     ({ cutout, observation }) =>
       cutout &&
-      !observation.colorUncertain &&
-      observation.primary === family &&
       (observation.view === "front" ||
         observation.view === "back" ||
         observation.view === "side"),
@@ -133,17 +128,10 @@ export async function measureGarmentSwatch(
       photo.observation.view !== first?.observation.view,
   );
   if (!first?.cutout || !second?.cutout) return null;
-  const [sample, check] = await Promise.all([
-    sampleCutout(first.cutout),
-    sampleCutout(second.cutout),
-  ]);
-  if (
-    !sample ||
-    !check ||
-    measuredGarmentColorFamily(sample) !== family ||
-    measuredGarmentColorFamily(check) !== family
-  )
-    return null;
+  const sample = await sampleCutout(first.cutout);
+  if (!sample || measuredGarmentColorFamily(sample) !== family) return null;
+  const check = await sampleCutout(second.cutout);
+  if (!check || measuredGarmentColorFamily(check) !== family) return null;
   const close = [1, 3, 5].every(
     (offset) =>
       Math.abs(

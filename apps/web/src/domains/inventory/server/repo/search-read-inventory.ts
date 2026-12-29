@@ -9,6 +9,7 @@ import { loadLocationSearchFacts } from "~/domains/location/server/repo/search-r
 import { loadAllGtins } from "~/domains/product/server/repo/gtin";
 import {
   normalizeProductSearchKeywords,
+  productSearchBodyColorSql,
   productSearchKeywordsSql,
 } from "~/domains/product/server/repo/search-read-product";
 import type { Database, DrizzleTransaction } from "~/server/db";
@@ -51,7 +52,7 @@ async function loadEmbeddingText(
       model: product.model,
       size: product.size,
       sizeSystem: product.sizeSystem,
-      color: product.color,
+      color: productSearchBodyColorSql(product),
       fit: product.fit,
       materialComposition: product.materialComposition,
       careInstructions: product.careInstructions,

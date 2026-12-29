@@ -42,7 +42,7 @@ describe("Wardrobe collection", () => {
     });
     const products = await Promise.all([
       insertFieldsFixture(ctx.db, "product", {
-        name: "A Synthetic Blouse",
+        name: "A Synthetic White Blouse",
         categoryId: category.id,
         color: " navy ",
       }),
@@ -248,9 +248,53 @@ describe("Wardrobe collection", () => {
 
     const [legacy] = first.items;
     if (!legacy) throw new Error("The synthetic legacy garment disappeared.");
-    const cleared = await editWardrobe(ctx.db, ctx.actor, {
+    const readLegacy = (input: Parameters<typeof readWardrobe>[2] = {}) =>
+      readWardrobe(ctx.db, ctx.actor, { ...input, inventoryId: legacy.id });
+    const addedSecondary = await editWardrobe(ctx.db, ctx.actor, {
       inventoryId: legacy.id,
       version: legacy.version,
+      requestId: crypto.randomUUID(),
+      change: {
+        kind: "correction",
+        secondaryColorFamily: "White",
+        confirmShared: true,
+      },
+    });
+    for (const color of ["Navy", "White"] as const) {
+      expect(await readLegacy({ color })).toMatchObject({
+        count: 1,
+        items: [{ colorFamily: "Navy", secondaryColorFamily: "White" }],
+      });
+    }
+    expect(await readLegacy({ text: "navy white" })).toMatchObject({
+      count: 1,
+    });
+    const clearedSecondary = await editWardrobe(ctx.db, ctx.actor, {
+      inventoryId: legacy.id,
+      version: addedSecondary.version,
+      requestId: crypto.randomUUID(),
+      change: {
+        kind: "correction",
+        clear: ["secondaryColorFamily"],
+        confirmShared: true,
+      },
+    });
+    expect(await readLegacy({ color: "Navy", text: "navy" })).toMatchObject({
+      count: 1,
+      items: [{ colorFamily: "Navy", secondaryColorFamily: null }],
+    });
+    expect(await readLegacy({ color: "White" })).toMatchObject({ count: 0 });
+    expect(await readLegacy({ text: "white" })).toMatchObject({ count: 0 });
+    await undoWardrobe(ctx.db, ctx.actor, {
+      undoToken: clearedSecondary.undoToken,
+      requestId: crypto.randomUUID(),
+    });
+    const [withSecondary] = (await readLegacy()).items;
+    if (!withSecondary)
+      throw new Error("The synthetic legacy garment disappeared.");
+    const cleared = await editWardrobe(ctx.db, ctx.actor, {
+      inventoryId: legacy.id,
+      version: withSecondary.version,
       requestId: crypto.randomUUID(),
       change: {
         kind: "correction",
@@ -258,19 +302,32 @@ describe("Wardrobe collection", () => {
         confirmShared: true,
       },
     });
-    expect(
-      await readWardrobe(ctx.db, ctx.actor, { inventoryId: legacy.id }),
-    ).toMatchObject({
-      items: [{ colorway: " navy ", colorFamily: null, type: null }],
+    expect(await readLegacy()).toMatchObject({
+      items: [
+        {
+          colorway: " navy ",
+          colorFamily: null,
+          secondaryColorFamily: null,
+          type: null,
+        },
+      ],
     });
+    expect(await readLegacy({ color: "White" })).toMatchObject({ count: 0 });
+    expect(await readLegacy({ text: "navy" })).toMatchObject({ count: 0 });
+    expect(await readLegacy({ text: "white" })).toMatchObject({ count: 0 });
     await undoWardrobe(ctx.db, ctx.actor, {
       undoToken: cleared.undoToken,
       requestId: crypto.randomUUID(),
     });
-    expect(
-      await readWardrobe(ctx.db, ctx.actor, { inventoryId: legacy.id }),
-    ).toMatchObject({
-      items: [{ colorway: " navy ", colorFamily: "Navy", type: "Shirt" }],
+    expect(await readLegacy()).toMatchObject({
+      items: [
+        {
+          colorway: " navy ",
+          colorFamily: "Navy",
+          secondaryColorFamily: "White",
+          type: "Shirt",
+        },
+      ],
     });
   });
 });

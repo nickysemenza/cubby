@@ -168,6 +168,7 @@ const toJson = (value: unknown): FieldValue => {
 /**
  * Record an entity write's field edits directly in `Decision` and enqueue
  * async `field_fill` work for affected basis columns.
+ * A writer with its own undo receipt can opt out of scheduling this work.
  */
 export async function settleFieldEdits(
   db: Database,
@@ -176,6 +177,7 @@ export async function settleFieldEdits(
   recordId: string,
   changes: FieldsChanges = {},
   mode: "create" | "update" = "update",
+  options?: { enqueueFill?: boolean },
 ): Promise<void> {
   if (!plan) return;
   const edits = plan.fields.flatMap(({ key }) => {
@@ -223,8 +225,11 @@ export async function settleFieldEdits(
       ),
     );
   if (
-    mode === "create" ||
-    plan.fields.some((f) => f.basis.some((key) => Object.hasOwn(changes, key)))
+    options?.enqueueFill !== false &&
+    (mode === "create" ||
+      plan.fields.some((f) =>
+        f.basis.some((key) => Object.hasOwn(changes, key)),
+      ))
   )
     await enqueueFieldFillAfterCommit(db, plan.entity, recordId);
 }
@@ -242,6 +247,7 @@ export type HeldFieldsValues<V> = {
     row: string | (FieldsRow & { id: string }),
     before?: Readonly<FieldsRow>,
     changes?: FieldsChanges,
+    options?: { enqueueFill?: boolean },
   ): Promise<void>;
 };
 
@@ -254,7 +260,7 @@ export function holdFieldsValues<V extends object>(
   const plan = fieldsPlanOf(entity);
   return {
     values: written,
-    async settle(db, actor, row, before, changes) {
+    async settle(db, actor, row, before, changes, options) {
       if (!plan) return;
       const recordId = typeof row === "string" ? row : row.id;
       const database = db instanceof Database ? db : databaseForTransaction(db);
@@ -289,6 +295,7 @@ export function holdFieldsValues<V extends object>(
         recordId,
         effectiveChanges,
         mode,
+        options,
       );
     },
   };

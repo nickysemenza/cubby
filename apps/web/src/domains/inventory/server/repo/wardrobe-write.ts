@@ -126,7 +126,6 @@ export async function editWardrobe(
         written = separate;
       }
     } else {
-      let reminderDate: string | null;
       if (change.kind === "discard") {
         if (
           !change.confirmed ||
@@ -152,13 +151,11 @@ export async function editWardrobe(
             change.quantity,
             entry.amountUnit,
           ) ?? emptyWardrobeCare;
-        reminderDate = care.reminder?.dueDate ?? null;
       } else if (change.kind === "reminder") {
         if (change.dueDate && care.tailoringCount === 0)
           throw wardrobeHold(
             "Mark a piece as needing tailoring before adding its reminder.",
           );
-        reminderDate = change.dueDate;
       } else {
         care = nextWardrobeCare(
           previousCare,
@@ -166,21 +163,23 @@ export async function editWardrobe(
           entry.amountValue,
           entry.amountUnit,
         );
-        reminderDate = care.reminder?.dueDate ?? null;
       }
 
-      const changed = await changeWardrobeReminder(
-        transactionDb,
-        tx,
-        actor,
-        member.shortcode,
-        id,
-        variant.name,
-        previousCare?.reminder ?? null,
-        reminderDate,
-      );
-      reminder = changed.inverse;
-      care = { ...care, reminder: changed.reminder };
+      const previousReminder = previousCare?.reminder ?? null;
+      if (change.kind === "reminder" || (previousReminder && !care.reminder)) {
+        const changed = await changeWardrobeReminder(
+          transactionDb,
+          tx,
+          actor,
+          member,
+          id,
+          variant.name,
+          previousReminder,
+          change.kind === "reminder" ? change.dueDate : null,
+        );
+        reminder = changed.inverse;
+        care = { ...care, reminder: changed.reminder };
+      }
       if (change.kind === "discard") {
         const discarded = await discardFromInventoryEntries(
           transactionDb,

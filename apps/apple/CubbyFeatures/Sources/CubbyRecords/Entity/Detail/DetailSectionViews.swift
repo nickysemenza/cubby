@@ -24,7 +24,9 @@ struct EntityHeroView<Actions: View>: View {
 
     private var presentation: EntityPresentation { descriptor.presentation }
     private var imageSubject: EntityRef { EntityRef(entity: descriptor.key, id: row.id) }
+    let title: String
     let showsTitle: Bool
+    let showsHeaderCaption: Bool
     /// True when a notice directly under the hero already gives the header's state reason in full.
     let hidesStateReason: Bool
     /// When set, a record with no image shows an add-photo tile where its photo would be.
@@ -33,12 +35,15 @@ struct EntityHeroView<Actions: View>: View {
     init(
         descriptor: EntityDescriptor, row: EntityRow, showsTitle: Bool? = nil,
         hidesStateReason: Bool = false, requestedID: String? = nil, onAddPhoto: (() -> Void)? = nil,
+        title: String? = nil, showsHeaderCaption: Bool = true,
         @ViewBuilder actions: () -> Actions
     ) {
         self.descriptor = descriptor
         self.row = row
         self.requestedID = requestedID
+        self.title = title ?? row.title
         self.showsTitle = showsTitle ?? true
+        self.showsHeaderCaption = showsHeaderCaption
         self.hidesStateReason = hidesStateReason
         self.onAddPhoto = onAddPhoto
         self.actions = actions()
@@ -180,7 +185,7 @@ struct EntityHeroView<Actions: View>: View {
     private var summary: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             if showsTitle {
-                Text(row.title)
+                Text(title)
                     .font(media == .tile ? .title3.weight(.semibold) : .headline)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
@@ -251,7 +256,9 @@ struct EntityHeroView<Actions: View>: View {
         // The record code lives in More → Copy shortcode, not the header line.
         let path = RecordBreadcrumb(row: row)
         path
-        if let line = DetailHeaderLine.text(descriptor: descriptor, row: row, showsPath: path.links.isEmpty) {
+        if showsHeaderCaption,
+            let line = DetailHeaderLine.text(descriptor: descriptor, row: row, showsPath: path.links.isEmpty)
+        {
             Text(line)
                 .font(.caption)
                 .foregroundStyle(.secondary)

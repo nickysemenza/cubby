@@ -11,6 +11,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
+  corroboratedGarmentColor,
   garmentEvidenceValue,
   isGarmentDecisionField,
 } from "~/domains/product/server/repo/garment-evidence";
@@ -326,7 +327,7 @@ async function fieldQuestionAnswer(
       return { kind: "skipped", reason: "No corroborated garment evidence" };
     const swatch =
       input.field === "colorFamily"
-        ? await measureGarmentSwatch(value, input.garmentPhotos)
+        ? await measureGarmentSwatch(value, input.row, input.garmentPhotos)
         : null;
     const output: FieldAnswer = {
       proposal: { value, label: value, confidence: 1, runnerUp: null },
@@ -684,34 +685,28 @@ async function refreshGarmentSwatch(
   )
     return;
   const photos = await loadGarmentPhotoEvidence(db, recordId);
-  const shade = await measureGarmentSwatch(family, photos);
+  const shade = await measureGarmentSwatch(family, row, photos);
   if (!shade) return;
   const productId = parseEntityId("product", recordId);
   await withEntityWrite(db, "product", async (tx) => {
-    const [row] = await repositoryQueries(tx)
-      .select({
-        id: product.id,
-        deletedAt: product.deletedAt,
-        colorFamily: product.colorFamily,
-        colorSwatchHex: product.colorSwatchHex,
-      })
-      .from(product)
-      .where(eq(product.id, productId))
-      .for("update");
+    const row = await readLiveRow(tx, plan, recordId, true);
     if (
       !row ||
-      row.deletedAt ||
       row.colorFamily !== family ||
-      (row.colorSwatchHex &&
+      (typeof row.colorSwatchHex === "string" &&
         measuredGarmentColorFamily(row.colorSwatchHex) === family)
     )
       return;
     const current = await loadGarmentPhotoEvidence(tx, recordId, true);
-    if (canonicalJson(current) !== canonicalJson(photos)) return;
+    if (
+      canonicalJson(current) !== canonicalJson(photos) ||
+      corroboratedGarmentColor(row, current)?.primary !== family
+    )
+      return;
     await repositoryQueries(tx)
       .update(product)
       .set({ colorSwatchHex: shade })
-      .where(eq(product.id, row.id));
+      .where(eq(product.id, productId));
   });
 }
 

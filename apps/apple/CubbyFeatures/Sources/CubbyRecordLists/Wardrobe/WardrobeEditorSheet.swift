@@ -84,7 +84,8 @@
                     both: item.care.bothCount
                 )
                 hasReminder = item.care.reminder != nil
-                reminder = item.care.reminder.flatMap { HouseholdDay.date(from: $0.dueDate.rawValue) } ?? .now
+                reminder =
+                    item.care.reminder?.dueDate.flatMap { HouseholdDay.date(from: $0.rawValue) } ?? .now
             }
         }
 
@@ -406,7 +407,9 @@
                     LabeledContent("With both markers", value: current.care.bothCount.formatted())
                 case .reminder:
                     Text(
-                        current.care.reminder.map { ValueFormat.plainDate($0.dueDate.rawValue) }
+                        current.care.reminder.map { reminder in
+                            reminder.dueDate.map { ValueFormat.plainDate($0.rawValue) } ?? "No due date"
+                        }
                             ?? "No reminder")
                 case .discard:
                     LabeledContent("In stock", value: wardrobePieceCount(current.quantity))

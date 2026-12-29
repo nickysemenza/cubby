@@ -1649,6 +1649,7 @@ export async function createProvenProduct(
   data: InsertProductData,
   proof: ProductCreationProof,
   actor: ActorContext,
+  options?: { enqueueFieldFill?: boolean },
 ): Promise<typeof product.$inferSelect> {
   assertDistinctGarmentColors(data.colorFamily, data.secondaryColorFamily);
   const {
@@ -1739,7 +1740,9 @@ export async function createProvenProduct(
         shortcode,
       })
     : await insertWithShortcode(tx, "product", fields.values);
-  await fields.settle(tx, actor, newProduct);
+  await fields.settle(tx, actor, newProduct, undefined, undefined, {
+    enqueueFill: options?.enqueueFieldFill,
+  });
   await lockProductIdentifierParents(tx, [
     { entityId: newProduct.id, entityKind: "product" },
   ]);
@@ -2123,6 +2126,8 @@ export function updateProduct<TOutput>(
      * that fill blanks: an emptied fact would go unrecorded.
      */
     deferConvergence?: boolean;
+    /** The caller owns an undo receipt for the resulting Product revision. */
+    enqueueFieldFill?: boolean;
   },
 ): Promise<{ product: TOutput; detachedImageKeys: string[] }>;
 export async function updateProduct<TOutput>(
@@ -2134,7 +2139,7 @@ export async function updateProduct<TOutput>(
     tx: DrizzleTransaction,
     row: typeof product.$inferSelect,
   ) => Promise<TOutput>,
-  options?: { deferConvergence?: boolean },
+  options?: { deferConvergence?: boolean; enqueueFieldFill?: boolean },
 ): Promise<{
   product: RawProductOutput | TOutput;
   detachedImageKeys: string[];
@@ -2362,7 +2367,9 @@ export async function updateProduct<TOutput>(
       const updated = hasScalarChanges
         ? await updateLiveAndReturn(tx, product, fields.values, id)
         : beforeProduct;
-      await fields.settle(tx, actor, updated, beforeProduct);
+      await fields.settle(tx, actor, updated, beforeProduct, undefined, {
+        enqueueFill: options?.enqueueFieldFill,
+      });
       if (updated.categoryId !== beforeProduct.categoryId)
         await validateLiveInheritedPolicies(tx, { kind: "product", ids: [id] });
 

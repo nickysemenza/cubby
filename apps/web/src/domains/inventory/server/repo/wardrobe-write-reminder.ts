@@ -2,12 +2,13 @@ import type { ActorContext } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type InventoryId,
+  type LedgerPartyId,
   type LedgerPartyShortcode,
   type TaskId,
   type TaskShortcode,
 } from "@cubby/schemas/identifiers";
 import type { WardrobeCare } from "@cubby/schemas/wardrobe";
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -17,9 +18,11 @@ import {
 } from "~/domains/task/server/repo/crud";
 import type { Database, DrizzleTransaction } from "~/server/db";
 import { inventoryWardrobeCare, task } from "~/server/db/schema";
+import { wardrobeWriteReceipt } from "~/server/db/tables/wardrobe-write";
 import { restoreEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 
+import { assertNoUndatedWardrobeReminders } from "./wardrobe-care";
 import { assertWardrobeDependenciesClear } from "./wardrobe-write-dependencies";
 import {
   wardrobeHold,
@@ -27,14 +30,70 @@ import {
   wardrobeStale,
 } from "./wardrobe-write-state";
 
-export const wardrobeReminderInverse = z.object({
+const reminderRevision = z.object({
   code: z.string(),
-  beforeDate: z.string().nullable(),
   revision: z.string(),
+});
+export const wardrobeReminderInverse = reminderRevision.extend({
+  beforeDate: z.string().nullable(),
 });
 
 type ReminderInverse = z.infer<typeof wardrobeReminderInverse>;
 type Reminder = WardrobeCare["reminder"];
+type Member = { id: LedgerPartyId; shortcode: LedgerPartyShortcode };
+
+const reminderChanged = () =>
+  wardrobeHold(
+    "The tailoring reminder changed in Tasks. Review it there before changing Wardrobe care.",
+  );
+
+function assertSimpleWardrobeReminder(
+  row: typeof task.$inferSelect,
+  memberId: LedgerPartyId,
+) {
+  // Wardrobe creates standalone, unfinished tasks assigned to the stock owner.
+  // Refuse outgoing references, including on old tombstones made before this guard.
+  if (
+    row.status !== "not_started" ||
+    row.completedOn !== null ||
+    row.assigneeId !== memberId ||
+    row.assigneeMode !== "explicit" ||
+    row.projectId !== null ||
+    row.projectMode !== "inherit" ||
+    row.parentTaskId !== null ||
+    row.subjectProductId !== null ||
+    row.subjectProductMode !== "inherit" ||
+    row.trade !== "crafts" ||
+    row.dueDate === null ||
+    row.dueEndDate !== null
+  )
+    throw reminderChanged();
+}
+
+async function assertWardrobeWroteReminder(
+  tx: DrizzleTransaction,
+  actor: ActorContext,
+  code: TaskShortcode,
+  revision: string,
+) {
+  // Refreshing the garment version does not authorize Wardrobe to alter a
+  // task someone has since edited. Match the last row write to a Wardrobe receipt.
+  const marker = JSON.stringify({ code, revision });
+  const [receipt] = await tx
+    .select({ requestId: wardrobeWriteReceipt.requestId })
+    .from(wardrobeWriteReceipt)
+    .where(
+      and(
+        eq(wardrobeWriteReceipt.userId, actor.userId),
+        sql`(
+          (${wardrobeWriteReceipt.inverse}->'reminder') @> ${marker}::jsonb
+          OR (${wardrobeWriteReceipt.result}->'reminderRevision') @> ${marker}::jsonb
+        )`,
+      ),
+    )
+    .limit(1);
+  if (!receipt) throw reminderChanged();
+}
 
 async function reminderRow(tx: DrizzleTransaction, shortcode: TaskShortcode) {
   const [row] = await tx
@@ -79,12 +138,14 @@ export async function changeWardrobeReminder(
   db: Database,
   tx: DrizzleTransaction,
   actor: ActorContext,
-  member: LedgerPartyShortcode,
+  member: Member,
   inventoryId: InventoryId,
   title: string,
   previous: Reminder,
   dueDate: string | null,
 ): Promise<{ reminder: Reminder; inverse: ReminderInverse | null }> {
+  if (previous?.dueDate === null)
+    await assertNoUndatedWardrobeReminders(tx, [inventoryId]);
   if ((previous?.dueDate ?? null) === dueDate)
     return { reminder: previous, inverse: null };
 
@@ -92,14 +153,12 @@ export async function changeWardrobeReminder(
   if (previous) {
     code = previous.id;
     const row = await reminderRow(tx, code);
-    if (
-      row.task.deletedAt ||
-      row.task.dueDate !== previous.dueDate ||
-      row.task.dueEndDate
-    )
+    if (row.task.deletedAt || row.task.dueDate !== previous.dueDate)
       throw wardrobeStale();
+    assertSimpleWardrobeReminder(row.task, member.id);
+    await assertWardrobeWroteReminder(tx, actor, code, row.revision);
+    await assertReminderUnlinked(tx, row.task.id, inventoryId);
     if (dueDate === null) {
-      await assertReminderUnlinked(tx, row.task.id, inventoryId);
       await deleteTasks(db, [code], actor);
     } else {
       await updateTask(db, code, { due: { start: dueDate, end: null } }, actor);
@@ -111,7 +170,7 @@ export async function changeWardrobeReminder(
       {
         name: `Tailor ${title}`,
         status: "not_started",
-        assigneeId: member,
+        assigneeId: member.shortcode,
         projectId: null,
         parentTaskId: null,
         subjectProductId: null,
@@ -138,17 +197,20 @@ export async function undoWardrobeReminder(
   db: Database,
   tx: DrizzleTransaction,
   actor: ActorContext,
+  memberId: LedgerPartyId,
   inventoryId: InventoryId,
   inverse: ReminderInverse,
 ) {
   const code = parseShortcodeFor("task", inverse.code);
   const row = await reminderRow(tx, code);
   if (row.revision !== inverse.revision) throw wardrobeStale();
+  assertSimpleWardrobeReminder(row.task, memberId);
+  await assertReminderUnlinked(tx, row.task.id, inventoryId);
   if (inverse.beforeDate === null) {
-    await assertReminderUnlinked(tx, row.task.id, inventoryId);
     await deleteTasks(db, [code], actor);
-  } else if (row.task.deletedAt) {
-    await assertReminderUnlinked(tx, row.task.id, inventoryId);
+    return null;
+  }
+  if (row.task.deletedAt) {
     await tx
       .update(task)
       .set({ deletedAt: null })
@@ -171,4 +233,5 @@ export async function undoWardrobeReminder(
       actor,
     );
   }
+  return { code, revision: (await reminderRow(tx, code)).revision };
 }

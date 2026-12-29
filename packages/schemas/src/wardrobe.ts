@@ -45,7 +45,7 @@ export const wardrobeInput = z.object({
 export type WardrobeInput = z.infer<typeof wardrobeInput>;
 
 const reminder = z
-  .object({ id: taskShortcode, dueDate: plainDate })
+  .object({ id: taskShortcode, dueDate: plainDate.nullable() })
   .meta({ id: "WardrobeReminder" });
 
 export const wardrobeCare = z

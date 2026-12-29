@@ -1,6 +1,7 @@
 import { GTIN_SOURCE } from "@cubby/schemas/external-id";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { parseEntityId } from "@cubby/schemas/identifiers";
+import { parseEntityId, parseShortcodeFor } from "@cubby/schemas/identifiers";
+import type { EditWardrobeInput } from "@cubby/schemas/wardrobe";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { createRepoEntity } from "tooling/factories/repo";
 import { taxonomyId } from "tooling/test/product-category-fixtures";
@@ -9,7 +10,17 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { createPlanting } from "~/domains/garden/server/repo/garden";
 import { createUploadedImageRecord } from "~/domains/image/server/repo/image";
-import { createInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import {
+  createInventoryEntry,
+  insertInventoryEntry,
+} from "~/domains/inventory/server/repo/crud";
+import {
+  emptyWardrobeCare,
+  loadWardrobeCare,
+  saveWardrobeCare,
+} from "~/domains/inventory/server/repo/wardrobe-care";
+import { editWardrobe } from "~/domains/inventory/server/repo/wardrobe-write";
+import { loadWardrobeVersions } from "~/domains/inventory/server/repo/wardrobe-write-state";
 import { createLocation } from "~/domains/location/server/repo/crud";
 import {
   mergeProducts,
@@ -22,17 +33,20 @@ import {
 } from "~/domains/product/server/repo/product-components";
 import { kernelCtx } from "~/domains/run/server/service/suggestion-sweep.fixtures";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
-import { getDb } from "~/server/db/helpers/core";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
   auditLog,
   entityAttachment,
   entityExternalId,
   inventoryEntry,
+  inventoryWardrobeCare,
   planting,
   product,
   productUnitMappings,
+  task,
 } from "~/server/db/schema";
 import { executeEntity, executeEntityAs } from "~/server/entity-kernel/execute";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
@@ -1109,6 +1123,147 @@ describe("mergeProducts", () => {
       5,
     );
     expect(await liveEntries(loser.id)).toHaveLength(0);
+  });
+
+  it("transfers a folded stock reminder and lets Wardrobe clear it from the survivor", async () => {
+    const shelf = await seedLocation("Synthetic wardrobe shelf");
+    const categoryId = taxonomyId("apparel");
+    const keeper = await seedProduct("Synthetic jacket", { categoryId });
+    const loser = await seedProduct("Synthetic coat", { categoryId });
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic wardrobe owner",
+      kind: "member",
+      userId: TEST_ACTOR.userId,
+    });
+    const stock = (productId: ProductId) =>
+      insertInventoryEntry(
+        ctx.db,
+        {
+          productId,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+          ownershipMode: "explicit",
+          ownerLedgerPartyId: owner.id,
+        },
+        TEST_ACTOR,
+      );
+    const target = await stock(keeper.id);
+    const source = await stock(loser.id);
+    const edit = async (
+      entry: typeof source,
+      change: EditWardrobeInput["change"],
+    ) => {
+      const version = (await loadWardrobeVersions(ctx.db, [entry.id])).get(
+        entry.id,
+      );
+      if (!version) throw new Error("Missing synthetic wardrobe version");
+      return editWardrobe(ctx.db, TEST_ACTOR, {
+        inventoryId: parseShortcodeFor("inventory", entry.shortcode),
+        version,
+        requestId: crypto.randomUUID(),
+        change,
+      });
+    };
+    await edit(source, {
+      kind: "actions",
+      tailoringCount: 1,
+      bothCount: 0,
+      discardCount: 0,
+    });
+    await edit(source, { kind: "reminder", dueDate: "2030-01-02" });
+    const original = (await loadWardrobeCare(ctx.db, [source.id])).get(
+      source.id,
+    );
+    if (!original?.reminder) throw new Error("Missing synthetic reminder");
+
+    await expect(
+      mergeProducts(
+        ctx.db,
+        { keepId: keeper.shortcode, mergeIds: [loser.shortcode] },
+        TEST_ACTOR,
+      ),
+    ).resolves.toMatchObject({ inventoryMerged: 1 });
+    const care = await loadWardrobeCare(ctx.db, [source.id, target.id]);
+    expect(care.get(target.id)).toEqual(original);
+    expect(care.get(source.id)).toEqual({ ...original, reminder: null });
+    const [archivedCare] = await getDb(ctx.db)
+      .select({ reminderTaskId: inventoryWardrobeCare.reminderTaskId })
+      .from(inventoryWardrobeCare)
+      .where(eq(inventoryWardrobeCare.inventoryEntryId, source.id));
+    expect(archivedCare).toEqual({ reminderTaskId: null });
+
+    await edit(target, { kind: "reminder", dueDate: null });
+    const [cleared] = await getDb(ctx.db)
+      .select({ deletedAt: task.deletedAt })
+      .from(task)
+      .where(eq(task.shortcode, original.reminder.id));
+    expect(cleared?.deletedAt).toBeInstanceOf(Date);
+  });
+
+  it("rolls back a fold when acquisition evidence changes the reminder’s effective owner", async () => {
+    const shelf = await seedLocation("Synthetic shared shelf");
+    const keeper = await seedProduct("Synthetic jacket model");
+    const loser = await seedProduct("Synthetic coat model");
+    for (const item of [keeper, loser]) {
+      const owner = await createRepoEntity(ctx, "ledgerParty", {
+        name: `Owner of ${item.shortcode}`,
+        kind: "member",
+      });
+      await createRepoEntity(ctx, "expense", {
+        name: "Synthetic garment acquisition",
+        date: "2026-01-10",
+        trade: "other",
+        cost: 5,
+        productId: item.shortcode,
+        productQuantity: 1,
+        beneficiaries: [
+          {
+            partyId: parseShortcodeFor("ledgerParty", owner.output.id),
+            weight: 1,
+          },
+        ],
+      });
+      await insertInventoryEntry(
+        ctx.db,
+        {
+          productId: item.id,
+          locationId: shelf,
+          amount: { value: 1, unit: "each" },
+        },
+        TEST_ACTOR,
+      );
+    }
+    const [source] = await liveEntries(loser.id);
+    if (!source) throw new Error("Missing synthetic source stock");
+    const dueDate = "2030-01-02";
+    const reminder = await createRepoEntity(ctx, "task", {
+      name: "Alter synthetic coat",
+      trade: "crafts",
+      due: { start: dueDate, end: null },
+    });
+    const care = {
+      ...emptyWardrobeCare,
+      tailoringCount: 1,
+      reminder: { id: parseShortcodeFor("task", reminder.output.id), dueDate },
+    };
+    await withTransactionDatabase(ctx.db, (db) =>
+      saveWardrobeCare(db, source.id, care),
+    );
+
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: [loser.shortcode],
+        },
+        TEST_ACTOR,
+      ),
+    ).rejects.toThrow(/before changing the garment’s owner/);
+    expect(await liveEntries(loser.id)).toEqual([source]);
+    expect(
+      (await loadWardrobeCare(ctx.db, [source.id])).get(source.id),
+    ).toEqual(care);
   });
 
   // Two losers on ONE shelf. Folding per-row reads the unmutated target each
