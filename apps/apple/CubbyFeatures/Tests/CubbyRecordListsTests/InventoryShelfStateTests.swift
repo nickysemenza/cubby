@@ -198,6 +198,7 @@ struct InventoryShelfStateTests {
             ["entries": ["PRD-2C4D"]],
             ["entries": ["INV-"]],
             ["entries": ["INV-2 C4D"]],
+            ["entries": ["INV-2C4D\n"]],
         ]
 
         for result in invalid {

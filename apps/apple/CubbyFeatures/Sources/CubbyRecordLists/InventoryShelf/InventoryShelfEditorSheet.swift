@@ -112,7 +112,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             let prefix = EntityCatalog[.inventory].shortcodePrefix, code.hasPrefix(prefix)
         else { return nil }
         let body = code.dropFirst(prefix.count)
-        guard body.range(of: #"^[A-Z0-9]+$"#, options: .regularExpression) != nil else { return nil }
+        guard body.range(of: #"\A[A-Z0-9]+\z"#, options: .regularExpression) != nil else { return nil }
         return InventoryEntryCode(code)
     }
 

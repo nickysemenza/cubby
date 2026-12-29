@@ -556,10 +556,10 @@
                 defer { appModel.recordEntityMutation(keys: [.inventory]) }
 
                 guard currentID == request.item.id else { return }
+                let reopen = ErrorDiagnostic.from(
+                    message: "Ownership was confirmed. Reopen the item from the inventory list to continue.")
                 guard let destination = InventoryShelfEditorRequest.ownershipDestination(in: result) else {
-                    ownershipError = .from(
-                        message:
-                            "Ownership was confirmed. Reopen the item from the inventory list to continue.")
+                    ownershipError = reopen
                     return
                 }
                 let latest = try await appModel.client.inventoryShelf(
@@ -570,9 +570,7 @@
                     let confirmed = request.confirmedOwnershipItem(
                         latest.items.first, destination: destination)
                 else {
-                    ownershipError = .from(
-                        message:
-                            "Ownership was confirmed. Reopen the item from the inventory list to continue.")
+                    ownershipError = reopen
                     return
                 }
 
