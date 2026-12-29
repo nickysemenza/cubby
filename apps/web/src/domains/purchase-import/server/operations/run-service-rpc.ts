@@ -58,4 +58,7 @@ export interface RunServiceRpc {
   ): Promise<RunServiceAnswer>;
 }
 
-export type RunServiceCall = RunServiceRpc["call"];
+/** A placed step's route to the same entrypoint. Null means it never started the call. */
+export type RunServiceCall = (
+  ...args: Parameters<RunServiceRpc["call"]>
+) => Promise<RunServiceAnswer | null>;

@@ -891,6 +891,9 @@ describe("coordinator idle settlement", () => {
         pending: () => true,
         onWaitUntilParked: async () => {
           const read = () => services.claimNextWork({ operationId: "same" });
+          await read();
+          expect(sent).toEqual(["unstarted", "loopback"]);
+          sent.length = 0;
           await expect(read()).rejects.toThrow("Synthetic refusal");
           await expect(read()).rejects.toThrow("outcome is unknown");
           expect(sent).toEqual(["answer", "lost"]);
@@ -914,8 +917,14 @@ describe("coordinator idle settlement", () => {
     });
     const entered = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
+    let started = false;
     const callback: RunServiceCall = async (_turn, _method, _args, caller) => {
       expect(await caller.holds()).toBe(true);
+      if (!started) {
+        started = true;
+        sent.push("unstarted");
+        return null;
+      }
       if (sent.length === 0) {
         sent.push("answer");
         entered.resolve();

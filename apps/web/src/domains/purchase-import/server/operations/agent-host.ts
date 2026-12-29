@@ -407,18 +407,18 @@ class PurchaseImportRunAgentHost
           const [sent] = args;
           const placed = this.placedService;
           if (
-            !placed ||
-            placed.claim.token !== sent.token ||
-            placed.claim.generation !== sent.generation
+            placed?.claim.token === sent.token &&
+            placed.claim.generation === sent.generation
           )
-            return runServiceStub(this.ctx).call(...args);
-          try {
-            return await placed.call(...args);
-          } catch (error) {
-            // The outcome is unknown. Only Pi's next request can use loopback.
-            if (this.placedService === placed) this.placedService = undefined;
-            throw error;
-          }
+            try {
+              const answer = await placed.call(...args);
+              if (answer) return answer;
+            } catch (error) {
+              // The outcome is unknown. Only Pi's next request can use loopback.
+              if (this.placedService === placed) this.placedService = undefined;
+              throw error;
+            }
+          return runServiceStub(this.ctx).call(...args);
         },
       },
       this.runId(),

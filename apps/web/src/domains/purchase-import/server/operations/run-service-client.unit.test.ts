@@ -109,3 +109,20 @@ it("exposes the placed loopback only to the invocation that supplied it", async 
   expect(await callback).toBeTypeOf("function");
   expect(getPlacedRunServiceCall()).toBeUndefined();
 });
+
+it("starts at most 16 calls for one placed request, whichever Run sends them", async () => {
+  const call = vi.fn().mockResolvedValue({ ok: true, value: null });
+  await withPlacedRunServices(
+    { exports: { PurchaseRunServices: { call } } },
+    async () => {
+      const send = getPlacedRunServiceCall()!;
+      const answers = await Promise.all(
+        Array.from({ length: 18 }, () =>
+          send(fromPartial({}), "claimNextWork", [], fromPartial({})),
+        ),
+      );
+      expect(answers.filter((answer) => answer === null)).toHaveLength(2);
+    },
+  );
+  expect(call).toHaveBeenCalledTimes(16);
+});
