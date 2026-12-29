@@ -2,22 +2,22 @@
  * Secrets Store bindings answer asynchronously, while Cubby reads its secrets
  * as plain `Env` strings. Each entry point resolves them once here.
  */
-let cached: { version: string; auth: string; ai: string } | undefined;
+let cached: { version: string; auth: string; token: string } | undefined;
 
 /**
  * The environment with its Secrets Store values filled in. Local and test
  * Workers have no store bindings and keep their plain values.
  */
 export function withStoreSecrets(env: Env): Env | Promise<Env> {
-  return env.AUTH_SECRET && env.AI_GATEWAY_TOKEN ? resolve(env) : env;
+  return env.AUTH_SECRET && env.CLOUDFLARE_TOKEN ? resolve(env) : env;
 }
 
 async function read(env: Env) {
-  const [auth, ai] = await Promise.all([
+  const [auth, token] = await Promise.all([
     env.AUTH_SECRET.get(),
-    env.AI_GATEWAY_TOKEN.get(),
+    env.CLOUDFLARE_TOKEN.get(),
   ]);
-  return { version: env.CF_VERSION_METADATA.id, auth, ai };
+  return { version: env.CF_VERSION_METADATA.id, auth, token };
 }
 
 async function resolve(env: Env): Promise<Env> {
@@ -27,12 +27,12 @@ async function resolve(env: Env): Promise<Env> {
   const values =
     cached && cached.version === version ? cached : await read(env);
   cached = values;
-  const { AUTH_SECRET: _auth, AI_GATEWAY_TOKEN: _ai, ...rest } = env;
+  const { AUTH_SECRET: _auth, CLOUDFLARE_TOKEN: _token, ...rest } = env;
   // SAFETY: only the two store bindings are removed; their resolved values
   // replace them, and a resolved environment passes through unchanged.
   return {
     ...rest,
     BETTER_AUTH_SECRET: values.auth,
-    AI_GATEWAY_API_KEY: values.ai,
+    AI_GATEWAY_API_KEY: values.token,
   } as Env;
 }
