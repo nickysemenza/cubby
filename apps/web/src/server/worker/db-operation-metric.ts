@@ -2,9 +2,9 @@ import { getSourceRelease, getTelemetryDataset } from "~/server/cf-env";
 import {
   hasActiveJobTelemetry,
   mergeDatabasePhaseAggregate,
+  PHASE_COUNT_KEYS,
   withDatabaseOperationMetrics,
   withDatabasePhase,
-  type DatabaseOperationMetrics,
   type DatabasePhase,
   type DatabasePhaseAggregate,
   type DatabasePhaseCounts,
@@ -39,15 +39,6 @@ const dbMetricDoubles = (
   finiteNonNegative(metrics.queryMaxConcurrency),
 ];
 
-const PHASE_COUNT_KEYS = [
-  "candidates",
-  "changed",
-  "unchanged",
-  "skipped",
-  "pages",
-  "retries",
-] as const satisfies readonly (keyof DatabasePhaseCounts)[];
-
 const writePhaseAggregate = (
   aggregate: DatabasePhaseAggregate,
   release: string,
@@ -70,11 +61,10 @@ const writePhaseAggregate = (
         ),
       ],
     });
-  } catch (error) {
+  } catch {
+    // SILENT: Analytics failures must not affect the job or log writer payloads.
     log.error("failed to write db_phase data point", {
-      scope: aggregate.scope,
       phase: aggregate.phase,
-      errorName: error instanceof Error ? error.name : "UnknownError",
     });
   }
 };
@@ -105,7 +95,7 @@ export function recordWorkerDbOperationMetric(
   } else if (input.routine) {
     blobs.push("routine");
   }
-  const outcomes = input.metrics.jobOutcomes;
+  const outcomes = index === "db_job" ? input.metrics.jobOutcomes : undefined;
   const doubles = [
     ...dbMetricDoubles(input.durationMs, input.metrics),
     finiteNonNegative(input.statusCode),
@@ -126,11 +116,9 @@ export function recordWorkerDbOperationMetric(
       blobs,
       doubles,
     });
-  } catch (error) {
-    log.error(`failed to write ${index} data point`, {
-      route: input.route,
-      errorName: error instanceof Error ? error.name : "UnknownError",
-    });
+  } catch {
+    // SILENT: Analytics failures must not affect the job or log writer payloads.
+    log.error(`failed to write ${index} data point`, { route: input.route });
   }
 }
 
@@ -145,10 +133,12 @@ export async function withInvocationDbOperationMetric<T>(
   work: () => Promise<T>,
   index: DbMetricIndex = "db_op",
 ): Promise<T> {
+  const dataset = env.TELEMETRY;
+  if (!dataset) return work();
+
   const startedAt = performance.now();
-  const jobTelemetry = index === "db_job" && Boolean(env.TELEMETRY);
   return withDatabaseOperationMetrics(
-    async (metrics: DatabaseOperationMetrics) => {
+    async (metrics) => {
       let status: "ok" | "error" = "ok";
       try {
         return await work();
@@ -156,37 +146,32 @@ export async function withInvocationDbOperationMetric<T>(
         status = "error";
         throw error;
       } finally {
-        const release = getSourceRelease(env).commit;
         if (
-          metrics.queryCount > 0 ||
-          metrics.acquireCount > 0 ||
-          Boolean(metrics.jobOutcomes) ||
+          metrics.queryCount ||
+          metrics.acquireCount ||
+          metrics.jobOutcomes ||
+          metrics.phaseAggregates ||
           status === "error"
         ) {
+          const release = getSourceRelease(env).commit;
           recordWorkerDbOperationMetric(
             {
               ...labels,
               status,
               release,
-              durationMs: Math.max(
-                0,
-                Math.round(performance.now() - startedAt),
-              ),
+              durationMs: performance.now() - startedAt,
               metrics,
             },
-            env.TELEMETRY,
+            dataset,
             index,
           );
-        }
-        if (env.TELEMETRY && metrics.phaseAggregates?.size) {
-          for (const aggregate of metrics.phaseAggregates.values()) {
-            writePhaseAggregate(aggregate, release, env.TELEMETRY);
-          }
+          for (const aggregate of metrics.phaseAggregates?.values() ?? [])
+            writePhaseAggregate(aggregate, release, dataset);
         }
       }
     },
     undefined,
-    { jobTelemetry },
+    { jobTelemetry: index === "db_job" },
   );
 }
 
@@ -195,7 +180,7 @@ type DatabasePhaseReport = {
   counts?: DatabasePhaseCounts;
 };
 
-const noopReport = (_update: DatabasePhaseReport): void => undefined;
+const noopReport = () => undefined;
 
 /**
  * Measure one typed discovery phase inside the enclosing `db_job` collector.
@@ -213,8 +198,7 @@ export async function observeDatabasePhase<T>(
   return withDatabasePhase(phase, () =>
     withDatabaseOperationMetrics(async (metrics) => {
       let outcome: DatabasePhaseOutcome = "ok";
-      let hasCounts = false;
-      const counts: DatabasePhaseCounts = {};
+      let counts: DatabasePhaseCounts | undefined;
       const report = (update: DatabasePhaseReport): void => {
         if (update.outcome) outcome = update.outcome;
         if (!update.counts) return;
@@ -225,8 +209,8 @@ export async function observeDatabasePhase<T>(
             Number.isFinite(value) &&
             value >= 0
           ) {
+            counts ??= {};
             counts[key] = (counts[key] ?? 0) + Math.round(value);
-            hasCounts = true;
           }
         }
       };
@@ -240,15 +224,15 @@ export async function observeDatabasePhase<T>(
         if (
           metrics.queryCount > 0 ||
           metrics.acquireCount > 0 ||
+          metrics.clientQueueCount > 0 ||
           outcome !== "ok" ||
-          hasCounts
+          counts
         ) {
           mergeDatabasePhaseAggregate(scope, phase, {
             outcome,
             durationMs: Math.max(0, performance.now() - startedAt),
             metrics,
-            counts,
-            hasCounts,
+            counts: counts ?? {},
           });
         }
       }

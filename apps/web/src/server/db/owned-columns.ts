@@ -26,109 +26,109 @@ export function withDecisionScopeRekey<T>(fn: () => Promise<T>): Promise<T> {
   return decisionScopeRekeyScope.run(true, fn);
 }
 
-export type SqlToken =
+type SqlToken =
   | { kind: "word"; value: string; quoted: boolean }
   | { kind: "punct"; value: string }
-  | { kind: "param"; index: number }
   | { kind: "other" };
 
 const tableId = (schema: string | null, table: string) =>
   schema ? `${schema}.${table}` : table;
 
-/** Identifiers, keywords and punctuation; literals and comments are skipped. */
-export function tokenizeSql(
-  sql: string,
-  maxChars = sql.length,
-  maxTokens = Infinity,
-): SqlToken[] {
+/** Lex only. The write guard uses the full input and no token budget. */
+export function tokenizeSql(sql: string, maxTokens = Infinity) {
   const tokens: SqlToken[] = [];
-  const input = maxChars < sql.length ? sql.slice(0, maxChars) : sql;
-  const limit = input.length;
-  const skipString = (start: number, backslash: boolean) => {
-    for (let i = start + 1; i < limit; i++) {
-      if (backslash && input[i] === "\\") i++;
-      else if (input[i] === "'") {
-        if (input[i + 1] === "'") i++;
-        else return i + 1;
+  // Postgres accepts non-ASCII characters in identifiers and dollar tags.
+  const word = /[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_$\u0080-\u{10FFFF}]*/uy;
+  const dollarTag =
+    /\$(?:[A-Za-z_\u0080-\u{10FFFF}][A-Za-z0-9_\u0080-\u{10FFFF}]*)?\$/uy;
+  const literal =
+    /(?:\$[0-9]+|0[xXbBoO][0-9a-fA-F_]+|(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9_]+)?)/uy;
+  const lineEnd = /[\r\n]/gu;
+  let index = 0;
+  let complete = true;
+  let escapeContinuation = false;
+  while (index < sql.length && tokens.length < maxTokens) {
+    const char = sql[index]!;
+    const prefixedString = sql[index + 1] === "'" && /[ebxn]/iu.test(char);
+    if (/[ \t\r\n\f\v]/u.test(char)) {
+      index++;
+    } else if (sql.startsWith("--", index)) {
+      lineEnd.lastIndex = index + 2;
+      index = lineEnd.exec(sql)?.index ?? sql.length;
+    } else if (sql.startsWith("/*", index)) {
+      let depth = 1;
+      index += 2;
+      while (index < sql.length && depth) {
+        if (sql.startsWith("/*", index)) {
+          depth++;
+          index += 2;
+        } else if (sql.startsWith("*/", index)) {
+          depth--;
+          index += 2;
+        } else index++;
       }
-    }
-    return limit;
-  };
-  for (let index = 0; index < limit && tokens.length < maxTokens;) {
-    const char = input[index]!;
-    if (/\s/u.test(char)) index++;
-    else if (input.startsWith("--", index)) {
-      const end = input.indexOf("\n", index);
-      index = end === -1 ? limit : end;
-    } else if (input.startsWith("/*", index)) {
-      const end = input.indexOf("*/", index + 2);
-      index = end === -1 ? limit : end + 2;
-    } else if (char === "'") {
-      index = skipString(index, false);
-      tokens.push({ kind: "other" });
-    } else if (char === '"') {
-      let end = index + 1;
-      let value = "";
-      for (; end < limit; end++) {
-        if (input[end] === '"') {
-          if (input[end + 1] === '"') {
-            value += '"';
-            end++;
-            continue;
-          }
-          break;
-        }
-        value += input[end];
+      complete &&= depth === 0;
+    } else if (char === "'" || char === '"' || prefixedString) {
+      const escaped: boolean = prefixedString
+        ? char === "e" || char === "E"
+        : char === "'" && escapeContinuation;
+      escapeContinuation = escaped;
+      if (prefixedString) index++;
+      const quote = sql[index]!;
+      const start = ++index;
+      while (index < sql.length) {
+        if (escaped && sql[index] === "\\") index += 2;
+        else if (sql[index] !== quote) {
+          // Ordinary strings depend on standard_conforming_strings here.
+          if (quote === "'" && sql[index] === "\\" && sql[index + 1] === "'")
+            complete = false;
+          index++;
+        } else if (sql[index + 1] === quote) index += 2;
+        else break;
       }
-      tokens.push({ kind: "word", value, quoted: true });
-      index = end + 1;
-    } else if (/[A-Za-z_]/u.test(char)) {
-      const match = /^[A-Za-z_][A-Za-z0-9_$]*/u.exec(input.slice(index));
-      if (!match) {
-        index++;
-        continue;
-      }
-      const word = match[0];
-      const after = index + word.length;
-      if (/^[ebxn]$/iu.test(word) && input[after] === "'") {
-        index = skipString(after, word === "E" || word === "e");
-        tokens.push({ kind: "other" });
-      } else {
-        tokens.push({ kind: "word", value: word, quoted: false });
-        index = after;
-      }
-    } else if (char === "$" && /\d/u.test(input[index + 1] ?? "")) {
-      const match = /^\$(\d+)/u.exec(input.slice(index));
-      if (!match) {
-        tokens.push({ kind: "other" });
-        index++;
-        continue;
-      }
-      tokens.push({ kind: "param", index: Number(match[1]) - 1 });
-      index += match[0].length;
-    } else if (char === "$") {
-      const tag = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/u.exec(
-        input.slice(index, index + 64),
-      )?.[0];
-      const end = tag ? input.indexOf(tag, index + tag.length) : -1;
-      index = tag ? (end === -1 ? limit : end + tag.length) : index + 1;
-      tokens.push({ kind: "other" });
-    } else if (/\d/u.test(char)) {
-      const match =
-        /^(?:0[xXbBoO][0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]*)?(?:[eE][+-]?[\d_]+)?)/u.exec(
-          input.slice(index),
-        );
-      tokens.push({ kind: "other" });
-      index += match ? match[0].length : 1;
-    } else if ("(),;.=:".includes(char)) {
-      tokens.push({ kind: "punct", value: char });
+      complete &&= index < sql.length;
+      tokens.push(
+        quote === '"'
+          ? {
+              kind: "word",
+              quoted: true,
+              value: sql.slice(start, index).replaceAll('""', '"'),
+            }
+          : { kind: "other" },
+      );
       index++;
     } else {
-      tokens.push({ kind: "other" });
+      escapeContinuation = false;
+      word.lastIndex = literal.lastIndex = dollarTag.lastIndex = index;
+      const name = word.exec(sql)?.[0];
+      if (name) {
+        index += name.length;
+        tokens.push({ kind: "word", value: name, quoted: false });
+        continue;
+      }
+      const value = literal.exec(sql)?.[0];
+      if (value) {
+        index += value.length;
+        tokens.push({ kind: "other" });
+        continue;
+      }
+      if (char === "$") {
+        const tag = dollarTag.exec(sql)?.[0];
+        const end = tag ? sql.indexOf(tag, index + tag.length) : -1;
+        complete &&= end !== -1;
+        index = tag ? (end === -1 ? sql.length : end + tag.length) : index + 1;
+        tokens.push({ kind: "other" });
+        continue;
+      }
+      tokens.push(
+        "(),;.=:[]<>+-*/%!~^|&".includes(char)
+          ? { kind: "punct", value: char }
+          : { kind: "other" },
+      );
       index++;
     }
   }
-  return tokens;
+  return { tokens, complete: complete && index >= sql.length };
 }
 
 const isKeyword = (token: SqlToken | undefined, keyword: string) =>
@@ -205,7 +205,7 @@ function assigned(tokens: SqlToken[], start: number): string[] {
 
 /** Columns updated by `UPDATE` or `INSERT ... ON CONFLICT DO UPDATE SET`. */
 function updatedObservationColumns(sql: string): Map<string, Set<string>> {
-  const tokens = tokenizeSql(sql);
+  const { tokens } = tokenizeSql(sql);
   const written = new Map<string, Set<string>>();
   const add = (table: string, columns: readonly string[]) => {
     const set = written.get(table) ?? new Set<string>();

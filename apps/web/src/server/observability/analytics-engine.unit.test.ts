@@ -375,7 +375,7 @@ describe("Analytics Engine telemetry", () => {
     ).not.toThrow();
   });
 
-  it("writes db_op operational/Hyperdrive metrics synchronously", () => {
+  it("writes db_op operational/Hyperdrive metrics and preserves the optional blob slots", () => {
     const writeDataPoint = vi.fn();
 
     recordDbOperationMetric(
@@ -386,11 +386,13 @@ describe("Analytics Engine telemetry", () => {
         statusCode: 200,
         operations: "product.list",
         release: "abc1234",
-        durationMs: 73.6,
+        durationMs: 373.6,
         metrics: {
           queryCount: 5,
-          queryActiveWallMs: 31.2,
-          queryMaxDurationMs: 14.8,
+          queryActiveWallMs: 331.2,
+          queryMaxDurationMs: 300.8,
+          slowestQueryId: "SELECT",
+          slowestQueryPhase: "control",
           acquireCount: 2,
           acquireActiveWallMs: 6.4,
           acquireMaxDurationMs: 4.1,
@@ -409,51 +411,11 @@ describe("Analytics Engine telemetry", () => {
         "200",
         "product.list",
         "abc1234",
-      ],
-      doubles: [74, 5, 31, 15, 2, 6, 4, 2, 3, 200],
-    });
-  });
-
-  it("writes slowestQueryId and phase on db_op while keeping blob6 routine slot aligned", () => {
-    const writeDataPoint = vi.fn();
-
-    recordDbOperationMetric(
-      {
-        route: "queue:cubby-background",
-        workload: "queue.placed",
-        status: "ok",
-        routine: true,
-        release: "abc1234",
-        durationMs: 420,
-        metrics: {
-          queryCount: 4,
-          queryActiveWallMs: 380,
-          queryMaxDurationMs: 310,
-          acquireCount: 1,
-          acquireActiveWallMs: 4,
-          acquireMaxDurationMs: 4,
-          clientQueueActiveWallMs: 1,
-          queryMaxConcurrency: 2,
-          slowestQueryId: "SELECT#a1b2c3d4",
-          slowestQueryPhase: "pending_emails",
-        },
-      },
-      { writeDataPoint },
-    );
-
-    expect(writeDataPoint).toHaveBeenCalledWith({
-      indexes: [TELEMETRY_EVENT_INDEX.dbOp],
-      blobs: [
-        "queue:cubby-background",
-        "queue.placed",
-        "ok",
         "",
-        "abc1234",
-        "routine",
-        "SELECT#a1b2c3d4",
-        "pending_emails",
+        "SELECT",
+        "control",
       ],
-      doubles: [420, 4, 380, 310, 1, 4, 4, 1, 2, 0],
+      doubles: [374, 5, 331, 301, 2, 6, 4, 2, 3, 200],
     });
   });
 

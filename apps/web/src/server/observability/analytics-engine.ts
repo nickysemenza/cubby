@@ -6,11 +6,7 @@ import { z } from "zod";
 
 import { CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import { getCloudflareApiToken, getTelemetryDataset } from "~/server/cf-env";
-import type {
-  DatabaseJobOutcomeCounts,
-  DatabaseOperationMetrics,
-  DatabasePhase,
-} from "~/server/db/db-observability";
+import type { DatabaseOperationMetrics } from "~/server/db/db-observability";
 import { createLogger } from "~/server/observability/log";
 import { recordWorkerDbOperationMetric } from "~/server/worker/db-operation-metric";
 
@@ -54,7 +50,7 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *    - `blob4`:    operations (space-joined operation labels, max 256 chars)
  *    - `blob5`:    release (short commit sha or `"unknown"`)
  *    - `blob6`:    routine flag (`"routine"` or `""`)
- *    - `blob7`:    slowestQueryId (`<category-or-verb>#<8-hex>` for queries >= 250ms, or `""`)
+ *    - `blob7`:    slowestQueryId (fixed category with optional shape hash for queries >= 250ms, or `""`)
  *    - `blob8`:    slowestQueryPhase (`"pending_emails"`, `"control"`, ..., or `""`)
  *    - `double1`:  durationMs (request/invocation wall time ms)
  *    - `double2`:  queryCount (SQL statements executed)
@@ -297,11 +293,10 @@ export interface DbOpMetricInput {
     | "acquireMaxDurationMs"
     | "clientQueueActiveWallMs"
     | "queryMaxConcurrency"
-  > & {
-    slowestQueryId?: string;
-    slowestQueryPhase?: DatabasePhase;
-    jobOutcomes?: DatabaseJobOutcomeCounts;
-  };
+    | "slowestQueryId"
+    | "slowestQueryPhase"
+    | "jobOutcomes"
+  >;
 }
 
 /**
@@ -312,7 +307,7 @@ export function recordDbOperationMetric(
   input: DbOpMetricInput,
   dataset: AnalyticsEngineWriter | undefined = getTelemetryDataset(),
 ): void {
-  recordWorkerDbOperationMetric(input, dataset, TELEMETRY_EVENT_INDEX.dbOp);
+  if (dataset) recordWorkerDbOperationMetric(input, dataset);
 }
 
 export interface AnalyticsEngineSqlOptions {

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { AppSpan } from "../observability/tracing";
-import { tokenizeSql, type SqlToken } from "./owned-columns";
+import { tokenizeSql } from "./owned-columns";
 
 export type DatabasePhase =
   | "control"
@@ -52,7 +52,6 @@ export type DatabasePhaseAggregate = {
   clientQueueActiveWallMs: number;
   slowestQueryId?: string;
   counts: DatabasePhaseCounts;
-  hasCounts: boolean;
 };
 
 export type DatabaseJobOutcomeCounts = {
@@ -65,10 +64,27 @@ export type DatabaseJobOutcomeCounts = {
 };
 
 const SLOW_QUERY_SHAPE_THRESHOLD_MS = 250;
-const SQL_VERBS = new Set(
-  "SELECT INSERT UPDATE DELETE MERGE WITH BEGIN START COMMIT END ROLLBACK ABORT SAVEPOINT RELEASE SET SHOW LOCK TRUNCATE ANALYZE VACUUM".split(
+const DML_VERBS = new Set([
+  "SELECT",
+  "INSERT",
+  "UPDATE",
+  "DELETE",
+  "MERGE",
+  "WITH",
+]);
+const SQL_VERBS = new Set([
+  ...DML_VERBS,
+  ..."BEGIN START COMMIT END ROLLBACK ABORT SAVEPOINT RELEASE SET SHOW LOCK TRUNCATE ANALYZE VACUUM".split(
     " ",
   ),
+]);
+const SHAPE_KEYWORDS = new Set(
+  (
+    "select insert update delete merge with recursive into values from where and or not is in as " +
+    "on conflict do set returning join inner left right full outer cross using group by having " +
+    "order asc desc limit offset union all distinct exists between case when then else end " +
+    "for no key share of nowait skip locked default"
+  ).split(" "),
 );
 const ADVISORY_LOCK_FNS = new Set([
   "pg_advisory_lock",
@@ -77,88 +93,86 @@ const ADVISORY_LOCK_FNS = new Set([
   "pg_advisory_xact_lock_shared",
 ]);
 
-const kw = (token: SqlToken | undefined): string | null =>
-  token?.kind === "word" && !token.quoted ? token.value.toLowerCase() : null;
+type SqlToken = ReturnType<typeof tokenizeSql>["tokens"][number];
 
-const classifyShapeCategory = (tokens: readonly SqlToken[]): string => {
-  let hasTableClause = false;
-  let hasClock = false;
-  for (let i = 0; i < tokens.length; i += 1) {
-    const w = kw(tokens[i]);
-    if (!w) continue;
-    if (ADVISORY_LOCK_FNS.has(w)) return "lock:advisory";
-    if (
-      w === "for" &&
-      (kw(tokens[i + 1]) === "update" ||
-        kw(tokens[i + 1]) === "share" ||
-        (kw(tokens[i + 1]) === "key" && kw(tokens[i + 2]) === "share") ||
-        (kw(tokens[i + 1]) === "no" &&
-          kw(tokens[i + 2]) === "key" &&
-          kw(tokens[i + 3]) === "update"))
-    )
-      return "lock:row";
-    if (w === "clock_timestamp") hasClock = true;
-    if (w === "from" || w === "into" || w === "update" || w === "delete")
-      hasTableClause = true;
+const keyword = (token: SqlToken | undefined) =>
+  token?.kind === "word" && !token.quoted ? token.value.toLowerCase() : "";
+
+const atPunct = (token: SqlToken | undefined, value: string) =>
+  token?.kind === "punct" && token.value === value;
+
+/** Recognize the lock/clock probes this app issues by their SELECT expression. */
+function shapeCategory(tokens: readonly SqlToken[], verb: string): string {
+  for (let i = 0; i < tokens.length; i++) {
+    const word = keyword(tokens[i]);
+    if (word === "select") {
+      let call = i + 1;
+      while (atPunct(tokens[call], "(")) call++;
+      if (
+        keyword(tokens[call]) === "pg_catalog" &&
+        atPunct(tokens[call + 1], ".")
+      )
+        call += 2;
+      if (atPunct(tokens[call + 1], "(")) {
+        const name = keyword(tokens[call]);
+        if (ADVISORY_LOCK_FNS.has(name)) return "lock:advisory";
+        if (
+          i === 0 &&
+          name === "clock_timestamp" &&
+          !tokens.some((token) => keyword(token) === "from")
+        )
+          return "clock";
+      }
+    }
+    if (word === "for") {
+      const next = keyword(tokens[i + 1]);
+      if (
+        next === "update" ||
+        next === "share" ||
+        (next === "key" && keyword(tokens[i + 2]) === "share") ||
+        (next === "no" &&
+          keyword(tokens[i + 2]) === "key" &&
+          keyword(tokens[i + 3]) === "update")
+      )
+        return "lock:row";
+    }
   }
-  const lead = kw(tokens[0])?.toUpperCase() ?? "";
-  if (lead === "SELECT" && hasClock && !hasTableClause) return "clock";
-  return SQL_VERBS.has(lead) ? lead : "OTHER";
-};
+  return verb;
+}
 
-/** Standard 32-bit FNV-1a over UTF-16 code units as 8 lowercase hex digits. */
+/** FNV-1a, used only to group coarse statement shapes. */
 const fnv1a32 = (text: string): string => {
   let hash = 0x811c9dc5;
-  for (let i = 0; i < text.length; i += 1) {
-    hash ^= text.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
   }
   return (hash >>> 0).toString(16).padStart(8, "0");
 };
 
-/**
- * Bounded, privacy-safe identity for a SQL template (`<category>#<8-hex>`).
- * Emits only a fixed static category or verb plus an FNV-1a hash of the
- * literal-, comment-, and bind-free template shape — never raw SQL, unknown
- * identifiers, literals, or value-derived hashes.
- */
+/** Group complete DML shapes without retaining identifier or literal spelling. */
 export function statementShapeId(sql: string): string {
-  const tokens = tokenizeSql(typeof sql === "string" ? sql : "", 4_096, 256);
-  const parts: string[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i]!;
-    if (token.kind === "other" || token.kind === "param") {
-      if (parts.at(-1) === "?") continue;
-      if (parts.at(-1) === "," && parts.at(-2) === "?") {
-        parts.pop();
-        continue;
-      }
-      parts.push("?");
-    } else if (token.kind === "punct") {
-      if (token.value === ")" && parts.slice(-6).join("") === "(?),(?") {
-        parts.length -= 3;
-        continue;
-      }
-      parts.push(token.value);
-    } else {
-      const prev = kw(tokens[i - 1]);
-      const isSavepoint =
-        prev === "savepoint" ||
-        (prev === "release" && kw(token) !== "savepoint") ||
-        (prev === "to" &&
-          kw(token) !== "savepoint" &&
-          (kw(tokens[i - 2]) === "rollback" ||
-            kw(tokens[i - 3]) === "rollback"));
-      if (isSavepoint) {
-        if (parts.at(-1) !== "?") parts.push("?");
-      } else {
-        parts.push(
-          token.quoted ? `"${token.value}"` : token.value.toLowerCase(),
-        );
-      }
-    }
-  }
-  return `${classifyShapeCategory(tokens)}#${fnv1a32(parts.join(" "))}`;
+  const input = sql.slice(0, 4_096);
+  const { tokens, complete } = tokenizeSql(input, 256);
+  const lead = keyword(tokens[0]).toUpperCase();
+  const verb = SQL_VERBS.has(lead) ? lead : "OTHER";
+  if (!complete || input.length < sql.length || !DML_VERBS.has(verb))
+    return verb;
+  if (atPunct(tokens.at(-1), ";")) tokens.pop();
+  if (tokens.some((token) => atPunct(token, ";"))) return verb;
+
+  const shape = tokens
+    .map((token) => {
+      if (token.kind === "other") return "?";
+      if (token.kind === "punct") return token.value;
+      const word = keyword(token);
+      if (word === "true" || word === "false" || word === "null") return "?";
+      return SHAPE_KEYWORDS.has(word) ? word : "id";
+    })
+    .join(" ")
+    .replace(/[+-] \?/gu, "?")
+    .replace(/\( \?(?: , \?)* \)/gu, "( ? )")
+    .replace(/\( \? \)(?: , \( \? \))+/gu, "( ? )");
+  return `${shapeCategory(tokens, verb)}#${fnv1a32(shape)}`;
 }
 
 export type DatabaseOperationMetrics = {
@@ -278,10 +292,10 @@ export const withDatabaseOperationMetrics = async <T>(
   options?: { jobTelemetry?: boolean },
 ): Promise<T> => {
   const metrics = emptyMetrics();
-  metrics.requestId =
-    requestId ?? operationMetricsStore.getStore()?.at(-1)?.requestId;
+  const parents = operationMetricsStore.getStore();
+  metrics.requestId = requestId ?? parents?.at(-1)?.requestId;
   metrics.jobTelemetry = options?.jobTelemetry;
-  const collectors = [...(operationMetricsStore.getStore() ?? []), metrics];
+  const collectors = parents ? [...parents, metrics] : [metrics];
   return operationMetricsStore.run(collectors, () => fn(metrics));
 };
 
@@ -341,7 +355,7 @@ const PHASE_OUTCOME_RANK: Record<DatabasePhaseOutcome, number> = {
   error: 4,
 };
 
-const PHASE_COUNT_KEYS = [
+export const PHASE_COUNT_KEYS = [
   "candidates",
   "changed",
   "unchanged",
@@ -359,13 +373,12 @@ export const mergeDatabasePhaseAggregate = (
     durationMs: number;
     metrics: DatabaseOperationMetrics;
     counts: DatabasePhaseCounts;
-    hasCounts: boolean;
   },
 ): void => {
   const job = activeJobTelemetryCollector();
   if (!job) return;
   const map = (job.phaseAggregates ??= new Map<
-    Exclude<DatabasePhase, "control">,
+    DatabasePhaseAggregate["phase"],
     DatabasePhaseAggregate
   >());
   const existing = map.get(phase);
@@ -384,8 +397,7 @@ export const mergeDatabasePhaseAggregate = (
       acquireMaxDurationMs: step.metrics.acquireMaxDurationMs,
       clientQueueActiveWallMs: step.metrics.clientQueueActiveWallMs,
       slowestQueryId: step.metrics.slowestQueryId,
-      counts: { ...step.counts },
-      hasCounts: step.hasCounts,
+      counts: step.counts,
     });
     return;
   }
@@ -409,26 +421,29 @@ export const mergeDatabasePhaseAggregate = (
     step.metrics.acquireMaxDurationMs,
   );
   existing.clientQueueActiveWallMs += step.metrics.clientQueueActiveWallMs;
-  if (step.hasCounts) {
-    existing.hasCounts = true;
-    for (const key of PHASE_COUNT_KEYS) {
-      const value = step.counts[key];
-      if (value !== undefined)
-        existing.counts[key] = (existing.counts[key] ?? 0) + value;
-    }
+  for (const key of PHASE_COUNT_KEYS) {
+    const value = step.counts[key];
+    if (value !== undefined)
+      existing.counts[key] = (existing.counts[key] ?? 0) + value;
   }
 };
 
 type ActivityKind = "query" | "acquire" | "clientQueue";
 type FinishActivity = (endedAt?: number) => void;
+const finishNoActivity: FinishActivity = () => undefined;
 
 const beginDatabaseActivity = (
   kind: ActivityKind,
   startedAt: number,
-  onDuration?: (metrics: StoredDatabaseOperationMetrics, ms: number) => void,
+  collectors = operationMetricsStore.getStore(),
+  onNewSlowest?: (metrics: StoredDatabaseOperationMetrics) => void,
 ): FinishActivity => {
-  const collectors = operationMetricsStore.getStore();
-  if (!collectors?.length) return () => undefined;
+  if (!collectors) return finishNoActivity;
+  const count = `${kind}Count` as const;
+  const durationSum = `${kind}DurationSumMs` as const;
+  const maxDuration = `${kind}MaxDurationMs` as const;
+  const maxConcurrency = `${kind}MaxConcurrency` as const;
+  const activeWall = `${kind}ActiveWallMs` as const;
 
   for (const metrics of collectors) {
     const activity = metrics.activity[kind];
@@ -438,7 +453,6 @@ const beginDatabaseActivity = (
       if (kind === "query") metrics.queryBusyIntervals += 1;
     }
 
-    const maxConcurrency = `${kind}MaxConcurrency` as const;
     metrics[maxConcurrency] = Math.max(
       metrics[maxConcurrency],
       activity.activeCount,
@@ -452,14 +466,14 @@ const beginDatabaseActivity = (
 
     const durationMs = Math.max(0, endedAt - startedAt);
     for (const metrics of collectors) {
-      onDuration?.(metrics, durationMs);
       const activity = metrics.activity[kind];
-      const count = `${kind}Count` as const;
-      const durationSum = `${kind}DurationSumMs` as const;
-      const maxDuration = `${kind}MaxDurationMs` as const;
       metrics[count] += 1;
       metrics[durationSum] += durationMs;
-      metrics[maxDuration] = Math.max(metrics[maxDuration], durationMs);
+      if (durationMs > metrics[maxDuration]) {
+        metrics[maxDuration] = durationMs;
+        if (durationMs >= SLOW_QUERY_SHAPE_THRESHOLD_MS)
+          onNewSlowest?.(metrics);
+      }
 
       activity.activeCount -= 1;
       if (activity.activeCount !== 0) continue;
@@ -467,7 +481,6 @@ const beginDatabaseActivity = (
       const activeStartedAt = activity.activeStartedAt ?? startedAt;
       const activeWallMs = Math.max(0, endedAt - activeStartedAt);
       activity.activeStartedAt = undefined;
-      const activeWall = `${kind}ActiveWallMs` as const;
       metrics[activeWall] += activeWallMs;
     }
   };
@@ -478,13 +491,14 @@ const beginDatabaseActivity = (
  * a query >= 250ms sets a new slowest duration on an active collector.
  */
 export const beginDatabaseQuery = (
-  startedAt = performance.now(),
+  startedAt?: number,
   parameterCount = 0,
   statement?: string,
 ): FinishActivity => {
   const collectors = operationMetricsStore.getStore();
-  if (!collectors?.length) return () => undefined;
+  if (!collectors) return finishNoActivity;
 
+  startedAt ??= performance.now();
   const phase = databasePhase.getStore() ?? "control";
   for (const metrics of collectors) {
     metrics.queryCountByPhase[phase] =
@@ -496,30 +510,20 @@ export const beginDatabaseQuery = (
     );
   }
 
-  let pendingSql: string | undefined = statement;
-  let shapeId: string | undefined;
-  const finish = beginDatabaseActivity("query", startedAt, (metrics, ms) => {
-    if (ms <= metrics.queryMaxDurationMs) return;
-    if (pendingSql !== undefined && ms >= SLOW_QUERY_SHAPE_THRESHOLD_MS) {
+  let shapeId: string | null | undefined;
+  return beginDatabaseActivity("query", startedAt, collectors, (metrics) => {
+    if (shapeId === undefined) {
       try {
-        shapeId ??= statementShapeId(pendingSql);
-        metrics.slowestQueryId = shapeId;
-        metrics.slowestQueryPhase = phase;
-        return;
+        shapeId = statement === undefined ? null : statementShapeId(statement);
       } catch {
-        // SILENT: Telemetry shape hashing must never fail database work.
+        // SILENT: Shape attribution cannot fail a query.
+        shapeId = null;
       }
+      statement = undefined;
     }
-    metrics.slowestQueryId = undefined;
-    metrics.slowestQueryPhase = undefined;
+    metrics.slowestQueryId = shapeId ?? undefined;
+    metrics.slowestQueryPhase = shapeId ? phase : undefined;
   });
-  return (endedAt) => {
-    try {
-      finish(endedAt);
-    } finally {
-      pendingSql = undefined;
-    }
-  };
 };
 
 /** Start one pool-acquisition interval. The returned callback closes it. */
