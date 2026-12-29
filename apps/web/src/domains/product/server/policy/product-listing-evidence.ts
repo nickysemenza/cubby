@@ -199,6 +199,7 @@ export type StructuredProductListing = {
   size?: string;
   color?: string;
   sku?: string;
+  offerUrl?: string;
   mpn?: string;
   gtin?: string;
   url?: string;
@@ -251,6 +252,10 @@ function productFields(
     size: namedField(node.size),
     color: fullText(node.color),
     sku: fullText(node.sku),
+    offerUrl:
+      isNode(node.offers) && hasType(node.offers, "Offer")
+        ? fullText(node.offers.url, 2_048)
+        : undefined,
     mpn: fullText(node.mpn),
     gtin: gtins.get(node),
     url: Object.hasOwn(node, "url")

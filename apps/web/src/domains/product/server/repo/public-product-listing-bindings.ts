@@ -7,17 +7,28 @@ import {
 import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
-import { normalizeBrowserDomain } from "@cubby/schemas/values/browser-domains";
+import {
+  browserHostMatchesDomain,
+  normalizeBrowserDomain,
+} from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
+import { purchaseOrderUrl } from "@cubby/schemas/vendor";
 import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 
 import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
 import { acceptedOrderLinesBoundToSql } from "~/domains/purchase-money/server/repo/accepted-order-read";
+import { normalizedOrderIdSql } from "~/domains/purchase-money/server/repo/order-identity-sql";
 import { vendorDomainsOf } from "~/domains/retailer-capture/server/policy/browser-policy";
-import { registrableDomain } from "~/domains/retailer-capture/server/policy/domain-scope";
+import {
+  registrableDomain,
+  sameStoreOrigin,
+} from "~/domains/retailer-capture/server/policy/domain-scope";
 import type { CaptureMember } from "~/domains/retailer-capture/server/repo/grants";
-import { ownedByReceipt } from "~/domains/retailer-capture/server/repo/purchase-scope";
+import {
+  ownedByReceipt,
+  purchaseOrderKey,
+} from "~/domains/retailer-capture/server/repo/purchase-scope";
 import type { Database } from "~/server/db";
 import {
   actualExpense,
@@ -148,11 +159,13 @@ type BindingRow = Parameters<typeof vendorDomainsOf>[0] & {
   externalId: string | null;
   source: string | null;
   kind: string | null;
+  orderUrlTemplate: string | null;
 };
 
 function ownedProductPurchases(member: CaptureMember, productIds: ProductId[]) {
   return sql`
-    SELECT DISTINCT ${expense.productId} AS "productId", ${purchase.id} AS id, ${purchase.vendorId} AS "vendorId"
+    SELECT DISTINCT ${expense.productId} AS "productId", ${purchase.id} AS id,
+      ${purchase.vendorId} AS "vendorId", ${purchaseOrderKey} AS "orderKey"
     FROM ${expense}
     JOIN ${purchase} ON ${purchase.id} = ${expense.purchaseId}
     JOIN "Product" item ON item.id = ${expense.productId}
@@ -167,12 +180,17 @@ function acceptedListingRows(member: CaptureMember) {
   const lines = acceptedOrderLinesBoundToSql(
     (id) => sql`${id} IN (SELECT owned.id FROM owned)`,
   );
+  const receiptOrderKey = normalizedOrderIdSql(
+    sql`line.extraction->'candidate'->>'orderId'`,
+  );
   return sql`
     SELECT DISTINCT ${"line"}::text AS origin, owned."productId", owned."vendorId",
       ${vendor.website}, ${vendor.browserDomains},
       entry->>'title' AS "lineName", entry->>'productUrl' AS url,
       entry->>'sku' AS sku, issuer.slug AS issuer,
-      NULL::text AS "externalId", NULL::text AS source, NULL::text AS kind
+      NULL::text AS "externalId", NULL::text AS source, NULL::text AS kind,
+      CASE WHEN owned."orderKey" <> '' AND owned."orderKey" = ${receiptOrderKey}
+        THEN ${vendor.orderUrlTemplate} END AS "orderUrlTemplate"
     FROM ${lines} line
     JOIN owned ON owned.id = line."purchaseId"
     JOIN ${vendor} ON ${vendor.id} = owned."vendorId" AND ${notDeleted(vendor)}
@@ -191,18 +209,49 @@ function acceptedListingRows(member: CaptureMember) {
   `;
 }
 
+function additionalOrderHost(row: BindingRow, domains: readonly string[]) {
+  if (row.origin !== "line" || !row.orderUrlTemplate) return null;
+  // The numbered, accepted order supplies the Vendor template. Only its fixed
+  // host matters here, so never interpolate or return the member's number.
+  const template = URL.parse(row.orderUrlTemplate);
+  const example = purchaseOrderUrl({
+    orderUrlTemplate: row.orderUrlTemplate,
+    orderId: "000",
+  });
+  const checked = example && verifiedPageUrl(example);
+  if (!checked || !template || template.origin !== new URL(checked).origin)
+    return null;
+  const host = normalizeBrowserDomain(template.hostname);
+  return host &&
+    !domains.includes(host) &&
+    domains.some(
+      (domain) =>
+        browserHostMatchesDomain(host, domain) && sameStoreOrigin(host, domain),
+    )
+    ? host
+    : null;
+}
+
 function readListingUrl(row: BindingRow, raw: string | null) {
   const url = raw ? publicProductListingUrl(raw) : null;
   const host = url ? normalizeBrowserDomain(url.hostname) : null;
   const domains = vendorDomainsOf(row);
+  const orderHost = additionalOrderHost(row, domains);
+  if (orderHost) domains.push(orderHost);
   const trusted = host && (row.origin === "catalog" || domains.includes(host));
-  return { url: trusted ? url : null, host: trusted ? host : null, domains };
+  return {
+    url: trusted ? url : null,
+    host: trusted ? host : null,
+    domains,
+    orderHost,
+  };
 }
 
 type AcceptedListingEvidence = {
   vendorId: VendorId;
   url: string | null;
   sku: string | null;
+  orderHost?: string;
 };
 
 /** Hashable listing evidence from the same accepted lines the verifier reads.
@@ -230,14 +279,18 @@ export async function readAcceptedProductListingEvidence(
   )) {
     if (bindings.length > maxBindings) continue;
     evidence[id] = bindings.flatMap((row) => {
-      const { url, domains } = readListingUrl(row, row.url);
-      if (!row.vendorId || (!url && !(row.sku && row.issuer && domains.length)))
+      const { url, domains, orderHost } = readListingUrl(row, row.url);
+      if (
+        !row.vendorId ||
+        (!url && !(row.issuer && (orderHost || (row.sku && domains.length))))
+      )
         return [];
       return [
         {
           vendorId: row.vendorId,
           url: url?.href ?? null,
           sku: row.sku,
+          ...(!url && orderHost && { orderHost }),
         },
       ];
     });
@@ -263,7 +316,8 @@ export async function readPublicProductListingBindings(
       SELECT ${"browser"}::text AS origin, evidence."productId", evidence."vendorId",
         ${vendor.website}, ${vendor.browserDomains},
         NULL::text AS "lineName", evidence.url, evidence.sku, issuer.slug AS issuer,
-        NULL::text AS "externalId", NULL::text AS source, NULL::text AS kind
+        NULL::text AS "externalId", NULL::text AS source, NULL::text AS kind,
+        NULL::text AS "orderUrlTemplate"
       FROM "BrowserProductEvidence" evidence
       JOIN ${vendor} ON ${vendor.id} = evidence."vendorId" AND ${notDeleted(vendor)}
       LEFT JOIN "ExternalSource" issuer ON issuer."vendorId" = ${vendor.id} AND issuer.issuer
@@ -274,7 +328,7 @@ export async function readPublicProductListingBindings(
       SELECT ${"catalog"}::text, id."entityId", source."vendorId",
         ${vendor.website}, ${vendor.browserDomains},
         NULL, id.url, NULL, CASE WHEN source.issuer THEN source.slug END,
-        id."externalId", id.source, id.kind
+        id."externalId", id.source, id.kind, NULL::text
       FROM "EntityExternalId" id
       JOIN "ExternalSource" source ON source.slug = id.source
       LEFT JOIN ${vendor} ON ${vendor.id} = source."vendorId" AND ${notDeleted(vendor)}

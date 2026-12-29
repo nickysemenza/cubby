@@ -252,14 +252,24 @@ async function receiptEvidence(
   return groupBy(rows, (row) => row.productId);
 }
 
-type ListingIdentity = readonly [string, string | null, string | null];
+type ListingIdentity = readonly [
+  vendorId: string,
+  url: string | null,
+  sku: string | null,
+  orderHost?: string,
+];
 
 function materialListingIdentities(
   evidence: readonly CatalogListing[],
-  rows: readonly { vendorId: string; url: string | null; sku: string | null }[],
+  rows: readonly {
+    vendorId: string;
+    url: string | null;
+    sku: string | null;
+    orderHost?: string;
+  }[],
 ) {
   const unique = new Map<string, ListingIdentity>();
-  for (const { vendorId, url, sku } of rows) {
+  for (const { vendorId, url, sku, orderHost } of rows) {
     if (
       url &&
       evidence.some(
@@ -268,8 +278,12 @@ function materialListingIdentities(
       )
     )
       continue;
-    const identity = [vendorId, url, sku] as const;
+    const identity: ListingIdentity = [vendorId, url, sku];
     unique.set(JSON.stringify(identity), identity);
+    if (!url && orderHost) {
+      const scoped: ListingIdentity = [vendorId, url, sku, orderHost];
+      unique.set(JSON.stringify(scoped), scoped);
+    }
   }
   return [...unique.entries()].sort(([left], [right]) =>
     left < right ? -1 : 1,
