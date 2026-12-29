@@ -231,6 +231,83 @@ export interface ShopOrderShipmentBridgeInput {
   vendorId: VendorId | null;
 }
 
+export type ShopOrderBridgeCandidates = ReadonlyMap<
+  ShopOrderId,
+  readonly ShopOrderBridgeCandidate[]
+>;
+
+/**
+ * Live Shipment -> Purchase candidates for each `ShopOrder`, before the vendor
+ * and ambiguity rules in {@link findPurchaseForShopOrderViaShipment}. Each
+ * order keeps only its own Shipments and is checked against its own party.
+ * Orders without a candidate are absent from the map.
+ */
+export async function readShopOrderBridgeCandidates(
+  db: RepositoryQueryInput,
+  orders: readonly Pick<ShopOrderShipmentBridgeInput, "id" | "ledgerPartyId">[],
+): Promise<ShopOrderBridgeCandidates> {
+  const byOrder = new Map<ShopOrderId, ShopOrderBridgeCandidate[]>();
+  if (orders.length === 0) return byOrder;
+  const candidates = await repositoryQueries(db).execute<{
+    shopOrderId: string;
+    shipmentId: string;
+    purchaseId: string;
+    purchaseVendorId: string | null;
+    trackingNumber: string | null;
+  }>(sql`
+    WITH requested AS (
+      SELECT id, "ledgerPartyId"
+      FROM jsonb_to_recordset(${JSON.stringify(
+        orders.map(({ id, ledgerPartyId }) => ({ id, ledgerPartyId })),
+      )}::jsonb) AS r(id uuid, "ledgerPartyId" uuid)
+    ), order_shipments AS (
+      SELECT ssc."shopOrderId", ob."shipmentId"
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
+      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
+      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})
+      UNION
+      SELECT ssc."shopOrderId", ob."shipmentId"
+      FROM "ShipmentSourceCapture" ssc
+      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
+      WHERE ssc."shopOrderId" = ANY(${uuidArrayParam(orders.map(({ id }) => id))})
+    )
+    SELECT DISTINCT
+      requested.id AS "shopOrderId",
+      s.id AS "shipmentId",
+      p.id AS "purchaseId",
+      p."vendorId" AS "purchaseVendorId",
+      s."trackingNumber" AS "trackingNumber"
+    FROM order_shipments os
+    JOIN requested ON requested.id = os."shopOrderId"
+    JOIN "Shipment" s ON s.id = os."shipmentId" AND ${notDeleted("s")}
+    JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
+    LEFT JOIN "VendorAccount" account
+      ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
+    WHERE s."purchaseId" IS NOT NULL
+      AND ${purchaseOwnerMatchesPartySql({
+        purchaserOverrideId: sql`p."purchaserOverrideId"`,
+        accountPartyId: sql`account."ledgerPartyId"`,
+        partyId: sql`requested."ledgerPartyId"`,
+        mode: "allowUnowned",
+      })}
+  `);
+  for (const row of candidates.rows) {
+    const shopOrderId = parseEntityId("shopOrder", row.shopOrderId);
+    const held = byOrder.get(shopOrderId) ?? [];
+    held.push({
+      shipmentId: parseEntityId("shipment", row.shipmentId),
+      purchaseId: parseEntityId("purchase", row.purchaseId),
+      purchaseVendorId: row.purchaseVendorId
+        ? parseEntityId("vendor", row.purchaseVendorId)
+        : null,
+      trackingNumber: row.trackingNumber,
+    });
+    byOrder.set(shopOrderId, held);
+  }
+  return byOrder;
+}
+
 /**
  * Resolves a unique live `Purchase` for a `ShopOrder` via shared live `Shipment`
  * rows (`ShopOrder <- ShipmentSourceCapture -> ShipmentObservation -> Shipment -> Purchase`).
@@ -242,62 +319,20 @@ export interface ShopOrderShipmentBridgeInput {
  *     with the Purchase via accepted source / active link decision AND attached
  *     to the Shipment's captures or tracking number).
  *
- * Returns `null` when multiple distinct Purchases match ambiguously.
+ * Returns `null` when multiple distinct Purchases match ambiguously. A page of
+ * orders can pass `batch`, read once for all of them; a caller that writes the
+ * result must omit it to read current evidence.
  */
 export async function findPurchaseForShopOrderViaShipment(
   db: RepositoryQueryInput,
   shopOrderRow: ShopOrderShipmentBridgeInput,
+  batch?: ShopOrderBridgeCandidates,
 ): Promise<PurchaseId | null> {
   const q = repositoryQueries(db);
-  const candidates = await q.execute<{
-    shipmentId: string;
-    purchaseId: string;
-    purchaseVendorId: string | null;
-    trackingNumber: string | null;
-  }>(sql`
-    WITH order_shipments AS (
-      SELECT ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservationCapture" soc ON soc."captureId" = ssc.id
-      JOIN "ShipmentObservation" ob ON ob.id = soc."observationId"
-      WHERE ssc."shopOrderId" = ${shopOrderRow.id}::uuid
-      UNION
-      SELECT ob."shipmentId"
-      FROM "ShipmentSourceCapture" ssc
-      JOIN "ShipmentObservation" ob ON ob."sourceCaptureId" = ssc.id
-      WHERE ssc."shopOrderId" = ${shopOrderRow.id}::uuid
-    )
-    SELECT DISTINCT
-      s.id AS "shipmentId",
-      p.id AS "purchaseId",
-      p."vendorId" AS "purchaseVendorId",
-      s."trackingNumber" AS "trackingNumber"
-    FROM order_shipments os
-    JOIN "Shipment" s ON s.id = os."shipmentId" AND ${notDeleted("s")}
-    JOIN "Purchase" p ON p.id = s."purchaseId" AND ${notDeleted("p")}
-    LEFT JOIN "VendorAccount" account
-      ON account.id = p."vendorAccountId" AND ${notDeleted("account")}
-    WHERE s."purchaseId" IS NOT NULL
-      AND ${purchaseOwnerMatchesPartySql({
-        purchaserOverrideId: sql`p."purchaserOverrideId"`,
-        accountPartyId: sql`account."ledgerPartyId"`,
-        partyId: sql`${shopOrderRow.ledgerPartyId}::uuid`,
-        mode: "allowUnowned",
-      })}
-  `);
-
-  if (candidates.rows.length === 0) return null;
-
-  const parsedCandidates: ShopOrderBridgeCandidate[] = candidates.rows.map(
-    (row) => ({
-      shipmentId: parseEntityId("shipment", row.shipmentId),
-      purchaseId: parseEntityId("purchase", row.purchaseId),
-      purchaseVendorId: row.purchaseVendorId
-        ? parseEntityId("vendor", row.purchaseVendorId)
-        : null,
-      trackingNumber: row.trackingNumber,
-    }),
-  );
+  const parsedCandidates = (
+    batch ?? (await readShopOrderBridgeCandidates(db, [shopOrderRow]))
+  ).get(shopOrderRow.id);
+  if (!parsedCandidates) return null;
 
   const initial = selectShopOrderBridgePurchase({
     shopOrderVendorId: shopOrderRow.vendorId,
