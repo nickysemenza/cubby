@@ -38,6 +38,7 @@ import {
 } from "~/server/http/maintenance";
 import { withRequestMemo } from "~/server/http/request-memo";
 import { classifyHttpWorkload } from "~/server/http/workload";
+import { testDurationOverrideMs } from "~/server/lib/test-duration-override";
 import {
   memoryCheckpoint,
   withWorkerInvocation,
@@ -53,7 +54,6 @@ import {
   withManualTrace,
   withTrace,
 } from "~/server/observability/tracing";
-import { testDurationOverrideMs } from "~/server/testing/test-duration-override";
 import { recordWorkerDbOperationMetric } from "~/server/worker/db-operation-metric";
 import {
   FORWARD_ID_HEADER,

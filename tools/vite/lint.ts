@@ -75,6 +75,16 @@ const TEST_ONLY_IMPORTS: ImportBans = {
     },
   ],
 };
+const TEST_HELPER_IMPORTS: ImportBans = {
+  patterns: [
+    {
+      regex:
+        "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*testing(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
+      message:
+        "Import ~/server/testing/*, ~/lib/test/*, and *.fixtures only from test files, fixtures, or tooling. Move code production needs out of the test helper.",
+    },
+  ],
+};
 const PG_POOL_MESSAGE =
   "Use the shared PostgreSQL pool/lease helpers (`tooling/db/postgres-pool.ts`, `tooling/test/test-database-lease.ts`, or `server/db.ts`) instead of a raw pg Pool.";
 const PG_POOL_IMPORTS: ImportBans = {
@@ -120,7 +130,11 @@ const PICKER_IMPORTS: ImportBans = {
     },
   ],
 };
-const SOURCE_IMPORTS = [TEST_ONLY_IMPORTS, PG_POOL_IMPORTS];
+const SOURCE_IMPORTS = [
+  TEST_ONLY_IMPORTS,
+  TEST_HELPER_IMPORTS,
+  PG_POOL_IMPORTS,
+];
 const WEB_SOURCE_IMPORTS = [...SOURCE_IMPORTS, WEB_IMPORTS, PICKER_IMPORTS];
 const SERVER_IMPORTS = [
   ...WEB_SOURCE_IMPORTS,

@@ -32,10 +32,9 @@ import {
   useAutoFieldSuggestion,
 } from "~/entity/suggestions/use-auto-field-suggestion";
 import type { ComboboxItem, PickerEntity } from "~/ui/forms/combobox-types";
+import { FormFieldGroup } from "~/ui/forms/form-field-group";
 import type { PickerOption } from "~/ui/forms/picker-option";
 import { Button } from "~/ui/primitives/button";
-
-import { FormFieldGroup } from "../../ui/forms/form-field-group";
 
 type SearchProvider = (props: SearchProviderProps<string>) => ReactNode;
 

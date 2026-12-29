@@ -5,6 +5,10 @@ import { fromPartial } from "@total-typescript/shoehorn";
 import { productFoodCompute } from "~/domains/product/server/repo/read-facts";
 import { RecipeCostingService } from "~/domains/recipe/server/repo/recipe-costing";
 import { commitRecipeTotals } from "~/domains/recipe/server/repo/totals";
+import {
+  releaseId,
+  usdaReleaseObjectName,
+} from "~/domains/usda-release/release";
 import type { UsdaReleaseRpc } from "~/domains/usda-release/server/operations/rpc";
 import { getUsdaReleaseEnv } from "~/server/cf-env";
 import { USDAClient } from "~/server/clients/usda";
@@ -21,11 +25,6 @@ import { drainDerivedWrites } from "~/server/generic/derived/service/drain";
 import { runSnapshotPage } from "~/server/generic/derived/snapshot.fixtures";
 import { prepareProductConversionCoverage } from "~/server/generic/problems/service/problems.service";
 import { derivedComputes } from "~/server/workflows/derived-computes";
-
-import {
-  releaseId,
-  usdaReleaseObjectName,
-} from "../../domains/usda-release/release";
 
 /** Database-only journeys have no Worker binding; configured USDA fixtures retain their exact port. */
 const fixtureUsda = () => {
