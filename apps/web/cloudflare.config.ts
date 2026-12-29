@@ -54,6 +54,7 @@ const workerCronSchedules = {
   mailCheck: identityName(workerIdentity.crons.mailCheck),
 };
 const mediaBucketName = "cubby-media";
+const secretsStoreId = "8cda2c64bc934e8089ef63b295c9a945";
 
 // Existing names and lifecycle tombstones preserve stored Durable Object namespaces.
 export const productionWorker = defineWorker({
@@ -124,9 +125,18 @@ export const productionWorker = defineWorker({
     }),
   ],
   env: {
+    // Account-level values any Cubby Worker can bind; `store-secrets.ts` reads them.
+    AUTH_SECRET: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_auth_secret",
+    }),
+    // Also queries the Analytics Engine SQL API.
+    AI_GATEWAY_TOKEN: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_ai_gateway_token",
+    }),
+    // Retired: only verifies sessions and decrypts keys from before AUTH_SECRET.
     BETTER_AUTH_SECRET: bindings.secret(),
-    // Also queries Workers Observability and the Analytics Engine SQL API.
-    AI_GATEWAY_API_KEY: bindings.secret(),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),

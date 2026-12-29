@@ -200,6 +200,7 @@ async function compiledWebWorkerConfig(
     images: _images,
     browser: _browser,
     vectorize: _vectorize,
+    secrets_store_secrets: _storeSecrets,
     ...config
   } = compiled;
 

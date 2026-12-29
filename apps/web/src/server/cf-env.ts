@@ -5,6 +5,7 @@ import type { RuntimeInfo } from "@cubby/schemas/maintenance";
 import { HOUSEHOLD_TIMEZONE, quietHoursEnd } from "~/lib/household-date";
 import { CUBBY_AI_GATEWAY_ID } from "~/server/ai/gateway-metadata";
 import { withoutInteractiveReadBudget } from "~/server/db/interactive-read-budget";
+import { withStoreSecrets } from "~/server/store-secrets";
 
 import type { VectorizeIndexBinding } from "./generic/embedding/service/semantic/vector-store";
 import type { TelemetryQueueProducer } from "./observability/telemetry-queue-types";
@@ -104,8 +105,12 @@ let fallbackEnv: Env | undefined;
 const currentEnv = (): Env | undefined =>
   environmentStore.getStore() ?? fallbackEnv;
 
-export const withCfEnv = <T>(env: Env, run: () => Promise<T>): Promise<T> =>
-  environmentStore.run(env, run);
+export const withCfEnv = <T>(env: Env, run: () => Promise<T>): Promise<T> => {
+  const resolved = withStoreSecrets(env);
+  return resolved instanceof Promise
+    ? resolved.then((ready) => environmentStore.run(ready, run))
+    : environmentStore.run(resolved, run);
+};
 
 /** The deployed Worker version, recorded on each background execution. */
 export const getWorkerVersion = (): string | null =>

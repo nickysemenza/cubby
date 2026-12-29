@@ -37,10 +37,7 @@ const betterAuthLog = createLogger("Better Auth");
 const OAUTH_RESOURCE_SEED_RETRY_MESSAGE =
   "oauth-provider: could not seed `resources` at startup; retrying on first resource access.";
 
-const SUPPRESSED_STARTUP_WARNING_PREFIXES = [
-  "[better-auth] Warning: your BETTER_AUTH_SECRET ",
-  "[better-auth] Base URL is not set.",
-] as const;
+const BASE_URL_WARNING = "[better-auth] Base URL is not set.";
 
 export function shouldSuppressBetterAuthLog(
   level: string,
@@ -61,15 +58,8 @@ export function shouldSuppressBetterAuthLog(
     return true;
   }
   // Base URL is deliberately inferred per request (see jwt plugin comment
-  // below), and BETTER_AUTH_SECRET is fixed for existing sessions and derived
-  // keys; suppress Better Auth's known startup warnings so they do not flood
-  // Sentry logs.
-  return (
-    level === "warn" &&
-    SUPPRESSED_STARTUP_WARNING_PREFIXES.some((prefix) =>
-      message.startsWith(prefix),
-    )
-  );
+  // below), so this startup warning would only flood Sentry logs.
+  return level === "warn" && message.startsWith(BASE_URL_WARNING);
 }
 
 const oauthResourceOptions = {
@@ -139,7 +129,14 @@ function createAuth(env: AuthConfiguration) {
   }
 
   return betterAuth({
-    secret: env.BETTER_AUTH_SECRET,
+    // After a rotation the versioned secret signs and encrypts. `secret` then
+    // only decrypts values stored before it, such as the OAuth signing key.
+    ...(env.BETTER_AUTH_LEGACY_SECRET
+      ? {
+          secrets: [{ version: 1, value: env.BETTER_AUTH_SECRET }],
+          secret: env.BETTER_AUTH_LEGACY_SECRET,
+        }
+      : { secret: env.BETTER_AUTH_SECRET }),
     logger: {
       log(level, message, ...args) {
         if (shouldSuppressBetterAuthLog(level, message, args)) return;

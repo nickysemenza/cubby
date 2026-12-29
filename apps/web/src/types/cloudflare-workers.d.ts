@@ -45,6 +45,10 @@ declare module "cloudflare:workers" {
 }
 
 interface Env {
+  /** Filled from Secrets Store by `store-secrets.ts`; plain values locally. */
+  AI_GATEWAY_API_KEY: string;
+  /** The retired auth secret, present only while its sessions can be live. */
+  BETTER_AUTH_LEGACY_SECRET?: string;
   PUBLIC_MANUAL_RUNNER_TOKEN?: string;
   PUBLIC_MANUAL_CATALOG_BASE?: string;
   PUBLIC_MANUAL_CATALOG_KEY?: string;
