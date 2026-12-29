@@ -3,9 +3,10 @@ import {
   type InventoryId,
   type ProductId,
 } from "@cubby/schemas/identifiers";
+import type { InventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import type { InventoryShelfCare } from "@cubby/schemas/inventory-shelf";
 import { inventoryTag } from "@cubby/schemas/inventory-tags";
-import { and, asc, eq, inArray, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, notInArray, or, sql } from "drizzle-orm";
 
 import type { Database, DrizzleTransaction } from "~/server/db";
 import {
@@ -40,6 +41,37 @@ export {
 } from "./inventory-shelf-care-plan";
 
 type CareDb = Database | DrizzleTransaction;
+
+export const hasInventoryShelfPrivateCare = (
+  care: InventoryShelfCare | undefined,
+): boolean => !!(care?.notes?.trim() || care?.reminders.length);
+
+export function assertInventoryShelfCareHasExplicitOwner(
+  ownershipMode: InventoryOwnershipMode,
+  care: InventoryShelfCare | undefined,
+): void {
+  if (ownershipMode === "inherit" && hasInventoryShelfPrivateCare(care))
+    throw careError(
+      "Confirm the stock owner before saving notes or linked reminders.",
+    );
+}
+
+/** Deleted Tasks still have links and can be restored. Lock their liveness before a transfer. */
+export async function assertNoArchivedInventoryShelfReminders(
+  tx: DrizzleTransaction,
+  ids: InventoryId[],
+): Promise<void> {
+  assertNoArchivedReminderTasks(await lockLinkedReminderTasks(tx, ids));
+}
+
+function assertNoArchivedReminderTasks(
+  links: { deletedAt: Date | null }[],
+): void {
+  if (links.some(({ deletedAt }) => deletedAt !== null))
+    throw careError(
+      "Clear the archived reminder’s tag or restore the task before moving its link or changing the stock owner.",
+    );
+}
 
 export async function loadInventoryShelfCare(
   db: CareDb,
@@ -98,21 +130,27 @@ export async function loadInventoryShelfCare(
   return care;
 }
 
-/** Reconcile undated reminders in Tasks before moving their care links. */
+async function lockLinkedReminderTasks(
+  tx: DrizzleTransaction,
+  ids: InventoryId[],
+) {
+  if (!ids.length) return [];
+  return tx
+    .select({ deletedAt: task.deletedAt, dueDate: task.dueDate })
+    .from(inventoryTagTask)
+    .innerJoin(task, eq(task.id, inventoryTagTask.taskId))
+    .where(inArray(inventoryTagTask.inventoryEntryId, ids))
+    .orderBy(asc(task.id))
+    .for("update", { of: task });
+}
+
+/** Reconcile archived or undated reminders in Tasks before transferring their links. */
 export async function assertNoUndatedInventoryShelfReminders(
   tx: DrizzleTransaction,
   ids: InventoryId[],
 ): Promise<void> {
-  if (!ids.length) return;
-  const links = await tx
-    .select({ dueDate: task.dueDate })
-    .from(inventoryTagTask)
-    .innerJoin(task, eq(task.id, inventoryTagTask.taskId))
-    .where(
-      and(inArray(inventoryTagTask.inventoryEntryId, ids), notDeleted(task)),
-    )
-    .orderBy(asc(task.id))
-    .for("update", { of: task });
+  const links = await lockLinkedReminderTasks(tx, ids);
+  assertNoArchivedReminderTasks(links);
   if (links.some(({ dueDate }) => dueDate === null))
     throw undatedReminderError();
 }
@@ -166,11 +204,13 @@ export async function saveInventoryShelfCare(
     .select({
       quantity: inventoryEntry.amountValue,
       unit: inventoryEntry.amountUnit,
+      ownershipMode: inventoryEntry.ownershipMode,
     })
     .from(inventoryEntry)
     .where(eq(inventoryEntry.id, id))
     .for("update");
   if (!stock) throw careError("This stock has changed. Refresh and try again.");
+  assertInventoryShelfCareHasExplicitOwner(stock.ownershipMode, care);
   const groups = validatedInventoryTagGroups(
     care.groups,
     stock.quantity,
@@ -186,28 +226,58 @@ export async function saveInventoryShelfCare(
     reminders.set(tag, reminder);
   }
 
-  const taskRows = reminders.size
-    ? await tx
-        .select({
-          id: task.id,
-          shortcode: task.shortcode,
-          dueDate: task.dueDate,
-          status: task.status,
-        })
-        .from(task)
-        .where(
-          and(
-            inArray(
+  const belongsToStock = eq(inventoryTagTask.inventoryEntryId, id);
+  const currentTaskIds = tx
+    .select({ id: inventoryTagTask.taskId })
+    .from(inventoryTagTask)
+    .where(belongsToStock);
+  const taskRows = await tx
+    .select({
+      id: task.id,
+      shortcode: task.shortcode,
+      dueDate: task.dueDate,
+      status: task.status,
+      deletedAt: task.deletedAt,
+      linkedTag: inventoryTagTask.tag,
+    })
+    .from(task)
+    .leftJoin(
+      inventoryTagTask,
+      and(belongsToStock, eq(inventoryTagTask.taskId, task.id)),
+    )
+    .where(
+      or(
+        inArray(task.id, currentTaskIds),
+        reminders.size
+          ? inArray(
               task.shortcode,
               [...reminders.values()].map(({ id }) => id),
-            ),
-            notDeleted(task),
-          ),
-        )
-        .orderBy(asc(task.id))
-        .for("update")
-    : [];
-  const liveTasks = new Map(taskRows.map((row) => [row.shortcode, row]));
+            )
+          : undefined,
+      ),
+    )
+    .orderBy(asc(task.id))
+    .for("update", { of: task });
+
+  const retainedTags = new Set(reminders.keys());
+  for (const { deletedAt, linkedTag } of taskRows) {
+    if (!deletedAt || linkedTag === null || !appliedTags.has(linkedTag))
+      continue;
+    if (retainedTags.has(linkedTag))
+      throw careError(
+        `Restore the archived task for “${linkedTag}” or clear the tag before adding a new reminder.`,
+      );
+    if (stock.ownershipMode === "inherit")
+      throw careError(
+        "Clear the archived reminder’s tag or restore the task before using inherited ownership.",
+      );
+    retainedTags.add(linkedTag);
+  }
+  const liveTasks = new Map(
+    taskRows
+      .filter(({ deletedAt }) => deletedAt === null)
+      .map((row) => [row.shortcode, row]),
+  );
   const links = [...reminders].map(([tag, reminder]) => {
     const current = liveTasks.get(reminder.id);
     if (
@@ -222,14 +292,13 @@ export async function saveInventoryShelfCare(
     return { inventoryEntryId: id, tag, taskId: current.id };
   });
 
-  const belongsToStock = eq(inventoryTagTask.inventoryEntryId, id);
   await tx
     .delete(inventoryTagTask)
     .where(
-      links.length
+      retainedTags.size
         ? and(
             belongsToStock,
-            notInArray(inventoryTagTask.tag, [...reminders.keys()]),
+            notInArray(inventoryTagTask.tag, [...retainedTags]),
           )
         : belongsToStock,
     );

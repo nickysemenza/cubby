@@ -19,6 +19,7 @@ import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { expense, inventoryEntry, product, purchase } from "~/server/db/schema";
+import { inventoryTagTask } from "~/server/db/tables/inventory-shelf-care";
 import { inventoryShelfWriteReceipt } from "~/server/db/tables/inventory-shelf-write";
 import { restoreEntityIdentities } from "~/server/entity-kernel/repo/entity-identity-writer";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -43,7 +44,7 @@ import {
 import { undoInventoryShelfReminder } from "./inventory-shelf-write-reminder";
 import {
   assertInventoryShelfStock,
-  canEditInventoryShelfStock,
+  inventoryShelfEditRestriction,
   loadInventoryShelfVersions,
   lockInventoryShelfProducts,
   lockInventoryShelfReminders,
@@ -255,7 +256,7 @@ export async function undoInventoryShelf(
     const siblings = await lockInventoryShelfStock(tx, products, stocks);
     const entry = siblings.find((row) => row.id === id);
     if (!variant || variant.deletedAt || !entry) throw inventoryShelfStale();
-    if (!(await canEditInventoryShelfStock(tx, entry, member, plan.changeKind)))
+    if (await inventoryShelfEditRestriction(tx, entry, member, plan.changeKind))
       throw inventoryShelfStale();
     const [original] = await tx
       .select({ revision: inventoryShelfRevision(product) })
@@ -303,6 +304,7 @@ export async function undoInventoryShelf(
         plan.exit,
       );
     let reminderRevision = null;
+    const archivedLinks: (typeof inventoryTagTask.$inferInsert)[] = [];
     for (const inverse of plan.reminders) {
       const restored = await undoInventoryShelfReminder(
         transactionDb,
@@ -312,7 +314,9 @@ export async function undoInventoryShelf(
         id,
         inverse,
       );
-      if (restored) reminderRevision = restored;
+      if (restored?.reminderRevision)
+        reminderRevision = restored.reminderRevision;
+      if (restored?.archivedLink) archivedLinks.push(restored.archivedLink);
     }
     if (!plan.correction) {
       await saveInventoryShelfCare(
@@ -320,6 +324,17 @@ export async function undoInventoryShelf(
         id,
         plan.care ?? emptyInventoryShelfCare,
       );
+      if (archivedLinks.length) {
+        const restoredTags = new Set(
+          plan.care?.groups.flatMap(({ tags }) => tags),
+        );
+        if (
+          entry.ownershipMode !== "explicit" ||
+          archivedLinks.some(({ tag }) => !restoredTags.has(tag))
+        )
+          throw inventoryShelfStale();
+        await tx.insert(inventoryTagTask).values(archivedLinks);
+      }
       await touchUpdatedAt(tx, inventoryEntry, [id]);
       await logAuditEntry(tx, actor, {
         entityKind: "inventory",

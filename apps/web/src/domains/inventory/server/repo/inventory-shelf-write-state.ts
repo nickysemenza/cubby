@@ -69,21 +69,29 @@ export async function requireInventoryShelfMember(
   return member;
 }
 
-export async function canEditInventoryShelfStock(
+export async function inventoryShelfEditRestriction(
   tx: DrizzleTransaction,
   entry: typeof inventoryEntry.$inferSelect,
   member: Awaited<ReturnType<typeof requireInventoryShelfMember>>,
   changeKind: EditInventoryShelfInput["change"]["kind"],
 ) {
-  if (entry.ownershipMode === "explicit" && entry.ownerLedgerPartyId === null) {
-    return (
-      changeKind === "tags" ||
-      changeKind === "notes" ||
-      changeKind === "reminder"
-    );
+  const privateCare = changeKind === "notes" || changeKind === "reminder";
+  const ownerRequired = "Only the owner can make this inventory change.";
+  if (entry.ownershipMode === "explicit") {
+    if (entry.ownerLedgerPartyId === member.id) return null;
+    if (
+      entry.ownerLedgerPartyId === null &&
+      (changeKind === "tags" || privateCare)
+    )
+      return null;
+    return ownerRequired;
   }
   const owners = await loadEffectiveInventoryOwnership(tx, [entry]);
-  return owners.get(entry.id)?.effectiveOwner?.id === member.shortcode;
+  if (owners.get(entry.id)?.effectiveOwner?.id !== member.shortcode)
+    return ownerRequired;
+  return privateCare
+    ? "Confirm ownership before editing notes or reminders for this stock."
+    : null;
 }
 
 const inventoryShelfProductFields = [
@@ -100,6 +108,28 @@ export const inventoryShelfRevision = (table: PgTable) =>
   sql<string>`${table}.${sql.identifier("xmin")}::text`;
 
 const assignmentSubject = (id: ProductId) => recordScopeKey("product", id);
+
+export function loadInventoryShelfReminderLinks(
+  db: Database,
+  ids: InventoryId[],
+) {
+  return getDb(db)
+    .select({
+      inventoryId: inventoryTagTask.inventoryEntryId,
+      tag: inventoryTagTask.tag,
+      taskId: task.id,
+      code: task.shortcode,
+      dueDate: task.dueDate,
+      status: task.status,
+      deletedAt: task.deletedAt,
+      taskRevision: inventoryShelfRevision(task),
+      linkRevision: inventoryShelfRevision(inventoryTagTask),
+    })
+    .from(inventoryTagTask)
+    .innerJoin(task, eq(task.id, inventoryTagTask.taskId))
+    .where(inArray(inventoryTagTask.inventoryEntryId, ids))
+    .orderBy(asc(inventoryTagTask.inventoryEntryId), asc(inventoryTagTask.tag));
+}
 
 /** Latest decision per field, including releases and same-value reassignments. */
 export async function loadInventoryShelfAssignments(
@@ -181,21 +211,7 @@ export async function loadInventoryShelfVersions(
       ),
     )
     .orderBy(asc(inventoryEntry.id));
-  const links = await query
-    .select({
-      inventoryId: inventoryTagTask.inventoryEntryId,
-      tag: inventoryTagTask.tag,
-      taskId: task.id,
-      dueDate: task.dueDate,
-      status: task.status,
-      deletedAt: task.deletedAt,
-      taskRevision: inventoryShelfRevision(task),
-      linkRevision: inventoryShelfRevision(inventoryTagTask),
-    })
-    .from(inventoryTagTask)
-    .innerJoin(task, eq(task.id, inventoryTagTask.taskId))
-    .where(inArray(inventoryTagTask.inventoryEntryId, ids))
-    .orderBy(asc(inventoryTagTask.inventoryEntryId), asc(inventoryTagTask.tag));
+  const links = await loadInventoryShelfReminderLinks(db, ids);
   const reminders = new Map<InventoryId, typeof links>();
   for (const link of links) {
     const stockLinks = reminders.get(link.inventoryId) ?? [];

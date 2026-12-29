@@ -1669,7 +1669,6 @@ async function writeNewExpenseLedgerRows(
         "beneficiary",
         data.beneficiaries,
         actor,
-        { newExpense: true },
       );
     if (data.funders?.length)
       await replaceExpenseAttributionRole(

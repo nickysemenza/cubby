@@ -4,6 +4,7 @@ import {
   parseEntityId,
   parseShortcodeFor,
 } from "@cubby/schemas/identifiers";
+import type { EditInventoryShelfInput } from "@cubby/schemas/inventory-shelf";
 import { buildEntity } from "tooling/factories/build";
 import { TEST_ACTOR, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
@@ -14,21 +15,25 @@ import {
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { insertInventoryEntry } from "~/domains/inventory/server/repo/crud";
+import { loadInventoryShelfCare } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import {
-  emptyInventoryShelfCare,
-  loadInventoryShelfCare,
-  saveInventoryShelfCare,
-} from "~/domains/inventory/server/repo/inventory-shelf-care";
-import { computeProductOwners } from "~/domains/inventory/server/repo/ownership";
+  editInventoryShelf,
+  undoInventoryShelf,
+} from "~/domains/inventory/server/repo/inventory-shelf-write";
+import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import {
+  computeProductOwners,
+  loadEffectiveInventoryOwnershipById,
+} from "~/domains/inventory/server/repo/ownership";
+import { confirmInventoryOwnership } from "~/domains/inventory/server/repo/ownership-mutations";
 import { createLedgerParty } from "~/domains/ledger-party/server/repo/ledger-party";
 import {
   readPurchaseLinePeople,
   setPurchaseLinePerson,
+  undoPurchaseLinePerson,
 } from "~/domains/purchase/server/repo/purchase-line-people";
-import { createTask, deleteTasks } from "~/domains/task/server/repo/crud";
 import { findOrCreateVendor } from "~/domains/vendor/server/repo/vendor";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
-import { withTransactionDatabase } from "~/server/db/helpers/core";
 import {
   productSellersReport,
   productStockSummary,
@@ -136,50 +141,6 @@ describe("a product's owner", () => {
     };
   };
 
-  async function remind(
-    subject: Awaited<ReturnType<typeof bought>>,
-    assigneeId: LedgerPartyShortcode,
-  ) {
-    const entry = subject.entries.at(-1);
-    if (!entry) throw new Error("Expected synthetic stock");
-    const dueDate = "2030-02-07";
-    const task = await createTask(
-      ctx.db,
-      {
-        name: "Alter synthetic coat",
-        status: "not_started",
-        trade: "crafts",
-        assigneeId,
-        projectId: null,
-        parentTaskId: null,
-        subjectProductId: null,
-        sortOrder: null,
-        due: { start: dueDate, end: null },
-      },
-      TEST_ACTOR,
-    );
-    const reminder = {
-      id: parseShortcodeFor("task", task.output.id),
-      tag: "Needs tailoring",
-      dueDate,
-      done: false,
-    };
-    await withTransactionDatabase(ctx.db, (db) =>
-      saveInventoryShelfCare(db, entry.id, {
-        ...emptyInventoryShelfCare,
-        groups: [{ tags: [reminder.tag], quantity: 1 }],
-        reminders: [reminder],
-      }),
-    );
-    return {
-      reminder,
-      read: async () =>
-        (await loadInventoryShelfCare(ctx.db, [entry.id])).get(entry.id)
-          ?.reminders[0],
-      clear: () => deleteTasks(ctx.db, [reminder.id], TEST_ACTOR),
-    };
-  }
-
   it("preserves the seller, purchase and storage identities on a bought product", async () => {
     const subject = await bought("Shelved", null);
     const sellers = await productSellersReport(ctx.db, subject.productId);
@@ -235,87 +196,138 @@ describe("a product's owner", () => {
     expect(await subject.owners()).toEqual(["Unknown"]);
   });
 
-  it("protects private notes and linked tasks during purchase-line ownership changes and undo", async () => {
-    const owner = await createLedgerParty(
+  it("requires confirmed stock ownership for personal notes and reminders and keeps that care through purchase-line edits", async () => {
+    const owner = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic account owner",
+      kind: "member",
+      userId: TEST_ACTOR.userId,
+    });
+    const other = await person("Synthetic next owner");
+    const subject = await bought("Synthetic coat", null, 2, owner.id);
+    const [entry, inheritedEntry] = subject.entries;
+    if (!entry || !inheritedEntry)
+      throw new Error("Expected two stock entries.");
+
+    const inventoryId = parseShortcodeFor("inventory", entry.shortcode);
+    const inherited = await loadEffectiveInventoryOwnershipById(
       ctx.db,
-      { name: "Synthetic account owner", kind: "member", notes: null },
+      entry.id,
+    );
+    if (!inherited) throw new Error("Expected ownership evidence.");
+    expect(inherited).toMatchObject({
+      mode: "inherit",
+      effectiveOwner: { id: owner.shortcode },
+    });
+    const edit = async (change: EditInventoryShelfInput["change"]) => {
+      const version = (
+        await loadInventoryShelfVersions(ctx.db, [entry.id])
+      ).get(entry.id);
+      if (!version) throw new Error("Expected a stock version.");
+      return editInventoryShelf(ctx.db, TEST_ACTOR, {
+        inventoryId,
+        requestId: crypto.randomUUID(),
+        version,
+        change,
+      });
+    };
+    const undo = (undoToken: string) =>
+      undoInventoryShelf(ctx.db, TEST_ACTOR, {
+        undoToken,
+        requestId: crypto.randomUUID(),
+      });
+    const readCare = async () =>
+      (await loadInventoryShelfCare(ctx.db, [entry.id])).get(entry.id);
+    const tags: EditInventoryShelfInput["change"] = {
+      kind: "tags",
+      groups: [{ tags: ["Needs tailoring"], quantity: 1 }],
+    };
+    const notes = { kind: "notes", notes: "Synthetic fit notes" } as const;
+    const reminder = {
+      kind: "reminder",
+      tag: "Needs tailoring",
+      dueDate: "2030-02-07",
+    } as const;
+    const tagging = await edit(tags);
+    await expect(edit(notes)).rejects.toThrow("Confirm ownership");
+    await expect(edit(reminder)).rejects.toThrow("Confirm ownership");
+    await undo(tagging.undoToken);
+    expect(await readCare()).toBeUndefined();
+
+    await confirmInventoryOwnership(
+      ctx.db,
+      entry.id,
+      inherited.evidenceFingerprint,
+      undefined,
       TEST_ACTOR,
     );
-    const other = await person("Synthetic next owner");
-    const subject = await bought("Synthetic coat", null, 2, owner.entityId);
-    const original = await subject.beneficiaries();
-    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
-    const setOwner = async (ownerId: LedgerPartyShortcode) =>
+    await edit(tags);
+    const savedNote = await edit(notes);
+    await undo(savedNote.undoToken);
+    expect(await readCare()).toMatchObject({ notes: null });
+    await edit(notes);
+    await edit(reminder);
+    const care = await readCare();
+    expect(care).toMatchObject({
+      notes: notes.notes,
+      reminders: [{ tag: reminder.tag, dueDate: reminder.dueDate }],
+    });
+
+    await expect(
       setProductOwner(
         ctx.db,
         subject.productId,
         {
           productId: subject.code,
-          ownerId,
-          writeTo: "purchaseLine",
+          ownerId: other,
+          writeTo: "stock",
+          entryIds: [inventoryId],
           fingerprint: (await subject.plan()).fingerprint,
         },
         TEST_ACTOR,
-      );
-    const hold = /before changing this stock’s owner/;
-    const first = await remind(subject, owner.output.id);
-    await expect(setOwner(other)).rejects.toThrow(hold);
-    await expect(
-      setPurchaseLinePerson(
-        ctx.db,
-        subject.purchaseId,
-        {
-          purchaseId: parseShortcodeFor("purchase", subject.order),
-          partyId: other,
-          expenseIds: [subject.line.output.id],
-          fingerprint: (
-            await readPurchaseLinePeople(ctx.db, subject.purchaseId)
-          ).fingerprint,
-        },
-        TEST_ACTOR,
       ),
-    ).rejects.toThrow(hold);
-    expect(await subject.beneficiaries()).toEqual(original);
-    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
-    expect(await first.read()).toEqual(first.reminder);
+    ).rejects.toThrow("before changing this stock’s owner");
 
-    const same = await setOwner(owner.output.id);
-    if (!same.undo) throw new Error("Expected an undo for the new beneficiary");
-    await undoProductOwner(ctx.db, subject.productId, same.undo, TEST_ACTOR);
-    expect(await first.read()).toEqual(first.reminder);
-    await first.clear();
+    const original = await subject.beneficiaries();
+    const changed = await setPurchaseLinePerson(
+      ctx.db,
+      subject.purchaseId,
+      {
+        purchaseId: parseShortcodeFor("purchase", subject.order),
+        partyId: other,
+        expenseIds: [subject.line.output.id],
+        fingerprint: (await readPurchaseLinePeople(ctx.db, subject.purchaseId))
+          .fingerprint,
+      },
+      TEST_ACTOR,
+    );
+    expect(
+      await loadEffectiveInventoryOwnershipById(ctx.db, inheritedEntry.id),
+    ).toMatchObject({
+      mode: "inherit",
+      effectiveOwner: { id: other },
+    });
+    expect(
+      await loadEffectiveInventoryOwnershipById(ctx.db, entry.id),
+    ).toMatchObject({
+      mode: "explicit",
+      effectiveOwner: { id: owner.shortcode },
+    });
+    expect(await readCare()).toEqual(care);
 
-    const entry = subject.entries.at(-1);
-    if (!entry) throw new Error("Expected synthetic stock");
-    const savedCare = (await loadInventoryShelfCare(ctx.db, [entry.id])).get(
-      entry.id,
+    await undoPurchaseLinePerson(
+      ctx.db,
+      subject.purchaseId,
+      changed.undo,
+      TEST_ACTOR,
     );
-    if (!savedCare) throw new Error("Expected saved stock tags");
-    await withTransactionDatabase(ctx.db, (db) =>
-      saveInventoryShelfCare(db, entry.id, {
-        ...savedCare,
-        notes: "Private stock notes",
-      }),
-    );
-    await expect(setOwner(other)).rejects.toThrow(hold);
     expect(await subject.beneficiaries()).toEqual(original);
-    await withTransactionDatabase(ctx.db, (db) =>
-      saveInventoryShelfCare(db, entry.id, savedCare),
-    );
-
-    const { undo } = await setOwner(other);
-    if (!undo) throw new Error("Expected an undo for the new owner");
-    const second = await remind(subject, other);
-    await expect(
-      undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR),
-    ).rejects.toThrow(hold);
-    expect(await subject.owners()).toEqual(["Synthetic next owner"]);
-    expect(await subject.beneficiaries()).toMatchObject([{ partyId: other }]);
-    expect(await second.read()).toEqual(second.reminder);
-    await second.clear();
-    await undoProductOwner(ctx.db, subject.productId, undo, TEST_ACTOR);
-    expect(await subject.beneficiaries()).toEqual(original);
-    expect(await subject.owners()).toEqual(["Synthetic account owner"]);
+    expect(
+      await loadEffectiveInventoryOwnershipById(ctx.db, inheritedEntry.id),
+    ).toMatchObject({
+      mode: "inherit",
+      effectiveOwner: { id: owner.shortcode },
+    });
+    expect(await readCare()).toEqual(care);
   });
 
   it("refuses an undo once someone saved the same line again", async () => {

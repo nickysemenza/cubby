@@ -240,4 +240,68 @@ describe("stock tag groups", () => {
       mergeInventoryShelfCare(remaining, kg(1), undefined, kg(0.25)),
     ).toThrow(/whole entry/);
   });
+
+  it("accepts whole-entry tags on fractional each stock and refuses partial allocations", () => {
+    const groups = [group(0.5, "Repair", "Keep covered")];
+    expect(
+      nextInventoryShelfCare(undefined, { kind: "tags", groups }, 0.5, "each"),
+    ).toEqual(stockCare([group(0.5, "Keep covered", "Repair")]));
+    expect(() =>
+      nextInventoryShelfCare(
+        undefined,
+        { kind: "tags", groups: [group(0.25, "Repair")] },
+        0.5,
+        "each",
+      ),
+    ).toThrow(/whole entry/);
+    expect(() =>
+      nextInventoryShelfCare(
+        undefined,
+        {
+          kind: "tags",
+          groups: [group(0.25, "Repair"), group(0.25, "Keep covered")],
+        },
+        0.5,
+        "each",
+      ),
+    ).toThrow(/whole entry/);
+  });
+
+  it("resizes uniform tags when recounts cross the whole quantity threshold", () => {
+    const half = stockCare([group(0.5, "Repair")], { reminders: [repair] });
+    const whole = { ...half, groups: [group(1, "Repair")] };
+    expect(inventoryShelfCareAfterRecount(half, each(0.5), each(1))).toEqual(
+      whole,
+    );
+    expect(inventoryShelfCareAfterRecount(whole, each(1), each(0.5))).toEqual(
+      half,
+    );
+    expect(inventoryShelfCareAfterRecount(whole, each(1), each(2))).toEqual(
+      whole,
+    );
+    expect(() =>
+      inventoryShelfCareAfterRecount(whole, each(2), each(1.5)),
+    ).toThrow(/groups with different tags/);
+    expect(() =>
+      inventoryShelfCareAfterRecount(half, each(0.5), each(0)),
+    ).toThrow(/Clear the stock reminder/);
+  });
+
+  it("preserves tags on measured splits and discards and combines equivalent fractions", () => {
+    const half = stockCare([group(0.5, "Repair")]);
+    const quarter = stockCare([group(0.25, "Repair")]);
+    expect(splitInventoryShelfCare(half, each(0.5), 0.25)).toEqual({
+      remaining: quarter,
+      moved: quarter,
+    });
+    expect(inventoryShelfCareAfterDiscard(half, 0.5, 0.25, "each")).toEqual(
+      quarter,
+    );
+    expect(mergeInventoryShelfCare(half, each(0.5), half, each(0.5))).toEqual(
+      stockCare([group(1, "Repair")]),
+    );
+    expect(() =>
+      mergeInventoryShelfCare(half, each(0.5), undefined, each(0.5)),
+    ).toThrow(/whole pieces/);
+  });
 });

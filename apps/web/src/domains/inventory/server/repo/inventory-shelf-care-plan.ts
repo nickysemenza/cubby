@@ -34,6 +34,9 @@ function assertStockQuantity(quantity: number) {
     throw careError("Use a valid quantity for this stock.");
 }
 
+export const isPieceStock = (quantity: number, unit: string) =>
+  unit === "each" && Number.isSafeInteger(quantity);
+
 const groupKey = (tags: string[]) => JSON.stringify(tags);
 
 export const compareInventoryTags = (left: string, right: string) =>
@@ -70,9 +73,8 @@ function groupsForAmount(
 ) {
   assertStockQuantity(quantity);
   const tagged = groups.reduce((total, group) => total + group.quantity, 0);
-  if (groups.length && unit === "each") {
+  if (isPieceStock(quantity, unit)) {
     if (
-      !Number.isSafeInteger(quantity) ||
       groups.some((group) => !Number.isSafeInteger(group.quantity)) ||
       tagged > quantity
     ) {
@@ -93,7 +95,7 @@ export function validatedInventoryTagGroups(
   unit: string,
 ) {
   if (
-    unit === "each" &&
+    isPieceStock(quantity, unit) &&
     groups.some((group) => !Number.isSafeInteger(group.quantity))
   ) {
     throw careError("Stock tag groups must use whole pieces.");
@@ -159,8 +161,7 @@ export function inventoryShelfCareAfterDiscard(
   assertStockQuantity(quantity);
   if (
     !Number.isFinite(discarded) ||
-    (unit === "each" &&
-      (!Number.isSafeInteger(quantity) || !Number.isSafeInteger(discarded))) ||
+    (isPieceStock(quantity, unit) && !Number.isSafeInteger(discarded)) ||
     discarded <= 0 ||
     discarded > quantity
   ) {
@@ -197,7 +198,7 @@ export function splitInventoryShelfCare(
   assertStockQuantity(movedQuantity);
   if (
     care.groups.length &&
-    amount.unit === "each" &&
+    isPieceStock(amount.value, amount.unit) &&
     !Number.isSafeInteger(movedQuantity)
   )
     throw careError("Move a whole number of pieces for this stock.");
@@ -278,11 +279,16 @@ export function inventoryShelfCareAfterRecount(
   assertStockQuantity(after.value);
   if (before.unit !== after.unit)
     throw careError("Clear the stock tags before changing the unit.");
-  if (after.unit === "each" && !Number.isSafeInteger(after.value))
-    throw careError("Use a whole number of pieces for tagged stock.");
-
   let remaining = care;
-  if (before.unit !== "each") {
+  if (
+    !isPieceStock(before.value, before.unit) ||
+    !isPieceStock(after.value, after.unit)
+  ) {
+    // A measured amount cannot represent different tags on parts of the entry.
+    if (groups.length > 1)
+      throw careError(
+        "This stock has groups with different tags. Reconcile the tags before changing to a measured quantity.",
+      );
     remaining = withGroups(
       care,
       care.groups.flatMap(({ tags }) =>

@@ -1,4 +1,8 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import {
+  productQuantityUnitSchema,
+  type ProductQuantityUnit,
+} from "@cubby/schemas/expense-fields";
 /**
  * Throwing something away, as a ledger event.
  *
@@ -38,17 +42,22 @@ import type {
   ProductDiscardPreviewInput,
   ProductDiscardPreviewOut,
 } from "@cubby/schemas/product";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { uniq } from "es-toolkit";
 
 import { validateProductPolicy } from "~/domains/expense/server/repo/inheritance-validation";
 import { createPurchaseEventRecord } from "~/domains/financial-transaction/server/repo/purchase-event-mutations";
 import {
   emptyInventoryShelfCare,
+  hasInventoryShelfPrivateCare,
   loadInventoryShelfCare,
   saveInventoryShelfCare,
   inventoryShelfCareAfterDiscard,
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
+import {
+  inventoryShelfEditRestriction,
+  requireInventoryShelfMember,
+} from "~/domains/inventory/server/repo/inventory-shelf-write-state";
 import { describeDiscard } from "~/domains/product/server/repo/discard-preview";
 import { loadProductInventoryEntries } from "~/domains/product/server/repo/lookup";
 import {
@@ -61,6 +70,7 @@ import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { amountFromColumns } from "~/server/db/helpers/transform";
+import { acquireMoneyLock } from "~/server/db/money-lock";
 import { inventoryEntry, product } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
@@ -131,6 +141,41 @@ const writeDiscardLine = async (
     throw createAppError("PRODUCT_NOT_FOUND", "Product not found.");
   }
 
+  let entry: typeof inventoryEntry.$inferSelect | undefined;
+  if (input.inventoryEntryId !== null) {
+    // includes-installed: an explicit entry can refer to stocked or installed inventory.
+    [entry] = await tx
+      .select()
+      .from(inventoryEntry)
+      .where(
+        and(
+          eq(inventoryEntry.id, input.inventoryEntryId),
+          eq(inventoryEntry.productId, input.productId),
+          notDeleted(inventoryEntry),
+        ),
+      )
+      .limit(1)
+      .for("update");
+    if (!entry) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "That inventory entry does not belong to this product, or is no longer live.",
+      );
+    }
+  }
+
+  let productQuantityUnit: ProductQuantityUnit | null = null;
+  if (entry && entry.amountUnit !== "each") {
+    const unit = productQuantityUnitSchema.safeParse(entry.amountUnit);
+    if (!unit.success) {
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        `Expenses cannot record a discarded quantity in ${entry.amountUnit}.`,
+      );
+    }
+    productQuantityUnit = unit.data;
+  }
+
   const storedQuantity = -Math.abs(input.quantity);
   const created = await createPurchaseEventRecord(tx, "expense", {
     name: `Discarded — ${prod.name}`,
@@ -148,6 +193,7 @@ const writeDiscardLine = async (
     projectId: null,
     productId: input.productId,
     productQuantity: storedQuantity,
+    productQuantityUnit,
     purchaseId: null,
   });
   // A Product mapped to a category that forbids one cannot be discarded
@@ -160,34 +206,7 @@ const writeDiscardLine = async (
   });
 
   let inventory: DiscardLineResult["inventory"] = null;
-  const inventoryEntryId = input.inventoryEntryId;
-  if (inventoryEntryId !== null) {
-    // includes-installed: caller names an exact entry by id — an
-    // installed fixture must be dischargeable the same as shelf stock.
-    const [entry] = await tx
-      .select({
-        id: inventoryEntry.id,
-        shortcode: inventoryEntry.shortcode,
-        amountValue: inventoryEntry.amountValue,
-        amountUnit: inventoryEntry.amountUnit,
-      })
-      .from(inventoryEntry)
-      .where(
-        and(
-          eq(inventoryEntry.id, inventoryEntryId),
-          eq(inventoryEntry.productId, input.productId),
-          notDeleted(inventoryEntry),
-        ),
-      )
-      .limit(1)
-      .for("update");
-    if (!entry) {
-      throw createAppError(
-        "CONSTRAINT_VIOLATION",
-        "That inventory entry does not belong to this product, or is no longer live.",
-      );
-    }
-
+  if (entry) {
     // Over-discard is ALLOWED here, unlike the sibling subtraction in
     // repo/inventory/bulk.ts, which throws CONSTRAINT_VIOLATION when a move
     // exceeds what the source holds. The deviation is deliberate:
@@ -224,6 +243,25 @@ const writeDiscardLine = async (
           )
         : undefined;
     const removed = remaining <= 0;
+    if (care && hasInventoryShelfPrivateCare(care)) {
+      const removesPrivateCare =
+        removed || care.reminders.length > (nextCare?.reminders.length ?? 0);
+      if (
+        entry.ownershipMode !== "explicit" ||
+        (removesPrivateCare &&
+          (await inventoryShelfEditRestriction(
+            tx,
+            entry,
+            await requireInventoryShelfMember(tx, actor),
+            "discard",
+          )) !== null)
+      ) {
+        throw createAppError(
+          "CONSTRAINT_VIOLATION",
+          "This discard would remove stock notes or task links. Review the stock’s ownership before discarding.",
+        );
+      }
+    }
     const updated = await tx
       .update(inventoryEntry)
       .set(removed ? { deletedAt: new Date() } : { amountValue: remaining })
@@ -304,6 +342,7 @@ export const discardProductUnits = async (
   actor: ActorContext,
 ): Promise<DiscardProductResult> =>
   withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     // The gate before the first row lock: removed entries are reported.
     await enterRemovalGate(tx);
     const pricesBefore = await loadEffectiveProductPricesById(
@@ -362,6 +401,7 @@ export const discardFromInventoryEntries = async (
   actor: ActorContext,
 ): Promise<DiscardFromInventoryResult> =>
   withTransaction(db, async (tx) => {
+    await acquireMoneyLock(tx);
     // The gate before the first row lock: removed entries are reported.
     await enterRemovalGate(tx);
     // Two lines against one entry would each read the amount as it stood
@@ -390,7 +430,9 @@ export const discardFromInventoryEntries = async (
       .from(inventoryEntry)
       .where(
         and(inArray(inventoryEntry.id, [...seen]), notDeleted(inventoryEntry)),
-      );
+      )
+      .orderBy(asc(inventoryEntry.id))
+      .for("update");
     const entryById = new Map(
       entries.map((entry) => [
         entry.id,

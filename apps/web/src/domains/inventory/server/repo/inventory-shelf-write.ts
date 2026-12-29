@@ -5,7 +5,7 @@ import {
   type EditInventoryShelfInput,
   type EditInventoryShelfOut,
 } from "@cubby/schemas/inventory-shelf";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import { householdLocalDate } from "~/lib/household-date";
@@ -17,6 +17,7 @@ import {
 import { touchUpdatedAt } from "~/server/db/helpers/crud";
 import { acquireMoneyLock } from "~/server/db/money-lock";
 import { expense, inventoryEntry, product } from "~/server/db/schema";
+import { inventoryTagTask } from "~/server/db/tables/inventory-shelf-care";
 import { inventoryShelfWriteReceipt } from "~/server/db/tables/inventory-shelf-write";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
@@ -41,7 +42,8 @@ import {
 } from "./inventory-shelf-write-reminder";
 import {
   assertInventoryShelfStock,
-  canEditInventoryShelfStock,
+  inventoryShelfEditRestriction,
+  loadInventoryShelfReminderLinks,
   loadInventoryShelfVersions,
   lockInventoryShelfProducts,
   lockInventoryShelfReminders,
@@ -94,10 +96,13 @@ export async function editInventoryShelf(
     const { isApparel } = await assertInventoryShelfStock(tx, id, variant.id);
     const { change } = input;
 
-    if (!(await canEditInventoryShelfStock(tx, entry, member, change.kind)))
-      throw inventoryShelfHold(
-        "Only the owner can make this inventory change.",
-      );
+    const restriction = await inventoryShelfEditRestriction(
+      tx,
+      entry,
+      member,
+      change.kind,
+    );
+    if (restriction) throw inventoryShelfHold(restriction);
     await lockInventoryShelfReminders(tx, [id]);
     const versions = await loadInventoryShelfVersions(transactionDb, [id]);
     if (versions.get(id) !== input.version) throw inventoryShelfStale();
@@ -105,6 +110,10 @@ export async function editInventoryShelf(
     const previousCare = (
       await loadInventoryShelfCare(transactionDb, [id])
     ).get(id);
+    const beforeLinks =
+      change.kind === "correction"
+        ? []
+        : await loadInventoryShelfReminderLinks(transactionDb, [id]);
     let care = previousCare ?? emptyInventoryShelfCare;
     let written = { id, shortcode: entry.shortcode };
     let correction = null;
@@ -176,12 +185,12 @@ export async function editInventoryShelf(
         revision: saved.revision,
         amount: entry.amountValue,
       };
-      care =
-        (await loadInventoryShelfCare(transactionDb, [id])).get(id) ??
-        emptyInventoryShelfCare;
     } else {
       if (change.kind === "reminder") {
         const { tag, dueDate } = change;
+        const archived = beforeLinks.find(
+          (link) => link.tag === tag && link.deletedAt !== null,
+        );
         const previous = care.reminders.find(
           (reminder) => reminder.tag === tag,
         );
@@ -189,8 +198,22 @@ export async function editInventoryShelf(
           (reminder) => reminder.tag !== tag,
         );
         if (dueDate === null) {
+          if (archived) {
+            await tx
+              .delete(inventoryTagTask)
+              .where(
+                and(
+                  eq(inventoryTagTask.inventoryEntryId, id),
+                  eq(inventoryTagTask.tag, tag),
+                ),
+              );
+          }
           care = { ...care, reminders: others };
         } else {
+          if (archived)
+            throw inventoryShelfHold(
+              "Unlink the archived reminder or restore its task before adding another reminder for this tag.",
+            );
           if (!care.groups.some((group) => group.tags.includes(tag)))
             throw inventoryShelfHold(
               "Apply this tag before adding its reminder.",
@@ -227,11 +250,12 @@ export async function editInventoryShelf(
       });
     }
 
-    const detached = await captureDetachedInventoryShelfReminders(
-      tx,
-      previousCare?.reminders ?? [],
-      care.reminders,
-    );
+    const detached = beforeLinks.length
+      ? captureDetachedInventoryShelfReminders(
+          beforeLinks,
+          await loadInventoryShelfReminderLinks(transactionDb, [id]),
+        )
+      : [];
     const after = await loadInventoryShelfVersions(transactionDb, [
       ...new Set([id, written.id]),
     ]);

@@ -39,8 +39,11 @@ import { insertWithShortcode } from "~/server/generic/shortcode/repo/shortcode-u
 
 import { inventoryAuditRow, inventoryAuditUpdate } from "./helpers";
 import {
+  assertInventoryShelfCareHasExplicitOwner,
+  assertNoArchivedInventoryShelfReminders,
   assertNoUndatedInventoryShelfReminders,
   emptyInventoryShelfCare,
+  hasInventoryShelfPrivateCare,
   loadInventoryShelfCare,
   mergeInventoryShelfCare,
   saveInventoryShelfCare,
@@ -54,38 +57,23 @@ import {
 type InventoryOwnershipRow = InventoryRawOwnership &
   Pick<typeof inventoryEntry.$inferSelect, "id" | "productId">;
 
-async function changesEffectiveInventoryOwner(
-  tx: DrizzleTransaction,
-  before: InventoryOwnershipRow,
-  after: InventoryOwnershipRow,
-): Promise<boolean> {
-  if (
-    before.productId === after.productId &&
-    before.ownershipMode === after.ownershipMode &&
-    before.ownerLedgerPartyId === after.ownerLedgerPartyId
-  ) {
-    return false;
-  }
-  const previous = (await loadEffectiveInventoryOwnership(tx, [before])).get(
-    before.id,
-  );
-  const next = (await loadEffectiveInventoryOwnership(tx, [after])).get(
-    after.id,
-  );
-  return previous?.effectiveOwner?.id !== next?.effectiveOwner?.id;
-}
-
 export async function assertInventoryShelfOwnerUnchanged(
   tx: DrizzleTransaction,
   before: InventoryOwnershipRow,
   after: InventoryOwnershipRow,
 ): Promise<void> {
+  if (
+    before.ownershipMode === after.ownershipMode &&
+    before.ownerLedgerPartyId === after.ownerLedgerPartyId
+  )
+    return;
+  await assertNoArchivedInventoryShelfReminders(tx, [before.id]);
   const care = (await loadInventoryShelfCare(tx, [before.id])).get(before.id);
-  if (care?.notes || care?.reminders.length) {
-    assertInventoryShelfCareOwnerChangeAllowed(
-      await changesEffectiveInventoryOwner(tx, before, after),
-    );
-  }
+  assertInventoryShelfCareHasExplicitOwner(after.ownershipMode, care);
+  assertInventoryShelfCareOwnerChangeAllowed(
+    hasInventoryShelfPrivateCare(care) &&
+      before.ownerLedgerPartyId !== after.ownerLedgerPartyId,
+  );
 }
 
 const withInventoryOwnershipWrite = async <Result>(
@@ -189,15 +177,18 @@ export const applyInventoryOwnershipInTransaction = async (
   const fullTransfer = transferValue === sourceAmount.value;
   const movedAmount = { value: transferValue, unit: sourceAmount.unit };
   const careIds = target ? [source.id, target.id] : [source.id];
+  await assertNoArchivedInventoryShelfReminders(tx, careIds);
   const care = await loadInventoryShelfCare(tx, careIds);
   const sourceCare = care.get(source.id);
-  const ownerChanges =
-    !!(sourceCare?.notes || sourceCare?.reminders.length) &&
-    (await changesEffectiveInventoryOwner(tx, source, {
-      ...source,
-      ...ownership,
-    }));
-  if (fullTransfer) assertInventoryShelfCareOwnerChangeAllowed(ownerChanges);
+  if (fullTransfer) {
+    assertInventoryShelfCareHasExplicitOwner(
+      ownership.ownershipMode,
+      sourceCare,
+    );
+    assertInventoryShelfCareOwnerChangeAllowed(
+      hasInventoryShelfPrivateCare(sourceCare),
+    );
+  }
   if (target || !fullTransfer) {
     await assertNoUndatedInventoryShelfReminders(tx, careIds);
   }
@@ -206,10 +197,12 @@ export const applyInventoryOwnershipInTransaction = async (
     sourceAmount,
     transferValue,
   );
-  if (ownerChanges) {
+  if (!fullTransfer) {
+    assertInventoryShelfCareHasExplicitOwner(ownership.ownershipMode, moved);
     assertInventoryShelfCareOwnerChangeAllowed(!!moved?.reminders.length);
   }
-  const movedCare = ownerChanges && moved ? { ...moved, notes: null } : moved;
+  // On a partial transfer between owners, the original notes stay with the source.
+  const movedCare = !fullTransfer && moved ? { ...moved, notes: null } : moved;
   const audit: AuditEntryInput[] = [];
   const resultIds: InventoryId[] = [];
 

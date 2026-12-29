@@ -21,6 +21,7 @@ import {
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { editInventoryShelf } from "~/domains/inventory/server/repo/inventory-shelf-write";
 import { loadInventoryShelfVersions } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
+import { loadEffectiveInventoryOwnershipById } from "~/domains/inventory/server/repo/ownership";
 import { createLocation } from "~/domains/location/server/repo/crud";
 import {
   mergeProducts,
@@ -42,6 +43,7 @@ import {
   entityAttachment,
   entityExternalId,
   inventoryEntry,
+  inventoryStockCare,
   inventoryTagTask,
   planting,
   product,
@@ -1210,15 +1212,15 @@ describe("mergeProducts", () => {
     });
   });
 
-  it("rolls back a fold when acquisition evidence changes the reminder’s effective owner", async () => {
+  it("holds a fold with legacy private care even when both entries inherit the same owner", async () => {
     const shelf = await seedLocation("Synthetic shared shelf");
     const keeper = await seedProduct("Synthetic jacket model");
     const loser = await seedProduct("Synthetic coat model");
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic common owner",
+      kind: "member",
+    });
     for (const item of [keeper, loser]) {
-      const owner = await createRepoEntity(ctx, "ledgerParty", {
-        name: `Owner of ${item.shortcode}`,
-        kind: "member",
-      });
       await createRepoEntity(ctx, "expense", {
         name: "Synthetic garment acquisition",
         date: "2026-01-10",
@@ -1228,7 +1230,7 @@ describe("mergeProducts", () => {
         productQuantity: 1,
         beneficiaries: [
           {
-            partyId: parseShortcodeFor("ledgerParty", owner.output.id),
+            partyId: parseShortcodeFor("ledgerParty", owner.shortcode),
             weight: 1,
           },
         ],
@@ -1243,31 +1245,59 @@ describe("mergeProducts", () => {
         TEST_ACTOR,
       );
     }
+    const [target] = await liveEntries(keeper.id);
     const [source] = await liveEntries(loser.id);
-    if (!source) throw new Error("Missing synthetic source stock");
+    if (!source || !target) throw new Error("Missing synthetic stock");
+    for (const row of [source, target]) {
+      expect(
+        await loadEffectiveInventoryOwnershipById(ctx.db, row.id),
+      ).toMatchObject({
+        mode: "inherit",
+        effectiveOwner: { id: owner.shortcode },
+      });
+    }
     const dueDate = "2030-01-02";
-    const reminder = await createRepoEntity(ctx, "task", {
+    const reminder = await insertFieldsFixture(ctx.db, "task", {
       name: "Alter synthetic coat",
       trade: "crafts",
-      due: { start: dueDate, end: null },
+      dueDate,
     });
     const tag = "Needs tailoring";
     const care = {
-      ...emptyInventoryShelfCare,
+      notes: "Synthetic private notes",
       groups: [{ tags: [tag], quantity: 1 }],
       reminders: [
         {
-          id: parseShortcodeFor("task", reminder.output.id),
+          id: parseShortcodeFor("task", reminder.shortcode),
           tag,
           dueDate,
           done: false,
         },
       ],
     };
-    await withTransactionDatabase(ctx.db, (db) =>
-      saveInventoryShelfCare(db, source.id, care),
-    );
+    // Model persisted stock from before the explicit ownership requirement.
+    await getDb(ctx.db).insert(inventoryStockCare).values({
+      inventoryEntryId: source.id,
+      groups: care.groups,
+      notes: care.notes,
+    });
+    await getDb(ctx.db).insert(inventoryTagTask).values({
+      inventoryEntryId: source.id,
+      tag,
+      taskId: reminder.id,
+    });
 
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: [loser.id],
+    });
+    expect(preview.blockers).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "block-inventory-shelf-care-conflict",
+        }),
+      ]),
+    );
     await expect(
       mergeProducts(
         ctx.db,
@@ -1277,7 +1307,7 @@ describe("mergeProducts", () => {
         },
         TEST_ACTOR,
       ),
-    ).rejects.toThrow(/before changing this stock’s owner/);
+    ).rejects.toThrow(/Confirm ownership on stock/);
     expect(await liveEntries(loser.id)).toEqual([source]);
     expect(
       (await loadInventoryShelfCare(ctx.db, [source.id])).get(source.id),
@@ -1337,6 +1367,60 @@ describe("mergeProducts", () => {
       .where(eq(product.id, loser.id))
       .limit(1);
     expect(survivor?.deletedAt).toBeNull();
+  });
+
+  it("persists the same measured quantity for the stock and its tags when folding multiple rows", async () => {
+    const shelf = await seedLocation("Synthetic clay shelf");
+    const products = await Promise.all(
+      [1, 2, 3].map((number) => seedProduct(`Synthetic clay ${number}`)),
+    );
+    const tags = ["Keep covered"];
+    const rows = await Promise.all(
+      products.map(async ({ id }, index) => {
+        const value = [0.1, 0.2, 0.3][index]!;
+        return withTransactionDatabase(ctx.db, async (db) => {
+          const row = await insertInventoryEntry(
+            db,
+            {
+              productId: id,
+              locationId: shelf,
+              amount: { value, unit: "kg" },
+            },
+            TEST_ACTOR,
+          );
+          await saveInventoryShelfCare(db, row.id, {
+            ...emptyInventoryShelfCare,
+            groups: [{ tags, quantity: value }],
+          });
+          return row;
+        });
+      }),
+    );
+    const [keeper, ...losers] = products;
+    if (!keeper) throw new Error("Expected a synthetic keeper");
+    const preview = await previewMergeProducts(ctx.db, {
+      keepId: keeper.id,
+      mergeIds: losers.map(({ id }) => id),
+    });
+    expect(preview.blockers).toEqual([]);
+    await expect(
+      mergeProducts(
+        ctx.db,
+        {
+          keepId: keeper.shortcode,
+          mergeIds: losers.map(({ shortcode }) => shortcode),
+        },
+        TEST_ACTOR,
+      ),
+    ).resolves.toMatchObject({ inventoryMerged: 2 });
+    const [survivor] = await liveEntries(keeper.id);
+    if (!survivor) throw new Error("Expected surviving measured stock");
+    expect(survivor.id).toBe(rows[0]?.id);
+    expect(survivor.amountValue).toBeCloseTo(0.6);
+    const care = (await loadInventoryShelfCare(ctx.db, [survivor.id])).get(
+      survivor.id,
+    );
+    expect(care?.groups).toEqual([{ tags, quantity: survivor.amountValue }]);
   });
 
   /**

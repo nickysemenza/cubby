@@ -10,7 +10,7 @@ import {
 } from "@cubby/schemas/identifiers";
 import type { InventoryShelfReminder } from "@cubby/schemas/inventory-shelf";
 import { inventoryTag } from "@cubby/schemas/inventory-tags";
-import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -28,6 +28,7 @@ import {
   inventoryShelfHold,
   inventoryShelfRevision,
   inventoryShelfStale,
+  type loadInventoryShelfReminderLinks,
 } from "./inventory-shelf-write-state";
 
 const reminderRevision = z.object({
@@ -41,7 +42,11 @@ export const inventoryShelfReminderInverse = z.discriminatedUnion("kind", [
     tag: inventoryTag,
     beforeDate: plainDate,
   }),
-  reminderRevision.extend({ kind: z.literal("detached") }),
+  reminderRevision.extend({
+    kind: z.literal("detached"),
+    tag: inventoryTag,
+    archived: z.boolean(),
+  }),
 ]);
 
 type ReminderInverse = z.infer<typeof inventoryShelfReminderInverse>;
@@ -208,27 +213,24 @@ export async function changeInventoryShelfReminder(
   };
 }
 
-export async function captureDetachedInventoryShelfReminders(
-  tx: DrizzleTransaction,
-  before: InventoryShelfReminder[],
-  after: InventoryShelfReminder[],
-): Promise<ReminderInverse[]> {
-  const retained = new Set(after.map(({ id }) => id));
-  const detached = before
-    .filter(({ id }) => !retained.has(id))
-    .map(({ id }) => id);
-  if (!detached.length) return [];
-  // The stock writer already locked these live task rows before making the edit.
-  const rows = await tx
-    .select({ code: task.shortcode, revision: inventoryShelfRevision(task) })
-    .from(task)
-    .where(inArray(task.shortcode, detached));
-  if (rows.length !== detached.length) throw inventoryShelfStale();
-  return rows.map((row) => ({
-    kind: "detached",
-    code: taskShortcode.parse(row.code),
-    revision: row.revision,
-  }));
+type ReminderLinks = Awaited<
+  ReturnType<typeof loadInventoryShelfReminderLinks>
+>;
+
+export function captureDetachedInventoryShelfReminders(
+  before: ReminderLinks,
+  after: ReminderLinks,
+): ReminderInverse[] {
+  const retained = new Map(after.map(({ tag, taskId }) => [tag, taskId]));
+  return before
+    .filter(({ tag, taskId }) => retained.get(tag) !== taskId)
+    .map(({ code, tag, taskRevision, deletedAt }) => ({
+      kind: "detached",
+      code: taskShortcode.parse(code),
+      tag,
+      archived: deletedAt !== null,
+      revision: taskRevision,
+    }));
 }
 
 export async function undoInventoryShelfReminder(
@@ -241,11 +243,20 @@ export async function undoInventoryShelfReminder(
 ) {
   const { code } = inverse;
   const row = await reminderRow(tx, code);
-  if (row.task.deletedAt || row.revision !== inverse.revision)
-    throw inventoryShelfStale();
+  if (row.revision !== inverse.revision) throw inventoryShelfStale();
   if (inverse.kind === "detached") {
+    if ((row.task.deletedAt !== null) !== inverse.archived)
+      throw inventoryShelfStale();
     await assertReminderLinks(tx, row.task.id);
-    return null;
+    return inverse.archived
+      ? {
+          archivedLink: {
+            inventoryEntryId: inventoryId,
+            tag: inverse.tag,
+            taskId: row.task.id,
+          },
+        }
+      : null;
   }
 
   assertSimpleInventoryShelfReminder(row.task, memberId);
@@ -258,6 +269,15 @@ export async function undoInventoryShelfReminder(
   );
   await assertReminderLinks(tx, row.task.id, { inventoryId, tag: inverse.tag });
   if (inverse.kind === "created") {
+    await tx
+      .delete(inventoryTagTask)
+      .where(
+        and(
+          eq(inventoryTagTask.inventoryEntryId, inventoryId),
+          eq(inventoryTagTask.tag, inverse.tag),
+          eq(inventoryTagTask.taskId, row.task.id),
+        ),
+      );
     await deleteTasks(db, [code], actor);
     return null;
   }
@@ -267,5 +287,10 @@ export async function undoInventoryShelfReminder(
     { due: { start: inverse.beforeDate, end: null } },
     actor,
   );
-  return { code, revision: (await reminderRow(tx, code)).revision };
+  return {
+    reminderRevision: {
+      code,
+      revision: (await reminderRow(tx, code)).revision,
+    },
+  };
 }

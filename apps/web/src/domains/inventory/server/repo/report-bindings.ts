@@ -7,6 +7,8 @@ import { inventoryEntry } from "~/server/db/schema";
 import { reportBuilder } from "~/server/generic/entity-report/repo/dependency";
 import { resolveLiveShortcode } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
+import { isPieceStock } from "./inventory-shelf-care-plan";
+
 export const reportBindings = {
   "inventory.operator": reportBuilder(async (db, code) => {
     const id = await resolveLiveShortcode(db, code, "inventory");
@@ -25,7 +27,7 @@ export const reportBindings = {
         kind: "stats",
         title: "Stock tags",
         figures: groups.map(({ tags, quantity }) =>
-          stock.unit === "each"
+          isPieceStock(quantity, stock.unit)
             ? { label: tags.join(" · "), value: quantity, format: "count" }
             : {
                 label: tags.join(" · "),

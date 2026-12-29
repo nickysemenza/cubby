@@ -38,13 +38,12 @@ import { updatePurchaseEventWhere } from "~/domains/financial-transaction/server
 import { convergePhysicalCopyAcquisitionLinks } from "~/domains/inventory/server/repo/acquisition-convergence";
 import {
   assertNoUndatedInventoryShelfReminders,
+  hasInventoryShelfPrivateCare,
   loadInventoryShelfCare,
   mergeInventoryShelfCare,
   saveInventoryShelfCare,
 } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { lockInventoryShelfReminders } from "~/domains/inventory/server/repo/inventory-shelf-write-state";
-import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
-import { assertInventoryShelfCareOwnerChangeAllowed } from "~/domains/inventory/server/repo/slot";
 import { convergeOpenPhotoProposalsForProductsAfterCommit } from "~/domains/photo-import/server/repo/run/converge-open-proposals";
 import {
   getCategoryFeature,
@@ -340,9 +339,22 @@ const planInventoryFold = (args: {
       .filter((row) => row.amount.unit !== into.amount.unit)
       .map((row) => ({ row, into })),
   );
-  const mergedCare = new Map<InventoryId, InventoryShelfCare>();
-  const careConflicts: Array<{ row: InventoryRow; message: string }> = [];
-  for (const { into, rows } of plan.absorb) {
+  const careConflicts = [...args.keeperRows, ...args.loserRows].flatMap(
+    (row) => {
+      const care = args.careById.get(row.id);
+      return hasInventoryShelfPrivateCare(care) &&
+        row.ownershipMode !== "explicit"
+        ? [
+            {
+              row,
+              message:
+                "Confirm ownership on stock with private notes or linked tasks before merging.",
+            },
+          ]
+        : [];
+    },
+  );
+  const absorb = plan.absorb.map(({ into, rows }) => {
     let care = args.careById.get(into.id);
     let amount = into.amount;
     for (const row of rows) {
@@ -365,9 +377,9 @@ const planInventoryFold = (args: {
         break;
       }
     }
-    if (care) mergedCare.set(into.id, care);
-  }
-  return { ...plan, mismatches, mergedCare, careConflicts };
+    return { into, rows, amount, care };
+  });
+  return { ...plan, absorb, mismatches, careConflicts };
 };
 
 type UnitMappingRow = {
@@ -686,7 +698,6 @@ interface ProductMergePlan {
   losers: ProductMergeRow[];
   inventory: ReturnType<typeof planInventoryFold> & {
     rows: InventoryRow[];
-    inheritedPrivateCareRows: InventoryRow[];
   };
   components: ComponentMergePlan;
   unitMappings: ReturnType<typeof planUnitMappingFold>;
@@ -1145,11 +1156,6 @@ async function buildProductMergePlan(
     losers,
     inventory: {
       rows: inventoryRows,
-      inheritedPrivateCareRows: inventoryRows.filter((row) => {
-        if (row.ownershipMode !== "inherit") return false;
-        const care = inventoryCare.get(row.id);
-        return !!(care?.notes || care?.reminders.length);
-      }),
       ...planInventoryFold({
         ...partitionByKeeper(inventoryRows, input.keepId),
         careById: inventoryCare,
@@ -1549,11 +1555,6 @@ export const mergeProducts = async (
       }
     }
 
-    const careOwners = await loadInheritedProductOwners(
-      tx,
-      uniq(plan.inventory.inheritedPrivateCareRows.map((row) => row.productId)),
-    );
-
     const discardedUnitMappings: string[] = [];
     let demotedExternalIds: string[] = [];
 
@@ -1638,12 +1639,6 @@ export const mergeProducts = async (
     // If a merged loser brought an Expense and the keeper held stock (or vice
     // versa), link the surviving physical copy's acquisition Expense now.
     await convergePhysicalCopyAcquisitionLinks(tx, [keepId], actor);
-    await assertMergedCareOwnersUnchanged(
-      tx,
-      plan.inventory,
-      careOwners,
-      keepId,
-    );
     const hasLinkedIngredient = [keeper, ...losers].some(
       (row) => row.ingredientId !== null,
     );
@@ -1658,21 +1653,6 @@ export const mergeProducts = async (
     return summary;
   });
 };
-
-async function assertMergedCareOwnersUnchanged(
-  tx: DrizzleTransaction,
-  inventory: ProductMergePlan["inventory"],
-  before: Awaited<ReturnType<typeof loadInheritedProductOwners>>,
-  keepId: ProductId,
-): Promise<void> {
-  if (before.size === 0) return;
-  const after = (await loadInheritedProductOwners(tx, [keepId])).get(keepId);
-  assertInventoryShelfCareOwnerChangeAllowed(
-    inventory.inheritedPrivateCareRows.some(
-      (row) => before.get(row.productId)?.id !== after?.id,
-    ),
-  );
-}
 
 const emptySummary = (
   shortcode: string,
@@ -2378,9 +2358,7 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
         summary.inventoryMoved = inventoryPlan.repoint.length;
       }
       let inventoryMerged = 0;
-      for (const { into, rows } of inventoryPlan.absorb) {
-        const absorbed = sumBy(rows, (row) => row.amount.value);
-        const to = { ...into.amount, value: into.amount.value + absorbed };
+      for (const { into, rows, amount: to, care } of inventoryPlan.absorb) {
         const absorbedIds = rows.map((row) => row.id);
         const [survivorBefore] = await tx
           .select({
@@ -2422,7 +2400,6 @@ export const productMergeEdgeHandlers = (context: ProductMergeEdgeContext) => {
               : {}),
           })
           .where(eq(inventoryEntry.id, into.id));
-        const care = inventoryPlan.mergedCare.get(into.id);
         if (care) await saveInventoryShelfCare(tx, into.id, care);
         // The absorbed rows are soft-deleted, so their links need clearing.
         await tx

@@ -15,6 +15,7 @@ import { deleteProducts } from "~/domains/product/server/repo/crud";
 import { discardFromInventoryEntries } from "~/domains/product/server/repo/discard";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { createTask, deleteTasks } from "~/domains/task/server/repo/crud";
+import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { inventoryEntry, product, task } from "~/server/db/schema";
 import {
@@ -48,6 +49,12 @@ describe("stock tag transactions", () => {
     createProductFixture(ctx.db, makeProductInput({ name }), TEST_ACTOR);
   const seedLocation = (name: string) =>
     createLocationFixture(ctx.db, makeLocationInput({ name }), TEST_ACTOR);
+  const seedOwner = (name: string) =>
+    createLedgerParty(
+      ctx.db,
+      { name, kind: "member", notes: null },
+      TEST_ACTOR,
+    );
   const seedEntry = (
     productId: ProductId,
     locationId: LocationId,
@@ -111,17 +118,30 @@ describe("stock tag transactions", () => {
       const garment = await seedProduct("Synthetic vest");
       const shelf = await seedLocation("Synthetic vest shelf");
       const drawer = await seedLocation("Synthetic vest drawer");
+      const owner = await seedOwner("Synthetic vest owner");
       const reminder = await seedReminder("Alter synthetic vest");
       const repair = await seedReminder(
         "Repair synthetic vest",
         null,
         "Needs repair",
       );
-      const source = await seedEntry(garment.entityId, shelf.entityId, 1, {
-        groups: [{ tags: [repair.tag, reminder.tag], quantity: 1 }],
-        reminders: [repair, reminder],
-      });
-      const target = await seedEntry(garment.entityId, drawer.entityId, 1, {});
+      const source = await seedEntry(
+        garment.entityId,
+        shelf.entityId,
+        1,
+        {
+          groups: [{ tags: [repair.tag, reminder.tag], quantity: 1 }],
+          reminders: [repair, reminder],
+        },
+        owner.entityId,
+      );
+      const target = await seedEntry(
+        garment.entityId,
+        drawer.entityId,
+        1,
+        {},
+        owner.entityId,
+      );
       const fold = async () => {
         if (method === "move") {
           return moveInventoryEntries(
@@ -270,6 +290,8 @@ describe("stock tag transactions", () => {
       expect(care.get(target)).toBeUndefined();
 
       await deleteTasks(ctx.db, [reminder.id], TEST_ACTOR);
+      await expect(transfer()).rejects.toThrow("Clear the archived reminder");
+      await saveInventoryShelfCare(ctx.db, source, emptyInventoryShelfCare);
       await expect(transfer()).resolves.toEqual([target]);
     },
   );
@@ -429,10 +451,17 @@ describe("stock tag transactions", () => {
     );
     const notes = "Private stock notes";
     const tags = ["Spare"];
-    const source = await seedEntry(item.entityId, shelf.entityId, 2, {
-      groups: [{ tags, quantity: 2 }],
-      notes,
-    });
+    const originalOwner = await seedOwner("Synthetic original socket owner");
+    const source = await seedEntry(
+      item.entityId,
+      shelf.entityId,
+      2,
+      {
+        groups: [{ tags, quantity: 2 }],
+        notes,
+      },
+      originalOwner.entityId,
+    );
     const transfer = (quantity: number) =>
       setInventoryOwnership(
         ctx.db,
@@ -466,13 +495,24 @@ describe("stock tag transactions", () => {
     const garment = await seedProduct("Synthetic trousers");
     const shelf = await seedLocation("Synthetic storage");
     const reminder = await seedReminder("Alter synthetic trousers");
-    const id = await seedEntry(garment.entityId, shelf.entityId, 3, {
-      groups: [
-        { tags: [reminder.tag], quantity: 1 },
-        { tags: [reminder.tag, "To discard"], quantity: 1 },
-      ],
-      reminders: [reminder],
+    const owner = await insertFieldsFixture(ctx.db, "ledgerParty", {
+      name: "Synthetic trousers owner",
+      kind: "member",
+      userId: TEST_ACTOR.userId,
     });
+    const id = await seedEntry(
+      garment.entityId,
+      shelf.entityId,
+      3,
+      {
+        groups: [
+          { tags: [reminder.tag], quantity: 1 },
+          { tags: [reminder.tag, "To discard"], quantity: 1 },
+        ],
+        reminders: [reminder],
+      },
+      owner.id,
+    );
     const discard = (quantity: number) =>
       discardFromInventoryEntries(
         ctx.db,
@@ -525,10 +565,17 @@ describe("stock tag transactions", () => {
     const shelf = await seedLocation("Synthetic rack");
     const reminderName = "Alter synthetic jacket";
     const reminder = await seedReminder(reminderName);
-    const id = await seedEntry(garment.entityId, shelf.entityId, 1, {
-      groups: [{ tags: [reminder.tag], quantity: 1 }],
-      reminders: [reminder],
-    });
+    const owner = await seedOwner("Synthetic jacket owner");
+    const id = await seedEntry(
+      garment.entityId,
+      shelf.entityId,
+      1,
+      {
+        groups: [{ tags: [reminder.tag], quantity: 1 }],
+        reminders: [reminder],
+      },
+      owner.entityId,
+    );
     const removeProduct = () =>
       deleteProducts(ctx.db, [garment.entityId], TEST_ACTOR);
     const message =
@@ -567,16 +614,29 @@ describe("stock tag transactions", () => {
     const keeper = await seedProduct("Synthetic top");
     const loser = await seedProduct("Synthetic blouse");
     const shelf = await seedLocation("Synthetic clothes shelf");
-    const target = await seedEntry(keeper.entityId, shelf.entityId, 1, {
-      groups: [{ tags: ["Needs tailoring"], quantity: 1 }],
-    });
-    await seedEntry(loser.entityId, shelf.entityId, 2, {
-      groups: [
-        { tags: ["Needs tailoring", "To discard"], quantity: 1 },
-        { tags: ["To discard"], quantity: 1 },
-      ],
-      notes: "Shoulders fit",
-    });
+    const owner = await seedOwner("Synthetic clothes owner");
+    const target = await seedEntry(
+      keeper.entityId,
+      shelf.entityId,
+      1,
+      {
+        groups: [{ tags: ["Needs tailoring"], quantity: 1 }],
+      },
+      owner.entityId,
+    );
+    await seedEntry(
+      loser.entityId,
+      shelf.entityId,
+      2,
+      {
+        groups: [
+          { tags: ["Needs tailoring", "To discard"], quantity: 1 },
+          { tags: ["To discard"], quantity: 1 },
+        ],
+        notes: "Shoulders fit",
+      },
+      owner.entityId,
+    );
 
     await mergeProducts(
       ctx.db,

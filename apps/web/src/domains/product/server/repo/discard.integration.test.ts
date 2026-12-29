@@ -1,6 +1,6 @@
-import type { ProductId } from "@cubby/schemas/identifiers";
+import { parseShortcodeFor, type ProductId } from "@cubby/schemas/identifiers";
 import { eq } from "drizzle-orm";
-import { withTestDb } from "tooling/test/test-setup";
+import { raceUniqueInsert, withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -10,9 +10,17 @@ import {
   updateExpenses,
 } from "~/domains/expense/server/repo/crud";
 import { validateLiveEffectiveTrades } from "~/domains/expense/server/repo/inheritance-validation";
+import { loadInventoryShelfCare } from "~/domains/inventory/server/repo/inventory-shelf-care";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
-import { getDb } from "~/server/db/helpers/core";
-import { expense, product } from "~/server/db/schema";
+import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
+import {
+  expense,
+  inventoryEntry,
+  inventoryStockCare,
+  inventoryTagTask,
+  product,
+  task,
+} from "~/server/db/schema";
 import {
   createInventoryFixture,
   createLocationFixture,
@@ -26,7 +34,11 @@ describe("trade-free Product discards", () => {
   const ctx = withTestDb();
   const item = () =>
     insertFieldsFixture(ctx.db, "product", { name: "Synthetic wool jacket" });
-  const shelf = async (productId: ProductId, name: string) => {
+  const shelf = async (
+    productId: ProductId,
+    name: string,
+    overrides: Partial<Parameters<typeof createInventoryFixture>[1]> = {},
+  ) => {
     const location = await createLocationFixture(
       ctx.db,
       makeLocationInput({ name }),
@@ -38,6 +50,7 @@ describe("trade-free Product discards", () => {
         productId,
         locationId: location.entityId,
         amount: { value: 2, unit: "each" },
+        ...overrides,
       },
       ctx.actor,
     );
@@ -129,6 +142,177 @@ describe("trade-free Product discards", () => {
       kind: "product",
       ids: [jacket.id],
     });
+  });
+
+  it.each(["other member", "shared", "unknown"] as const)(
+    "protects notes and task links on %s stock from both discard routes",
+    async (ownership) => {
+      const material = await item();
+      const member = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic acting owner",
+        kind: "member",
+        userId: ctx.actor.userId,
+      });
+      const other = await insertFieldsFixture(ctx.db, "ledgerParty", {
+        name: "Synthetic other owner",
+        kind: "member",
+      });
+      const entry = await shelf(material.id, "Synthetic protected shelf");
+      await getDb(ctx.db)
+        .update(inventoryEntry)
+        .set({
+          ownershipMode: ownership === "unknown" ? "inherit" : "explicit",
+          ownerLedgerPartyId: ownership === "other member" ? other.id : null,
+        })
+        .where(eq(inventoryEntry.id, entry.entityId));
+      const dueDate = "2030-01-02";
+      const reminder = await insertFieldsFixture(ctx.db, "task", {
+        name: "Synthetic maintenance task",
+        trade: "crafts",
+        assigneeId: ownership === "other member" ? other.id : member.id,
+        assigneeMode: "explicit",
+        dueDate,
+      });
+      const tag = "Needs repair";
+      const care = {
+        notes: "Synthetic private notes",
+        groups: [{ tags: [tag], quantity: 2 }],
+        reminders: [
+          {
+            tag,
+            id: parseShortcodeFor("task", reminder.shortcode),
+            dueDate,
+            done: false,
+          },
+        ],
+      };
+      // Model persisted stock from before the explicit ownership requirement.
+      await getDb(ctx.db).insert(inventoryStockCare).values({
+        inventoryEntryId: entry.entityId,
+        groups: care.groups,
+        notes: care.notes,
+      });
+      await getDb(ctx.db).insert(inventoryTagTask).values({
+        inventoryEntryId: entry.entityId,
+        tag,
+        taskId: reminder.id,
+      });
+      const input = { inventoryEntryId: entry.entityId, quantity: 2 };
+      const hold = /Review the stock’s ownership before discarding/;
+      await expect(
+        discardProductUnits(
+          ctx.db,
+          {
+            ...input,
+            date,
+            reason: null,
+            productId: material.id,
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(hold);
+      await expect(
+        discardFromInventoryEntries(
+          ctx.db,
+          {
+            date,
+            reason: null,
+            items: [input],
+          },
+          ctx.actor,
+        ),
+      ).rejects.toThrow(hold);
+      expect(
+        (await loadInventoryShelfCare(ctx.db, [entry.entityId])).get(
+          entry.entityId,
+        ),
+      ).toEqual(care);
+      const [stock] = await getDb(ctx.db)
+        .select()
+        .from(inventoryEntry)
+        .where(eq(inventoryEntry.id, entry.entityId));
+      expect(stock).toMatchObject({ amountValue: 2, deletedAt: null });
+      expect(
+        await getDb(ctx.db)
+          .select()
+          .from(expense)
+          .where(eq(expense.productId, material.id)),
+      ).toEqual([]);
+      const [saved] = await getDb(ctx.db)
+        .select()
+        .from(task)
+        .where(eq(task.id, reminder.id));
+      expect(saved).toMatchObject({ deletedAt: null, dueDate });
+    },
+  );
+
+  it("records the measured unit and refuses a unit the Expense cannot represent", async () => {
+    const material = await item();
+    const measured = await shelf(material.id, "Synthetic mass shelf", {
+      amount: { value: 2, unit: "kg" },
+    });
+    const unsupported = await shelf(material.id, "Synthetic volume shelf", {
+      amount: { value: 2, unit: "l" },
+    });
+    const discard = (inventoryEntryId: typeof measured.entityId) =>
+      discardFromInventoryEntries(
+        ctx.db,
+        { date, reason: null, items: [{ inventoryEntryId, quantity: 0.25 }] },
+        ctx.actor,
+      );
+    await expect(discard(unsupported.entityId)).rejects.toThrow(
+      /cannot record a discarded quantity in l/,
+    );
+    await discard(measured.entityId);
+    const lines = await getDb(ctx.db)
+      .select()
+      .from(expense)
+      .where(eq(expense.productId, material.id));
+    expect(lines).toMatchObject([
+      { productQuantity: -0.25, productQuantityUnit: "kg" },
+    ]);
+  });
+
+  it("validates the bulk discard quantity after a concurrent reduction commits", async () => {
+    const material = await item();
+    const entry = await shelf(material.id, "Synthetic recounted shelf", {
+      amount: { value: 4, unit: "each" },
+    });
+    const { loser } = await raceUniqueInsert(ctx, {
+      winner: ({ markWinnerReady, releaseSignal }) =>
+        withTransactionDatabase(ctx.db, async (db) => {
+          await getDb(db)
+            .update(inventoryEntry)
+            .set({ amountValue: 1 })
+            .where(eq(inventoryEntry.id, entry.entityId));
+          markWinnerReady();
+          await releaseSignal;
+        }),
+      loser: () =>
+        discardFromInventoryEntries(
+          ctx.db,
+          {
+            date,
+            reason: null,
+            items: [{ inventoryEntryId: entry.entityId, quantity: 3 }],
+          },
+          ctx.actor,
+        ).catch((error: unknown) => error),
+    });
+    expect(loser).toMatchObject({
+      message: expect.stringContaining("it holds 1"),
+    });
+    const [stock] = await getDb(ctx.db)
+      .select()
+      .from(inventoryEntry)
+      .where(eq(inventoryEntry.id, entry.entityId));
+    expect(stock).toMatchObject({ amountValue: 1, deletedAt: null });
+    expect(
+      await getDb(ctx.db)
+        .select()
+        .from(expense)
+        .where(eq(expense.productId, material.id)),
+    ).toEqual([]);
   });
 
   it("requires trades for other principal lines in both write and inherited validation", async () => {

@@ -11,7 +11,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
 import { updateProduct } from "~/domains/product/server/repo/crud";
-import { updateTask } from "~/domains/task/server/repo/crud";
+import { deleteTasks, updateTask } from "~/domains/task/server/repo/crud";
 import { householdLocalDate } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
@@ -38,7 +38,10 @@ import {
   editInventoryShelf,
   undoInventoryShelf,
 } from "./inventory-shelf-write";
-import { loadInventoryShelfVersions } from "./inventory-shelf-write-state";
+import {
+  loadInventoryShelfReminderLinks,
+  loadInventoryShelfVersions,
+} from "./inventory-shelf-write-state";
 
 describe("Inventory shelf writes", () => {
   const ctx = withTestDb();
@@ -407,6 +410,36 @@ describe("Inventory shelf writes", () => {
     });
   });
 
+  it("preserves archived reminders until their link is cleared and restores them through undo", async () => {
+    const { item, linked } = await stockWithReminder();
+    await deleteTasks(ctx.db, [linked.id], ctx.actor);
+    const archived = await readTask(linked.id);
+    const links = () => loadInventoryShelfReminderLinks(ctx.db, [item.id]);
+    const original = [
+      { tag: tailoring, code: linked.id, deletedAt: expect.any(Date) },
+    ];
+    expect(await links()).toMatchObject(original);
+
+    const note = await edit(item, { kind: "notes", notes: "Synthetic note" });
+    await undo(note.undoToken);
+    expect(await links()).toMatchObject(original);
+    await expect(edit(item, reminder(tailoring, "2030-01-10"))).rejects.toThrow(
+      "archived reminder",
+    );
+
+    for (const change of [
+      tags({ quantity: 1, tags: [toDiscard] }),
+      reminder(tailoring, null),
+      discardItem,
+    ]) {
+      const removed = await edit(item, change);
+      expect(await links()).toEqual([]);
+      await undo(removed.undoToken);
+      expect(await links()).toMatchObject(original);
+      expect(await readTask(linked.id)).toEqual(archived);
+    }
+  });
+
   it("preserves an undated task through note edits, clear, and undo", async () => {
     const { item, linked } = await stockWithReminder();
     await updateTask(ctx.db, linked.id, { due: null }, ctx.actor);
@@ -485,6 +518,9 @@ describe("Inventory shelf writes", () => {
     const [linked] = (await readCare(item))?.reminders ?? [];
     if (!linked) throw new Error("No synthetic reminder.");
     await undo(created.undoToken);
+    expect(await loadInventoryShelfReminderLinks(ctx.db, [item.id])).toEqual(
+      [],
+    );
     expect(await readTask(linked.id)).toMatchObject({
       deletedAt: expect.any(Date),
     });
