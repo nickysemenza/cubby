@@ -79,7 +79,7 @@ const TEST_HELPER_IMPORTS: ImportBans = {
   patterns: [
     {
       regex:
-        "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*testing(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
+        "(?:^|/)(?:server/testing|lib/test)(?:/|$)|^\\.{1,2}/(?:\\.\\./)*test(?:ing)?(?:/|$)|\\.fixtures(?:\\.(?:[cm]?[jt]sx?|json))?$",
       message:
         "Import ~/server/testing/*, ~/lib/test/*, and *.fixtures only from test files, fixtures, or tooling. Move code production needs out of the test helper.",
     },
@@ -863,7 +863,7 @@ export const lint: NonNullable<UserConfig["lint"]> = {
       // Last so its allowlist replaces every broader import scope. Dynamic
       // import() stays behind cubby/no-arbitrary-dynamic-import.
       files: ["apps/web/src/domains/purchase-agent/server/**/*.ts"],
-      excludeFiles: TEST_FILES,
+      excludeFiles: [...TEST_FILES, "**/*.fixtures.ts", "**/*.fixtures.tsx"],
       rules: {
         "no-restricted-imports": restrictImports([
           ...SERVER_IMPORTS,

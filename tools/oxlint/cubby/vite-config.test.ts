@@ -112,6 +112,11 @@ const importCases: Record<string, string[]> = {
   "apps/web/src/lib/test/mock-schema.ts": [...always, "pgPool", "seed"],
   "apps/web/src/server/testing/mock-db.ts": [...always, "pgPool", "seed"],
   "apps/web/src/lib/recipe-costing.fixtures.ts": [...always, "pgPool", "seed"],
+  "apps/web/src/domains/purchase-agent/server/agent.fixtures.ts": [
+    ...always,
+    "pgPool",
+    "seed",
+  ],
   "apps/web/tooling/test/integration-global-setup.ts": [
     ...always,
     "pgPool",
@@ -138,6 +143,8 @@ test("the test-helper ban matches helper modules, not production ones", () => {
     "#web/src/server/testing/mock-db.ts",
     "../testing/mock-db",
     "~/lib/test/mock-schema",
+    "./test/mock-schema",
+    "../test/browser-harness.tsx",
     "~/lib/recipe-costing.fixtures",
     "./order.fixtures.ts",
     "./structured-value.fixtures.json",
@@ -146,6 +153,8 @@ test("the test-helper ban matches helper modules, not production ones", () => {
   for (const source of [
     "~/server/lib/test-duration-override",
     "~/lib/testimonial",
+    "./test-helper",
+    "../testimonial",
     "@testing-library/react",
     "./fixtures",
   ])
