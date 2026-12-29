@@ -41,6 +41,7 @@ type ResearchTarget = {
 
 /** One recorded discovery attempt. A null result still spends the attempt. */
 export type PublicProductResearchAttempt = ProductResearchCall & {
+  disputedFields?: ProvenProductResearchFact["field"][];
   revision: string;
   ownerRunId: string;
   grantId: string;
@@ -404,6 +405,7 @@ function reconcileFacts(
 
 type ResearchVerification = {
   result: ProductResearchResult;
+  disputedFields?: ProvenProductResearchFact["field"][];
   provenFacts?: readonly ProvenProductResearchFact[];
 };
 
@@ -422,13 +424,16 @@ function listingVerification(
   facts: readonly ProvenProductResearchFact[],
 ): ResearchVerification {
   const byField = groupBy(facts, ({ field }) => field);
-  const provenFacts = Object.values(byField).flatMap(([first, ...others]) =>
-    first && others.every((fact) => factValue(fact) === factValue(first))
-      ? [first]
-      : [],
-  );
+  const disputedFields: ProvenProductResearchFact["field"][] = [];
+  const provenFacts = Object.values(byField).flatMap(([first, ...others]) => {
+    if (!first) return [];
+    if (others.every((fact) => factValue(fact) === factValue(first)))
+      return [first];
+    disputedFields.push(first.field);
+    return [];
+  });
   const [first] = provenFacts;
-  if (!first) return { result: fallback };
+  if (!first) return { result: fallback, disputedFields };
   const { sourceUrl, observedAt, excerpt } = first;
   return {
     result: {
@@ -438,6 +443,7 @@ function listingVerification(
       preview: { sourceUrl, observedAt, excerpt, matchBasis: "product_terms" },
     },
     provenFacts,
+    disputedFields,
   };
 }
 
@@ -614,13 +620,20 @@ export function publicProductResearchService(
   function complete(
     call: ProductResearchCall,
     revision: string,
-    { result, provenFacts }: ResearchVerification,
+    { result, provenFacts, disputedFields }: ResearchVerification,
   ) {
     return host.withTarget(call.generation, async (tx) => {
       const current = await findAttempt(tx, call, revision);
       if (!current) return unverified("stale_target");
       if (current.attempt.result) return current.attempt.result;
-      await tx.complete({ ...current.attempt, result }, provenFacts);
+      await tx.complete(
+        {
+          ...current.attempt,
+          result,
+          ...(disputedFields?.length && { disputedFields }),
+        },
+        provenFacts,
+      );
       return result;
     });
   }

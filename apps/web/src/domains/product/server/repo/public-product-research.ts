@@ -1,4 +1,5 @@
 import {
+  productResearchField,
   purchaseRepairRunInput,
   type PurchaseRepairRunInput,
 } from "@cubby/schemas/browser-repair";
@@ -42,6 +43,7 @@ import { scheduledProductResearchAllowed } from "./unattended-product-research";
 const operationKind = "public_product_research";
 const reuseKind = "public_product_research_reuse";
 const storedAttempt = z.object({
+  disputedFields: z.array(productResearchField).optional(),
   callId: z.string(),
   focus: productResearchFocus,
   generation: z.uuid(),
@@ -434,6 +436,10 @@ export function publicProductResearchHost(
                       : [],
                 ),
               );
+              for (const entry of prior) {
+                for (const field of entry.disputedFields ?? [])
+                  conflicts.add(field);
+              }
               const facts = [
                 ...existingVerifiedFacts,
                 ...(provenFacts ?? []),
