@@ -135,6 +135,22 @@ export const productionWorker = defineWorker({
       storeId: secretsStoreId,
       secretName: "cubby_cloudflare_token",
     }),
+    GOOGLE_SECRET: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_google_client_secret",
+    }),
+    APNS_KEY: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_apns_key_id",
+    }),
+    APNS_TEAM: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_apns_team_id",
+    }),
+    APNS_SIGNING_KEY: bindings.secretsStoreSecret({
+      storeId: secretsStoreId,
+      secretName: "cubby_apns_private_key",
+    }),
     // Release identity: deploy uploads these with each Worker version
     // (`cf deploy --secrets-file`), so the build output stays commit-free.
     CUBBY_SOURCE_COMMIT: bindings.secret(),

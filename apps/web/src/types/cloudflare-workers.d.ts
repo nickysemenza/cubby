@@ -48,6 +48,10 @@ interface Env {
   /** Filled from Secrets Store by `store-secrets.ts`; plain values locally. */
   AI_GATEWAY_API_KEY: string;
   BETTER_AUTH_SECRET: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  APNS_KEY_ID?: string;
+  APNS_TEAM_ID?: string;
+  APNS_PRIVATE_KEY?: string;
   PUBLIC_MANUAL_RUNNER_TOKEN?: string;
   PUBLIC_MANUAL_CATALOG_BASE?: string;
   PUBLIC_MANUAL_CATALOG_KEY?: string;
@@ -56,7 +60,6 @@ interface Env {
   DATABASE_URL?: string;
   UPC_UPSTREAM_DISABLED?: string;
   E2E_GOOGLE_PROVIDER_URL?: string;
-  GOOGLE_CLIENT_SECRET?: string;
   /** Workerd harness only; see `RequestDbConnections.poolIdleTimeoutMs`. */
   CUBBY_TEST_POOL_IDLE_TIMEOUT_MS?: string;
   /** Workerd harness only; requires a strong login with this verified default. */
