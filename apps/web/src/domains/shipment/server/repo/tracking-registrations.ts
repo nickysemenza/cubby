@@ -223,6 +223,9 @@ export async function recordTrackingProviderSyncs(
   if (!synced.length) return;
   // An active registration on another member's account keeps that account.
   const keepsAccount = sql`${activeStatus()} AND ${shipmentTrackingRegistration.ledgerPartyId} IS NOT NULL AND ${shipmentTrackingRegistration.ledgerPartyId} <> excluded."ledgerPartyId"`;
+  const sameAccount = sql`${shipmentTrackingRegistration.ledgerPartyId} = excluded."ledgerPartyId"`;
+  const olderConnection = sql`(${sameAccount} AND excluded."connectionGeneration" < ${shipmentTrackingRegistration.connectionGeneration})`;
+  const newerConnection = sql`(${sameAccount} AND excluded."connectionGeneration" > ${shipmentTrackingRegistration.connectionGeneration})`;
   await getDb(db)
     .insert(shipmentTrackingRegistration)
     .values(
@@ -259,12 +262,18 @@ export async function recordTrackingProviderSyncs(
         // The provider tracks it now; any in-flight add may no longer settle it.
         claimToken: null,
         claimedAt: null,
-        lastSyncedAt: account.at,
+        lastSyncedAt: sql`excluded."lastSyncedAt"`,
         lastParcelStatusCode: sql`excluded."lastParcelStatusCode"`,
         emptyDeliveredWarning: sql`excluded."emptyDeliveredWarning"`,
         lastError: null,
-        updatedAt: account.at,
+        updatedAt: sql`excluded."updatedAt"`,
       },
+      // Equal times still follow the order Parcel listed within this pull.
+      setWhere: sql`${olderConnection} IS NOT TRUE AND (
+        ${shipmentTrackingRegistration.lastSyncedAt} IS NULL
+        OR ${shipmentTrackingRegistration.lastSyncedAt} <= excluded."lastSyncedAt"
+        OR ${newerConnection}
+      )`,
     });
 }
 
@@ -465,7 +474,7 @@ export async function recordTrackingRegistrationPause(
  * synced) becomes `disconnected` and loses any in-flight claim, so public
  * tracking pages poll those Shipments again and a connected account (or the
  * new key's store) reconciles them afresh. With `exceptGeneration`, only rows
- * bound to another connection are released: the current one's stay. Returns
+ * bound to an earlier connection are released. Returns
  * how many were released.
  */
 export async function releaseTrackingRegistrationsForAccount(
@@ -500,7 +509,13 @@ export async function releaseTrackingRegistrationsForAccount(
           ...(input.exceptGeneration === undefined
             ? []
             : [
-                sql`${shipmentTrackingRegistration.connectionGeneration} IS DISTINCT FROM ${input.exceptGeneration}`,
+                or(
+                  isNull(shipmentTrackingRegistration.connectionGeneration),
+                  lt(
+                    shipmentTrackingRegistration.connectionGeneration,
+                    input.exceptGeneration,
+                  ),
+                ),
               ]),
         ),
       ),

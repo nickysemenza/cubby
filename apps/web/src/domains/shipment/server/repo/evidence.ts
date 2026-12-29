@@ -874,38 +874,6 @@ async function linkResolvableShipments(
 }
 
 /**
- * What an evidence write does after its observations, for Shipments whose
- * evidence only repeated: other sources may have made one linkable, or
- * delivered its order, since the last poll.
- */
-export async function convergeRepeatedShipments(
-  db: Database,
-  shipmentIds: readonly ShipmentId[],
-): Promise<void> {
-  if (!shipmentIds.length) return;
-  await linkResolvableShipments(db, shipmentIds);
-  const linked = await getDb(db)
-    .selectDistinct({ purchaseId: shipment.purchaseId })
-    .from(shipment)
-    .where(
-      and(
-        inArray(shipment.id, [...shipmentIds]),
-        isNotNull(shipment.purchaseId),
-        notDeleted(shipment),
-      ),
-    );
-  try {
-    await convergeDeliveredOrderMail(db, {
-      purchaseIds: linked.flatMap((row) =>
-        row.purchaseId ? [row.purchaseId] : [],
-      ),
-    });
-  } catch {
-    // SILENT: as after an evidence write, background mail convergence retries idempotently.
-  }
-}
-
-/**
  * One bounded catch-up page by Shipment UUID over live linked Shipments
  * (`purchaseId IS NOT NULL`), recording pending `delivered` order Emails for
  * their Purchases. Runs in its own discovery phase after `convergeShipmentsPage`

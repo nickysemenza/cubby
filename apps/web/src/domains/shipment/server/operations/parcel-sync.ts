@@ -16,15 +16,9 @@ import {
 import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNotNull } from "drizzle-orm";
 
-import {
-  convergeRepeatedShipments,
-  recordShipmentEvidence,
-} from "~/domains/shipment/server/repo/evidence";
+import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import { unsupportedParcelCarrierReason } from "~/domains/shipment/server/repo/parcel-carrier-map";
-import {
-  recordRepeatedParcelDeliveries,
-  type RepeatedParcelDeliveries,
-} from "~/domains/shipment/server/repo/parcel-repeats";
+import { recordRepeatedParcelDeliveries } from "~/domains/shipment/server/repo/parcel-repeats";
 import {
   shipmentForTrackingNumbers,
   shipmentIdForShortcode,
@@ -328,36 +322,6 @@ async function syncDelivery(
   return outcome;
 }
 
-/**
- * Records what this pull only repeats. A failure leaves every delivery to the
- * full write, which reports its own error.
- */
-async function recordRepeats(
-  db: Database,
-  connected: ConnectedAccount,
-  deliveries: readonly NormalizedParcelDelivery[],
-  now: Date,
-): Promise<RepeatedParcelDeliveries> {
-  try {
-    return await connected.recordRepeats(
-      db,
-      {
-        ledgerPartyId: connected.ledgerPartyId,
-        connectionGeneration: connected.generation,
-        at: now,
-      },
-      deliveries,
-    );
-  } catch (error) {
-    // SILENT: the full write below covers every delivery this skipped.
-    // A failed query's message carries its parameters, so log only the kind.
-    log.warn("parcel_repeats_failed", {
-      kind: error instanceof Error ? error.name : "unknown",
-    });
-    return { recorded: new Set(), shipmentIds: [] };
-  }
-}
-
 const emptySummary = (
   ledgerPartyId: string,
   mode: ParcelSyncMode,
@@ -421,14 +385,14 @@ async function pullAccount(
     count >= PARCEL_CAP_WARNING_AT || connected.meta.capReachedAtMs != null;
   const today = householdLocalDate(now);
   const externalAccountKey = `parcel:${connected.ledgerPartyId}`;
-  const errors: string[] = [];
-  const noteError = (error: unknown) =>
-    errors.push(getErrorMessage(error).slice(0, 200));
-  const deliveries: {
-    raw: ParcelDelivery;
-    delivery: NormalizedParcelDelivery;
-  }[] = [];
-  for (const raw of pulled.deliveries) {
+  const errors = new Map<number, string>();
+  const noteError = (index: number, error: unknown) =>
+    errors.set(index, getErrorMessage(error).slice(0, 200));
+  const deliveries = new Map<
+    NormalizedParcelDelivery,
+    { raw: ParcelDelivery; index: number }
+  >();
+  for (const [index, raw] of pulled.deliveries.entries()) {
     try {
       // Normalizing sits inside the boundary: one malformed delivery never stops the rest.
       const delivery = normalizeParcelDelivery(raw, {
@@ -441,47 +405,46 @@ async function pullAccount(
           (delivery.expectedDay !== null && delivery.expectedDay <= today))
       )
         summary.burst = true;
-      deliveries.push({ raw, delivery });
+      deliveries.set(delivery, { raw, index });
     } catch (error) {
       // SILENT: one unreadable delivery is reported on the receipt; the rest still sync.
-      noteError(error);
+      noteError(index, error);
     }
   }
-  const repeats = await recordRepeats(
+  await connected.recordRepeats(
     db,
-    connected,
-    deliveries.map(({ delivery }) => delivery),
-    now,
+    {
+      ledgerPartyId: connected.ledgerPartyId,
+      connectionGeneration: connected.generation,
+      at: now,
+    },
+    [...deliveries.keys()],
+    async (delivery) => {
+      const { raw, index } = deliveries.get(delivery)!;
+      try {
+        const outcome = await syncDelivery(db, connected, delivery, now);
+        if (outcome === "standalone") summary.standaloneShipments++;
+        else if (outcome === "updated") summary.updatedShipments++;
+        else if (outcome === "unmatched" && delivery.emptyDeliveredWarning)
+          summary.warnings.push(
+            `Parcel marks ${raw.carrier_code} …${delivery.providerTrackingNumber.slice(-4)} completed with no scans, and no Shipment carries it.`,
+          );
+      } catch (error) {
+        // SILENT: one failed delivery is reported on the receipt; the rest still sync.
+        noteError(index, error);
+      }
+    },
   );
-  for (const { raw, delivery } of deliveries) {
-    if (repeats.recorded.has(delivery)) continue;
-    try {
-      const outcome = await syncDelivery(db, connected, delivery, now);
-      if (outcome === "standalone") summary.standaloneShipments++;
-      else if (outcome === "updated") summary.updatedShipments++;
-      else if (outcome === "unmatched" && delivery.emptyDeliveredWarning)
-        summary.warnings.push(
-          `Parcel marks ${describeDelivery(raw)} completed with no scans, and no Shipment carries it.`,
-        );
-    } catch (error) {
-      // SILENT: one failed delivery is reported on the receipt; the rest still sync.
-      noteError(error);
-    }
-  }
-  try {
-    // After the changed deliveries, so their new evidence can link a repeated one.
-    await convergeRepeatedShipments(db, repeats.shipmentIds);
-  } catch (error) {
-    // SILENT: reported on the receipt; the next poll and catch-up link again.
-    noteError(error);
-  }
   if (pulled.malformed)
     addError(
       summary,
       `Parcel listed ${pulled.malformed} unreadable deliveries.`,
     );
-  if (errors.length)
-    addError(summary, `${errors.length} deliveries failed: ${errors[0]}`);
+  if (errors.size)
+    addError(
+      summary,
+      `${errors.size} deliveries failed: ${errors.get(Math.min(...errors.keys()))}`,
+    );
   const reconciled = await reconcileUncertainRegistrations(db, {
     provider: "parcel",
     ledgerPartyId: connected.ledgerPartyId,
@@ -504,11 +467,6 @@ async function pullAccount(
     });
   }
   return true;
-}
-
-/** A delivery named for a receipt: carrier and the last four of its reference. */
-function describeDelivery(raw: ParcelDelivery) {
-  return `${raw.carrier_code} …${raw.tracking_number.trim().slice(-4)}`;
 }
 
 /** Why auto-registration may not add to this account now, or null when it may. */

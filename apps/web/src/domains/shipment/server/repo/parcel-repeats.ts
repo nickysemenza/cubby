@@ -1,4 +1,3 @@
-import type { ShipmentId } from "@cubby/schemas/identifiers";
 import {
   type RecordShipmentEvidenceInput,
   recordShipmentEvidenceInput,
@@ -6,27 +5,28 @@ import {
 import { shipmentPurpose } from "@cubby/schemas/shipment-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq, inArray, sql, type SQL } from "drizzle-orm";
-import { chunk, groupBy } from "es-toolkit";
+import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
+import { resolveShipmentPurchaseFromSources } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { observationTrackingConflict } from "~/domains/shipment/server/policy/observation-tracking";
 import type { NormalizedParcelDelivery } from "~/domains/shipment/server/service/parcel/normalize";
 import type { Database } from "~/server/db";
-import { getDb } from "~/server/db/helpers/core";
+import { boundTransaction, getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { textArrayParam, uuidArrayParam } from "~/server/db/helpers/query";
 import { requestedRows } from "~/server/db/helpers/requested";
-import { withMoneyScope } from "~/server/db/money-lock";
+import { withMoneyLock, withMoneyScope } from "~/server/db/money-lock";
 import {
   purchase,
   shipment,
   shipmentObservation,
   shipmentSourceCapture,
   shipmentSourcePackage,
-  vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
+import { createLogger } from "~/server/observability/log";
 
 import {
   assessCarrierPacket,
@@ -34,12 +34,16 @@ import {
   carrierClaimsConflict,
   carrierNameResolver,
   deliveryFieldCodes,
-  loadShipmentCarrierHistories,
+  loadCarrierHistories,
 } from "./carrier-evidence";
-import { trackingIdentityNumber } from "./carrier-recognition";
-import { distinctTrackingReferences } from "./carrier-references";
 import {
-  canonical,
+  normalizeTrackingNumber,
+  trackingIdentityNumber,
+} from "./carrier-recognition";
+import { pendingDeliveredOrderMail } from "./delivered-mail";
+import {
+  assertCarrierApiCaptureTime,
+  assertObservedTimesPast,
   carrierApiSourceKey,
   lockShipmentWrites,
   resolveObservationIdentities,
@@ -59,6 +63,7 @@ import {
 
 /** Deliveries proven under one lock hold. */
 const REPEAT_CHUNK = 50;
+const log = createLogger("parcel.sync");
 
 type Packet = RecordShipmentEvidenceInput["shipments"][number];
 type ShipmentRow = typeof shipment.$inferSelect;
@@ -70,9 +75,9 @@ type Candidate = {
   packet: Packet;
   sourceKey: string;
   packageKey: string;
-  /** The carrier number's identity; null for an Amazon order box. */
-  tracking: string | null;
-  lockKey: string;
+  /** Printed reference for carrier evidence, canonical tracking key for identity. */
+  reference: string | null;
+  trackingKey: string | null;
   capture: typeof shipmentSourceCapture.$inferSelect;
 };
 
@@ -80,11 +85,6 @@ type Candidate = {
 type Bound = Candidate & {
   row: ShipmentRow;
   repeated: ObservationRow["id"][];
-};
-
-export type RepeatedParcelDeliveries = {
-  recorded: ReadonlySet<NormalizedParcelDelivery>;
-  shipmentIds: ShipmentId[];
 };
 
 /** The items whose key no other item shares. */
@@ -97,12 +97,11 @@ function unshared<T>(items: readonly T[], key: (item: T) => string): T[] {
 /**
  * Deliveries whose content this account retained before. Only a cheap filter:
  * retained content says nothing about whether its evidence still stands.
- * Two deliveries that name one parcel are left to the ordered path.
  */
 async function retainedCandidates(
   db: Database,
   deliveries: readonly NormalizedParcelDelivery[],
-): Promise<Candidate[]> {
+): Promise<Map<NormalizedParcelDelivery, Candidate>> {
   const parsed = await Promise.all(
     deliveries.map(async (delivery) => {
       const input = delivery.packet
@@ -113,35 +112,41 @@ async function retainedCandidates(
           }).data
         : undefined;
       const packet = input?.shipments[0];
-      const tracking = delivery.trackingNumber
-        ? trackingIdentityNumber(delivery.trackingNumber)
+      const reference = packet?.trackingNumber
+        ? normalizeTrackingNumber(packet.trackingNumber)
         : null;
-      const lockKey = trackingIdentityNumber(delivery.providerTrackingNumber);
+      const trackingKey =
+        reference === null ? null : trackingIdentityNumber(reference);
       if (
         !packet?.sourceShipmentKey ||
-        !lockKey ||
-        tracking === "" ||
+        trackingKey === "" ||
+        (delivery.amazon?.shipmentId &&
+          !/^[a-z0-9]+$/i.test(delivery.amazon.shipmentId)) ||
         packet.observations.some((event) => event.sourceEventKey === null)
       )
         return [];
+      try {
+        assertCarrierApiCaptureTime(delivery.source);
+        assertObservedTimesPast({ shipments: [packet] });
+      } catch {
+        // SILENT: the ordered writer reports invalid or future timestamps.
+        return [];
+      }
       return [
         {
           delivery,
           packet,
           sourceKey: carrierApiSourceKey(delivery.source),
           packageKey: packet.sourceShipmentKey,
-          tracking,
-          lockKey,
+          reference,
+          trackingKey,
           checksum: await sha256Hex(delivery.source.content),
         },
       ];
     }),
   );
-  const wanted = unshared(
-    parsed.flat(),
-    (item) => item.tracking ?? item.packageKey,
-  );
-  if (!wanted.length) return [];
+  const wanted = parsed.flat();
+  if (!wanted.length) return new Map();
   const pairs = requestedRows(
     wanted.map(({ sourceKey, checksum }) => ({ sourceKey, checksum })),
     { sourceKey: "text", checksum: "text" },
@@ -161,10 +166,12 @@ async function retainedCandidates(
       capture,
     ]),
   );
-  return wanted.flatMap(({ checksum, ...item }) => {
-    const capture = captures.get(`${item.sourceKey}\n${checksum}`);
-    return capture ? [{ ...item, capture }] : [];
-  });
+  return new Map(
+    wanted.flatMap(({ checksum, ...item }) => {
+      const capture = captures.get(`${item.sourceKey}\n${checksum}`);
+      return capture ? [[item.delivery, { ...item, capture }] as const] : [];
+    }),
+  );
 }
 
 /**
@@ -177,9 +184,15 @@ async function matchedShipments(
   candidates: readonly Candidate[],
 ): Promise<Map<Candidate, string>> {
   const matches = z.array(z.object({ key: z.string(), id: z.string() }));
-  const numbers = candidates.flatMap(({ tracking }) => tracking ?? []);
-  const boxes = candidates.flatMap(({ delivery, packageKey }) =>
-    delivery.amazon?.shipmentId ? [packageKey] : [],
+  const numbers = candidates.flatMap(({ trackingKey }) => trackingKey ?? []);
+  const boxes = requestedRows(
+    candidates.flatMap(({ delivery, packageKey }) =>
+      delivery.amazon?.shipmentId
+        ? [{ key: packageKey, token: delivery.amazon.shipmentId.toLowerCase() }]
+        : [],
+    ),
+    { key: "text", token: "text" },
+    "box",
   );
   const orders = candidates.flatMap(({ delivery }) =>
     delivery.amazon && !delivery.amazon.shipmentId
@@ -201,12 +214,17 @@ async function matchedShipments(
       WHERE k."trackingKey" = ANY(${textArrayParam(numbers)})`,
   );
   const byBox = await read(
-    boxes,
-    () => sql`SELECT DISTINCT sp."packageKey" AS key, s.id::text AS id
-      FROM "ShipmentSourcePackage" sp
-      JOIN "Shipment" s ON s.id = sp."shipmentId" AND ${notDeleted("s")}
-      WHERE sp."packageKey" = ANY(${textArrayParam(boxes)})
-        AND starts_with(sp."sourceKey", 'carrier_api:parcel:')`,
+    candidates.flatMap(({ delivery }) => delivery.amazon?.shipmentId ?? []),
+    () => sql`SELECT DISTINCT box.key, s.id::text AS id
+      FROM ${boxes.from}
+      JOIN LATERAL (
+        SELECT sp."packageKey", sp."sourceKey", sp."shipmentId", count(*) OVER () AS matches
+        FROM "ShipmentSourcePackage" sp
+        JOIN "Shipment" live ON live.id = sp."shipmentId" AND ${notDeleted("live")}
+        WHERE regexp_split_to_array(lower(sp."packageKey"), '[^[:alnum:]]+') @> ARRAY[box.token]::text[]
+      ) found ON found.matches <= 50
+      JOIN "Shipment" s ON s.id = found."shipmentId"
+      WHERE found."packageKey" = box.key AND starts_with(found."sourceKey", 'carrier_api:parcel:')`,
   );
   const byOrder = await read(
     orders,
@@ -220,8 +238,8 @@ async function matchedShipments(
   return new Map(
     candidates.flatMap((candidate) => {
       const { amazon } = candidate.delivery;
-      const found = candidate.tracking
-        ? byNumber[candidate.tracking]
+      const found = candidate.trackingKey
+        ? byNumber[candidate.trackingKey]
         : amazon?.shipmentId
           ? byBox[candidate.packageKey]
           : byOrder[amazon?.orderId ?? ""];
@@ -271,11 +289,9 @@ async function boundCandidates(
       await database
         .select({
           row: shipment,
-          carrierCode: vendor.shortcode,
           purchaseLive: sql<boolean>`${purchase.id} IS NOT NULL AND ${notDeleted(purchase)}`,
         })
         .from(shipment)
-        .leftJoin(vendor, eq(vendor.id, shipment.carrierId))
         .leftJoin(purchase, eq(purchase.id, shipment.purchaseId))
         .where(inArray(shipment.id, ids))
     ).map((found) => [found.row.id, found]),
@@ -284,7 +300,12 @@ async function boundCandidates(
     await database
       .select()
       .from(shipmentObservation)
-      .where(inArray(shipmentObservation.shipmentId, ids)),
+      .where(
+        inArray(
+          shipmentObservation.sourcePackageId,
+          paired.map(({ binding }) => binding.id),
+        ),
+      ),
     (version) => version.sourcePackageId,
   );
   const bound: Bound[] = [];
@@ -292,14 +313,13 @@ async function boundCandidates(
     const found = rows.get(binding.shipmentId);
     if (!found || found.row.deletedAt) continue;
     const { row } = found;
-    const { delivery, packet, tracking } = candidate;
+    const { delivery, packet, trackingKey } = candidate;
     if (
       (row.purchaseId && !found.purchaseLive) ||
-      (tracking &&
-        trackingIdentityNumber(row.trackingNumber ?? "") !== tracking) ||
-      canonical(
-        distinctTrackingReferences(row, found.carrierCode ?? undefined),
-      ) !== canonical(row.extraTrackingNumbers) ||
+      row.extraTrackingNumbers.length > 0 ||
+      (row.trackingNumber
+        ? trackingIdentityNumber(row.trackingNumber)
+        : null) !== trackingKey ||
       observationTrackingConflict(row, packet.observations) ||
       (delivery.amazon &&
         (row.orderId !== delivery.amazon.orderId ||
@@ -318,7 +338,7 @@ async function boundCandidates(
     );
     if (!repeated) continue;
     // A numbered parcel is only admitted on a dated scan, never an estimate alone.
-    if (tracking && !repeated.dated) continue;
+    if (trackingKey && !repeated.dated) continue;
     bound.push({ ...candidate, row, repeated: repeated.ids });
   }
   return bound;
@@ -330,6 +350,8 @@ async function repeatedObservations(
   history: readonly ObservationRow[],
   at: Date,
 ): Promise<{ ids: string[]; dated: boolean } | null> {
+  if (history.some((row) => row.sourceEventKey === null && !row.memberReviewed))
+    return null;
   const ids: string[] = [];
   let dated = false;
   for (const identity of await resolveObservationIdentities(
@@ -358,52 +380,15 @@ async function repeatedObservations(
   return { ids, dated };
 }
 
-/**
- * Bound candidates the admission rules still accept: the carrier the evidence
- * names is the Shipment's own, no retained source disputes it, the scans stay
- * within one shipping period, no attached Shop order waits for its Purchase,
- * and no Decision or observation would move the header.
- */
+/** Only settled, exactly bound packages can use the cheaper repeat write. */
 async function admittedCandidates(
   db: Database,
   bound: readonly Bound[],
 ): Promise<Bound[]> {
   if (!bound.length) return [];
-  const database = getDb(db);
-  const resolveName = carrierNameResolver(db);
-  const ids = bound.map(({ row }) => row.id);
-  const settled = await settledShipmentHeaders(
-    db,
-    bound.map(({ row }) => row),
-  );
-  const waiting = new Set(
-    z
-      .array(z.object({ id: z.string() }))
-      .parse(
-        await database.execute(
-          sql`SELECT DISTINCT o."shipmentId"::text AS id
-        FROM "ShipmentObservation" o
-        LEFT JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
-        JOIN "ShipmentSourceCapture" c ON c.id IN (o."sourceCaptureId", oc."captureId")
-        JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")} AND so."linkedPurchaseId" IS NULL
-        JOIN "Shipment" s ON s.id = o."shipmentId" AND s."purchaseId" IS NOT NULL
-        WHERE o."shipmentId" = ANY(${uuidArrayParam(ids)})`,
-          "objects",
-        ),
-      )
-      .map(({ id }) => id),
-  );
-  const open = bound.filter(
-    ({ row }) => settled.has(row.id) && !waiting.has(row.id),
-  );
-  const numbered = open.flatMap((item) =>
-    item.tracking ? [{ ...item, tracking: item.tracking }] : [],
-  );
-  const shipments = requestedRows(
-    numbered.map(({ row }) => ({ id: row.id })),
-    { id: "uuid" },
-    "numbered",
-  );
+  const settled = await settledShipmentHeaders(db, bound);
+  const open = bound.filter(({ row }) => settled.has(row.id));
+  const numbered = open.filter((item) => item.reference !== null);
   const windows = new Map(
     numbered.length
       ? z
@@ -415,30 +400,38 @@ async function admittedCandidates(
             }),
           )
           .parse(
-            await database.execute(
-              sql`SELECT ${shipments.col("id")}::text AS id, w.first_day::text AS first, w.last_day::text AS last
-              FROM ${shipments.from} CROSS JOIN LATERAL ${shipmentIdentityWindowSql(shipments.col("id"))} w`,
+            await getDb(db).execute(
+              sql`SELECT id::text, w.first_day::text AS first, w.last_day::text AS last
+              FROM unnest(${uuidArrayParam(numbered.map(({ row }) => row.id))}) AS numbered(id)
+              CROSS JOIN LATERAL ${shipmentIdentityWindowSql(sql`numbered.id`)} w`,
               "objects",
             ),
           )
           .map((window) => [window.id, window])
       : [],
   );
-  const inPeriod = numbered.flatMap((item) => {
-    const window = windows.get(item.row.id);
-    return window?.first && withinIdentityPeriod([window.first, window.last])
-      ? [{ shipmentId: item.row.id, reference: item.tracking, window }]
-      : [];
+  const emptyWindow = { first: null, last: null };
+  const inPeriod = open.filter(({ row, reference }) => {
+    if (!reference) return true;
+    const window = windows.get(row.id);
+    // The effective scans are current, so their dates already lie in this window.
+    return window?.first && withinIdentityPeriod([window.first, window.last]);
   });
-  const histories = await loadShipmentCarrierHistories(
+  const resolveName = carrierNameResolver(db);
+  const histories = await loadCarrierHistories(
     db,
-    inPeriod,
+    inPeriod.map(({ row, reference }) => ({
+      shipmentId: row.id,
+      references: reference ? [reference] : [],
+      window: windows.get(row.id) ?? emptyWindow,
+    })),
     resolveName,
   );
   const admitted: Bound[] = [];
-  for (const item of open) {
+  for (const [index, item] of inPeriod.entries()) {
+    const history = histories[index]!;
+    if (history.truncated) continue;
     const evidence = carrierCaptureEvidence(item.capture);
-    // A delivery-field code can rewrite the carrier hint; let intake decide.
     if (deliveryFieldCodes(evidence).size) continue;
     const { explicit, primary } = await assessCarrierPacket(
       db,
@@ -447,105 +440,202 @@ async function admittedCandidates(
       undefined,
       resolveName,
     );
-    const named = primary.carrier;
-    const carrierSettled = named
-      ? named.id === item.row.carrierId
-      : item.row.carrierId !== null ||
-        (await resolveName(item.packet.carrierName)) === null;
-    if (!carrierSettled) continue;
-    if (item.tracking) {
-      const history = histories.get(item.row.id);
-      if (
-        !history ||
-        history.truncated ||
-        carrierClaimsConflict([...explicit, ...history.claims])
-      )
-        continue;
-    }
+    const carrierId =
+      primary.carrier?.id ??
+      item.row.carrierId ??
+      (await resolveName(item.packet.carrierName))?.id ??
+      null;
+    if (
+      carrierId !== item.row.carrierId ||
+      carrierClaimsConflict([...explicit, ...history.claims])
+    )
+      continue;
     admitted.push(item);
   }
   return admitted;
 }
 
+/** Late links or mail must run through the ordered writer, with its own per-Purchase budget. */
+async function withoutPendingConvergence(
+  db: Database,
+  bound: readonly Bound[],
+) {
+  const linked = bound.filter(({ row }) => row.purchaseId !== null);
+  const waiting = linked.length
+    ? new Set(
+        (
+          await getDb(db).execute<{ id: string }>(
+            sql`SELECT DISTINCT o."shipmentId"::text AS id
+        FROM "ShipmentObservation" o
+        LEFT JOIN "ShipmentObservationCapture" oc ON oc."observationId" = o.id
+        JOIN "ShipmentSourceCapture" c ON c.id IN (o."sourceCaptureId", oc."captureId")
+        JOIN "ShopOrder" so ON so.id = c."shopOrderId" AND ${notDeleted("so")} AND so."linkedPurchaseId" IS NULL
+        WHERE o."shipmentId" = ANY(${uuidArrayParam(linked.map(({ row }) => row.id))})`,
+            "objects",
+          )
+        ).map(({ id }) => id),
+      )
+    : new Set<string>();
+  // This bounded query proves absence. A nonempty result cannot prove which
+  // other Purchases lack waiting mail, so give each linked delivery its full write.
+  const pendingMail = await pendingDeliveredOrderMail(db, {
+    purchaseIds: linked.flatMap(({ row }) => row.purchaseId ?? []),
+  });
+  const settled: Bound[] = [];
+  for (const item of bound) {
+    const { row, delivery } = item;
+    if (row.purchaseId) {
+      if (waiting.has(row.id) || pendingMail.length) continue;
+    } else if (
+      !row.purchaseAssociationReviewed &&
+      (await resolveShipmentPurchaseFromSources(db, row.id, {
+        extraOrderIds: delivery.amazon ? [delivery.amazon.orderId] : [],
+      }))
+    )
+      continue;
+    settled.push(item);
+  }
+  return settled;
+}
+
+type RepeatScope = {
+  ledgerPartyId: string;
+  connectionGeneration: number;
+  at: Date;
+};
+
+async function recordRepeatPrefix(
+  db: Database,
+  account: RepeatScope,
+  page: readonly Candidate[],
+) {
+  const trackingKeys = page.flatMap(({ trackingKey }) => trackingKey ?? []);
+  const write = async (tx: Database) => {
+    // Box intake uses the exclusive Shipment lock, as its order number is not
+    // necessarily one of the Shipment's tracking keys.
+    await lockShipmentWrites(tx, trackingKeys);
+    const settled = await withoutPendingConvergence(
+      tx,
+      await admittedCandidates(tx, await boundCandidates(tx, page, account.at)),
+    );
+    const byDelivery = new Map(settled.map((item) => [item.delivery, item]));
+    const firstFull = page.findIndex(
+      ({ delivery }) => !byDelivery.has(delivery),
+    );
+    const prefix = (firstFull < 0 ? page : page.slice(0, firstFull)).map(
+      ({ delivery }) => byDelivery.get(delivery)!,
+    );
+    if (prefix.length) {
+      await touchShipmentObservationsSeenAt(
+        tx,
+        prefix.flatMap(({ repeated }) => repeated),
+        account.at,
+      );
+      await retainObservationCaptures(
+        tx,
+        prefix.flatMap(({ repeated, capture }) =>
+          repeated.map((observationId) => ({
+            observationId,
+            captureId: capture.id,
+          })),
+        ),
+        account.at,
+      );
+      await refreshShipmentSellers(
+        tx,
+        prefix.map(({ row }) => row.id),
+      );
+      await recordTrackingProviderSyncs(
+        tx,
+        { ...account, provider: "parcel" },
+        prefix.map(({ row, delivery }) => ({
+          shipmentId: row.id,
+          carrierCode: delivery.carrierCode,
+          trackingNumber: delivery.providerTrackingNumber,
+          statusCode: delivery.statusCode,
+          emptyDeliveredWarning: delivery.emptyDeliveredWarning,
+        })),
+      );
+      await recordChange(tx, { kind: "source", categories: ["shipment"] });
+    }
+    return {
+      count: prefix.length,
+      nextRepeat: page.findIndex(
+        ({ delivery }, index) =>
+          index >= prefix.length && byDelivery.has(delivery),
+      ),
+    };
+  };
+  const options = { label: "shipment.parcel_repeats" };
+  return trackingKeys.length
+    ? withMoneyScope(db, [], write, options)
+    : withMoneyLock(db, write, options);
+}
+
 /**
- * Records the deliveries of one Parcel pull that only repeat what Cubby
- * already holds, in one transaction per chunk instead of one evidence write
- * each. Under the intake's own locks it proves, from current rows, that
- * `recordShipmentEvidence` would accept the delivery onto the Shipment it
- * matches and change nothing; then it advances the seen times and provider
- * sync state that write would have advanced. Every delivery it cannot prove
- * (new or corrected scans, edits, merges, deletions, ambiguity, a carrier
- * dispute, an unknown case) is left out of `recorded` for the full write.
+ * Keep the normalized page's write order. A full write is a barrier: it can
+ * change the registration, matching or links for every row still to come.
+ * Only a transaction's committed prefix counts as repeated.
  */
 export async function recordRepeatedParcelDeliveries(
   db: Database,
-  account: { ledgerPartyId: string; connectionGeneration: number; at: Date },
+  account: RepeatScope,
   deliveries: readonly NormalizedParcelDelivery[],
-): Promise<RepeatedParcelDeliveries> {
-  const { at } = account;
+  writeFull: (delivery: NormalizedParcelDelivery) => Promise<void>,
+): Promise<ReadonlySet<NormalizedParcelDelivery>> {
   const recorded = new Set<NormalizedParcelDelivery>();
-  const shipmentIds: ShipmentId[] = [];
-  const candidates = await retainedCandidates(db, deliveries);
-  for (const page of chunk(candidates, REPEAT_CHUNK)) {
-    let repeats: Bound[];
-    try {
-      repeats = await withMoneyScope(
-        db,
-        [],
-        async (tx) => {
-          await lockShipmentWrites(
-            tx,
-            page.map(({ lockKey }) => lockKey),
-          );
-          const proven = await admittedCandidates(
-            tx,
-            await boundCandidates(tx, page, at),
-          );
-          if (!proven.length) return [];
-          await touchShipmentObservationsSeenAt(
-            tx,
-            proven.flatMap(({ repeated }) => repeated),
-            at,
-          );
-          await retainObservationCaptures(
-            tx,
-            proven.flatMap(({ repeated, capture }) =>
-              repeated.map((observationId) => ({
-                observationId,
-                captureId: capture.id,
-              })),
-            ),
-            at,
-          );
-          await refreshShipmentSellers(
-            tx,
-            proven.map(({ row }) => row.id),
-          );
-          await recordTrackingProviderSyncs(
-            tx,
-            { ...account, provider: "parcel" },
-            proven.map(({ row, delivery }) => ({
-              shipmentId: row.id,
-              carrierCode: delivery.carrierCode,
-              trackingNumber: delivery.providerTrackingNumber,
-              statusCode: delivery.statusCode,
-              emptyDeliveredWarning: delivery.emptyDeliveredWarning,
-            })),
-          );
-          await recordChange(tx, { kind: "source", categories: ["shipment"] });
-          return proven;
-        },
-        { label: "shipment.parcel_repeats" },
-      );
-    } catch (error) {
-      // A tracking number joined another Shipment while this waited for its locks.
-      if (error instanceof ShipmentLockSetChangedError) continue;
-      throw error;
-    }
-    for (const { delivery, row } of repeats) {
-      recorded.add(delivery);
-      shipmentIds.push(row.id);
-    }
+  if (boundTransaction(db)) {
+    // Batch fallback needs independent transactions to recover from a write failure.
+    for (const delivery of deliveries) await writeFull(delivery);
+    return recorded;
   }
-  return { recorded, shipmentIds };
+  let candidates = new Map<NormalizedParcelDelivery, Candidate>();
+  try {
+    candidates = await retainedCandidates(db, deliveries);
+  } catch (error) {
+    logRepeatFailure(error);
+  }
+  let index = 0;
+  while (index < deliveries.length) {
+    const page: Candidate[] = [];
+    for (
+      let offset = index;
+      offset < deliveries.length && page.length < REPEAT_CHUNK;
+      offset++
+    ) {
+      const candidate = candidates.get(deliveries[offset]!);
+      if (
+        !candidate ||
+        (page.length &&
+          Boolean(page[0]!.trackingKey) !== Boolean(candidate.trackingKey))
+      )
+        break;
+      page.push(candidate);
+    }
+    if (!page.length) {
+      await writeFull(deliveries[index++]!);
+      continue;
+    }
+    let result;
+    try {
+      result = await recordRepeatPrefix(db, account, page);
+    } catch (error) {
+      logRepeatFailure(error);
+    }
+    const count = result?.count ?? 0;
+    for (const item of page.slice(0, count)) recorded.add(item.delivery);
+    const next = result?.nextRepeat ?? -1;
+    const through = index + (next < 0 ? page.length : next);
+    index += count;
+    while (index < through) await writeFull(deliveries[index++]!);
+  }
+  return recorded;
+}
+
+function logRepeatFailure(error: unknown) {
+  if (error instanceof ShipmentLockSetChangedError) return;
+  // Only the error kind is safe to log, as failed SQL can include parameters.
+  log.warn("parcel_repeats_failed", {
+    kind: error instanceof Error ? error.name : "unknown",
+  });
 }

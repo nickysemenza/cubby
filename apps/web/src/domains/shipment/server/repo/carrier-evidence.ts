@@ -756,7 +756,6 @@ function carrierTrackingLink(
 }
 
 const carrierHistoryWindow = z.object({
-  id: z.uuid(),
   first: z.string().nullable(),
   last: z.string().nullable(),
 });
@@ -920,113 +919,110 @@ async function captureCarrierClaims(
   return assessed.explicit;
 }
 
-/**
- * {@link loadCarrierHistory} for many bound Shipments in three statements,
- * each with its one tracking reference and identity window. `truncated` marks
- * a history past the bounded scan, whose claims are incomplete.
- */
-export async function loadShipmentCarrierHistories(
+type CarrierScope = {
+  shipmentId: ShipmentId | null;
+  references: readonly string[];
+  window: z.infer<typeof carrierHistoryWindow>;
+};
+
+/** The same bounded carrier evidence read for ordinary intake and settled Parcel repeats. */
+export async function loadCarrierHistories(
   db: Database,
-  scopes: readonly {
-    shipmentId: ShipmentId;
-    reference: string;
-    window: { first: string | null; last: string | null };
-  }[],
-  resolveName: ResolveCarrierName,
+  scopes: readonly CarrierScope[],
+  resolveName = carrierNameResolver(db),
 ) {
-  const histories = new Map(
-    scopes.map((scope) => [
-      scope.shipmentId,
-      {
-        claims: [] as Awaited<
-          ReturnType<typeof assessCarrierPacket>
-        >["explicit"],
-        truncated: false,
-      },
-    ]),
-  );
+  const histories = scopes.map(() => ({
+    claims: [] as Awaited<ReturnType<typeof assessCarrierPacket>>["explicit"],
+    truncated: false,
+  }));
   if (!scopes.length) return histories;
   const database = getDb(db);
   const wanted = requestedRows(
-    scopes.map((scope) => ({
+    scopes.map((scope, index) => ({
+      index,
       id: scope.shipmentId,
-      pattern: mentionPattern(scope.reference),
+      patterns: JSON.stringify(
+        scope.references.flatMap(
+          (reference) => mentionPattern(reference) ?? [],
+        ),
+      ),
     })),
-    { id: "uuid", pattern: "text" },
+    { index: "int", id: "uuid", patterns: "text" },
     "carrier_scope",
   );
   const hits = z
     .array(
       z.object({
-        shipmentId: z.string(),
-        captureId: z.string(),
+        scope: z.number(),
+        captureId: z.uuid(),
         bound: z.boolean(),
       }),
     )
     .parse(
       await database.execute(
-        sql`SELECT ${wanted.col("id")}::text AS "shipmentId", hit.id::text AS "captureId", hit.bound
+        sql`SELECT ${wanted.col("index")} AS scope, hit.id::text AS "captureId", hit.bound
         FROM ${wanted.from}
         CROSS JOIN LATERAL (
           SELECT found.id, bool_or(found.bound) AS bound FROM (
-            SELECT c.id, true AS bound FROM ${shipmentSourceCapture} c JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey" WHERE p."shipmentId" = ${wanted.col("id")}
+            SELECT c.id, true AS bound FROM ${shipmentSourceCapture} c
+            JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey"
+            WHERE p."shipmentId" = ${wanted.col("id")}
             UNION ALL
-            SELECT ${shipmentSourceCapture.id}, false FROM ${shipmentSourceCapture} WHERE ${shipmentSourceCapture.searchText} LIKE ${wanted.col("pattern")}
-            UNION ALL
-            SELECT ${shipmentSourceCapture.id}, false FROM ${shipmentSourceCapture} WHERE ${shipmentSourceCapture.searchText} IS NULL AND ${legacyCaptureText} LIKE ${wanted.col("pattern")}
+            SELECT mentioned.id, false
+            FROM jsonb_array_elements_text(${wanted.col("patterns")}::jsonb) pattern(value)
+            CROSS JOIN LATERAL (
+              SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture}
+              WHERE ${shipmentSourceCapture.searchText} LIKE pattern.value
+              UNION ALL
+              SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture}
+              WHERE ${shipmentSourceCapture.searchText} IS NULL AND ${legacyCaptureText} LIKE pattern.value
+            ) mentioned
           ) found GROUP BY found.id LIMIT ${CARRIER_HISTORY_LIMIT + 1}
         ) hit`,
         "objects",
       ),
     );
-  const byShipment = groupBy(hits, (hit) => hit.shipmentId);
-  for (const [id, history] of histories)
-    history.truncated = (byShipment[id]?.length ?? 0) > CARRIER_HISTORY_LIMIT;
-  const readable = scopes.flatMap((scope) =>
-    histories.get(scope.shipmentId)?.truncated
-      ? []
-      : (byShipment[scope.shipmentId] ?? []).map((hit) => ({
-          ...hit,
-          scope,
-        })),
-  );
+  const byScope = groupBy(hits, (hit) => hit.scope);
+  const readable = scopes.flatMap((scope, index) => {
+    const matching = byScope[index] ?? [];
+    histories[index]!.truncated = matching.length > CARRIER_HISTORY_LIMIT;
+    return matching
+      .slice(0, CARRIER_HISTORY_LIMIT)
+      .flatMap((hit) =>
+        scope.references.map((reference) => ({ ...hit, reference })),
+      );
+  });
+  if (!readable.length) return histories;
   const captures = new Map(
-    readable.length
-      ? (
-          await database
-            .select(captureClaimColumns)
-            .from(shipmentSourceCapture)
-            .where(
-              sql`${shipmentSourceCapture.id} = ANY(${uuidArrayParam(readable.map((hit) => hit.captureId))})`,
-            )
-        ).map((row) => [row.id, row])
-      : [],
+    (
+      await database
+        .select(captureClaimColumns)
+        .from(shipmentSourceCapture)
+        .where(
+          sql`${shipmentSourceCapture.id} = ANY(${uuidArrayParam([...new Set(readable.map((hit) => hit.captureId))])})`,
+        )
+    ).map((row) => [row.id, row]),
   );
-  // Only current events naming this reference can date a capture's claims.
+  // Only current events naming this reference can date an unbound claim.
   const unbound = readable.filter((hit) => !hit.bound);
   const pairs = requestedRows(
-    unbound.map((hit) => ({
-      shipmentId: hit.shipmentId,
+    unbound.map((hit, index) => ({
+      index,
       captureId: hit.captureId,
-      reference: trackingIdentityNumber(hit.scope.reference),
+      reference: trackingIdentityNumber(hit.reference),
     })),
-    { shipmentId: "uuid", captureId: "uuid", reference: "text" },
+    { index: "int", captureId: "uuid", reference: "text" },
     "carrier_pair",
   );
   const eventDay = shipmentEventDaySql(sql`o.event`);
   const periods = new Map(
     unbound.length
       ? z
-          .array(
-            carrierHistoryWindow.extend({
-              shipmentId: z.string(),
-            }),
-          )
+          .array(carrierHistoryWindow.extend({ index: z.number() }))
           .parse(
             await database.execute(
-              sql`SELECT ${pairs.col("shipmentId")}::text AS "shipmentId", ${pairs.col("captureId")}::text AS id, dated.first, dated.last
-              FROM ${pairs.from}
-              CROSS JOIN LATERAL (
+              sql`SELECT ${pairs.col("index")} AS index, dated.first, dated.last
+              FROM ${pairs.from} CROSS JOIN LATERAL (
                 SELECT CASE WHEN bool_or(${eventDay} IS NULL) THEN NULL ELSE min(${eventDay})::text END AS first,
                   CASE WHEN bool_or(${eventDay} IS NULL) THEN NULL ELSE max(${eventDay})::text END AS last
                 FROM ${shipmentObservationCapture} oc
@@ -1037,130 +1033,46 @@ export async function loadShipmentCarrierHistories(
               "objects",
             ),
           )
-          .map((period) => [`${period.shipmentId}:${period.id}`, period])
+          .map((period) => [unbound[period.index]!, period])
       : [],
   );
-  for (const { shipmentId, captureId, bound, scope } of readable) {
-    const capture = captures.get(captureId);
+  for (const hit of readable) {
+    const capture = captures.get(hit.captureId);
     if (
       !capture ||
-      (!bound &&
-        outsideCarrierPeriod(
-          periods.get(`${shipmentId}:${captureId}`),
-          scope.window,
-        ))
+      (!hit.bound &&
+        outsideCarrierPeriod(periods.get(hit), scopes[hit.scope]!.window))
     )
       continue;
-    histories
-      .get(scope.shipmentId)
-      ?.claims.push(
-        ...(await captureCarrierClaims(
-          db,
-          capture,
-          scope.reference,
-          resolveName,
-        )),
-      );
+    histories[hit.scope]!.claims.push(
+      ...(await captureCarrierClaims(db, capture, hit.reference, resolveName)),
+    );
   }
   return histories;
 }
 
-/** Read existing captures and their source-event periods; held captures participate before first admission. */
+/** Read existing captures and their source-event periods, including held evidence. */
 export async function loadCarrierHistory(
   db: Database,
-  scope: { references: readonly string[] } & (
+  input: { references: readonly string[] } & (
     | { shipmentId: ShipmentId }
-    | { window: Omit<z.infer<typeof carrierHistoryWindow>, "id"> }
+    | { window: CarrierScope["window"] }
   ),
 ) {
-  const database = getDb(db);
-  const shipmentId = "shipmentId" in scope ? scope.shipmentId : null;
-  const current = shipmentId
-    ? await database.execute(
-        sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
-        "objects",
-      )
-    : null;
-  const window = carrierHistoryWindow
-    .omit({ id: true })
-    .parse("window" in scope ? scope.window : current?.[0]);
-  const bound = sql<boolean>`EXISTS (SELECT 1 FROM ${shipmentSourcePackage} p WHERE p."sourceKey" = ${shipmentSourceCapture}."sourceKey" AND p."shipmentId" = ${shipmentId}::uuid)`;
-  const patterns = scope.references.flatMap(
-    (number) => mentionPattern(number) ?? [],
-  );
-  const searchMentions = patterns.map(
-    (pattern) => sql`${shipmentSourceCapture.searchText} LIKE ${pattern}`,
-  );
-  const legacyMentions = patterns.map(
-    (pattern) => sql`${legacyCaptureText} LIKE ${pattern}`,
-  );
-  const candidates = sql.join(
-    [
-      sql`SELECT c.id FROM ${shipmentSourceCapture} c JOIN ${shipmentSourcePackage} p ON p."sourceKey" = c."sourceKey" WHERE p."shipmentId" = ${shipmentId}::uuid`,
-      ...(searchMentions.length
-        ? [
-            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${sql.join(searchMentions, sql` OR `)}`,
-            sql`SELECT ${shipmentSourceCapture.id} FROM ${shipmentSourceCapture} WHERE ${shipmentSourceCapture.searchText} IS NULL AND (${sql.join(legacyMentions, sql` OR `)})`,
-          ]
-        : []),
-    ],
-    sql` UNION `,
-  );
-  const idRows = await database.execute<{ id: string }>(
-    sql`SELECT id FROM (${candidates}) candidate LIMIT ${CARRIER_HISTORY_LIMIT + 1}`,
-    "objects",
-  );
-  const selectedIds = idRows
-    .slice(0, CARRIER_HISTORY_LIMIT)
-    .map((row) => row.id);
-  const rows = selectedIds.length
-    ? await database
-        .select({
-          ...captureClaimColumns,
-          bound,
-          events: sql<unknown>`coalesce((SELECT jsonb_agg(o.event) FROM ${shipmentObservationCapture} oc JOIN ${shipmentObservation} o ON o.id = oc."observationId" WHERE oc."captureId" = ${shipmentSourceCapture}."id" AND o."supersededById" IS NULL), '[]'::jsonb)`,
-        })
-        .from(shipmentSourceCapture)
-        .where(
-          sql`${shipmentSourceCapture.id} = ANY(${uuidArrayParam(selectedIds)})`,
-        )
-    : [];
-  const selected = rows;
-  // A capture can contain an admitted package and another held package. Only
-  // current events naming this reference can date its claims; otherwise keep them conservatively.
-  const eventDay = shipmentEventDaySql(sql`event`);
-  const windows = await database.execute(
-    sql`SELECT p->>'id' AS id, p->>'reference' AS reference,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE min(${eventDay})::text END AS first,
-    CASE WHEN count(event) = 0 OR count(*) FILTER (WHERE ${eventDay} IS NULL) > 0 THEN NULL ELSE max(${eventDay})::text END AS last
-    FROM jsonb_array_elements(${JSON.stringify(
-      selected.flatMap((row) =>
-        scope.references.map((reference) => ({
-          id: row.id,
-          reference: trackingIdentityNumber(reference),
-          events: row.events,
-        })),
-      ),
-    )}::jsonb) p LEFT JOIN LATERAL jsonb_array_elements(p->'events') event
-    ON ${shipmentTrackingKeySql(sql`event->>'trackingNumber'`)} = p->>'reference'
-    GROUP BY p`,
-    "objects",
-  );
-  const periods = z
-    .array(carrierHistoryWindow.extend({ reference: z.string() }))
-    .parse(windows);
-  const claims: Awaited<ReturnType<typeof assessCarrierPacket>>["explicit"] =
-    [];
-  for (const row of selected) {
-    for (const reference of scope.references) {
-      const period = periods.find(
-        (period) =>
-          period.id === row.id &&
-          period.reference === trackingIdentityNumber(reference),
-      );
-      if (!row.bound && outsideCarrierPeriod(period, window)) continue;
-      claims.push(...(await captureCarrierClaims(db, row, reference)));
-    }
-  }
-  return { claims, truncated: idRows.length > CARRIER_HISTORY_LIMIT, window };
+  const shipmentId = "shipmentId" in input ? input.shipmentId : null;
+  const window =
+    "window" in input
+      ? input.window
+      : carrierHistoryWindow.parse(
+          (
+            await getDb(db).execute(
+              sql`SELECT first_day::text AS first, last_day::text AS last FROM ${shipmentIdentityWindowSql(sql`${shipmentId}::uuid`)} w`,
+              "objects",
+            )
+          )[0],
+        );
+  const [history] = await loadCarrierHistories(db, [
+    { shipmentId, references: input.references, window },
+  ]);
+  return history!;
 }

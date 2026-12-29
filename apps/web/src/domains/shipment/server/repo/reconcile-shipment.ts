@@ -172,33 +172,56 @@ function mergeObservedHeaders(values: readonly unknown[]) {
 }
 
 /**
- * The live Shipments whose header `reconcileShipment` would leave exactly as
- * it is after one more observation of the carrier, number and Purchase they
- * already hold: retained observations plus member Decisions still produce the
- * stored row. A rejected or drifted Shipment is left out.
+ * A repeat may omit its header observation when the same package already
+ * recorded those values and appending them would leave the underlying header
+ * unchanged, even after a member releases an override.
  */
 export async function settledShipmentHeaders(
   db: Database,
-  rows: readonly (typeof shipment.$inferSelect)[],
+  candidates: readonly {
+    row: typeof shipment.$inferSelect;
+    sourceKey: string;
+    packageKey: string;
+  }[],
 ): Promise<Set<string>> {
-  if (!rows.length) return new Set();
+  if (!candidates.length) return new Set();
   const q = repositoryQueries(db);
-  const scopeKeys = rows.map((row) => `shipment:${row.id}`);
+  const scopeKeys = candidates.map(({ row }) => `shipment:${row.id}`);
+  const initialKeys = candidates.map(
+    ({ sourceKey, packageKey }) => `${sourceKey}:${packageKey}`,
+  );
   // Repeated polls retained the same values many times; the last of each decides.
   const latest = q
     .selectDistinctOn(
-      [shipmentPackageObservation.scopeKey, shipmentPackageObservation.values],
+      [
+        shipmentPackageObservation.scopeKey,
+        shipmentPackageObservation.sourceKey,
+        shipmentPackageObservation.packageKey,
+        shipmentPackageObservation.manual,
+        shipmentPackageObservation.values,
+      ],
       {
         id: shipmentPackageObservation.id,
         scopeKey: shipmentPackageObservation.scopeKey,
+        sourceKey: shipmentPackageObservation.sourceKey,
+        packageKey: shipmentPackageObservation.packageKey,
+        manual: shipmentPackageObservation.manual,
         values: shipmentPackageObservation.values,
         createdAt: shipmentPackageObservation.createdAt,
       },
     )
     .from(shipmentPackageObservation)
-    .where(inArray(shipmentPackageObservation.scopeKey, scopeKeys))
+    .where(
+      inArray(shipmentPackageObservation.scopeKey, [
+        ...scopeKeys,
+        ...initialKeys,
+      ]),
+    )
     .orderBy(
       shipmentPackageObservation.scopeKey,
+      shipmentPackageObservation.sourceKey,
+      shipmentPackageObservation.packageKey,
+      shipmentPackageObservation.manual,
       shipmentPackageObservation.values,
       desc(shipmentPackageObservation.createdAt),
       desc(shipmentPackageObservation.id),
@@ -206,7 +229,7 @@ export async function settledShipmentHeaders(
     .as("latest");
   const observations = groupBy(
     await q
-      .select({ scopeKey: latest.scopeKey, values: latest.values })
+      .select()
       .from(latest)
       .orderBy(asc(latest.createdAt), asc(latest.id)),
     (row) => row.scopeKey,
@@ -220,17 +243,46 @@ export async function settledShipmentHeaders(
     (row) => row.subject,
   );
   return new Set(
-    rows.flatMap((row) => {
+    candidates.flatMap(({ row, sourceKey, packageKey }) => {
       const key = `shipment:${row.id}`;
-      const merged = mergeObservedHeaders([
-        ...(observations[key] ?? []).map((observed) => observed.values),
-        {
-          purchaseId: row.purchaseId,
-          carrierId: row.carrierId,
-          trackingNumber: row.trackingNumber,
-          extraTrackingNumbers: row.extraTrackingNumbers,
-        },
-      ]);
+      const retained = observations[key] ?? [];
+      const merged = mergeObservedHeaders(
+        retained.map((observed) => observed.values),
+      );
+      const projection = {
+        purchaseId: row.purchaseId,
+        carrierId: row.carrierId,
+        trackingNumber: row.trackingNumber,
+        extraTrackingNumbers: row.extraTrackingNumbers,
+      };
+      const fields = Object.keys(projection);
+      const equivalent = [
+        ...retained,
+        ...(observations[`${sourceKey}:${packageKey}`] ?? []),
+      ].some((observed) => {
+        if (
+          observed.sourceKey !== sourceKey ||
+          observed.packageKey !== packageKey ||
+          observed.manual
+        )
+          return false;
+        const values = shipmentHeaderSchema
+          .partial()
+          .safeParse(observed.values).data;
+        return (
+          values &&
+          !computeChanges<Record<string, unknown>>(values, projection, fields)
+        );
+      });
+      if (
+        !equivalent ||
+        computeChanges<Record<string, unknown>>(
+          merged,
+          projection,
+          fields.filter((field) => field in merged),
+        )
+      )
+        return [];
       if (applyShipmentDecisions(decisions[key] ?? [], merged) === "rejected")
         return [];
       const header = buildParsedShipmentHeader(merged, row);

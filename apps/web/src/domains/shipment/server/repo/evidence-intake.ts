@@ -455,7 +455,7 @@ const WALL_CLOCK_FUTURE_DAYS = 2;
  * past. An `instant` is checked to the millisecond, a `local` or `date` event
  * by its day against two days past the household's today.
  */
-function assertObservedTimesPast(
+export function assertObservedTimesPast(
   input: Pick<ShipmentWriterInput, "shipments">,
   now: Date = new Date(),
 ) {
@@ -498,11 +498,17 @@ async function carrierApiCaptureKey(
     return constraintViolation(
       "Tracking API evidence is recorded by its provider sync, not a Run.",
     );
-  assertNotFuture("capturedAt", source.capturedAt);
+  assertCarrierApiCaptureTime(source);
   return {
     sourceKey: carrierApiSourceKey(source),
     checksum: await sha256Hex(source.content),
   };
+}
+
+export function assertCarrierApiCaptureTime(
+  source: Extract<ShipmentWriterInput["source"], { kind: "carrier_api" }>,
+) {
+  assertNotFuture("capturedAt", source.capturedAt);
 }
 
 type PreparedCapture = {
