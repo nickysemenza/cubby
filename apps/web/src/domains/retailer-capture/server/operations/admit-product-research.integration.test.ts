@@ -1,3 +1,4 @@
+import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { fromPartial } from "@total-typescript/shoehorn";
 import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
@@ -45,6 +46,7 @@ import {
   product,
   purchase,
   run,
+  sourceOrderObservation,
 } from "~/server/db/schema";
 import { storedEntryFor } from "~/server/generic/data-quality/repo/entry";
 
@@ -518,6 +520,91 @@ describe("unattended public Product research", () => {
       await recordProductEvidence(ctx.db, home.primary.member, listing),
     ).toBe(false);
     expect(await admit()).toBeNull();
+  });
+
+  it("reopens spent research for a newly accepted member-owned listing once", async () => {
+    const { home, good } = await item();
+    const peer = await partnerOf(home);
+    const admit = () => admitPurchaseGap(ctx.db, home.primary);
+    const original = await load(await admit());
+    await complete(original.id);
+
+    async function acceptLine(
+      orderId: string,
+      url: string,
+      owner = home.party.id,
+    ) {
+      const order = await home.order(orderId);
+      const line = await insert(ctx.db, "expense", {
+        purchaseId: order.id,
+        productId: good.id,
+        name: "Synthetic accepted kettle",
+        date: order.date,
+        lineBasis: "item_line",
+        lineKind: "principal",
+        costType: "materials",
+        trade: "other",
+      });
+      await q()
+        .insert(sourceOrderObservation)
+        .values({
+          ledgerPartyId: owner,
+          purchaseId: order.id,
+          vendorId: home.vendor.id,
+          orderKey: orderId,
+          sourceKind: "vendor_export",
+          sourceExternalKey: orderId,
+          checksum: await sha256Hex(orderId),
+          contentFingerprint: await sha256Hex(`receipt:${orderId}`),
+          productBindings: [
+            {
+              lineIndex: 0,
+              stableLineId: "synthetic-kettle-line",
+              productId: good.id,
+              legacyExpenseId: line.id,
+            },
+          ],
+          extraction: {
+            status: "ready",
+            candidate: {
+              orderId,
+              orderedAt: order.date,
+              merchant: "Synthetic store",
+              currency: "USD",
+              printedGrandTotal: 20,
+              lines: [
+                {
+                  title: good.name,
+                  amount: 20,
+                  lineKind: "principal",
+                  costType: "materials",
+                  sku: "SYN-ACCEPTED-KETTLE",
+                  productUrl: url,
+                },
+              ],
+              payments: [],
+            },
+          },
+        });
+    }
+
+    const url =
+      "https://store.example/products/synthetic-accepted-kettle?variant=357";
+    await acceptLine("SYN-ACCEPTED-OTHER", url, peer.party.id);
+    expect(await admit()).toBeNull();
+    await acceptLine("SYN-ACCEPTED-OWN", url);
+    const refreshed = await load(await admit());
+    expect(refreshed.clientKey).not.toBe(original.clientKey);
+    expect(JSON.stringify(refreshed.input)).not.toContain(
+      "SYN-ACCEPTED-KETTLE",
+    );
+    expect(JSON.stringify(refreshed.input)).not.toContain(url);
+    await complete(refreshed.id);
+    await acceptLine("SYN-ACCEPTED-REPEAT", url);
+    expect(await admit()).toBeNull();
+    await acceptLine("SYN-ACCEPTED-CHANGED", url.replace("357", "358"));
+    const newVariant = await load(await admit());
+    expect(newVariant.clientKey).not.toBe(refreshed.clientKey);
   });
 
   it.each([

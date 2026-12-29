@@ -12,16 +12,13 @@ import {
   type ExternalIdKind,
 } from "@cubby/schemas/external-id";
 import type { LedgerPartyId, ProductId } from "@cubby/schemas/identifiers";
-import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
-import { ledgerPartyKind } from "@cubby/schemas/ledger-party";
 import { cleanPublicProductTerms } from "@cubby/schemas/values/public-product-terms";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
-import { and, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
-import { loadInheritedProductOwners } from "~/domains/inventory/server/repo/ownership";
 import {
   lockLiveGrant,
   type CaptureMember,
@@ -36,7 +33,6 @@ import {
   actualExpense,
   expenseAcquisitionSql,
 } from "~/server/db/computed/expense-aggregate-sql";
-import { liveProductAndLocation } from "~/server/db/computed/inventory-placement";
 import { entityExternalId } from "~/server/db/external-identifier-tables";
 import {
   databaseForTransaction,
@@ -48,7 +44,6 @@ import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import {
   expense,
   inventoryEntry,
-  ledgerParty,
   product,
   purchase,
   run,
@@ -63,6 +58,12 @@ import {
   liveQualityGap,
   liveWaiver,
 } from "~/server/generic/data-quality/repo/sql";
+
+import {
+  ownedInventoryProducts,
+  possiblePublicResearchInventory,
+  readAcceptedProductListingEvidence,
+} from "./public-product-listing-bindings";
 
 export const PRODUCT_RESEARCH_PREFIX = "product-research:";
 const RESEARCH_WRITE_PREFIX = "product-research-write:";
@@ -193,76 +194,6 @@ async function receiptEvidence(
   return groupBy(rows, (row) => row.productId);
 }
 
-const { explicit, inherit } = inventoryOwnershipMode.enum;
-
-// includes-installed: live fixtures can establish ownership for catalog enrichment.
-const eligibleInventory = (member: CaptureMember) =>
-  and(
-    gt(inventoryEntry.amountValue, 0),
-    liveProductAndLocation(),
-    or(
-      eq(inventoryEntry.ownershipMode, inherit),
-      and(
-        eq(inventoryEntry.ownershipMode, explicit),
-        or(
-          eq(inventoryEntry.ownerLedgerPartyId, member.ledgerPartyId),
-          isNull(inventoryEntry.ownerLedgerPartyId),
-        ),
-      ),
-    ),
-  );
-
-async function ownedInventoryProducts(
-  db: Database,
-  member: CaptureMember,
-  products: ProductId[],
-  lock: boolean,
-) {
-  if (!products.length) return new Set<ProductId>();
-  const query = repositoryQueries(db)
-    .select({
-      productId: inventoryEntry.productId,
-      mode: inventoryEntry.ownershipMode,
-    })
-    .from(inventoryEntry)
-    .innerJoin(
-      ledgerParty,
-      and(
-        eq(ledgerParty.id, member.ledgerPartyId),
-        eq(ledgerParty.userId, member.userId),
-        eq(ledgerParty.kind, ledgerPartyKind.enum.member),
-        notDeleted(ledgerParty),
-      ),
-    )
-    .where(
-      and(
-        inArray(inventoryEntry.productId, products),
-        notDeleted(inventoryEntry),
-        eligibleInventory(member),
-      ),
-    )
-    .orderBy(inventoryEntry.id);
-  // Hold active inventory when the scheduled recheck protects a writer.
-  const entries = lock
-    ? await query.for("share", { of: inventoryEntry })
-    : await query;
-  const owned = new Set(
-    entries
-      .filter(({ mode }) => mode === explicit)
-      .map(({ productId }) => productId),
-  );
-  const inherited = await loadInheritedProductOwners(
-    db,
-    [...new Set(entries.map(({ productId }) => productId))].filter(
-      (id) => !owned.has(id),
-    ),
-  );
-  for (const [id, owner] of inherited) {
-    if (owner?.id === member.ledgerPartyId) owned.add(id);
-  }
-  return owned;
-}
-
 /** A Product fact writer consumes the identity it just produced. This must
  * commit with the fact so the scheduler never sees it as new outside evidence. */
 export async function recordProductResearchEvidenceKey(
@@ -327,7 +258,7 @@ function candidateRows(
       AND (acquisition.owned OR EXISTS (
         SELECT FROM ${inventoryEntry}
         WHERE ${inventoryEntry.productId} = ${product.id}
-          AND ${notDeleted("InventoryEntry")} AND ${eligibleInventory(member)}
+          AND ${notDeleted("InventoryEntry")} AND ${possiblePublicResearchInventory(member)}
       ))
       AND (
         CASE WHEN quality.checks->>'product_brand' = ${gap}
@@ -353,6 +284,7 @@ function candidateRows(
           : sql`
         -- includes-deleted: removing a Run does not restore its search allowance.
         AND (NOT EXISTS (SELECT FROM ${run} WHERE ${run.clientKey} = ${baseKey})
+          OR acquisition.owned
           OR EXISTS (
             SELECT FROM ${entityExternalId} listing
             WHERE listing."entityId" = ${product.id} AND listing."entityKind" = ${productKind}
@@ -389,29 +321,54 @@ async function firstEligibleCandidate(
   );
   if (!safe.length) return null;
   const ids = safe.map(({ id }) => id);
-  const [catalog, receipts] = await Promise.all([
+  const [catalog, receipts, accepted] = await Promise.all([
     catalogEvidence(db, ids),
     receiptEvidence(db, member.ledgerPartyId, ids),
+    readAcceptedProductListingEvidence(
+      db,
+      member,
+      safe.filter(({ ownsPurchase }) => ownsPurchase).map(({ id }) => id),
+    ),
   ]);
   const candidates = await Promise.all(
     safe.map(async ({ baseKey, id, shortcode }) => {
       const evidence = catalog[id] ?? [];
       const key = await catalogKey(baseKey, evidence);
-      const listings = (receipts[id] ?? []).filter(
-        ({ url, sku }) =>
-          !evidence.some(
+      const listings = new Map<
+        string,
+        {
+          identity: readonly [string, string | null, string | null];
+          observedAt: Date;
+        }
+      >();
+      for (const { vendorId, url, sku, observedAt } of [
+        ...(receipts[id] ?? []),
+        ...(accepted[id] ?? []),
+      ]) {
+        if (
+          url &&
+          evidence.some(
             (identifier) =>
               identifier.url === url &&
               (sku === null || sku === identifier.code),
-          ),
-      );
+          )
+        )
+          continue;
+        const identity = [vendorId, url, sku] as const;
+        const listing = JSON.stringify(identity);
+        const first = listings.get(listing);
+        if (!first || observedAt < first.observedAt)
+          listings.set(listing, { identity, observedAt });
+      }
       return {
         candidate: {
           id,
           shortcode,
           clientKey: await extendKey(
             key,
-            listings.map(({ vendorId, url, sku }) => [vendorId, url, sku]),
+            [...listings.keys()]
+              .sort()
+              .map((listing) => listings.get(listing)!.identity),
           ),
         },
         markerKey: RESEARCH_WRITE_PREFIX + key,
@@ -453,7 +410,8 @@ async function firstEligibleCandidate(
       const written = writtenAt.get(markerKey);
       return (
         !spentKeys.has(candidate.clientKey) &&
-        (!written || listings.some(({ observedAt }) => observedAt > written))
+        (!written ||
+          [...listings.values()].some(({ observedAt }) => observedAt > written))
       );
     })?.candidate ?? null
   );

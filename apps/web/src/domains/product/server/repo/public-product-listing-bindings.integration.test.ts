@@ -7,15 +7,20 @@ import {
   ORIGIN,
   purchaseGapFixture,
 } from "~/domains/retailer-capture/server/operations/admit-purchase-gap.fixtures";
+import { recordProductEvidence } from "~/domains/retailer-capture/server/repo/product-evidence";
 import { insertFieldsFixture as insert } from "~/server/ai/fields/fields.fixtures";
 import {
   entityExternalId,
   expense,
   externalSource,
+  inventoryEntry,
   sourceOrderObservation,
 } from "~/server/db/schema";
 
-import { readPublicProductListingBindings } from "./public-product-listing-bindings";
+import {
+  readAcceptedProductListingEvidence,
+  readPublicProductListingBindings,
+} from "./public-product-listing-bindings";
 
 describe("public Product listing authority", () => {
   const ctx = withTestDb();
@@ -119,6 +124,13 @@ describe("public Product listing authority", () => {
       { url, issuer: source, lineName: name, sku },
     ]);
     expect(
+      await readAcceptedProductListingEvidence(ctx.db, home.primary.member, [
+        good.id,
+      ]),
+    ).toMatchObject({
+      [good.id]: [{ url, sku }],
+    });
+    expect(
       await readPublicProductListingBindings(
         ctx.db,
         peer.primary.member,
@@ -130,5 +142,69 @@ describe("public Product listing authority", () => {
       .set({ productId: null })
       .where(eq(expense.id, line.id));
     expect(await read()).toEqual([]);
+  });
+
+  it("uses catalog listings for inventory owners without extending receipt authority", async () => {
+    const home = await household();
+    const peer = await partnerOf(home);
+    const good = await insert(ctx.db, "product", {
+      name: "Synthetic Trail Kettle",
+    });
+    const shelf = await insert(ctx.db, "location", {
+      name: "Synthetic shelf",
+      type: "room",
+    });
+    const stock = await insert(ctx.db, "inventory", {
+      productId: good.id,
+      locationId: shelf.id,
+      amountValue: 1,
+      amountUnit: "each",
+      ownershipMode: "explicit",
+      ownerLedgerPartyId: home.party.id,
+    });
+    const source = "synthetic-inventory-store";
+    const sku = "SYN-STOCK-KETTLE";
+    const url = `${ORIGIN}/catalog/stock-kettle`;
+    await q().insert(externalSource).values({
+      slug: source,
+      label: "Synthetic inventory store",
+      vendorId: home.vendor.id,
+      issuer: true,
+    });
+    await q().insert(entityExternalId).values({
+      entityKind: "product",
+      entityId: good.id,
+      source,
+      kind: "retailer_sku",
+      externalId: sku,
+      url,
+      isPrimary: true,
+    });
+    const read = (member = home.primary.member) =>
+      readPublicProductListingBindings(ctx.db, member, good.id);
+    const expected = [
+      { url, identifier: { source, kind: "retailer_sku", externalId: sku } },
+    ];
+    expect(await read()).toMatchObject(expected);
+    expect(await read(peer.primary.member)).toEqual([]);
+    const browserUrl = `${ORIGIN}/products/receipt-only-kettle`;
+    await recordProductEvidence(ctx.db, home.primary.member, {
+      productId: good.id,
+      vendorId: home.vendor.id,
+      url: browserUrl,
+      sku,
+    });
+    expect(await read()).toMatchObject(expected);
+    expect(
+      await readAcceptedProductListingEvidence(ctx.db, home.primary.member, [
+        good.id,
+      ]),
+    ).toEqual({});
+    await q()
+      .update(inventoryEntry)
+      .set({ ownerLedgerPartyId: peer.party.id })
+      .where(eq(inventoryEntry.id, stock.id));
+    expect(await read()).toEqual([]);
+    expect(await read(peer.primary.member)).toMatchObject(expected);
   });
 });
