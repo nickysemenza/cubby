@@ -1206,7 +1206,7 @@ async function acquireEligible(
     const publishCurrent = () =>
       publishOrDecline(
         db,
-        publication,
+        { ...publication, acquiredOriginalChecksum: checksum },
         async (tx, current, { recordObservation, recordEmail }) => {
           await input.selectedSearch?.assertCurrent(tx);
           if (
@@ -1214,19 +1214,6 @@ async function acquireEligible(
             (!current || !(await isHistoryClassificationAvailable(tx, current)))
           )
             return { kind: "skipped" };
-          // An import's roster resolves through this pointer even after the Run
-          // ends. Its immutable Email checksum cannot follow a changed original.
-          if (
-            current?.runId &&
-            current.orderMailId &&
-            current.checksum !== checksum &&
-            (await deferClassificationRefresh(
-              tx,
-              "classification_only",
-              current,
-            ))
-          )
-            throw new Error("Email candidate original source changed");
           if (session) {
             if (!current)
               throw createAppError(

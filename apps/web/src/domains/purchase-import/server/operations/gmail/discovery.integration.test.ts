@@ -11,6 +11,7 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { readDiscoveryEmailAudit } from "~/domains/email/server/repo/discovery-email-audit";
 import { readRetainedMail } from "~/domains/mail/server/repo/retained-mail";
 import {
   setHistoricalMailImport,
@@ -40,6 +41,7 @@ import { executeRunStepJob } from "~/server/workflows/runs/run-step-executor";
 import { GmailAuthorizationError } from "../../repo/gmail/tokens";
 import type { GmailProvider } from "../../repo/gmail/types";
 import { startMailImport } from "../../repo/mail-import-run";
+import { readMailRunRoster } from "../../repo/mail-run-membership";
 import {
   advanceMailBackfill,
   advanceMailDiscoveryPage,
@@ -762,6 +764,132 @@ describe("scheduled Gmail discovery", () => {
     expect(listMessages).toHaveBeenCalledTimes(1);
     expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(1);
   });
+
+  it("checkpoints a mixed page after a changed refetch without replacing the held original", async () => {
+    const { party, params } = await seed();
+    const mailboxId = "synthetic-google-subject";
+    let refetch = false;
+    const base = gmail();
+    const provider = gmail({
+      listMessages: async ({ pageToken }) =>
+        pageToken
+          ? { messages: [{ id: "source-one" }, { id: "source-two" }] }
+          : { messages: [{ id: "source-one" }], nextPageToken: "page-two" },
+      getMessage: async (id) => {
+        const message = await base.getMessage(id);
+        if (!refetch || id !== "source-one") return message;
+        return {
+          ...message,
+          payload: {
+            ...message.payload,
+            body: {
+              data: Buffer.from("Changed synthetic receipt").toString(
+                "base64url",
+              ),
+            },
+          },
+        };
+      },
+    });
+    const seam = { ...ports(provider), research: startMailImport };
+    await listMailDiscovery(ctx.db, params, seam);
+    await saveMailDiscoveryBatch(ctx.db, params, 0, seam);
+    const [held] = await getDb(ctx.db).select().from(emailTable);
+    if (!held?.runId)
+      throw new Error("Synthetic import did not admit the first source");
+    const retained = () =>
+      readRetainedMail(ctx.db, {
+        ledgerPartyIds: [party.id],
+        mailboxId,
+        messageId: "source-one",
+      });
+    const originals = await retained();
+    expect(originals).toHaveLength(1);
+
+    refetch = true;
+    await listMailDiscovery(ctx.db, params, seam);
+    // Force a retry after evidence publication but before admission or coverage advances.
+    await expect(
+      saveMailDiscoveryBatch(ctx.db, params, 1, {
+        ...seam,
+        research: async () => {
+          throw new Error("Synthetic admission interrupted");
+        },
+      }),
+    ).rejects.toThrow("Synthetic admission interrupted");
+    expect(
+      mailboxDiscoveryProgress.parse((await readRun(params.runId)).progress)
+        .pagesDone,
+    ).toBe(1);
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 1, seam)).toEqual({
+      kind: "done",
+    });
+    expect(await saveMailDiscoveryBatch(ctx.db, params, 1, seam)).toEqual({
+      kind: "done",
+    });
+    await finishMailDiscovery(ctx.db, params);
+
+    const completed = await readRun(params.runId);
+    expect(completed).toMatchObject({
+      status: "completed",
+      progress: { pagesDone: 2, saved: 2 },
+    });
+    const [cursor] = await getDb(ctx.db).select().from(mailboxCursor);
+    expect(cursor?.coverage?.scoped[0]).toMatchObject({
+      completed: true,
+      emailCount: 2,
+    });
+    const audit = await readDiscoveryEmailAudit(
+      ctx.db,
+      completed,
+      mailboxId,
+      true,
+      { cursor: 0, limit: 10 },
+    );
+    expect(
+      audit.items
+        .filter(({ id }) => id === held.shortcode)
+        .map(({ outcome, classification, sourceChecksum }) => ({
+          outcome,
+          classification,
+          sourceChecksum,
+        })),
+    ).toEqual([
+      {
+        outcome: "classified",
+        classification: "related",
+        sourceChecksum: held.checksum,
+      },
+      {
+        outcome: "changed",
+        classification: null,
+        sourceChecksum: held.checksum,
+      },
+    ]);
+    expect(await retained()).toEqual(originals);
+    expect(
+      await readMailRunRoster(getDb(ctx.db), runEntityId.parse(held.runId)),
+    ).toEqual([
+      expect.objectContaining({
+        orderMailId: held.orderMailId,
+        checksum: held.checksum,
+        owned: true,
+        unchanged: true,
+      }),
+    ]);
+    const [next] = await getDb(ctx.db)
+      .select()
+      .from(emailTable)
+      .where(eq(emailTable.messageId, "source-two"));
+    expect(next).toMatchObject({
+      classification: "related",
+      status: "researching",
+    });
+    expect(next?.runId).toEqual(expect.any(String));
+    expect(next?.runId).not.toBe(held.runId);
+    expect(await getDb(ctx.db).select().from(orderMail)).toHaveLength(2);
+  });
+
   it("dispatches expanded history records in bounded import batches and checkpoints after acquisition", async () => {
     const state = await seed({ targeted: false });
     const messages = Array.from({ length: 11 }, (_, index) => ({
