@@ -45,6 +45,16 @@ function TodayPage({ asOf }: { asOf: HomeAsOfWindow }) {
             <div className="text-sm text-muted-foreground max-md:basis-full">
               <WorkStatusLine />
             </div>
+            <Link
+              to="/year-in-review"
+              preload={false}
+              className="ml-auto inline-flex min-h-8 items-center text-sm font-medium text-link hover:underline focus-visible:outline-ring max-md:ml-0 [@media(pointer:coarse)]:min-h-11"
+            >
+              Year in Review{" "}
+              <span className="ml-1" aria-hidden>
+                →
+              </span>
+            </Link>
           </header>
         </PageBand>
       }
