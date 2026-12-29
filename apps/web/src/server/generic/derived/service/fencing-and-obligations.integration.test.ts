@@ -1925,6 +1925,124 @@ describe("derived source-revision fencing, durable obligations & freshness", () 
     expect(afterRefreshBatches).toEqual([["Project"]]);
   });
 
+  it.each(["declaration", "handoff"] as const)(
+    "retains fenced rows and completes unrelated obligations after a later %s fails",
+    async (failurePoint) => {
+      const item = await project("mixed fence and failure");
+      const ingredient = await insertFieldsFixture(ctx.db, "ingredient", {
+        name: "Synthetic Mixed Failure Ingredient",
+      });
+      await drainAll();
+      await unwrapDb(ctx.db).execute(sql`
+        UPDATE "Project" SET "costEstimate" = 200, name = 'Synthetic Changed Project'
+        WHERE id = ${item.id}::uuid`);
+      await requestDerivedRefresh(ctx.db, {
+        table: "Ingredient",
+        ids: [
+          failurePoint === "handoff" ? DERIVED_BROAD_ENTITY_ID : ingredient.id,
+        ],
+      });
+
+      const failure = new Error(`Synthetic ${failurePoint} failure`);
+      const computes =
+        failurePoint === "declaration"
+          ? {
+              ...testComputes,
+              "search.project": derivedSink({
+                prepare: async () => {
+                  throw failure;
+                },
+                publish: async () => {},
+              }),
+            }
+          : testComputes;
+      let failedHandoff: string | undefined;
+      if (failurePoint === "handoff") {
+        setCfEnv(
+          fromPartial<Env>({
+            BACKGROUND_QUEUE: {
+              send: async (body: (typeof queue.messages)[number]) => {
+                if (
+                  body.version === 4 &&
+                  body.kind === "derived_target_sweep" &&
+                  !failedHandoff
+                ) {
+                  failedHandoff = body.target;
+                  throw failure;
+                }
+                queue.messages.push(body);
+              },
+            },
+          }),
+        );
+      }
+
+      const batches: { tables: string[]; broadTables: readonly string[] }[] =
+        [];
+      const options = {
+        afterRefresh: async (writes, broadTables) => {
+          batches.push({
+            tables: writes.map((write) => write.table),
+            broadTables,
+          });
+        },
+      } satisfies NonNullable<Parameters<typeof drainDerivedWrites>[2]>;
+      const ingredientBatch = {
+        tables: ["Ingredient"],
+        broadTables: failurePoint === "handoff" ? ["Ingredient"] : [],
+      };
+      const projectRow = (await readCapturedWrites(ctx.db, 100)).find(
+        (row) => row.table === "Project" && row.entityId === item.id,
+      );
+      expect(projectRow).toBeDefined();
+
+      const pool = createPostgresPool({ connectionString: ctx.databaseUrl });
+      const client = await pool.connect();
+      let outcome: Awaited<ReturnType<typeof drainDerivedWrites>>;
+      try {
+        // Fence at commit without advancing the version. An erroneous final
+        // delete can remove this exact captured row.
+        await client.query("BEGIN");
+        await client.query(
+          "SELECT pg_advisory_xact_lock_shared(hashtext($1))",
+          [`${DERIVED_SOURCE_LOCK_PREFIX}Project`],
+        );
+        outcome = await drainDerivedWrites(ctx.db, computes, options);
+      } finally {
+        await client.query("ROLLBACK");
+        client.release();
+        await pool.end();
+      }
+
+      expect(outcome.failure).toBe(failure);
+      expect(batches).toEqual([ingredientBatch]);
+      expect(outcome.fenced).toContain("project.rollups");
+      expect(outcome.drained).toBe(1);
+      expect(outcome.more).toBe(true);
+      expect(await readCapturedWrites(ctx.db, 100)).toEqual([projectRow]);
+      const sweepTargets = [
+        "project.rollups",
+        ...(failedHandoff ? [failedHandoff] : []),
+      ];
+      expect(outcome.broad).toEqual(expect.arrayContaining(sweepTargets));
+      expect(queue.messages).toEqual(
+        expect.arrayContaining(
+          sweepTargets.map((target) =>
+            expect.objectContaining({ kind: "derived_target_sweep", target }),
+          ),
+        ),
+      );
+
+      const recovered = await drainDerivedWrites(ctx.db, testComputes, options);
+      expect(recovered.failure).toBeUndefined();
+      expect(recovered.more).toBe(false);
+      expect(batches).toEqual([
+        ingredientBatch,
+        { tables: ["Project"], broadTables: [] },
+      ]);
+    },
+  );
+
   it("defers overlapping derived_catch_up wakes when active and restarts catch-up when earlier phases turn stale", async () => {
     // 1. Overlapping fresh derived_catch_up while CronGate slot is active MUST defer (not drop).
     const deferred: { kind?: string; delaySeconds?: number }[] = [];
