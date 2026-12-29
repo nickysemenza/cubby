@@ -13,6 +13,10 @@ import { z } from "zod";
 
 import { historyHeldEmailSql } from "~/domains/email/server/repo/email-sql";
 import type { Database, DrizzleTransaction } from "~/server/db";
+import {
+  hasActiveJobTelemetry,
+  recordDatabaseJobOutcomes,
+} from "~/server/db/db-observability";
 import { readColumns } from "~/server/db/derived-capture";
 import {
   entityStoredDerivedDeclarations,
@@ -711,6 +715,7 @@ export async function publishQualitySnapshots(
     : [];
   const superseded = new Set(newer.map(({ id }) => id));
   const { table } = storedEntryFor(kind);
+  const attempted = new Set(ids).size;
   const covered = ids.filter((id) => !superseded.has(id));
   if (!covered.length) {
     if (newer.some(({ owed }) => owed))
@@ -718,6 +723,13 @@ export async function publishQualitySnapshots(
         db,
         publishedPage(rows, [], { ids: [], snapshot: null }),
       );
+    if (hasActiveJobTelemetry())
+      await repositoryAfterCommit(db, async () => {
+        recordDatabaseJobOutcomes({
+          qualityAttempted: attempted,
+          qualityChanged: 0,
+        });
+      });
     return [];
   }
   // A batch can prepare before a session writes its research outcome.
@@ -822,6 +834,13 @@ export async function publishQualitySnapshots(
       invalidateQualityOverview,
       "observability.quality",
     );
+  if (hasActiveJobTelemetry())
+    await repositoryAfterCommit(db, async () => {
+      recordDatabaseJobOutcomes({
+        qualityAttempted: attempted,
+        qualityChanged: changed.length,
+      });
+    });
   return changed;
 }
 

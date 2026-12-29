@@ -5,6 +5,10 @@ import { tokenizeSql, type SqlToken } from "./owned-columns";
 
 export type DatabasePhase =
   | "control"
+  | "fx_snap"
+  | "retained_classification"
+  | "receipts"
+  | "daily_questions"
   | "admit_stored_mail"
   | "pending_emails"
   | "unsettled_emails"
@@ -18,6 +22,47 @@ export type DatabasePhase =
   | "p2p_reimbursements"
   | "refunds"
   | "browser_evidence";
+
+export type DatabasePhaseOutcome =
+  | "ok"
+  | "skipped"
+  | "waiting"
+  | "deferred"
+  | "error";
+
+export type DatabasePhaseCounts = Partial<
+  Record<
+    "candidates" | "changed" | "unchanged" | "skipped" | "pages" | "retries",
+    number
+  >
+>;
+
+export type DatabasePhaseAggregate = {
+  scope: "purchase_discovery";
+  phase: Exclude<DatabasePhase, "control">;
+  outcome: DatabasePhaseOutcome;
+  durationMs: number;
+  queryCount: number;
+  queryActiveWallMs: number;
+  queryMaxDurationMs: number;
+  queryMaxConcurrency: number;
+  acquireCount: number;
+  acquireActiveWallMs: number;
+  acquireMaxDurationMs: number;
+  clientQueueActiveWallMs: number;
+  slowestQueryId?: string;
+  counts: DatabasePhaseCounts;
+  hasCounts: boolean;
+};
+
+export type DatabaseJobOutcomeCounts = {
+  fieldFillWritten: number;
+  fieldFillReview: number;
+  fieldFillKept: number;
+  fieldFillSkipped: number;
+  qualityAttempted: number;
+  qualityChanged: number;
+};
 
 const SLOW_QUERY_SHAPE_THRESHOLD_MS = 250;
 const SQL_VERBS = new Set(
@@ -140,6 +185,13 @@ export type DatabaseOperationMetrics = {
   slowestQueryId?: string;
   /** Typed phase active when `slowestQueryId` started. */
   slowestQueryPhase?: DatabasePhase;
+  /** Typed outcome counts recorded on a telemetry-enabled `db_job` collector. */
+  jobOutcomes?: DatabaseJobOutcomeCounts;
+  /** Per-phase aggregates flushed once per distinct phase when `db_job` finishes. */
+  phaseAggregates?: Map<
+    Exclude<DatabasePhase, "control">,
+    DatabasePhaseAggregate
+  >;
   clientQueueCount: number;
   clientQueueDurationSumMs: number;
   clientQueueActiveWallMs: number;
@@ -159,6 +211,7 @@ type ActivityState = {
 
 type StoredDatabaseOperationMetrics = DatabaseOperationMetrics & {
   requestId?: string;
+  jobTelemetry?: boolean;
   startedAt: number;
   acquireStartedCount: number;
   /** Operations the request ran, for `Server-Timing`; request collector only. */
@@ -222,12 +275,148 @@ const emptyMetrics = (): StoredDatabaseOperationMetrics => {
 export const withDatabaseOperationMetrics = async <T>(
   fn: (metrics: DatabaseOperationMetrics) => Promise<T>,
   requestId?: string,
+  options?: { jobTelemetry?: boolean },
 ): Promise<T> => {
   const metrics = emptyMetrics();
   metrics.requestId =
     requestId ?? operationMetricsStore.getStore()?.at(-1)?.requestId;
+  metrics.jobTelemetry = options?.jobTelemetry;
   const collectors = [...(operationMetricsStore.getStore() ?? []), metrics];
   return operationMetricsStore.run(collectors, () => fn(metrics));
+};
+
+const activeJobTelemetryCollector = ():
+  | StoredDatabaseOperationMetrics
+  | undefined => {
+  const collectors = operationMetricsStore.getStore();
+  if (!collectors) return undefined;
+  for (let i = collectors.length - 1; i >= 0; i -= 1) {
+    if (collectors[i]?.jobTelemetry) return collectors[i];
+  }
+  return undefined;
+};
+
+/** True when a telemetry-enabled `db_job` collector is active in this async scope. */
+export const hasActiveJobTelemetry = (): boolean =>
+  activeJobTelemetryCollector() !== undefined;
+
+const JOB_OUTCOME_KEYS = [
+  "fieldFillWritten",
+  "fieldFillReview",
+  "fieldFillKept",
+  "fieldFillSkipped",
+  "qualityAttempted",
+  "qualityChanged",
+] as const satisfies readonly (keyof DatabaseJobOutcomeCounts)[];
+
+/** Add typed numeric outcome counts onto the enclosing `db_job` collector. */
+export const recordDatabaseJobOutcomes = (
+  counts: Partial<DatabaseJobOutcomeCounts>,
+): void => {
+  const job = activeJobTelemetryCollector();
+  if (!job) return;
+  let outcomes = job.jobOutcomes;
+  for (const key of JOB_OUTCOME_KEYS) {
+    const value = counts[key];
+    if (typeof value !== "number" || !Number.isFinite(value) || value < 0)
+      continue;
+    outcomes ??= {
+      fieldFillWritten: 0,
+      fieldFillReview: 0,
+      fieldFillKept: 0,
+      fieldFillSkipped: 0,
+      qualityAttempted: 0,
+      qualityChanged: 0,
+    };
+    outcomes[key] += Math.round(value);
+  }
+  if (outcomes) job.jobOutcomes = outcomes;
+};
+
+const PHASE_OUTCOME_RANK: Record<DatabasePhaseOutcome, number> = {
+  skipped: 0,
+  ok: 1,
+  deferred: 2,
+  waiting: 3,
+  error: 4,
+};
+
+const PHASE_COUNT_KEYS = [
+  "candidates",
+  "changed",
+  "unchanged",
+  "skipped",
+  "pages",
+  "retries",
+] as const satisfies readonly (keyof DatabasePhaseCounts)[];
+
+/** Fold one phase step into the enclosing `db_job`'s per-phase aggregate map. */
+export const mergeDatabasePhaseAggregate = (
+  scope: "purchase_discovery",
+  phase: Exclude<DatabasePhase, "control">,
+  step: {
+    outcome: DatabasePhaseOutcome;
+    durationMs: number;
+    metrics: DatabaseOperationMetrics;
+    counts: DatabasePhaseCounts;
+    hasCounts: boolean;
+  },
+): void => {
+  const job = activeJobTelemetryCollector();
+  if (!job) return;
+  const map = (job.phaseAggregates ??= new Map<
+    Exclude<DatabasePhase, "control">,
+    DatabasePhaseAggregate
+  >());
+  const existing = map.get(phase);
+  if (!existing) {
+    map.set(phase, {
+      scope,
+      phase,
+      outcome: step.outcome,
+      durationMs: step.durationMs,
+      queryCount: step.metrics.queryCount,
+      queryActiveWallMs: step.metrics.queryActiveWallMs,
+      queryMaxDurationMs: step.metrics.queryMaxDurationMs,
+      queryMaxConcurrency: step.metrics.queryMaxConcurrency,
+      acquireCount: step.metrics.acquireCount,
+      acquireActiveWallMs: step.metrics.acquireActiveWallMs,
+      acquireMaxDurationMs: step.metrics.acquireMaxDurationMs,
+      clientQueueActiveWallMs: step.metrics.clientQueueActiveWallMs,
+      slowestQueryId: step.metrics.slowestQueryId,
+      counts: { ...step.counts },
+      hasCounts: step.hasCounts,
+    });
+    return;
+  }
+  if (PHASE_OUTCOME_RANK[step.outcome] > PHASE_OUTCOME_RANK[existing.outcome])
+    existing.outcome = step.outcome;
+  existing.durationMs += step.durationMs;
+  existing.queryCount += step.metrics.queryCount;
+  existing.queryActiveWallMs += step.metrics.queryActiveWallMs;
+  if (step.metrics.queryMaxDurationMs > existing.queryMaxDurationMs) {
+    existing.queryMaxDurationMs = step.metrics.queryMaxDurationMs;
+    existing.slowestQueryId = step.metrics.slowestQueryId;
+  }
+  existing.queryMaxConcurrency = Math.max(
+    existing.queryMaxConcurrency,
+    step.metrics.queryMaxConcurrency,
+  );
+  existing.acquireCount += step.metrics.acquireCount;
+  existing.acquireActiveWallMs += step.metrics.acquireActiveWallMs;
+  existing.acquireMaxDurationMs = Math.max(
+    existing.acquireMaxDurationMs,
+    step.metrics.acquireMaxDurationMs,
+  );
+  existing.clientQueueActiveWallMs += step.metrics.clientQueueActiveWallMs;
+  if (step.hasCounts) {
+    existing.hasCounts = true;
+    for (const key of PHASE_COUNT_KEYS) {
+      const value = step.counts[key];
+      if (value !== undefined)
+        existing.counts[key] = (existing.counts[key] ?? 0) + value;
+    }
+  }
 };
 
 type ActivityKind = "query" | "acquire" | "clientQueue";

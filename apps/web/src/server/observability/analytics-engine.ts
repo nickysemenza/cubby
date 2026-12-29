@@ -7,6 +7,7 @@ import { z } from "zod";
 import { CF_ACCOUNT_ID } from "~/server/ai/gateway-metadata";
 import { getCloudflareApiToken, getTelemetryDataset } from "~/server/cf-env";
 import type {
+  DatabaseJobOutcomeCounts,
   DatabaseOperationMetrics,
   DatabasePhase,
 } from "~/server/db/db-observability";
@@ -79,9 +80,12 @@ export const TELEMETRY_DATASET = "cubby_telemetry";
  *
  * 5. `index1 = "db_job"` — one queue job's share of its `db_op` point:
  *    - `blob1`: job (`backgroundJobLabel`, e.g. `"scheduled_job:retention"`)
+ *    - `double11`–`double16`: optional job outcome counts (`fieldFillWritten`,
+ *      `fieldFillReview`, `fieldFillKept`, `fieldFillSkipped`,
+ *      `qualityAttempted`, `qualityChanged`) when reported; omitted otherwise
  *    - every other field as in `db_op`; sum one index or the other, never both
  *
- * 6. `index1 = "db_phase"` — one discovery phase's DB + yield slice:
+ * 6. `index1 = "db_phase"` — per-job aggregate for one discovery phase (at most one point per distinct phase per `db_job`):
  *    - `blob1`: scope, `blob2`: phase, `blob3`: outcome, `blob4`: slowestQueryId, `blob5`: release
  *    - `double1`–`double9`: same DB/wait metrics as `db_op`; `double10`–`double15`: candidates, changed, unchanged, skipped, pages, retries
  */
@@ -296,6 +300,7 @@ export interface DbOpMetricInput {
   > & {
     slowestQueryId?: string;
     slowestQueryPhase?: DatabasePhase;
+    jobOutcomes?: DatabaseJobOutcomeCounts;
   };
 }
 
