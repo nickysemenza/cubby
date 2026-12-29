@@ -162,6 +162,36 @@ describe("public product listing proof", () => {
     expect(proof(conflicting, { bindings })).toEqual([]);
   });
 
+  it("holds exact facts when the page prints several declared sibling barcodes", () => {
+    const page = document(
+      {
+        ...group,
+        hasVariant: [
+          { ...blue, gtin13: "4006381333931" },
+          { ...steel, gtin12: "036000291452" },
+        ],
+      },
+      `<h1>${steel.name}</h1><p>Brand: Synthetic Works</p><p>SKU: KETTLE-STEEL</p><p>Size: 2 L</p><p>Color: Steel</p><p>GTIN: 036000291452 / 4006381333931</p>`,
+      selectedUrl,
+    );
+    const bindings = [{ ...binding, url: selectedUrl, sku: steel.sku }];
+    expect(
+      proof(page, { bindings }).map(({ field, proof: basis }) => [
+        field,
+        basis,
+      ]),
+    ).toEqual([["brand", "product_family"]]);
+    expect(
+      proof(
+        {
+          ...page,
+          markdown: page.markdown.replace("4006381333931", "012345678905"),
+        },
+        { bindings },
+      ),
+    ).toEqual([]);
+  });
+
   it("reads individual family facts directly when the rendered default is another variant", () => {
     expect(proof(defaultPage())).toEqual([
       {

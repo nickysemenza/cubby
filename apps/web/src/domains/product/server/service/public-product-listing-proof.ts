@@ -10,6 +10,7 @@ import {
 import {
   compactListingText,
   hasConflictingListingGtin,
+  readListingGtinEvidence,
   readProductListingStructure,
   type StructuredProductListing,
 } from "./public-product-listing-structure";
@@ -139,7 +140,11 @@ function sameDeclaredListing(
   );
 }
 
-function readListingPage(page: WebFetchDocument, requestedUrl: string) {
+function readListingPage(
+  page: WebFetchDocument,
+  requestedUrl: string,
+  quote?: string,
+) {
   const requested = publicProductListingUrl(requestedUrl);
   const final = publicProductListingUrl(page.finalUrl);
   if (
@@ -159,11 +164,21 @@ function readListingPage(page: WebFetchDocument, requestedUrl: string) {
     )
   )
     return;
-  const structure = readProductListingStructure(page.body);
+  const barcodes = readListingGtinEvidence(page.markdown, quote, page.body);
+  if (!barcodes?.graph) return;
+  const structure = readProductListingStructure(barcodes.graph);
   if (!structure) return;
   const { family, variants } = structure;
   const root = family ?? one(variants);
   if (!root?.name || !sameDeclaredListing(root.url, final, false)) return;
+  // Several barcodes are expected only when the listing actually declares
+  // those identities as members of this family.
+  const declared = new Set([root, ...variants].map(({ gtin }) => gtin));
+  if (
+    barcodes.all.size > 1 &&
+    (!family || [...barcodes.all].some((gtin) => !declared.has(gtin)))
+  )
+    return;
   const name = root.name;
   const pageNames = [root, ...variants].flatMap((item) =>
     item.name ? [key(item.name)] : [],
@@ -193,7 +208,17 @@ function readListingPage(page: WebFetchDocument, requestedUrl: string) {
   )
     return;
 
-  return { requested, final, family, variants, root, name, lines, heading };
+  return {
+    requested,
+    final,
+    family,
+    variants,
+    root,
+    name,
+    lines,
+    heading,
+    barcodes,
+  };
 }
 
 type ListingPage = NonNullable<ReturnType<typeof readListingPage>>;
@@ -243,7 +268,7 @@ function listingAuthority(
 }
 
 function selectedVariant(
-  { requested, final, family, name, lines, heading }: ListingPage,
+  { requested, final, family, name, lines, heading, barcodes }: ListingPage,
   { listingBindings, code }: NonNullable<ReturnType<typeof listingAuthority>>,
   target: Target & { name: string },
 ) {
@@ -251,6 +276,12 @@ function selectedVariant(
   const selected = code.listing;
   const selectedName = selected.name;
   if (!selectedName) return;
+  if (
+    barcodes.printed.size > 1 ||
+    (barcodes.structured.size > 0 &&
+      [...barcodes.printed].some((gtin) => gtin !== selected.gtin))
+  )
+    return;
   // A family title does not specify a variant. An explicit local variant
   // title must agree even when the receipt's SKU and link select a sibling.
   const agreesWithName = (localName: string) =>
@@ -307,7 +338,7 @@ export function verifyPublicProductListing({
     !Number.isFinite(Date.parse(observedAt))
   )
     return [];
-  const listing = readListingPage(page, requestedUrl);
+  const listing = readListingPage(page, requestedUrl, quote);
   if (!listing) return [];
   const liveTarget = { ...target, name: target.name };
   const authority = listingAuthority(liveTarget, bindings, listing);

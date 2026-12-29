@@ -582,14 +582,16 @@ describe("public Product research", () => {
 
   it.each([
     { other: "GTIN 4006381333931", includeInQuote: true },
+    { other: "/ 4006381333931", includeInQuote: true },
+    { other: "/ 4 006381 333931", includeInQuote: false },
+    { other: "- 4006381333931", includeInQuote: false },
     { other: "EAN-13: 4006381333931", includeInQuote: false },
     { other: "EAN-13: 4 006381 333931", includeInQuote: false },
     { other: "UPC: 036000291453", includeInQuote: false },
   ])(
     "rejects a published conflicting barcode $other",
     async ({ other, includeInQuote }) => {
-      const visibleQuote = `${quote} Model: MODEL-4`;
-      const full = `${visibleQuote} ${other}`;
+      const full = `${quote} ${other} Model: MODEL-4`;
       const { service, target, complete } = fixture(
         vi.fn(async () => page({ text: full })),
       );
@@ -598,9 +600,7 @@ describe("public Product research", () => {
       const ask = async () => ({
         text: JSON.stringify({
           answer: "Synthetic specs",
-          sources: [
-            { url, title: name, quote: includeInQuote ? full : visibleQuote },
-          ],
+          sources: [{ url, title: name, quote: includeInQuote ? full : quote }],
         }),
       });
       expect(await researchPublicProduct(service, call, ask)).toEqual({
@@ -613,7 +613,7 @@ describe("public Product research", () => {
   );
 
   it("accepts equivalent printed encodings of the registered barcode", async () => {
-    const excerpt = `${quote} UPC-A: 036000291452`;
+    const excerpt = `${quote} / 036000291452 | UPC-A: 0 36000 29145 2`;
     const { service } = fixture(vi.fn(async () => page({ text: excerpt })));
     expect(
       await researchPublicProduct(service, call, async () => ({
@@ -625,38 +625,60 @@ describe("public Product research", () => {
     ).toMatchObject({ status: "verified", gtin });
   });
 
-  it("rejects a later structured barcode conflict after duplicate discovery results are capped", async () => {
-    const item = {
-      "@type": "Product",
-      name,
-      gtin14: gtin,
-      brand: "Synthetic Brand",
-      mpn: "MODEL-4",
-    };
-    const body = `<html><head><script type="application/ld+json">${JSON.stringify(Array.from({ length: 12 }, () => item))}</script><script type="application/ld+json">${JSON.stringify({ ...item, gtin13: "4006381333931" })}</script></head><body><h1>${quote} Model: MODEL-4</h1><p>This is a synthetic public product detail page with manufacturer information and specifications.</p></body></html>`;
-    const { service, target, complete } = fixture(
-      vi.fn(
-        async () =>
-          new Response(body, { headers: { "content-type": "text/html" } }),
-      ),
-    );
-    target.unattended = true;
-    target.model = null;
-    expect(extractHtmlStructuredMetadata(body).jsonLdProducts).toHaveLength(1);
-    expect(
-      await researchPublicProduct(service, call, async () => ({
-        text: JSON.stringify({
-          answer: "Synthetic specs",
-          sources: [{ url, title: name, quote: `${quote} Model: MODEL-4` }],
-        }),
-      })),
-    ).toEqual({
-      status: "unverified",
-      reason: "source_unverified",
-      citationFailure: "identity",
-    });
-    expect(complete.mock.calls[0]?.[0].result).not.toHaveProperty("facts");
-  });
+  it.each([
+    {
+      label: "conflicting claims on one node",
+      claims: { gtin14: gtin, gtin13: "4006381333931" },
+    },
+    {
+      label: "a different valid claim on a same-name node",
+      claims: { gtin13: "4006381333931" },
+    },
+    {
+      label: "a same-name node with an array of types",
+      claims: {
+        "@type": ["Thing", "https://schema.org/Product"],
+        gtin13: "4006381333931",
+      },
+    },
+  ])(
+    "rejects $label after duplicate discovery products are capped",
+    async ({ claims }) => {
+      const item = {
+        "@type": "Product",
+        name,
+        gtin14: gtin,
+        brand: "Synthetic Brand",
+        mpn: "MODEL-4",
+      };
+      const later = { "@type": "Product", name, ...claims };
+      const body = `<html><head><script type="application/ld+json">${JSON.stringify(Array.from({ length: 12 }, () => item))}</script><script type="application/ld+json">${JSON.stringify(later)}</script></head><body><h1>${quote} Model: MODEL-4</h1><p>This is a synthetic public product detail page with manufacturer information and specifications.</p></body></html>`;
+      const { service, target, complete } = fixture(
+        vi.fn(
+          async () =>
+            new Response(body, { headers: { "content-type": "text/html" } }),
+        ),
+      );
+      target.unattended = true;
+      target.model = null;
+      expect(extractHtmlStructuredMetadata(body).jsonLdProducts).toHaveLength(
+        1,
+      );
+      expect(
+        await researchPublicProduct(service, call, async () => ({
+          text: JSON.stringify({
+            answer: "Synthetic specs",
+            sources: [{ url, title: name, quote: `${quote} Model: MODEL-4` }],
+          }),
+        })),
+      ).toEqual({
+        status: "unverified",
+        reason: "source_unverified",
+        citationFailure: "identity",
+      });
+      expect(complete.mock.calls[0]?.[0].result).not.toHaveProperty("facts");
+    },
+  );
 
   it.each([
     { field: "model", label: "Model", supplied: "AX-1", visible: "AX-10" },

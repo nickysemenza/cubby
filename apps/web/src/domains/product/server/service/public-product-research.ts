@@ -25,7 +25,7 @@ import {
 } from "./public-product-listing-proof";
 import {
   hasConflictingListingGtin,
-  hasStructuredListingGtinConflict,
+  readListingGtinEvidence,
 } from "./public-product-listing-structure";
 
 type ResearchTarget = {
@@ -171,33 +171,15 @@ function citationUrl(raw: string): URL | null {
   return url;
 }
 
-const printedGtinClaim =
-  /\b(?:gtin(?:[- ]?(?:8|12|13|14))?|upc(?:[- ]?[ae])?|ean(?:[- ]?(?:8|13))?|barcode)\b(?:\s+(?:number|code))?(?:\s*[:#|=]\s*|\s+)(\d+(?:[ \t-]+\d+)*)\b/giu;
-
-function printedGtinsAgree(text: string, expected: string) {
-  for (const [, claim = ""] of text.matchAll(printedGtinClaim)) {
-    const first = /^\d{8,}/u.exec(claim)?.[0];
-    const code = first ?? claim.replace(/[ \t-]/gu, "");
-    if (normalizeGtin(code) !== expected) return false;
-  }
-  return true;
-}
-
 // The accessibility tree can corroborate a public quote but cannot prove
 // structured identity. Keep the entire excerpt on one label.
-function matchesLabel(text: string, quote: string, gtin: string) {
+function matchesLabel(text: string, quote: string) {
   const headings = [...text.matchAll(/^# (.+)$/gmu)];
   const title = headings[0]?.[1]?.trim();
-  const codes = [...text.matchAll(/\b\d{8,14}\b/gu)];
-  const code = codes[0]?.[0];
   return (
     headings.length === 1 &&
     title &&
     quote.startsWith(title) &&
-    codes.length === 1 &&
-    code &&
-    normalizeGtin(code) === gtin &&
-    quote.includes(code) &&
     compact(text).includes("# " + quote)
   );
 }
@@ -344,23 +326,28 @@ function verifyCitation(
   };
   const products = page.structured?.jsonLdProducts;
   if (products?.some(hasConflictingListingGtin)) return { failure: "identity" };
+  const barcodes = readListingGtinEvidence(
+    page.markdown,
+    quote,
+    page.format === "html" ? page.body : undefined,
+  );
   if (
-    expected.gtin &&
-    (!printedGtinsAgree(page.markdown, expected.gtin) ||
-      !printedGtinsAgree(quote, expected.gtin))
+    !barcodes ||
+    barcodes.all.size > 1 ||
+    (expected.gtin && [...barcodes.all].some((code) => code !== expected.gtin))
   )
     return { failure: "identity" };
   if (page.tier === "browser_run") {
     const sameLabel =
-      expected.gtin && matchesLabel(page.markdown, quote, expected.gtin);
+      expected.gtin &&
+      barcodes.quoted.has(expected.gtin) &&
+      matchesLabel(page.markdown, quote);
     return { failure: "ambiguous", ...(sameLabel && { preview: citation }) };
   }
 
   // Family and recommendation pages can mix fields from different variants.
   const listing = products?.length === 1 ? products[0] : undefined;
   if (!listing) return { failure: "ambiguous" };
-  if (page.format === "html" && hasStructuredListingGtinConflict(page.body))
-    return { failure: "identity" };
   const text = compact(page.markdown);
   if (!expected.gtin)
     return {
@@ -373,14 +360,13 @@ function verifyCitation(
     !listing.name ||
     !listing.gtin ||
     normalizeGtin(listing.gtin) !== gtin ||
+    !barcodes.structured.has(gtin) ||
     !matchesKnownFields(listing, expected)
   )
     return { failure: "identity" };
   if (
     !quote.includes(compact(listing.name)) ||
-    ![...quote.matchAll(/\b\d{8,14}\b/gu)].some(
-      ([code]) => normalizeGtin(code) === gtin,
-    ) ||
+    !barcodes.quoted.has(gtin) ||
     !text.includes(quote)
   )
     return { failure: "quote" };
