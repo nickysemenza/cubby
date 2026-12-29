@@ -1,6 +1,29 @@
+import { WorkerEntrypoint } from "cloudflare:workers";
+
 import { CalendarFeedDurableObject } from "~/domains/calendar/server/operations/durable-object";
 
+import type { RunServiceCall } from "~/domains/purchase-import/server/operations/run-service-rpc";
+
 export { CalendarFeedDurableObject };
+
+export class RunServiceWireTest extends WorkerEntrypoint<Env> {
+  async call(
+    ...[_turn, method, args, caller]: Parameters<RunServiceCall>
+  ): ReturnType<RunServiceCall> {
+    const held = await caller.holds();
+    if (method === "mcpFetch") {
+      const { body } = args[0] as { body: ArrayBuffer };
+      return {
+        ok: true,
+        value: new Response(body, {
+          status: 201,
+          headers: { "x-held": String(held) },
+        }),
+      };
+    }
+    return { ok: true, value: { held, canceled: await caller.canceled() } };
+  }
+}
 
 /**
  * The Worker pool exercises the production Durable Object class through its

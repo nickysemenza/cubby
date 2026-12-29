@@ -42,6 +42,7 @@ async function answered(
   runId: string,
   method: string,
   sent: Promise<RunServiceAnswer>,
+  lost?: () => void,
 ): Promise<unknown> {
   const settled = new AbortController();
   const answer = await Promise.race([
@@ -51,6 +52,7 @@ async function answered(
     }),
   ])
     .catch((error: unknown) => {
+      lost?.();
       log.warn("run service answer lost", { runId, method, error });
       // The platform's own message would read as a reset of this coordinator.
       throw new WorkRetryableError(
@@ -81,6 +83,8 @@ export function withRemoteRunServices(
   claim: () => { token: string; generation: string } | undefined,
   /** Counts a call about to start. A refused one runs here and is never sent. */
   sendsOut: () => boolean,
+  /** An answer was lost, so its call's outcome is unknown. */
+  lost?: () => void,
 ): RunServices {
   const call = async (
     method: RemoteRunService,
@@ -124,6 +128,7 @@ export function withRemoteRunServices(
             canceled: () => ended.promise,
           },
         ),
+        lost,
       );
     } finally {
       open = false;

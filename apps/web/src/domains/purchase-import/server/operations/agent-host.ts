@@ -58,6 +58,7 @@ import {
 } from "./coordinator-turn-boundary";
 import { repairSignalKey } from "./repair-signal";
 import { runServiceStub, withRemoteRunServices } from "./run-service-client";
+import type { RunServiceCall } from "./run-service-rpc";
 
 type AgentServicesModule = typeof import("./agent-services");
 type HostRuntimeDeps = {
@@ -329,6 +330,10 @@ class PurchaseImportRunAgentHost
   private liveUntil = 0;
   private readonly admitted = new Set<Promise<unknown>>();
   private claimToken: string | undefined;
+  private placedService?: {
+    claim: PurchaseCoordinatorClaim;
+    call: RunServiceCall;
+  };
   private claimGeneration: string | undefined;
   /** Executor calls started since the current page was admitted. */
   private pageCalls = 0;
@@ -397,10 +402,29 @@ class PurchaseImportRunAgentHost
     };
     return withRemoteRunServices(
       local,
-      runServiceStub(this.ctx),
+      {
+        call: async (...args) => {
+          const [sent] = args;
+          const placed = this.placedService;
+          if (
+            placed?.claim.token === sent.token &&
+            placed.claim.generation === sent.generation
+          ) {
+            const answer = await placed.call(...args);
+            if (answer !== null) return answer;
+            // Never started, and this route has no calls left.
+            if (this.placedService === placed) this.placedService = undefined;
+          }
+          return runServiceStub(this.ctx).call(...args);
+        },
+      },
       this.runId(),
       claim,
       () => this.sendsOut(),
+      // Rejected or out of time: Pi's repeat must not wait on the same route.
+      () => {
+        this.placedService = undefined;
+      },
     );
   }
 
@@ -1000,6 +1024,7 @@ class PurchaseImportRunAgentHost
     claim: PurchaseCoordinatorClaim,
     work: () => Promise<T>,
     refused: T,
+    serviceCall?: () => RunServiceCall | undefined,
   ): Promise<T> {
     return this.admit(async () => {
       if (this.retiring) return refused;
@@ -1018,26 +1043,35 @@ class PurchaseImportRunAgentHost
       this.claimToken = claim.token;
       this.claimGeneration = claim.generation;
       this.turns.stopSendingAt(claim.sendBefore);
+      const call = serviceCall?.();
+      const placed = call && { claim, call };
+      if (placed) this.placedService = placed;
       try {
         return await work();
       } catch (error) {
         this.dropClaim(claim.token);
         throw error;
+      } finally {
+        if (this.placedService === placed) this.placedService = undefined;
       }
     }, refused);
   }
 
-  async work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+  async work(
+    claim: PurchaseCoordinatorClaim,
+    callService?: RunServiceCall,
+  ): Promise<CoordinatorPage> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return { state: "idle" };
     assertNotInMaintenance(this.env);
     // Checked and set with no await between, so concurrent RPCs cannot both pass.
     if (this.activeWork) return { state: "busy" };
+    this.placedService = undefined;
     const page = withWorkerInvocation(
       "purchase-agent.work",
       async () => {
         memoryCheckpoint("agent.page.start");
         try {
-          return await this.workPage(claim);
+          return await this.workPage(claim, callService);
         } finally {
           memoryCheckpoint("agent.page.end");
         }
@@ -1065,7 +1099,10 @@ class PurchaseImportRunAgentHost
     return outcome;
   }
 
-  private workPage(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage> {
+  private workPage(
+    claim: PurchaseCoordinatorClaim,
+    callService?: RunServiceCall,
+  ): Promise<CoordinatorPage> {
     return this.runUnderClaim<CoordinatorPage>(
       claim,
       async () => {
@@ -1255,6 +1292,7 @@ class PurchaseImportRunAgentHost
         }
       },
       { state: "idle" },
+      () => callService,
     );
   }
 
@@ -1296,6 +1334,7 @@ class PurchaseImportRunAgentHost
   async dispatch(
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,
+    callService?: RunServiceCall,
   ): ReturnType<PurchaseImportRunAgentRpc["dispatch"]> {
     if (this.ctx.id.name?.startsWith("agent-work:")) return { accepted: false };
     assertNotInMaintenance(this.env);
@@ -1332,6 +1371,7 @@ class PurchaseImportRunAgentHost
             }
           },
           { accepted: false },
+          () => (this.activeWork ? undefined : callService),
         );
       },
       { "cubby.workload": "rpc", "cubby.run.id": this.runId() },

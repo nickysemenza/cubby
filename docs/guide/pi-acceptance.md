@@ -2129,21 +2129,26 @@ service modules before checking their dispatch claim. Compare `service.prepare.r
 reuse and peak memory.
 
 Cloudflare allows 32 Worker invocations per request and does not say whether
-loopback calls count. A page sends out at most 24, then runs the rest in the
+loopback calls count. A page sends out at most 23, then runs the rest in the
 coordinator, where they share Pi's memory again. The next page starts a new
 count. In sampled production logs, no request covered two pages. A page that
 often switches keeps the old memory risk, so watch for
 `run service calls stay in the coordinator`.
 
-**Tried and not built: repair calls next to the database.** Smart placement of
-the Worker applies to `fetch` on its default entrypoint. RPC methods and named
-entrypoints run where their caller is, so `PurchaseRunServices` runs near the
-coordinator. In production traces one small statement took about 11 ms in placed
-work and 40 ms from there, and an itemization sends some 150 of them one after
-another: an estimated 4 to 5 seconds. Moving the calls needs an HTTP route that
-can start repair writes. The claim check calls back into the coordinator, which
-cannot cross HTTP, and the executing isolate is already near its memory limit.
-Repair Runs meet their time target without it.
+**Service calls next to the database.** Placement applies to `fetch` on the
+default entrypoint. RPC methods and named entrypoints run where their caller
+is, so calls sent by a coordinator ran in its data center, where a small
+statement took 45 to 75 ms against 13 ms in placed work. The placed step that
+starts a page now lends the coordinator a callback, and the calls run from
+there. It lasts for that `dispatch` or `work` RPC and its claim. One placed
+request starts at most 16 calls, a guess at a safe share of the 32. Later ones,
+and those after a lost answer, run near the coordinator as before.
+
+**Proof gap.** On live Runs compare `db.SELECT` time under `PurchaseRunServices`
+with placed work, and `service.start` to `model.send` with the 5.2-second
+median. The executor may share an isolate with other placed work, so watch that
+memory. `prepareRepair` still warms the coordinator's data center, so time a
+cold first call on its own.
 
 ### Saved receipt links and Product variants
 

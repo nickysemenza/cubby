@@ -38,6 +38,7 @@ import {
 } from "../service/agent-transcript";
 import { repairSignalKey } from "./repair-signal";
 import { withRemoteRunServices } from "./run-service-client";
+import type { RunServiceCall } from "./run-service-rpc";
 
 /** Alarms load the host's services, whose real module opens the database. */
 function stubAlarmServices(
@@ -539,6 +540,9 @@ describe("coordinator idle settlement", () => {
     settledRepairSignals: () => Promise<unknown>;
     sendsOut: () => boolean;
     claimToken?: string;
+    claimGeneration?: string;
+    placedService?: { call: RunServiceCall };
+    remoteServices: (local: RunServices) => RunServices;
     turns: {
       page?: AbortController;
       beforeTurn: (signal: AbortSignal, daylight: boolean) => Promise<void>;
@@ -787,6 +791,174 @@ describe("coordinator idle settlement", () => {
       ).toEqual([]);
       expect(await state.storage.getAlarm()).toBeNull();
     });
+  });
+
+  it("scopes the RPC callback to admitted work or dispatch and the matching claim", async () => {
+    const runId = crypto.randomUUID();
+    const stub = env.PURCHASE_IMPORT_RUN.getByName(
+      importRunAgentIdentity(runId, "mail_import"),
+    );
+    const loopback: string[] = [];
+    let mountedHost: HostInternals | undefined;
+    await runInDurableObject(stub, async (instance, state) => {
+      const resume = Promise.withResolvers<void>();
+      let parked: Promise<void>;
+      const { host } = await mountTestSettlementHost(state, instance, {
+        runId,
+        operationId: "mail-op-callback",
+        reconcileSettledRun: vi.fn(),
+        pending: () => true,
+        onWaitUntilParked: async () => {
+          if (host.claimToken === "mismatch") {
+            // Like a Pi turn parked by an earlier page, the continuation
+            // was registered under dispatch and now runs under work.
+            resume.resolve();
+            await parked;
+            host.claimGeneration = "other-generation";
+            await read();
+            host.claimGeneration = GENERATION;
+            host.claimToken = "other-token";
+            await read();
+            host.claimToken = "mismatch";
+          } else {
+            await read();
+          }
+          if (host.claimToken === "throws") throw new Error("Synthetic page");
+        },
+      });
+      Object.defineProperty(state, "exports", {
+        configurable: true,
+        value: {
+          PurchaseRunServices: {
+            call: async (turn: Parameters<RunServiceCall>[0]) => {
+              loopback.push(turn.token);
+              return { ok: true, value: null };
+            },
+          },
+        },
+      });
+      mountedHost = host;
+      host.settledRepairSignals = async () => ({});
+      // Cache the service client before any claim, as a living agent would.
+      const services = host.remoteServices(fromPartial({}));
+      async function read() {
+        await services.claimNextWork({ operationId: "synthetic-read" });
+      }
+      (await host.agent!).dispatch = async () => {
+        parked = resume.promise.then(read);
+        await read();
+        return { accepted: true };
+      };
+    });
+
+    const placed: string[] = [];
+    const callback: RunServiceCall = async (turn, _method, _args, caller) => {
+      expect(await caller.holds()).toBe(true);
+      placed.push(turn.token);
+      return { ok: true, value: null };
+    };
+    await stub.dispatch(fromPartial({}), claim("dispatch"), callback);
+    expect(mountedHost?.placedService).toBeUndefined();
+    await stub.work(claim("without"));
+    await stub.work(claim("mismatch"), callback);
+    expect(mountedHost?.placedService).toBeUndefined();
+    await runInDurableObject(stub, async (instance) => {
+      await expect(instance.work(claim("throws"), callback)).rejects.toThrow(
+        "Synthetic page",
+      );
+    });
+    expect(mountedHost?.placedService).toBeUndefined();
+    expect(placed).toEqual(["dispatch", "mismatch", "throws"]);
+    expect(loopback).toEqual(["without", "mismatch", "other-token"]);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.deleteAlarm(),
+    );
+  });
+
+  it("keeps the running RPC callback through a busy reply and drops it only for the next call after a lost answer", async () => {
+    const runId = crypto.randomUUID();
+    const getStub = () =>
+      env.PURCHASE_IMPORT_RUN.getByName(
+        importRunAgentIdentity(runId, "mail_import"),
+      );
+    const stub = getStub();
+    const sent: string[] = [];
+    await runInDurableObject(stub, async (instance, state) => {
+      const { host } = await mountTestSettlementHost(state, instance, {
+        runId,
+        operationId: "mail-op-retry",
+        reconcileSettledRun: vi.fn(),
+        pending: () => true,
+        onWaitUntilParked: async () => {
+          const read = () => services.claimNextWork({ operationId: "same" });
+          if (host.claimToken === "spent") {
+            await read();
+            await read();
+            return;
+          }
+          await expect(read()).rejects.toThrow("Synthetic refusal");
+          await expect(read()).rejects.toThrow("outcome is unknown");
+          expect(sent).toEqual(["answer", "lost"]);
+          await read();
+        },
+      });
+      const services = host.remoteServices(fromPartial({}));
+      // Keep the page's initial recovery read out of the synthetic sequence.
+      host.settledRepairSignals = async () => ({});
+      Object.defineProperty(state, "exports", {
+        configurable: true,
+        value: {
+          PurchaseRunServices: {
+            call: async () => {
+              sent.push("loopback");
+              return { ok: true, value: null };
+            },
+          },
+        },
+      });
+    });
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const callback: RunServiceCall = async (_turn, _method, _args, caller) => {
+      expect(await caller.holds()).toBe(true);
+      if (sent.length === 0) {
+        sent.push("answer");
+        entered.resolve();
+        await resume.promise;
+        return {
+          ok: false,
+          error: {
+            name: "Error",
+            message: "Synthetic refusal",
+            retryable: false,
+          },
+        };
+      }
+      sent.push("lost");
+      throw new Error("Synthetic transport loss");
+    };
+    const first = stub.work(claim("first"), callback);
+    try {
+      await Promise.race([entered.promise, first]);
+      expect(
+        await getStub().work(claim("busy"), async () => {
+          throw new Error("Busy callback should never run");
+        }),
+      ).toEqual({ state: "busy" });
+    } finally {
+      resume.resolve();
+    }
+    await first;
+    expect(sent).toEqual(["answer", "lost", "loopback"]);
+    sent.length = 0;
+    await stub.work(claim("spent"), async () => {
+      sent.push("unstarted");
+      return null;
+    });
+    expect(sent).toEqual(["unstarted", "loopback", "loopback"]);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.deleteAlarm(),
+    );
   });
 
   it("keeps a page's later calls local, sends the next page's out again, and drops a failed page's claim", async () => {

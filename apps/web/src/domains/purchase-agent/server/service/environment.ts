@@ -80,6 +80,9 @@ export type CoordinatorPage =
   /** Another `work` page is already running on this object; this call did nothing. */
   | { state: "busy" };
 
+export type RunServiceCall =
+  import("~/domains/purchase-import/server/operations/run-service-rpc").RunServiceCall;
+
 /** The coordinator Durable Object's RPC surface. */
 export interface PurchaseImportRunAgentRpc {
   /** Forward a repair start under the Durable Object's lifetime. */
@@ -87,13 +90,17 @@ export interface PurchaseImportRunAgentRpc {
   dispatch(
     input: DispatchInput,
     claim: PurchaseCoordinatorClaim,
+    callService?: RunServiceCall,
   ): Promise<{ accepted: boolean }>;
   /**
    * Resume durable lifecycle work under the Run's live Pass; true until idle.
    * `workClass` is how the Run is scheduled, which the coordinator keeps for
    * the alarms it handles without a database.
    */
-  work(claim: PurchaseCoordinatorClaim): Promise<CoordinatorPage>;
+  work(
+    claim: PurchaseCoordinatorClaim,
+    callService?: RunServiceCall,
+  ): Promise<CoordinatorPage>;
   /** Destroy a settled Run's transcript; never enters a model turn. */
   retire(): Promise<{ disposed: boolean }>;
 }
