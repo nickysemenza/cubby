@@ -165,7 +165,7 @@ export function WaffleChart({
           <figure
             aria-label={label}
             data-slot="waffle-grid"
-            className="m-0 grid w-[8.5rem] shrink-0 grid-cols-10 gap-[3px]"
+            className="m-0 grid w-[8.5rem] shrink-0 grid-cols-10 gap-1"
           >
             {cells.map((cell) => (
               <span

@@ -2,7 +2,7 @@
    hidden section keeps its place in the tree without drawing a rule. */
 .section-frame {
   min-width: 0;
-  padding: var(--section-frame-pad, 0.875rem 1rem);
+  padding: var(--section-frame-pad, 0.75rem 1rem);
   outline: none;
 }
 .section-frame,

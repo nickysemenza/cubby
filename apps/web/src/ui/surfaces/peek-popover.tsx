@@ -173,12 +173,12 @@ export function PeekPopover({
         aria-label={label}
         data-peek-popover=""
         style={style}
-        className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2.5 overflow-hidden rounded-sheet border border-hairline-strong bg-card p-3.5 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
+        className="fixed top-27 right-7 left-auto z-40 m-0 flex max-h-[calc(100dvh-8rem)] w-95 max-w-[calc(100vw-2rem)] origin-top-right flex-col gap-2 overflow-hidden rounded-sheet border border-hairline-strong bg-card p-3 text-sm text-foreground shadow-overlay transition-[opacity,transform,translate,scale] transition-discrete duration-(--brand-motion-standard) ease-cozy outline-none max-md:hidden starting:translate-y-1.5 starting:scale-[0.985] starting:opacity-0"
       >
         {resizeHandle}
         {activeDrill ? (
           <>
-            <div className="-mx-3.5 -mt-3.5">
+            <div className="-mx-3 -mt-3">
               <PanelCrumbs
                 crumbs={buildPanelDrillCrumbs(title, drill)}
                 trailing={
@@ -193,20 +193,20 @@ export function PeekPopover({
                 }
               />
             </div>
-            <div className="-mx-3.5 -mb-3.5 min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <div className="-mx-3 -mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {activeDrill.content}
             </div>
           </>
         ) : (
           <>
-            <header className="flex min-w-0 items-center gap-2.5">
+            <header className="flex min-w-0 items-center gap-2">
               {leading ? <div className="shrink-0">{leading}</div> : null}
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-sm leading-5 font-bold text-foreground-strong">
                   {title}
                 </h2>
                 {subtitle ? (
-                  <div className="flex min-w-0 items-center gap-1.5 truncate font-mono text-2xs text-muted-foreground">
+                  <div className="flex min-w-0 items-center gap-1 truncate font-mono text-2xs text-muted-foreground">
                     {subtitle}
                   </div>
                 ) : null}

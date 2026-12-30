@@ -12,7 +12,6 @@ import { createBrowserTestHarness } from "~/lib/test/browser-harness";
 
 import { Arriving } from "./arriving";
 import { CubbyHandled } from "./cubby-handled";
-import { HouseholdVitals } from "./household-vitals";
 import { NeedsYouDigest } from "./needs-you";
 import { WhereIsMyUpdate } from "./where-is-my-update";
 import { WorkStatusLine } from "./work-status-line";
@@ -155,7 +154,6 @@ function Today() {
       <div>
         <WorkStatusLine />
       </div>
-      <HouseholdVitals />
       <CubbyHandled />
       <Arriving />
       <WhereIsMyUpdate />
@@ -269,21 +267,34 @@ describe("Today household refresh", () => {
     expect(screen.queryByText(/SHIP-4K7M/u)).toBeNull();
   });
 
-  it("runs the vitals as ages and counts, each linking to its list", async () => {
-    const h = serve({ meta: META, data: pulseData() });
-    render(<Today />, { wrapper: h.wrapper });
-    const vitals = await screen.findByRole("navigation", {
-      name: "Household vitals",
+  it("surfaces overdue maintenance inside Needs you without rendering the retired vitals strip", async () => {
+    harness = createBrowserTestHarness();
+    restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "observability.householdPulse") {
+        return { ok: true, data: { meta: META, data: pulseData() } };
+      }
+      if (operation === "machinery.needsYou") {
+        return {
+          ok: true,
+          data: {
+            totalCount: 0,
+            alertCount: 0,
+            missingFactCount: 0,
+            clusterCount: 0,
+            items: [],
+            groups: [],
+          },
+        };
+      }
+      throw new Error(`Unexpected ${operation}`);
     });
-    expect(vitals).toHaveTextContent("Inventory recounted 12d ago");
-    expect(vitals).toHaveTextContent("3 recipes missing nutrition");
-    expect(vitals).toHaveTextContent("Garden logged 5d ago");
-    expect(vitals).toHaveTextContent("2 maintenance tasks due");
-    expect(vitals).toHaveTextContent("Money imported through Nov 28");
-    expect(vitals).not.toHaveTextContent("%");
+    render(<NeedsYouDigest />, { wrapper: harness.wrapper });
     expect(
-      screen.getByRole("link", { name: "2 maintenance tasks due" }),
+      await screen.findByRole("link", { name: /2 maintenance tasks due/u }),
     ).toHaveAttribute("href", "/tasks?view=maintenance");
+    expect(
+      screen.queryByRole("navigation", { name: "Household vitals" }),
+    ).toBeNull();
   });
 
   it("tells where an update is without claiming a device fetched it", async () => {
@@ -442,6 +453,20 @@ describe("Today household refresh", () => {
     };
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation, input) => {
+      if (operation === "observability.householdPulse") {
+        return {
+          ok: true,
+          data: {
+            meta: META,
+            data: pulseData({
+              vitals: {
+                ...pulseData().vitals,
+                overdueMaintenanceTasksCount: 0,
+              },
+            }),
+          },
+        };
+      }
       if (operation === "machinery.needsYou") {
         calls.push(input as Record<string, unknown>);
         return { ok: true, data: response };
@@ -493,6 +518,20 @@ describe("Today household refresh", () => {
     };
     harness = createBrowserTestHarness();
     restore = overrideOperationDispatch(async (operation) => {
+      if (operation === "observability.householdPulse") {
+        return {
+          ok: true,
+          data: {
+            meta: META,
+            data: pulseData({
+              vitals: {
+                ...pulseData().vitals,
+                overdueMaintenanceTasksCount: 0,
+              },
+            }),
+          },
+        };
+      }
       if (operation === "machinery.needsYou") {
         return { ok: true, data: response };
       }

@@ -51,7 +51,7 @@ function PageRow({
       render={(badge) => (
         <Link
           {...navItemLinkProps(item, false)}
-          className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-well px-2 text-sm text-foreground-secondary hover:bg-fill-1 hover:text-foreground-strong md:min-h-8"
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-2 rounded-well px-2 text-sm text-foreground-secondary hover:bg-fill-1 hover:text-foreground-strong md:min-h-8"
         >
           {item.domain ? (
             <IconTile

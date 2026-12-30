@@ -63,7 +63,7 @@ export function Panel({
         {title != null && (
           <Heading
             className={cn(
-              "text-sm/4.5 font-semibold",
+              "text-sm/5 font-semibold",
               tone === "warning" ? "text-warning" : "text-foreground",
             )}
           >
@@ -73,7 +73,7 @@ export function Panel({
         {caption != null && (
           <p
             className={cn(
-              "text-xs/4.5",
+              "text-xs/4",
               tone === "warning" ? "text-warning-ink" : "text-muted-foreground",
             )}
           >
@@ -87,13 +87,13 @@ export function Panel({
       <div
         className={cn(
           "flex min-w-0 items-start justify-between gap-2",
-          flush && "px-3 pt-2.5",
-          children != null ? "mb-2" : flush && "pb-2.5",
+          flush && "px-3 pt-2",
+          children != null ? "mb-2" : flush && "pb-2",
         )}
       >
         {heading}
         {actions != null && (
-          <div className="-my-1 flex shrink-0 items-center gap-1.5">
+          <div className="-my-1 flex shrink-0 items-center gap-1">
             {actions}
           </div>
         )}
@@ -120,14 +120,14 @@ export function Panel({
           // record-card's padding is unlayered CSS, so flush must outrank it.
           flush || media != null
             ? cn("overflow-hidden", tone === "record" && "p-0!")
-            : tone !== "record" && "px-3 py-2.5",
+            : tone !== "record" && "px-3 py-2",
           className,
         ),
         children:
           media != null ? (
             <>
               {media}
-              <div className={cn(!flush && "px-3 py-2.5")}>{body}</div>
+              <div className={cn(!flush && "px-3 py-2")}>{body}</div>
             </>
           ) : (
             body

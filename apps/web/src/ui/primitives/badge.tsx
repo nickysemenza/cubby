@@ -33,14 +33,14 @@ const badgeVariants = cva(
         positive: "bg-positive-surface text-positive [a]:hover:underline",
         plum: "bg-domain-plan-surface text-plum [a]:hover:underline",
         slate: "bg-fill-2 text-slate [a]:hover:bg-fill-3",
-        /** Attention = Citron: Needs You badges and live counts only. */
+        /** Attention = Persimmon: Needs You badges and live counts only. */
         signal: "bg-signal text-signal-ink font-semibold",
-        /** Urgency = Terracotta: overdue, low-stock countdowns, "now". */
+        /** Urgency = Persimmon-terracotta: overdue, low-stock countdowns, "now". */
         urgency: "bg-urgency-surface text-urgency [a]:hover:underline",
       },
       size: {
-        xs: "px-1 py-0.25 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-2.5",
-        sm: "px-1 py-0.25 text-2xs leading-none h-4.5 min-w-4.5 gap-1 [&_svg:not([class*=size-])]:size-2.5",
+        xs: "px-1 py-0.5 text-2xs leading-none h-4 min-w-4 gap-1 [&_svg:not([class*=size-])]:size-3",
+        sm: "px-1 py-0.5 text-2xs leading-none h-5 min-w-5 gap-1 [&_svg:not([class*=size-])]:size-3",
         default: "",
       },
       /** `default`: active style radius. `full`: pill radius. */

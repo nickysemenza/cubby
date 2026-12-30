@@ -8,7 +8,7 @@ const fieldVariants = cva(
   {
     variants: {
       orientation: {
-        vertical: "flex-col gap-y-[3px] *:w-full [&>.sr-only]:w-auto",
+        vertical: "flex-col gap-y-1 *:w-full [&>.sr-only]:w-auto",
         horizontal:
           "flex-row items-center *:data-[slot=field-label]:flex-auto",
       },

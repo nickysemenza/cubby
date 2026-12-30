@@ -94,21 +94,23 @@
   --font-sans: var(--brand-font-sans);
   --font-mono: var(--brand-font-mono);
 
-  /* Flatter Paper & Hairline type scale (14px body, 13px dense controls, 11px floor). */
+  /* Strict 4/8pt Paper & Hairline type scale (14px body, 13px compact UI, 11px floor). */
   --text-2xs: 0.6875rem; /* 11px */
-  --text-2xs--line-height: 0.9375rem;
+  --text-2xs--line-height: 1rem; /* 16px */
   --text-xs: 0.75rem; /* 12px */
-  --text-xs--line-height: 1.0625rem;
-  --text-sm: 0.8125rem; /* 13px dense control & compact body */
-  --text-sm--line-height: 1.25rem;
-  --text-base: 0.875rem; /* 14px */
-  --text-base--line-height: 1.3125rem;
-  --text-lg: 1rem; /* 16px */
-  --text-lg--line-height: 1.375rem;
-  --text-xl: 1.375rem; /* 22px */
-  --text-xl--line-height: 1.75rem;
+  --text-xs--line-height: 1rem; /* 16px */
+  --text-sm: 0.8125rem; /* 13px dense control & compact UI */
+  --text-sm--line-height: 1.25rem; /* 20px */
+  --text-base: 0.875rem; /* 14px body & fact values */
+  --text-base--line-height: 1.25rem; /* 20px */
+  --text-lg: 1rem; /* 16px section headings */
+  --text-lg--line-height: 1.5rem; /* 24px */
+  --text-xl: 1.25rem; /* 20px desktop page title */
+  --text-xl--line-height: 1.75rem; /* 28px */
+  --text-2xl: 1.5rem; /* 24px mobile/hosted page title */
+  --text-2xl--line-height: 2rem; /* 32px */
   --text-hero: 2rem; /* 32px hero KPI figure */
-  --text-hero--line-height: 2.25rem;
+  --text-hero--line-height: 2.25rem; /* 36px */
 
   /* Motion tokens mirrored from @cubby/design-tokens. */
   --ease-cozy: var(--brand-ease-cozy);
@@ -145,7 +147,7 @@
   }
 
   h1 {
-    @apply scroll-m-20 font-display text-xl font-[650] tracking-[-0.025em] text-foreground-strong;
+    @apply scroll-m-20 font-display text-xl font-semibold tracking-[-0.02em] text-foreground-strong;
   }
   h2,
   h3,
@@ -159,7 +161,7 @@
     text-underline-offset: 3px;
   }
   code {
-    @apply relative rounded-chip bg-well px-[0.3rem] py-[0.15rem] font-mono text-xs font-medium;
+    @apply relative rounded-chip bg-well px-1 py-0.5 font-mono text-xs font-medium;
   }
   * {
     @apply border-border outline-ring;
@@ -220,14 +222,14 @@
 }
 
 @utility heading-page {
-  @apply font-display text-xl font-[650] tracking-[-0.025em] text-foreground-strong;
+  @apply font-display text-xl font-semibold tracking-[-0.02em] text-foreground-strong;
 
-  /* A desktop title sits in the 40px frame row, level with the brand label. */
+  /* A desktop title sits in the 40px frame row, clearly leading 14px section headings. */
   @media (min-width: 48rem) and (hover: hover) and (pointer: fine) {
     :root:not([data-hosted-workspace]) & {
-      font-size: var(--text-base);
-      line-height: var(--text-base--line-height);
-      letter-spacing: -0.01em;
+      font-size: var(--text-lg);
+      line-height: var(--text-lg--line-height);
+      letter-spacing: -0.015em;
     }
   }
 }
@@ -393,21 +395,21 @@
   --table-subline-leading: 1rem;
   --table-checkbox-size: 1rem;
   --table-checkbox-glyph: 0.875rem;
-  --nav-row-height: 26px;
-  --pill-height: 22px;
+  --nav-row-height: 24px;
+  --pill-height: 20px;
   --pill-font-size: var(--text-2xs);
   --record-pill-height: 22px;
   --record-pill-mark: 16px;
-  --fact-row-height: 1.75rem;
+  --fact-row-height: 1.5rem;
   --control-height: 32px;
-  --control-height-sm: 28px;
+  --control-height-sm: 24px;
   --control-height-xs: 24px;
   --input-height: 32px;
   --section-gap: 0.75rem;
   --ledger-label-width: 9rem;
   --ledger-column-gap: 0.75rem;
   --ledger-label-height: var(--input-height);
-  --section-heading-pad: 0.375rem;
+  --section-heading-pad: 0.25rem;
   --section-body-gap: 0.5rem;
   --app-sidebar-expanded-width: 12.5rem;
   --app-sidebar-collapsed-width: 3rem;
@@ -420,15 +422,15 @@
     --table-row-height: 34px;
     --table-row-height-two-line: 34px;
     --table-header-height: 28px;
-    --table-cell-leading: 15px;
+    --table-cell-leading: 16px;
     --table-identity-gap: 0px;
-    --table-subline-leading: 14px;
-    --input-height: 30px;
-    --control-height: 30px;
-    --control-height-sm: 26px;
-    --fact-row-height: 1.625rem;
+    --table-subline-leading: 16px;
+    --input-height: 28px;
+    --control-height: 28px;
+    --control-height-sm: 24px;
+    --fact-row-height: 1.5rem;
     --ledger-label-width: 8rem;
-    --ledger-column-gap: 0.625rem;
+    --ledger-column-gap: 0.5rem;
     --section-heading-pad: 0.25rem;
     --section-body-gap: 0.25rem;
     --compact-fact-pad: 0.125rem;
@@ -630,7 +632,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 
-  /* Concentric Radius Ladder (4px chip, 8px control/well, 14px card/sheet/tray, 999px pill) */
+  /* Concentric Radius Ladder (4px chip, 8px control/well, 12px sheet/card/tray, 999px pill) */
   --radius-inner-chip: var(--brand-radius-inner-chip);
   --radius-inner-control: var(--brand-radius-inner-control);
   --radius-chip: var(--brand-radius-chip);
@@ -665,7 +667,7 @@
   }
 
   .menu-item-base {
-    @apply relative flex cursor-default items-center gap-2 rounded-control py-1.5 text-sm outline-hidden select-none focus:bg-menu-focus focus:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
+    @apply relative flex cursor-default items-center gap-2 rounded-control py-1 text-sm outline-hidden select-none focus:bg-menu-focus focus:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50;
   }
 
   .command-dialog-styles {
