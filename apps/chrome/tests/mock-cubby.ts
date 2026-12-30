@@ -100,6 +100,12 @@ type MockDoorbell = {
   setRejectStatus(status: number | null): void;
 };
 
+type MockResearchHandoff = {
+  id: string;
+  openUrl: string;
+  allowedProofUrls: string[];
+};
+
 export type MockCubby = {
   origin: string;
   sessionCookieName: string;
@@ -110,6 +116,7 @@ export type MockCubby = {
   calls: Call[];
   callsTo(path: string): Call[];
   commands: NonNullable<BrowserAgentCommandClaimOut["command"]>[];
+  queueResearchHandoff(handoff: MockResearchHandoff): void;
   results: BrowserAgentCommandResultInput[];
   setEvidence(
     handler: (
@@ -225,6 +232,8 @@ export async function startMockCubby(): Promise<MockCubby> {
   let origin = "";
   const recordingDir = process.env["CUBBY_CAPTURE_RECORD_DIR"];
   const issued = new Map<string, MockCubby["commands"][number]>();
+  const researchHandoffs: MockResearchHandoff[] = [];
+  const offeredHandoffs = new Map<string, MockResearchHandoff>();
   const commands: MockCubby["commands"] = [];
   const results: MockCubby["results"] = [];
   let handleEvidence: Parameters<MockCubby["setEvidence"]>[0] | undefined;
@@ -627,6 +636,20 @@ export async function startMockCubby(): Promise<MockCubby> {
         send,
       );
     }
+    const resumeHandoff =
+      /^\/api\/capture\/research-handoffs\/([^/]+)\/resume$/u.exec(path);
+    if (resumeHandoff) {
+      const id = resumeHandoff[1]!;
+      const handoff = offeredHandoffs.get(id);
+      if (
+        !handoff?.allowedProofUrls.includes(
+          typeof body?.url === "string" ? body.url : "",
+        )
+      )
+        return send(409);
+      offeredHandoffs.delete(id);
+      return send(200, { accepted: true });
+    }
     if (path === "/api/capture/commands/next") {
       const poll: Record<string, unknown> = body ?? {};
       const { evidence } = poll;
@@ -644,7 +667,15 @@ export async function startMockCubby(): Promise<MockCubby> {
           { command, pendingCount: commands.length },
           send,
         );
-      const manual = { command: null, pendingCount: 0 };
+      const researchHandoff =
+        poll.researchHandoff === true ? researchHandoffs.shift() : undefined;
+      if (researchHandoff)
+        offeredHandoffs.set(researchHandoff.id, researchHandoff);
+      const manual = {
+        command: null,
+        pendingCount: 0,
+        ...(researchHandoff && { researchHandoff }),
+      };
       if (!handleEvidence || !request) return send(200, manual);
       const answer = await handleEvidence({
         ...request,
@@ -919,6 +950,9 @@ export async function startMockCubby(): Promise<MockCubby> {
     callsTo: (path: string) =>
       state.calls.filter((call) => call.path === "/api/capture/" + path),
     commands,
+    queueResearchHandoff: (handoff) => {
+      researchHandoffs.push(handoff);
+    },
     results,
     setEvidence(handler) {
       handleEvidence = handler;

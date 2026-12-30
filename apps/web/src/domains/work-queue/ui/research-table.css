@@ -1,0 +1,112 @@
+.research-table .research-row > td {
+  padding: 0.625rem 0.75rem;
+  white-space: normal;
+}
+
+.research-table .research-record {
+  width: 24%;
+}
+
+.research-table .research-quality {
+  width: 10%;
+}
+
+.research-table .research-state {
+  width: 17%;
+}
+
+.research-table .research-last {
+  width: 14%;
+  color: var(--muted-foreground);
+}
+
+.research-table .research-reason {
+  overflow-wrap: anywhere;
+}
+
+.research-table .research-expanded > td {
+  height: auto;
+  padding: 0;
+  white-space: normal;
+}
+
+.research-details {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.85fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  padding: 1rem 1.25rem;
+  background: var(--muted);
+}
+
+.research-mobile-label {
+  display: none;
+}
+
+@media (width < 48rem) {
+  .research-table {
+    display: block;
+  }
+
+  .research-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .research-table tbody,
+  .research-table .research-expanded,
+  .research-table .research-expanded > td {
+    display: block;
+  }
+
+  .research-table .research-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 36%);
+    grid-template-areas: "record quality" "state last" "reason reason";
+    align-items: start;
+    gap: 0.5rem 0.75rem;
+    padding: 0.5rem 0.75rem 0.75rem;
+  }
+
+  .research-table .research-row > td {
+    display: block;
+    width: auto;
+    height: auto;
+    padding: 0;
+  }
+
+  .research-table .research-record {
+    grid-area: record;
+  }
+  .research-table .research-quality {
+    grid-area: quality;
+  }
+  .research-table .research-state {
+    grid-area: state;
+  }
+  .research-table .research-reason {
+    grid-area: reason;
+  }
+  .research-table .research-last {
+    grid-area: last;
+  }
+
+  .research-table .research-quality,
+  .research-table .research-last {
+    text-align: right;
+  }
+
+  .research-mobile-label {
+    display: block;
+    color: var(--muted-foreground);
+    font-size: 0.6875rem;
+  }
+
+  .research-details {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+    padding: 0.875rem 0.75rem;
+  }
+}

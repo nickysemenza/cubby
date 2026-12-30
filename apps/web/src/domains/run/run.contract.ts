@@ -30,6 +30,7 @@ import {
   discoveryEmailAuditPage,
 } from "@cubby/schemas/mailbox-research";
 import { runTargetDeviceWorkState } from "@cubby/schemas/photo-import-run";
+import { captureStopCode } from "@cubby/schemas/product-capture-research";
 import {
   purchaseRepairContextMcpResult,
   investigationMailSearchInput,
@@ -147,6 +148,7 @@ const runDetail = z
     updated: z.number().int().nonnegative(),
     skipped: z.number().int().nonnegative(),
     failureCode: z.string().nullable(),
+    captureStopCode: captureStopCode.optional(),
     notes: z.string().nullable(),
     /** Why the coordinator was permanently retired; `unrelated_source` erased its inputs. */
     retirementReason: runRetirementReason.nullable(),

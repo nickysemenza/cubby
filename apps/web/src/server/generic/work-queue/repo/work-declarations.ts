@@ -246,6 +246,9 @@ export function qualityPublicationRead(
   return {
     publication,
     live,
+    publishedCandidate: scope.researchPublishedOnly
+      ? sql`jsonb_path_exists(${publication.checks}, '$.* ? (@ == "gap")')`
+      : undefined,
     match: and(
       eq(publication.entityId, table.id),
       eq(publication.kind, entity),
@@ -305,6 +308,7 @@ export const selectWorkGapCandidates = (
     missingInputs,
     publication,
     live,
+    publishedCandidate,
   } = readGap;
   const incomplete = sql<boolean>`gap_input.input_incomplete`;
   return {
@@ -317,7 +321,7 @@ export const selectWorkGapCandidates = (
       .from(table)
       .leftJoin(publication, match)
       .innerJoin(live ?? sql`(SELECT 1) AS live_checks`, sql`true`)
-      .where(and(where, admission)),
+      .where(and(where, publishedCandidate, admission)),
     queryWithMissingInputs: selectWorkCandidates(
       db,
       source,

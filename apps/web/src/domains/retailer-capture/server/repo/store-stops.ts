@@ -221,12 +221,12 @@ export const stoppedAccounts = (
 )`;
 };
 
-/** There is one optional Product prompt per member and store. A purchase
+/** There is one optional Product prompt per member and store account. A purchase
  * stop takes precedence. An unrelated Product can never reopen either stop. */
 export async function latestProductCaptureStoreStop(
   db: Database,
   member: CaptureMember,
-  vendorId: string,
+  vendorId: string | undefined,
   accountId?: string,
   forPrompt = false,
 ) {

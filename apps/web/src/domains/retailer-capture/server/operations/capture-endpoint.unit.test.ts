@@ -749,6 +749,100 @@ describe("the extension's own key", () => {
 });
 
 describe("capture browser evidence protocol", () => {
+  it("delivers a research handoff only to an opted-in Chrome grant", async () => {
+    const { deps } = harness();
+    const proof = "https://shop.example.test/orders";
+    const handoff = {
+      id: crypto.randomUUID(),
+      openUrl: proof,
+      allowedProofUrls: [proof],
+    };
+    const claimResearchHandoff = vi.fn(async () => handoff);
+    const resumeResearchHandoff = vi.fn(async () => ({ accepted: true }));
+    const { commandsNext, researchHandoffResume } = createCaptureHandlers({
+      ...deps,
+      claimResearchHandoff,
+      resumeResearchHandoff,
+    });
+    const request = (
+      origin: string,
+      headers: Record<string, string>,
+      body: object,
+    ) =>
+      new Request(ORIGIN, {
+        method: "POST",
+        headers: {
+          ...keyed,
+          origin,
+          "content-type": "application/json",
+          ...headers,
+        },
+        body: JSON.stringify(body),
+      });
+    const identified = { [BROWSER_GRANT_HEADER]: GRANT_ID };
+    async function poll(
+      origin: string,
+      headers: Record<string, string>,
+      optIn: boolean,
+    ) {
+      return read(
+        await commandsNext.POST({
+          request: request(
+            origin,
+            headers,
+            optIn ? { researchHandoff: true } : {},
+          ),
+          params: {},
+        }),
+      );
+    }
+    expect((await poll(EXTENSION, identified, false)).body).not.toHaveProperty(
+      "researchHandoff",
+    );
+    expect((await poll(EXTENSION, {}, true)).body).not.toHaveProperty(
+      "researchHandoff",
+    );
+    expect(
+      (await poll(safariOrigin, identified, true)).body,
+    ).not.toHaveProperty("researchHandoff");
+    expect(claimResearchHandoff).not.toHaveBeenCalled();
+    expect((await poll(EXTENSION, identified, true)).body).toEqual({
+      command: null,
+      pendingCount: 0,
+      researchHandoff: handoff,
+    });
+    async function resume(
+      origin: string,
+      headers: Record<string, string>,
+      body: object,
+    ) {
+      return researchHandoffResume.POST({
+        request: request(origin, headers, body),
+        params: { id: handoff.id },
+      });
+    }
+    expect((await resume(EXTENSION, {}, { url: proof })).status).toBe(403);
+    expect(
+      (await resume(EXTENSION, { [BROWSER_GRANT_HEADER]: " " }, { url: proof }))
+        .status,
+    ).toBe(403);
+    expect(
+      (await resume(safariOrigin, identified, { url: proof })).status,
+    ).toBe(403);
+    expect(
+      (
+        await resume(EXTENSION, identified, {
+          url: proof,
+          page: "synthetic form",
+        })
+      ).status,
+    ).toBe(422);
+    expect(resumeResearchHandoff).not.toHaveBeenCalled();
+    expect(
+      (await read(await resume(EXTENSION, identified, { url: proof }))).body,
+    ).toEqual({ accepted: true });
+  });
+
   it("looks for a purchase to repair only after a full, idle discovery", async () => {
     const { deps } = harness();
     let unattended = true;

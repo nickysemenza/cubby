@@ -37,6 +37,10 @@ import {
   DropdownMenuContent,
 } from "~/ui/primitives/dropdown-menu";
 
+import {
+  RepairOutcomeSection,
+  useBrowserRepairController,
+} from "./browser-repair-run-detail";
 import { MemberSessionPanel } from "./member-session-panel";
 import { RunCommands, useRunVerbAction } from "./run-commands";
 import {
@@ -481,6 +485,86 @@ describe("RunWorkflow draft survival and fixed order", () => {
     expect(timelineBtn).toHaveAttribute("aria-expanded", "false");
     fireEvent.keyDown(document, { key: "t" });
     expect(timelineBtn).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("keeps a completed run’s dispatch error in a warning", async () => {
+    currentRun = makeRunDetail({
+      status: "completed",
+      failureCode: "dispatch_failed",
+      dispatch: {
+        eventId: "evt-1",
+        state: "failed",
+        error: "Synthetic late dispatch error",
+        coordinatorStartedAt: null,
+      },
+    });
+    render(
+      <RunWorkflow
+        record={makeRunRecord({ status: "completed" })}
+        place={sectionPlace()}
+      />,
+      { wrapper: harness.wrapper },
+    );
+
+    const notice = await screen.findByTestId("run-failure-alert");
+    expect(notice).toHaveTextContent("Run completed with a warning");
+    expect(notice).toHaveTextContent("Synthetic late dispatch error");
+    expect(notice).not.toHaveAttribute("role", "alert");
+  });
+
+  it("shows the retained Chrome stop code and warning tone on completed product research", async () => {
+    currentRun = makeRunDetail({
+      purpose: "product_enrichment",
+      status: "completed",
+      captureStopCode: "denied_domain",
+      dispatch: {
+        eventId: null,
+        state: "failed",
+        error: "Synthetic generic Capture error",
+        coordinatorStartedAt: null,
+      },
+    });
+    const browserState = {
+      stage: "completed",
+      observationsUsed: 0,
+      maxObservations: 1,
+      pendingIntervention: null,
+      latestProposal: null,
+    } as const;
+    function Outcome() {
+      const controller = useBrowserRepairController({
+        run: currentRun,
+        browserState: { ...browserState, visitedPages: [] },
+      });
+      return (
+        <RepairOutcomeSection
+          browserState={{ ...browserState, visitedPages: [] }}
+          controller={controller}
+        />
+      );
+    }
+    render(
+      <>
+        <RunWorkflow
+          record={makeRunRecord({
+            status: "completed",
+            purpose: "product_enrichment",
+          })}
+          place={sectionPlace()}
+        />
+        <Outcome />
+      </>,
+      { wrapper: harness.wrapper },
+    );
+
+    const notice = await screen.findByTestId("run-failure-alert");
+    expect(notice).toHaveTextContent("Run completed with a warning");
+    expect(notice).toHaveTextContent("Chrome blocked a restricted page.");
+    expect(notice).toHaveTextContent("denied_domain");
+    expect(notice).not.toHaveTextContent("Synthetic generic Capture error");
+    expect(screen.getByText("Completed with warning")).toHaveClass(
+      "bg-warning-surface",
+    );
   });
 
   it("mounts the live steering composer when a dispatch_failed run goes live after Retry dispatch", async () => {

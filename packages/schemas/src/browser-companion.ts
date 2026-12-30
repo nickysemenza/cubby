@@ -2,6 +2,7 @@ import {
   browserClipDestination,
   browserClipIntent,
 } from "./browser-clip-response";
+import { productResearchHandoff } from "./product-capture-research";
 export {
   browserClipOut,
   browserContextOut,
@@ -546,6 +547,8 @@ export const browserAgentCommandClaimInput = z
     skipImages: z.literal(true).optional(),
     /** This Chrome build can execute read-only Product research commands. */
     productResearch: z.literal(true).optional(),
+    /** This Chrome build supports the explicitly requested interactive tab. */
+    researchHandoff: z.literal(true).optional(),
     /** Exclusive cursor for this member's last completed public research Run scanned. */
     productResearchCursor: z.uuid().optional(),
   })
@@ -555,6 +558,7 @@ export const browserAgentCommandClaimResponse =
   browserAgentCommandClaimOut.extend({
     evidence: browserEvidenceResponse.optional(),
     productResearchCursor: z.uuid().nullable().optional(),
+    researchHandoff: productResearchHandoff.optional(),
   });
 export type BrowserAgentCommandClaimResponse = z.infer<
   typeof browserAgentCommandClaimResponse

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   dataCheck,
+  dataCheckMessage,
   isWaitingQualityReason,
   type DataCheck,
   type DataQuality,
@@ -30,6 +31,8 @@ import {
   type WorkQueueInput,
   type WorkQueueOut,
   type WorkQueueRow,
+  type WorkResearchInput,
+  type WorkResearchRow,
 } from "@cubby/schemas/work-queue";
 import { and, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { z } from "zod";
@@ -651,6 +654,101 @@ function workRelation(
       WHERE ${admitted}
     )
     SELECT * FROM routed WHERE input_incomplete OR (${where.matchingReasons ?? sql`true`})`;
+}
+
+const researchRecord = z.object({
+  entity: z.enum(scoredEntities),
+  id: z.string(),
+  name: z.string(),
+  gaps: z.array(z.object({ code: dataCheck, executor: workExecutor })),
+});
+
+/** Group the same member-fenced Work facts before counting or paging. */
+export async function readResearchPageWith(
+  db: Database,
+  composition: WorkQueueComposition,
+  memberPartyId: LedgerPartyId,
+  input: WorkResearchInput,
+  history: SQL,
+  blockedProducts: SQL,
+) {
+  const entityFilter = input.entity ? sql`entity = ${input.entity}` : undefined;
+  const sources = composition.sources.filter(
+    (source) =>
+      !source.onlyInProblems &&
+      (!input.entity ||
+        source.entity === input.entity ||
+        source.entity === null) &&
+      source.reasons.some(({ check }) => check !== undefined),
+  );
+  const candidates = await candidateUnion(db, sources, {
+    memberPartyId,
+    memberOnly: true,
+    researchPublishedOnly: input.view === "open",
+  });
+  const relation = workRelation(candidates, {
+    filters: and(
+      entityFilter,
+      sql`id IS NOT NULL AND entity = ANY(${textArrayParam(scoredEntities)})`,
+      memberWorkFence(memberPartyId),
+    ),
+  });
+  const groups =
+    input.view === "open"
+      ? sql`SELECT entity, id, min(name) AS name,
+        jsonb_agg(jsonb_build_object('code', code, 'executor', executor)
+          ORDER BY priority, code) AS gaps,
+        CASE WHEN entity = ${"product"} AND id IN (${blockedProducts})
+          THEN -1 ELSE min(priority) END AS priority, NULL::timestamp AS last_attempt
+      FROM distinct_gaps GROUP BY entity, id`
+      : sql`SELECT history.entity, history.id, history.name, '[]'::jsonb AS gaps,
+        0 AS priority, history.last_attempt
+      FROM (${history}) history
+      WHERE NOT EXISTS (SELECT FROM distinct_gaps open
+        WHERE open.entity = history.entity AND open.id = history.id)`;
+  const results = await getDb(db).execute(
+    sql`
+    WITH ${membersCte}, candidates AS (${relation}),
+    ranked_gaps AS (
+      SELECT entity, id, name, executor, code, CASE executor
+        WHEN ${workExecutor.enum.human} THEN 0 WHEN ${workExecutor.enum.automatic} THEN 1
+        WHEN ${workExecutor.enum.agent} THEN 2 ELSE 3 END AS priority
+      FROM candidates CROSS JOIN LATERAL unnest(reason_keys) AS checks(code)
+      WHERE code = ANY(${textArrayParam(dataCheck.options)})
+    ),
+    distinct_gaps AS MATERIALIZED (
+      SELECT DISTINCT ON (entity, id, code) *
+      FROM ranked_gaps ORDER BY entity, id, code, priority, name
+    ),
+    filtered AS MATERIALIZED (
+      SELECT * FROM (${groups}) records
+      WHERE ${entityFilter ?? sql`true`}
+        ${input.query ? sql`AND concat_ws(' ', name, id) ILIKE ${ilikeContains(input.query)}` : sql``}
+    ), page AS (
+      SELECT * FROM filtered
+      ORDER BY priority, last_attempt DESC NULLS LAST, name, entity, id
+      LIMIT ${input.pageSize} OFFSET ${input.pageIndex * input.pageSize}
+    )
+    SELECT totals.count, page.entity, page.id, page.name, page.gaps
+    FROM (SELECT count(*)::int AS count FROM filtered) totals
+    LEFT JOIN page ON true
+    ORDER BY page.priority, page.last_attempt DESC NULLS LAST, page.name, page.entity, page.id
+  `,
+    "objects",
+  );
+  const items = researchRecord
+    .array()
+    .parse(results.filter(({ id }) => id !== null));
+  return {
+    totalCount: z.int().nonnegative().parse(results[0]?.count),
+    items: items.map(({ gaps, ...item }) => ({
+      ...item,
+      gaps: gaps.map((gap): WorkResearchRow["gaps"][number] => ({
+        ...gap,
+        message: dataCheckMessage[gap.code],
+      })),
+    })),
+  };
 }
 
 const causeRelation = (prepared: PreparedCause, filters: CauseFilters) =>

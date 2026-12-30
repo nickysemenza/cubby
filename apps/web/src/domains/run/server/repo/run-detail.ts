@@ -1,10 +1,18 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import { entityRefKey } from "@cubby/schemas/entity";
-import { parseEntityRef, type RunId } from "@cubby/schemas/identifiers";
+import {
+  parseEntityRef,
+  type LedgerPartyId,
+  type RunId,
+} from "@cubby/schemas/identifiers";
 import {
   agentImportRunPurpose,
   coordinatorModelFor,
 } from "@cubby/schemas/import-run-agent";
+import {
+  CAPTURE_PRODUCT_KIND,
+  captureStopCode,
+} from "@cubby/schemas/product-capture-research";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
   extractedPurchaseLine,
@@ -24,10 +32,10 @@ import {
   runInputsErased,
   runRetirementReason,
 } from "@cubby/schemas/run-fields";
-import { and, asc, desc, eq, notInArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, isNull, notInArray, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import type { RunDetail, RunLogEntry } from "~/domains/run/run.contract";
+import { type RunDetail, type RunLogEntry } from "~/domains/run/run.contract";
 import { workflowRunControlledBy } from "~/domains/run/server/repo/control-scope";
 import type { RunTargetRow } from "~/domains/run/server/repo/purpose-lifecycle";
 import { getRunHeaderByShortcode } from "~/domains/run/server/repo/run";
@@ -39,6 +47,7 @@ import {
 import { DEBUG_EVENT_KIND } from "~/domains/run/server/repo/run-operation";
 import { sanitizeRunErrorText } from "~/domains/run/server/run-phrases";
 import type { Database } from "~/server/db";
+import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
@@ -425,6 +434,12 @@ export type RunExternalGateResolver = (input: {
   waitCause: string | null;
 }) => Promise<ProviderGateState | null>;
 
+function runInputKind(input: unknown) {
+  return input && typeof input === "object" && "kind" in input
+    ? input.kind
+    : null;
+}
+
 /**
  * The run detail every browser and native surface reads: the kernel
  * `run` row plus its child collections, projected once. Private UUIDs
@@ -436,6 +451,7 @@ export async function loadRunDetail(
   preparedHeader?: ReturnType<typeof getRunHeaderByShortcode>,
   resolveExternalGate?: RunExternalGateResolver,
   viewer?: ActorContext,
+  memberPartyId?: LedgerPartyId,
 ): Promise<RunDetail> {
   const publicId = parseInput(runShortcode, shortcode);
   const database = getDb(db);
@@ -477,12 +493,13 @@ export async function loadRunDetail(
 
   // Capture evidence Runs inherit a default model on insert but have no
   // coordinator. Only a recorded parcel review can identify their reader.
+  const inputKind = runInputKind(run.input);
   const browserEvidence =
-    run.purpose === "background" &&
-    run.input !== null &&
-    typeof run.input === "object" &&
-    "kind" in run.input &&
-    run.input.kind === "browser_evidence";
+    run.purpose === "background" && inputKind === "browser_evidence";
+  const captureResearch =
+    run.purpose === "product_enrichment" &&
+    inputKind === CAPTURE_PRODUCT_KIND &&
+    (header.status === "completed" || header.status === "failed");
   const modelFeature = browserEvidence
     ? "parcel-review"
     : "purchase_import_agent";
@@ -499,6 +516,7 @@ export async function loadRunDetail(
     agentModelUsage,
     [lastStep],
     commands,
+    [captureStop],
   ] = await Promise.all([
     readRunHealthRows(db, run.id, now),
     database
@@ -534,7 +552,30 @@ export async function loadRunDetail(
       .from(runStep)
       .where(eq(runStep.runId, run.id)),
     viewer ? readRunCommands(db, [run.id], viewer) : undefined,
+    captureResearch && viewer && !viewer.agentId && memberPartyId
+      ? database
+          .select({ code: browserAgentCommand.errorCode })
+          .from(browserAgentCommand)
+          .innerJoin(runTable, eq(runTable.id, browserAgentCommand.runId))
+          .where(
+            and(
+              eq(browserAgentCommand.runId, run.id),
+              eq(runTable.actorUserId, viewer.userId),
+              eq(runTable.ledgerPartyId, memberPartyId),
+              isNull(runTable.retiredAt),
+              notDeleted(runTable),
+              eq(browserAgentCommand.userId, viewer.userId),
+              eq(browserAgentCommand.ledgerPartyId, memberPartyId),
+            ),
+          )
+          .orderBy(
+            desc(browserAgentCommand.createdAt),
+            desc(browserAgentCommand.id),
+          )
+          .limit(1)
+      : [],
   ]);
+  const stopCode = captureStopCode.safeParse(captureStop?.code).data;
   const describedTargets = await describeRunTargets(
     db,
     { id: run.id, purpose: run.purpose, vendorRef: header.vendorId },
@@ -609,6 +650,7 @@ export async function loadRunDetail(
     updated: header.updated,
     skipped: header.skipped,
     failureCode: header.failureCode,
+    ...(stopCode && { captureStopCode: stopCode }),
     notes: header.notes,
     retirementReason: runRetirementReason
       .nullable()

@@ -14,11 +14,13 @@
  *   cross-host/root redirect, verified both before and after DOM reads and
  *   media staging.
  */
+import { openResearchHandoff } from "./research-handoff.ts";
 import {
   BROWSER_COMMAND_MAX_IMAGES,
   BROWSER_COMMAND_MAX_LINKS,
   BROWSER_COMMAND_MAX_TEXT_CHARS,
 } from "@cubby/schemas/values/browser-capture";
+import { productResearchRedirectOrigin } from "@cubby/schemas/product-capture-research";
 import type { BrowserAgentCommandClaimResponse } from "@cubby/schemas/browser-companion";
 import type {
   BrowserAgentCommandClaimOut,
@@ -56,7 +58,13 @@ import {
   type ClipIntent,
 } from "./api.ts";
 import { BROWSER_NAME, BROWSER_TARGET } from "./capture-origins.ts";
-import { bareHost, clipTab, readBundle, type ClipTargets } from "./clip.ts";
+import {
+  bareHost,
+  clipTab,
+  readBundle,
+  readBundleDocument,
+  type ClipTargets,
+} from "./clip.ts";
 import {
   compactPageBundle,
   type PageProbe,
@@ -619,7 +627,7 @@ async function closeUnvisited(tabId: number | undefined, ours: () => boolean) {
   if (tab?.active === false && ours()) await closeTab(tabId);
 }
 
-const pageChallenge: () => PageProbe = compactPageBundle;
+const pageChallenge: (expectedUrl?: string) => PageProbe = compactPageBundle;
 
 async function restoreIdleObservation(runner: RunnerTab) {
   const { tabId, observation, grantId, startedAt } = runner;
@@ -837,6 +845,7 @@ type GuardedTabOutcome =
   | TabRefusal<
       | "open_failed"
       | "timeout"
+      | "unreadable"
       | "tab_closed"
       | "denied"
       | "host_mismatch"
@@ -926,7 +935,11 @@ async function openGuardedBackgroundTab(options: {
         url: candidateUrl,
       }) as const;
     const human = humanUrl(candidateUrl);
-    if (human) return no("human", human);
+    if (
+      human &&
+      (!options.command?.productResearch || isHttpsUrl(candidateUrl))
+    )
+      return no("human", human);
     if (isDenied(candidateUrl, await readState())) return no("denied");
     const parsed = URL.canParse(candidateUrl) ? new URL(candidateUrl) : null;
     if (
@@ -937,6 +950,7 @@ async function openGuardedBackgroundTab(options: {
         ))
     )
       return no("host_mismatch");
+    if (human) return no("human", human);
     if (
       !options.allowRootRedirect &&
       !requestedIsRoot &&
@@ -1016,9 +1030,13 @@ async function openGuardedBackgroundTab(options: {
       ? previous.documentId
       : undefined;
   const settleStart = performance.now();
-  const probeCheck = (id: number) =>
+  const probeCheck = (id: number, expectedUrl?: string) =>
     chrome.scripting
-      .executeScript({ target: { tabId: id }, func: pageChallenge })
+      .executeScript({
+        target: { tabId: id },
+        func: pageChallenge,
+        ...(expectedUrl !== undefined && { args: [expectedUrl] }),
+      })
       .catch(() => []);
   const settle = async (
     id: number,
@@ -1052,7 +1070,17 @@ async function openGuardedBackgroundTab(options: {
     if (!settledCheck.ok) return settledCheck;
 
     // Pin the document that passed the challenge check, even on same-URL reloads.
-    const [probe] = options.exactUrl ? [] : await probeCheck(id);
+    const research = options.command?.productResearch;
+    const [probe] =
+      options.exactUrl && !research
+        ? []
+        : await probeCheck(id, research ? settled.url : undefined);
+    if (research && !probe?.result) {
+      const now = await chrome.tabs.get(id).catch(() => null);
+      if (again && now?.url && now.url !== settled.url)
+        return settle(id, now.url, false);
+      return { ok: false, tabId: id, kind: "unreadable" };
+    }
     // It went on to another page after its address was read.
     const here = probe?.result?.url ?? settled.url;
     if (here !== settled.url) {
@@ -1094,6 +1122,7 @@ async function openGuardedBackgroundTab(options: {
     !outcome.ok &&
     outcome.reason === "captcha" &&
     options.command &&
+    !options.command.productResearch &&
     !options.read.stopped &&
     performance.now() - settleStart < STORE_CHECK_MS
   ) {
@@ -1123,15 +1152,19 @@ async function readReadyBundle(
   documentId: string | undefined,
   requestedPage?: string,
   listingDomain?: string,
+  researchUrl?: string,
 ): Promise<PageBundle | null> {
-  const read = () =>
-    readBundle(
-      tabId,
-      "investigation",
-      documentId,
-      requestedPage,
-      listingDomain,
-    ).catch(() => null);
+  const read = async () =>
+    (
+      await readBundleDocument(tabId, {
+        mode: "investigation",
+        documentId,
+        requestedPage,
+        listingDomain,
+        bindAddress: researchUrl,
+        stopOnChallenge: researchUrl !== undefined,
+      }).catch(() => null)
+    )?.bundle ?? null;
   const deadline = performance.now() + remainingMs;
   let bundle = await read();
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -1181,6 +1214,7 @@ async function verifyPostReadDocument(options: {
   expectedHost: string;
   settledParsed: URL;
   snapshotUrl?: string;
+  approvedResearchUrl?: ((url: string) => boolean) | undefined;
 }): Promise<{ ok: true } | TabRefusal<"denied" | "navigated" | "human">> {
   const after = await chrome.tabs.get(options.tabId).catch(() => null);
   const postUrls = [after?.url, after?.pendingUrl, options.snapshotUrl].filter(
@@ -1188,12 +1222,19 @@ async function verifyPostReadDocument(options: {
   );
   for (const candidate of postUrls) {
     const postHuman = humanUrl(candidate);
-    if (postHuman)
+    if (postHuman && (!options.approvedResearchUrl || isHttpsUrl(candidate)))
       return { ok: false, kind: "human", reason: postHuman, url: candidate };
   }
   const postState = await readState();
-  if (postUrls.some((candidate) => isDenied(candidate, postState))) {
+  if (postUrls.some((candidate) => isDenied(candidate, postState)))
     return { ok: false, kind: "denied" };
+  if (options.approvedResearchUrl) {
+    const leftStore = postUrls.find(
+      (candidate) =>
+        URL.parse(candidate)?.origin !== options.settledParsed.origin,
+    );
+    if (leftStore && !options.approvedResearchUrl(leftStore))
+      return { ok: false, kind: "navigated", url: leftStore };
   }
   const settledQuery = meaningfulQueryKey(options.settledParsed);
   const sameDocument = (
@@ -1672,6 +1713,7 @@ function reportAgentFailure(
   errorCode: AgentErrorCode,
   errorMessage: string,
   url?: string,
+  redirectOrigin?: string,
 ) {
   const observedUrl = url ? (bareUrl(url) ?? undefined) : undefined;
   return reportAgentCommandResult(
@@ -1683,6 +1725,7 @@ function reportAgentFailure(
       errorCode,
       errorMessage,
       ...(observedUrl && { observedUrl }),
+      ...(redirectOrigin && { redirectOrigin }),
     },
     grantId,
   );
@@ -1873,6 +1916,44 @@ async function prepareHiddenPage(
   return panels;
 }
 
+function observationReadiness(bundle: PageBundle) {
+  const { readiness } = bundle;
+  if (!readiness || readiness.ready) return {};
+  return {
+    incomplete: {
+      reason: readiness.reason,
+      textChars: readiness.primaryChars,
+      linkCount: readiness.linkCount,
+      retryable: true,
+    },
+  };
+}
+
+async function researchReadFailure(
+  tabId: number,
+  url: string,
+  documentId?: string,
+) {
+  const [probe] = await chrome.scripting
+    .executeScript({
+      target: { tabId, ...(documentId && { documentIds: [documentId] }) },
+      func: pageChallenge,
+      args: [url],
+    })
+    .catch(() => []);
+  if (probe?.result?.url !== url) return "unreadable";
+  return probe.result.reason ?? "unreadable";
+}
+
+function observationFailure(
+  refusal: TabRefusal<"denied" | "navigated" | "human">,
+  identifyHuman = true,
+) {
+  return refusal.kind === "human" && identifyHuman
+    ? (refusal.reason ?? "login_required")
+    : refusal.kind;
+}
+
 async function observeAgentPage(
   connection: Connection,
   command: ClaimedAgentCommand,
@@ -1889,7 +1970,10 @@ async function observeAgentPage(
     const why = read.stopped ? "stopped" : kind;
     const [errorCode, errorMessage] =
       typeof why === "string" ? pageFailures[why] : why;
-    if (errorCode === "captcha" || errorCode === "login_required") {
+    if (
+      !command.productResearch &&
+      (errorCode === "captcha" || errorCode === "login_required")
+    ) {
       const tabId = await signInTab(command.url, url, initiatingGrantId);
       const { runShortcode: run, url: page } = command;
       if (tabId)
@@ -1898,7 +1982,6 @@ async function observeAgentPage(
           grantId: initiatingGrantId,
           url: page,
           tabId,
-          ...(command.productResearch && { productResearch: true as const }),
           ...(errorCode === "captcha" && { only: "tab" }),
           ...(kind === "root_redirect" && { only: "orders" }),
         });
@@ -1909,7 +1992,13 @@ async function observeAgentPage(
       initiatingGrantId,
       errorCode,
       errorMessage,
-      url,
+      command.productResearch ? undefined : url,
+      command.productResearch &&
+        errorCode === "host_changed" &&
+        isHttpsUrl(url) &&
+        new URL(url).origin !== new URL(command.url).origin
+        ? productResearchRedirectOrigin.safeParse(new URL(url).origin).data
+        : undefined,
     );
   };
   const stillBound = (url: string) =>
@@ -1966,25 +2055,26 @@ async function observeAgentPage(
       documentId,
       command.url,
       command.listingDomain,
+      command.productResearch ? guarded.settledParsed.href : undefined,
     );
     const readMs = Math.round(performance.now() - readStart);
     if (agentTab !== guarded.tabId) return await fail("tab_closed");
-    if (!bundle) return await fail("unreadable");
-
     const { tabId, expectedHost, settledParsed } = guarded;
-    const snapshotUrl = bundle.pageUrl;
+    if (!bundle && !command.productResearch) return await fail("unreadable");
     const stillThere = () =>
       verifyPostReadDocument({
         tabId,
         expectedHost,
         settledParsed,
-        snapshotUrl,
+        ...(bundle && { snapshotUrl: bundle.pageUrl }),
+        approvedResearchUrl: productResearchAddressCheck(command),
       });
     const post = await stillThere();
-    if (!post.ok)
-      return await (post.kind === "human"
-        ? fail(post.reason ?? "login_required", post.url)
-        : fail(post.kind));
+    if (!post.ok) return await fail(observationFailure(post), post.url);
+    if (!bundle)
+      return await fail(
+        await researchReadFailure(tabId, settledParsed.href, documentId),
+      );
     if (bundle.challenge)
       return await fail(
         bundle.challengeReason ?? "login_required",
@@ -2019,7 +2109,11 @@ async function observeAgentPage(
 
     if (!(await stillBound(bundle.pageUrl))) return false;
     const postStage = await stillThere();
-    if (!postStage.ok) return await fail(postStage.kind);
+    if (!postStage.ok)
+      return await fail(
+        observationFailure(postStage, Boolean(command.productResearch)),
+        postStage.url,
+      );
 
     const images = buildObservedImages(bundle, rawImages, stagedKeys);
 
@@ -2032,16 +2126,6 @@ async function observeAgentPage(
       rawImages,
       command.listingDomain,
     );
-    const incomplete =
-      bundle.readiness && !bundle.readiness.ready
-        ? {
-            reason: bundle.readiness.reason,
-            textChars: bundle.readiness.primaryChars,
-            linkCount: bundle.readiness.linkCount,
-            retryable: true,
-          }
-        : undefined;
-
     await read.end();
     if (!(await stillOwnDocument(guarded.tabId, observed?.documentId)))
       return await fail("tab_closed");
@@ -2060,7 +2144,7 @@ async function observeAgentPage(
           title: (bundle.title || guarded.settledTab.title || "").slice(0, 400),
           ...page,
           images,
-          ...(incomplete ? { incomplete } : {}),
+          ...observationReadiness(bundle),
           ...(panels?.opened.length && { opened: panels.opened }),
           challenge: { detected: false },
           observedAt: new Date().toISOString(),
@@ -2116,6 +2200,7 @@ function productResearchAddressCheck(command: ClaimedAgentCommand) {
       allowed.some(
         (address) =>
           samePage(page.href, address) &&
+          page.hash === address.hash &&
           meaningfulQueryKey(page) === meaningfulQueryKey(address),
       )
     );
@@ -2415,6 +2500,7 @@ async function executeEvidenceClaim(
       if (!guarded.ok) {
         const reasons = {
           open_failed: null,
+          unreadable: null,
           human: "challenge",
           timeout: "timeout",
           tab_closed: "timeout",
@@ -2646,6 +2732,28 @@ export function shouldPollCommandsOnTasksAlarm(input: {
   return nowMs - input.lastCommandPollAt >= intervalMs;
 }
 
+function claimAgentCommand(
+  connection: Connection,
+  grantId: string,
+  evidence: ReturnType<typeof evidencePoll>["body"] | undefined,
+  researchCursor: unknown,
+) {
+  return cubby<BrowserAgentCommandClaimResponse>(connection, "commands/next", {
+    method: "POST",
+    // Without skipImages Cubby hands out only what a member asked for.
+    body: {
+      ...evidence,
+      skipImages: true,
+      ...(supportsBrowserEvidence && { productResearch: true }),
+      ...(BROWSER_TARGET === "chrome" && { researchHandoff: true }),
+      ...(typeof researchCursor === "string" && {
+        productResearchCursor: researchCursor,
+      }),
+    },
+    expectedGrantId: grantId,
+  }).catch(() => null);
+}
+
 /**
  * Poll and run pending Pi commands under the interactive lock. Evidence
  * uses its own slots, so independent observations can continue while Pi
@@ -2730,24 +2838,18 @@ export async function runAgentCommands(
         if (slot !== undefined) busyEvidenceSlots.add(slot);
         let done: ReturnType<typeof dispatchEvidence> | undefined;
         try {
-          const res = await cubby<BrowserAgentCommandClaimResponse>(
+          const res = await claimAgentCommand(
             connection,
-            "commands/next",
-            {
-              method: "POST",
-              // Without skipImages Cubby hands out only what a member asked for.
-              body: {
-                ...(slot !== undefined && body),
-                skipImages: true,
-                ...(supportsBrowserEvidence && { productResearch: true }),
-                ...(typeof researchCursor === "string" && {
-                  productResearchCursor: researchCursor,
-                }),
-              },
-              expectedGrantId: grantId,
-            },
-          ).catch(() => null);
+            grantId,
+            slot === undefined ? undefined : body,
+            researchCursor,
+          );
           if (!res?.ok) return;
+          await openResearchHandoff(
+            connection,
+            grantId,
+            res.body.researchHandoff,
+          );
           if (res.body.productResearchCursor !== undefined)
             await chrome.storage.local.set({
               [researchCursorKey]: res.body.productResearchCursor,
@@ -2758,6 +2860,7 @@ export async function runAgentCommands(
             discoveryDue &&
             !selectedEvidence &&
             !pendingOnly &&
+            !res.body.researchHandoff &&
             !res.body.command
           ) {
             await chrome.storage.local.set({

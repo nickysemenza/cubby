@@ -128,7 +128,7 @@ struct NativeWorkspaceSessionTests {
         let callsBefore = harness.bootstraps
         harness.context.bootstrap = { _, credentials, _, _ in
             harness.bootstraps += 1
-            guard case .bearer = await credentials.requestState().credential else {
+            guard case .bearer = await credentials.current() else {
                 throw URLError(.userAuthenticationRequired)
             }
             Issue.record("Expected invalidated credentials after sign-out")

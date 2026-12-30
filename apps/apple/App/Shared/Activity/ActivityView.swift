@@ -44,6 +44,12 @@ struct ActivityView: View {
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("activity.householdWork")
                     .accessibilityHint("Opens the household work queue")
+                    activityDestination(.workResearch()) {
+                        Label("Research", icon: .search)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("activity.research")
                 }
                 if let needsYou,
                     needsYou.showsAlertsOrStatus || needsYou.hasMissingFacts || needsYou.domain != nil
@@ -301,7 +307,9 @@ struct ActivityView: View {
     ) -> some View {
         #if os(macOS)
             Button {
-                if case .entityDetail(.run, let id) = route {
+                if case .workResearch(let entity) = route {
+                    appModel.navigator.openResearch(entity: entity)
+                } else if case .entityDetail(.run, let id) = route {
                     appModel.navigator.selectedActivity = .serverRun(id)
                     appModel.navigator.paths[.activity] = []
                 } else {

@@ -33,6 +33,8 @@ export interface WorkScope {
   };
   readonly memberPartyId?: string | null;
   readonly memberOnly?: boolean;
+  /** The wide Research list starts from published gaps, then rechecks live gates. */
+  readonly researchPublishedOnly?: boolean;
   readonly visiblePurchase?: PurchaseVisibility;
   readonly view?: WorkQueueInput["view"];
   /** The record a detail strip reads; a source with another entity skips. */

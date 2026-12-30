@@ -226,6 +226,7 @@ test("picks up commands immediately on ring without open tabs, even during quiet
     expect(ringPolls).toHaveLength(1);
     expect(ringPolls[0]?.body).toEqual({
       skipImages: true,
+      researchHandoff: true,
       productResearch: true,
     });
     expect(evidenceCalls).toBe(0);
@@ -300,7 +301,11 @@ test("sends 22s plain ping/pong, reconnects immediately on 1008 with since revis
     const polls = mock.callsTo("commands/next").slice(pollsBefore);
     expect(polls.length).toBeGreaterThanOrEqual(2);
     for (const poll of polls)
-      expect(poll.body).toEqual({ skipImages: true, productResearch: true });
+      expect(poll.body).toEqual({
+        skipImages: true,
+        productResearch: true,
+        researchHandoff: true,
+      });
 
     // Abrupt non-1008 drop uses bounded backoff instead of immediate reconnect
     // and keeps the latest revision on the same live connection.

@@ -5,11 +5,17 @@ import {
 } from "@cubby/schemas/identifiers";
 import { needsYouQuestionWireSchema } from "@cubby/schemas/needs-you";
 import {
+  productResearchActionInput,
+  productResearchActionOut,
+} from "@cubby/schemas/product-capture-research";
+import {
   workCauseQueueInput,
   workCauseQueueOutput,
   workQueueRecordInput,
   workRecordChecksInput,
   workRecordChecksOutput,
+  workResearchInput,
+  workResearchOutput,
 } from "@cubby/schemas/work-queue";
 import {
   workDiagnostics,
@@ -52,6 +58,21 @@ export const standingRule = standingRuleRef.extend({
 export const workQueueContract = defineContract(
   "workQueue",
   {
+    research: query({
+      native: { method: "research" },
+      description:
+        "Read the member's open Research records and resolved Research history.",
+      input: workResearchInput,
+      output: workResearchOutput,
+      cache: { tags: WORK_QUEUE_TAGS, profile: "live-status" },
+    }),
+    researchAction: mutation({
+      native: { method: "researchAction" },
+      note: "Direct member action on a visible Research attempt",
+      input: productResearchActionInput,
+      output: productResearchActionOut,
+      invalidates: ["runOnly"],
+    }),
     causes: query({
       exposure: "capability",
       description:

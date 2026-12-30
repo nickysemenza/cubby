@@ -1,6 +1,65 @@
 import { z } from "zod";
 
+import { runShortcode } from "./identifier-fields";
+import { normalizeBrowserDomain } from "./values/browser-domains";
+
 export const CAPTURE_PRODUCT_KIND = "product_capture_research";
+
+export const captureStopCode = z.enum([
+  "denied_domain",
+  "origin_not_approved",
+  "host_changed",
+]);
+
+export const captureStopExplanation = {
+  denied_domain: "Chrome blocked a restricted page.",
+  origin_not_approved:
+    "Chrome does not have permission to read the store site.",
+  host_changed: "The store redirected Chrome to another site.",
+} satisfies Record<z.output<typeof captureStopCode>, string>;
+
+const httpsUrl = z.url({ protocol: /^https$/u }).max(2_048);
+export const productResearchRedirectOrigin = httpsUrl.refine((value) => {
+  const url = URL.parse(value);
+  return (
+    !!url &&
+    value === url.origin &&
+    !url.port &&
+    !url.hostname.endsWith(".") &&
+    !!normalizeBrowserDomain(url.hostname)
+  );
+});
+
+export const productResearchActionInput = z.strictObject({
+  runId: runShortcode,
+  action: z.enum(["open_store", "approve_site", "retry"]),
+  deviceId: z.uuid().optional(),
+});
+export type ProductResearchActionInput = z.infer<
+  typeof productResearchActionInput
+>;
+export const productResearchActionOut = z.strictObject({
+  accepted: z.boolean(),
+});
+
+export const productResearchHandoff = z.strictObject({
+  id: z.uuid(),
+  openUrl: httpsUrl,
+  allowedProofUrls: z.array(httpsUrl).min(1).max(6),
+});
+export type ProductResearchHandoff = z.infer<typeof productResearchHandoff>;
+export const productResearchHandoffResumeInput = z.strictObject({
+  url: httpsUrl,
+});
+export const productResearchOriginApproval = z
+  .strictObject({
+    from: productResearchRedirectOrigin,
+    to: productResearchRedirectOrigin,
+  })
+  .refine(({ from, to }) => from !== to);
+export type ProductResearchOriginApproval = z.infer<
+  typeof productResearchOriginApproval
+>;
 
 const visit = z.strictObject({
   id: z.uuid(),
@@ -62,6 +121,15 @@ export const productCaptureInput = z.strictObject({
   restoredBy: z.uuid().optional(),
   resumeRequestedAt: z.iso.datetime().optional(),
   resumeDismissed: z.literal(true).optional(),
+  redirectOrigin: productResearchRedirectOrigin.optional(),
+  approvedOrigins: z.array(productResearchOriginApproval).max(8).optional(),
+  handoff: productResearchHandoff
+    .extend({
+      expiresAt: z.iso.datetime(),
+      claimedAt: z.iso.datetime().optional(),
+      approvedOrigin: productResearchRedirectOrigin.optional(),
+    })
+    .optional(),
   recoveryOf: z.uuid().optional(),
   retryOf: z.uuid().optional(),
   result: productCaptureResult.optional(),

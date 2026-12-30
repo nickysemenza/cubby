@@ -86,6 +86,8 @@ struct AppRouteDestinationView: View {
     @ViewBuilder private var native: some View {
         switch route {
         case .activityList: ActivityView()
+        case .workResearch(let entity):
+            WorkResearchView(initialEntity: entity).id(entity).id(model.sessionGeneration)
         case .auditHistory: AuditHistoryView()
         case .spendingBreakdown: SpendingBreakdownView()
         case .healthArchive: HealthArchiveView()

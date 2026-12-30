@@ -1,4 +1,8 @@
 import { runEntityId } from "@cubby/schemas/identifiers";
+import {
+  CAPTURE_PRODUCT_KIND,
+  productCaptureInput,
+} from "@cubby/schemas/product-capture-research";
 import { testUserId } from "@cubby/schemas/testing";
 import {
   generateShortcode,
@@ -19,6 +23,7 @@ import { readRecordWorkQueue } from "~/domains/work/server/service/work-queue-re
 import { MCP_RESOURCE } from "~/lib/auth-constants";
 import { insertFieldsFixture as insertWithShortcode } from "~/server/ai/fields/fields.fixtures";
 import { user } from "~/server/db/auth.schema";
+import { browserAgentCommand } from "~/server/db/browser-companion-schema";
 import { getDb } from "~/server/db/helpers/core";
 import {
   oauthClient,
@@ -34,7 +39,113 @@ import {
   ensurePurchaseAgentOAuthClient,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
 } from "./agent-auth";
+import { loadRunDetail } from "./run-detail";
 import { workRunReviewOwners, workRunReviewRead } from "./work-owners";
+
+describe("retained Capture research stops", () => {
+  const ctx = withTestDb();
+
+  it("reads only the owning member’s latest saved stop code", async () => {
+    const db = getDb(ctx.db);
+    const member = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic Capture member",
+      kind: "member",
+      userId: ctx.actor.userId,
+    });
+    const otherParty = await insertWithShortcode(ctx.db, "ledgerParty", {
+      name: "Synthetic other party",
+      kind: "guest",
+    });
+    const run = await insertWithShortcode(ctx.db, "run", {
+      actorUserId: ctx.actor.userId,
+      ledgerPartyId: member.id,
+      actorName: "Synthetic Capture member",
+      actorEmail: "",
+      actorLedgerPartyShortcode: member.shortcode,
+      actorLedgerPartyName: member.name,
+      actorLedgerPartyKind: "person",
+      purpose: "product_enrichment",
+      trigger: "scheduled",
+      coordinatorModel: "synthetic-model",
+      status: "completed",
+      endedAt: new Date(),
+      input: productCaptureInput.parse({
+        kind: CAPTURE_PRODUCT_KIND,
+        productId: crypto.randomUUID(),
+        revision: "1".repeat(64),
+        publicRunId: null,
+        targetGrantId: crypto.randomUUID(),
+        accountId: crypto.randomUUID(),
+        vendorId: crypto.randomUUID(),
+        binding: {
+          expenseId: crypto.randomUUID(),
+          purchaseId: crypto.randomUUID(),
+          observationId: crypto.randomUUID(),
+          lineKey: "synthetic-line",
+        },
+        evidenceKey: "2".repeat(64),
+        orderNumber: "SYNTHETIC-1",
+        historyUrl: null,
+        directUrl: "https://store.example/orders/1",
+        visit: {
+          id: crypto.randomUUID(),
+          kind: "listing",
+          url: "https://store.example/items/part",
+        },
+        visitedHistory: [],
+        result: "unresolved",
+      }),
+    });
+    const command = {
+      runId: run.id,
+      ledgerPartyId: member.id,
+      userId: ctx.actor.userId,
+      generation: "synthetic-capture",
+      kind: "read",
+      url: "https://store.example/items/part",
+      expectedHost: "store.example",
+      expiresAt: new Date(),
+      completedAt: new Date(),
+    } as const;
+    await db.insert(browserAgentCommand).values({
+      ...command,
+      piTaskId: "historical-denial",
+      createdAt: new Date("2026-12-10T00:00:00Z"),
+      status: "failed",
+      errorCode: "denied_domain",
+      errorMessage: "Synthetic private browser detail",
+    });
+    const read = (party: typeof member.id, actor = ctx.actor) =>
+      loadRunDetail(ctx.db, run.shortcode, undefined, undefined, actor, party);
+
+    const detail = await read(member.id);
+    expect(detail.captureStopCode).toBe("denied_domain");
+    expect(JSON.stringify(detail)).not.toContain(
+      "Synthetic private browser detail",
+    );
+    expect((await read(otherParty.id)).captureStopCode).toBeUndefined();
+    expect(
+      (
+        await read(member.id, {
+          ...ctx.actor,
+          userId: testUserId("capture-other-viewer"),
+        })
+      ).captureStopCode,
+    ).toBeUndefined();
+    expect(
+      (await read(member.id, { ...ctx.actor, agentId: "synthetic-agent" }))
+        .captureStopCode,
+    ).toBeUndefined();
+
+    await db.insert(browserAgentCommand).values({
+      ...command,
+      piTaskId: "later-success",
+      createdAt: new Date("2026-12-11T00:00:00Z"),
+      status: "completed",
+    });
+    expect((await read(member.id)).captureStopCode).toBeUndefined();
+  });
+});
 
 const collisionGenerator = (
   first: string,

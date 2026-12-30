@@ -48,7 +48,7 @@ struct RootSplitView: View {
             Group {
                 if isBrowser {
                     browserList
-                } else if model.navigator.section == .activity {
+                } else if model.navigator.section == .activity && !isResearch {
                     SectionView(section: .activity)
                 } else if model.navigator.section == .calendar {
                     // No stack: the day card floats over the grid with a stack of its own.
@@ -162,7 +162,11 @@ struct RootSplitView: View {
         }
     }
 
-    private var usesContentColumn: Bool { isBrowser || model.navigator.section == .activity }
+    private var isResearch: Bool { model.navigator.macDestination == .workResearch }
+
+    private var usesContentColumn: Bool {
+        isBrowser || (model.navigator.section == .activity && !isResearch)
+    }
 
     private var sidebar: some View {
         List(
@@ -185,6 +189,12 @@ struct RootSplitView: View {
                     }
                     .contentShape(Rectangle())
                     .tag(SidebarDestination.section(root.section))
+                    if root == .work {
+                        Label("Research", icon: .search)
+                            .padding(.leading, CubbyTokens.Space.lg)
+                            .tag(SidebarDestination.workResearch)
+                            .accessibilityIdentifier("sidebar.research")
+                    }
                     ForEach(model.navigator.sidebarLinks(in: root)) { sidebarLink($0) }
                 }
             }

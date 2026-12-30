@@ -218,9 +218,32 @@ flowchart TD
 ```
 
 Use [open work](#open-work) and [session authority](#session-authority).
-Optional Product and Vendor catalog research lives on the owning records and
-in each entity's `research-queue` saved view (`entity_read.list`). Member research sessions work the records the member
-selects. Background Work tracks operational work and its dependencies.
+Open **Work → Research** to see missing facts across the records you can
+access. Each row represents one record. Expand it to see the other gaps,
+attempts and supporting evidence. **History** links resolved attempts to
+their Runs. The `research-queue` saved views on individual lists remain
+available through `entity_read.list`.
+
+The quality score measures the whole record. A receipt can balance while a
+product on it still lacks a model number. A Run can finish without solving
+its target. Check the reason and next step before retrying. Automatic
+eligibility tells you whether Cubby has a way to investigate the gap.
+It makes no promise about a start time.
+
+For a store sign-in, check the account and device before opening Chrome.
+Choose your login in 1Password or your preferred password manager and
+complete any store checks in Chrome. Returning to the expected store
+page starts a fresh check of the account and order. If the store sends
+you somewhere else, use **Check access again** in Research.
+
+When a store redirects to a new site, check the displayed host before
+approving it. Cubby still needs to associate the site with the store.
+If an earlier attempt only recorded `denied_domain`, the reason for the
+redirect may be unknown. That code alone cannot establish that a sign-in
+expired.
+
+Member research sessions work the records the member selects. Background
+Work tracks operational work and its dependencies.
 
 Email relevance is classified by Mail import. Retained originals awaiting a
 classifier answer appear in Waiting. A Member session can retrieve and

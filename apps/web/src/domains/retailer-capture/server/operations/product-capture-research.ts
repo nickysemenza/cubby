@@ -18,6 +18,8 @@ import {
 } from "@cubby/schemas/identifiers";
 import {
   CAPTURE_PRODUCT_KIND,
+  captureStopCode,
+  captureStopExplanation,
   productCaptureInput,
   type CaptureProductVisit,
   type ProductCaptureInput,
@@ -88,6 +90,7 @@ import {
 import { unattendedEnabled } from "../repo/itemization-switch";
 import {
   CAPTURE_PRODUCT_EVIDENCE,
+  approvedCaptureAddress,
   captureOrderTitles,
   captureStoreAllows,
   currentPublicCapturePrior,
@@ -96,6 +99,7 @@ import {
   pendingProductCaptureResumes,
   productCaptureBusy,
   productCaptureKey,
+  productCaptureOriginApprovals,
   productCapturePlans,
   productCaptureAlreadySettled,
   productOrderAccountProof,
@@ -246,10 +250,32 @@ async function* captureAdmissionPlans(
   grant: ActiveGrant,
   now: Date,
   scan?: AdmissionScan,
+  resumeOnly?: true | string,
 ) {
+  if (typeof resumeOnly === "string") {
+    const resume = await findProductCaptureResume(db, grant, now, resumeOnly);
+    if (resume) yield* productCapturePlans(db, grant, resume);
+    return;
+  }
   for await (const resume of pendingProductCaptureResumes(db, grant, now))
     yield* productCapturePlans(db, grant, resume);
-  yield* productCapturePlans(db, grant, undefined, scan);
+  if (!resumeOnly) yield* productCapturePlans(db, grant, undefined, scan);
+}
+
+export function admitProductCaptureResume(
+  db: Database,
+  grant: ActiveGrant,
+  now = new Date(),
+  source?: string,
+) {
+  return admitProductCaptureResearch(
+    db,
+    grant,
+    now,
+    undefined,
+    undefined,
+    source ?? true,
+  );
 }
 
 /** Continue due work or read an accepted order in the member's idle browser.
@@ -260,6 +286,7 @@ export async function admitProductCaptureResearch(
   now = new Date(),
   scan?: AdmissionScan,
   admitPurchaseGap?: () => Promise<RunShortcode | null>,
+  resumeOnly?: true | string,
 ) {
   if (
     !grant.unattended ||
@@ -269,7 +296,13 @@ export async function admitProductCaptureResearch(
   if (!(await unattendedEnabled(db, grant.member.ledgerPartyId))) return null;
   await retireExpiredResearch(db, grant, now);
   if (await productCaptureBusy(db, grant.member)) return null;
-  for await (const plan of captureAdmissionPlans(db, grant, now, scan)) {
+  for await (const plan of captureAdmissionPlans(
+    db,
+    grant,
+    now,
+    scan,
+    resumeOnly,
+  )) {
     if (plan.tryPurchaseGapFirst && admitPurchaseGap) {
       // Purchase and hosted Product admission take their own write lock.
       const admitted = await admitPurchaseGap();
@@ -354,10 +387,34 @@ export async function admitProductCaptureResearch(
         )
           return null;
         const usingKnownOrder = !!again.historyUrl && !!again.knownOrder;
+        const approvedOrigins = await productCaptureOriginApprovals(
+          current,
+          grant.member,
+          again.account,
+        );
+        const historyUrl =
+          again.historyUrl &&
+          approvedCaptureAddress(again.historyUrl, approvedOrigins);
+        const directUrl =
+          again.directUrl &&
+          approvedCaptureAddress(again.directUrl, approvedOrigins);
+        const knownOrder = again.knownOrder && {
+          ...again.knownOrder,
+          url: approvedCaptureAddress(again.knownOrder.url, approvedOrigins),
+        };
         const address = usingKnownOrder
-          ? again.knownOrder?.url
-          : (again.directUrl ?? again.historyUrl);
-        if (!address) return null;
+          ? knownOrder?.url
+          : (directUrl ?? historyUrl);
+        if (
+          !address ||
+          !(await captureStoreAllows(
+            current,
+            grant.member,
+            again.account,
+            address,
+          ))
+        )
+          return null;
         const visit = captureVisit(
           usingKnownOrder
             ? "login_proof"
@@ -375,18 +432,17 @@ export async function admitProductCaptureResearch(
           accountId: again.account.vendorAccountId,
           vendorId: again.account.vendorId,
           orderNumber: again.orderNumber,
-          directUrl: again.directUrl,
-          historyUrl: again.historyUrl,
-          knownOrder: again.knownOrder,
+          directUrl,
+          historyUrl,
+          knownOrder,
+          approvedOrigins: approvedOrigins.length ? approvedOrigins : undefined,
           restoredBy: again.restoredBy,
           recoveryOf: again.recoveryOf,
           retryOf: again.retryOf,
           binding,
           evidenceKey: again.evidenceKey,
           visitedHistory:
-            visit.kind === "history" && again.historyUrl
-              ? [again.historyUrl]
-              : [],
+            visit.kind === "history" && historyUrl ? [historyUrl] : [],
           visit,
         });
         const generation = crypto.randomUUID();
@@ -569,6 +625,8 @@ function browserStopped(errorCode: string): CaptureResolution {
     );
   if (errorCode === "timeout")
     return stop("timeout", "The store page did not return in time.", errorCode);
+  const code = captureStopCode.safeParse(errorCode).data;
+  if (code) return stop("unresolved", captureStopExplanation[code], code);
   return stop(
     "unresolved",
     "Chrome could not verify this store page.",
@@ -1027,6 +1085,12 @@ function applyCaptureReport(
           },
         });
       } else next = resolution;
+      if ("visit" in next) {
+        next.visit.url = approvedCaptureAddress(
+          next.visit.url,
+          scope.approvedOrigins ?? [],
+        );
+      }
       if (
         "visit" in next &&
         !(await captureStoreAllows(
@@ -1058,6 +1122,16 @@ function applyCaptureReport(
           {
             ...scope,
             loginProvedBy: next.loginProvedBy ?? scope.loginProvedBy,
+            ...(report.outcome === "failed" &&
+              next.errorCode === "host_changed" &&
+              report.redirectOrigin &&
+              new URL(command.url).origin !== report.redirectOrigin &&
+              (await captureStoreAllows(
+                current,
+                grant.member,
+                source.account,
+                new URL(report.redirectOrigin).href,
+              )) && { redirectOrigin: report.redirectOrigin }),
           },
           next.stop,
           now,
@@ -1353,7 +1427,7 @@ export async function readProductCaptureStatus(
             db,
             grant.member,
             scope.vendorId,
-            undefined,
+            scope.accountId,
             true,
           )
         )?.id
@@ -1410,6 +1484,9 @@ export async function respondProductCaptureIntervention(
         !scope ||
         row.status !== "completed" ||
         !productCaptureCanResume(scope, grant) ||
+        (input.action === "continue" &&
+          scope.handoff &&
+          Date.parse(scope.handoff.expiresAt) > now.getTime()) ||
         scope.visit.id !== input.interventionId ||
         scope.visit.id !== input.taskId ||
         !(await unattendedEnabled(current, grant.member.ledgerPartyId)) ||
@@ -1419,7 +1496,7 @@ export async function respondProductCaptureIntervention(
               current,
               grant.member,
               scope.vendorId,
-              undefined,
+              scope.accountId,
               true,
             )
           )?.id

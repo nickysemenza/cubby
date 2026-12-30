@@ -1840,8 +1840,8 @@ test("interactive command wake leaves due parcel discovery to the alarm", async 
         .slice(before, before + 2)
         .map((call) => call.body),
     ).toEqual([
-      { skipImages: true, productResearch: true },
-      { skipImages: true, productResearch: true },
+      { skipImages: true, productResearch: true, researchHandoff: true },
+      { skipImages: true, productResearch: true, researchHandoff: true },
     ]);
     await harness.worker.evaluate(
       (grantId) =>

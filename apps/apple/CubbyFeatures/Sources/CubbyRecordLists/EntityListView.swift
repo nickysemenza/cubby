@@ -560,7 +560,7 @@ package struct EntityListView: View {
 
     private var hasControls: Bool {
         model != nil || !descriptor.filters.isEmpty
-            || descriptor.primarySearch != nil || !descriptor.presentation.savedViews.isEmpty
+            || descriptor.primarySearch != nil || hasSavedViews
             || !descriptor.sortFields.isEmpty || supportsSelection
     }
 
@@ -575,7 +575,7 @@ package struct EntityListView: View {
             }
             .accessibilityIdentifier("browse.\(key.rawValue).select")
         }
-        if let model, !descriptor.presentation.savedViews.isEmpty {
+        if let model, hasSavedViews {
             savedViewsMenu(model)
         }
         if descriptor.primarySearch != nil {
@@ -634,7 +634,7 @@ package struct EntityListView: View {
                 if !descriptor.grouping.isEmpty {
                     groupByMenu(model)
                 }
-                if !descriptor.presentation.savedViews.isEmpty {
+                if hasSavedViews {
                     savedViewsMenu(model)
                 }
                 filterMenuItem
@@ -988,8 +988,18 @@ package struct EntityListView: View {
         }
     }
 
+    private var offersResearch: Bool { descriptor.fields.contains { $0.listRenderer == .dataQuality } }
+
+    private var hasSavedViews: Bool { offersResearch || !descriptor.presentation.savedViews.isEmpty }
+
     private func savedViewsMenu(_ model: GenericEntityListModel) -> some View {
         Menu("Saved views", systemImage: CubbyIcon.filter.systemName) {
+            if offersResearch {
+                Button("Research \(descriptor.plural)", systemImage: CubbyIcon.search.systemName) {
+                    appModel.navigator.openResearch(entity: key)
+                }
+                .accessibilityIdentifier("browse.\(key.rawValue).saved-view.research")
+            }
             ForEach(descriptor.presentation.savedViews) { savedView in
                 Button {
                     #if os(iOS)

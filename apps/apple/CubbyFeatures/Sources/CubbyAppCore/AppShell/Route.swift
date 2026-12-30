@@ -4,6 +4,7 @@ import SwiftUI
 /// The typed navigation spine shared by the iOS tab stacks and the macOS split view.
 package enum Route: Hashable, Codable {
     case activityList
+    case workResearch(entity: EntityKey? = nil)
     case auditHistory
     case spendingBreakdown
     case healthArchive
