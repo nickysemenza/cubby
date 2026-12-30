@@ -10,7 +10,7 @@ import { handlers as appleAssociation } from "~/server/http/routes/well-known/ap
 import { handlers as oauthResource } from "~/server/http/routes/well-known/oauth-protected-resource";
 import { DatabaseFreshnessFake } from "~/server/testing/database-freshness";
 
-import { dispatchPublicDiscovery, handleHttpRequest } from "./http";
+import { dispatchDirectRoute, handleHttpRequest } from "./http";
 import { FORWARD_ID_HEADER, forwardToPlaced } from "./placed";
 import { handleQueueInvocation } from "./queue";
 import { handleScheduledInvocation } from "./scheduled";
@@ -51,7 +51,7 @@ const version = {
 };
 const context = { waitUntil: (_task: Promise<unknown>) => {} };
 
-describe("Worker public discovery", () => {
+describe("Worker direct routes", () => {
   it.each([
     ["/.well-known/apple-app-site-association", appleAssociation.GET],
     ["/.well-known/oauth-protected-resource", oauthResource.GET],
@@ -94,13 +94,18 @@ describe("Worker public discovery", () => {
     ["GET", "/.well-known/oauth-protected-resource/"],
     ["GET", "/.well-known/oauth-protected-resource/api/mcp"],
     ["GET", "/.well-known/oauth-protected-resource", "cubby-apple/0.0.1"],
+    ["DELETE", "/api/mcp"],
+    ["HEAD", "/api/mcp"],
+    ["OPTIONS", "/api/mcp"],
+    ["POST", "/api/mcp/"],
+    ["POST", "/api/mcp", "cubby-apple/0.0.1"],
   ])("leaves %s %s to the router", (method, path, userAgent?: string) => {
     const url = new URL(path, "https://fixture.example");
     const request = new Request(url, {
       method,
       headers: userAgent ? { "user-agent": userAgent } : undefined,
     });
-    expect(dispatchPublicDiscovery(request, url)).toBeUndefined();
+    expect(dispatchDirectRoute(request, url)).toBeUndefined();
   });
 });
 

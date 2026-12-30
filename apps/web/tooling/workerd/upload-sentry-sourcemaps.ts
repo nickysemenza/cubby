@@ -18,6 +18,8 @@ const SENTRY_REPO = "nickysemenza/cubby";
 const webRoot = path.resolve(import.meta.dirname, "../..");
 const repoRoot = path.resolve(webRoot, "../..");
 const clientMapsDir = path.join(webRoot, ".cloudflare/sourcemaps/client");
+/** Server modules as injected; the deployed ones carry no snippet. */
+const serverOriginalsDir = path.join(webRoot, ".cloudflare/sourcemaps/server");
 
 function runSentry(sentryBin: string, args: string[]) {
   execFileSync(process.execPath, [sentryBin, ...args], {
@@ -31,11 +33,16 @@ function runSentry(sentryBin: string, args: string[]) {
   });
 }
 
-function stageClientUploadDir(
-  stageDir: string,
-  assetsDir: string,
+/** Upload scripts and maps that live apart as one directory. */
+function uploadSourcemaps(
+  sentryBin: string,
+  release: string,
+  scriptsDir: string,
   mapsDir: string,
 ) {
+  const stageDir = mkdtempSync(
+    path.join(webRoot, ".cloudflare/sourcemaps/.stage-"),
+  );
   const linkTree = (sourceRoot: string, extension: string) => {
     for (const file of walkFiles(sourceRoot)) {
       if (!file.endsWith(extension)) continue;
@@ -45,8 +52,22 @@ function stageClientUploadDir(
       linkSync(file, target);
     }
   };
-  linkTree(assetsDir, ".js");
-  linkTree(mapsDir, ".map");
+  try {
+    linkTree(scriptsDir, ".js");
+    linkTree(mapsDir, ".map");
+    // Omit `--no-rewrite`: sentry@0.50.0 sets `debugId: ""` on every file when
+    // `--no-rewrite` is set, omitting debug IDs from the artifact bundle manifest.
+    // Without it, sentry reads and preserves the debug IDs build-cf.ts injected.
+    runSentry(sentryBin, [
+      "sourcemap",
+      "upload",
+      "--release",
+      release,
+      stageDir,
+    ]);
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
 }
 
 function main() {
@@ -59,11 +80,9 @@ function main() {
   }
   const assetsDir = getWorkerAssetsDir(webRoot);
   const bundleDir = getWorkerBundleDir(webRoot);
-  if (!existsSync(clientMapsDir) || !existsSync(bundleDir)) {
-    throw new Error(
-      `Missing prebuilt Sentry sourcemaps under ${clientMapsDir} or ${bundleDir}`,
-    );
-  }
+  for (const directory of [clientMapsDir, serverOriginalsDir, bundleDir])
+    if (!existsSync(directory))
+      throw new Error(`Missing prebuilt Sentry sourcemaps under ${directory}`);
   const identity = readSourceIdentity(repoRoot);
   const release = `cubby@${identity.shortCommit}`;
   const orgRelease = `${SENTRY_ORG}/${release}`;
@@ -77,32 +96,8 @@ function main() {
     SENTRY_PROJECT,
   ]);
 
-  // Omit `--no-rewrite`: sentry@0.50.0 sets `debugId: ""` on every file when
-  // `--no-rewrite` is set, omitting debug IDs from the artifact bundle manifest.
-  // Without it, sentry reads and preserves the debug IDs build-cf.ts injected.
-  const stageDir = mkdtempSync(
-    path.join(webRoot, ".cloudflare/sourcemaps/.stage-"),
-  );
-  try {
-    stageClientUploadDir(stageDir, assetsDir, clientMapsDir);
-    runSentry(sentryBin, [
-      "sourcemap",
-      "upload",
-      "--release",
-      release,
-      stageDir,
-    ]);
-  } finally {
-    rmSync(stageDir, { recursive: true, force: true });
-  }
-
-  runSentry(sentryBin, [
-    "sourcemap",
-    "upload",
-    "--release",
-    release,
-    bundleDir,
-  ]);
+  uploadSourcemaps(sentryBin, release, assetsDir, clientMapsDir);
+  uploadSourcemaps(sentryBin, release, serverOriginalsDir, bundleDir);
 
   runSentry(sentryBin, [
     "release",

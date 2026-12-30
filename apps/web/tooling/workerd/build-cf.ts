@@ -113,6 +113,64 @@ async function injectDebugIds(
   }
 }
 
+const DEBUG_ID_COMMENT = /^\/\/# debugId=([0-9a-f-]{36})$/mu;
+const DEBUG_ID_PLACEHOLDER = "__CUBBY_SENTRY_DEBUG_IDS__";
+const DEBUG_ID_MODULE = "assets/server/observability/sentry-debug-ids.js";
+
+/**
+ * The injected snippet costs a stack trace in every module an isolate loads.
+ * Blank its line, which keeps every mapped position, and hand the IDs to
+ * `sentry-debug-id-integration.ts` instead. `upload-sentry-sourcemaps.ts`
+ * uploads the originals kept here: the CLI injects any file that lacks the
+ * snippet again, and shifts its map by a line.
+ */
+async function extractServerDebugIds(
+  bundleDir: string,
+  originalsDir: string,
+  injected: number,
+): Promise<void> {
+  const files = walkFiles(bundleDir).filter((file) => file.endsWith(".js"));
+  const relativePath = (file: string) =>
+    path.relative(bundleDir, file).split(path.sep).join("/");
+  const ids = new Map<string, string>();
+  await runBatched(files, 64, async (file) => {
+    const source = await readFile(file, "utf8");
+    const id = DEBUG_ID_COMMENT.exec(source)?.[1];
+    if (!id) return;
+    const relative = relativePath(file);
+    const lineEnd = source.indexOf("\n");
+    const snippet = source.slice(0, lineEnd);
+    if (
+      !snippet.startsWith(";!function(){try{") ||
+      !snippet.includes(id) ||
+      !snippet.endsWith("}();")
+    )
+      throw new Error(`Unexpected Sentry debug ID snippet in ${relative}`);
+    if (/[ ,]/u.test(relative))
+      throw new Error(`Cannot pack the debug ID of ${relative}`);
+    ids.set(relative, id);
+    const original = path.join(originalsDir, relative);
+    await mkdir(path.dirname(original), { recursive: true });
+    await rename(file, original);
+    await writeFile(file, source.slice(lineEnd));
+  });
+  if (ids.size !== injected)
+    throw new Error(
+      `Sentry injected ${injected} server debug IDs, but ${ids.size} were extracted`,
+    );
+  const modulePath = path.join(bundleDir, DEBUG_ID_MODULE);
+  const parts = (await readFile(modulePath, "utf8")).split(
+    DEBUG_ID_PLACEHOLDER,
+  );
+  if (parts.length !== 2)
+    throw new Error(`${DEBUG_ID_MODULE} must hold one debug ID placeholder`);
+  const packed = [...ids]
+    .sort(([a], [b]) => (a < b ? -1 : 1))
+    .map(([file, id]) => `${file} ${id}`)
+    .join(",");
+  await writeFile(modulePath, parts.join(packed));
+}
+
 async function prepareClientSourcemaps(
   sentryBin: string,
   assetsDir: string,
@@ -253,7 +311,16 @@ async function finalizeProductionOutput(): Promise<void> {
     assetsDir,
     clientMapsDir,
   );
-  const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir);
+  const serverInjectedPromise = injectDebugIds(sentryBin, bundleDir).then(
+    async (injected) => {
+      await extractServerDebugIds(
+        bundleDir,
+        path.join(webRoot, ".cloudflare/sourcemaps/server"),
+        injected,
+      );
+      return injected;
+    },
+  );
   const configStripped = stripSourcemapsFromWorkerConfig();
   // Rewrite server map sources repo-relative while collecting each chunk's
   // rewritten sources in memory so `checkServerClosure` can overlap `.js`
@@ -289,7 +356,7 @@ async function finalizeProductionOutput(): Promise<void> {
     serverInjectedPromise,
     serverMapsRewritten,
     configStripped,
-    // The client check also reads Worker chunks that Sentry rewrites in place.
+    // The client check also reads the Worker chunks rewritten above.
     Promise.all([clientMapsReady, serverInjectedPromise]).then(() =>
       checkClientBundle(webRoot, false),
     ),

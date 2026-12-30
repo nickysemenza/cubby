@@ -110,7 +110,20 @@ const getOperationObservability = moduleLoader(
   "cf.importOperationObservability",
   () => import("~/lib/operation-observability"),
 );
-const publicDiscoveryRoutes = new Map([
+type DirectHandler = (context: {
+  request: Request;
+  params: Record<never, never>;
+}) => Response | Promise<Response>;
+
+/**
+ * Routes an isolate's first request can reach without loading the router.
+ * None has route middleware, and the global CSRF and private cache middleware
+ * apply only to server functions.
+ */
+const directRoutes = new Map<
+  string,
+  () => Promise<{ handlers: { GET: DirectHandler; POST?: DirectHandler } }>
+>([
   [
     "/.well-known/apple-app-site-association",
     () => import("~/server/http/routes/well-known/apple-app-site-association"),
@@ -119,7 +132,9 @@ const publicDiscoveryRoutes = new Map([
     "/.well-known/oauth-protected-resource",
     () => import("~/server/http/routes/well-known/oauth-protected-resource"),
   ],
+  ["/api/mcp", () => import("~/server/http/routes/api/mcp")],
 ]);
+const DIRECT_POST_PATHS = new Set(["/api/mcp"]);
 
 // Per-request holder for the console.error-intercepted error, scoped via
 // AsyncLocalStorage — mirrors withRequestDb's per-request pool store in
@@ -162,12 +177,15 @@ type HttpContext = {
   readonly exports?: object;
 };
 
-export function dispatchPublicDiscovery(request: Request, url: URL) {
+export function dispatchDirectRoute(request: Request, url: URL) {
   // Keep normalization, other methods, and native-client refusals in Start.
-  // These exact GETs have no route middleware. The global CSRF and private
-  // cache middleware apply only to server functions.
-  if (request.method !== "GET") return;
-  const load = publicDiscoveryRoutes.get(url.pathname);
+  const { method } = request;
+  if (
+    method !== "GET" &&
+    !(method === "POST" && DIRECT_POST_PATHS.has(url.pathname))
+  )
+    return;
+  const load = directRoutes.get(url.pathname);
   if (!load || appleClientUpdateRequired(request.headers)) return;
 
   return (async () => {
@@ -176,8 +194,9 @@ export function dispatchPublicDiscovery(request: Request, url: URL) {
       const result = await withHttpRequestTrace(request, "router", async () => {
         const { handlers } = await load();
         request.signal.throwIfAborted();
-        const response = await handlers.GET({ request, params: {} });
-        return { response };
+        const handle = handlers[method];
+        if (!handle) throw new Error(`No ${method} handler: ${url.pathname}`);
+        return { response: await handle({ request, params: {} }) };
       });
       return result.response;
     } catch (error) {
@@ -200,8 +219,8 @@ async function invokeApplication(
     const module = await getBrowserOperation();
     return module.handleBrowserOperationDispatch(request);
   }
-  const discovery = dispatchPublicDiscovery(request, url);
-  if (discovery) return discovery;
+  const direct = dispatchDirectRoute(request, url);
+  if (direct) return direct;
   const module = await getHandler();
   return module.default.fetch(request);
 }

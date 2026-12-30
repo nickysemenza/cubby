@@ -1,6 +1,7 @@
 /**
  * Reports the Worker bundle import closures and rejects concrete build leaks.
- * Byte counts are diagnostic: performance regressions require runtime evidence.
+ * Byte counts are diagnostic, except on the paths in CLOSURE_BUDGETS: every
+ * isolate compiles those before its first answer.
  *
  * "Entry" is the static import closure loaded for every Worker invocation.
  * "Browser dispatch" adds the browser API adapter's static imports, before
@@ -213,6 +214,15 @@ function findBundledFaker(chunks: ReadonlyMap<string, string>): string[] {
     .map(([file]) => file);
 }
 
+/**
+ * Ceilings on what a cold isolate compiles, set a little above today's size.
+ * `bench:cold` measures what a change costs; raise one only for
+ * a module that path must run.
+ */
+const CLOSURE_BUDGETS: readonly { scope: ClosureScope; bytes: number }[] = [
+  { scope: "entry", bytes: 1.2 * MB },
+];
+
 type ClosureBan = {
   scope: ClosureScope;
   label: string;
@@ -395,6 +405,14 @@ function verifyServerChunks(
     throw new Error(
       `Sentry build-time instrumentation reached the Worker bundle (${orchestrion.join(", ")}). Keep buildTimeInstrumentation: false in vite.config.ts; it adds ~1.1 MB of CommonJS Sentry code to the first request.`,
     );
+  // build-cf.ts moves Sentry's per-module snippet into one lazy module.
+  const snippet = [...chunks].find(([, source]) =>
+    source.includes("_sentryDebugIds="),
+  );
+  if (snippet && !previewBuild)
+    throw new Error(
+      `Sentry's debug ID snippet is still in ${snippet[0]}. It captures a stack trace in every module a cold isolate loads.`,
+    );
   const report = measureServerClosure(chunks);
   if (
     !report.browserDispatch.files.some((file) =>
@@ -422,6 +440,18 @@ function finalizeClosureReport(
       `Banned modules reached Worker closures:\n  ${violations.join("\n  ")}`,
     );
   const mb = (bytes: number) => `${(bytes / MB).toFixed(2)} MB`;
+  for (const { scope, bytes: budget } of CLOSURE_BUDGETS) {
+    if (report[scope].bytes <= budget) continue;
+    const largest = report
+      .largest(8, scope)
+      .map(
+        ({ file, bytes }) =>
+          `${mb(bytes)} ${report.chainTo(file, scope).join(" -> ")}`,
+      );
+    throw new Error(
+      `The ${scope} closure is ${mb(report[scope].bytes)}, over its ${mb(budget)} budget. Largest modules:\n  ${largest.join("\n  ")}`,
+    );
+  }
   console.log(
     `[check-server-closure] entry ${mb(report.entry.bytes)} (${report.entry.files.length} files), browser dispatch ${mb(report.browserDispatch.bytes)} (${report.browserDispatch.files.length} files), first request ${mb(report.firstRequest.bytes)} (${report.firstRequest.files.length} files), total ${mb(report.total.bytes)}`,
   );

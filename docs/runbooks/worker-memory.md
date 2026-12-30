@@ -90,3 +90,13 @@ node apps/web/tooling/workerd/memory-bench.ts --cases repair-write-in-place,repa
 The repair cases make Pi's private repair calls beside its heap, then alone.
 
 The long cases run 80 scripted turns with synthetic Email handoffs and fake services. The traced case serializes spans to a local sink and fails if no spans arrive. Compare it with the untraced case from the same build. Neither exercises production provider streams or database calls.
+
+### Cold requests
+
+An isolate compiles a module the first time something imports it, so the first request of each route pays for its whole import graph. `bench:cold` measures that against the last `pnpm -w build`, or another build named with `--bundle`, with real authentication and a throwaway database.
+
+```sh
+pnpm --dir apps/web bench:cold --runs 3 --routes discover,home
+```
+
+CPU covers the whole `workerd` process in 10 ms steps. Production takes about 1.6 to 2 times as long as a laptop, so compare builds rather than reading the numbers as production values. `check-server-closure.ts` fails the build when a budgeted path grows.
