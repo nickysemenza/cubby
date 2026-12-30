@@ -45,7 +45,7 @@ import { sourceOrderObservation, vendorAccount } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import {
-  resolveAllOrThrow,
+  resolveIdMapOrThrow,
   resolveRowsOrThrow,
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import {
@@ -307,41 +307,25 @@ export async function ingestRetailerCapture(
     runsByCode,
     vendorsByCode,
     vendorAccountsByCode,
-    purchaseIds,
-    projectIds,
-    outingIds,
-    imageIds,
-    productIds,
+    purchasesByCode,
+    projectsByCode,
+    outingsByCode,
+    imagesByCode,
+    productsByCode,
   ] = await Promise.all([
     resolveRowsOrThrow(db, "run", input.runId ? [input.runId] : []),
     resolveRowsOrThrow(db, "vendor", vendorCodes),
     resolveRowsOrThrow(db, "vendorAccount", vendorAccountCodes),
-    resolveAllOrThrow(db, "purchase", targetPurchaseCodes),
-    resolveAllOrThrow(db, "project", defaultProjectCodes),
-    resolveAllOrThrow(db, "outing", defaultOutingCodes),
-    resolveAllOrThrow(db, "image", imageCodes),
-    resolveAllOrThrow(db, "product", productCodes),
+    resolveIdMapOrThrow(db, "purchase", targetPurchaseCodes),
+    resolveIdMapOrThrow(db, "project", defaultProjectCodes),
+    resolveIdMapOrThrow(db, "outing", defaultOutingCodes),
+    resolveIdMapOrThrow(db, "image", imageCodes),
+    resolveIdMapOrThrow(db, "product", productCodes),
   ]);
 
   const runRow = input.runId ? runsByCode.get(input.runId)! : null;
   const runId: RunId | null = runRow ? parseEntityId("run", runRow.id) : null;
   const runAccount = await readRunAccount(db, runRow?.vendorAccountId);
-
-  const purchasesByCode = new Map(
-    targetPurchaseCodes.map((code, index) => [code, purchaseIds[index]!]),
-  );
-  const projectsByCode = new Map(
-    defaultProjectCodes.map((code, index) => [code, projectIds[index]!]),
-  );
-  const outingsByCode = new Map(
-    defaultOutingCodes.map((code, index) => [code, outingIds[index]!]),
-  );
-  const imagesByCode = new Map(
-    imageCodes.map((code, index) => [code, imageIds[index]!]),
-  );
-  const productsByCode = new Map(
-    productCodes.map((code, index) => [code, productIds[index]!]),
-  );
 
   const prepared: PreparedCaptureOrder[] = [];
   for (const order of input.orders) {
@@ -610,7 +594,6 @@ export async function ingestRetailerCapture(
           subject,
           field,
           value,
-          scopes: [],
         });
       };
 

@@ -577,8 +577,6 @@ async function stopRunForReviewOnce(
   db: Database,
   input: {
     runId: RunId;
-    operationId?: string;
-    kind?: string;
     summary: string;
     dispatchEventId?: string | null;
     staleBefore?: Date;

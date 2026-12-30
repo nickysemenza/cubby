@@ -96,17 +96,13 @@ export async function seedFieldSuggestion(
     recordId: string;
     field: string;
     suggestedValue?: unknown;
-    currentValue?: unknown;
     confidence?: number;
     model?: string;
     costMicros?: number;
     runId?: string | null;
-    kind?: string;
-    status?: string;
     runnerUpValue?: string | null;
     runnerUpConfidence?: number | null;
   },
-  _served = true,
 ): Promise<void> {
   const { answer } = await import("~/server/db/tables/field-provenance");
   const { FIELD_SUGGESTION_FEATURE } =

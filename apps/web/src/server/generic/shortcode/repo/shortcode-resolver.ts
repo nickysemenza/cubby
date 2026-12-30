@@ -255,12 +255,21 @@ export async function resolveAllOrThrow<E extends ShortcodeEntity>(
   entity: E,
   codes: readonly string[],
 ): Promise<EntityId<E>[]> {
+  const resolved = await resolveIdMapOrThrow(db, entity, codes);
+  return codes.map((code) => resolved.get(code)!);
+}
+
+export async function resolveIdMapOrThrow<E extends ShortcodeEntity>(
+  db: RepositoryQueryInput,
+  entity: E,
+  codes: readonly string[],
+): Promise<Map<string, EntityId<E>>> {
   const resolved = await resolveLiveShortcodes(db, codes, entity);
   const missing = codes.filter((code) => !resolved.has(code));
   if (missing.length > 0) {
     await throwMissingShortcodes(db, entity, uniq(missing));
   }
-  return codes.map((code) => resolved.get(code)!);
+  return resolved;
 }
 
 /** Drops unresolved codes while preserving the order of resolved ones. */

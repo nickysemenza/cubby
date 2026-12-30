@@ -26,7 +26,7 @@ import {
   startGuardedPhotoCoordinator,
   startPhotoInventoryRun,
 } from "~/domains/photo-import/server/repo/run/photo-run";
-import { retireSettledCoordinators } from "~/domains/purchase-import/server/repo/run-retirement";
+import { retireSettledCoordinatorsPage } from "~/domains/purchase-import/server/repo/run-retirement";
 import {
   ensurePurchaseAgentOAuthClient,
   PURCHASE_AGENT_OAUTH_CLIENT_ID,
@@ -1659,7 +1659,7 @@ describe("photo run lifecycle", () => {
         updatedAt: new Date(Date.now() - 2 * 86_400_000),
       })
       .where(eq(runTable.id, run.id));
-    await retireSettledCoordinators(
+    const page = await retireSettledCoordinatorsPage(
       ctx.db,
       () => ({
         retire: async () => {
@@ -1673,6 +1673,7 @@ describe("photo run lifecycle", () => {
       }),
       new Date(Date.now() - 86_400_000),
     );
+    expect(page.failures).toEqual([]);
     const row = await readRun(run.id);
     expect(row.status).toBe("running");
     expect(row.retiredAt).toBeNull();

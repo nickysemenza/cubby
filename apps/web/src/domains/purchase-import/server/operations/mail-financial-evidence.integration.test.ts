@@ -7,12 +7,10 @@ import { parseShortcodeFor, type RunId } from "@cubby/schemas/identifiers";
  * identifier another transaction also holds; a forwarded copy's event is
  * trusted; a member's explicit review is refused for lacking a model verdict.
  */
-import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   mailResolveInput,
   type MailFinancialEventModelOutput,
 } from "@cubby/schemas/mailbox-research";
-import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { workflowCommandBody } from "@cubby/schemas/workflow-command";
 import { eq, like } from "drizzle-orm";
@@ -46,6 +44,7 @@ import { createTestRequestContext } from "~/server/testing/request-context";
 
 import { readMail, resolveMail } from "./mail-tool";
 import {
+  admitMailRunFixture,
   memberImportWorld,
   retainedMailFixture,
 } from "./order-import.fixtures";
@@ -118,27 +117,7 @@ describe("financial-only Email evidence", () => {
       checksum: await sha256Hex(body),
       content: { snippet: null, bodyText: body, bodyHtml: null },
     });
-    const owner = await insertWithShortcode(ctx.db, "run", {
-      purpose: "mail_import",
-      coordinatorModel: coordinatorModelFor("mail_import"),
-      status: "running",
-      trigger: "discovery",
-      ledgerPartyId: party.id,
-      actorUserId: ctx.actor.userId,
-      actorName: party.name,
-      actorEmail: "synthetic@example.test",
-      actorLedgerPartyShortcode: party.shortcode,
-      actorLedgerPartyName: party.name,
-      actorLedgerPartyKind: "member",
-      input: mailResearchRunInput.parse({
-        kind: "mail_research",
-        sources: [{ orderMailId: mail.id, checksum: mail.rawChecksum }],
-      }),
-    });
-    await getDb(ctx.db)
-      .update(emailTable)
-      .set({ runId: owner.id, status: "researching" })
-      .where(eq(emailTable.orderMailId, mail.id));
+    const { owner } = await admitMailRunFixture(ctx, party, [mail]);
     const pi: ActorContext = {
       ...ctx.actor,
       agentId: "pi:synthetic",

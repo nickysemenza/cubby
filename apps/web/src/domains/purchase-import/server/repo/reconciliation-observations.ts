@@ -541,14 +541,7 @@ export async function recordReviewedSourceMetadata(
         })),
       )
       .onConflictDoNothing();
-  const final = planReconciliationFinal(
-    state,
-    current,
-    plan,
-    head,
-    fix,
-    state.family.root.ledgerPartyId,
-  );
+  const final = planReconciliationFinal(state, current, plan, head, fix);
   await recordImportedShipmentEvidence(
     databaseForTransaction(tx),
     final.shipment,

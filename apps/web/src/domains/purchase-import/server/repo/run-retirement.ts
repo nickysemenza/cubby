@@ -249,26 +249,3 @@ export async function retireSettledCoordinatorsPage(
 
   return { considered, retired, failures, nextAfter, more };
 }
-
-/**
- * Destroy the coordinators of agent Runs that settled before `before`, oldest
- * first, a bounded batch per call (one catch-up makes at most two coordinator
- * RPCs per Run). Failures are thrown after the batch completes.
- */
-export async function retireSettledCoordinators(
-  db: Database,
-  coordinator: (agentId: string) => {
-    retire(): Promise<{ disposed: boolean }>;
-  },
-  before: Date,
-  limit = 200,
-) {
-  const page = await retireSettledCoordinatorsPage(db, coordinator, before, {
-    limit,
-  });
-  if (page.failures.length)
-    throw new Error(
-      `Coordinator retirement failed for ${page.failures.length} of ${page.considered} Runs (${page.retired} retired): ${page.failures.map((entry) => `${entry.runId}: ${entry.error}`).join("; ")}`,
-    );
-  return { considered: page.considered, retired: page.retired };
-}

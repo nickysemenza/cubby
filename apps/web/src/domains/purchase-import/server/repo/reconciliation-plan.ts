@@ -360,7 +360,6 @@ export function planReconciliationFinal(
   plan: ReconciliationPlan,
   acceptedObservation: typeof sourceOrderObservation.$inferSelect,
   fix: ReconciliationFix,
-  ownerId: ReconciliationState["family"]["root"]["ledgerPartyId"],
 ) {
   return {
     shipment: {
@@ -368,7 +367,7 @@ export function planReconciliationFinal(
       runId: state.observation.runId
         ? runEntityId.parse(state.observation.runId)
         : null,
-      ledgerPartyId: ownerId,
+      ledgerPartyId: state.family.root.ledgerPartyId,
       purchaseId: state.target.id,
       shipments: plan.candidate.shipments ?? [],
     },

@@ -830,8 +830,6 @@ describe("purchase import run admission", () => {
     await set({ status: "paused_auth", failureCode: "execution_limit" });
     await stopRunForReview(ctx.db, {
       runId: subject.id,
-      operationId: "synthetic-funding-stop",
-      kind: "unresolved_targets",
       summary: "Synthetic unresolved targets",
     });
     expect(await readRunStatus(subject.id)).toEqual({
@@ -885,8 +883,6 @@ describe("purchase import run admission", () => {
     await expect(
       stopRunForReview(ctx.db, {
         runId: subject.id,
-        operationId: "synthetic-fenced-stop",
-        kind: "other",
         summary: "Synthetic stop after completion",
       }),
     ).rejects.toMatchObject({

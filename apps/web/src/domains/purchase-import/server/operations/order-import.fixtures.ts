@@ -1,15 +1,17 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import type { ExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import { parseEntityId, vendorAccountId } from "@cubby/schemas/identifiers";
+import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import {
   commitPurchaseImportInput,
   importExtractionOutcome,
   type PreparePurchaseImportInput,
   type preparedProductResolution,
 } from "@cubby/schemas/purchase-import";
+import { mailResearchRunInput } from "@cubby/schemas/run-fields";
 import type { Trade } from "@cubby/schemas/task-fields";
 import { moneyToMinor } from "@cubby/schemas/values/money";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import type { z } from "zod";
 
 import { seedBankTransaction } from "~/domains/financial-transaction/server/repo/bank.fixtures";
@@ -32,6 +34,7 @@ import { user } from "~/server/db/auth.schema";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import {
+  email as emailTable,
   expense,
   financialTransactionAllocation,
   ledgerParty,
@@ -538,4 +541,46 @@ export async function memberImport(
 ) {
   const preparation = await prepareMemberImport(db, actor, input);
   return { ...preparation, committed: await preparation.commit() };
+}
+
+export async function admitMailRunFixture(
+  ctx: { db: Database; actor: ActorContext },
+  party: {
+    id: RetainedMail["ledgerPartyId"];
+    name: string;
+    shortcode: string;
+  },
+  sources: readonly RetainedMail[],
+) {
+  const owner = await insertWithShortcode(ctx.db, "run", {
+    purpose: "mail_import",
+    coordinatorModel: coordinatorModelFor("mail_import"),
+    status: "running",
+    trigger: "discovery",
+    ledgerPartyId: party.id,
+    actorUserId: ctx.actor.userId,
+    actorName: party.name,
+    actorEmail: "synthetic@example.test",
+    actorLedgerPartyShortcode: party.shortcode,
+    actorLedgerPartyName: party.name,
+    actorLedgerPartyKind: "member",
+    input: mailResearchRunInput.parse({
+      kind: "mail_research",
+      sources: sources.map((source) => ({
+        orderMailId: source.id,
+        checksum: source.rawChecksum,
+      })),
+    }),
+  });
+  await getDb(ctx.db)
+    .update(emailTable)
+    .set({ runId: owner.id, status: "researching" })
+    .where(
+      inArray(
+        emailTable.orderMailId,
+        sources.map((source) => source.id),
+      ),
+    );
+  const pi: ActorContext = { ...ctx.actor, runId: owner.id };
+  return { owner, pi };
 }

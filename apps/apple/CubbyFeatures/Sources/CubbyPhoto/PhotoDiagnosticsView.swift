@@ -368,8 +368,12 @@ final class ImageDiagnosticsCompareModel {
                     contentType: stored.contentType, size: detail.size, width: stored.width,
                     height: stored.height, capturedAt: stored.capturedAt, filename: detail.filename)
             {
+                guard let analysis = PhotoLocalAnalysis(payload: stored) else {
+                    self.error = "Couldn’t read the stored feature print or photo source."
+                    return
+                }
                 let report = await PhotoDiagnostics.report(
-                    analysis: PhotoLocalAnalysis(payload: stored), file: file,
+                    analysis: analysis, file: file,
                     includeFeaturePrintData: false, runSemantic: false)
                 guard !Task.isCancelled else { return }
                 self.server = report

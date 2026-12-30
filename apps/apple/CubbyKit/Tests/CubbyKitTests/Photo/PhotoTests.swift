@@ -1,4 +1,5 @@
 import CoreGraphics
+import CubbyAPI
 import CubbyTestSupport
 import Foundation
 import Synchronization
@@ -464,6 +465,16 @@ struct PresignedUploadTests {
 
 @Suite("PhotoDiagnostics")
 struct PhotoDiagnosticsTests {
+    @Test func rejectsUnreadableStoredAnalysis() {
+        var payload = ImageAnalysisOutputValue(Self.analysis(classifierIdentifier: "book", confidence: 0.9))
+        #expect(PhotoLocalAnalysis(payload: payload)?.featurePrint.data == Data())
+        payload.featurePrint.data = "invalid!"
+        #expect(PhotoLocalAnalysis(payload: payload) == nil)
+        payload.featurePrint.data = "AQ=="
+        payload.provenance.source = .init(rawValue: "unknown-source")
+        #expect(PhotoLocalAnalysis(payload: payload) == nil)
+    }
+
     private static func analysis(classifierIdentifier: String, confidence: Double) -> PhotoLocalAnalysis {
         PhotoLocalAnalysis(
             id: "photo", analyzedAt: Date(timeIntervalSince1970: 0), sha256: "sha",
