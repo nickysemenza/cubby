@@ -1,11 +1,141 @@
-import type { ProductId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { normalizeBrowserDomain } from "@cubby/schemas/browser-companion";
+import type { ProductId, VendorId } from "@cubby/schemas/identifiers";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 
 import { loadProductPriceFacts } from "~/domains/product/server/repo/pricing";
 import type { Database } from "~/server/db";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { outer } from "~/server/db/helpers/related";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { product } from "~/server/db/schema";
+import { auditLog, price, product } from "~/server/db/schema";
+
+import { vendorDomainsOf } from "../policy/browser-policy";
+import { claimsWholeHost, ownStoreDomain } from "../policy/domain-scope";
+import type { CaptureMember } from "./grants";
+import {
+  resolveStoreVendor,
+  type StoreResolution,
+  type StoreVendor,
+} from "./store-resolver";
+
+/** Host of a plain http(s) URL without credentials when it passes `ownStoreDomain`. */
+function ownStorePageHost(pageUrl: string): string | null {
+  const parsed = URL.parse(pageUrl);
+  if (
+    !parsed ||
+    (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+    parsed.username ||
+    parsed.password
+  )
+    return null;
+  const host = normalizeBrowserDomain(parsed.hostname);
+  return host && ownStoreDomain(host) ? host : null;
+}
+
+/**
+ * Whose seller-less Prices a clip of this page may fill: the page's own host,
+ * when one store owns it or none is recorded yet (null `vendor`, a store the
+ * clip has yet to create). The "Add store" button and the write both ask here,
+ * so they cannot disagree. `known` is the page host's store when the caller
+ * has just resolved it.
+ */
+export async function sellerScope(
+  db: Database,
+  member: CaptureMember,
+  pageUrl: string,
+  known?: StoreResolution,
+): Promise<{ vendor: StoreVendor | null; host: string } | null> {
+  const host = ownStorePageHost(pageUrl);
+  if (!host) return null;
+  const store = known ?? (await resolveStoreVendor(db, member, host));
+  if (store.kind === "unknown") return { vendor: null, host };
+  return store.kind === "resolved" &&
+    claimsWholeHost(host, {
+      ...store.vendor,
+      explicitDomains: vendorDomainsOf({ ...store.vendor, website: null }),
+    })
+    ? { vendor: store.vendor, host }
+    : null;
+}
+
+/**
+ * Live seller-less Prices whose http(s) sourceUrl is on `host` (`www.`
+ * ignored) and whose seller was not deliberately cleared.
+ */
+export function sellerlessPriceFrom(host: string): SQL | undefined {
+  const lowerUrl = sql`lower(${price.sourceUrl})`;
+  const sourceHost = sql`split_part(split_part(split_part(split_part(${lowerUrl}, '://', 2), '/', 1), '?', 1), '#', 1)`;
+  return and(
+    notDeleted(price),
+    isNull(price.vendorId),
+    or(
+      sql`starts_with(${lowerUrl}, 'https://')`,
+      sql`starts_with(${lowerUrl}, 'http://')`,
+    ),
+    sql`${sourceHost} IN (${host}, ${`www.${host}`})`,
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${auditLog} al
+      WHERE al."entityKind" = ${"price"}
+        AND al."entityId" = ${price.id}
+        AND al."action" = ${"update"}
+        AND al."changes"->'vendorId'->'to' = 'null'::jsonb
+    )`,
+  );
+}
+
+/**
+ * The latest real price of one item of this Product at a store: sold by
+ * `vendorId`, or seller-less on `host`. It is `lasting` when a clip is what
+ * ties it to the store, being seller-less still or filled by a clip last:
+ * seeing it again adds nothing. One observed with its seller lasts a day.
+ *
+ * With neither, as on a marketplace or a host several Vendors tie for, the
+ * listing speaks only for itself: seller-less Prices from exactly these `urls`.
+ */
+export async function latestStorePrice(
+  db: Database,
+  productId: ProductId,
+  {
+    vendorId,
+    host,
+    urls,
+  }: { vendorId: VendorId | null; host: string | null; urls: string[] },
+) {
+  const [latest] = await repositoryQueries(db)
+    .select({
+      price: price.price,
+      seenOn: price.seenOn,
+      lasting: sql<boolean>`${outer(price.vendorId)} IS NULL OR COALESCE((
+        SELECT al."writeSource" = ${"capture"} FROM ${auditLog} al
+        WHERE al."entityKind" = ${"price"}
+          AND al."entityId" = ${outer(price.id)}
+          AND al."changes" ? 'vendorId'
+        ORDER BY al."createdAt" DESC
+        LIMIT 1
+      ), false)`,
+    })
+    .from(price)
+    .where(
+      and(
+        eq(price.productId, productId),
+        eq(price.estimated, false),
+        eq(price.amountValue, 1),
+        eq(price.amountUnit, "each"),
+        notDeleted(price),
+        or(
+          vendorId ? eq(price.vendorId, vendorId) : undefined,
+          host
+            ? sellerlessPriceFrom(host)
+            : vendorId
+              ? undefined
+              : and(isNull(price.vendorId), inArray(price.sourceUrl, urls)),
+        ),
+      ),
+    )
+    .orderBy(desc(price.seenOn), desc(price.createdAt), desc(price.id))
+    .limit(1);
+  return latest;
+}
 
 /** What Cubby can say of a Product's price; a service is charged for, never priced. */
 export async function productPriceState(

@@ -15,9 +15,15 @@ export async function stageCapturedLabel(
   db: Database,
   shortcode: string,
   items: readonly unknown[],
+  /** The caller's key check; runs after the money lock, before any write. */
+  beforeWrite?: (tx: Database) => Promise<void>,
 ) {
   const label = capturedLabel(items);
-  return label ? stageListingReview(db, shortcode, label) : false;
+  if (!label) return false;
+  return withMoneyLock(db, async (tx) => {
+    await beforeWrite?.(tx);
+    return stageListingReview(tx, shortcode, label);
+  });
 }
 
 export function stageListingReview(

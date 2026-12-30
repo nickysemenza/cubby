@@ -14,6 +14,7 @@ import type {
   RunShortcode,
   VendorId,
 } from "@cubby/schemas/identifiers";
+import { statementMerchantKey } from "@cubby/schemas/statement-answers";
 import { isErrorPageTitle } from "@cubby/schemas/values/browser-capture";
 import { extractUrlAsin } from "@cubby/schemas/values/browser-domains";
 import { verifiedPageUrl } from "@cubby/schemas/values/safe-page-url";
@@ -54,6 +55,7 @@ import { sameOrder } from "../policy/order-clip-route";
 import { foldTitle, itemsNamed } from "../policy/order-item-evidence";
 import { rowPrices } from "../policy/printed-order";
 import { receiptFingerprint } from "../policy/receipt-fingerprint";
+import { storeFromMarkup } from "../policy/store-name";
 import { GrantFenceError } from "../repo/grants";
 import type { PurchaseState } from "../repo/purchase-state";
 import type { BrowserClipPageClass } from "./clip-ai";
@@ -112,6 +114,11 @@ export type ClipPorts = {
   ): Promise<BrowserExtractedProduct | null>;
   /** Read-only: the Vendor whose recorded domain covers the host. */
   resolveStore(host: string): Promise<ClipStore>;
+  /** Create or reuse the store Vendor named by page markup when `resolveStore` returned `unknown`. */
+  createStore?(store: {
+    name: string;
+    domain: string;
+  }): Promise<(ClipStoreVendor & { created?: boolean }) | null>;
   /** The member's existing order, by order number or a recorded locator URL. */
   orderMemory(input: {
     vendorIds: readonly VendorId[];
@@ -165,11 +172,19 @@ export type ClipPorts = {
     price: number | null;
     /** The store, when the page resolved to exactly one. */
     vendorId: VendorId | null;
+    /** The store Vendor shortcode when the extracted brand names the store itself. */
+    brandId?: string | null;
     asin: string | null;
     sourceUrl: string;
   }): Promise<{ shortcode: string; name: string }>;
+  /** Fill missing Brand on an explicitly targeted Product when no explicit None decision holds it. */
+  setProductBrand?(input: {
+    productShortcode: string;
+    brandId: string;
+  }): Promise<boolean>;
   /**
-   * Records what the page asks today for a Product already in Cubby.
+   * Records what the page asks today for a Product already in Cubby, unless
+   * its latest price from this store already says so (see `latestStorePrice`).
    * `missing` when the page shows no price and neither does Cubby.
    */
   recordProductPrice?(input: {
@@ -177,7 +192,17 @@ export type ClipPorts = {
     price: number | null;
     vendorId: VendorId | null;
     sourceUrl: string;
+    pageUrl?: string;
   }): Promise<"added" | "unchanged" | "missing">;
+  /**
+   * Fill the seller on Prices saved from this site before Cubby knew it, this
+   * Product's own first.
+   */
+  fillSellers?(input: {
+    productShortcode: string;
+    vendorId: VendorId;
+    sourceUrl: string;
+  }): Promise<void>;
   saveToWishlist?(input: {
     productShortcode: string;
     partyShortcode: string;
@@ -1247,32 +1272,32 @@ const PRICE_NOTES = {
 } as const;
 
 /**
- * What the member is told of the price, for a Product already in Cubby. A price
- * that cannot be saved never costs them the photo they asked for, except a
- * revoked or invalid grant which always refuses the clip.
+ * Fill this store's missing sellers, then record the price of a Product the
+ * member picked; what they are told of that price. A price that cannot be saved
+ * never costs them the photo they asked for, except a revoked or invalid grant
+ * which always refuses the clip.
  */
-async function recordMatchedPrice(
+async function recordPriceAndSellers(
   ports: ClipPorts,
-  existing: { shortcode: string } | null,
-  offer: Omit<
-    Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
-    "productShortcode"
-  >,
+  offer: Parameters<NonNullable<ClipPorts["recordProductPrice"]>>[0],
+  { picked, newStore }: { picked: boolean; newStore: boolean },
 ): Promise<string | null> {
-  if (!existing || !ports.recordProductPrice) return null;
   try {
-    const outcome = await ports.recordProductPrice({
-      productShortcode: existing.shortcode,
-      ...offer,
-    });
-    return PRICE_NOTES[outcome];
+    if (offer.vendorId && (picked || newStore))
+      await ports.fillSellers?.({
+        productShortcode: offer.productShortcode,
+        vendorId: offer.vendorId,
+        sourceUrl: offer.sourceUrl,
+      });
+    if (!picked || !ports.recordProductPrice) return null;
+    return PRICE_NOTES[await ports.recordProductPrice(offer)];
   } catch (error) {
     if (error instanceof GrantFenceError) throw error;
     clipLog.warn("Saved Product price failed", {
-      productShortcode: existing.shortcode,
+      productShortcode: offer.productShortcode,
       error,
     });
-    return "Price could not be saved";
+    return picked ? "Price could not be saved" : null;
   }
 }
 
@@ -1336,6 +1361,108 @@ async function clipProductPrice(
   });
   return resolveClipProductPrice(input, tier1, silentReader);
 }
+
+async function resolveOrCreateClipStore(
+  ports: ClipPorts,
+  store: ClipStore,
+  jsonLd: BrowserClipInput["jsonLd"],
+  host: string,
+): Promise<{ vendor: ClipStoreVendor | null; created: boolean }> {
+  if (store.kind === "resolved")
+    return { vendor: store.vendor, created: false };
+  if (store.kind !== "unknown" || !ports.createStore)
+    return { vendor: null, created: false };
+  const markupStore = storeFromMarkup(jsonLd, host);
+  if (!markupStore) return { vendor: null, created: false };
+  try {
+    const created = await ports.createStore(markupStore);
+    if (!created) return { vendor: null, created: false };
+    return { vendor: created, created: Boolean(created.created) };
+  } catch (error) {
+    if (error instanceof GrantFenceError) throw error;
+    clipLog.warn("Creating store Vendor failed", {
+      host,
+      storeName: markupStore.name,
+      error,
+    });
+    return { vendor: null, created: false };
+  }
+}
+
+function brandMatchingStore(
+  extractedBrand: string | null | undefined,
+  storeVendor: ClipStoreVendor | null,
+): string | null {
+  if (!extractedBrand || !storeVendor) return null;
+  const brandKey = statementMerchantKey(extractedBrand);
+  if (!brandKey) return null;
+  return brandKey === statementMerchantKey(storeVendor.vendorName)
+    ? storeVendor.vendorShortcode
+    : null;
+}
+
+async function maybeSetProductBrand(
+  ports: ClipPorts,
+  isChosen: boolean,
+  productShortcode: string,
+  brandId: string | null,
+): Promise<void> {
+  if (!isChosen || !brandId || !ports.setProductBrand) return;
+  try {
+    await ports.setProductBrand({ productShortcode, brandId });
+  } catch (error) {
+    if (error instanceof GrantFenceError) throw error;
+    clipLog.warn("Saved Product brand failed", {
+      productShortcode,
+      brandId,
+      error,
+    });
+  }
+}
+
+async function maybeRecordProductEvidence(
+  ports: ClipPorts,
+  storeVendor: ClipStoreVendor | null,
+  productShortcode: string,
+  url: string,
+  sku: string | null,
+): Promise<void> {
+  if (!storeVendor || !ports.recordProductEvidence) return;
+  await ports.recordProductEvidence({
+    vendorId: storeVendor.vendorId,
+    productShortcode,
+    url,
+    sku,
+  });
+}
+
+const validProductAsin = (asin: string | null): string | null =>
+  asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null;
+
+const storeAddedNote = (
+  storeVendor: ClipStoreVendor | null,
+  created: boolean,
+): string | null =>
+  created && storeVendor ? `Added ${storeVendor.vendorName} as a store` : null;
+
+const clipStoreNote = (input: {
+  storeVendor: ClipStoreVendor | null;
+  storeCreated: boolean;
+  isChosen: boolean;
+  attachedMedia: readonly ImageShortcode[];
+  coverFailed: boolean;
+  wishlistNote: string | null;
+  review: boolean | undefined;
+}): string | null =>
+  storeAddedNote(input.storeVendor, input.storeCreated) ??
+  (input.isChosen &&
+  !input.storeVendor &&
+  !input.attachedMedia.length &&
+  !input.coverFailed &&
+  !input.wishlistNote &&
+  !input.review
+    ? "Cubby couldn’t tell which store this is"
+    : null);
 
 async function clipProduct(
   ports: ClipPorts,
@@ -1420,29 +1547,46 @@ async function clipProduct(
     existing?.name ?? productName,
     input,
   );
+  const { vendor: storeVendor, created: storeCreated } =
+    await resolveOrCreateClipStore(ports, store, input.jsonLd, host);
+  const brandId = brandMatchingStore(extracted?.brand, storeVendor);
+  const priceSourceUrl =
+    input.canonicalUrl && normalizeBrowserDomain(input.canonicalUrl) === host
+      ? input.canonicalUrl
+      : input.pageUrl;
   const offer = {
     price: resolvedPrice,
-    vendorId: store.kind === "resolved" ? store.vendor.vendorId : null,
-    sourceUrl: storeListingUrl,
+    vendorId: storeVendor ? storeVendor.vendorId : null,
+    sourceUrl: priceSourceUrl,
   };
   const productRef =
     existing ??
     (await ports.createProduct({
       name: productName,
-      asin: asin && /^[A-Z0-9]{10}$/u.test(asin) ? asin : null,
+      asin: validProductAsin(asin),
+      ...(brandId ? { brandId } : {}),
       ...offer,
     }));
-  const priceNote = isChosen
-    ? await recordMatchedPrice(ports, existing, offer)
-    : null;
-  if (store.kind === "resolved" && ports.recordProductEvidence) {
-    await ports.recordProductEvidence({
-      vendorId: store.vendor.vendorId,
+  const priceNote = await recordPriceAndSellers(
+    ports,
+    {
       productShortcode: productRef.shortcode,
-      url: storeListingUrl,
-      sku,
-    });
-  }
+      ...offer,
+      ...(priceSourceUrl !== input.pageUrl ? { pageUrl: input.pageUrl } : {}),
+    },
+    {
+      picked: isChosen,
+      newStore: store.kind === "unknown",
+    },
+  );
+  await maybeSetProductBrand(ports, isChosen, productRef.shortcode, brandId);
+  await maybeRecordProductEvidence(
+    ports,
+    storeVendor,
+    productRef.shortcode,
+    storeListingUrl,
+    sku,
+  );
   const review = await reviewClipLabel(ports, input, existing?.shortcode);
   const wishlistNote = await maybeSaveClipToWishlist(
     ports,
@@ -1455,8 +1599,18 @@ async function clipProduct(
     coverKeys,
     input.pageUrl,
   );
+  const storeNote = clipStoreNote({
+    storeVendor,
+    storeCreated,
+    isChosen,
+    attachedMedia,
+    coverFailed,
+    wishlistNote,
+    review,
+  });
   const summaryParts = [
     summary,
+    storeNote,
     priceNote,
     coverFailed ? "Product saved, photo could not be attached" : null,
     wishlistNote,

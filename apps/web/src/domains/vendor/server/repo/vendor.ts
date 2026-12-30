@@ -1260,14 +1260,19 @@ export const replaceVendorLogo = async (
     id: VendorShortcode;
     expectedWebsite: string;
     image: Omit<typeof image.$inferInsert, "id" | "status" | "shortcode">;
+    /** Skip writing when the Vendor already has a logo by transaction time. */
+    skipIfPresent?: boolean;
   },
   actor: ActorContext,
   storage: {
     onReadyToCommit: () => void;
     deleteDetachedObjects: (keys: string[]) => Promise<void>;
+    beforeWrite?: (tx: Database) => Promise<void>;
   },
 ): Promise<VendorId> => {
   return withTransaction(db, async (tx) => {
+    if (storage.beforeWrite)
+      await storage.beforeWrite(databaseForTransaction(tx));
     const entityId = await resolveOrThrow(tx, "vendor", input.id);
     const [before] = await tx
       .select({ website: vendor.website })
@@ -1282,6 +1287,10 @@ export const replaceVendorLogo = async (
         "VENDOR_STALE",
         "Vendor website changed while its logo was being fetched. Try again.",
       );
+    }
+    if (input.skipIfPresent) {
+      const existing = await singularAttachmentImageIds(tx, [entityId], "logo");
+      if (existing.has(entityId)) return entityId;
     }
 
     const created = await insertWithShortcode(tx, "image", {

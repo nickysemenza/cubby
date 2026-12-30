@@ -52,6 +52,7 @@ import { productHasDisplayableImageSql } from "~/server/entity-kernel/repo/image
 import {
   ledgerParty,
   meal,
+  price,
   project,
   purchase,
   wishlistItem,
@@ -73,7 +74,11 @@ import {
   type KnownPurchase,
 } from "../repo/order-memory";
 import { productsByEvidence } from "../repo/product-evidence";
-import { productPriceState } from "../repo/product-price";
+import {
+  productPriceState,
+  sellerlessPriceFrom,
+  sellerScope,
+} from "../repo/product-price";
 import { memberOwnsPurchase } from "../repo/purchase-scope";
 import { orderStatusOf, recommendedActionOf } from "../repo/purchase-state";
 import {
@@ -383,6 +388,24 @@ export async function findProductMatch(
   };
 }
 
+/** Whether clipping this page would fill the seller on one of the Product's Prices. */
+async function productLacksSeller(
+  db: Database,
+  member: CaptureMember,
+  productId: ProductId,
+  pageUrl: string | undefined,
+  store?: StoreResolution,
+): Promise<boolean> {
+  const scope = pageUrl ? await sellerScope(db, member, pageUrl, store) : null;
+  if (!scope) return false;
+  const rows = await repositoryQueries(db)
+    .select({ id: price.id })
+    .from(price)
+    .where(and(eq(price.productId, productId), sellerlessPriceFrom(scope.host)))
+    .limit(1);
+  return rows.length > 0;
+}
+
 async function hydrateProductMemory(
   db: Database,
   member: CaptureMember,
@@ -392,10 +415,12 @@ async function hydrateProductMemory(
     name: string;
     hasCover: boolean;
   },
+  page: ProductQuery,
+  store?: StoreResolution,
 ): Promise<NonNullable<BrowserContextOut["product"]>> {
   const q = repositoryQueries(db);
   const productId = found.id;
-  const [[history], wishlistRows, priceState] = await Promise.all([
+  const [[history], wishlistRows, priceState, lacksSeller] = await Promise.all([
     q
       .select({
         purchaseCount: sql<number>`count(DISTINCT ${expense.purchaseId})::int`,
@@ -423,6 +448,7 @@ async function hydrateProductMemory(
         ),
       ),
     productPriceState(db, productId),
+    productLacksSeller(db, member, productId, page.url, store),
   ]);
   return {
     shortcode: found.shortcode,
@@ -438,6 +464,7 @@ async function hydrateProductMemory(
     ],
     hasCover: found.hasCover,
     lacksPrice: priceState === "missing",
+    lacksSeller,
   };
 }
 
@@ -451,10 +478,12 @@ export async function matchProduct(
   member: CaptureMember,
   input: ProductQuery,
   scope: ProductMatchScope = NO_VENDOR,
+  /** The store of `input.url`, when already resolved. */
+  store?: StoreResolution,
 ): Promise<BrowserContextOut["product"]> {
   const found = await findProductMatch(db, member, input, scope);
   if (found.kind !== "matched") return null;
-  return hydrateProductMemory(db, member, found);
+  return hydrateProductMemory(db, member, found, input, store);
 }
 
 const FUZZY_PRODUCT_EXACT_MIN = 0.72;
@@ -941,10 +970,16 @@ export async function lookupContext(
   const [order, productMatch, recipeMatch, orderListDiff, recent] =
     await Promise.all([
       matchOrder(db, member, vendorIds, input),
-      matchProduct(db, member, input, {
-        vendorIds,
-        exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
-      }),
+      matchProduct(
+        db,
+        member,
+        input,
+        {
+          vendorIds,
+          exactVendorIds: resolved ? [resolved.vendor.vendorId] : [],
+        },
+        store,
+      ),
       matchRecipe(db, input),
       computeOrderListDiff(db, member, vendorIds, input.visibleOrderIds),
       recentTargets(db, member),

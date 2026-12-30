@@ -1,3 +1,4 @@
+import { buildActorContext } from "@cubby/schemas/context";
 import {
   parseEntityId,
   userId as userIdSchema,
@@ -12,8 +13,9 @@ import {
 } from "~/server/db/database-runtime";
 import { ledgerParty } from "~/server/generated/entity-table-definitions.gen";
 
+import { GrantFenceError } from "../repo/grants";
 import type { ActiveGrant } from "./capture-endpoint";
-import { captureDepsForDatabase } from "./capture-routes";
+import { captureDepsForDatabase, fillPriceSeller } from "./capture-routes";
 
 const INSTANCE_ID = "00000000-0000-4000-8000-0000000000bb";
 const GRANT_ID = "00000000-0000-4000-8000-0000000000aa";
@@ -58,6 +60,8 @@ function makeFakeConfigDb(options: {
 
   const tx = {
     rollback: vi.fn(),
+    // The money lock and its wait limits.
+    execute: vi.fn(async () => ({ rows: [] })),
     select: vi.fn(() =>
       makeSelectChain((table) => {
         if (table === browserCompanionGrant) {
@@ -223,5 +227,34 @@ describe("captureDepsForDatabase config grant touch throttling", () => {
     await Promise.all(waitUntil);
     expect(client.transaction).toHaveBeenCalledTimes(1);
     expect(updateCalls).toHaveLength(0);
+  });
+});
+
+describe("fillPriceSeller resilience", () => {
+  const actor = buildActorContext(USER_ID, "api", { writeSource: "capture" });
+  const input = {
+    productShortcode: "PRD-SYN1",
+    vendorId: parseEntityId("vendor", "00000000-0000-4000-8000-0000000000a1"),
+    sourceUrl: "https://acme-works.test/p/1",
+  };
+
+  it("propagates GrantFenceError when the grant is revoked", async () => {
+    const { db } = makeFakeConfigDb({
+      lastSeenAt: null,
+      revokedOnTouch: true,
+    });
+    await expect(
+      fillPriceSeller(db, activeGrant, actor, "PRC-SYN1", input),
+    ).rejects.toBeInstanceOf(GrantFenceError);
+  });
+
+  it("survives a write failure on one Price", async () => {
+    const { db, client } = makeFakeConfigDb({ lastSeenAt: null });
+    client.transaction.mockRejectedValueOnce(
+      new Error("synthetic heal write failure"),
+    );
+    await expect(
+      fillPriceSeller(db, activeGrant, actor, "PRC-SYN1", input),
+    ).resolves.toBe(true);
   });
 });
