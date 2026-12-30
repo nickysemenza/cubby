@@ -81,19 +81,3 @@ package struct SummaryFloorMarker: View {
             .accessibilityHint(reason ?? "Some inputs are missing, so this is a floor")
     }
 }
-
-/// A full-width hairline that parts two Summary blocks without boxing either.
-package struct SummaryRule: View {
-    package var strong = false
-
-    package init(strong: Bool = false) {
-        self.strong = strong
-    }
-
-    package var body: some View {
-        Rectangle()
-            .fill(strong ? CubbyTokens.foreground : CubbyTokens.hairline)
-            .frame(height: strong ? 2 : CubbyTokens.hairlineWidth)
-            .accessibilityHidden(true)
-    }
-}

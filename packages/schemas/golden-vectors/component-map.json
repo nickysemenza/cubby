@@ -9,9 +9,12 @@
   },
   { "web": ["ui/data-ink/calendar"], "only": "SwiftUI DatePicker" },
   {
+    "web": ["ui/data-ink/allocation-bar"],
+    "apple": ["CubbyDesignSystem/DataInk/AllocationBar"]
+  },
+  {
     "web": ["ui/data-ink/chart-card"],
     "apple": [
-      "CubbyDesignSystem/DataInk/AllocationBar",
       "CubbyDesignSystem/DataInk/PlotChart",
       "CubbyDesignSystem/DataInk/PlotSeriesStyle",
       "CubbyDesignSystem/Surfaces/Summary/HeroFigureStripView"
@@ -567,7 +570,7 @@
   },
   {
     "web": ["ui/primitives/separator"],
-    "apple": ["CubbyDesignSystem/Surfaces/SheetCard"]
+    "apple": ["CubbyDesignSystem/Primitives/Separator"]
   },
   {
     "web": ["ui/primitives/sheet"],
@@ -747,7 +750,7 @@
     "apple": ["CubbyDesignSystem/Surfaces/Summary/CompactPhotoGridView"]
   },
   {
-    "web": ["ui/primitives/separator"],
+    "web": ["ui/domain/key-numbers"],
     "apple": ["CubbyDesignSystem/Surfaces/Summary/SummaryBlockModels"]
   },
   {

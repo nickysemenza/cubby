@@ -416,7 +416,7 @@ struct PurchaseReceiptGaps: View {
                     PurchaseReceiptLine(
                         row: expense, columns: ["name", "cost", "lineKind"], contextFields: [],
                         product: product, showsFallbackImage: true)
-                    SheetCardDivider(inset: 0)
+                    Separator()
                     PurchaseReceiptTotals(row: purchase)
                 }
                 .padding(CubbyTokens.Space.md)

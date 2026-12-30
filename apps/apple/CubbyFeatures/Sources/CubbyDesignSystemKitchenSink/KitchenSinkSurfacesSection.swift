@@ -17,10 +17,10 @@ enum KitchenSinkSurfacesSection {
         .rendered(
             "sheetCard",
             layer: .surfaces,
-            title: "SheetCard, SheetCardDivider & SunroomSurface",
+            title: "SheetCard & SunroomSurface",
             files: ["Surfaces/SheetCard.swift"],
             summary:
-                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by dividers, and .sunroomSurface(_:)."
+                "Flat paper-and-hairline sheets: titled groups of 8pt SheetCards on the canvas, rows parted by separators, and .sunroomSurface(_:)."
         ) { SheetCardSpecimen(config: $0) },
         .rendered(
             "wellInset",
@@ -118,14 +118,14 @@ private struct SheetCardSpecimen: View {
                     .strokeBorder(CubbyTokens.hairline, lineWidth: CubbyTokens.hairlineWidth)
             )
 
-            Text("Zero-padding SheetCard with SheetCardDivider").cubbyEyebrow()
+            Text("Zero-padding SheetCard with Separator").cubbyEyebrow()
             SheetCard(padding: 0, spacing: 0) {
                 row(
                     "First sheet row",
                     detail: config.worstCase ? "Long secondary detail wrapping cleanly" : "Value A")
-                SheetCardDivider()
+                Separator(inset: CubbyTokens.Space.md)
                 row("Second sheet row", detail: "Value B")
-                SheetCardDivider(inset: 0)
+                Separator()
                 row("Full-bleed divider above", detail: "Value C")
             }
         }

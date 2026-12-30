@@ -125,7 +125,7 @@ private struct CompactEntityRowSpecimen: View {
             }
             .padding(.horizontal, CubbyTokens.Space.md)
 
-            SheetCardDivider()
+            Separator(inset: CubbyTokens.Space.md)
 
             CompactEntityRow(
                 title: config.worstCase
@@ -142,7 +142,7 @@ private struct CompactEntityRowSpecimen: View {
             }
             .padding(.horizontal, CubbyTokens.Space.md)
 
-            SheetCardDivider()
+            Separator(inset: CubbyTokens.Space.md)
 
             CompactEntityRow(
                 title: "Pantry Photo Import Batch",
@@ -242,6 +242,7 @@ private struct MonogramTileSpecimen: View {
                 tileExample("東京 タワー", domain: .plan, size: 40)
                 tileExample("— Dash first", domain: .garden, size: 40)
                 tileExample(config.worstCase ? "   " : "Flour", domain: .cook, size: 44)
+                tileExample("No domain", domain: nil, size: 32)
             }
 
             Text("People: one, or two who differ").cubbyEyebrow()
@@ -252,7 +253,7 @@ private struct MonogramTileSpecimen: View {
         }
     }
 
-    private func tileExample(_ title: String, domain: AppDomain, size: CGFloat) -> some View {
+    private func tileExample(_ title: String, domain: AppDomain?, size: CGFloat) -> some View {
         HStack(spacing: CubbyTokens.Space.xs) {
             MonogramTile(title: title, domain: domain, size: size)
             VStack(alignment: .leading, spacing: 1) {

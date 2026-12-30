@@ -95,7 +95,7 @@ struct NeedsYouRows: View {
             if let firstKey = groups.first?.clusterKey {
                 SheetCard(padding: 0, spacing: 0) {
                     ForEach(groups, id: \.clusterKey) { group in
-                        if group.clusterKey != firstKey { SheetCardDivider() }
+                        if group.clusterKey != firstKey { Separator(inset: CubbyTokens.Space.md) }
                         priorityRow(group)
                     }
                 }

@@ -10,10 +10,10 @@ enum KitchenSinkSummarySection {
         .rendered(
             "summaryBlockModels",
             layer: .surfaces,
-            title: "Summary tones, ◐ floor marker, block header & rule",
+            title: "Summary tones, ◐ floor marker, and block header",
             files: ["Surfaces/Summary/SummaryBlockModels.swift"],
             summary:
-                "SummaryTone (condition, domain, category ramp), SummaryFigure, the ◐ SummaryFloorMarker and SummaryRule."
+                "SummaryTone (condition, domain, category ramp), SummaryFigure and the ◐ SummaryFloorMarker."
         ) { SummaryModelsSpecimen(config: $0) },
         .rendered(
             "heroFigureStrip",
@@ -53,19 +53,19 @@ private struct SummaryModelsSpecimen: View {
             WrappingFactsLayout(spacing: CubbyTokens.Space.sm) {
                 ForEach(tones, id: \.0) { name, tone in
                     HStack(spacing: CubbyTokens.Space.xs) {
-                        SummarySwatch(color: tone.color)
+                        ChartSwatch(color: tone.color)
                         Text(name).font(.caption)
                     }
                 }
             }
-            SummaryRule()
+            Separator()
             HStack(spacing: CubbyTokens.Space.xs) {
                 Text("$41.90").font(.cubbyData)
                 SummaryFloorMarker(reason: "2 ingredients have no price")
                 Text("◐ marks a floor: at least this much").font(.caption)
                     .foregroundStyle(CubbyTokens.graphiteSecondary)
             }
-            SummaryRule(strong: true)
+            Separator(strong: true)
         }
     }
 }

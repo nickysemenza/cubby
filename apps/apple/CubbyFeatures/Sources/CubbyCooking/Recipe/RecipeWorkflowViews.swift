@@ -41,7 +41,7 @@ struct RecipeWorkflowFormulaView: View {
                     }
                 }
             }
-            SummaryRule(strong: true)
+            Separator(strong: true)
             footer
             Text("◐ marks a missing input: that total is a floor.")
                 .font(.caption)
@@ -383,7 +383,7 @@ struct RecipeWorkflowPrepView: View {
                 CubbySectionHeader("Stations", style: .editorial)
                 SheetCard(padding: CubbyTokens.Space.md, spacing: 0) {
                     ForEach(Array(model.sections.enumerated()), id: \.element.id) { index, section in
-                        if index > 0 { SheetCardDivider(inset: 0) }
+                        if index > 0 { Separator() }
                         let stepCount = model.plan.steps.filter { $0.sectionIndex == section.id }.count
                         HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
                             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

@@ -132,7 +132,7 @@ private struct StatePill: View {
                 }
             }
             if size == .header, let jobs = state.jobs {
-                Text("Live Jobs: \(jobs)").font(.caption).foregroundStyle(.secondary)
+                Text("Live jobs: \(jobs)").font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -144,7 +144,10 @@ private struct StatePill: View {
         switch state.role {
         case .needs:
             pill(fill: CubbyTokens.Work.needs, ink: CubbyTokens.Work.needsInk, font: font) {
-                Circle().fill(CubbyTokens.Work.needsInk).frame(width: 6, height: 6)
+                // A square, so it never differs from the round marks by colour alone.
+                // token-ok: micro-geometry corner radius smaller than chip token
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(CubbyTokens.Work.needsInk).frame(width: 7, height: 7)
             }
         case .stalled:
             pill(

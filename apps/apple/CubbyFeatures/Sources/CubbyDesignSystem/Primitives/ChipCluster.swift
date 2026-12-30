@@ -2,8 +2,8 @@ import SwiftUI
 
 /// Chips on one line, then "+N more" for the rest, as web's `ChipCluster` with `lines={1}`: a row
 /// never wraps a badge list into a second line or truncates every chip to "Groce…". The widest
-/// prefix that fits wins (`ViewThatFits`); the first chip always shows. "+N more" names the
-/// hidden chips in its help and spoken label.
+/// prefix that fits wins (`ViewThatFits`); the first chip always shows. "+N more" opens the
+/// hidden chips in a popover, so keep a cluster outside any link its row draws.
 package struct ChipCluster<Item, ID: Hashable, Chip: View>: View {
     package let items: [Item]
     package let id: KeyPath<Item, ID>
@@ -13,6 +13,7 @@ package struct ChipCluster<Item, ID: Hashable, Chip: View>: View {
     package var more = 0
     package var spacing: CGFloat = CubbyTokens.Space.xs
     @ViewBuilder package let chip: (Item) -> Chip
+    @State private var showsHidden = false
 
     package init(
         items: [Item],
@@ -54,19 +55,44 @@ package struct ChipCluster<Item, ID: Hashable, Chip: View>: View {
             ForEach(items.prefix(shown), id: id) { chip($0) }
             let hidden = items.count - shown + more
             if hidden > 0 {
-                let names = items.dropFirst(shown).map(label)
-                Text("+\(hidden) more")
-                    .font(.caption)
-                    .foregroundStyle(CubbyTokens.graphiteSecondary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .fixedSize()
-                    .help(names.joined(separator: ", "))
-                    .accessibilityLabel(
-                        names.isEmpty ? "\(hidden) more" : "\(hidden) more: \(names.joined(separator: ", "))")
+                overflow(Array(items.dropFirst(shown)), count: hidden)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
+    }
+
+    /// Chips the caller never received have no names to open, so their count alone stays text.
+    @ViewBuilder private func overflow(_ hidden: [Item], count: Int) -> some View {
+        let text = Text("+\(count) more")
+            .font(.caption)
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .monospacedDigit()
+            .lineLimit(1)
+        if hidden.isEmpty {
+            text.fixedSize().accessibilityLabel("\(count) more")
+        } else {
+            let names = hidden.map(label).joined(separator: ", ")
+            Button {
+                showsHidden = true
+            } label: {
+                text.fixedSize()
+                    .padding(.vertical, CubbyTokens.Space.xs)
+                    .contentShape(Rectangle().inset(by: -CubbyTokens.Space.sm))
+            }
+            .buttonStyle(.borderless)
+            .help(names)
+            .accessibilityLabel("\(count) more: \(names)")
+            .popover(isPresented: $showsHidden) {
+                VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                    ForEach(hidden, id: id) { chip($0) }
+                    if count > hidden.count {
+                        Text("\(count - hidden.count) more").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(CubbyTokens.Space.md)
+                .presentationCompactAdaptation(.popover)
+            }
+        }
     }
 }
 
