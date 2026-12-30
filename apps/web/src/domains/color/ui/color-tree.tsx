@@ -149,7 +149,9 @@ function ColorRow({
           {color.brand ? (
             <BrandPill brand={color.brand} />
           ) : (
-            <span className="text-xs text-muted-foreground">No brand</span>
+            <span className="text-xs text-muted-foreground">
+              {color.shade.families.length > 0 ? "Shared" : "No brand"}
+            </span>
           )}
           <span className="max-w-full truncate text-sm/4.5 font-medium text-foreground-strong">
             {color.name}

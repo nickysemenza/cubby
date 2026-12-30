@@ -17,7 +17,8 @@ import {
   productUseText,
   shadeSourceText,
 } from "./color-copy";
-import { ColorLabel, ColorSwatch } from "./color-swatch";
+import { ColorLink } from "./color-link";
+import { ColorSwatch } from "./color-swatch";
 import {
   NO_SHADE,
   readShadeDraft,
@@ -96,7 +97,7 @@ export function ProductColorField({
   return (
     <span className="flex min-w-0 flex-col items-start gap-1">
       <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-        <ColorLabel color={color} />
+        <ColorLink color={color} />
         <Button
           variant="outline"
           size="xs"

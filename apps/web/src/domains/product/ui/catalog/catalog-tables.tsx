@@ -13,6 +13,7 @@ import {
 } from "react";
 import { z } from "zod";
 
+import { ColorLink } from "~/domains/color/ui/color-link";
 import { ColorLabel, ColorSwatch } from "~/domains/color/ui/color-swatch";
 import {
   ComparisonFact,
@@ -397,7 +398,7 @@ function CatalogTableBlock({
                 : { className: cellPadding, onClick: rowCellClick(entry.row) },
             cell: (entry: CatalogDisplayEntry) =>
               entry.kind === "row" && entry.row.color ? (
-                <ColorLabel color={entry.row.color} />
+                <ColorLink color={entry.row.color} />
               ) : (
                 <UnknownCell />
               ),

@@ -129,20 +129,20 @@ it("reads family, word, brand color, products and lights a node's path", async (
   await capture("chart-hover");
   // A word lights its own line and one per brand.
   await userEvent.hover(word);
-  expect(lit()).toBe(4);
+  expect(lit()).toBe(3);
 });
 
-it("saves a brand's color, creating it when it has none", async () => {
+it("saves the color brands share", async () => {
   await page.viewport(1280, 900);
   const calls = show();
   const node = await screen.findByRole("button", {
-    name: /Hollow Elm Burgundy/u,
+    name: /^Shared burgundy/u,
   });
   await userEvent.click(node);
   const dialog = await screen.findByRole("dialog");
   expect(
     within(dialog).getByText(
-      "Uses the typical shade. 1 product in this color.",
+      "Suggested. 3 products in this color. Brands with a shade of their own keep it.",
     ),
   ).toBeVisible();
   const shade = within(dialog).getByRole("textbox", { name: "Shade" });
@@ -156,8 +156,8 @@ it("saves a brand's color, creating it when it has none", async () => {
   expect(calls.at(-1)).toMatchObject({
     operation: "color.setColor",
     input: {
-      name: "Burgundy",
-      brandId: COLOR_TREE.colors[1]!.brand!.id,
+      name: "burgundy",
+      brandId: null,
       family: "Red",
       hex: "#7A2036",
     },

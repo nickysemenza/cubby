@@ -159,8 +159,7 @@ const colors: TreeColor[] = [
   exact("burgundy", BRANDS.bramble, "Red", "#82263A", "photo", burgundy, 9, {
     1: "#A2505F",
   }),
-  treeColor("Burgundy", BRANDS.elm, null, burgundy, burgundy.shade, 1),
-  treeColor("burgundy", null, burgundy, burgundy, burgundy.shade, 2),
+  treeColor("burgundy", null, burgundy, burgundy, burgundy.shade, 3),
   exact("Cherry", BRANDS.tidewater, "Red", "#B3122B", "member", cherry, 3),
   exact("Ember", BRANDS.elm, "Red", "#C8402F", "photo", null, 2),
   exact(
@@ -184,7 +183,7 @@ const colors: TreeColor[] = [
   ),
   treeColor(
     "Black / Gold",
-    BRANDS.tidewater,
+    null,
     null,
     null,
     fact("Black / Gold", ["Black", "Gold"], ["#242428", "#B69542"], "family"),
