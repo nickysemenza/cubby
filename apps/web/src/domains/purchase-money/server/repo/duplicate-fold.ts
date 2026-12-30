@@ -12,6 +12,7 @@ import {
   dismissNeedsYouByDedupeKey,
   purchaseSettlementReviews,
 } from "~/domains/needs-you/server/repo/needs-you";
+import { undoShopCopyFold } from "~/domains/purchase/server/repo/shop-restatement";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
@@ -201,6 +202,10 @@ export async function undoDuplicateFold(
   });
   const undone =
     separated ??
+    (await undoShopCopyFold(db, actor, {
+      orderPurchaseId,
+      reconcileId,
+    })) ??
     (await undoGroupedDuplicateSettlementReconcile(db, actor, {
       orderPurchaseId,
       reconcileId,

@@ -47,7 +47,7 @@ type PurchaseHeader = Pick<
   | "lifecycleDisposition"
 >;
 type Allocation = { transactionId: string; amountMinor: bigint };
-type Booking = PurchaseHeader & {
+export type Booking = PurchaseHeader & {
   lines: BookingLine[];
   allocations: Allocation[];
   hasDrift: boolean;

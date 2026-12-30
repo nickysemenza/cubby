@@ -308,6 +308,10 @@ import {
   undoManualCancellation,
 } from "./purchase-cancellation-undo";
 import { recordSplitReceipt } from "./purchase-split-receipt";
+import {
+  detectShopCopyPair,
+  executeShopRestatementMerge,
+} from "./shop-restatement";
 
 /** Actual spend is always `SUM(Expense.cost)` over incurred lines, never `statedTotal`. */
 const purchaseId = outer(purchase.id);
@@ -3221,6 +3225,21 @@ export async function foldPurchasePair(
   input: Parameters<typeof preparePurchasePairMerge>[1],
   observationId?: string,
 ) {
+  const shopPair = await detectShopCopyPair(tx, input.primary, input.secondary);
+  if (shopPair) {
+    await mergePurchases(
+      tx,
+      {
+        keepId: parseShortcodeFor("purchase", shopPair.paid.shortcode),
+        mergeIds: [parseShortcodeFor("purchase", shopPair.copy.shortcode)],
+        sameOrder: true,
+      },
+      input.actor,
+      observationId,
+      { shopRestatement: true },
+    );
+    return { keeper: shopPair.paid, loser: shopPair.copy };
+  }
   const pair = await preparePurchasePairMerge(tx, input);
   await mergePurchases(
     tx,
@@ -3244,6 +3263,7 @@ export const mergePurchases = async (
   input: MergePurchasesInput,
   actor: ActorContext,
   observationId?: string,
+  internalOptions?: { shopRestatement?: boolean },
 ): Promise<
   Omit<MergePurchasesOut, "purchase"> & { purchase: RawPurchaseOut }
 > => {
@@ -3324,6 +3344,16 @@ export const mergePurchases = async (
         "PURCHASE_MERGE_ORDER_COLLISION",
         `Cannot merge purchases that each carry an order id (${violation.orderIds.join(", ")}) — those are separate transactions.`,
       );
+    }
+
+    if (internalOptions?.shopRestatement && losers.length === 1) {
+      const deletedCode = await executeShopRestatementMerge(tx, {
+        paidId: keepId,
+        copyId: losers[0]!,
+        actor,
+        observationId,
+      });
+      return [deletedCode];
     }
 
     const database = databaseForTransaction(tx);

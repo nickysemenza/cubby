@@ -233,7 +233,7 @@ export const financialTransactionContract = defineContract(
     }),
     undoDuplicateFold: mutation({
       description:
-        "Undo one fold of duplicate bank bookings into their order, which a member's answer to a duplicate-settlement question made. Restores the folded Purchases, their Expenses and allocations, and the order as it was. Take reconcileId from the order's audit log entry. Refuses when the order, a charge or a folded record changed since. Replays an identical Undo.",
+        "Undo one duplicate-purchase fold into its surviving order: a grouped bank-charge fold, a charge joined onto an open order, or a merged Shop copy. Restores the folded Purchase(s), their Expenses, allocations, ShopOrder/Shipment links, and accepted receipt bindings as they were, and marks the pair distinct so later passes do not re-merge it. Take reconcileId from the order's audit log entry. Refuses when the order, a charge, or a folded record changed since (carrier/delivery updates on Shipments or ShopOrders do not block undo). Replays an identical Undo.",
       command: { label: "Undo duplicate fold", confirmation: null },
       input: duplicateFoldUndoInput,
       output: duplicateFoldUndoResult,

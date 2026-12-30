@@ -1,4 +1,8 @@
-import { type ExpenseId, type PurchaseId } from "@cubby/schemas/identifiers";
+import {
+  type ExpenseId,
+  type OutingId,
+  type PurchaseId,
+} from "@cubby/schemas/identifiers";
 import { and, desc, eq, inArray, or, sql } from "drizzle-orm";
 import { groupBy, isEqual } from "es-toolkit";
 
@@ -38,10 +42,11 @@ type Share = Pick<
   typeof expenseAttribution.$inferSelect,
   "role" | "ledgerPartyId" | "weight"
 >;
-type LineDecision = Pick<
+export type LineDecision = Pick<
   typeof decision.$inferSelect,
   "channel" | "field" | "kind" | "value"
->;
+> &
+  Partial<Pick<typeof decision.$inferSelect, "actorKind">>;
 const assignmentOnlyFields = {
   name: "names",
   date: "Expense dates",
@@ -86,7 +91,7 @@ export type BookingLine = Omit<LineFields, "productQuantityUnit"> &
 export type BookingLineCarry = {
   from: BookingLine;
   to: BookingLine;
-  values: Partial<LineFields>;
+  values: Partial<LineFields> & { outingId?: OutingId | null };
   shares: Share[];
   vetoes: { field: string; value: NonNullable<LineDecision["value"]> }[];
 };
@@ -198,6 +203,7 @@ export async function readBookingLineFacts(
       field: decision.field,
       kind: decision.kind,
       value: decision.value,
+      actorKind: decision.actorKind,
     })
     .from(decision)
     .where(
