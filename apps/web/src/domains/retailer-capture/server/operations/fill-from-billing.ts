@@ -119,10 +119,8 @@ const readRows: BillingReader = async (
       operation: "run.fillFromBilling.read",
       interactive: true,
       ownAsk: true,
-      beforeIncludedRequest: admit,
-      ...(includedOnly
-        ? { funding: "included" as const }
-        : { beforePaidRequest: admit }),
+      beforeRequest: admit,
+      ...(includedOnly ? { funding: "included" as const } : {}),
     },
   );
   return answer.rows;

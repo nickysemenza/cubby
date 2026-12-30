@@ -99,12 +99,12 @@ async function selectedCoordinatorExecution(
   return false;
 }
 
-/** Run-bound paid fence: the Run, or the selected coordinator it continues, must still be executable. */
-export function paidRunPreflight(
+/** Run-bound request fence: the Run, or the selected coordinator it continues, must still be executable. */
+export function runRequestPreflight(
   db: Database,
   runId: RunId,
-): NonNullable<GatewayFetchRoutes["beforePaidRequest"]> {
-  return async (request) => {
+): NonNullable<GatewayFetchRoutes["beforeRequest"]> {
+  return async ({ request }) => {
     if (await selectedCoordinatorExecution(db, runId, request)) return;
     await assertRunExecutable(db, runId);
   };

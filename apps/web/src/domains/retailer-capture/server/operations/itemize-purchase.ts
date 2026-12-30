@@ -502,11 +502,8 @@ async function askModel<T>(
           applicationCache: false,
         }
       : {}),
-    // Credits and the plan are asked before a paid route is.
-    beforeIncludedRequest: admit,
-    ...(includedOnly
-      ? { funding: "included" as const }
-      : { beforePaidRequest: admit }),
+    beforeRequest: admit,
+    ...(includedOnly ? { funding: "included" as const } : {}),
     onAnswered: (answered) => {
       model = answered;
     },

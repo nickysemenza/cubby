@@ -6467,10 +6467,13 @@ describe("non-agent host service authority", () => {
       expect(JSON.stringify(request)).toContain("Cup");
       expect(JSON.stringify(request)).toContain(firstPhoto);
       expect(usage?.funding).toBe("included");
-      expect(usage?.beforePaidRequest).toBeDefined();
-      await expect(usage.beforeIncludedRequest!()).resolves.toBeUndefined();
+      expect(usage?.beforeRequest).toBeDefined();
+      const preflightCtx = fromPartial<
+        Parameters<NonNullable<typeof usage.beforeRequest>>[0]
+      >({ metered: false });
+      await expect(usage.beforeRequest!(preflightCtx)).resolves.toBeUndefined();
       await setTarget(null);
-      await expect(usage.beforeIncludedRequest!()).rejects.toThrow(
+      await expect(usage.beforeRequest!(preflightCtx)).rejects.toThrow(
         "outside the current browser scope",
       );
       await setTarget(grantId);

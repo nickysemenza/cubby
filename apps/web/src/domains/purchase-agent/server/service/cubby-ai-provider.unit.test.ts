@@ -159,7 +159,9 @@ describe("createCubbyGatewayFetch", () => {
           funding: () => (allowPaid ? undefined : "included"),
         },
         transportPolicy: () => ({
-          beforePaidRequest: paid,
+          beforeRequest: async ({ metered }) => {
+            if (metered) await paid();
+          },
           beforeHostedSearchRequest: hosted,
         }),
         gateway: () =>
@@ -371,7 +373,7 @@ describe("createCubbyGatewayFetch", () => {
       gateway: () => gateway(run),
       recorder: createContextRecorder(),
       subscription: async () => null,
-      beforeCreditRequest: async () => {
+      beforeRequest: async () => {
         throw new Error("AI budget reached: synthetic window");
       },
     }))
@@ -397,7 +399,7 @@ describe("createCubbyGatewayFetch", () => {
     const response = await createCubbyGatewayFetch("openai", {
       gateway: () => gateway(run),
       subscription: async () => null,
-      beforePaidRequest: async () => {
+      beforeRequest: async () => {
         throw new AdmissionDatabaseFault("Failed query: select 1", {
           cause: new Error("timeout"),
         });
@@ -723,7 +725,9 @@ describe("createCubbyGatewayFetch", () => {
       const models = createModels();
       for (const provider of cubbyAgentProviders({
         policy: { mode: "pinned", funding },
-        beforePaidRequest,
+        beforeRequest: async ({ metered }) => {
+          if (metered) await beforePaidRequest();
+        },
         gateway: () =>
           gateway(async () => {
             throw new Error("No production gateway in replay");
