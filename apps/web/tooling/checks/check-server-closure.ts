@@ -57,6 +57,18 @@ const ROOTED_CLOSURES = {
   /** What a typed search loads beyond browser dispatch: often a cold isolate's first request. */
   lexicalSearch:
     "assets/server/generic/search/operations/lexical-search.server.js",
+  /**
+   * What a list page loads beyond browser dispatch: the list runtime and every
+   * entity reader declared as `ports.scaffold`.
+   */
+  listRead: [
+    "assets/server/operation-runtime/entity-list-runtime.server.js",
+    "assets/domains/product/server/repo/list-scaffold.js",
+    "assets/domains/product-category/server/repo/list-scaffold.js",
+    "assets/domains/ingredient/server/repo/search.js",
+    "assets/domains/project/server/repo/lookup.js",
+    "assets/domains/task/server/repo/lookup.js",
+  ],
 } as const;
 
 type ClosureScope =
@@ -121,14 +133,17 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
   // Breadth-first so each chunk keeps its shortest chain from the root.
   const traceImports = (
     importsFor: (file: string) => string[],
-    root = "index.js",
+    root: string | readonly string[] = "index.js",
   ) => {
-    if (!sources.has(root))
-      throw new Error(
-        `Worker chunk ${root} is missing; update ROOTED_CLOSURES in check-server-closure.ts.`,
-      );
-    const parent = new Map<string, string | null>([[root, null]]);
-    const queue = [root];
+    const queue = [root].flat();
+    for (const file of queue)
+      if (!sources.has(file))
+        throw new Error(
+          `Worker chunk ${file} is missing; update ROOTED_CLOSURES in check-server-closure.ts.`,
+        );
+    const parent = new Map<string, string | null>(
+      queue.map((file) => [file, null]),
+    );
     for (const file of queue) {
       for (const target of importsFor(file)) {
         if (parent.has(target)) continue;
@@ -156,6 +171,7 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     ),
     mcpServer: traceImports(staticImports, ROOTED_CLOSURES.mcpServer),
     lexicalSearch: traceImports(staticImports, ROOTED_CLOSURES.lexicalSearch),
+    listRead: traceImports(staticImports, ROOTED_CLOSURES.listRead),
   };
   const graphs = { entry, browserDispatch, firstRequest: parent, ...rooted };
 
@@ -167,6 +183,8 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
       bytes: list.reduce((sum, file) => sum + chunkBytes(file), 0),
     };
   };
+  const beyondDispatch = (graph: ReadonlyMap<string, unknown>) =>
+    closure([...graph.keys()].filter((file) => !browserDispatch.has(file)));
   return {
     entry: closure(entry.keys()),
     browserDispatch: closure(browserDispatch.keys()),
@@ -174,11 +192,8 @@ function measureServerClosure(sources: ReadonlyMap<string, string>) {
     coordinatorServices: closure(rooted.coordinatorServices.keys()),
     backgroundDispatch: closure(rooted.backgroundDispatch.keys()),
     mcpServer: closure(rooted.mcpServer.keys()),
-    lexicalSearch: closure(
-      [...rooted.lexicalSearch.keys()].filter(
-        (file) => !browserDispatch.has(file),
-      ),
-    ),
+    lexicalSearch: beyondDispatch(rooted.lexicalSearch),
+    listRead: beyondDispatch(rooted.listRead),
     total: closure(sources.keys()),
     chainTo(file: string, scope: ClosureScope = "firstRequest"): string[] {
       const graph = graphs[scope];
@@ -316,6 +331,23 @@ const SERVER_CLOSURE_BANS: readonly ClosureBan[] = [
     label: "entity repository runtime, search writer, derived or semantic code",
     test: /(?:^|\/)apps\/web\/src\/server\/(?:entity-kernel\/(?:repo\/|scaffold)|generic\/(?!search\/)|generic\/search\/repo\/search-document\.ts$|ai\/)/,
   },
+  // Every entity writer is built by one of these two modules, so a list page
+  // that loads neither cannot load a writer.
+  {
+    scope: "listRead",
+    label: "entity repository or mutation writer",
+    test: /(?:^|\/)apps\/web\/src\/server\/entity-kernel\/repo\/(?:repository|mutation-writer)\.ts$/,
+  },
+  {
+    scope: "listRead",
+    label: "domain service, operation or workflow",
+    test: /(?:^|\/)apps\/web\/src\/(?:domains\/[^/]+\/server\/(?:service|operations|workflows?)\/|server\/workflows\/)/,
+  },
+  {
+    scope: "listRead",
+    label: "search writer, AI feature or field decision",
+    test: /(?:^|\/)apps\/web\/src\/server\/(?:generic\/search\/repo\/search-document|ai\/policy\/features|ai\/fields\/repo\/field-decisions)\.ts$/,
+  },
 ];
 
 /** Bundler-synthesized runtime helpers emitted without user source maps. */
@@ -426,7 +458,7 @@ function finalizeClosureReport(
     `[check-server-closure] entry ${mb(report.entry.bytes)} (${report.entry.files.length} files), browser dispatch ${mb(report.browserDispatch.bytes)} (${report.browserDispatch.files.length} files), first request ${mb(report.firstRequest.bytes)} (${report.firstRequest.files.length} files), total ${mb(report.total.bytes)}`,
   );
   console.log(
-    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files), lexical search +${mb(report.lexicalSearch.bytes)} (${report.lexicalSearch.files.length} files)`,
+    `[check-server-closure] coordinator services ${mb(report.coordinatorServices.bytes)} (${report.coordinatorServices.files.length} files), background dispatch ${mb(report.backgroundDispatch.bytes)} (${report.backgroundDispatch.files.length} files), MCP server ${mb(report.mcpServer.bytes)} (${report.mcpServer.files.length} files), lexical search +${mb(report.lexicalSearch.bytes)} (${report.lexicalSearch.files.length} files), list page +${mb(report.listRead.bytes)} (${report.listRead.files.length} files)`,
   );
 }
 

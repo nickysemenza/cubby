@@ -11,9 +11,12 @@ import { buildPaginatedResponse } from "@cubby/schemas/pagination";
 import { z } from "zod";
 
 import type { ListEntity } from "~/entity/model/list-contracts";
-import { listReadRowSchema } from "~/entity/model/list-read-fields";
+import {
+  type ListReadRow,
+  listReadRowSchema,
+} from "~/entity/model/list-read-fields";
 import { withListEntityMedia } from "~/server/entity-kernel/repo/entity-display-image";
-import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji";
+import { withRecordEmoji } from "~/server/entity-kernel/repo/entity-emoji-read";
 import {
   publicFieldEnvelopeRows,
   selectedFieldEnvelopeSchema,
@@ -29,7 +32,7 @@ import { withTrace } from "~/server/observability/tracing";
 
 import type {
   EntityBindingSchemas,
-  EntityKernelReadBinding,
+  EntityListBinding,
   EntityKernelContext,
 } from "./adapter";
 import { resolveFilterTokens } from "./filter-tokens";
@@ -123,7 +126,7 @@ const withGroupFoldSchema = (schema: SelectedEnvelopeSchema) => {
 export function defineListOperations<
   E extends ListEntity,
   S extends EntityBindingSchemas,
->(binding: EntityKernelReadBinding<E, S>) {
+>(binding: EntityListBinding<E, S>) {
   const filterIdsSchema = z
     .object({ ids: z.array(binding.schemas.id).max(500).optional() })
     .passthrough();
@@ -160,7 +163,6 @@ export function defineListOperations<
       }),
       parseGroupBy(binding, input.groupBy),
     );
-  const reader = binding.repository.listRead;
   return {
     /** Narrow published projections share the canonical selector. */
     async listFields(
@@ -169,7 +171,7 @@ export function defineListOperations<
       fields: readonly string[],
     ) {
       const projection = selectedListProjection(
-        binding.repository.scaffold.readSchema,
+        binding.scaffold.readSchema,
         fields,
       );
       const input = inputSchema.parse(value);
@@ -178,19 +180,24 @@ export function defineListOperations<
       const scoped = await scopedFilters(context, input, nesting);
       const result = await withListReadTracing(
         { entity: binding.entity, fields: projection.length },
-        () =>
-          reader(
-            context,
-            scoped,
-            parseSorts(binding, input.sort, Boolean(input.filters.searchQuery)),
+        (): Promise<ListReadPage<ListReadRow>> =>
+          binding.scaffold.read(context.db, {
+            filters: scoped,
+            sorts: parseSorts(
+              binding,
+              input.sort,
+              Boolean(input.filters.searchQuery),
+            ),
             pagination,
             projection,
-            {
-              includeCount: input.includeCount,
-              includeMetrics: input.includeSummaries,
-              includeTotals: input.includeTotals,
+            includeCount: input.includeCount ?? true,
+            includeMetrics: input.includeSummaries ?? true,
+            includeTotals: input.includeTotals ?? false,
+            reader: {
+              actor: context.actorContext,
+              usdaClient: context.usdaClient,
             },
-          ),
+          }),
       );
       const sums = result.sums;
       const rows = projection.some(
@@ -205,7 +212,7 @@ export function defineListOperations<
           ? await withRecordEmoji(context.db, binding.entity, result.data)
           : result.data;
       const selected = validateListReadRows(
-        binding.repository.scaffold.readSchema,
+        binding.scaffold.readSchema,
         rows,
         fields,
       );
@@ -252,7 +259,7 @@ export function defineListOperations<
     async facets(context: EntityKernelContext, value: unknown) {
       const input = facetInputSchema.parse(value);
       const filters = await filtersFor(context, input.filters);
-      const counter = binding.repository.scaffold;
+      const counter = binding.scaffold;
       const facets = await withTrace(
         "entity.list.facets",
         () =>
@@ -281,7 +288,7 @@ export function defineListOperations<
           const filters = [await filtersFor(context, {})];
           for (const view of views)
             filters.push(await filtersFor(context, view.filters));
-          return binding.repository.scaffold.countViews(context.db, filters);
+          return binding.scaffold.countViews(context.db, filters);
         },
         { "entity.kind": binding.entity },
       );

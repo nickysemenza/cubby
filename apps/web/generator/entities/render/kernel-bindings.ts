@@ -60,6 +60,7 @@ export const renderKernelBindingsArtifacts = (
         const { ports } = entity;
         const refs = [
           ports.repository,
+          ports.scaffold,
           ports.reports,
           ports.fieldEnvelope,
           ports.timeline,
@@ -130,7 +131,13 @@ export const renderKernelBindingsArtifacts = (
     const reports = ports.reports
       ? `, reports: ${lazyImport(ports.reports)}`
       : "";
-    return `${JSON.stringify(key)}: {titleSql: ${JSON.stringify(titleSql)}, load: ${lazyImport(requireRepositoryPort(entity))}${reports}}`;
+    const list = ports.scaffold
+      ? `, scaffold: ${lazyImport(ports.scaffold)}, schemas: ${lazyImport({
+          module: `~/entity/generated/entity-schema-bindings.${key}.gen`,
+          export: `${key}SchemaBindings`,
+        })}`
+      : "";
+    return `${JSON.stringify(key)}: {titleSql: ${JSON.stringify(titleSql)}, load: ${lazyImport(requireRepositoryPort(entity))}${list}${reports}}`;
   });
   const keywords = Object.fromEntries(
     entities

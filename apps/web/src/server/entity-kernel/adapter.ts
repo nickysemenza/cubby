@@ -324,6 +324,17 @@ export interface EntityKernelCoreBinding<
   repository: EntityRepository<E, S>;
 }
 
+/** What a list, facet or count read uses: no repository, so no writers. */
+export interface EntityListBinding<
+  E extends EntitySchemaBindingEntity,
+  S extends EntityBindingSchemas = SchemasFor<E>,
+> {
+  entity: E;
+  schemas: Pick<S, "id" | "filters" | "list">;
+  sort: EntitySortContract;
+  scaffold: EntityListScaffold;
+}
+
 /** The read surface omits lifecycle and mutation ports. */
 export type EntityKernelReadBinding<
   E extends EntitySchemaBindingEntity,

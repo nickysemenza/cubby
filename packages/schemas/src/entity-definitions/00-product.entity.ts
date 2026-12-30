@@ -3498,6 +3498,7 @@ Rules:
           },
         },
         repository: "~/domains/product/server/repo/repository",
+        scaffold: "~/domains/product/server/repo/list-scaffold",
         timeline: {
           module: "~/domains/product/server/repo/movement-timeline",
           export: "productTimeline",

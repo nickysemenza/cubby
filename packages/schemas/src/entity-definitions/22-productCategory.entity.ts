@@ -1138,6 +1138,7 @@ Rules:
   extensions: {
     ports: {
       repository: "~/domains/product-category/server/repo/product-category",
+      scaffold: "~/domains/product-category/server/repo/list-scaffold",
     },
   },
 });

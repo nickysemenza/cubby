@@ -354,6 +354,16 @@ export const buildStorageFilterSchemas = (p: SchemaPrimitives) => {
           ),
       ),
       reports: bool().default(false),
+      /**
+       * Module exporting `<entity>Scaffold` without the repository's writers.
+       * Lists, facets, counts and nested field reads load it instead of
+       * `repository`; an entity without one loads its whole repository.
+       */
+      scaffold: orNull(
+        z
+          .string()
+          .regex(/^~\/domains\/[a-z0-9-]+\/server\/repo\/[a-z0-9.-]+$/u),
+      ),
       /** Pure final projection over selected envelopes and already loaded facts. */
       fieldEnvelope: orNull(
         sourceRefMetadataSchema.extend({

@@ -15,6 +15,7 @@ import type {
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import type { PageFieldReadContexts } from "~/server/generic/derived/repo/read-context";
 import type { ReportDependency } from "~/server/generic/entity-report/repo/dependency";
+import type { EntityListScaffold } from "~/server/generic/list/repo/list";
 
 export type EntityReadSchemas = EntityBindingSchemas & {
   id: ParseableSchema<string>;
@@ -50,12 +51,16 @@ export type EntityRepositoryLoaders = {
   readonly [E in EntityKernelEntity]: {
     readonly titleSql: string | null;
     readonly load: () => Promise<LoadedKernelBinding>;
+    /** Declared together (`ports.scaffold`): the read half, without writers. */
+    readonly scaffold?: () => Promise<EntityListScaffold>;
+    readonly schemas?: () => Promise<EntityReadSchemas>;
     readonly reports?: () => Promise<EntityReportBindingRecord>;
   };
 };
 
 export type EntityReadBindingEntry = Readonly<{
   load: () => Promise<LoadedKernelBinding>;
+  scaffold: () => Promise<EntityListScaffold>;
   title: () => SQL | undefined | Promise<SQL | undefined>;
   fieldReads: (
     db: RepositoryQueryInput,

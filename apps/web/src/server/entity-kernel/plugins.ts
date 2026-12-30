@@ -10,8 +10,11 @@ import type { Database, DrizzleTransaction } from "~/server/db";
 import type { EntityKernelEntity } from "~/server/entity-kernel/contracts";
 import { repositoryLoaders } from "~/server/generated/entity-loaders.gen";
 
+import type { EntityListBinding } from "./adapter";
+import { entitySort } from "./entity-sort";
 import type {
   EntityReadBindingEntry,
+  EntityReadSchemas,
   EntityReportBindingRecord,
   LoadedKernelBinding,
 } from "./plugin-types";
@@ -30,9 +33,24 @@ function loadBinding(entity: EntityKernelEntity): Promise<LoadedKernelBinding> {
   return pending;
 }
 
-/** Lazily load one entity's list scaffold without loading sibling repositories. */
+/** Lazily load one entity's list scaffold, without its writers where it declares the port. */
 export async function loadEntityScaffold(entity: EntityKernelEntity) {
-  return (await loadBinding(entity)).repository.scaffold;
+  const { scaffold } = repositoryLoaders[entity];
+  return scaffold
+    ? scaffold()
+    : (await loadBinding(entity)).repository.scaffold;
+}
+
+/** The scaffold with the schemas and sort a list request is parsed by. */
+export async function loadEntityListBinding(
+  entity: EntityKernelEntity,
+): Promise<EntityListBinding<EntityKernelEntity, EntityReadSchemas>> {
+  const { schemas } = repositoryLoaders[entity];
+  const [scaffold, loaded] = await Promise.all([
+    loadEntityScaffold(entity),
+    schemas ? schemas() : loadBinding(entity).then((it) => it.schemas),
+  ]);
+  return { entity, scaffold, schemas: loaded, sort: entitySort(entity) };
 }
 
 // SAFETY: `repositoryLoaders` satisfies `EntityRepositoryLoaders` whose keys are `EntityKernelEntity`.
@@ -45,6 +63,7 @@ const readBindingEntries = new Map<string, EntityReadBindingEntry>(
       entity,
       {
         load: () => loadBinding(entity),
+        scaffold: () => loadEntityScaffold(entity),
         title:
           titleSql === null
             ? async () => (await loadEntityScaffold(entity)).title()

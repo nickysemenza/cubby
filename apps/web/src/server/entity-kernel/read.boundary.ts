@@ -22,9 +22,7 @@ export async function repositoryReadBinding(entity: Entity): Promise<{
   return {
     ...binding,
     suggestionInputSql: async (keys) => {
-      const {
-        repository: { scaffold },
-      } = await binding.load();
+      const scaffold = await binding.scaffold();
       return (scaffold.fencedSuggestionInputs ?? [])
         .filter((key) => keys.includes(key))
         .map((key) => {

@@ -46,6 +46,9 @@ read fact is stated once:
 - **Generated bindings** wire the scaffold into the kernel
   (`ENTITY_KERNEL_BINDINGS[entity].repository.scaffold`). Generic modules take
   the scaffold, or `kernelScaffold(entity)`, as an argument.
+- An entity whose scaffold lives apart from its writers names that module as
+  `ports.scaffold`. List pages, counts, facets and nested field reads then load
+  it instead of the repository, and `check-server-closure` keeps writers out.
 
 **Everything else falls out of the scaffold:**
 

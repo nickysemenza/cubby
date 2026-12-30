@@ -134,7 +134,7 @@ const buildMetadataSchemas = () => {
           storageColumn("deletedAt"),
         ];
       }
-      const { repository, reports, ...ports } = extensions.ports;
+      const { repository, reports, scaffold, ...ports } = extensions.ports;
       if (
         repository === "stored" &&
         (reports ||
@@ -165,6 +165,10 @@ const buildMetadataSchemas = () => {
                         : repository,
                     export: `${declaration.key}Repository`,
                   },
+            scaffold: scaffold && {
+              module: scaffold,
+              export: `${declaration.key}Scaffold`,
+            },
             reports:
               reports && repository
                 ? {

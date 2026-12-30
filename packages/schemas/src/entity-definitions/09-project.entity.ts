@@ -1834,6 +1834,7 @@ Rules:
     ports: {
       reports: true,
       repository: "~/domains/project/server/repo/repository",
+      scaffold: "~/domains/project/server/repo/lookup",
     },
   },
 });

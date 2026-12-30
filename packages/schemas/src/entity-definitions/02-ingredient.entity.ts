@@ -1112,6 +1112,7 @@ const { definition, readSchemas } = defineEntityModel(
       ports: {
         reports: true,
         repository: "~/domains/ingredient/server/repo/repository",
+        scaffold: "~/domains/ingredient/server/repo/search",
       },
     },
   },

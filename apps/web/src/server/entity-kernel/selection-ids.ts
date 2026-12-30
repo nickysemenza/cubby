@@ -4,7 +4,7 @@ import {
   entitySelectionIdsInputSchema,
   entitySelectionIdsOutputSchema,
 } from "~/contracts/entity-list.contract";
-import { loadEntityReadBinding } from "~/server/entity-kernel/read-binding";
+import { loadEntityListBinding } from "~/server/entity-kernel/plugins";
 
 import type { EntityKernelContext } from "./adapter";
 import { parseListFilters } from "./filter-tokens";
@@ -16,19 +16,14 @@ export async function executeEntitySelectionIds(
   value: z.input<typeof entitySelectionIdsInputSchema>,
 ) {
   const input = entitySelectionIdsInputSchema.parse(value);
-  const binding = await loadEntityReadBinding(input.entity);
+  const binding = await loadEntityListBinding(input.entity);
   const { ids, filters } = await parseListFilters(
     context,
     binding.schemas,
     input.filters,
   );
-  const { scaffold } = binding.repository;
-  if (scaffold === undefined)
-    throw new Error(
-      `${input.entity} has no canonical selection identity reader`,
-    );
   return entitySelectionIdsOutputSchema.parse(
-    await scaffold.selectionIds(
+    await binding.scaffold.selectionIds(
       context.db,
       {
         ...filters,

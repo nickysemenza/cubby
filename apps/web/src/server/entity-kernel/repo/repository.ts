@@ -42,7 +42,6 @@ import {
   isGalleryEntity,
   type ShortcodeEntity,
 } from "@cubby/schemas/entity-manifest";
-import { generatedEntitySort } from "@cubby/schemas/entity-sort";
 import {
   ENTITY_LABEL,
   ENTITY_NOT_FOUND_REASON,
@@ -84,6 +83,7 @@ import type {
   EntitySortContract,
 } from "~/server/entity-kernel/adapter";
 import { deletedWithImages } from "~/server/entity-kernel/adapter";
+import { entitySort } from "~/server/entity-kernel/entity-sort";
 import { loadImageWriteHooks } from "~/server/entity-kernel/plugins";
 import { createAppError } from "~/server/errors/app-error";
 import type {
@@ -727,28 +727,6 @@ export type RepositorySpec<
   >;
 };
 
-const sortFor = (entity: string): EntitySortContract => {
-  // SAFETY: `generatedEntitySort` is keyed by `Entity`; a kernel entity
-  // without a declared `model.sort` is refused on the next line.
-  const declared = (
-    generatedEntitySort as Record<
-      string,
-      {
-        fields: readonly [string, ...string[]];
-        default: string;
-        direction: "asc" | "desc";
-      }
-    >
-  )[entity];
-  if (declared === undefined)
-    throw new Error(`${entity} has no generated model.sort.`);
-  return {
-    fields: declared.fields,
-    default: declared.default,
-    direction: declared.direction,
-  };
-};
-
 /**
  * Declare an entity's repository — and with it the kernel binding. See the
  * module header for what is derived from the declaration.
@@ -938,7 +916,7 @@ export function defineRepository<
     mergeOperation,
     schemas: spec.schemas,
     get sort(): EntitySortContract {
-      return sortFor(entity);
+      return entitySort(entity);
     },
   };
 }
