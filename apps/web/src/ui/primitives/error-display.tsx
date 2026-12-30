@@ -1,3 +1,4 @@
+import { fillCopy, SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -44,7 +45,9 @@ export function ErrorDisplay({
 }: ErrorDisplayProps) {
   const { code, reason, message } = getAppErrorDetails(error);
 
-  const headline = title ? `Couldn't load ${title}.` : message;
+  const headline = title
+    ? fillCopy(SHARED_COPY.failure.couldNotLoad, { title })
+    : message;
   const reasonText = title ? message : undefined;
   const opId = reason || code;
 
@@ -139,7 +142,7 @@ export function LoadFailureView({
     >
       <WarningIcon aria-hidden className="mb-1 size-5 text-warning-ink" />
       <span className="block max-w-md font-medium text-foreground">
-        Couldn't load {title}.
+        {fillCopy(SHARED_COPY.failure.couldNotLoad, { title })}
       </span>
       <span className="block max-w-md text-xs break-words text-muted-foreground">
         {message}
@@ -183,7 +186,7 @@ export function InlineLoadFailure({
 
 /** A failed member action: an alert answering what they just did. */
 export function ActionFailureNotice({
-  title = "Couldn't save",
+  title = SHARED_COPY.failure.couldNotSave,
   error,
   onRetry,
   className,

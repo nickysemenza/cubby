@@ -161,7 +161,8 @@ private struct LifecycleRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Thumb(url: row.imageUrl.valueIfPresent.flatMap { $0 }.flatMap(URL.init(string:)), size: 28)
+                MediaCover(
+                    url: row.imageUrl.valueIfPresent.flatMap { $0 }.flatMap(URL.init(string:)), size: 28)
                 Text(row.name).font(.cubbyLabel).lineLimit(1)
                 Spacer()
                 Text(span).font(.caption).foregroundStyle(.secondary).monospacedDigit()

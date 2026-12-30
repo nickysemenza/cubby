@@ -206,7 +206,7 @@ struct ExperienceForm: View {
         Section {
             HStack(spacing: CubbyTokens.Space.md) {
                 if let photo {
-                    Thumb(
+                    MediaCover(
                         url: photo.url, localImage: photo.preview, width: 72, height: 96,
                         symbol: .image, contentMode: .fill, isUploading: photoTask != nil)
                 }
@@ -343,7 +343,7 @@ struct ExperienceForm: View {
                     Task { await save(as: known(candidate.id)) }
                 } label: {
                     HStack(spacing: CubbyTokens.Space.md) {
-                        Thumb(
+                        MediaCover(
                             url: candidate.photoUrl.flatMap(URL.init(string:)), width: 36, height: 48,
                             symbol: .product, contentMode: .fill)
                         VStack(alignment: .leading) {

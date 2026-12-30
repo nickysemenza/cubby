@@ -5,7 +5,7 @@ import SwiftUI
 
 /// Layer 4 — DataInk specimens (`CompactEntityRow`, `ProgressMeter`,
 /// `SegmentedScoreBar`, `AllocationBar`, `PeriodSeriesChart`, `PlotSeriesStyle`, `PlotChart`,
-/// `MonogramTile`, `DateDisplay`, `Thumb`, `WrappingFactsLayout`).
+/// `MonogramTile`, `DateDisplay`, `MediaCover`, `WrappingFactsLayout`).
 enum KitchenSinkDataInkSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -43,8 +43,8 @@ enum KitchenSinkDataInkSection {
         .rendered(
             "thumb",
             layer: .dataInk,
-            title: "Thumb & Logo Plate",
-            files: ["DataInk/Thumb.swift"],
+            title: "MediaCover & Logo Plate",
+            files: ["DataInk/MediaCover.swift"],
             summary:
                 "Cover thumbnail with symbol fallback, emoji, local bitmap, uploading overlay, and dark-mode logoPlate."
         ) { ThumbSpecimen(config: $0) },
@@ -82,7 +82,7 @@ enum KitchenSinkDataInkSection {
         .rendered(
             "plotSeriesStyle",
             layer: .dataInk,
-            title: "PlotSeriesStyle & PlotSwatch",
+            title: "PlotSeriesStyle & ChartSwatch",
             files: ["DataInk/PlotSeriesStyle.swift"],
             summary:
                 "The web's plot series palette case for case: roles (gap hatched, remainder, rollup), semantic and sleep tones, then the eight-colour rank ramp."
@@ -300,13 +300,13 @@ private struct ThumbSpecimen: View {
     var body: some View {
         WrappingFactsLayout(spacing: CubbyTokens.Space.md) {
             labeled("Symbol") {
-                Thumb(url: nil, size: 48, symbol: .shoppingList)
+                MediaCover(url: nil, size: 48, symbol: .shoppingList)
             }
             labeled("Emoji") {
-                Thumb(url: nil, size: 48, symbol: .food, emoji: "🍲")
+                MediaCover(url: nil, size: 48, symbol: .food, emoji: "🍲")
             }
             labeled("Local bitmap") {
-                Thumb(
+                MediaCover(
                     url: nil,
                     localImage: KitchenSinkFixtures.samplePhotoOlive,
                     size: 48,
@@ -314,7 +314,7 @@ private struct ThumbSpecimen: View {
                 )
             }
             labeled("Uploading") {
-                Thumb(
+                MediaCover(
                     url: nil,
                     localImage: KitchenSinkFixtures.samplePhotoTerracotta,
                     size: 48,
@@ -323,7 +323,7 @@ private struct ThumbSpecimen: View {
                 )
             }
             labeled("logoPlate (Dark)") {
-                Thumb(
+                MediaCover(
                     url: nil,
                     localImage: KitchenSinkFixtures.logoMarkImage,
                     size: 48
@@ -332,7 +332,7 @@ private struct ThumbSpecimen: View {
             }
             if config.worstCase {
                 labeled("Wide 96×48") {
-                    Thumb(
+                    MediaCover(
                         url: nil,
                         localImage: KitchenSinkFixtures.samplePhotoPlum,
                         width: 96,
@@ -469,7 +469,7 @@ private struct PeriodSeriesChartSpecimen: View {
         let spend = points([20, 45, 0, config.worstCase ? -18 : 12, 60, 33])
         let observed = points([4, 6, nil, 5, 9, 7])
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
-            PeriodSeriesStrip(
+            SparkStrip(
                 points: spend,
                 mark: .bar,
                 label: "Example spend",
@@ -482,7 +482,7 @@ private struct PeriodSeriesChartSpecimen: View {
                 height: 72,
                 isPartialLastBucket: true
             )
-            PeriodSeriesStrip(
+            SparkStrip(
                 points: observed,
                 mark: .line,
                 label: "Example price",
@@ -528,7 +528,7 @@ private struct PlotSeriesStyleSpecimen: View {
         ) {
             ForEach(rows, id: \.0) { name, style in
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    PlotSwatch(style: style)
+                    ChartSwatch(style: style)
                     RoundedRectangle(cornerRadius: 2).fill(style.color.opacity(style.markOpacity))
                         .frame(width: 28, height: 10)
                     Text(name).font(.caption.monospaced()).foregroundStyle(CubbyTokens.graphiteSecondary)

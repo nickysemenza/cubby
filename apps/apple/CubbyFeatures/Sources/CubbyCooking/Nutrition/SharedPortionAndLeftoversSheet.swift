@@ -306,7 +306,7 @@ struct SharedPortionAndLeftoversSheet: View {
                             portionsEditorSection
                             if !liveBudgetImpacts.isEmpty {
                                 Section {
-                                    BothBudgetsImpactCard(impacts: liveBudgetImpacts)
+                                    LiveBudgetImpactStrip(impacts: liveBudgetImpacts)
                                 }
                             }
                         } else if !needsReload {

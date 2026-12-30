@@ -4,7 +4,7 @@ import { useMemo, useState } from "react";
 
 import { monthLabel } from "~/domains/project/ui/project-formatting";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { RecordBucketLabel } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import {
   patternedItemStyle,
   type SunroomPattern,

@@ -20,7 +20,7 @@ package struct MealNutritionSlot: View {
                 switch nutrition.load.state {
                 case .loading: LoadingIndicator(label: "Loading nutrition")
                 case .failed: EmptyView()
-                case .loaded(let summary): MealNutritionPeopleView(summary: summary)
+                case .loaded(let summary): MealPortions(summary: summary)
                 }
                 RetainedLoadFailure(load: nutrition.load) { await nutrition.refresh() }
             } else {

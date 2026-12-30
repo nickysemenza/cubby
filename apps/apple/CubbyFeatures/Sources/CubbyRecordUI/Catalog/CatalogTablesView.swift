@@ -685,7 +685,7 @@ private struct CatalogTableSectionView: View {
                     onOpenProduct(row.id)
                 } label: {
                     HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-                        Thumb(
+                        MediaCover(
                             url: row.photoUrl.flatMap(URL.init(string:)),
                             size: photoSize.compactThumbSize,
                             symbol: .product,
@@ -1057,7 +1057,7 @@ private struct CatalogTableSectionView: View {
             onOpenProduct(row.id)
         } label: {
             HStack(spacing: CubbyTokens.Space.lg) {
-                Thumb(
+                MediaCover(
                     url: row.photoUrl.flatMap(URL.init(string:)),
                     size: thumbSize,
                     symbol: .product,

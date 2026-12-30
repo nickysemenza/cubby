@@ -23,6 +23,10 @@ Swift keeps rules that mix in live device state. The Health sync story is one:
 iPhone merges its running session with the reported run, and the wording depends
 on the current time.
 
+Wording both clients show lives in `packages/schemas/src/values/shared-copy.ts`,
+which web imports and the same generator renders as Swift `SharedCopy`. String
+catalogs were not chosen because Cubby has one language.
+
 Copy follows the same rule. Text that states a schedule, limit or time window
 formats the constant that sets it, and never retypes the value.
 

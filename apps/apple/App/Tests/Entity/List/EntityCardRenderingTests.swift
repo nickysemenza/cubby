@@ -90,7 +90,7 @@ struct EntityCardRenderingTests {
             Spec(name: "compact-dark", density: .compact, width: 140, colorScheme: .dark),
         ]
         for spec in specs {
-            let view = EntityCard(
+            let view = ShelfCard(
                 title: "Extra-Long Household Inventory Record Name for Layout Review",
                 subtitle: "Missing image fallback · extended descriptive caption",
                 identifier: "PRD-ACCESSIBILITY-1001",

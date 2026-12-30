@@ -104,10 +104,10 @@ package struct CookbookContentsSlot: View {
                 ReportDetailSlot(slot: .cookbookExtractionReport, id: cookbookID)
                     .transformPreference(DetailSectionEmpty.self) { $0 = false }
             case false?:
-                CubbyEmptyState("No readable extraction report", style: .inline)
+                EmptyState("No readable extraction report", style: .inline)
             case nil:
                 if let field = EntityCatalog[.cookbook].field("needsReextract") {
-                    CubbyEmptyState(
+                    EmptyState(
                         FieldEnvelopePresentation.emptyLabel(extraction, field: field),
                         style: .inline
                     )

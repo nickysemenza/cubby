@@ -482,7 +482,7 @@ const SPECIMEN_SPECS = {
     ["number-input", undefined, { compact: true }],
     ["quantity-input", undefined, { compact: true }],
     ["foreign-amount-field", "ForeignAmountInput", { compact: true }],
-    ["chips-input", "ChipsInput and AliasesField"],
+    ["chips-input", "ChipsInput and ChipsField"],
     "form-field-group",
     ["form-utils", "FormWrapper and form fields"],
     ["date-span-field", "DateRangeField", { compact: true }],
@@ -525,7 +525,7 @@ const SPECIMEN_SPECS = {
       "Identity marks (EntityIdentityMark, RecordEmoji, EntityIcon, LocationIcon, …)",
       {
         sourceFiles: [
-          "entity/components/record-mark.tsx",
+          "entity/components/record-labels.tsx",
           "entity/components/entity-pill.tsx",
           "entity/components/vendor-cell.tsx",
           "entity/components/member-avatar.tsx",

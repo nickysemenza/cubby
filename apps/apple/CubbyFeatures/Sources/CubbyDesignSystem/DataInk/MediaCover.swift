@@ -10,7 +10,7 @@ import SwiftUI
 /// Every cover URL is a public R2 URL (`EntityRow.imageURL`'s doc comment) — no auth header, so
 /// Nuke's default `DataLoader` (its own ephemeral `URLSession`, not `URLSession.cubbyShared`)
 /// fetches it without credentials.
-package struct Thumb: View {
+package struct MediaCover: View {
     package let url: URL?
     package var localImage: CGImage? = nil
     package var size: CGFloat = 56

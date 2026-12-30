@@ -4,7 +4,7 @@ import CubbyRecordUI
 import SwiftUI
 
 /// Per-person nutrition panels with each entered food underneath.
-struct MealNutritionPeopleView: View {
+struct MealPortions: View {
     let summary: MealNutritionOut
 
     private var hasPartialEstimate: Bool {
@@ -147,7 +147,7 @@ struct MealNutritionPeopleView: View {
 }
 
 /// Today's compact home summary: one total row per person and no repeated per-food detail.
-package struct MealNutritionCompactView: View {
+package struct DayNutrition: View {
     package let summary: MealNutritionOut
 
     package init(summary: MealNutritionOut) {

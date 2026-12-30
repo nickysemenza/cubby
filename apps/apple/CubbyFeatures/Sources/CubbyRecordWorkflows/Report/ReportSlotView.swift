@@ -214,7 +214,7 @@ package struct ReportBlocksView: View {
     package var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             if report.blocks.isEmpty {
-                CubbyEmptyState("No items", style: .inline)
+                EmptyState("No items", style: .inline)
                     .preference(key: DetailSectionEmpty.self, value: true)
             }
             ForEach(report.blocks.stableKeyed(by: ReportBlockKey.stableKey)) { entry in
@@ -382,7 +382,7 @@ private struct ReportChartView: View {
         let points = items.map {
             PeriodPoint(id: $0.id, label: $0.bar.label, value: $0.bar.value, valueText: $0.bar.text)
         }
-        PeriodSeriesStrip(
+        SparkStrip(
             points: points, mark: .line, label: label, resting: extent, selection: $selection, height: 120)
         DisclosureGroup("Values", isExpanded: $expanded) {
             ForEach(items) { item in

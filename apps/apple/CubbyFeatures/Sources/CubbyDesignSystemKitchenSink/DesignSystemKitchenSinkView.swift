@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Exhaustive, production-available Sunroom Hybrid design system kitchen sink for macOS, iOS, and
 /// iPadOS. Accepts optional `appEntries` so the app target can inject previews of
-/// higher-module controls (`EntityRefPill`, `OpenOnWebButton`) without breaking module layering.
+/// higher-module controls (`SelectableEntityChip`, `OpenOnWebButton`) without breaking module layering.
 package struct DesignSystemKitchenSinkView: View {
     private let initialLayer: String?
     private let appEntries: [DesignSystemCatalogEntry]

@@ -158,7 +158,7 @@ struct ActivityView: View {
                 options: [(nil, "All"), (.finance, "Finance")]
             )
             .accessibilityIdentifier("activity.needsYou.domain")
-            TodayNeedsYouRows(model: needsYou, expanded: true)
+            NeedsYouRows(model: needsYou, expanded: true)
             if needsYou.domain == .finance, needsYou.digest != nil, needsYou.groups.isEmpty {
                 Text("No finance questions.")
                     .font(.callout)
@@ -458,7 +458,7 @@ struct LocalActivityDetailView: View {
         }
         .overlay {
             if activity == nil {
-                CubbyEmptyState("Finished", icon: .approve, style: .page)
+                EmptyState("Finished", icon: .approve, style: .page)
             }
         }
         .cubbySectionStyle()

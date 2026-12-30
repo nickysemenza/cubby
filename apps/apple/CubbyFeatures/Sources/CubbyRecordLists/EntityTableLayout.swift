@@ -69,7 +69,7 @@ struct EntityTableTitleCell: View {
             if imageURL == nil, emoji?.isEmpty ?? true, let domain {
                 MonogramTile(title: title, domain: domain, size: EntityTableLayout.thumbnailSize)
             } else {
-                Thumb(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)
+                MediaCover(url: imageURL, size: EntityTableLayout.thumbnailSize, symbol: symbol, emoji: emoji)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(title)

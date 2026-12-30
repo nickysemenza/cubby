@@ -459,7 +459,7 @@ private struct DiarySharedFoodTitle: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Thumb(
+            MediaCover(
                 url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                 contentMode: .fill
             )
@@ -540,7 +540,7 @@ private struct DiaryFoodRowView: View {
                     .accessibilityHidden(true)
             }
             if !isUnderSharedTitle {
-                Thumb(
+                MediaCover(
                     url: mark?.imageURL, size: thumbSize, symbol: food.diaryIcon, emoji: mark?.emoji,
                     contentMode: .fill
                 )

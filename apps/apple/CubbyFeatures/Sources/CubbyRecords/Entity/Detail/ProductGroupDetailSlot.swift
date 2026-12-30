@@ -206,7 +206,7 @@ package struct ProductGroupDetailSlot: View {
         let isCurrent = member.id.rawValue == productID.rawValue
 
         return HStack(alignment: .top, spacing: CubbyTokens.Space.sm) {
-            Thumb(
+            MediaCover(
                 url: member.imageUrl.flatMap(URL.init(string:)),
                 size: 40,
                 symbol: .product,

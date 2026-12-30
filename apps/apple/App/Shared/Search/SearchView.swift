@@ -588,7 +588,7 @@ struct SearchFoldedSiblingRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-            Thumb(
+            MediaCover(
                 url: sibling.imageURL,
                 size: 36,
                 symbol: entitySymbol(for: key),

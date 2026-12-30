@@ -261,7 +261,7 @@
   {
     "web": ["ui/domain/image"],
     "apple": [
-      "CubbyDesignSystem/DataInk/Thumb",
+      "CubbyDesignSystem/DataInk/MediaCover",
       "CubbyRecordWorkflows/PhotoBatch"
     ]
   },
@@ -278,7 +278,7 @@
   },
   {
     "web": ["ui/domain/media-cover"],
-    "apple": ["CubbyDesignSystem/DataInk/Thumb"]
+    "apple": ["CubbyDesignSystem/DataInk/MediaCover"]
   },
   {
     "web": ["ui/domain/option-glyph"],
@@ -308,7 +308,7 @@
   {
     "web": ["ui/domain/record-pill"],
     "apple": [
-      "CubbyRecordUI/Reference/EntityRefPill",
+      "CubbyRecordUI/Reference/SelectableEntityChip",
       "CubbyRecordUI/Reference/RecordReferenceLink"
     ]
   },
@@ -364,8 +364,8 @@
   {
     "web": ["ui/forms/picker-visual"],
     "apple": [
-      "CubbyDesignSystem/DataInk/Thumb",
-      "CubbyRecordUI/Reference/RecordMark"
+      "CubbyDesignSystem/DataInk/MediaCover",
+      "CubbyRecordUI/Reference/EntityIdentityMark"
     ]
   },
   {
@@ -470,7 +470,7 @@
   { "web": ["ui/primitives/dropdown-menu"], "only": "SwiftUI Menu" },
   {
     "web": ["ui/primitives/empty-state"],
-    "apple": ["CubbyDesignSystem/Surfaces/CubbyEmptyState"]
+    "apple": ["CubbyDesignSystem/Surfaces/EmptyState"]
   },
   {
     "web": ["ui/primitives/enum-pill"],
@@ -563,7 +563,7 @@
   },
   {
     "web": ["ui/primitives/route-not-found"],
-    "apple": ["CubbyDesignSystem/Surfaces/CubbyEmptyState"]
+    "apple": ["CubbyDesignSystem/Surfaces/EmptyState"]
   },
   {
     "web": ["ui/primitives/separator"],
@@ -736,7 +736,7 @@
   },
   {
     "web": ["entity/navigation/badge-link"],
-    "apple": ["CubbyDesignSystem/Primitives/NativeCountBadge"]
+    "apple": ["CubbyDesignSystem/Primitives/BadgeCount"]
   },
   {
     "web": ["entity/table/folded-group-row"],

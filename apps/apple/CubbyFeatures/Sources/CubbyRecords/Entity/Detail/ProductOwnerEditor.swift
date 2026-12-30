@@ -7,7 +7,7 @@ import CubbyRecordWorkflows
 import SwiftUI
 
 /// Review the destination before a choice can affect spending.
-struct ProductOwnerButton: View {
+struct ProductOwnerEditor: View {
     let productID: ProductCode
     @Environment(AppModel.self) private var appModel
     @State private var plan: ProductOwnerPlanOut?

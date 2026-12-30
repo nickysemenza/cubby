@@ -13,7 +13,7 @@ struct CompareProductsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.lg) {
             if model.answeredFocus {
-                CubbyEmptyState("Comparison saved", icon: .approve, style: .page) {
+                EmptyState("Comparison saved", icon: .approve, style: .page) {
                     HStack(spacing: CubbyTokens.Space.sm) {
                         CubbyButton("Keep comparing", role: .primary) { Task { await model.compareAny() } }
                             .accessibilityIdentifier("ratings.compare.continue")
@@ -88,7 +88,8 @@ struct CompareProductsView: View {
         } label: {
             SheetCard {
                 HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-                    Thumb(url: target.photoURL, width: 84, height: 112, symbol: .product, contentMode: .fill)
+                    MediaCover(
+                        url: target.photoURL, width: 84, height: 112, symbol: .product, contentMode: .fill)
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(target.label).font(.cubbyEditorialHeadline)
                         if let subtitle = target.subtitle {
@@ -124,7 +125,7 @@ struct CompareProductsView: View {
 
     @ViewBuilder private func nothingLeft(tried: Int) -> some View {
         if tried < 2 {
-            CubbyEmptyState(
+            EmptyState(
                 "Try two to compare", icon: .rankings,
                 description: "Pairs appear once you’ve logged two different \(product) choices.",
                 style: .page
@@ -132,7 +133,7 @@ struct CompareProductsView: View {
                 CubbyButton(model.labels.log, icon: .add, role: .primary, action: onLog)
             }
         } else {
-            CubbyEmptyState(
+            EmptyState(
                 "Nothing left to compare", icon: .approve,
                 description: model.hasSkips ? "You skipped the remaining pairs." : nil, style: .page
             ) {
@@ -235,7 +236,7 @@ struct ProductRankingView: View {
     }
 
     private func empty(_ description: String) -> some View {
-        CubbyEmptyState("No ranking yet", icon: .rankings, description: description, style: .page) {
+        EmptyState("No ranking yet", icon: .rankings, description: description, style: .page) {
             CubbyButton("Compare", role: .primary) { model.tab = .compare }
         }
     }
@@ -247,7 +248,7 @@ struct ProductRankingView: View {
                 NavigationLink(value: Route.entityDetail(.product, id: entry.target.id)) {
                     HStack(spacing: CubbyTokens.Space.md) {
                         Text("\(entry.rank)").font(.cubbyData.weight(.semibold)).cubbyIconSlot(width: 28)
-                        Thumb(
+                        MediaCover(
                             url: entry.target.photoURL, width: 36, height: 48, symbol: .product,
                             contentMode: .fill)
                         VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {

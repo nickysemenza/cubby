@@ -9,7 +9,7 @@ import { EntityPill } from "~/entity/components/entity-pill";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { RecordEmoji } from "~/entity/components/record-emoji";
-import { RecordBucketLabel, RecordMark } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import { SelectableEntityChip } from "~/entity/components/ref-link/leaf";
 import { ReportRefLink } from "~/entity/components/report-ref-link";
 import { VendorMark } from "~/entity/components/vendor-cell";
@@ -315,10 +315,7 @@ function EntityIdentityMarksSpecimen() {
   const f = useFixture();
   return (
     <div className="grid min-w-0 gap-4">
-      <Demo label="RecordMark and RecordBucketLabel">
-        <RecordMark entity="product" emoji="🫒" size={20} />
-        <RecordMark entity="recipe" emoji={null} size={20} />
-        <RecordMark entity="plant" emoji="🍅" size={14} />
+      <Demo label="RecordBucketLabel">
         <RecordBucketLabel entity="vendor" id={f.vendorCode} emoji="🏪">
           {f.vendorName}
         </RecordBucketLabel>

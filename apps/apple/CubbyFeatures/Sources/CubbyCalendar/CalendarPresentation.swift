@@ -215,7 +215,7 @@ package struct CalendarEntryRow: View {
     @ViewBuilder private func lead(_ card: CalendarCard, late: Int?) -> some View {
         let color = late != nil ? CubbyTokens.urgency : CalendarStyle.color(entry, today: today)
         if late == nil, let url = card.imageURL {
-            Thumb(url: url, size: leadSize, symbol: CalendarStyle.symbol(entry.kind), contentMode: .fill)
+            MediaCover(url: url, size: leadSize, symbol: CalendarStyle.symbol(entry.kind), contentMode: .fill)
                 .accessibilityHidden(true)
         } else {
             let symbol =
@@ -240,7 +240,7 @@ package struct CalendarEntryRow: View {
             HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.xs) {
                 if let mark = card.contextMark {
                     if let url = mark.imageURL {
-                        Thumb(url: url, size: 14, symbol: .item, contentMode: .fit)
+                        MediaCover(url: url, size: 14, symbol: .item, contentMode: .fit)
                             .environment(\.logoPlate, true)
                             .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                             .accessibilityHidden(true)

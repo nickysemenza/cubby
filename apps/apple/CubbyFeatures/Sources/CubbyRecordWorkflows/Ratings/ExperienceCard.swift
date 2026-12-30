@@ -26,7 +26,7 @@ struct RecentExperiencesView: View {
             } else if model.recent.value == nil {
                 LoadingIndicator.screen(label: "Loading \(model.labels.experiences)")
             } else {
-                CubbyEmptyState(
+                EmptyState(
                     "No \(model.labels.experiences) yet", icon: .rankings,
                     description: "Nothing needs to be bought or in stock. A name is enough.",
                     style: .page
@@ -105,7 +105,7 @@ private struct ExperienceRow: View {
 
     var body: some View {
         HStack(spacing: CubbyTokens.Space.md) {
-            Thumb(url: experience.photoURL, width: 36, height: 48, symbol: .product, contentMode: .fill)
+            MediaCover(url: experience.photoURL, width: 36, height: 48, symbol: .product, contentMode: .fill)
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 Text(experience.product.name)
                     .font(.cubbyTitle)
@@ -172,7 +172,7 @@ private struct ExperienceCard: View {
             }
             HStack(alignment: .top, spacing: CubbyTokens.Space.lg) {
                 if let url = experience.photoURL {
-                    Thumb(url: url, width: 112, height: 150, symbol: .product, contentMode: .fill)
+                    MediaCover(url: url, width: 112, height: 150, symbol: .product, contentMode: .fill)
                         .accessibilityHidden(true)
                 }
                 facts

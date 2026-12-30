@@ -174,7 +174,7 @@
 
         var body: some View {
             GeometryReader { geometry in
-                Thumb(
+                MediaCover(
                     url: item.cover.flatMap { URL(string: $0.url) },
                     size: min(geometry.size.width, geometry.size.height),
                     width: geometry.size.width,

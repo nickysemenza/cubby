@@ -37,7 +37,7 @@ package struct FoldedProductGroupRow: View {
     package var body: some View {
         Button(action: toggle) {
             HStack(alignment: .center, spacing: CubbyTokens.Space.sm) {
-                Thumb(
+                MediaCover(
                     url: row.imageURL,
                     size: 40,
                     symbol: EntityCatalog[.product].icon,

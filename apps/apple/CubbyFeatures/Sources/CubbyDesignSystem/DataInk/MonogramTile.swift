@@ -2,7 +2,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// A record's identity tile when it has no photo: up to two letters of its title on a
-/// domain-hued gradient (domain = place), rounded to the control radius. Rows prefer a `Thumb`
+/// domain-hued gradient (domain = place), rounded to the control radius. Rows prefer a `MediaCover`
 /// when an image or emoji exists and fall back to this tile.
 package struct MonogramTile: View {
     package let title: String

@@ -4,7 +4,7 @@ import SwiftUI
 /// A row's record count: plain, muted, tabular digits at the trailing edge — no box, so a column
 /// of counts reads as quiet data rather than a stack of controls. Hierarchical `.secondary` (not a
 /// fixed color) so it stays legible on a selected sidebar row.
-package struct NativeCountBadge: View {
+package struct BadgeCount: View {
     package let count: Int
 
     package init(count: Int) {

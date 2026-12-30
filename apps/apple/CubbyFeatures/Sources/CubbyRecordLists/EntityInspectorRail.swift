@@ -59,7 +59,7 @@ struct EntityInspectorRail: View {
     private var header: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             if row.imageURL != nil {
-                Thumb(url: row.imageURL, size: 40, symbol: descriptor.recordSymbol(in: row))
+                MediaCover(url: row.imageURL, size: 40, symbol: descriptor.recordSymbol(in: row))
             } else {
                 MonogramTile(title: row.title, domain: descriptor.key.domain, size: 40)
             }

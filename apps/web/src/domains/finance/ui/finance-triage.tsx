@@ -93,7 +93,7 @@ const RUN_TONES: Record<string, BadgeVariant> = {
 };
 
 /** A started drain's Run, re-read every few seconds until it finishes. */
-function DrainProgress({ runId }: { runId: string }) {
+function TriageDrainProgress({ runId }: { runId: string }) {
   const progress = useQuery({
     ...run.work.queryOptions({ runId }),
     refetchInterval: (query) =>
@@ -286,7 +286,7 @@ function DrainCard() {
           ) : null}
         </div>
       ) : null}
-      {runId ? <DrainProgress runId={runId} /> : null}
+      {runId ? <TriageDrainProgress runId={runId} /> : null}
       <Link
         to="/financial-transactions"
         search={{ proofTier: "assumed" }}

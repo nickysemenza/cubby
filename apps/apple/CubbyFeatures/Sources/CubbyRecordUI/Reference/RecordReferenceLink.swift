@@ -102,7 +102,7 @@ struct RecordReferenceLabel: View {
 
     var body: some View {
         let face = HStack(spacing: CubbyTokens.Space.xs) {
-            if chrome != .inline { RecordMark(ref: ref) }
+            if chrome != .inline { EntityIdentityMark(ref: ref) }
             title
         }
         .accessibilityElement(children: .ignore)

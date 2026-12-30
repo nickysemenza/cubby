@@ -14,7 +14,7 @@ import { cn } from "cn";
 import { useId, useMemo, useState } from "react";
 import { toast } from "sonner";
 
-import { RecordBucketLabel } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import RTable from "~/entity/table/table";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { copyText } from "~/lib/clipboard";

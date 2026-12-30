@@ -2,7 +2,7 @@ import type { ExpenseFilters } from "@cubby/schemas/project";
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { RecordChartLabel } from "~/entity/components/record-mark";
+import { RecordChartLabel } from "~/entity/components/record-labels";
 import { expense } from "~/integrations/tanstack-query/generated/domains/expense.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { formatCurrency } from "~/lib/number-format";

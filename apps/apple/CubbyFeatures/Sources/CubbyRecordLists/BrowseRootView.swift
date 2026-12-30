@@ -322,7 +322,7 @@ private struct EntityBrowseRow: View {
             Text(descriptor.plural)
 
             Spacer(minLength: CubbyTokens.Space.sm)
-            if let count { NativeCountBadge(count: count) }
+            if let count { BadgeCount(count: count) }
         }
         .frame(minHeight: minHeight)
         .accessibilityIdentifier("browse.catalog.\(descriptor.key.rawValue)")

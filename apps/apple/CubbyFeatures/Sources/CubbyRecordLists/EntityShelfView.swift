@@ -123,7 +123,7 @@ package struct EntityShelfView: View {
     @ViewBuilder
     private func destination(for row: EntityRow) -> some View {
         let facts = subtitleFacts(for: row)
-        let card = EntityCard(
+        let card = ShelfCard(
             title: row.title,
             subtitle: subtitle(from: facts, row: row),
             subtitlePieces: facts.contains { $0.dateValue != nil } ? facts : nil,
@@ -182,7 +182,7 @@ package struct EntityShelfView: View {
 
 /// The visual card is deliberately data-only so Browse and global Search can share identical
 /// geometry and accessibility behavior without coupling their different navigation records.
-struct EntityCard: View {
+struct ShelfCard: View {
     let title: String
     let subtitle: String?
     var subtitlePieces: [EntityRowPresentation.Fact]? = nil
@@ -196,7 +196,7 @@ struct EntityCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: density == .compact ? 4 : CubbyTokens.Space.sm) {
             GeometryReader { geometry in
-                Thumb(
+                MediaCover(
                     url: imageURL,
                     size: min(geometry.size.width, geometry.size.height),
                     symbol: symbol, emoji: emoji)

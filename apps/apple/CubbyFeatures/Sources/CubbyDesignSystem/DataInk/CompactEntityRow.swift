@@ -63,7 +63,7 @@ package struct CompactEntityRow<Context: View, Rail: View, Supplement: View>: Vi
             if imageURL == nil, emoji == nil, showsFallbackImage, !people.isEmpty {
                 PeopleMark(people: people, size: thumbnailSize)
             } else if imageURL != nil || emoji != nil || showsFallbackImage {
-                Thumb(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
+                MediaCover(url: imageURL, size: thumbnailSize, symbol: symbol, emoji: emoji)
             }
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 RecordRowColumns(

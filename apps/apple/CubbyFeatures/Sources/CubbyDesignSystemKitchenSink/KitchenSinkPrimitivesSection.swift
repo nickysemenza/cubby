@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
-/// `ChoiceStrip`, `NativeCountBadge`, `ProductFamilyIndicator`, `ColorSwatch`, `cubbyField`).
+/// `ChoiceStrip`, `BadgeCount`, `ProductFamilyIndicator`, `ColorSwatch`, `cubbyField`).
 enum KitchenSinkPrimitivesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -63,8 +63,8 @@ enum KitchenSinkPrimitivesSection {
         .rendered(
             "nativeCountBadge",
             layer: .primitives,
-            title: "NativeCountBadge",
-            files: ["Primitives/NativeCountBadge.swift"],
+            title: "BadgeCount",
+            files: ["Primitives/BadgeCount.swift"],
             summary: "Plain, muted, monospaced-digit trailing record counts with no badge box."
         ) { NativeCountBadgeSpecimen(config: $0) },
         .rendered(
@@ -512,7 +512,7 @@ private struct NativeCountBadgeSpecimen: View {
         HStack {
             Text(title).font(.subheadline)
             Spacer()
-            NativeCountBadge(count: count)
+            BadgeCount(count: count)
         }
     }
 }

@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 
 import { ProductCategoryClassification } from "~/domains/finance/ui/spending-classification-review";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
-import { RecordBucketLabel } from "~/entity/components/record-mark";
+import { RecordBucketLabel } from "~/entity/components/record-labels";
 import type { ListRowOf } from "~/entity/display/list-renderer-types";
 import { entityDetailFor } from "~/entity/entity-detail";
 import { compileEntityListInput } from "~/entity/entity-list";

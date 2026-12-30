@@ -523,7 +523,7 @@
 
         private var emptyState: some View {
             let filtered = query.hasFilters || !query.text.isEmpty || query.scope != nil
-            return CubbyEmptyState(
+            return EmptyState(
                 filtered ? "No matching items" : "No items in this view",
                 icon: filtered ? .search : .inventory,
                 style: .page

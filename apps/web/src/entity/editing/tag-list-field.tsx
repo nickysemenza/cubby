@@ -1,5 +1,5 @@
 import { projectSite } from "~/entity/components/project-sites";
-import { AliasesField } from "~/ui/forms/chips-input";
+import { ChipsField } from "~/ui/forms/chips-input";
 
 import type { SpecializedIntentRendererProps } from "./entity-primitive-fields-core";
 
@@ -17,7 +17,7 @@ export function TagListField({
 }: SpecializedIntentRendererProps) {
   const sites = entity === "project" && field.key === "locations";
   return (
-    <AliasesField
+    <ChipsField
       form={form}
       name={field.key}
       renderChip={sites ? projectSite : undefined}

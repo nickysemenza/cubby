@@ -8,7 +8,7 @@ import SwiftUI
 
 /// A product's shade under its color field: the swatch, where the shade comes from and the editor
 /// that corrects the brand's color or only this product.
-struct ProductColorSlot: View {
+struct ProductColorField: View {
     let productID: ProductCode
 
     @Environment(AppModel.self) private var appModel

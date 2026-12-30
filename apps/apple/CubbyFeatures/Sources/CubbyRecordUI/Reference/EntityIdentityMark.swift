@@ -5,7 +5,7 @@ import SwiftUI
 
 /// The leading mark of a record reference: its emoji, its cover, or its entity glyph, at the
 /// size of the text beside it.
-package struct RecordMark: View {
+package struct EntityIdentityMark: View {
     let ref: RecordReference
     let size: CGFloat
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
@@ -31,8 +31,10 @@ package struct RecordMark: View {
             if let emoji, !emoji.isEmpty {
                 Text(emoji).font(.system(size: size * scale * 0.85))
             } else if let url = ref.imageURL {
-                Thumb(url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill)
-                    .environment(\.logoPlate, ref.entity.showsLogo)
+                MediaCover(
+                    url: url, size: size * scale, symbol: entitySymbol(for: ref.entity), contentMode: .fill
+                )
+                .environment(\.logoPlate, ref.entity.showsLogo)
             } else {
                 Image(entitySymbol(for: ref.entity))
                     .font(.system(size: size * scale * 0.75))
@@ -48,7 +50,7 @@ package struct RecordMark: View {
 }
 
 /// The one record-pill chrome: grey well fill, hairline border, and chip radius, matching web's
-/// record pill. Selected choice pills (`EntityRefPill`) keep the grey fill with an interaction
+/// record pill. Selected choice pills (`SelectableEntityChip`) keep the grey fill with an interaction
 /// border so green fill stays reserved for good status.
 package struct ChipChrome: ViewModifier {
     package var selected: Bool = false

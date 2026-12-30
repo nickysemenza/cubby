@@ -175,7 +175,7 @@ package struct CategoryCatalogView: View {
                             await loadSubcategoriesIfNeeded()
                         }
                     }
-                    CatalogCategoryTilesGrid(categories: subcategories) { child in
+                    CatalogCategoryTiles(categories: subcategories) { child in
                         openSubcategory(child)
                     }
                 } else if canHaveSubcategories, let subError = subcategoriesLoad.failure {
@@ -209,7 +209,7 @@ package struct CategoryCatalogView: View {
                 .font(.headline)
                 .foregroundStyle(CubbyTokens.foreground)
                 .accessibilityAddTraits(.isHeader)
-            CatalogCategoryTilesGrid(categories: subcategories) { child in
+            CatalogCategoryTiles(categories: subcategories) { child in
                 openSubcategory(child)
             }
         }

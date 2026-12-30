@@ -47,7 +47,7 @@ nonisolated package struct PlotSeriesStyle: Hashable, Sendable {
     @MainActor package var color: Color { ink.color }
 
     /// Swift Charts has no decal fill, so a hatched mark draws lighter and its legend swatch
-    /// carries the hatch (`PlotSwatch`).
+    /// carries the hatch (`ChartSwatch`).
     package var markOpacity: Double { pattern == nil ? 1 : 0.55 }
 
     /// Role first (unresolved, other, rollup), then the semantic tone, then the rank's place on
@@ -78,7 +78,7 @@ nonisolated package struct PlotSeriesStyle: Hashable, Sendable {
 }
 
 /// A legend key: a filled dot, or a hatched square for an unreconciled series.
-package struct PlotSwatch: View {
+package struct ChartSwatch: View {
     private let style: PlotSeriesStyle
     @ScaledMetric(relativeTo: .caption) private var side: CGFloat = 9
 

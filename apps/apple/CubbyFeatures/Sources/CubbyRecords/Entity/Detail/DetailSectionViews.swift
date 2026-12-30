@@ -81,7 +81,7 @@ struct EntityHeroView<Actions: View>: View {
                     } else if let onAddPhoto, row.imageURL == nil, descriptor.recordEmoji(in: row) == nil {
                         addPhotoTile(onAddPhoto)
                     } else if showsPlaceholder {
-                        Thumb(
+                        MediaCover(
                             url: row.imageURL, size: imageSize, symbol: descriptor.recordSymbol(in: row),
                             emoji: descriptor.recordEmoji(in: row)
                         )
@@ -177,7 +177,7 @@ struct EntityHeroView<Actions: View>: View {
         .accessibilityLabel("Preview \(photo.filename)")
         .accessibilityHint(gallery.count > 1 ? "Opens \(gallery.count) photos" : "")
         .photoPreviewPresentation(isPresented: $showingPhoto) {
-            PhotoPreview(photos: gallery, selectedID: photo.id)
+            PhotoViewer(photos: gallery, selectedID: photo.id)
         }
     }
 
@@ -408,7 +408,7 @@ struct DetailPhotoGallery: View {
             selection = Selection(id: photo.id, cutout: cutout)
         }
         .photoPreviewPresentation(item: $selection) { selected in
-            PhotoPreview(photos: gallery, selectedID: selected.id, initialCutout: selected.cutout)
+            PhotoViewer(photos: gallery, selectedID: selected.id, initialCutout: selected.cutout)
         }
     }
 }
@@ -663,11 +663,11 @@ struct FieldsSectionView: View {
                 }
                 FieldProvenanceCaption(raw: row.raw, field: field)
                 if exactKeys && descriptor.key == .product && field.key == "owners" {
-                    ProductOwnerButton(productID: ProductCode(row.id))
+                    ProductOwnerEditor(productID: ProductCode(row.id))
                         .padding(.top, CubbyTokens.Space.xs)
                 }
                 if !summary, field.detailRenderer == .productColor, hasProductColor {
-                    ProductColorSlot(productID: ProductCode(row.id))
+                    ProductColorField(productID: ProductCode(row.id))
                 }
             }
             .frame(
@@ -916,7 +916,7 @@ struct FieldsSectionView: View {
         } else if field.detailRenderer == .expenseSpendingCategory {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                 LabeledContent {
-                    ExpenseSpendingCategoryView(row: row)
+                    ExpenseCategoryField(row: row)
                 } label: {
                     FieldExplanationLabel(
                         field: field, subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
@@ -1249,7 +1249,7 @@ struct EntityJournalEntryRow: View {
                 }
                 .scrollIndicators(.hidden)
                 .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                    PhotoPreview(photos: photos, selectedID: selection.id)
+                    PhotoViewer(photos: photos, selectedID: selection.id)
                 }
             }
         }
@@ -1260,9 +1260,10 @@ struct EntityJournalEntryRow: View {
     private func journalTile(_ photo: PhotoAttachment) -> some View {
         switch photo.source {
         case .local(let image):
-            Thumb(url: nil, localImage: image, width: 104, height: 92, contentMode: .fill, isUploading: true)
+            MediaCover(
+                url: nil, localImage: image, width: 104, height: 92, contentMode: .fill, isUploading: true)
         case .remote(let url):
-            Thumb(url: url, width: 104, height: 92, contentMode: .fill)
+            MediaCover(url: url, width: 104, height: 92, contentMode: .fill)
         }
     }
 }

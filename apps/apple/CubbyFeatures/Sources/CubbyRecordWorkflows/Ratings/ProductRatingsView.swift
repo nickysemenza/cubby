@@ -91,7 +91,7 @@ package struct ProductRatingsView: View {
 
     private var chooseCategory: some View {
         ScrollView {
-            CubbyEmptyState(
+            EmptyState(
                 "Choose what to rate", icon: .rankings,
                 description: "Pick any product category. Nothing needs to be bought or in stock.",
                 style: .page

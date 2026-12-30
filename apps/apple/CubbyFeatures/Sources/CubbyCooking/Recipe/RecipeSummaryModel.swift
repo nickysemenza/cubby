@@ -194,61 +194,6 @@ extension SummaryFigure {
     }
 }
 
-/// Step durations named in method text (`simmer 20 minutes`, `rest 1–2 hours`), for countdown
-/// chips. The upper end of a range is the timer; nothing is guessed from text without a unit.
-enum RecipeStepTimers {
-    struct Timer: Hashable, Identifiable {
-        let id: Int
-        let label: String
-        let seconds: Int
-    }
-
-    private static let regex: NSRegularExpression? = {
-        let duration = #"(?:\d+\s+)?\d+\s*[/⁄]\s*\d+|\d+(?:\.\d+)?"#
-        let pattern =
-            #"(?<![\d./⁄])(\#(duration))(?:\s*(?:-|–|to)\s*(\#(duration)))?\s*(hours?|hrs?|minutes?|mins?|seconds?|secs?)\b"#
-        return try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-    }()
-
-    static func timers(in text: String) -> [Timer] {
-        guard let regex else { return [] }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.matches(in: text, range: range).enumerated().compactMap { index, match in
-            func group(_ number: Int) -> String? {
-                Range(match.range(at: number), in: text).map { String(text[$0]) }
-            }
-            guard let low = group(1).flatMap(durationValue), let unit = group(3)?.lowercased(),
-                let whole = Range(match.range, in: text)
-            else { return nil }
-            let value: Double
-            if let upper = group(2) {
-                guard let high = durationValue(upper) else { return nil }
-                value = high
-            } else {
-                value = low
-            }
-            let multiplier = unit.hasPrefix("h") ? 3600.0 : unit.hasPrefix("m") ? 60.0 : 1.0
-            guard let seconds = Int(exactly: (value * multiplier).rounded(.down)), seconds > 0
-            else { return nil }
-            return Timer(id: index, label: String(text[whole]), seconds: seconds)
-        }
-    }
-
-    private static func durationValue(_ text: String) -> Double? {
-        if let value = Double(text) { return value.isFinite ? value : nil }
-        let fraction = text.split(whereSeparator: { $0 == "/" || $0 == "⁄" })
-        guard fraction.count == 2,
-            let denominator = Double(fraction[1].trimmingCharacters(in: .whitespaces)),
-            denominator.isFinite, denominator > 0
-        else { return nil }
-        let digits = fraction[0].split(whereSeparator: \.isWhitespace)
-        guard let numeratorText = digits.last, let numerator = Double(numeratorText) else { return nil }
-        let whole = digits.count == 2 ? Double(digits[0]) ?? 0 : 0
-        let value = whole + numerator / denominator
-        return value.isFinite ? value : nil
-    }
-}
-
 /// Builds the server `ReportSetting` (scale + sub-recipe decisions) from the recipe workflow's
 /// current state so `recipe.availability`, `recipe.costing-coverage`, and Totals figures follow
 /// the member's picked scale and Make / Already made choices.

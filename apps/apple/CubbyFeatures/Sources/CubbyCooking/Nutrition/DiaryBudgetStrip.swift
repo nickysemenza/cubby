@@ -4,7 +4,7 @@ import SwiftUI
 
 /// The day at a glance: whose diary it is, what the budget leaves, and the macros so far. Everything
 /// that explains those figures opens in Nutrition details.
-struct DiaryBudgetHeaderView: View {
+struct DiaryBudgetStrip: View {
     let model: NutritionDiaryModel
     let onEditTargets: () -> Void
     let onOpenDetails: () -> Void

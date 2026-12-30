@@ -670,7 +670,7 @@ struct TodayContent: View {
                     eventsSection
                     TodayGroup(section: .tasks) { taskContent }
                     if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
-                        TodayNeedsYouRows(
+                        NeedsYouRows(
                             model: needsYou, style: .inline,
                             maxPriorityGroups: Self.todayPriorityLimit,
                             onOpenWork: openWork)
@@ -1124,7 +1124,7 @@ struct TodayContent: View {
         case .loading: loadingRow("Loading nutrition")
         case .failed: EmptyView()
         case .loaded(let summary):
-            MealNutritionCompactView(summary: summary)
+            DayNutrition(summary: summary)
             NavigationLink(value: Route.nutrition(day: nutritionDay)) {
                 TodayLinkLabel(title: "Food breakdown", symbol: .breakdown)
             }
@@ -1262,7 +1262,7 @@ struct TodayContent: View {
                 if let pulse { statusLine(pulse) }
                 if let needsYou, needsYou.showsAlertsOrStatus {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(
+                        NeedsYouRows(
                             model: needsYou,
                             maxPriorityGroups: Self.todayPriorityLimit,
                             onOpenWork: openWork)
@@ -1272,7 +1272,7 @@ struct TodayContent: View {
                 MacTodayGroup(title: TodaySection.tasks.rawValue, detail: taskStats) { taskContent }
                 if let needsYou, !needsYou.showsAlertsOrStatus, needsYou.hasMissingFacts {
                     MacTodayGroup(title: TodaySection.needsYou.rawValue) {
-                        TodayNeedsYouRows(
+                        NeedsYouRows(
                             model: needsYou,
                             maxPriorityGroups: Self.todayPriorityLimit,
                             onOpenWork: openWork)

@@ -208,7 +208,7 @@ private struct SpendTrendView: View {
                     Text(Self.average(shown)).font(.callout.monospacedDigit())
                         .foregroundStyle(CubbyTokens.graphiteSecondary)
                 }
-                PeriodSeriesStrip(
+                SparkStrip(
                     points: shown,
                     mark: .bar,
                     label: title,

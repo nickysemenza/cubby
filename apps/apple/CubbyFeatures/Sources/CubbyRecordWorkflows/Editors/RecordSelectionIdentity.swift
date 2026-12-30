@@ -132,7 +132,7 @@ package struct RecordSelectionIdentity: View {
         let selection = resolver.selection(for: descriptor.key)
         if let row = selection.rows[id] {
             HStack(spacing: CubbyTokens.Space.sm) {
-                Thumb(
+                MediaCover(
                     url: row.imageURL, size: RecordRowMetrics.thumbnail,
                     symbol: descriptor.recordSymbol(in: row), emoji: descriptor.recordEmoji(in: row))
                 Text(resolver.title(id, descriptor: descriptor))

@@ -384,7 +384,7 @@ package struct PeriodReadout: View {
 /// Full-width sparkbar or sparkline strip with an inline readout header (resting summary -> live
 /// hovered/locked period with tappable unlock chip, plus trailing scale metadata) and quiet edge
 /// axis ticks beneath the plot. Mirrors web's `SparkStrip`.
-package struct PeriodSeriesStrip: View {
+package struct SparkStrip: View {
     private let points: [PeriodPoint]
     private let mark: PeriodSeriesChart.Mark
     private let label: String

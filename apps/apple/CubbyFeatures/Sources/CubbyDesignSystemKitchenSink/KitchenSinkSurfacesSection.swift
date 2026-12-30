@@ -33,8 +33,8 @@ enum KitchenSinkSurfacesSection {
         .rendered(
             "cubbyEmptyState",
             layer: .surfaces,
-            title: "CubbyEmptyState",
-            files: ["Surfaces/CubbyEmptyState.swift"],
+            title: "EmptyState",
+            files: ["Surfaces/EmptyState.swift"],
             summary:
                 "Shared empty state: one quiet muted line inline, or a ContentUnavailableView wrapper for full pages."
         ) { CubbyEmptyStateSpecimen(config: $0) },
@@ -175,13 +175,13 @@ private struct CubbyEmptyStateSpecimen: View {
         VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
             Text("Inline empty state").cubbyEyebrow()
             WellInset {
-                CubbyEmptyState(
+                EmptyState(
                     config.pick("Nothing recorded.", "No matching items recorded for this period."),
                     style: .inline
                 )
             }
             Text("Page empty state").cubbyEyebrow()
-            CubbyEmptyState(
+            EmptyState(
                 config.pick("No records yet", "No pantry records match these filters"),
                 icon: .product,
                 description: "Add an item or clear the active filter to browse everything.",

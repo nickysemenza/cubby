@@ -5,7 +5,7 @@ import CubbyKit
 import CubbyRecordUI
 import SwiftUI
 
-package struct ExpenseSpendingCategoryView: View {
+package struct ExpenseCategoryField: View {
     let row: EntityRow
 
     private var allocations: Result<SpendingCategoryAllocations, any Error> {

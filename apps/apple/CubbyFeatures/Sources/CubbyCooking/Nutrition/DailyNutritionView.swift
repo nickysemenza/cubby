@@ -203,7 +203,7 @@ package struct DailyNutritionView: View {
                         DiaryDayReviewBanner(summary: reviewed) { activeSheet = .dayReview }
                     }
 
-                    DiaryBudgetHeaderView(
+                    DiaryBudgetStrip(
                         model: diary,
                         onEditTargets: { activeSheet = .targets },
                         onOpenDetails: { activeSheet = .insights }

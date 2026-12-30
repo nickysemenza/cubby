@@ -68,6 +68,7 @@ import {
   TASK_BOARD_UNTITLED_PROJECT_LABEL,
 } from "@cubby/schemas/values/client-constants";
 import { ORDER_SCOPE_LABELS, ORDER_SCOPES } from "@cubby/schemas/values/filter";
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { APPLE_MARKETING_VERSION } from "@cubby/schemas/values/apple-client-version";
 import {
   APPLE_APP_IDENTITIES,
@@ -133,6 +134,25 @@ const swiftLabels = (labels: Record<string, string>): string =>
  * same declaration the web client imports, so the two cannot drift. The app's
  * marketing version is the server's compatibility minimum.
  */
+/** A plain string becomes a constant; one with `{name}` slots becomes a function. */
+const copyMember = (name: string, template: string) => {
+  const slots = [
+    ...new Set([...template.matchAll(/\{(\w+)\}/g)].map(([, slot]) => slot)),
+  ];
+  if (slots.length === 0)
+    return `        public static let ${name} = ${swiftString(template)}`;
+  const parameters = slots.map((slot) => `${slot}: String`).join(", ");
+  const body = swiftString(template).replace(/\{(\w+)\}/g, "\\($1)");
+  return `        public static func ${name}(${parameters}) -> String { ${body} }`;
+};
+
+const copyGroup = (group: string, entries: Readonly<Record<string, string>>) =>
+  [
+    `    public enum ${group[0]?.toUpperCase()}${group.slice(1)} {`,
+    ...Object.entries(entries).map(([name, text]) => copyMember(name, text)),
+    "    }",
+  ].join("\n");
+
 export const renderSwiftSharedConstants = (): EntityArtifacts[] => {
   const domainCases = (property: "label" | "icon") =>
     WAYFINDING_DOMAINS.map(
@@ -462,6 +482,14 @@ ${Object.entries(NUTRIENT_GROUP_LABELS)
     public static let all: [Self] = [
 ${NUTRIENT_CATALOG.map((item) => `        Self(key: ${swiftString(item.key)}, label: ${swiftString(item.label)}, unit: ${swiftString(item.unit)}, dailyValue: ${item.dailyValue ?? "nil"}, group: .${item.group}),`).join("\n")}
     ]
+}
+
+` +
+        `/// Wording both clients show (\`SHARED_COPY\`).
+public enum SharedCopy {
+${Object.entries(SHARED_COPY)
+  .map(([group, entries]) => copyGroup(group, entries))
+  .join("\n\n")}
 }
 
 ` +

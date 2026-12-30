@@ -457,7 +457,7 @@ struct RecordPageFiguresView: View {
                     let peak = PeriodSeries.peak(points)
                     let resting =
                         avg.map { "\(ValueFormat.currency($0)) a month" } ?? "\(points.count) months"
-                    PeriodSeriesStrip(
+                    SparkStrip(
                         points: points,
                         mark: .bar,
                         label: figure.title,
@@ -1721,7 +1721,7 @@ struct RecordPageSectionView: View {
                     }
                 }
                 .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                    PhotoPreview(photos: allPhotos, selectedID: selection.id)
+                    PhotoViewer(photos: allPhotos, selectedID: selection.id)
                 }
             }
         }
@@ -2015,7 +2015,7 @@ struct RecordPhotosSheet: View {
                 }
             }
             .photoPreviewPresentation(item: $selectedPhoto) { selection in
-                PhotoPreview(photos: gallery, selectedID: selection.id, initialCutout: selection.cutout)
+                PhotoViewer(photos: gallery, selectedID: selection.id, initialCutout: selection.cutout)
             }
             .sheet(isPresented: $showingImageChain) {
                 NavigationStack {

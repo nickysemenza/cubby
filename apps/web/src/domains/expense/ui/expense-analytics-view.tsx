@@ -23,7 +23,7 @@ import { monthLabel } from "~/domains/project/ui/project-formatting";
 import {
   RecordChartLabel,
   useRecordEmojiById,
-} from "~/entity/components/record-mark";
+} from "~/entity/components/record-labels";
 import { getEntityFilters } from "~/entity/filter-manifest";
 import { useEntityMetadata } from "~/entity/metadata";
 import { useHydrated } from "~/lib/hooks/use-hydrated";

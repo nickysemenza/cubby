@@ -7,7 +7,7 @@ import SwiftUI
 
 /// Shared live budget impact preview rendered across Quick Log, Barcode, Photo/Voice,
 /// and Shared Portions sheets so diners immediately see how a log affects one or both budgets.
-struct BothBudgetsImpactCard: View {
+struct LiveBudgetImpactStrip: View {
     let impacts: [BudgetImpactPreview]
 
     var body: some View {
@@ -430,7 +430,7 @@ struct QuickLogFoodSheet: View {
                 let impacts = previewImpacts
                 if !impacts.isEmpty {
                     Section {
-                        BothBudgetsImpactCard(impacts: impacts)
+                        LiveBudgetImpactStrip(impacts: impacts)
                     }
                 }
             }
@@ -977,7 +977,7 @@ struct QuickLogFoodSheet: View {
         HStack(spacing: CubbyTokens.Space.sm) {
             ZStack {
                 ForEach(Array(combination.drafts.prefix(3).enumerated()), id: \.element.id) { index, draft in
-                    Thumb(
+                    MediaCover(
                         url: model.mark(for: draft.markKey)?.imageURL, size: 26, symbol: draft.icon,
                         emoji: model.mark(for: draft.markKey)?.emoji, contentMode: .fill
                     )
@@ -1011,7 +1011,7 @@ struct QuickLogFoodSheet: View {
                 pickRecentFood(recent)
             } label: {
                 HStack(spacing: CubbyTokens.Space.sm) {
-                    Thumb(
+                    MediaCover(
                         url: model.mark(for: item.draft.markKey)?.imageURL, size: 32, symbol: item.draft.icon,
                         emoji: model.mark(for: item.draft.markKey)?.emoji, contentMode: .fill
                     )

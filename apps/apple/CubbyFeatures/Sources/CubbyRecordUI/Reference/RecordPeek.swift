@@ -143,7 +143,7 @@ package struct RecordPeekContent: View {
 
     private var identity: some View {
         HStack(alignment: .top, spacing: CubbyTokens.Space.md) {
-            Thumb(
+            MediaCover(
                 url: row?.imageURL ?? ref.imageURL, size: 72,
                 symbol: row.map(descriptor.recordSymbol(in:)) ?? entitySymbol(for: ref.entity),
                 emoji: row.flatMap(descriptor.recordEmoji(in:)) ?? ref.emoji, contentMode: .fill)

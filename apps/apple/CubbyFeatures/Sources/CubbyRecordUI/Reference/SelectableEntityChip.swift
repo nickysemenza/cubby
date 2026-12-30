@@ -7,7 +7,7 @@ import SwiftUI
 /// name in a chip that shows whether it is the chosen one. Selected reads as an interaction-tinted
 /// fill and border with the `isSelected` trait; unselected is a quiet outlined chip. The tap only
 /// chooses — opening the record is its context menu, so choosing never navigates away.
-package struct EntityRefPill: View {
+package struct SelectableEntityChip: View {
     package let reference: RecordReference
     package let selected: Bool
     /// The type prefix ("RCP", "ING") for option groups that mix entity kinds.
@@ -51,7 +51,7 @@ package struct EntityRefPill: View {
     package var body: some View {
         Button(action: onSelect) {
             HStack(spacing: CubbyTokens.Space.xs) {
-                RecordMark(ref: shown, size: 16)
+                EntityIdentityMark(ref: shown, size: 16)
                 if showsTypeCode, let code = EntityCatalog[reference.entity].shortcodePrefix {
                     Text(code)
                         .font(.caption2.monospaced())

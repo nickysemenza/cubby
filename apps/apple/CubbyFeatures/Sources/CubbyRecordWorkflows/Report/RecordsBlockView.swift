@@ -627,7 +627,7 @@ struct RecordsBlockView: View {
                 actionButton(id, plan, itemID: nil)
             }
             if records.rows.isEmpty {
-                CubbyEmptyState(records.empty.isEmpty ? "No items" : records.empty, style: .inline)
+                EmptyState(records.empty.isEmpty ? "No items" : records.empty, style: .inline)
             }
             if records.filmstrip && !records.rows.isEmpty { captureFilmstrip }
             ForEach(records.filmstrip ? [] : visibleRows) { row in

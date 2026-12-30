@@ -62,7 +62,7 @@ struct KitchenSinkLayerHeader: View {
                     .foregroundStyle(style.ink)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: CubbyTokens.Space.sm)
-                NativeCountBadge(count: count)
+                BadgeCount(count: count)
             }
             if let subtitle {
                 Text(subtitle)
@@ -120,7 +120,7 @@ package struct KitchenSinkSpecimenCard<Content: View>: View {
 /// Pure synthetic fixtures for offline, deterministic rendering across every Kitchen Sink specimen.
 /// Never contains real household records or identifiers.
 package enum KitchenSinkFixtures {
-    /// Deterministic local `CGImage` swatches so `Thumb` and `CameraCaptureTrayView` render crisp
+    /// Deterministic local `CGImage` swatches so `MediaCover` and `CameraCaptureTrayView` render crisp
     /// offline previews without network fetches.
     static func syntheticImage(
         top: (r: CGFloat, g: CGFloat, b: CGFloat),
