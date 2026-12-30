@@ -3,11 +3,16 @@
  * read schema carries instead of loading each by hand.
  */
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
-import type { ShortcodeEntity } from "@cubby/schemas/entity-manifest";
+import {
+  entityManifest,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import { and, asc, eq, getTableColumns, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
+import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
+import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
@@ -58,7 +63,21 @@ export const galleryReads = <R extends Row>(
       images: mapImages(loaded.get(row.id) ?? []),
     }));
 
-/** Lookups for every reference published beside its name (`plantId` with `plantName`). */
+/** Whether an entity's stored reference may outlive the record it names. */
+const targetMayBeDeleted = (entity: ShortcodeEntity, column: string) => {
+  const key = `${entityManifest[entity].dbTable}.${column}`;
+  const target = EDGE_KEY_TARGET_ENTITY.get(key);
+  if (!target) return false;
+  const edges: Record<string, { liveness: { kind: string } }> =
+    ENTITY_EDGE_SEMANTICS[target];
+  return edges[key]?.liveness.kind === "allow-target-deleted";
+};
+
+/**
+ * Lookups for every reference published beside its name (`plantId` with
+ * `plantName`). A deleted target is still named where its edge allows one, and
+ * where the field cannot read as empty.
+ */
 export const namedReferences = (
   entity: ShortcodeEntity,
   schema: z.ZodObject,
@@ -66,8 +85,21 @@ export const namedReferences = (
   Object.fromEntries(
     entityFieldModels[entity].fields.flatMap(({ key, reference }) => {
       const name = key.replace(/Id$/, "Name");
-      return reference && !reference.multiple && name in schema.shape
-        ? [[key, { kind: "lookup" as const, missing: "null" as const, name }]]
-        : [];
+      if (!reference || reference.multiple || !(name in schema.shape))
+        return [];
+      const includeDeleted =
+        targetMayBeDeleted(entity, key) ||
+        !z.safeParse(schema.shape[key], null).success;
+      return [
+        [
+          key,
+          {
+            kind: "lookup" as const,
+            missing: "null" as const,
+            name,
+            includeDeleted,
+          },
+        ],
+      ];
     }),
   );

@@ -127,10 +127,11 @@ type ReadEntityTable = PgTable & { id: AnyColumn; deletedAt?: AnyColumn };
 
 /** Full stored rows only; relation-loaded and custom projections keep their own fetcher. */
 const createEntityRowFetcher =
-  <T extends ReadEntityTable>(table: T, lock: boolean) =>
+  <T extends ReadEntityTable>(table: T) =>
   async (
     db: ReaderDb,
     id: string,
+    lock: boolean,
   ): Promise<InferSelectModel<T> | undefined> => {
     // SAFETY: every accepted concrete PgTable has a full column selection.
     const queryTable: PgTable = table;
@@ -332,13 +333,11 @@ export function createEntityReader<
           await fields.settle(tx, actor, { ...row, id: entityId });
           await config.relations?.write(tx, entityId, inserted);
           await config.rules?.check?.(tx, entityId, inserted);
-          const detachedImageKeys = await syncOrdinaryGallery(
-            tx,
+          const detachedImageKeys = await ordinaryGallerySync(
             config,
             values,
-            entityId,
             data,
-          );
+          )?.(tx, entityId);
           return readOutput(
             {
               entityId,
@@ -368,16 +367,17 @@ const galleryEdits = z.object({
 /**
  * An ordinary writer of an entity that stores its own gallery hands the
  * request's image edits to the shared gallery sync in its transaction, the
- * same sequence every domain gallery writer runs. Returns the storage keys
- * of images it detached, for deletion after commit.
+ * same sequence every domain gallery writer runs. Undefined when the request
+ * edits no photos. The sync returns the storage keys of images it detached,
+ * for deletion after commit.
  */
-async function syncOrdinaryGallery(
-  tx: DrizzleTransaction,
+function ordinaryGallerySync(
   { entity, unknownImages }: { entity: string; unknownImages?: "refuse" },
   writer: unknown,
-  id: string,
   data: unknown,
-): Promise<string[] | undefined> {
+):
+  | ((tx: DrizzleTransaction, id: string) => Promise<string[] | undefined>)
+  | undefined {
   if (!isGalleryStoredWrite(writer)) return undefined;
   const parsedEntity = entitySchema.parse(entity);
   if (!isGalleryEntity(parsedEntity)) return undefined;
@@ -388,17 +388,19 @@ async function syncOrdinaryGallery(
     !edits.imageOrder?.length
   )
     return undefined;
-  // Loaded on use: image writers initialize during this module's import cycle.
-  const { syncEntityImages } = await loadImageWriteHooks();
-  const { detachedImageKeys } = await syncEntityImages(
-    tx,
-    parsedEntity,
-    galleryBinding(parsedEntity),
-    id,
-    edits,
-    { unresolved: unknownImages === "refuse" ? "throw" : "drop" },
-  );
-  return detachedImageKeys.length ? detachedImageKeys : undefined;
+  return async (tx, id) => {
+    // Loaded on use: image writers initialize during this module's import cycle.
+    const { syncEntityImages } = await loadImageWriteHooks();
+    const { detachedImageKeys } = await syncEntityImages(
+      tx,
+      parsedEntity,
+      galleryBinding(parsedEntity),
+      id,
+      edits,
+      { unresolved: unknownImages === "refuse" ? "throw" : "drop" },
+    );
+    return detachedImageKeys.length ? detachedImageKeys : undefined;
+  };
 }
 
 /** Standard full readback. Ingredient imports publish just the record. */
@@ -474,10 +476,7 @@ export function createEntityCrud<
   TRelKey extends string = never,
 >(config: EntityCrudConfig<TTable, TRow, TOut, TUpdate, E, TRelKey>) {
   const reader = createEntityReader<TRow, TOut, E, ReaderDb, TRelKey>(config);
-  const fetchStoredRow = createEntityRowFetcher(
-    config.table,
-    config.lock === true,
-  );
+  const fetchStoredRow = createEntityRowFetcher(config.table);
   /** Atomic before-state, column/relation writes, audit and reread; household updates use last-write-wins. */
   function update(
     db: ReaderDb,
@@ -494,6 +493,7 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    saveGallery?: () => Promise<void>,
   ): Promise<TResult>;
   function update<TResult>(
     db: ReaderDb,
@@ -504,18 +504,25 @@ export function createEntityCrud<
       db: ReaderDb,
       receipt: MutationReceipt<E> & { shortcode: string },
     ) => Promise<TResult>,
+    saveGallery?: () => Promise<void>,
   ): Promise<TOut | TResult> {
     return withTransactionOn(db, async (tx) => {
       // Money entities take the money lock before locking rows.
       await enterKernelWrite(tx, config.entity);
       await config.prepare?.(tx, id, data);
-      const before = await fetchStoredRow(tx, id);
+      // Photo positions follow the saved ones, so photo edits take turns.
+      const before = await fetchStoredRow(
+        tx,
+        id,
+        config.lock === true || saveGallery !== undefined,
+      );
       if (!before) {
         throw createAppError(
           ENTITY_NOT_FOUND_REASON[config.entity],
           `${ENTITY_LABEL[config.entity]} ${id} not found`,
         );
       }
+      await saveGallery?.();
       const readRelations = async (): Promise<RelationSnapshot<TRelKey>> =>
         (await config.relations?.read(tx, id, data)) ?? {};
       const relationsBefore = await readRelations();
@@ -625,14 +632,8 @@ export function createEntityCrud<
       ) =>
         withTransactionOn(db, async (tx) => {
           const prepared = await prepare(tx, selector, data);
-          // The gallery is synced before the row's own update reads it back.
-          const detachedImageKeys = await syncOrdinaryGallery(
-            tx,
-            config,
-            prepare,
-            prepared.id,
-            data,
-          );
+          const syncGallery = ordinaryGallerySync(config, prepare, data);
+          let detachedImageKeys: string[] | undefined;
           return update(
             tx,
             prepared.id,
@@ -653,6 +654,10 @@ export function createEntityCrud<
                     detachedImageKeys,
                   ),
               ),
+            syncGallery &&
+              (async () => {
+                detachedImageKeys = await syncGallery(tx, prepared.id);
+              }),
           );
         }),
     });

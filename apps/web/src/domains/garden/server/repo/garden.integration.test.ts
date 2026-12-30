@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { unwrapDb } from "~/server/db/helpers/core";
 import { auditLog, entityAttachment, gardenEntry } from "~/server/db/schema";
 import { entityKernelContextSchema } from "~/server/entity-kernel/adapter";
@@ -18,9 +19,13 @@ import {
   createImageFixture,
   createLocationFixture,
   createPlantFixture,
+  createProductFixture,
   makeLocationInput,
+  makeProductInput,
 } from "~/server/testing/repo.fixtures";
 import { createTestRequestContext } from "~/server/testing/request-context";
+
+import { plantingScaffold } from "./garden";
 
 describe("garden entry writes", () => {
   const ctx = withTestDb();
@@ -148,5 +153,51 @@ describe("garden entry writes", () => {
     } finally {
       queue.restore();
     }
+  });
+
+  it("keeps naming a source Product that was merged away, and refuses to save on it", async () => {
+    const [crop, other] = await Promise.all(
+      ["Synthetic sage", "Synthetic mint"].map((name) =>
+        createPlantFixture(ctx.db, { name }, ctx.actor),
+      ),
+    );
+    const [keeper, source] = await Promise.all(
+      ["Synthetic keeper packet", "Synthetic source packet"].map((name) =>
+        createProductFixture(
+          ctx.db,
+          makeProductInput({ name, categoryId: null }),
+          ctx.actor,
+        ),
+      ),
+    );
+    const { item } = await executeEntityMutationRead(
+      context(),
+      {
+        action: "create",
+        entity: "planting",
+        data: plantingCreateInput.parse({
+          plantId: crop!.id,
+          sourceProductId: source!.id,
+        }),
+      },
+      ["id"],
+    );
+    await mergeProducts(
+      ctx.db,
+      { keepId: keeper!.id, mergeIds: [source!.id] },
+      ctx.actor,
+    );
+    const shown = {
+      plantId: crop!.id,
+      sourceProductId: source!.id,
+      sourceProductName: "Synthetic source packet",
+    };
+    const shownNow = async () =>
+      (await plantingScaffold.get(ctx.db, [item.id])).data[0];
+    expect(await shownNow()).toMatchObject(shown);
+    await expect(
+      update(item.id, { plantId: other!.id }, "planting"),
+    ).rejects.toMatchObject({ reason: "REFERENCED_RECORD_MISSING" });
+    expect(await shownNow()).toMatchObject(shown);
   });
 });

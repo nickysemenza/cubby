@@ -60,23 +60,28 @@ const plantingRules: WriteRules<typeof planting.$inferSelect> = {
   check: async (tx, id, values) => {
     if (values.plantId === undefined && values.sourceProductId === undefined)
       return;
-    const [source] = await tx
+    const [saved] = await tx
       .select({
         plantId: planting.plantId,
+        sourceProductId: planting.sourceProductId,
+      })
+      .from(planting)
+      .where(eq(planting.id, parseEntityId("planting", id)));
+    if (!saved?.sourceProductId) return;
+    const [source] = await tx
+      .select({
         categoryId: product.categoryId,
         growsPlantId: product.growsPlantId,
       })
-      .from(planting)
-      .innerJoin(product, eq(product.id, planting.sourceProductId))
-      .where(
-        and(
-          eq(planting.id, parseEntityId("planting", id)),
-          notDeleted(product),
-        ),
-      )
+      .from(product)
+      .where(and(eq(product.id, saved.sourceProductId), notDeleted(product)))
       // A Product update checks dependent plantings after updating its row.
-      .for("share", { of: product });
-    if (!source) return;
+      .for("share");
+    if (!source)
+      throw createAppError(
+        "REFERENCED_RECORD_MISSING",
+        "The selected planting source Product no longer exists.",
+      );
     if (
       !isPlantingSourceFeature(await getCategoryFeature(tx, source.categoryId))
     )
@@ -84,7 +89,7 @@ const plantingRules: WriteRules<typeof planting.$inferSelect> = {
         "CONSTRAINT_VIOLATION",
         "A planting source Product must be a garden product, not a food Product. Choose a garden Product or change the Product category before using it as a planting source.",
       );
-    if (source.growsPlantId && source.growsPlantId !== source.plantId)
+    if (source.growsPlantId && source.growsPlantId !== saved.plantId)
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "The planting source Product grows a different plant.",
