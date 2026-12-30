@@ -39,6 +39,11 @@ extension CubbyClient {
                 domain: domain?.rawValue))
     }
 
+    /// One record's open Needs you questions (`workQueue.forRecord`).
+    public func recordNeedsYou(id: String) async throws -> [NeedsYouQuestionWire] {
+        try await native_workQueue_forRecord(body: WorkQueueRecordInput(id: id)).items
+    }
+
     /// Answers one question with one of its offered actions.
     public func decideNeedsYou(questionId: String, actionId: String) async throws
         -> MachineryDecideOutput

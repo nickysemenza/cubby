@@ -24,6 +24,7 @@ import { entityMetadata } from "~/entity/metadata";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount, formatCurrency } from "~/lib/number-format";
 import { knownStockValue } from "~/lib/pricing-counts";
+import type { KindOptionExplanation } from "~/ui/domain/option-glyph";
 
 import { readPathValue } from "../read-path";
 import type { DetailRecordOf, GenericDetailEntity } from "./detail-record";
@@ -141,11 +142,21 @@ export function recordOpeningOf<E extends GenericDetailEntity>(
   return phase === "active" || phase === "needs" ? "live" : "finished";
 }
 
+const kindOptionExplanationSchema = z.object({
+  targets: z.string(),
+  exclusions: z.string(),
+  effects: z.string(),
+  dependencies: z.string(),
+  cost: z.string(),
+  recovery: z.string(),
+});
+
 /** The record's kind from `presentation.kind`: its option. */
 export interface RecordKind {
   label: string;
   description?: string;
   glyph?: CrossPlatformIconName;
+  explanation?: KindOptionExplanation;
 }
 
 export function recordKindOf<E extends GenericDetailEntity>(
@@ -163,6 +174,10 @@ export function recordKindOf<E extends GenericDetailEntity>(
   const raw = readField(record, field);
   const option = optionOf(field, raw);
   if (typeof raw !== "string") return null;
+  const parsedExplanation =
+    option && "explanation" in option
+      ? kindOptionExplanationSchema.safeParse(option.explanation)
+      : null;
   return {
     label: option?.label ?? raw,
     description:
@@ -172,6 +187,9 @@ export function recordKindOf<E extends GenericDetailEntity>(
         ? option.description
         : undefined,
     glyph: option && "glyph" in option ? option.glyph : undefined,
+    explanation: parsedExplanation?.success
+      ? parsedExplanation.data
+      : undefined,
   };
 }
 
