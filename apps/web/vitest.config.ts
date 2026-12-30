@@ -1,4 +1,5 @@
 import { prepareWebArtifacts } from "../../tools/ensure.ts";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { defineConfig, type TestProjectConfiguration } from "vite-plus";
 import { configDefaults } from "vite-plus/test/config";
@@ -95,8 +96,10 @@ const integrationTests = [
 // workerd: one CI retry, reported as flaky, fixed or deleted on repeat. Node unit,
 // tooling and package suites never retry, so their flakes fail.
 const serviceRetry = process.env.CI ? 1 : 0;
+// Parallel worktrees each start this many, so a small Mac gets fewer.
+const isSmallMac = !process.env.CI && totalmem() < 32 * 1024 ** 3;
 const nodeMaxWorkers = Number.parseInt(
-  process.env.VITEST_MAX_WORKERS ?? (process.env.CI ? "4" : "2"),
+  process.env.VITEST_MAX_WORKERS ?? (isSmallMac ? "2" : "4"),
   10,
 );
 const webSrcDir = join(import.meta.dirname, "src");
@@ -111,9 +114,7 @@ const integrationProject = {
   // registers — see `closeTestDb` in tooling/test/test-setup.ts.
   setupFiles: ["./tooling/test/integration-teardown.ts"],
   pool: "forks" as const,
-  // Cap forked Postgres integration workers locally so parallel worktrees do
-  // not each fan out to `availableParallelism() - 1` forks against embedded PG.
-  maxWorkers: process.env.CI ? nodeMaxWorkers : Math.min(nodeMaxWorkers, 2),
+  maxWorkers: nodeMaxWorkers,
   // The former per-file family resolver made 8 lumpy import-index
   // files carry 76 real contract files with an isolated fork each.
   // `isolate: false` shares one fork's module graph across a whole
