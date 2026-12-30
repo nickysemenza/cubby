@@ -48,7 +48,8 @@ test.describe("Create Recipe - Full Flow", () => {
 
     await page.getByRole("button", { name: /Add Instruction/i }).click();
     const instructionInput = page.getByRole("textbox", { name: "Step" });
-    await instructionInput.fill(`Whisk the ${ingredientName} until smooth.`);
+    // Not the ingredient's random name: a step scales the numbers it contains.
+    await instructionInput.fill("Whisk the flour until smooth.");
 
     await page.getByRole("button", { name: /^Create$/i }).click();
     await expect(page).toHaveURL(new RegExp(`/recipes/RCP-${SHORTCODE}`), {
@@ -70,9 +71,7 @@ test.describe("Create Recipe - Full Flow", () => {
     await expect(ingredientLink).toBeVisible();
     await expect(ingredientLink).toHaveAttribute("href", /\/ingredients\//);
 
-    await expect(
-      page.getByText(`Whisk the ${ingredientName} until smooth.`),
-    ).toBeVisible();
+    await expect(page.getByText("Whisk the flour until smooth.")).toBeVisible();
 
     // The cost figure carries the weight it was worked out from.
     await expect(
