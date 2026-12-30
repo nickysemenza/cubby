@@ -47,21 +47,22 @@ export function shadeSourceText(
   return shade.pattern === "many" ? "Several colors" : "No shade yet";
 }
 
-/** Why "Black / Gold" draws two shades, and what saving over it does. */
-export const MIXED_NAME =
-  "Each color in this name has its own shade. Saving gives the name one shade.";
-
-/** A name drawn from the colors inside it, with no entry of its own. */
-export const isMixedName = (
+/**
+ * Why a name draws more than one plain shade, and what saving over it does.
+ * Null when the name has an entry of its own, or nothing drawn to lose.
+ */
+export function mixedNameText(
   record: ColorRecord | null,
   { pattern, drawing }: Pick<ProductColorFact, "pattern" | "drawing">,
-): boolean => {
-  if (record !== null) return false;
+): string | null {
+  if (record) return null;
   const valid = validColorDrawing(drawing);
-  if (valid?.kind === "segments") return true;
-  if (valid?.kind === "rainbow") return false;
-  return pattern === "split" || pattern === "many";
-};
+  if (valid && DRAWING_TEXT[valid.kind] === "Patterned")
+    return "This name draws a pattern. Saving gives the name one plain shade.";
+  return pattern === "split" || pattern === "many"
+    ? "Each color in this name has its own shade. Saving gives the name one shade."
+    : null;
+}
 
 export function productUseText(count: number, own: number): string {
   if (count === 0) return "No products use this color";

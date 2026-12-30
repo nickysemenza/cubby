@@ -4,6 +4,7 @@ import {
   standardProductSwatch,
   type ProductColorFamily,
 } from "@cubby/schemas/product-color";
+import { uniqBy } from "es-toolkit";
 
 import { withoutFinish } from "./finish";
 
@@ -11,12 +12,16 @@ type DrawingWordKind = Exclude<ProductColorDrawing["kind"], "segments">;
 
 export interface DrawingWords {
   readonly kind: DrawingWordKind;
-  readonly colors: string[];
+  /** The name without its print words: "Navy / White" of "Navy / White stripe". */
+  readonly rest: string;
+  /** What directly follows a print noun: "River Blue" of "Snake River Blue". */
+  readonly after: string;
 }
 
-export type DrawingShade =
-  | string
-  | { readonly hex: string; readonly family?: ProductColorFamily | null };
+export interface DrawingShade {
+  readonly hex: string;
+  readonly family: ProductColorFamily | null;
+}
 
 const WHITE_HEX = standardProductSwatch("White");
 const DARK_HEX = standardProductSwatch("Black");
@@ -123,8 +128,17 @@ const PRINT_PHRASES: readonly {
 
 const PRINT_FILLERS = new Set(["print", "pattern"]);
 const SEE_THROUGH_WORDS = new Set(["clear", "translucent", "transparent"]);
-const COLOR_SEPARATOR =
-  /\s*,\s*(?:and|with)\s+|\s*[/&+,]\s*|(?:\s+|-)w\/\s*|(?:\s+|-)(?:and|with|on)(?:\s+|-)/iu;
+const CONNECTOR =
+  "(?:[/&+,]|(?<![\\p{L}\\p{N}])(?:w/|(?:and|with|on)(?![\\p{L}\\p{N}])))";
+const DOUBLED_CONNECTOR = new RegExp(
+  `${CONNECTOR}(?=[\\s-]*${CONNECTOR})`,
+  "giu",
+);
+const DANGLING = new RegExp(
+  `^(?:[\\s-]|${CONNECTOR})+|(?:[\\s-]|${CONNECTOR})+$`,
+  "giu",
+);
+const SEGMENT_END = new RegExp(`${CONNECTOR}|[()[\\]]`, "iu");
 
 /** One normalization for case, accents, plural -s, colour/color and grey/gray. */
 function normalizeWord(word: string): string {
@@ -258,28 +272,39 @@ function matchesWholeName(
   return isOnlyNonClearFinish(rest);
 }
 
-function cleanColorPart(part: string): string {
-  return part
-    .replace(/^[\s\-/&+,:]+|[\s\-/&+,:]+$/gu, "")
-    .replace(/^(?:and|with|on|w\/)(?![\p{L}\p{N}])[\s-]*/iu, "")
-    .replace(/[\s-]*(?<![\p{L}\p{N}])(?:and|with|on|w\/)$/iu, "")
-    .replace(/^[\s\-/&+,:]+|[\s\-/&+,:]+$/gu, "")
-    .replace(/\s+/gu, " ");
-}
-
-function extractColors(
+/** The name with its print words gone, and no connector left hanging. */
+function withoutPrint(
   input: string,
   tokens: readonly Token[],
   matched: readonly Span[],
-): string[] {
-  const fillerSpans = tokens
-    .filter((token) => PRINT_FILLERS.has(token.norm))
-    .map(({ start, end }) => ({ start, end }));
-  const remainder = blankSpans(input, [...matched, ...fillerSpans]);
-  return remainder
-    .split(COLOR_SEPARATOR)
-    .map(cleanColorPart)
-    .filter((part) => /\p{L}/u.test(part) && !isOnlyNonClearFinish(part));
+): string {
+  const fillers = tokens.filter(({ norm }) => PRINT_FILLERS.has(norm));
+  const rest = blankSpans(input, [...matched, ...fillers])
+    .replace(/[([]\s*[)\]]/gu, " ")
+    .replace(DOUBLED_CONNECTOR, " ")
+    .replace(DANGLING, "")
+    .replace(/\s+/gu, " ");
+  return /\p{L}/u.test(rest) ? rest : "";
+}
+
+/**
+ * The words a print noun runs into, which may make it part of a maker's name.
+ * "Dotted Blue" and "Snake Print Blue" can only be prints.
+ */
+function wordsAfter(
+  input: string,
+  tokens: readonly Token[],
+  matched: readonly Span[],
+): string {
+  for (const { end } of matched) {
+    const last = tokens.find((token) => token.end === end);
+    const next = tokens.find((token) => token.start >= end);
+    if (last?.norm.endsWith("ed") || (next && PRINT_FILLERS.has(next.norm)))
+      continue;
+    const [segment = ""] = input.slice(end).split(SEGMENT_END, 1);
+    if (/\p{L}/u.test(segment)) return segment.replace(DANGLING, "");
+  }
+  return "";
 }
 
 /**
@@ -297,10 +322,10 @@ export function readDrawingWords(name: string): DrawingWords | null {
   if (tokens.length === 0) return null;
 
   if (matchesWholeName(input, tokens, CLEAR_PHRASES)) {
-    return { kind: "clear", colors: [] };
+    return { kind: "clear", rest: "", after: "" };
   }
   if (matchesWholeName(input, tokens, RAINBOW_PHRASES)) {
-    return { kind: "rainbow", colors: [] };
+    return { kind: "rainbow", rest: "", after: "" };
   }
 
   for (const rule of PRINT_PHRASES) {
@@ -308,20 +333,18 @@ export function readDrawingWords(name: string): DrawingWords | null {
     if (matched.length > 0) {
       return {
         kind: rule.kind,
-        colors: extractColors(input, tokens, matched),
+        rest: withoutPrint(input, tokens, matched),
+        after: wordsAfter(input, tokens, matched),
       };
     }
   }
   return null;
 }
 
-function normalizeShade(shade: DrawingShade): {
-  readonly hex: string;
-  readonly family: ProductColorFamily | null;
-} {
-  return typeof shade === "string"
-    ? { hex: shade, family: null }
-    : { hex: shade.hex, family: shade.family ?? null };
+/** Print, see-through or multicolor words and nothing else: "Dots & Stripes". */
+export function isOnlyDrawingWords(name: string): boolean {
+  const words = readDrawingWords(name);
+  return words !== null && (!words.rest || isOnlyDrawingWords(words.rest));
 }
 
 function defaultSecondHex(
@@ -332,72 +355,39 @@ function defaultSecondHex(
   return resolved === "White" || resolved === "Cream" ? DARK_HEX : WHITE_HEX;
 }
 
-function distinctHexes(hexes: readonly string[]): string[] {
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const hex of hexes) {
-    const key = hex.toUpperCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(hex);
-  }
-  return unique;
-}
-
 /**
- * Turns matched drawing words and their resolved shades into a swatch drawing.
+ * Turns a drawing kind and the shades its name states into a swatch drawing.
  * Returns null if any named color could not be placed so the swatch stays unknown.
  */
 export function drawingFor(
-  words: DrawingWords,
-  shades: readonly (DrawingShade | null | undefined)[],
+  kind: DrawingWordKind,
+  shades: readonly (DrawingShade | undefined)[],
 ): ProductColorDrawing | null {
-  if (words.kind === "clear" || words.kind === "rainbow") {
-    return { kind: words.kind, hexes: [] };
-  }
-  if (shades.length < words.colors.length) return null;
-
-  const placed: { hex: string; family: ProductColorFamily | null }[] = [];
-  for (let i = 0; i < shades.length; i++) {
-    const shade = shades[i];
-    if (!shade) return null;
-    const normalized = normalizeShade(shade);
-    if (!normalized.hex) return null;
-    placed.push(normalized);
-  }
-
-  if (placed.length === 0) {
+  if (kind === "clear" || kind === "rainbow") return { kind, hexes: [] };
+  const placed = shades.flatMap((shade) => shade ?? []);
+  if (placed.length < shades.length) return null;
+  const [first, second] = uniqBy(placed, ({ hex }) => hex.toUpperCase());
+  if (!first) {
     const defaults =
-      words.kind === "leopard" || words.kind === "snake"
+      kind === "leopard" || kind === "snake"
         ? ANIMAL_DEFAULT_HEXES
         : PRINT_DEFAULT_HEXES;
-    return { kind: words.kind, hexes: [...defaults] };
+    return { kind, hexes: [...defaults] };
   }
-
-  const seen = new Set<string>();
-  const unique: { hex: string; family: ProductColorFamily | null }[] = [];
-  for (const shade of placed) {
-    const key = shade.hex.toUpperCase();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    unique.push(shade);
-  }
-
-  if (unique.length === 1) {
-    const only = unique[0]!;
-    return {
-      kind: words.kind,
-      hexes: [only.hex, defaultSecondHex(only.hex, only.family)],
-    };
-  }
-  return { kind: words.kind, hexes: [unique[0]!.hex, unique[1]!.hex] };
+  return {
+    kind,
+    hexes: [
+      first.hex,
+      second?.hex ?? defaultSecondHex(first.hex, first.family),
+    ],
+  };
 }
 
 /** A segmented swatch for three or more placed colors, first four distinct. */
 export function segmentsDrawing(
   hexes: readonly string[],
 ): ProductColorDrawing | null {
-  const unique = distinctHexes(hexes);
+  const unique = uniqBy(hexes, (hex) => hex.toUpperCase());
   return unique.length >= 3
     ? { kind: "segments", hexes: unique.slice(0, 4) }
     : null;

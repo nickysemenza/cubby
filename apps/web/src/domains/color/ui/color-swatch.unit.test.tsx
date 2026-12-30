@@ -5,7 +5,7 @@ import type {
 import { render } from "@testing-library/react";
 import { describe, expect, it } from "vite-plus/test";
 
-import { isMixedName, shadeSourceText } from "./color-copy";
+import { mixedNameText, shadeSourceText } from "./color-copy";
 import { ColorLabel, ColorSwatch } from "./color-swatch";
 
 const SAMPLES: readonly {
@@ -415,38 +415,22 @@ describe("color-copy", () => {
     ).toBe("Uses the family’s standard shade");
   });
 
-  it("treats segments as mixed names and keeps non-segment drawings distinct", () => {
-    expect(
-      isMixedName(null, {
-        pattern: "many",
-        drawing: { kind: "segments", hexes: ["#242428", "#F5F5F3", "#273C60"] },
-      }),
-    ).toBe(true);
-    expect(
-      isMixedName(null, {
-        pattern: "unknown",
-        drawing: { kind: "segments", hexes: ["#242428", "#F5F5F3", "#273C60"] },
-      }),
-    ).toBe(true);
-    expect(isMixedName(null, { pattern: "split", drawing: null })).toBe(true);
-    expect(isMixedName(null, { pattern: "many", drawing: null })).toBe(true);
-    expect(
-      isMixedName(null, {
-        pattern: "many",
-        drawing: { kind: "rainbow", hexes: [] },
-      }),
-    ).toBe(false);
-    expect(
-      isMixedName(null, {
-        pattern: "unknown",
-        drawing: { kind: "clear", hexes: [] },
-      }),
-    ).toBe(false);
-    expect(
-      isMixedName(null, {
-        pattern: "unknown",
-        drawing: { kind: "stripe", hexes: ["#9ED9B0", "#F5F5F3"] },
-      }),
-    ).toBe(false);
+  it("says what saving over a mixed or patterned name does", () => {
+    const segments = {
+      kind: "segments" as const,
+      hexes: ["#242428", "#F5F5F3", "#273C60"],
+    };
+    const text = (
+      pattern: "solid" | "split" | "many" | "unknown",
+      drawing: Parameters<typeof mixedNameText>[1]["drawing"],
+    ) => mixedNameText(null, { pattern, drawing });
+    expect(text("many", segments)).toMatch(/^Each color/u);
+    expect(text("split", null)).toMatch(/^Each color/u);
+    const stripe = { kind: "stripe" as const, hexes: ["#9ED9B0", "#F5F5F3"] };
+    expect(text("solid", stripe)).toMatch(/pattern/u);
+    expect(text("split", stripe)).toMatch(/pattern/u);
+    expect(text("solid", null)).toBeNull();
+    expect(text("unknown", { kind: "clear", hexes: [] })).toBeNull();
+    expect(text("unknown", { kind: "rainbow", hexes: [] })).toBeNull();
   });
 });
