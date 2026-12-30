@@ -1,4 +1,5 @@
 import type { ActorContext } from "@cubby/schemas/context";
+import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
 import {
   parseEntityId,
   parseShortcodeFor,
@@ -52,6 +53,7 @@ import {
   shopOrder,
   vendorAccount,
 } from "~/server/db/schema";
+import { sqlEnumConstant } from "~/server/db/sql-enum";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 import type { DirectPageClaim } from "~/server/workflows/background-tasks/direct-page";
@@ -302,7 +304,11 @@ export async function legacyMailPurchase(
 ) {
   const queryLegacyCandidates = (...evidencePredicates: SQL[]) =>
     getDb(db)
-      .select({ id: purchase.id, orderId: purchase.orderId })
+      .select({
+        id: purchase.id,
+        orderId: purchase.orderId,
+        statedTotal: purchase.statedTotal,
+      })
       .from(purchase)
       .leftJoin(
         vendorAccount,
@@ -354,12 +360,28 @@ export async function legacyMailPurchase(
   if (!row.placedAt || row.total === null || row.currency !== "USD")
     return null;
   const day = householdLocalDate(row.placedAt);
+  const vendorRole = sqlEnumConstant(expenseEconomicRoleSchema, "vendor");
+  const effectiveTotalSql = sql`coalesce(
+    ${purchase.statedTotal},
+    (
+      SELECT sum(e."costMinor")
+      FROM "Expense" e
+      WHERE e."purchaseId" = ${purchase.id}
+        AND ${notDeleted("e")}
+        AND e."economicRole" = ${vendorRole}
+    )
+  )`;
   const matches = await queryLegacyCandidates(
     isNotNull(purchase.orderId),
-    eq(purchase.statedTotal, row.total),
+    sql`${effectiveTotalSql} = ${row.total}`,
     sql`${purchase.date} BETWEEN ${day}::date - 2 AND ${day}::date + 2`,
   );
-  if (matches.length !== 1 || !matches[0]!.orderId) return null;
+  if (
+    matches.length !== 1 ||
+    !matches[0]!.orderId ||
+    matches[0]!.statedTotal !== row.total
+  )
+    return null;
   return { id: matches[0]!.id, orderId: matches[0]!.orderId };
 }
 

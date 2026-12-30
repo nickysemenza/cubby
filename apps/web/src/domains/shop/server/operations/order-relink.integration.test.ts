@@ -30,6 +30,7 @@ import {
   email,
   emailTrackingRef,
   entityExternalId,
+  expense,
   orderMailEvent,
   purchase,
   shipment,
@@ -42,6 +43,7 @@ import {
 import { ensureExternalSources } from "~/server/generic/entity-links/repo/entity-external-ids";
 
 import {
+  legacyMailPurchase,
   relinkUnlinkedShopOrder,
   relinkUnlinkedShopOrdersPage,
 } from "./order-relink";
@@ -707,4 +709,71 @@ it("does not substitute a different printed order on date and total alone", asyn
     .set({ deletedAt: at })
     .where(eq(purchase.id, duplicate));
   expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBe(exact);
+});
+
+it("counts numbered Purchases by effective total in legacyMailPurchase and adopts only a unique statedTotal match (A5)", async () => {
+  const q = getDb(ctx.db);
+  const row = {
+    placedAt: at,
+    total: 1_500n,
+    currency: "USD",
+    rawPayload: {},
+  };
+
+  // 1. Single numbered Purchase with statedTotal === null and vendor lines summing to 1500 -> returns null.
+  const nullStated = await addPurchase(owner);
+  await q
+    .update(purchase)
+    .set({ date: "2026-09-01", statedTotal: null })
+    .where(eq(purchase.id, nullStated));
+  await insert(ctx.db, "expense", {
+    name: "Synthetic discounted item",
+    purchaseId: nullStated,
+    cost: 1_500n,
+    date: "2026-09-01",
+    lineKind: "principal",
+    lineBasis: "item_line",
+    economicRole: "vendor",
+    costType: "materials",
+    trade: "other",
+  });
+  expect(await legacyMailPurchase(ctx.db, row, seller, owner)).toBeNull();
+
+  // 2. Adding a second numbered Purchase with statedTotal === 1500 still returns null because nullStated is an effective-total rival.
+  const withStated = await addPurchase(owner);
+  await q
+    .update(purchase)
+    .set({ date: "2026-09-01", statedTotal: 1_500n })
+    .where(eq(purchase.id, withStated));
+  expect(await legacyMailPurchase(ctx.db, row, seller, owner)).toBeNull();
+
+  // 3. Soft-deleting nullStated leaves only withStated -> adopts withStated.
+  await q
+    .update(purchase)
+    .set({ deletedAt: at })
+    .where(eq(purchase.id, nullStated));
+  const adopted = await legacyMailPurchase(ctx.db, row, seller, owner);
+  expect(adopted?.id).toBe(withStated);
+
+  // 4. A reimbursement-only line does not count as an effective-total rival.
+  const reimbursementOnly = await addPurchase(owner);
+  await q
+    .update(purchase)
+    .set({ date: "2026-09-01", statedTotal: null })
+    .where(eq(purchase.id, reimbursementOnly));
+  await insert(ctx.db, "expense", {
+    name: "Synthetic reimbursement",
+    purchaseId: reimbursementOnly,
+    cost: 1_500n,
+    date: "2026-09-01",
+    lineKind: "principal",
+    lineBasis: "item_line",
+    economicRole: "reimbursement",
+    costType: "materials",
+    trade: "other",
+  });
+  expect((await legacyMailPurchase(ctx.db, row, seller, owner))?.id).toBe(
+    withStated,
+  );
+  expect(expense).toBeDefined();
 });

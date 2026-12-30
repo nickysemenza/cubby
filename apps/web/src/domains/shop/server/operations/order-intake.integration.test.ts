@@ -9,6 +9,7 @@ import { withTestDb } from "tooling/test/test-setup";
 import { expect, it, vi } from "vite-plus/test";
 
 import { deleteExpensesWithPurchaseEffects } from "~/domains/expense/server/repo/crud";
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { deleteProducts } from "~/domains/product/server/repo/crud";
 import * as orderImport from "~/domains/purchase-import/server/operations/import-orders";
 import {
@@ -21,6 +22,7 @@ import { readMailCoverage } from "~/domains/purchase-import/server/repo/gmail/ma
 import { connectedOrderPurchaserProof } from "~/domains/purchase-import/server/repo/purchaser-evidence";
 import { propagateShipmentPurchaseToShopOrders } from "~/domains/purchase-money/server/repo/fulfillment-graph";
 import { retainOrderAliases } from "~/domains/purchase-money/server/repo/order-aliases";
+import * as purchaseRepo from "~/domains/purchase/server/repo/purchase";
 import { deletePurchases } from "~/domains/purchase/server/repo/purchase";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { resolveOrderShipmentTargets } from "~/domains/shipment/server/repo/delivery-state";
@@ -40,6 +42,7 @@ import {
   purchase,
   expense,
   financialTransactionAllocation,
+  needsYouQuestion,
   run,
   runOperation,
   shopOrder,
@@ -1624,4 +1627,280 @@ it("assigns parcel items after an unpriced Shop order bridges to the parcel's Pu
   expect(await items()).toEqual([
     { expenseId: line!.id, productId: line!.productId, quantity: 1 },
   ]);
+});
+
+it("rolls back a refused Shop twin fold in a savepoint, writes one acceptedBooking for the copy, and lets the sweep ask under $50 (A7)", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const card = await insertWithShortcode(ctx.db, "financialAccount", {
+    name: "Synthetic Card",
+    identity: { kind: "credit_card", network: "visa" },
+    ledgerPartyId: party.id,
+  });
+  // Paid numbered Purchase with null statedTotal and 3 equal lines (unpairable with Shop's 1 principal + adjustment).
+  const paid = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    orderId: "SYN-7701",
+    date: "2026-09-01",
+    statedTotal: null,
+    purchaserOverrideId: party.id,
+  });
+  for (const [idx, cost] of [500n, 500n, 500n].entries()) {
+    await insertWithShortcode(ctx.db, "expense", {
+      name: `Synthetic paid item ${idx}`,
+      purchaseId: paid.id,
+      cost,
+      date: "2026-09-01",
+      lineKind: "principal",
+      lineBasis: "item_line",
+      economicRole: "vendor",
+      costType: "materials",
+      trade: "other",
+    });
+  }
+  const charge = await insertWithShortcode(ctx.db, "financialTransaction", {
+    accountId: card.id,
+    kind: "purchase",
+    status: "posted",
+    amount: 1500n,
+    postedDate: "2026-09-01",
+    transactionDate: "2026-09-01",
+    merchant: "Synthetic service merchant",
+    proofTier: "proven",
+  });
+  await q.insert(financialTransactionAllocation).values({
+    transactionId: charge.id,
+    purchaseId: paid.id,
+    amountMinor: 1500n,
+  });
+
+  const mapped = await mapShopOrder(shopOrderFixture(1500));
+  const foldSpy = vi.spyOn(purchaseRepo, "foldPurchasePair");
+  try {
+    const out = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      mapped,
+      seller.id,
+    );
+    expect(foldSpy).toHaveBeenCalledOnce();
+    expect(out.purchaseId).toBeTruthy();
+    expect(out.purchaseId).not.toBe(paid.id);
+
+    const [orderRow] = await q
+      .select()
+      .from(shopOrder)
+      .where(eq(shopOrder.shopOrderId, mapped.row.shopOrderId));
+    expect(orderRow?.linkedPurchaseId).toBe(out.purchaseId);
+    expect(orderRow?.financialChecksum).toBe(mapped.row.financialChecksum);
+
+    const acceptedEntries = (
+      await q
+        .select({ changes: auditLog.changes })
+        .from(auditLog)
+        .where(
+          and(
+            eq(auditLog.entityKind, "shopOrder"),
+            eq(auditLog.entityId, orderRow!.id),
+          ),
+        )
+    ).filter((row) => row.changes && "acceptedBooking" in row.changes);
+    expect(acceptedEntries).toHaveLength(1);
+    expect(acceptedEntries[0]?.changes?.acceptedBooking).toEqual({
+      from: null,
+      to: {
+        purchaseId: out.purchaseId,
+        checksum: mapped.row.financialChecksum,
+      },
+    });
+  } finally {
+    foldSpy.mockRestore();
+  }
+
+  // Sweep sees the proven pair under $50, refuses fold, and asks once.
+  const pass = await convergeFinanceDuplicatesPage(ctx.db);
+  expect(pass.skipped).toBe(1);
+  expect(pass.questionsOpened).toBe(1);
+  const questions = await q.select().from(needsYouQuestion);
+  expect(questions).toHaveLength(1);
+});
+
+it("propagates non-CONSTRAINT_VIOLATION errors from foldPurchasePair during intakeShopOrder", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const card = await insertWithShortcode(ctx.db, "financialAccount", {
+    name: "Synthetic Card",
+    identity: { kind: "credit_card", network: "visa" },
+    ledgerPartyId: party.id,
+  });
+  const paid = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    orderId: "SYN-7702",
+    date: "2026-09-01",
+    statedTotal: null,
+    purchaserOverrideId: party.id,
+  });
+  await insertWithShortcode(ctx.db, "expense", {
+    name: "Synthetic paid line",
+    purchaseId: paid.id,
+    cost: 1500n,
+    date: "2026-09-01",
+    lineKind: "principal",
+    lineBasis: "item_line",
+    economicRole: "vendor",
+    costType: "materials",
+    trade: "other",
+  });
+  const charge = await insertWithShortcode(ctx.db, "financialTransaction", {
+    accountId: card.id,
+    kind: "purchase",
+    status: "posted",
+    amount: 1500n,
+    postedDate: "2026-09-01",
+    transactionDate: "2026-09-01",
+    merchant: "Synthetic service merchant",
+    proofTier: "proven",
+  });
+  await q.insert(financialTransactionAllocation).values({
+    transactionId: charge.id,
+    purchaseId: paid.id,
+    amountMinor: 1500n,
+  });
+
+  const mapped = await mapShopOrder(shopOrderFixture(1500));
+  const boom = new Error("Synthetic unexpected fold failure");
+  const foldSpy = vi
+    .spyOn(purchaseRepo, "foldPurchasePair")
+    .mockRejectedValueOnce(boom);
+  try {
+    await expect(
+      intakeShopOrder(ctx.db, ctx.actor, party.id, runId, mapped, seller.id),
+    ).rejects.toThrow("Synthetic unexpected fold failure");
+  } finally {
+    foldSpy.mockRestore();
+  }
+});
+
+// Needs slice B: foldPurchasePair shop-restatement merges the newly created copy into paid.
+it.fails("folds a newly created Shop copy into its paid Purchase on intake, writes one acceptedBooking, retains aliases, and keeps re-sync a no-op (needs slice B)", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const card = await insertWithShortcode(ctx.db, "financialAccount", {
+    name: "Synthetic Card",
+    identity: { kind: "credit_card", network: "visa" },
+    ledgerPartyId: party.id,
+  });
+  const paid = await insertWithShortcode(ctx.db, "purchase", {
+    vendorId: seller.id,
+    orderId: "SYN-7703",
+    date: "2026-09-01",
+    statedTotal: null,
+    purchaserOverrideId: party.id,
+  });
+  await insertWithShortcode(ctx.db, "expense", {
+    name: "Synthetic paid notebook",
+    purchaseId: paid.id,
+    cost: 1500n,
+    date: "2026-09-01",
+    lineKind: "principal",
+    lineBasis: "item_line",
+    economicRole: "vendor",
+    costType: "materials",
+    trade: "other",
+  });
+  const charge = await insertWithShortcode(ctx.db, "financialTransaction", {
+    accountId: card.id,
+    kind: "purchase",
+    status: "posted",
+    amount: 1500n,
+    postedDate: "2026-09-01",
+    transactionDate: "2026-09-01",
+    merchant: "Synthetic service merchant",
+    proofTier: "proven",
+  });
+  await q.insert(financialTransactionAllocation).values({
+    transactionId: charge.id,
+    purchaseId: paid.id,
+    amountMinor: 1500n,
+  });
+
+  const mapped = await mapShopOrder(shopOrderFixture(1500));
+  const first = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    runId,
+    mapped,
+    seller.id,
+  );
+  expect(first.purchaseId).toBe(paid.id);
+
+  const livePurchases = await q
+    .select()
+    .from(purchase)
+    .where(notDeleted(purchase));
+  expect(livePurchases.map((row) => row.id)).toEqual([paid.id]);
+
+  const [orderRow] = await q
+    .select()
+    .from(shopOrder)
+    .where(eq(shopOrder.shopOrderId, mapped.row.shopOrderId));
+  expect(orderRow?.linkedPurchaseId).toBe(paid.id);
+  expect(orderRow?.financialChecksum).toBe(mapped.row.financialChecksum);
+
+  const acceptedEntries = (
+    await q
+      .select({ changes: auditLog.changes })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "shopOrder"),
+          eq(auditLog.entityId, orderRow!.id),
+        ),
+      )
+  ).filter((row) => row.changes && "acceptedBooking" in row.changes);
+  expect(acceptedEntries).toHaveLength(1);
+  expect(acceptedEntries[0]?.changes?.acceptedBooking).toEqual({
+    from: null,
+    to: {
+      purchaseId: paid.id,
+      checksum: mapped.row.financialChecksum,
+    },
+  });
+
+  const aliases = await q
+    .select({ kind: entityExternalId.kind, value: entityExternalId.externalId })
+    .from(entityExternalId)
+    .where(
+      and(
+        notDeleted(entityExternalId),
+        eq(entityExternalId.entityId, paid.id),
+        eq(entityExternalId.source, "shopify"),
+      ),
+    );
+  expect(aliases).toEqual(
+    expect.arrayContaining([{ kind: "platform_order_id", value: "41001" }]),
+  );
+
+  // Re-sync of the exact same payload stays a no-op.
+  const bookSpy = vi.spyOn(orderImport, "bookConnectedOrder");
+  try {
+    const second = await intakeShopOrder(
+      ctx.db,
+      ctx.actor,
+      party.id,
+      runId,
+      mapped,
+      seller.id,
+    );
+    expect(second.purchaseId).toBe(paid.id);
+    expect(bookSpy).not.toHaveBeenCalled();
+  } finally {
+    bookSpy.mockRestore();
+  }
 });

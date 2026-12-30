@@ -307,6 +307,8 @@ export type PurchaseDuplicateCandidate = {
   itemizedVendorSumMinor: bigint;
   /** Its mail printed nothing left to pay, so an equal amount proves nothing. */
   nothingDue: boolean;
+  /** Proven paid numbered Purchase twin when this candidate is a Shop copy. */
+  shopTwinId: string | null;
 };
 
 export type PurchaseDuplicateQuestion = {
@@ -321,7 +323,7 @@ export type PurchaseConvergenceAction =
       kind: "auto_merge";
       unallocated: PurchaseDuplicateCandidate;
       settled: PurchaseDuplicateCandidate;
-      reason: "same_order_id" | "unique_bank_lump";
+      reason: "same_order_id" | "unique_bank_lump" | "shop_order";
       urgency: DuplicateUrgency;
     }
   | PurchaseDuplicateQuestion;
@@ -439,13 +441,30 @@ export function findDuplicatePurchaseCandidates(input: {
 
   const actions: PurchaseConvergenceAction[] = [];
   for (const { unallocated, matches } of candidatesByUnallocated) {
+    const urgency = urgencyFor(unallocated.statedTotalMinor);
+    // Choose a proven Shop twin before closest-match sorting so a closer rival
+    // cannot hide it.
+    const shopTwinMatch =
+      unallocated.shopTwinId !== null
+        ? matches.find((match) => match.candidate.id === unallocated.shopTwinId)
+        : undefined;
+    if (shopTwinMatch) {
+      actions.push({
+        kind: "auto_merge",
+        unallocated,
+        settled: shopTwinMatch.candidate,
+        reason: "shop_order",
+        urgency,
+      });
+      continue;
+    }
+
     const best = matches[0]!;
     const sameVendor =
       best.candidate.vendorId !== null &&
       best.candidate.vendorId === unallocated.vendorId;
     const uniquePair =
       matches.length === 1 && settledMatchCount.get(best.candidate.id) === 1;
-    const urgency = urgencyFor(unallocated.statedTotalMinor);
 
     if (sameVendor && uniquePair) {
       if (best.strength === 3) {

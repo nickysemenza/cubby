@@ -233,7 +233,9 @@ async function autoMergeDuplicatePurchasePair(
     // assertBookingFolds reports its reviewable conflicts with this prefix.
     if (
       verified &&
-      verified.unallocated.statedTotalMinor >= DUPLICATE_PURCHASE_FLOOR_MINOR &&
+      (verified.reason === "shop_order" ||
+        verified.unallocated.statedTotalMinor >=
+          DUPLICATE_PURCHASE_FLOOR_MINOR) &&
       appError?.reason === "CONSTRAINT_VIOLATION" &&
       appError.message.startsWith(
         "Purchase bookings require review before merging:\n",
@@ -590,23 +592,45 @@ export async function convergeFinanceDuplicatesPage(
 
   const purchaseMergeDedupeKey = (action: PurchaseAutoMerge) =>
     `duplicate:purchase:${identityPairKey("purchase", action.settled.id, action.unallocated.id)}`;
-  const previouslyBlockedPurchases = await existingNeedsYouDedupeKeys(
-    db,
-    purchaseMerges.map(purchaseMergeDedupeKey),
+  const shopOrderMerges = purchaseMerges.filter(
+    (action) => action.reason === "shop_order",
   );
+  const otherPurchaseMerges = purchaseMerges.filter(
+    (action) => action.reason !== "shop_order",
+  );
+  const [previouslyBlockedOther, previouslyBlockedShop] = await Promise.all([
+    existingNeedsYouDedupeKeys(
+      db,
+      otherPurchaseMerges.map(purchaseMergeDedupeKey),
+    ),
+    existingNeedsYouDedupeKeys(
+      db,
+      shopOrderMerges.map(purchaseMergeDedupeKey),
+      new Date(Date.now() - ORDER_CARD_RECHECK_MS),
+    ),
+  ]);
+  const previouslyBlockedPurchases = new Set([
+    ...previouslyBlockedOther,
+    ...previouslyBlockedShop,
+  ]);
   const runnablePurchaseMerges = purchaseMerges.filter(
     (action) => !previouslyBlockedPurchases.has(purchaseMergeDedupeKey(action)),
   );
 
+  const refreshableConflictKeys = new Set<string>();
   for (const { item: action, key } of pendingPairs(
     runnablePurchaseMerges,
     (row) => PURCHASE_STAGE + purchaseMergeDedupeKey(row),
     options.after,
   )) {
     await page.attempt("purchase", key, () =>
-      autoMergeDuplicatePurchasePair(db, action, actor, (verified) =>
-        questions.push(purchaseQuestion(verified)),
-      ),
+      autoMergeDuplicatePurchasePair(db, action, actor, (verified) => {
+        const question = purchaseQuestion(verified);
+        if (verified.reason === "shop_order") {
+          refreshableConflictKeys.add(question.dedupeKey);
+        }
+        questions.push(question);
+      }),
     );
   }
 
@@ -616,8 +640,15 @@ export async function convergeFinanceDuplicatesPage(
   );
   let questionsOpened = 0;
   for (const question of questions) {
-    if (questionsOpened >= maxQuestions) break;
-    if (asked.has(question.dedupeKey)) continue;
+    if (asked.has(question.dedupeKey)) {
+      // A refused weekly retry on an open shop_order card refreshes its
+      // updatedAt so it retries weekly instead of on every pass.
+      if (refreshableConflictKeys.has(question.dedupeKey)) {
+        await upsertNeedsYouQuestion(db, question);
+      }
+      continue;
+    }
+    if (questionsOpened >= maxQuestions) continue;
     if (await upsertNeedsYouQuestion(db, question)) questionsOpened += 1;
   }
 

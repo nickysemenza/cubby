@@ -269,6 +269,7 @@ const order = (
     hasItemizedLines: false,
     itemizedVendorSumMinor: statedTotalMinor,
     nothingDue: false,
+    shopTwinId: null,
     ...overrides,
   };
 };
@@ -721,6 +722,96 @@ describe("findDuplicatePurchaseCandidates", () => {
     expect(
       competingWithUnpinned.every((action) => action.kind === "open_question"),
     ).toBe(true);
+  });
+
+  it("auto-merges a proven shop_order twin even under the $50 question floor", () => {
+    const paid = order("paid-small", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "SYN-1001",
+      statedTotalMinor: 1_500n,
+    });
+    const copy = order("shop-copy-small", {
+      vendorId: "vendor-1",
+      orderId: null,
+      statedTotalMinor: 1_500n,
+      hasItemizedLines: true,
+      shopTwinId: paid.id,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [paid, copy],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: copy,
+        settled: paid,
+        reason: "shop_order",
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
+  it("chooses the proven shop_order twin before closest-match sorting so a closer rival cannot hide it (A4)", () => {
+    const closerRival = order("paid-day-0", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "SYN-2001",
+      date: "2026-06-10",
+      statedTotalMinor: 8_900n,
+    });
+    const provenTwin = order("paid-day-2", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "SYN-2002",
+      date: "2026-06-08",
+      statedTotalMinor: 8_900n,
+    });
+    const copy = order("shop-copy", {
+      vendorId: "vendor-1",
+      orderId: null,
+      date: "2026-06-10",
+      statedTotalMinor: 8_900n,
+      hasItemizedLines: true,
+      shopTwinId: provenTwin.id,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [closerRival, provenTwin, copy],
+        distinctPairs: none,
+      }),
+    ).toEqual([
+      {
+        kind: "auto_merge",
+        unallocated: copy,
+        settled: provenTwin,
+        reason: "shop_order",
+        urgency: "missing_fact",
+      },
+    ]);
+  });
+
+  it("does not emit shop_order auto_merge when shopTwinId is excluded as distinct", () => {
+    const paid = order("paid-distinct", {
+      allocationCount: 1,
+      vendorId: "vendor-1",
+      orderId: "SYN-3001",
+      statedTotalMinor: 1_500n,
+    });
+    const copy = order("shop-copy-distinct", {
+      vendorId: "vendor-1",
+      orderId: null,
+      statedTotalMinor: 1_500n,
+      shopTwinId: paid.id,
+    });
+    expect(
+      findDuplicatePurchaseCandidates({
+        purchases: [paid, copy],
+        distinctPairs: new Set([identityPairKey("purchase", paid.id, copy.id)]),
+      }),
+    ).toEqual([]);
   });
 });
 

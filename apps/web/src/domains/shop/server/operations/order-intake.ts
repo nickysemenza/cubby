@@ -60,7 +60,9 @@ import {
   retainOrderAliases,
   retainUnclaimedOrderAliases,
 } from "~/domains/purchase-money/server/repo/order-aliases";
+import { findShopOrderTwins } from "~/domains/purchase-money/server/repo/shop-order-twin";
 import { readImportSourceClaimFamily } from "~/domains/purchase-money/server/repo/source-claim-family";
+import { foldPurchasePair } from "~/domains/purchase/server/repo/purchase";
 import { importReviewGap } from "~/domains/run/server/repo/import-review-read";
 import { recordShipmentEvidence } from "~/domains/shipment/server/repo/evidence";
 import {
@@ -93,7 +95,11 @@ import {
   vendor,
   vendorAccount,
 } from "~/server/db/schema";
-import { AppError, createAppError } from "~/server/errors/app-error";
+import {
+  AppError,
+  appErrorFromUnknown,
+  createAppError,
+} from "~/server/errors/app-error";
 import {
   isLockContention,
   isPgDeadlock,
@@ -921,6 +927,152 @@ async function upsertShopOrder(
   return insertWithShortcode(tx, "shopOrder", values);
 }
 
+async function tryFoldCreatedShopCopy(
+  tx: Database,
+  actor: ActorContext,
+  copyId: PurchaseId,
+): Promise<PurchaseId | null> {
+  const twinId = (await findShopOrderTwins(tx, [copyId])).get(copyId);
+  if (!twinId) return null;
+  const pairRows = await getDb(tx)
+    .select({
+      id: purchase.id,
+      shortcode: purchase.shortcode,
+      orderId: purchase.orderId,
+    })
+    .from(purchase)
+    .where(and(inArray(purchase.id, [twinId, copyId]), notDeleted(purchase)));
+  const paidRow = pairRows.find((entry) => entry.id === twinId);
+  const copyRow = pairRows.find((entry) => entry.id === copyId);
+  if (!paidRow || !copyRow) return null;
+  try {
+    const folded = await withShopSavepoint(tx, (sp) =>
+      foldPurchasePair(sp, {
+        primary: paidRow,
+        secondary: copyRow,
+        actor,
+      }),
+    );
+    return folded.keeper.id;
+  } catch (error) {
+    if (appErrorFromUnknown(error)?.reason !== "CONSTRAINT_VIOLATION")
+      throw error;
+    return null;
+  }
+}
+
+async function unnumberedCopyId(
+  tx: Database,
+  outcome: string | undefined,
+  purchaseId: PurchaseId,
+): Promise<PurchaseId | null> {
+  if (outcome !== "created") return null;
+  const [created] = await getDb(tx)
+    .select({ orderId: purchase.orderId })
+    .from(purchase)
+    .where(and(eq(purchase.id, purchaseId), notDeleted(purchase)))
+    .limit(1);
+  return created && created.orderId === null ? purchaseId : null;
+}
+
+async function finalizeShopOrderIntakePurchase(
+  tx: Database,
+  input: {
+    actor: ActorContext;
+    saved: Pick<
+      typeof shopOrder.$inferSelect,
+      "id" | "shortcode" | "shopOrderId" | "ledgerPartyId"
+    >;
+    row: MappedShopOrder["row"];
+    candidate: MappedShopOrder["candidate"];
+    ledgerPartyId: LedgerPartyId;
+    vendorId: VendorId | null;
+    shipmentPurchaseId: PurchaseId | null;
+    aliasesRetainedFor: PurchaseId | null;
+    bookedChecksum: string | null;
+    createdUnnumberedCopyId: PurchaseId | null;
+    detachedItems: readonly Omit<
+      Parameters<typeof attachShopParcelItems>[1],
+      "purchaseId"
+    >[];
+  },
+): Promise<PurchaseId | null> {
+  let { shipmentPurchaseId, aliasesRetainedFor } = input;
+  if (!shipmentPurchaseId) {
+    const bridged = await findPurchaseForShopOrderViaShipment(tx, {
+      id: input.saved.id,
+      ledgerPartyId: input.ledgerPartyId,
+      vendorId: input.vendorId,
+    });
+    if (bridged) {
+      shipmentPurchaseId = bridged;
+      await getDb(tx)
+        .update(shopOrder)
+        .set({ linkedPurchaseId: bridged })
+        .where(
+          and(
+            eq(shopOrder.id, input.saved.id),
+            isNull(shopOrder.linkedPurchaseId),
+          ),
+        );
+    }
+  }
+  if (
+    input.createdUnnumberedCopyId &&
+    shipmentPurchaseId === input.createdUnnumberedCopyId
+  ) {
+    const foldedKeeperId = await tryFoldCreatedShopCopy(
+      tx,
+      input.actor,
+      input.createdUnnumberedCopyId,
+    );
+    if (foldedKeeperId) {
+      shipmentPurchaseId = foldedKeeperId;
+      if (aliasesRetainedFor === input.createdUnnumberedCopyId)
+        aliasesRetainedFor = null;
+    }
+  }
+  if (shipmentPurchaseId) {
+    // A previously purchased parcel rejects attachments under a null
+    // purchase or before folding into its paid twin. Try again now that
+    // the Shop order has converged.
+    if (shipmentPurchaseId !== input.createdUnnumberedCopyId) {
+      for (const items of input.detachedItems) {
+        await attachShopParcelItems(
+          tx,
+          { ...items, purchaseId: shipmentPurchaseId },
+          input.actor,
+          input.saved.shortcode,
+        );
+      }
+    }
+
+    // Index Shop's identities on whichever Purchase this order converged
+    // onto. The replay's strict check already retained matching aliases.
+    const aliases = shopifyOrderAliases(input.row).filter(
+      (alias) =>
+        shipmentPurchaseId !== aliasesRetainedFor ||
+        !input.candidate?.orderAliases?.some(
+          (retained) =>
+            retained.source === alias.source &&
+            retained.kind === alias.kind &&
+            retained.value === alias.value,
+        ),
+    );
+    await retainUnclaimedOrderAliases(tx, shipmentPurchaseId, aliases);
+  }
+  if (input.bookedChecksum && shipmentPurchaseId) {
+    await recordAcceptedShopBooking(
+      tx,
+      input.actor,
+      input.saved,
+      shipmentPurchaseId,
+      input.bookedChecksum,
+    );
+  }
+  return shipmentPurchaseId;
+}
+
 export function intakeShopOrder(
   db: Database,
   actor: ActorContext,
@@ -973,6 +1125,8 @@ export function intakeShopOrder(
     const saved = await upsertShopOrder(tx, previous, values);
     let shipmentPurchaseId = saved.linkedPurchaseId;
     let aliasesRetainedFor: PurchaseId | null = null;
+    let bookedChecksum: string | null = null;
+    let createdUnnumberedCopyId: PurchaseId | null = null;
     const checksum = row.financialChecksum;
     if (candidate && checksum && !vendorId && !unchangedPurchaseId)
       return {
@@ -1101,12 +1255,11 @@ export function intakeShopOrder(
           .update(shopOrder)
           .set({ linkedPurchaseId: shipmentPurchaseId })
           .where(eq(shopOrder.id, saved.id));
-        await recordAcceptedShopBooking(
+        bookedChecksum = checksum;
+        createdUnnumberedCopyId = await unnumberedCopyId(
           tx,
-          actorInRun(actor, runId),
-          saved,
+          booking.outcome,
           shipmentPurchaseId,
-          checksum,
         );
       }
     }
@@ -1149,7 +1302,12 @@ export function intakeShopOrder(
               actorInRun(actor, runId),
               saved.shortcode,
             );
-            if (!attached && !currentPurchaseId) detachedItems.push(parcel);
+            if (
+              !attached &&
+              (!currentPurchaseId ||
+                currentPurchaseId === createdUnnumberedCopyId)
+            )
+              detachedItems.push(parcel);
           }
         }
         if (!currentPurchaseId) {
@@ -1165,48 +1323,19 @@ export function intakeShopOrder(
         }
       }
     }
-    if (!shipmentPurchaseId) {
-      const bridged = await findPurchaseForShopOrderViaShipment(tx, {
-        id: saved.id,
-        ledgerPartyId,
-        vendorId,
-      });
-      if (bridged) {
-        shipmentPurchaseId = bridged;
-        await q
-          .update(shopOrder)
-          .set({ linkedPurchaseId: bridged })
-          .where(
-            and(eq(shopOrder.id, saved.id), isNull(shopOrder.linkedPurchaseId)),
-          );
-      }
-    }
-    if (shipmentPurchaseId) {
-      // A previously purchased parcel rejects attachments under a null
-      // purchase. Try again now that the Shop order has converged.
-      for (const items of detachedItems) {
-        await attachShopParcelItems(
-          tx,
-          { ...items, purchaseId: shipmentPurchaseId },
-          actorInRun(actor, runId),
-          saved.shortcode,
-        );
-      }
-
-      // Index Shop's identities on whichever Purchase this order converged
-      // onto. The replay's strict check already retained matching aliases.
-      const aliases = shopifyOrderAliases(row).filter(
-        (alias) =>
-          shipmentPurchaseId !== aliasesRetainedFor ||
-          !candidate?.orderAliases?.some(
-            (retained) =>
-              retained.source === alias.source &&
-              retained.kind === alias.kind &&
-              retained.value === alias.value,
-          ),
-      );
-      await retainUnclaimedOrderAliases(tx, shipmentPurchaseId, aliases);
-    }
+    shipmentPurchaseId = await finalizeShopOrderIntakePurchase(tx, {
+      actor: actorInRun(actor, runId),
+      saved,
+      row,
+      candidate,
+      ledgerPartyId,
+      vendorId,
+      shipmentPurchaseId,
+      aliasesRetainedFor,
+      bookedChecksum,
+      createdUnnumberedCopyId,
+      detachedItems,
+    });
     await auditShopOrderIntake(
       tx,
       actorInRun(actor, runId),

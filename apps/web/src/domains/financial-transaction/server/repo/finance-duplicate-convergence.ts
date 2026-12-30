@@ -1,6 +1,4 @@
-import { entitySchema } from "@cubby/schemas/entity";
 import { expenseEconomicRoleSchema } from "@cubby/schemas/expense-fields";
-import { decisionChannel, decisionKind } from "@cubby/schemas/field-provenance";
 import {
   financialTransactionKind,
   financialTransactionStatus,
@@ -19,29 +17,27 @@ import {
   exists,
   gt,
   inArray,
-  isNotNull,
   isNull,
-  like,
   ne,
-  or,
   sql,
   sum,
 } from "drizzle-orm";
 import { alias, type AnyPgColumn } from "drizzle-orm/pg-core";
-import { z } from "zod";
 
-import {
-  identitySubjectPairKey,
-  type PurchaseDuplicateCandidate,
-  type TwinTransactionCandidate,
+import type {
+  PurchaseDuplicateCandidate,
+  TwinTransactionCandidate,
 } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import type { ProofTier } from "~/domains/financial-transaction/server/policy/fungible-dedup";
 import { isReplaceableBankLumpPurchase } from "~/domains/purchase-money/server/policy/order-enrichment";
 import { arePurchasersCompatible } from "~/domains/purchase-money/server/policy/order-match";
 import { nothingDueSql } from "~/domains/purchase-money/server/repo/open-order-charge";
 import { loadProtectedExpenseIds } from "~/domains/purchase-money/server/repo/reconcile-purchase-order";
+import {
+  findShopOrderTwins,
+  loadDistinctFinancePairs,
+} from "~/domains/purchase-money/server/repo/shop-order-twin";
 import type { Database } from "~/server/db/database";
-import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { requestedRows } from "~/server/db/helpers/requested";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
@@ -54,103 +50,13 @@ import {
   vendor,
 } from "~/server/db/schema";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
-import { decision } from "~/server/db/tables/field-provenance";
 import { financialTransactionAllocation } from "~/server/db/tables/finance";
 import { needsYouQuestionStatus } from "~/server/db/tables/needs-you";
 
+export { loadDistinctFinancePairs };
+
 /** Purchase candidate rows per discovery pass. */
 const CANDIDATE_ROW_LIMIT = 2_000;
-const uuidSchema = z.uuid();
-
-/**
- * Pairs a member's latest identity decision keeps apart, as
- * `identityPairKey` strings, for Transactions and Purchases. A later `same`
- * or `release` answer on a pair supersedes its `distinct`.
- */
-export async function loadDistinctFinancePairs(
-  db: Database,
-): Promise<Set<string>> {
-  const rows = await repositoryQueries(db)
-    .select({
-      subject: decision.subject,
-      slot: decision.slot,
-      kind: decision.kind,
-    })
-    .from(decision)
-    .where(
-      and(
-        eq(decision.channel, decisionChannel.enum.identity),
-        or(
-          like(decision.subject, "financialTransaction:%"),
-          like(decision.subject, "purchase:%"),
-        ),
-      ),
-    )
-    .orderBy(asc(decision.at), asc(decision.id));
-  const latest = new Map<string, string>();
-  for (const row of rows) {
-    latest.set(identitySubjectPairKey(row.subject, row.slot), row.kind);
-  }
-  const distinct = new Set(
-    [...latest].flatMap(([key, kind]) =>
-      kind === decisionKind.enum.distinct ? [key] : [],
-    ),
-  );
-  // A charge kept off a Purchase keeps the Purchase that holds it apart too.
-  const { rows: holders } = await repositoryQueries(db).execute<{
-    holder: string;
-    other: string;
-  }>(sql`
-    SELECT 'purchase:' || a."purchaseId" AS holder, d.slot AS other
-    FROM "DecisionCurrentState" d
-    LEFT JOIN "Entity" merged ON merged.id::text = d."subjectKey"
-    JOIN "FinancialTransactionAllocation" a ON ${notDeleted("a")}
-      AND coalesce(merged."mergedIntoId"::text, d."subjectKey") = a."transactionId"::text
-    WHERE d."subjectType" = ${entitySchema.enum.financialTransaction}
-      AND d.channel = ${decisionChannel.enum.identity}
-      AND d.kind = ${decisionKind.enum.distinct} AND d.slot LIKE 'purchase:%'`);
-  for (const { holder, other } of holders)
-    distinct.add(identitySubjectPairKey(holder, other));
-
-  // A folded record's distinct decision still constrains its surviving keeper.
-  const subjects = [...distinct].flatMap((key) => key.split("|"));
-  const ids = [
-    ...new Set(
-      subjects.flatMap((subject) => {
-        const [, id] = subject.split(":");
-        return id && uuidSchema.safeParse(id).success ? [id] : [];
-      }),
-    ),
-  ];
-  if (!ids.length) return distinct;
-  const redirects = await repositoryQueries(db)
-    .select({ id: entityIdentity.id, keeperId: entityIdentity.mergedIntoId })
-    .from(entityIdentity)
-    .where(
-      and(
-        inArray(entityIdentity.id, ids),
-        isNotNull(entityIdentity.mergedIntoId),
-      ),
-    );
-  const keeperById = new Map<string, string>(
-    redirects.map(({ id, keeperId }) => [id, keeperId!]),
-  );
-  const redirected = (subject: string) => {
-    const [type, id] = subject.split(":");
-    const keeper = id ? keeperById.get(id) : undefined;
-    return keeper ? `${type}:${keeper}` : subject;
-  };
-  const redirectedPairs: string[] = [];
-  for (const key of distinct) {
-    const [subject, other] = key.split("|");
-    if (subject && other)
-      redirectedPairs.push(
-        identitySubjectPairKey(redirected(subject), redirected(other)),
-      );
-  }
-  for (const key of redirectedPairs) distinct.add(key);
-  return distinct;
-}
 
 /** The FinancialTransaction columns a twin read filters on, table or alias. */
 type TransactionColumns = Record<
@@ -501,15 +407,23 @@ export async function loadDuplicatePurchaseCandidates(
       .from(expense)
       .where(and(inArray(expense.purchaseId, ids), notDeleted(expense))),
   ]);
-  const memberEditedExpenseIds = await loadProtectedExpenseIds(
-    db,
-    expenseRows
-      .filter((row) => row.lineBasis === "allocation")
-      .map((row) => row.id),
-  );
   const allocationsBy = new Map(
     allocationCounts.map((row) => [row.purchaseId, row.count]),
   );
+  const shopCopyCandidates = rows
+    .filter(
+      (row) => row.orderId === null && (allocationsBy.get(row.id) ?? 0) === 0,
+    )
+    .map((row) => row.id);
+  const [memberEditedExpenseIds, shopTwins] = await Promise.all([
+    loadProtectedExpenseIds(
+      db,
+      expenseRows
+        .filter((row) => row.lineBasis === "allocation")
+        .map((row) => row.id),
+    ),
+    findShopOrderTwins(db, shopCopyCandidates),
+  ]);
   const expensesBy = new Map<string, (typeof expenseRows)[number][]>();
   for (const row of expenseRows) {
     if (!row.purchaseId) continue;
@@ -543,6 +457,7 @@ export async function loadDuplicatePurchaseCandidates(
         ),
         hasItemizedLines: lines.some((line) => line.lineBasis === "item_line"),
         itemizedVendorSumMinor,
+        shopTwinId: shopTwins.get(row.id) ?? null,
       },
     ];
   });
