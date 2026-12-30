@@ -28,6 +28,7 @@ import {
 import { sql } from "drizzle-orm";
 import { z } from "zod";
 
+import { loadColorBook } from "~/domains/color/server/repo/color";
 import { getProductCoverImageUrlsByProductIds } from "~/domains/product/server/repo/crud";
 import { loadLatestProductPaidPrices } from "~/domains/product/server/repo/pricing";
 import { loadProductQuantitySummaries } from "~/domains/product/server/repo/quantity-ledger";
@@ -43,6 +44,12 @@ import {
   currentCatalogCellsSql,
   resolvedCatalogSpecs,
 } from "./catalog-table-cells";
+import {
+  catalogColor,
+  productShade,
+  productShadeSql,
+} from "./catalog-table-color";
+import { isColorColumn } from "./catalog-table-finalize";
 import { productGroupSlot } from "./catalog-tables-plan";
 import {
   comparableUnitPrices,
@@ -52,7 +59,7 @@ import {
 import { groupDisplayTitle } from "./product-group-title";
 import { loadProductPurchased } from "./product-purchased";
 
-const memberRow = z.object({
+const factRow = z.object({
   id: productId,
   shortcode: productShortcode,
   name: z.string(),
@@ -62,28 +69,35 @@ const memberRow = z.object({
   categoryName: z.string().nullish(),
   catalogTableTitle: z.string().nullish(),
 });
+const memberRow = factRow.extend(productShade.shape);
 type MemberRow = z.infer<typeof memberRow>;
 
-/** Photo, own stock and last paid price for each Product; nothing is summed or averaged. */
+/** Photo, color, own stock and last paid price for each Product; nothing is summed or averaged. */
 async function loadMemberDetails(db: Database, ids: ProductId[]) {
-  const [covers, quantities, lastPaid, purchased] = await Promise.all([
+  const [colors, covers, quantities, lastPaid, purchased] = await Promise.all([
+    loadColorBook(db),
     getProductCoverImageUrlsByProductIds(db, ids),
     loadProductQuantitySummaries(db, ids),
     loadLatestProductPaidPrices(db, ids),
     loadProductPurchased(db, ids),
   ]);
-  return (members: readonly MemberRow[]) => {
+  return (members: readonly (MemberRow & { specColor?: string })[]) => {
     const unitPrices = comparableUnitPrices(
       members.map((member) => ({
         ...member,
         price: lastPaid.get(member.shortcode)?.price ?? null,
       })),
     );
-    return members.map(({ id, shortcode, name, facts }) => ({
+    return members.map(({ id, shortcode, name, facts, ...member }) => ({
       id: shortcode,
       name,
       imageUrl: covers.get(id) ?? null,
       facts,
+      color: catalogColor(
+        colors,
+        member,
+        member.color || facts.color?.value || member.specColor || null,
+      ),
       onHandUnits: quantities.get(id)?.onHandUnits ?? null,
       lastPaid: lastPaid.get(shortcode) ?? null,
       purchased: purchased.get(id),
@@ -92,7 +106,7 @@ async function loadMemberDetails(db: Database, ids: ProductId[]) {
   };
 }
 
-const ownGroupRow = memberRow.extend({
+const ownGroupRow = factRow.extend({
   brandId: vendorId.nullable(),
   groupKey: z.uuid().nullable(),
 });
@@ -123,7 +137,7 @@ export async function loadProductGroupFamilies(
     Record<string, unknown>
   >(sql`
     SELECT p.id, p.shortcode, p.name, p.size, p.color,
-      p."brandId", peer."groupKey",
+      p."brandId", peer."groupKey", ${productShadeSql},
       cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
       coalesce(peer.facts, '{}'::jsonb) AS facts
     FROM "ProductCatalogEntry" peer
@@ -134,20 +148,13 @@ export async function loadProductGroupFamilies(
     ORDER BY p.name, p.id`);
 
   const membersByBucket = new Map<string, MemberRow[]>();
-  for (const row of z.array(peerGroupRow).parse(rawPeerRows)) {
-    const bucket = productGroupSlot(row.brandId, row.groupKey);
+  for (const { brandId, groupKey, ...row } of z
+    .array(peerGroupRow)
+    .parse(rawPeerRows)) {
+    const bucket = productGroupSlot(brandId, groupKey);
     if (!bucket || !wantedBuckets.has(bucket)) continue;
     const list = membersByBucket.get(bucket);
-    const member: MemberRow = {
-      id: row.id,
-      shortcode: row.shortcode,
-      name: row.name,
-      size: row.size,
-      color: row.color,
-      categoryName: row.categoryName,
-      catalogTableTitle: row.catalogTableTitle,
-      facts: readProductGroupFacts(row),
-    };
+    const member: MemberRow = { ...row, facts: readProductGroupFacts(row) };
     if (list) list.push(member);
     else membersByBucket.set(bucket, [member]);
   }
@@ -311,7 +318,7 @@ export async function readProductVersions(
     Record<string, unknown>
   >(sql`
     SELECT p.id, p.shortcode, p.name, p.size, p.color,
-      coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey",
+      coalesce(entry.facts, '{}'::jsonb) AS facts, entry."groupKey", ${productShadeSql},
       brand.shortcode AS "brandCode", brand.name AS "brandName",
       cat.shortcode AS "categoryCode", cat.name AS "categoryName", tbl.title AS "catalogTableTitle",
       ${currentCatalogCellsSql} AS cells, coalesce(tbl.columns, '[]'::jsonb) AS columns,
@@ -324,7 +331,7 @@ export async function readProductVersions(
     LEFT JOIN "CatalogTable" tbl ON tbl.id = entry."tableId" AND tbl."categoryId" = cat.id
     WHERE ${notDeleted("p")}
     ORDER BY p.name, p.id`);
-  const byGroup = new Map<string, VersionRow[]>();
+  const byGroup = new Map<string, (VersionRow & { specColor?: string })[]>();
   const specsByShortcode = new Map<
     VersionRow["shortcode"],
     Record<string, string>
@@ -340,7 +347,14 @@ export async function readProductVersions(
       ),
     });
     if (specs) specsByShortcode.set(row.shortcode, specs);
-    const member = { ...row, facts: readProductGroupFacts(row, specs) };
+    const specColor = Object.entries(specs ?? {}).find(([label]) =>
+      isColorColumn({ label }),
+    )?.[1];
+    const member = {
+      ...row,
+      facts: readProductGroupFacts(row, specs),
+      ...(specColor && { specColor }),
+    };
     const list = byGroup.get(key);
     if (list) list.push(member);
     else byGroup.set(key, [member]);

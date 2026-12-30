@@ -550,7 +550,7 @@ export const PRODUCT_GROUP_FEATURE = defineFeature({
 export const CATALOG_LAYOUT_FEATURE = defineFeature({
   request: catalogLayoutRequest,
   feature: "catalog-layout",
-  promptVersion: "2026-12-24.2",
+  promptVersion: "2026-12-29.1",
   tier: "fast",
   effort: "low",
   cache: true,
