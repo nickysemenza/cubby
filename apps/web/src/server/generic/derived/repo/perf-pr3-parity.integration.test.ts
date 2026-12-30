@@ -2,7 +2,6 @@ import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import { coordinatorModelFor } from "@cubby/schemas/import-run-agent";
 import { moneyToMinor } from "@cubby/schemas/values/money";
 import { sql } from "drizzle-orm";
-import { refreshSearchTags } from "tooling/db/search-tags-refresh";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -43,6 +42,7 @@ import {
   searchDocument,
 } from "~/server/db/schema";
 import { resolveInputTargets } from "~/server/generic/derived/repo/write-targets";
+import { searchTagsLateralSql } from "~/server/generic/search/repo/search-tags";
 import { findGroupedSearchHits } from "~/server/generic/search/service/search-grouping.service";
 import { findLexicalSearchCandidates } from "~/server/generic/search/service/search.service";
 
@@ -633,7 +633,7 @@ describe("PR 3 non-money projections parity", () => {
     ).toEqual([unrelatedShip.id]);
   });
 
-  it("ranks name, notes and typo hits on documents tagged by the backfill", async () => {
+  it("ranks name, notes and typo hits", async () => {
     const db = ctx.db;
     const q = getDb(db);
     const p1 = await insertWithShortcode(db, "product", {
@@ -669,8 +669,14 @@ describe("PR 3 non-money projections parity", () => {
         sourceHash: "syn-hash-2",
       },
     ]);
-    expect(await refreshSearchTags(q)).toBe(2);
-    expect(await refreshSearchTags(q)).toBe(0);
+    await q.execute(sql`
+      UPDATE "SearchDocument" d
+      SET "nameTags" = tags."nameTags", "noteTags" = tags."noteTags"
+      FROM (
+        SELECT s.id, name_tags."nameTags", note_tags."noteTags"
+        FROM "SearchDocument" s ${searchTagsLateralSql("s")}
+      ) tags
+      WHERE d.id = tags.id`);
 
     const hits = await findLexicalSearchCandidates(db, {
       query: "espresso",

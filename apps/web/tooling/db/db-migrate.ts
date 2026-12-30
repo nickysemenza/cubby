@@ -31,7 +31,6 @@ import { derivedWriteOpSchema } from "../../src/server/db/derived-write-schema";
 import { ensureDbExtensions } from "./db-extensions";
 import { isLockContention } from "./lock-contention";
 import { assertSearchReady, ensureSearchIndexes } from "./search-indexes";
-import { refreshSearchTags } from "./search-tags-refresh";
 
 /** The committed, ordered migration series (`apps/web/drizzle`). */
 export const MIGRATIONS_FOLDER = fileURLToPath(
@@ -1118,10 +1117,6 @@ async function main(): Promise<void> {
       await refreshPlannedLineTotals(db);
       await refreshSearchedSpend(db);
       await refreshOwnershipSnapshots(db);
-      const tagged = await refreshSearchTags(db);
-      console.log(
-        `[db-migrate] updated the tags of ${tagged} search documents`,
-      );
       await ensureSearchIndexes(db);
       return;
     }
