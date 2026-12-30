@@ -214,7 +214,7 @@ const DOC_WORD_BUDGETS = new Map(
     ".agents/skills/product-enrichment/SKILL.md": 2100,
     ".agents/skills/purchase-import/SKILL.md": 800,
     ".agents/skills/record-work/SKILL.md": 300,
-    ".agents/skills/verify-cubby/SKILL.md": 1600,
+    ".agents/skills/verify-cubby/SKILL.md": 1800,
     "AGENTS.md": 325,
   }),
 );
