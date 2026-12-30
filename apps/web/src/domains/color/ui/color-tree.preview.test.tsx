@@ -136,7 +136,7 @@ it("saves the color brands share", async () => {
   await page.viewport(1280, 900);
   const calls = show();
   const node = await screen.findByRole("button", {
-    name: /^Shared burgundy/u,
+    name: /^Other brands burgundy/u,
   });
   await userEvent.click(node);
   const dialog = await screen.findByRole("dialog");
