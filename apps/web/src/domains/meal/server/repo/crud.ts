@@ -54,7 +54,6 @@ import { effectiveMealRecipeCostSql } from "~/server/db/helpers/meal-recipe-tota
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { relationalSql } from "~/server/db/helpers/relational-sql";
 import { relations } from "~/server/db/helpers/relations";
-import { mapImages } from "~/server/db/helpers/transform";
 import { getRelationalDb } from "~/server/db/relational";
 import {
   ingredient,
@@ -73,6 +72,7 @@ import { createEntityReader } from "~/server/entity-kernel/repo/repository";
 import { createAppError } from "~/server/errors/app-error";
 import { logAuditEntry } from "~/server/generic/audit-log/repo/audit-log";
 import { requestDerivedCatchUp } from "~/server/generic/derived/repo/rebuild";
+import { galleryReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { deleteByPolicy } from "~/server/generic/removal/repo/dispositions";
 import {
@@ -238,23 +238,6 @@ export const mealScaffold = listScaffold("meal", meal, {
         });
         return new Map(rows.map((row) => [row.id, mealRecipeFields(row)]));
       });
-      const attachments = bind.ids(async ({ db, ids }) => {
-        const rows = await getRelationalDb(db).query.meal.findMany({
-          where: {
-            RAW: (table: PgTable) =>
-              relationalSql(
-                table,
-                inArray(
-                  meal.id,
-                  ids.map((id) => parseEntityId("meal", id)),
-                ),
-              ),
-          },
-          columns: { id: true },
-          with: { images: relations.meal.full.with.images },
-        });
-        return new Map(rows.map((row) => [row.id, mapImages(row.images)]));
-      });
       const foodEntries = bind.ids(({ db, ids }) =>
         loadMealFoodEntriesByMealIds(
           db,
@@ -294,12 +277,7 @@ export const mealScaffold = listScaffold("meal", meal, {
             return mealTotalsFields(values.recipes);
           },
         ),
-        attachments.fields(
-          rawMealList.pick({ images: true }),
-          (row, loaded) => ({
-            images: loaded.get(row.id) ?? [],
-          }),
-        ),
+        galleryReads(bind, rawMealList),
       ];
     },
   },

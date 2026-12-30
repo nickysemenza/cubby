@@ -105,6 +105,7 @@ import { recordChange } from "~/server/generic/changes/repo/change";
 import { loadDataQualities } from "~/server/generic/data-quality/repo/hydrate";
 import { publicFieldEnvelopeBatch } from "~/server/generic/derived/repo/public-read";
 import { storedDerivedSql } from "~/server/generic/derived/repo/read";
+import { galleryReads } from "~/server/generic/list/repo/declared-reads";
 import { listScaffold } from "~/server/generic/list/repo/list";
 import { valuationLabel } from "~/server/generic/list/repo/list-display-labels";
 import {
@@ -757,9 +758,6 @@ export const locationScaffold = listScaffold("location", location, {
       const children = bind.ids(({ db, ids }) =>
         loadLocationRelation(db, ids, "children"),
       );
-      const images = bind.ids(({ db, ids }) =>
-        loadLocationRelation(db, ids, "images"),
-      );
       const stock = bind.ids(({ db, ids }) =>
         loadLocationRelation(db, ids, "inventoryEntries"),
       );
@@ -800,12 +798,7 @@ export const locationScaffold = listScaffold("location", location, {
             }).children,
           }),
         ),
-        images.fields(
-          rawLocationList.pick({ images: true }),
-          (row, loaded) => ({
-            images: mapImages(loaded.get(row.id)?.images ?? []),
-          }),
-        ),
+        galleryReads(bind, rawLocationList),
         stock.fields(
           rawLocationList.pick({ inventoryEntries: true }),
           (row, loaded) =>
