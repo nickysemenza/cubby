@@ -333,7 +333,7 @@ describe("findShopOrderTwins", () => {
     expect(twins.get(copy.id)).toBe(paid.id);
   });
 
-  it("proves a pair even under $50 and within the 2-day window, and rejects >2 days even with a shared parcel (A2)", async () => {
+  it("proves a pair even under $50 and within the 2-day window, and rejects >2 days even with a shared parcel", async () => {
     const { purchase: nearPaid } = await seedPaidPurchase({
       date: "2026-09-03",
       statedTotal: null,
@@ -361,7 +361,7 @@ describe("findShopOrderTwins", () => {
     expect(twins.has(farCopy.id)).toBe(false);
   });
 
-  it("requires a live settlement allocation on the twin, while counting unallocated numbered Purchases as rivals (A1)", async () => {
+  it("requires a live settlement allocation on the twin, while counting unallocated numbered Purchases as rivals", async () => {
     // Only an unallocated numbered Purchase exists -> not proven.
     await seedPaidPurchase({
       date: "2026-09-01",
@@ -426,7 +426,7 @@ describe("findShopOrderTwins", () => {
     );
   });
 
-  it("rejects reverse rivals computed around the paid Purchase's own date, including copies 4 days apart (A2)", async () => {
+  it("rejects reverse rivals computed around the paid Purchase's own date, including copies 4 days apart", async () => {
     const { purchase: paid } = await seedPaidPurchase({
       date: "2026-09-10",
       statedTotal: null,
@@ -592,7 +592,7 @@ describe("findShopOrderTwins", () => {
     ).toBe(validPaid.id);
   });
 
-  it("enforces parcel rules and vetoes before choosing a winner (A3)", async () => {
+  it("enforces parcel rules and vetoes before choosing a winner", async () => {
     // 1. Copy's own parcel is fine when paid has no parcel -> proven.
     const { purchase: paidNoParcel } = await seedPaidPurchase({
       date: "2026-09-01",
@@ -692,7 +692,7 @@ describe("findShopOrderTwins", () => {
     expect(twins.has(copyVetoMember.id)).toBe(false);
   });
 
-  it("respects direct, transaction-holder, and redirected distinct decisions via loadDistinctFinancePairs (A4)", async () => {
+  it("respects direct, transaction-holder, and redirected distinct decisions via loadDistinctFinancePairs", async () => {
     // 1. Direct purchase:paid <-> purchase:copy distinct decision.
     const { purchase: paidDirect } = await seedPaidPurchase({
       date: "2026-09-01",

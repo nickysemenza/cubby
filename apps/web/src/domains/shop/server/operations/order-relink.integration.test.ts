@@ -711,7 +711,7 @@ it("does not substitute a different printed order on date and total alone", asyn
   expect(await relinkUnlinkedShopOrder(ctx.db, order.id)).toBe(exact);
 });
 
-it("counts numbered Purchases by effective total in legacyMailPurchase and adopts only a unique statedTotal match (A5)", async () => {
+it("counts numbered Purchases by effective total in legacyMailPurchase and adopts only a unique statedTotal match", async () => {
   const q = getDb(ctx.db);
   const row = {
     placedAt: at,

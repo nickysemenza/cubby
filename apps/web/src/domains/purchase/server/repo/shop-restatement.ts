@@ -23,7 +23,7 @@ import {
 import { commitPurchaseImportOut } from "@cubby/schemas/purchase-import";
 import type { Trade } from "@cubby/schemas/task-fields";
 import { and, asc, desc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
-import { isEqual, uniq } from "es-toolkit";
+import { groupBy, isEqual, maxBy, uniq } from "es-toolkit";
 import { z } from "zod";
 
 import { reconcileEmail } from "~/domains/email/server/repo/reconcile-email";
@@ -228,7 +228,7 @@ type DecisionInsertSpec = {
 };
 
 /**
- * Append decisions with deterministic ordering (Amendment B1): at most one new
+ * Append decisions with deterministic ordering: at most one new
  * row per `(subject, channel, slot)`, with `at` strictly greater than any
  * existing row in that slot (including earlier rows from the same transaction).
  */
@@ -407,8 +407,8 @@ async function verifyShopOrderAcceptance(
     .limit(1);
 
   if (claimFamilyImportOrderId !== null) {
-    // Claim-family association outranks audit log (B3); write acceptedBooking
-    // only if an existing acceptedBooking audit entry already names the copy (A7).
+    // Claim-family association outranks audit log; write acceptedBooking
+    // only if an existing acceptedBooking audit entry already names the copy.
     return {
       ok: true,
       shouldWriteAcceptedBooking:
@@ -437,8 +437,8 @@ async function verifyShopOrderAcceptance(
     };
   }
 
-  // Fallback: check atomic commit receipt (covers in-flight Slice A intakeShopOrder
-  // before A7 records acceptedBooking, as well as legacy completed shop_sync runs).
+  // Fallback: check atomic commit receipt (covers an in-flight intakeShopOrder
+  // before it records acceptedBooking, as well as legacy completed shop_sync runs).
   const [receipt] = await q
     .select({ id: runOperation.id, runStatus: run.status })
     .from(importPreparedOrder)
@@ -480,7 +480,7 @@ async function verifyShopOrderAcceptance(
   }
   return {
     ok: true,
-    // Amendment A7: during a running shop_sync intake, Slice A writes the single
+    // During a running shop_sync intake, intakeShopOrder writes the single
     // acceptedBooking audit entry after foldPurchasePair returns.
     shouldWriteAcceptedBooking: receipt.runStatus !== "running",
     claimFamilyImportOrderId: null,
@@ -581,6 +581,7 @@ const shopCopyFoldReceiptSchema = z.object({
   copyShortcode: z.string(),
   shopOrderId: z.uuid(),
   shopOrderChecksum: z.string(),
+  movedShopOrderIds: z.array(z.uuid()),
   paidBefore: savedPurchaseRowSchema,
   copyBefore: savedPurchaseRowSchema,
   expensesBefore: z.array(savedExpenseRowSchema),
@@ -766,7 +767,7 @@ async function readActiveScopeDecisions(
 /**
  * Full dependent-state digest for Shop copy merge & undo. Digests only stable
  * columns of Shipments and ShopOrders so carrier/delivery syncs do not block
- * undo, and normalizes `release` decisions away (Amendment B5).
+ * undo, and normalizes `release` decisions away.
  */
 async function computeShopRestatementDigest(
   db: Database,
@@ -1563,67 +1564,94 @@ async function planAcceptedSourceRebinding(
   };
 
   const sourceDecisions: DecisionInsertSpec[] = [];
-  const claimedSlots = new Map<string, string>();
+  const claimedSlots = new Map<string, string | null>();
   const actorInfo = decisionActor(actor);
   const expectedAcceptedLines: PlannedSourceDecisions["expectedAcceptedLines"] =
     [];
 
-  const claimSlot = (
+  /** Returns false when an earlier version of the source made this choice. */
+  const claimLine = (
     subject: string,
     slot: string,
-    sourceId: string,
-    label: string,
+    source: string,
+    target: ExpenseId | null,
   ) => {
     const key = `${subject}\0${slot}`;
-    if (claimedSlots.has(key)) {
+    const choice = `${source}\0${target ?? ""}`;
+    const claimed = claimedSlots.get(key);
+    if (claimed === undefined) {
+      claimedSlots.set(key, choice);
+      return true;
+    }
+    if (claimed !== choice) {
       throw shopRestatementRefusal(paidShortcode, copyShortcode, [
-        `Accepted sources collide on ${label} (${slot}).`,
+        `Accepted sources collide on line binding (${slot}).`,
       ]);
     }
-    claimedSlots.set(key, sourceId);
+    return false;
   };
+
+  // One source read more than once keeps every version. The newest is the
+  // head and supersedes the rest, unless a review already chose the head.
+  for (const versions of Object.values(
+    groupBy(
+      sources,
+      (source) =>
+        `${eventKeysBySourceId.get(source.id)!}\0${orderSourceHeadField(source)}`,
+    ),
+  )) {
+    const newest = maxBy(versions, (source) => source.createdAt.getTime())!;
+    const eventKey = eventKeysBySourceId.get(newest.id)!;
+    const headField = orderSourceHeadField(newest);
+    const existingHead = activeSourceDecision(
+      [eventKey, `purchaseEvent:${eventKey}`],
+      headField,
+    );
+    const reviewed =
+      existingHead?.kind === "set"
+        ? reviewedOrderHead.safeParse(existingHead.value).data
+        : undefined;
+    const others = versions.filter(
+      (source) => source.id !== (reviewed?.observationId ?? newest.id),
+    );
+    if (existingHead) {
+      if (
+        !reviewed ||
+        others.length === versions.length ||
+        others.some((source) => !reviewed.supersedes.includes(source.id))
+      ) {
+        throw shopRestatementRefusal(paidShortcode, copyShortcode, [
+          "An accepted source has an incompatible existing source-head decision.",
+        ]);
+      }
+      continue;
+    }
+    sourceDecisions.push({
+      channel: "assignment",
+      subject: eventKey,
+      slot: headField,
+      field: headField,
+      kind: "set",
+      value: {
+        observationId: newest.id,
+        supersedes: others.map((source) => source.id).sort(),
+      },
+      other: null,
+      actorKind: actorInfo.actorKind,
+      actorId: actorInfo.actorId,
+    });
+  }
 
   for (const capture of sources) {
     const eventKey = eventKeysBySourceId.get(capture.id)!;
     const eventSubject = `purchaseEvent:${eventKey}`;
     const headField = orderSourceHeadField(capture);
 
-    claimSlot(eventKey, headField, capture.id, "source head");
-    const existingHead = activeSourceDecision(
-      [eventKey, eventSubject],
-      headField,
-    );
-    if (existingHead) {
-      const parsedHead =
-        existingHead.kind === "set"
-          ? reviewedOrderHead.safeParse(existingHead.value).data
-          : null;
-      if (!parsedHead || parsedHead.observationId !== capture.id) {
-        throw shopRestatementRefusal(paidShortcode, copyShortcode, [
-          "An accepted source has an incompatible existing source-head decision.",
-        ]);
-      }
-    } else {
-      sourceDecisions.push({
-        channel: "assignment",
-        subject: eventKey,
-        slot: headField,
-        field: headField,
-        kind: "set",
-        value: { observationId: capture.id, supersedes: [] },
-        other: null,
-        actorKind: actorInfo.actorKind,
-        actorId: actorInfo.actorId,
-      });
-    }
-
     const handledLineSlots = new Set<string>();
     for (const binding of capture.productBindings) {
       const lineKey = binding.stableLineId ?? String(binding.lineIndex);
       const slot = `line-record:${lineKey}`;
       handledLineSlots.add(slot);
-      claimSlot(eventSubject, slot, capture.id, "line binding");
-
       const ownerRow = lineOwners.find(
         (row) =>
           row.sourceOrderId === capture.id &&
@@ -1642,16 +1670,20 @@ async function planAcceptedSourceRebinding(
         ]);
       }
 
+      const claimed = claimLine(eventSubject, slot, headField, target);
       const existingLineChoice = activeSourceDecision(
         [eventSubject, eventKey],
         slot,
       );
       if (target !== null) {
-        if (!(
-          existingLineChoice?.subject === eventSubject &&
-          existingLineChoice.kind === "set" &&
-          existingLineChoice.value === target
-        )) {
+        if (
+          claimed &&
+          !(
+            existingLineChoice?.subject === eventSubject &&
+            existingLineChoice.kind === "set" &&
+            existingLineChoice.value === target
+          )
+        ) {
           sourceDecisions.push({
             channel: "assignment",
             subject: eventSubject,
@@ -1672,10 +1704,13 @@ async function planAcceptedSourceRebinding(
           expectedProductId: expectedProductByExpenseId.get(target) ?? null,
         });
       } else {
-        if (!(
-          existingLineChoice?.subject === eventSubject &&
-          existingLineChoice.kind === "none"
-        )) {
+        if (
+          claimed &&
+          !(
+            existingLineChoice?.subject === eventSubject &&
+            existingLineChoice.kind === "none"
+          )
+        ) {
           sourceDecisions.push({
             channel: "assignment",
             subject: eventSubject,
@@ -1710,13 +1745,14 @@ async function planAcceptedSourceRebinding(
       }
       const currentExpId = parseEntityId("expense", existing.value);
       if (!retiredSet.has(currentExpId)) continue;
-      claimSlot(eventSubject, existing.slot, capture.id, "line binding");
       const mapped = mapOwnerExpense(currentExpId);
       if (!mapped.ok) {
         throw shopRestatementRefusal(paidShortcode, copyShortcode, [
           "An accepted receipt line decision belongs to an Expense outside this pair.",
         ]);
       }
+      if (!claimLine(eventSubject, existing.slot, headField, mapped.target))
+        continue;
       sourceDecisions.push({
         channel: "assignment",
         subject: eventSubject,
@@ -1896,7 +1932,7 @@ async function assertPostSettleInvariants(
 
 /**
  * Execute the specialized Shop copy restatement merge INSIDE `mergePurchases`'s
- * transaction (Amendment B6). Always survives `paidId`, folds `copyId` into it,
+ * transaction. Always survives `paidId`, folds `copyId` into it,
  * settles accepted receipts on both sides, asserts money/ownership invariants,
  * and records a dependency-tested undo receipt.
  */
@@ -1930,22 +1966,23 @@ export async function executeShopRestatementMerge(
   const copyCode = copyRow.shortcode;
 
   try {
-    // 1. Lock and verify ShopOrder on copy (B3).
+    // 1. Lock and verify ShopOrder on copy.
     const copyShopOrders = await q
       .select()
       .from(shopOrder)
       .where(and(eq(shopOrder.linkedPurchaseId, copyId), notDeleted(shopOrder)))
       .orderBy(asc(shopOrder.id))
       .for("update");
-    if (
-      copyShopOrders.length !== 1 ||
-      copyShopOrders[0]!.source !== "shopify"
-    ) {
+    // Shop can also track the same parcel as its own shipment order. Those
+    // carry no money, so they move with the copy.
+    const [so, ...otherShopifyOrders] = copyShopOrders.filter(
+      (row) => row.source === "shopify",
+    );
+    if (!so || otherShopifyOrders.length > 0) {
       throw shopRestatementRefusal(paidCode, copyCode, [
         "The Shop copy must be linked from exactly one live Shopify ShopOrder.",
       ]);
     }
-    const so = copyShopOrders[0]!;
     const checksum = so.financialChecksum;
     if (!checksum) {
       throw shopRestatementRefusal(paidCode, copyCode, [
@@ -2103,7 +2140,7 @@ export async function executeShopRestatementMerge(
       }
     }
 
-    // 4. Plan accepted receipt rebinding decisions across both sides (B1, B2).
+    // 4. Plan accepted receipt rebinding decisions across both sides.
     const {
       sources,
       allSourceSubjects,
@@ -2353,7 +2390,7 @@ export async function executeShopRestatementMerge(
     });
 
     // 8. Record ShopOrder acceptedBooking audit entry when not already covered by
-    // an active Slice A intakeShopOrder (Amendment A7).
+    // an active intakeShopOrder.
     if (acceptance.shouldWriteAcceptedBooking) {
       await logAuditEntry(tx, actor, {
         entityKind: "shopOrder",
@@ -2392,7 +2429,7 @@ export async function executeShopRestatementMerge(
       .map((row) => row.id)
       .filter((id) => !existingEmailLinkSet.has(id));
 
-    // 10. Register live duplicate fold receipt marker (Amendment B8) & digest after.
+    // 10. Register live duplicate fold receipt marker & digest after.
     const reconcileId = randomUUID();
     await appendDecisionsDeterministically(q, [
       {
@@ -2426,6 +2463,7 @@ export async function executeShopRestatementMerge(
       copyShortcode: copyRow.shortcode,
       shopOrderId: so.id,
       shopOrderChecksum: checksum,
+      movedShopOrderIds: copyShopOrders.map((row) => row.id),
       paidBefore: serializePurchaseRow(paidRow),
       copyBefore: serializePurchaseRow(copyRow),
       expensesBefore: allExpensesBefore.map(serializeExpenseRow),
@@ -2475,7 +2513,7 @@ export async function executeShopRestatementMerge(
 
     return parseShortcodeFor("purchase", copyRow.shortcode);
   } catch (error) {
-    // Amendment B7: normalize expected refusals of this path into the reviewable
+    // Normalize expected refusals of this path into the reviewable
     // CONSTRAINT_VIOLATION prefix so sweep/import treat them uniformly.
     const appError = appErrorFromUnknown(error);
     if (
@@ -2546,8 +2584,11 @@ export async function undoShopCopyFold(
       const receipt = parsedReceipt.data;
       const copyId = parseEntityId("purchase", receipt.copyPurchaseId);
       const shopOrderId = parseEntityId("shopOrder", receipt.shopOrderId);
+      const movedShopOrderIds = receipt.movedShopOrderIds.map((id) =>
+        parseEntityId("shopOrder", id),
+      );
 
-      // Lock both Purchases and the ShopOrder before verifying the digest.
+      // Lock both Purchases and the ShopOrders before verifying the digest.
       await q
         .select({ id: purchase.id })
         .from(purchase)
@@ -2557,7 +2598,8 @@ export async function undoShopCopyFold(
       await q
         .select({ id: shopOrder.id })
         .from(shopOrder)
-        .where(eq(shopOrder.id, shopOrderId))
+        .where(inArray(shopOrder.id, movedShopOrderIds))
+        .orderBy(asc(shopOrder.id))
         .for("update");
 
       const currentDigest = await computeShopRestatementDigest(
@@ -2694,7 +2736,7 @@ export async function undoShopCopyFold(
       await q
         .update(shopOrder)
         .set({ linkedPurchaseId: copyId, updatedAt: now })
-        .where(eq(shopOrder.id, shopOrderId));
+        .where(inArray(shopOrder.id, movedShopOrderIds));
 
       if (receipt.movedShipmentIds.length > 0) {
         await q
@@ -2780,7 +2822,7 @@ export async function undoShopCopyFold(
           .where(inArray(needsYouQuestion.id, receipt.dismissedCardIds));
       }
 
-      // 5. Append restoring decisions + mark pair distinct (deterministic B1).
+      // 5. Append restoring decisions + mark pair distinct.
       const activeNow = await readActiveScopeDecisions(
         q,
         receipt.digestScope.decisionSubjects,

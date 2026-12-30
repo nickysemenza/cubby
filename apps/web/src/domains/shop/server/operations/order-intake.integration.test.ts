@@ -34,6 +34,7 @@ import { resolveVendorNames } from "~/domains/vendor/server/repo/vendor";
 import { entityIdentity } from "~/server/db/entity-identity-schema";
 import { getDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
+import { withMoneyLock } from "~/server/db/money-lock";
 import {
   auditLog,
   email as emailTable,
@@ -76,6 +77,7 @@ import {
 } from "../repo/shop-order-emails";
 import { readShopOrderRawPayload } from "../repo/shop-order-read";
 import {
+  attemptShopOrder,
   intakeShopOrder,
   reintakeUnlinkedShopifyOrders,
   retainUnresolvedShopOrder,
@@ -1629,7 +1631,7 @@ it("assigns parcel items after an unpriced Shop order bridges to the parcel's Pu
   ]);
 });
 
-it("rolls back a refused Shop twin fold in a savepoint, writes one acceptedBooking for the copy, and lets the sweep ask under $50 (A7)", async () => {
+it("rolls back a refused Shop twin fold in a savepoint, writes one acceptedBooking for the copy, and lets the sweep ask under $50", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   const q = getDb(ctx.db);
@@ -1785,8 +1787,7 @@ it("propagates non-CONSTRAINT_VIOLATION errors from foldPurchasePair during inta
   }
 });
 
-// Needs slice B: foldPurchasePair shop-restatement merges the newly created copy into paid.
-it.fails("folds a newly created Shop copy into its paid Purchase on intake, writes one acceptedBooking, retains aliases, and keeps re-sync a no-op (needs slice B)", async () => {
+it("folds a newly created Shop copy into its paid Purchase on intake, writes one acceptedBooking, retains aliases, and keeps re-sync a no-op", async () => {
   const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
   const runId = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
   const q = getDb(ctx.db);
@@ -1903,4 +1904,66 @@ it.fails("folds a newly created Shop copy into its paid Purchase on intake, writ
   } finally {
     bookSpy.mockRestore();
   }
+});
+
+it("books no copy when the paid Purchase already holds the Shop order's parcel", async () => {
+  const { party, vendor: seller } = await memberImportWorld(ctx.db, ctx.actor);
+  const run = await startShopSync(ctx.db, ctx.actor, party.id, "incremental");
+  const q = getDb(ctx.db);
+  const raw = {
+    ...shopOrderFixture(),
+    fulfillment: { events: [shopParcelScan] },
+  };
+  const seeded = await intakeShopOrder(
+    ctx.db,
+    ctx.actor,
+    party.id,
+    run,
+    await mapShopOrder(raw),
+    seller.id,
+  );
+  // Leave a paid, numbered Purchase holding the parcel, with no Shop order.
+  await q
+    .update(purchase)
+    .set({ orderId: "SYN-7704" })
+    .where(eq(purchase.id, seeded.purchaseId!));
+  await q
+    .update(entityExternalId)
+    .set({ deletedAt: new Date() })
+    .where(eq(entityExternalId.entityId, seeded.purchaseId!));
+  await q
+    .update(shopOrder)
+    .set({ linkedPurchaseId: null, deletedAt: new Date() })
+    .where(eq(shopOrder.linkedPurchaseId, seeded.purchaseId!));
+
+  const mapped = await mapShopOrder({
+    ...raw,
+    id: "synthetic-shared-parcel",
+    shopify_order_id: "41003",
+    permalink_url: null,
+  });
+  await withMoneyLock(ctx.db, (tx) =>
+    attemptShopOrder(
+      tx,
+      ctx.actor,
+      party.id,
+      run,
+      mapped,
+      new Date("2026-09-02T12:00:00Z"),
+    ),
+  );
+  const [order] = await q
+    .select()
+    .from(shopOrder)
+    .where(eq(shopOrder.shopOrderId, mapped.row.shopOrderId));
+  expect(
+    order!.linkedPurchaseId ??
+      (await relinkUnlinkedShopOrder(ctx.db, order!.id)),
+  ).toBe(seeded.purchaseId);
+  expect(
+    await q
+      .select({ id: purchase.id })
+      .from(purchase)
+      .where(notDeleted(purchase)),
+  ).toEqual([{ id: seeded.purchaseId }]);
 });

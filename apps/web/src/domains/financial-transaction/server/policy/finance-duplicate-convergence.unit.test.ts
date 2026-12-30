@@ -754,7 +754,7 @@ describe("findDuplicatePurchaseCandidates", () => {
     ]);
   });
 
-  it("chooses the proven shop_order twin before closest-match sorting so a closer rival cannot hide it (A4)", () => {
+  it("chooses the proven shop_order twin before closest-match sorting so a closer rival cannot hide it", () => {
     const closerRival = order("paid-day-0", {
       allocationCount: 1,
       vendorId: "vendor-1",

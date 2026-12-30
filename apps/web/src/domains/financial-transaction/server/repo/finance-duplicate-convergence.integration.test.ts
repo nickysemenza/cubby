@@ -10,8 +10,6 @@ import { getDb } from "~/server/db/helpers/core";
 import {
   financialTransactionAllocation,
   needsYouQuestion,
-  purchase,
-  shopOrder,
 } from "~/server/db/schema";
 import { insertWithShortcode as insert } from "~/server/generic/shortcode/repo/shortcode-utils";
 
@@ -304,8 +302,8 @@ describe("shop_order duplicate convergence", () => {
     expect(loadedPaid?.shopTwinId).toBeNull();
   });
 
-  it("asks even under $50 on fold refusal, skips immediate re-runs, retries weekly with refreshed updatedAt, and never retries answered cards (A6)", async () => {
-    // Three paid lines vs two Shop lines with mismatched ratios: unpairable even after slice B.
+  it("asks even under $50 on fold refusal, skips immediate re-runs, retries weekly with refreshed updatedAt, and never retries answered cards", async () => {
+    // Three paid lines vs two Shop lines with mismatched ratios cannot pair.
     const { paid, copy } = await seedShopTwinPair({
       paidTotalMinor: 1_500n,
       paidCosts: [500n, 500n, 500n],
@@ -363,38 +361,5 @@ describe("shop_order duplicate convergence", () => {
     const pass5 = await convergeFinanceDuplicatesPage(ctx.db);
     expect(pass5.skipped).toBe(0);
     expect(pass5.questionsOpened).toBe(0);
-  });
-
-  // Needs slice B: foldPurchasePair shop-restatement merges paid (discounted) + Shop copy (list + adjustment).
-  it.fails("auto-merges a proven Shop copy under $50 into its paid Purchase (needs slice B)", async () => {
-    const {
-      paid,
-      copy,
-      shopOrder: order,
-    } = await seedShopTwinPair({
-      paidTotalMinor: 1_500n,
-      paidCosts: [1_500n],
-      copyCosts: [1_200n, 300n],
-    });
-
-    const pass = await convergeFinanceDuplicatesPage(ctx.db);
-    expect(pass.merged).toBe(1);
-    expect(pass.questionsOpened).toBe(0);
-
-    const [paidRow] = await getDb(ctx.db)
-      .select()
-      .from(purchase)
-      .where(eq(purchase.id, paid.id));
-    const [copyRow] = await getDb(ctx.db)
-      .select()
-      .from(purchase)
-      .where(eq(purchase.id, copy.id));
-    const [orderRow] = await getDb(ctx.db)
-      .select()
-      .from(shopOrder)
-      .where(eq(shopOrder.id, order.id));
-    expect(paidRow?.deletedAt).toBeNull();
-    expect(copyRow?.deletedAt).not.toBeNull();
-    expect(orderRow?.linkedPurchaseId).toBe(paid.id);
   });
 });

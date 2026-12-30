@@ -1,5 +1,5 @@
 /**
- * Synthetic integration tests for Shop copy restatement merge and undo (Slice B):
+ * Synthetic integration tests for Shop copy restatement merge and undo:
  * PAIR (n=1, n=2 rounding, n=3 with zero line + negative adjustment), SPLIT (2 and 3 items),
  * accepted mail receipts on the paid side, ShipmentItem migration, re-sync no-op,
  * carrier-update tolerance on undo, stale-undo refusal, distinct memory, and refusal cases.
@@ -11,6 +11,7 @@ import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it } from "vite-plus/test";
 
+import { convergeFinanceDuplicatesPage } from "~/domains/financial-transaction/server/operations/converge-finance-duplicates";
 import { identitySubjectPairKey } from "~/domains/financial-transaction/server/policy/finance-duplicate-convergence";
 import { loadDistinctFinancePairs } from "~/domains/financial-transaction/server/repo/finance-duplicate-convergence";
 import {
@@ -45,6 +46,7 @@ import {
   entityAttachment,
   entityExternalId,
   expense,
+  financialTransaction,
   financialTransactionAllocation,
   importSourceClaim,
   importSourceOrder,
@@ -69,6 +71,39 @@ describe("Shop copy restatement merge and undo", () => {
     const out = await intakeShopOrder(ctx.db, ctx.actor, partyId, run, mapped);
     expect(out.purchaseId).not.toBeNull();
     return { run, mapped, out };
+  }
+
+  /** Import the Shop order before the card charge posts, so it books a copy. */
+  async function seedShopCopy(...args: Parameters<typeof seedShopPayload>) {
+    const q = getDb(ctx.db);
+    const setPosted = async (deletedAt: Date | null, ids?: string[]) => {
+      const allocations = await q
+        .update(financialTransactionAllocation)
+        .set({ deletedAt })
+        .where(
+          ids
+            ? inArray(financialTransactionAllocation.id, ids)
+            : notDeleted(financialTransactionAllocation),
+        )
+        .returning({
+          id: financialTransactionAllocation.id,
+          transactionId: financialTransactionAllocation.transactionId,
+        });
+      await q
+        .update(financialTransaction)
+        .set({ deletedAt })
+        .where(
+          inArray(
+            financialTransaction.id,
+            allocations.map((row) => row.transactionId),
+          ),
+        );
+      return allocations.map((row) => row.id);
+    };
+    const unposted = await setPosted(new Date());
+    const seeded = await seedShopPayload(...args);
+    await setPosted(null, unposted);
+    return seeded;
   }
 
   async function seedPaidFromMail(input: {
@@ -322,13 +357,25 @@ describe("Shop copy restatement merge and undo", () => {
           ],
         })),
       };
-      const { out: shopOut } = await seedShopPayload(party.id, shopPayload);
+      const { out: shopOut } = await seedShopCopy(party.id, shopPayload);
       const [copy] = await q
         .select()
         .from(purchase)
         .where(eq(purchase.id, shopOut.purchaseId!));
       expect(copy).toBeTruthy();
       expect(copy!.id).not.toBe(paid.id);
+      // Shop also tracks this parcel as its own shipment order.
+      const trackingOrder = await insertWithShortcode(ctx.db, "shopOrder", {
+        shopOrderId: `synthetic-split-parcel-${itemCount}`,
+        ledgerPartyId: party.id,
+        linkedPurchaseId: copy!.id,
+        source: "shipment",
+        displayName: "Synthetic parcel",
+        placedAt: new Date("2026-09-01T18:00:00Z"),
+        currency: "USD",
+        rawPayload: {},
+        lastSyncedAt: new Date("2026-09-01T18:00:00Z"),
+      });
 
       const before = await snapshotBooks([paid.id, copy!.id]);
 
@@ -342,6 +389,13 @@ describe("Shop copy restatement merge and undo", () => {
       );
       expect(folded.keeper.id).toBe(paid.id);
       expect(folded.loser.id).toBe(copy!.id);
+
+      const linkedAfter = await q
+        .select({ id: shopOrder.id })
+        .from(shopOrder)
+        .where(eq(shopOrder.linkedPurchaseId, paid.id));
+      expect(linkedAfter).toHaveLength(2);
+      expect(linkedAfter.map((row) => row.id)).toContain(trackingOrder.id);
 
       // Verify surviving lines on paid.
       const liveExpenses = await q
@@ -510,7 +564,7 @@ describe("Shop copy restatement merge and undo", () => {
         },
       ],
     };
-    const { out: shopOut } = await seedShopPayload(party.id, shopPayload);
+    const { out: shopOut } = await seedShopCopy(party.id, shopPayload);
     const [copy] = await q
       .select()
       .from(purchase)
@@ -621,7 +675,7 @@ describe("Shop copy restatement merge and undo", () => {
         },
       ],
     };
-    const { out: shopOut } = await seedShopPayload(party.id, shopPayload);
+    const { out: shopOut } = await seedShopCopy(party.id, shopPayload);
     const [copy] = await q
       .select()
       .from(purchase)
@@ -726,7 +780,7 @@ describe("Shop copy restatement merge and undo", () => {
       mailLines: [{ title: "Synthetic notebook", amount: 15 }],
       paidHeader: { statedTotal: null },
     });
-    const { out: shopOut } = await seedShopPayload(
+    const { out: shopOut } = await seedShopCopy(
       party.id,
       shopOrderFixture(1500),
     );
@@ -765,7 +819,7 @@ describe("Shop copy restatement merge and undo", () => {
     ).rejects.toThrow(/cannot be undone/iu);
   });
 
-  it("refuses ratio mismatch, copy attachments/exceptions, B3 financial hold, and B2 legacyExpenseId with reviewable CONSTRAINT_VIOLATION prefix", async () => {
+  it("refuses ratio mismatch, copy attachments/exceptions, financial hold, and legacyExpenseId with reviewable CONSTRAINT_VIOLATION prefix", async () => {
     const q = getDb(ctx.db);
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
 
@@ -782,7 +836,7 @@ describe("Shop copy restatement merge and undo", () => {
       ],
       paidHeader: { statedTotal: null },
     });
-    const { out: shopOut } = await seedShopPayload(party.id, {
+    const { out: shopOut } = await seedShopCopy(party.id, {
       ...shopOrderFixture(2500),
       id: "synthetic-mismatch",
       shopify_order_id: "93001",
@@ -829,7 +883,7 @@ describe("Shop copy restatement merge and undo", () => {
       beforeMismatch,
     );
 
-    // 2. Copy with attachment, exception, B3 hold, or incompatible source-head
+    // 2. Copy with attachment, exception, financial hold, or incompatible source-head
     const { paid: paidGuard } = await seedPaidFromMail({
       party,
       vendor,
@@ -839,16 +893,13 @@ describe("Shop copy restatement merge and undo", () => {
       mailLines: [{ title: "Synthetic notebook", amount: 15 }],
       paidHeader: { statedTotal: null },
     });
-    const { run: guardRun, out: guardShopOut } = await seedShopPayload(
-      party.id,
-      {
-        ...shopOrderFixture(1500),
-        id: "synthetic-guard",
-        shopify_order_id: "93002",
-        permalink_url:
-          "https://shop.example/orders/guard-token/authenticate?key=synthetic-secret",
-      },
-    );
+    const { run: guardRun, out: guardShopOut } = await seedShopCopy(party.id, {
+      ...shopOrderFixture(1500),
+      id: "synthetic-guard",
+      shopify_order_id: "93002",
+      permalink_url:
+        "https://shop.example/orders/guard-token/authenticate?key=synthetic-secret",
+    });
     const [copyGuard] = await q
       .select()
       .from(purchase)
@@ -906,7 +957,7 @@ describe("Shop copy restatement merge and undo", () => {
       .delete(dataExceptionRecord)
       .where(eq(dataExceptionRecord.id, exc!.id));
 
-    // Active financial hold (B3) via importReview Decision -> refuses
+    // Active financial hold via importReview Decision -> refuses
     const [so] = await q
       .select()
       .from(shopOrder)
@@ -1047,7 +1098,7 @@ describe("Shop copy restatement merge and undo", () => {
       .set({ deletedAt: new Date() })
       .where(eq(shipment.id, guardParcel.id));
 
-    // B2: legacyExpenseId on retired adjustment line mapped to none -> refuses
+    // legacyExpenseId on retired adjustment line mapped to none -> refuses
     const [copyAdj] = await q
       .select()
       .from(expense)
@@ -1087,7 +1138,7 @@ describe("Shop copy restatement merge and undo", () => {
       .set({ productBindings: savedBindings })
       .where(eq(sourceOrderObservation.id, obs!.id));
 
-    // Incompatible existing source-head (B2) -> refuses
+    // Incompatible existing source-head -> refuses
     const eventKey = orderEventKey(obs!);
     const headField = orderSourceHeadField(obs!);
     await q.insert(decision).values({
@@ -1124,7 +1175,7 @@ describe("Shop copy restatement merge and undo", () => {
       paidHeader: { statedTotal: null, defaultTrade: "other" },
       lineOverrides: { notes: "Paid line note" },
     });
-    const { out: shopOut } = await seedShopPayload(party.id, {
+    const { out: shopOut } = await seedShopCopy(party.id, {
       ...shopOrderFixture(1500),
       id: "synthetic-pair-1",
       shopify_order_id: "95001",
@@ -1225,19 +1276,19 @@ describe("Shop copy restatement merge and undo", () => {
     ).toBeNull();
   });
 
-  it("A7: does not write acceptedBooking when ShopOrder has no prior audit entry and its shop_sync run is still running", async () => {
+  it("does not write acceptedBooking when ShopOrder has no prior audit entry and its shop_sync run is still running", async () => {
     const q = getDb(ctx.db);
     const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
     const { paid } = await seedPaidFromMail({
       party,
       vendor,
-      orderId: "SYN-A7-1",
+      orderId: "SYN-INFLIGHT-1",
       date: "2026-09-01",
       totalMinor: 1500n,
       mailLines: [{ title: "Synthetic notebook", amount: 15 }],
       paidHeader: { statedTotal: null },
     });
-    const { out: shopOut } = await seedShopPayload(party.id, {
+    const { out: shopOut } = await seedShopCopy(party.id, {
       ...shopOrderFixture(1500),
       id: "synthetic-a7",
       shopify_order_id: "94001",
@@ -1251,7 +1302,7 @@ describe("Shop copy restatement merge and undo", () => {
       .from(shopOrder)
       .where(eq(shopOrder.linkedPurchaseId, copy!.id));
 
-    // Simulate the Slice A in-flight state where bookConnectedOrder committed
+    // Simulate intake in flight, where bookConnectedOrder committed
     // under the still-running shop_sync Run before recordAcceptedShopBooking runs.
     await q
       .delete(auditLog)
@@ -1283,5 +1334,81 @@ describe("Shop copy restatement merge and undo", () => {
       )
       .orderBy(desc(auditLog.createdAt));
     expect(bookings).toHaveLength(0);
+  });
+
+  it("sweeps a proven copy under $50 into its paid Purchase, and leaves the pair apart after undo", async () => {
+    const q = getDb(ctx.db);
+    const { party, vendor } = await memberImportWorld(ctx.db, ctx.actor);
+    const { paid } = await seedPaidFromMail({
+      party,
+      vendor,
+      orderId: "SYN-SWEEP-1",
+      date: "2026-09-01",
+      totalMinor: 1500n,
+      mailLines: [{ title: "Synthetic notebook", amount: 15 }],
+      paidHeader: { statedTotal: null },
+    });
+    // The same Email read again keeps both versions as accepted sources.
+    const [read] = await q
+      .select()
+      .from(sourceOrderObservation)
+      .where(eq(sourceOrderObservation.purchaseId, paid.id));
+    const [reread] = await q
+      .insert(sourceOrderObservation)
+      .values({
+        ...read!,
+        id: randomUUID(),
+        checksum: "c".repeat(64),
+        createdAt: new Date(read!.createdAt.getTime() + 60_000),
+      })
+      .returning();
+    const payload = {
+      ...shopOrderFixture(1500),
+      id: "synthetic-sweep",
+      shopify_order_id: "94002",
+    };
+    const { out } = await seedShopCopy(party.id, payload);
+    const live = async () =>
+      (
+        await q
+          .select({ id: purchase.id })
+          .from(purchase)
+          .where(notDeleted(purchase))
+      )
+        .map((row) => row.id)
+        .sort();
+    const apart = [paid.id, out.purchaseId!].sort();
+    expect(await live()).toEqual(apart);
+
+    const pass = await convergeFinanceDuplicatesPage(ctx.db);
+    expect(pass).toMatchObject({ merged: 1, questionsOpened: 0 });
+    expect(await live()).toEqual([paid.id]);
+    const [head] = await q
+      .select({ value: decision.value })
+      .from(decision)
+      .where(eq(decision.slot, orderSourceHeadField(read!)))
+      .orderBy(desc(decision.at))
+      .limit(1);
+    expect(head?.value).toEqual({
+      observationId: reread!.id,
+      supersedes: [read!.id],
+    });
+
+    const purchaseId = parseShortcodeFor("purchase", paid.shortcode);
+    const reconcileId = await readLiveDuplicateFold(ctx.db, purchaseId);
+    await undoDuplicateFold(
+      ctx.db,
+      { purchaseId, reconcileId: reconcileId! },
+      ctx.actor,
+    );
+    expect(await live()).toEqual(apart);
+    expect(await convergeFinanceDuplicatesPage(ctx.db)).toMatchObject({
+      merged: 0,
+      questionsOpened: 0,
+    });
+    expect((await seedShopPayload(party.id, payload)).out.purchaseId).toBe(
+      out.purchaseId,
+    );
+    expect(await live()).toEqual(apart);
   });
 });

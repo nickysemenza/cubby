@@ -233,7 +233,7 @@ function resolveCopyTwin(input: {
     validCandidates.map((cand) => [cand.candidateId as string, cand]),
   );
 
-  // Apply parcel vetoes before choosing a winner (A3).
+  // Apply parcel vetoes before choosing a winner.
   if (hasObservedParcelVeto(copy, input.observedParcels, validCandidateById)) {
     return { kind: "none" };
   }
@@ -405,7 +405,7 @@ export async function findShopOrderTwins(
   const copyShopOrderIds = copies.map((c) => c.shopOrderId);
 
   // 2. Load distinct decisions, forward candidates, bridge candidates, and raw
-  // parcel observations (including unattached and other-member parcels for A3).
+  // parcel observations (including unattached and other-member parcels).
   const [distinctPairs, forwardQuery, bridgeCandidates, observedParcelQuery] =
     await Promise.all([
       loadDistinctFinancePairs(db),
@@ -514,7 +514,7 @@ export async function findShopOrderTwins(
     ...new Set([...copies.map((c) => c.copyId), ...allCandidateIds]),
   ];
 
-  // Unique settled candidates for reverse-rival lookup around each paid Purchase's own date (A2).
+  // Unique settled candidates for reverse-rival lookup around each paid Purchase's own date.
   const paidCandidateMap = new Map<PurchaseId, ForwardCandidate>();
   for (const cand of forwardCandidates) {
     if (cand.hasAllocation && !paidCandidateMap.has(cand.candidateId)) {
