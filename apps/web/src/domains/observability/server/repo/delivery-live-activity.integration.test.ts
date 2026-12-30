@@ -6,7 +6,10 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { expect, it } from "vite-plus/test";
 
-import { registerDeliveryLiveActivity } from "~/domains/device/server/repo/device-push";
+import {
+  clearDeliveryLiveActivity,
+  registerDeliveryLiveActivity,
+} from "~/domains/device/server/repo/device-push";
 import { householdDateTime } from "~/lib/household-date";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { session, user } from "~/server/db/auth.schema";
@@ -798,3 +801,191 @@ it("does not swallow a new overnight delivery into a dismissal recorded during q
   expect(morningSync.sent).toBe(1);
   expect(sent).toHaveLength(1);
 });
+
+const TARGET = {
+  environment: "development",
+  appIdentity: "production",
+} as const;
+
+async function heldRegistration(
+  install: Awaited<ReturnType<typeof createMemberInstall>>["install"],
+) {
+  const [row] = await getDb(ctx.db)
+    .select()
+    .from(deliveryLiveActivityRegistration)
+    .where(eq(deliveryLiveActivityRegistration.deviceId, install.id));
+  return row!;
+}
+
+function outForDelivery(
+  owner: Awaited<ReturnType<typeof createMemberInstall>>,
+  label: string,
+  minutes: number,
+) {
+  return addShopShipment({
+    owner,
+    vendorName: `Synthetic ${label}`,
+    trackingNumber: `SYNTRACK${label.toUpperCase()}`,
+    carrierName: "UPS",
+    status: "out_for_delivery",
+    eventTime: householdDateTime(DAY, minutes),
+  });
+}
+
+it("ignores a delayed token from a dismissed or cleared Activity", async () => {
+  const alex = await createMemberInstall("Alex LateToken");
+  const register = (
+    input: Omit<
+      Parameters<typeof registerDeliveryLiveActivity>[3],
+      keyof typeof TARGET
+    >,
+  ) =>
+    registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+      ...input,
+      ...TARGET,
+    });
+  const [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+  const tokenB = "b2".repeat(32);
+
+  await register({ activityToken: "a1".repeat(32), activitySessionId: a });
+  await register({ dismissedSessionId: a });
+  await register({ activityToken: tokenB, activitySessionId: b });
+  // A clear for a session the server never held still retires it.
+  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: c });
+
+  await register({ activityToken: "a3".repeat(32), activitySessionId: a });
+  await register({ activityToken: "c1".repeat(32), activitySessionId: c });
+  const held = await heldRegistration(alex.install);
+  expect(held.activitySessionId).toBe(b);
+  expect(held.activityToken).toBe(tokenB);
+
+  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: b });
+  await register({ activityToken: "b4".repeat(32), activitySessionId: b });
+  expect((await heldRegistration(alex.install)).activityState).toBe("idle");
+});
+
+it("does not let a stale dismissal widen a newer one to a delivery that arrived since", async () => {
+  const alex = await createMemberInstall("Alex StaleDismiss");
+  const credentials = await syntheticApnsCredentials();
+  const [a, b] = [randomUUID(), randomUUID()];
+  const dismiss = (sessionId: string, now: Date) =>
+    registerDeliveryLiveActivity(
+      ctx.db,
+      alex.actor,
+      alex.sessionId,
+      { dismissedSessionId: sessionId, ...TARGET },
+      { now },
+    );
+  await outForDelivery(alex, "Lamps", 9 * 60);
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: "a5".repeat(32),
+    ...TARGET,
+  });
+  await dismiss(a, MIDDAY);
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    activityToken: "b5".repeat(32),
+    activitySessionId: b,
+    ...TARGET,
+  });
+  await dismiss(b, MIDDAY);
+  const captured = (await heldRegistration(alex.install)).dismissedStateKey;
+  expect(captured).not.toBeNull();
+
+  await outForDelivery(alex, "Kettles", 12 * 60 + 30);
+  const later = householdDateTime(DAY, 12 * 60 + 35);
+  await dismiss(a, later);
+  await dismiss(randomUUID(), later);
+  expect((await heldRegistration(alex.install)).dismissedStateKey).toBe(
+    captured,
+  );
+
+  const { transport } = captureTransport();
+  const sync = await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: later,
+  });
+  expect(sync.sent).toBe(1);
+});
+
+it("accepts an unregistered survivor's dismissal once its retired duplicate is cleared", async () => {
+  const alex = await createMemberInstall("Alex Survivor");
+  const credentials = await syntheticApnsCredentials();
+  const survivor = randomUUID();
+  const { sent, transport } = captureTransport();
+  await outForDelivery(alex, "Vases", 9 * 60);
+  await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+    pushToStartToken: "a6".repeat(32),
+    ...TARGET,
+  });
+  await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: MIDDAY,
+  });
+  const duplicate = (await heldRegistration(alex.install)).activitySessionId!;
+
+  await clearDeliveryLiveActivity(ctx.db, alex.actor, { sessionId: duplicate });
+  await registerDeliveryLiveActivity(
+    ctx.db,
+    alex.actor,
+    alex.sessionId,
+    { dismissedSessionId: survivor, ...TARGET },
+    { now: MIDDAY },
+  );
+  await syncDeliveryLiveActivities(ctx.db, {
+    transport,
+    credentials,
+    now: new Date(MIDDAY.getTime() + 5 * 60_000),
+  });
+  expect(sent).toHaveLength(1);
+  expect((await heldRegistration(alex.install)).activityState).toBe(
+    "dismissed",
+  );
+});
+
+it.each([
+  { result: "accepted", status: 200, reason: null },
+  { result: "dead-token", status: 410, reason: "Unregistered" },
+  { result: "transient", status: 503, reason: "ServiceUnavailable" },
+])(
+  "keeps a newer Activity intact when an older push returns $result",
+  async ({ status, reason }) => {
+    const alex = await createMemberInstall("Alex InFlight");
+    const credentials = await syntheticApnsCredentials();
+    const older = randomUUID();
+    await outForDelivery(alex, "Clocks", 9 * 60);
+    await registerDeliveryLiveActivity(ctx.db, alex.actor, alex.sessionId, {
+      pushToStartToken: "a7".repeat(32),
+      activityToken: "b7".repeat(32),
+      activitySessionId: older,
+      ...TARGET,
+    });
+
+    const newer = captureTransport();
+    let claimed: Awaited<ReturnType<typeof heldRegistration>> | undefined;
+    await syncDeliveryLiveActivities(ctx.db, {
+      credentials,
+      now: MIDDAY,
+      // While the older update is in flight, its Activity ends and a new one starts.
+      transport: async () => {
+        await clearDeliveryLiveActivity(ctx.db, alex.actor, {
+          sessionId: older,
+        });
+        await outForDelivery(alex, "Frames", 12 * 60);
+        await syncDeliveryLiveActivities(ctx.db, {
+          transport: newer.transport,
+          credentials,
+          now: MIDDAY,
+        });
+        claimed = await heldRegistration(alex.install);
+        return { status, reason };
+      },
+    });
+
+    expect(newer.sent).toHaveLength(1);
+    expect(claimed?.activityState).toBe("starting");
+    expect(claimed?.activitySessionId).not.toBe(older);
+    expect(await heldRegistration(alex.install)).toEqual(claimed);
+  },
+);

@@ -1,11 +1,10 @@
 import type { ActorContext } from "@cubby/schemas/context";
 import {
-  deliveryActivityState,
   deliveryLiveActivityRegisterInput,
   devicePushRegistration,
   type DeliveryLiveActivityRegisterInput,
 } from "@cubby/schemas/device-fields";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { z } from "zod";
 
 import { currentMemberLedgerParty } from "~/domains/ledger-party/server/repo/current-member-party";
@@ -170,7 +169,7 @@ export async function testDevicePush(db: Database, code: string) {
   );
 }
 
-/** The one delivery Activity the server believes an install is showing, or last dismissed. */
+/** The one delivery Activity the server believes an install is showing, or its dismissal. */
 type DeliveryActivityLifecycle = Pick<
   typeof deliveryLiveActivityRegistration.$inferSelect,
   | "activityToken"
@@ -190,57 +189,62 @@ const IDLE_LIFECYCLE: DeliveryActivityLifecycle = {
   lastStateKey: null,
 };
 
+/** Far more than can still have a report in flight. */
+const MAX_RETIRED_SESSIONS = 32;
+
+function retireSession(retired: readonly string[], sessionId: string) {
+  return retired.includes(sessionId)
+    ? [...retired]
+    : [...retired, sessionId].slice(-MAX_RETIRED_SESSIONS);
+}
+
 /**
- * Apply one device report to the held lifecycle. `lastStateKey` always belongs to
- * `activitySessionId`, and a dismissed session keeps its id so a retried dismissal
- * or late token from that same Activity changes nothing.
+ * Apply one device report to the held lifecycle. A session is retired once the
+ * device reports it over, and nothing a retired session reports later counts: a
+ * delayed token cannot replace its successor, and a retried dismissal cannot
+ * capture deliveries that arrived since. `lastStateKey` always belongs to
+ * `activitySessionId`.
  */
 function applyDeliveryActivityReport(
   held: DeliveryActivityLifecycle,
+  retired: readonly string[],
   input: DeliveryLiveActivityRegisterInput,
   currentStateKey: string | null,
 ): DeliveryActivityLifecycle {
-  const dismissed = held.activityState === "dismissed";
-
   if (typeof input.activityToken === "string") {
     const activitySessionId =
-      input.activitySessionId ??
-      (dismissed ? null : held.activitySessionId) ??
-      crypto.randomUUID();
-    const sameSession = held.activitySessionId === activitySessionId;
-    if (dismissed && sameSession) return held;
+      input.activitySessionId ?? held.activitySessionId ?? crypto.randomUUID();
+    if (retired.includes(activitySessionId)) return held;
     return {
       activityToken: input.activityToken,
       activitySessionId,
       activityState: "active",
       startRequestedAt: null,
       dismissedStateKey: null,
-      lastStateKey: sameSession ? held.lastStateKey : null,
+      lastStateKey:
+        held.activitySessionId === activitySessionId ? held.lastStateKey : null,
     };
   }
 
   if (input.dismissedSessionId) {
+    if (retired.includes(input.dismissedSessionId)) return held;
     const sameSession = held.activitySessionId === input.dismissedSessionId;
-    const anotherIsLive =
-      !sameSession &&
-      (held.activityState === "starting" || held.activityState === "active");
-    if (anotherIsLive || (dismissed && sameSession)) return held;
+    // Only an idle install can be dismissing an Activity the server never heard of. A live
+    // session is a different Activity, and an earlier dismissal keeps the state it captured.
+    if (!sameSession && held.activityState !== "idle") return held;
     return {
-      activityToken: null,
-      activitySessionId: input.dismissedSessionId,
+      ...IDLE_LIFECYCLE,
       activityState: "dismissed",
-      startRequestedAt: null,
       // Prefer the state APNs last delivered to this Activity: a delivery the member
       // never saw must still start a new one. An unregistered Activity has none.
       dismissedStateKey:
         (sameSession ? held.lastStateKey : null) ?? currentStateKey,
-      lastStateKey: null,
     };
   }
 
   if (
     input.activityToken === null &&
-    !dismissed &&
+    held.activityState !== "dismissed" &&
     (!input.activitySessionId ||
       held.activitySessionId === input.activitySessionId)
   )
@@ -324,7 +328,17 @@ export async function registerDeliveryLiveActivity(
         (sameOwner ? existing.pushToStartToken : null);
 
       const held = sameOwner ? existing : IDLE_LIFECYCLE;
-      const next = applyDeliveryActivityReport(held, input, currentStateKey);
+      const retired = existing?.retiredSessionIds ?? [];
+      const next = applyDeliveryActivityReport(
+        held,
+        retired,
+        input,
+        currentStateKey,
+      );
+      const retiredSessionIds =
+        input.dismissedSessionId && typeof input.activityToken !== "string"
+          ? retireSession(retired, input.dismissedSessionId)
+          : retired;
       const activityRegistered =
         next.activityToken !== null &&
         (next.activityToken !== held.activityToken ||
@@ -347,7 +361,8 @@ export async function registerDeliveryLiveActivity(
         existing.sessionId === sessionId &&
         existing.pushToStartToken === nextPushToStart &&
         existing.activityToken === next.activityToken &&
-        existing.activitySessionId === next.activitySessionId;
+        existing.activitySessionId === next.activitySessionId &&
+        existing.activityState === next.activityState;
       const generation = sameGeneration
         ? existing.generation
         : crypto.randomUUID();
@@ -374,6 +389,7 @@ export async function registerDeliveryLiveActivity(
               appIdentity: input.appIdentity,
               pushToStartToken: nextPushToStart,
               ...lifecycle,
+              retiredSessionIds,
               lastError: null,
               nextAttemptAt: null,
               updatedAt: now,
@@ -391,6 +407,7 @@ export async function registerDeliveryLiveActivity(
               appIdentity: input.appIdentity,
               pushToStartToken: nextPushToStart,
               ...lifecycle,
+              retiredSessionIds,
             });
         }
       });
@@ -410,9 +427,10 @@ export async function registerDeliveryLiveActivity(
 }
 
 /**
- * Clear an install's delivery Live Activity tokens. Passing `sessionId` clears
- * only that ended Activity's update token while retaining `pushToStartToken`;
- * omitting it (sign-out) deletes the whole registration row.
+ * Clear an install's delivery Live Activity tokens. Passing `sessionId` retires
+ * that ended Activity, dropping its update token if the server still holds it,
+ * and retains `pushToStartToken`; omitting it (sign-out) deletes the whole
+ * registration row.
  */
 export async function clearDeliveryLiveActivity(
   db: Database,
@@ -422,9 +440,9 @@ export async function clearDeliveryLiveActivity(
   if (!actor.deviceInstallId) return { registered: false };
   await withTransactionDatabase(db, async (tx) => {
     if (input?.sessionId) {
-      await getDb(tx)
-        .update(deliveryLiveActivityRegistration)
-        .set({ ...IDLE_LIFECYCLE, updatedAt: new Date() })
+      const [held] = await getDb(tx)
+        .select()
+        .from(deliveryLiveActivityRegistration)
         .where(
           and(
             eq(
@@ -432,17 +450,24 @@ export async function clearDeliveryLiveActivity(
               actor.deviceInstallId!,
             ),
             eq(deliveryLiveActivityRegistration.userId, actor.userId),
-            eq(
-              deliveryLiveActivityRegistration.activitySessionId,
-              input.sessionId,
-            ),
-            // A dismissal must keep suppressing restarts after its Activity is cleared.
-            ne(
-              deliveryLiveActivityRegistration.activityState,
-              deliveryActivityState.enum.dismissed,
-            ),
           ),
-        );
+        )
+        .for("update");
+      if (!held) return;
+      await getDb(tx)
+        .update(deliveryLiveActivityRegistration)
+        .set({
+          retiredSessionIds: retireSession(
+            held.retiredSessionIds,
+            input.sessionId,
+          ),
+          // A new generation discards the result of any push still in flight for this session.
+          ...(held.activitySessionId === input.sessionId
+            ? { ...IDLE_LIFECYCLE, generation: crypto.randomUUID() }
+            : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(deliveryLiveActivityRegistration.id, held.id));
       return;
     }
     await getDb(tx)

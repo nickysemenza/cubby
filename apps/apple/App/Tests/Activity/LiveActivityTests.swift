@@ -289,24 +289,24 @@ struct LiveActivityTests {
             #expect(registry.pendingReport == nil)
             registry.recordToken("t1", for: "a1")
             #expect(registry.pendingReport == survivor)
-            let accepted1 = registry.acknowledge(survivor)
-            #expect(accepted1)
+            registry.acknowledge(survivor)
             #expect(registry.pendingReport == nil)
 
-            // ActivityKit's order does not decide the survivor, and collapsing registers it again.
-            let running = [(activityID: "a2", sessionID: "s2"), (activityID: "a1", sessionID: "s1")]
-            let kept2 = registry.settle(running: running)
-            #expect(kept2 == "a1")
+            // ActivityKit's order does not decide the survivor. The duplicate is cleared, then the
+            // survivor registers again.
+            let kept = registry.settle(running: [("a2", "s2"), ("a1", "s1")])
+            #expect(kept == "a1")
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
             #expect(registry.pendingReport == survivor)
-            let accepted3 = registry.acknowledge(survivor)
-            #expect(accepted3)
+            registry.acknowledge(survivor)
 
             // Late events from the retired duplicate change nothing.
             registry.recordToken("t2-late", for: "a2")
-            let attached4 = registry.attach(activityID: "a2", sessionID: "s2")
-            #expect(!attached4)
-            let dismissed5 = registry.end("a2", dismissed: true)
-            #expect(!dismissed5)
+            let reattached = registry.attach(activityID: "a2", sessionID: "s2")
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(!reattached)
+            #expect(!dismissed)
             #expect(registry.activeActivityID == "a1")
             #expect(registry.pendingReport == nil)
         }
@@ -317,29 +317,102 @@ struct LiveActivityTests {
             registry.attach(activityID: "a2", sessionID: "s2")
             registry.recordToken("t1", for: "a1")
             registry.recordToken("t2", for: "a2")
-            let accepted6 = registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
-            #expect(accepted6)
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
 
             // ActivityKit will not emit t2 again, so the remembered token is registered.
-            let dismissed7 = registry.end("a1", dismissed: true)
-            #expect(!dismissed7)
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(!dismissed)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .active(.init(sessionID: "s2", token: "t2")))
+        }
+
+        @Test func anActivityMissingFromActivityKitNeverBecomesActiveAgain() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t1", for: "a1")
+
+            let kept = registry.settle(running: [("a2", "s2")])
+            #expect(kept == "a2")
+            registry.acknowledge(.ended(sessionID: "s1"))
+            let dismissed = registry.end("a2", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.activeActivityID == nil)
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+        }
+
+        @Test func anActivityGoneBeforeItsEndEventCanStillBeDismissed() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+
+            let kept = registry.settle(running: [])
+            #expect(kept == nil)
+            #expect(registry.activeActivityID == nil)
+            #expect(registry.pendingReport == nil)
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
+        }
+
+        @Test func anActivityAttachedAfterTheListWasReadIsNotMissing() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a2", sessionID: "s2")
+
+            let kept = registry.settle(running: [("a1", "s1")], attachedBefore: attached)
+            #expect(kept == "a1")
+            #expect(registry.attachedActivityIDs == ["a1", "a2"])
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func aRetiredDuplicateIsClearedBeforeTheSurvivorsDismissal() {
+            // The server holds push-started s2 while local s1 has no token yet.
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            _ = registry.settle(running: [("a1", "s1"), ("a2", "s2")])
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
+            #expect(registry.pendingReport == .ended(sessionID: "s2"))
+            registry.acknowledge(.ended(sessionID: "s2"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
+            registry.acknowledge(.dismissed(sessionID: "s1"))
+            #expect(registry.pendingReport == nil)
+        }
+
+        @Test func anEndDuringRegistrationStaysPendingUntilAcknowledged() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            registry.recordToken("t1", for: "a1")
+            let inFlight = registry.pendingReport
+            #expect(inFlight == .active(.init(sessionID: "s1", token: "t1")))
+            registry.retire(activityID: "a1", sessionID: "s1")
+            registry.acknowledge(.active(.init(sessionID: "s1", token: "t1")))
+
+            // A failed clear is never acknowledged, so it outlives new Activities and is sent first.
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t2", for: "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
             #expect(registry.pendingReport == .active(.init(sessionID: "s2", token: "t2")))
         }
 
         @Test func dismissalBeforeTheFirstTokenIsReported() {
             var registry = DeliveryActivityRegistry()
             registry.attach(activityID: "a1", sessionID: "s1")
-            let dismissed8 = registry.end("a1", dismissed: true)
-            #expect(dismissed8)
+            let dismissed = registry.end("a1", dismissed: true)
+            #expect(dismissed)
             registry.recordToken("t1", for: "a1")
             #expect(registry.pendingReport == .dismissed(sessionID: "s1"))
 
-            // A token that was in flight when its Activity ended is not trusted as current.
-            let accepted9 = registry.acknowledge(.active(.init(sessionID: "s0", token: "t0")))
-            #expect(!accepted9)
-            let accepted10 = registry.acknowledge(.dismissed(sessionID: "s1"))
-            #expect(accepted10)
-            #expect(registry.pendingReport == nil)
+            // A replacement supersedes the unsent dismissal, but the server still retires s1.
+            registry.attach(activityID: "a2", sessionID: "s2")
+            registry.recordToken("t2", for: "a2")
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
         }
 
         @Test func startBackoffBoundsRetriesAndResetsOnSuccess() {

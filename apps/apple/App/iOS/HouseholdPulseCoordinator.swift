@@ -151,7 +151,7 @@ final class HouseholdPulseCoordinator {
         dismissedSemanticState = nil
         preSignOutCleared = true
         for active in await Self.runningActivities() {
-            registry.retire(active.id)
+            registry.discard(active.id)
             await DeliveryActivityAttributes.end(active.id)
         }
         _ = try? await client.clearDeliveryLiveActivity(nil)
@@ -238,17 +238,19 @@ final class HouseholdPulseCoordinator {
     }
 
     /// The one Activity deliveries may occupy. Any other running Activity is retired before it
-    /// ends, and the survivor's token is registered again because the server may hold a
-    /// duplicate's.
+    /// ends, and whatever that changes for the server is sent at once.
     private func settlePrimaryActivity(session: Int) async -> RunningActivity? {
+        let attached = registry.attachedActivityIDs
         let running = await Self.runningActivities()
         guard isCurrent(session) else { return nil }
-        let primaryID = registry.settle(running: running.map { ($0.id, $0.sessionID) })
+        let reported = registry.pendingReport
+        let primaryID = registry.settle(
+            running: running.map { ($0.id, $0.sessionID) }, attachedBefore: attached)
         let primary = running.first { $0.id == primaryID }
         if let primary {
             attachActivityObserver(activityID: primary.id, sessionID: primary.sessionID)
         }
-        if running.count > 1 { flushPendingRegistrations() }
+        if registry.pendingReport != reported { flushNewRegistration() }
         for duplicate in running where duplicate.id != primaryID {
             await DeliveryActivityAttributes.end(duplicate.id)
         }
@@ -271,13 +273,14 @@ final class HouseholdPulseCoordinator {
         flushPendingRegistrations()
     }
 
-    /// What the server does not hold yet, or `nil` when it is up to date.
+    /// The next request the server needs, or `nil` when it is up to date. An ended session goes
+    /// out alone and first, because it has its own endpoint.
     private var pendingRegistration: PendingRegistration? {
-        let pending = PendingRegistration(
-            pushToStartToken: pendingPushToStartToken == lastRegisteredPushToStartToken
-                ? nil : pendingPushToStartToken,
-            report: registry.pendingReport)
-        return pending.pushToStartToken == nil && pending.report == nil ? nil : pending
+        let report = registry.pendingReport
+        if case .ended = report { return PendingRegistration(pushToStartToken: nil, report: report) }
+        let start = pendingPushToStartToken == lastRegisteredPushToStartToken ? nil : pendingPushToStartToken
+        return start == nil && report == nil
+            ? nil : PendingRegistration(pushToStartToken: start, report: report)
     }
 
     private func flushPendingRegistrations() {
@@ -301,21 +304,6 @@ final class HouseholdPulseCoordinator {
 
         let client = model.client
         let session = model.sessionGeneration
-        var token: DeliveryActivityRegistry.Registration?
-        var dismissedSessionID: String?
-        switch attempt.report {
-        case .active(let registration): token = registration
-        case .dismissed(let sessionID): dismissedSessionID = sessionID
-        case nil: break
-        }
-        let input = DeliveryLiveActivityRegisterInput(
-            pushToStartToken: attempt.pushToStartToken,
-            activityToken: token.map { .value($0.token) } ?? .absent,
-            activitySessionId: token.map { .value($0.sessionID) } ?? .absent,
-            dismissedSessionId: dismissedSessionID,
-            environment: Self.currentApnsEnvironment,
-            appIdentity: AppleAppIdentity.current == .development ? .development : .production)
-
         registrationFlushTask = Task {
             var succeeded = false
             defer {
@@ -327,14 +315,10 @@ final class HouseholdPulseCoordinator {
                 }
             }
             do {
-                _ = try await client.registerDeliveryLiveActivity(input)
+                try await Self.send(attempt, client: client)
                 guard isCurrent(session) else { return }
                 if let start = attempt.pushToStartToken { lastRegisteredPushToStartToken = start }
-                if let report = attempt.report, !registry.acknowledge(report), let token {
-                    // The Activity ended while its token was in flight, so the server now holds a
-                    // dead one. The clear matches that session only.
-                    _ = try? await client.clearDeliveryLiveActivity(.init(sessionId: token.sessionID))
-                }
+                if let report = attempt.report { registry.acknowledge(report) }
                 registrationRetryAttempt = 0
                 registrationRetryTask?.cancel()
                 registrationRetryTask = nil
@@ -346,6 +330,27 @@ final class HouseholdPulseCoordinator {
                 }
             }
         }
+    }
+
+    private static func send(_ attempt: PendingRegistration, client: CubbyClient) async throws {
+        var token: DeliveryActivityRegistry.Registration?
+        var dismissedSessionID: String?
+        switch attempt.report {
+        case .ended(let sessionID):
+            _ = try await client.clearDeliveryLiveActivity(.init(sessionId: sessionID))
+            return
+        case .active(let registration): token = registration
+        case .dismissed(let sessionID): dismissedSessionID = sessionID
+        case nil: break
+        }
+        _ = try await client.registerDeliveryLiveActivity(
+            DeliveryLiveActivityRegisterInput(
+                pushToStartToken: attempt.pushToStartToken,
+                activityToken: token.map { .value($0.token) } ?? .absent,
+                activitySessionId: token.map { .value($0.sessionID) } ?? .absent,
+                dismissedSessionId: dismissedSessionID,
+                environment: currentApnsEnvironment,
+                appIdentity: AppleAppIdentity.current == .development ? .development : .production))
     }
 
     private func scheduleRegistrationRetry(session: Int) {
@@ -432,7 +437,7 @@ final class HouseholdPulseCoordinator {
             await Self.saveThumbnails([:], to: thumbnailStore)
             await Self.reloadWidget()
             for active in await Self.runningActivities() {
-                registry.retire(active.id)
+                registry.discard(active.id)
                 await DeliveryActivityAttributes.end(active.id)
             }
             if let clearClient {
@@ -513,11 +518,9 @@ final class HouseholdPulseCoordinator {
         case .endImmediate:
             pendingDeliverySnapshot = nil
             if let primary {
-                registry.retire(primary.id)
+                registry.retire(activityID: primary.id, sessionID: primary.sessionID)
+                flushNewRegistration()
                 await DeliveryActivityAttributes.end(primary.id)
-                if let client = model?.client {
-                    _ = try? await client.clearDeliveryLiveActivity(.init(sessionId: primary.sessionID))
-                }
             }
             await Self.clearThumbnailsIfNeeded(in: thumbnailStore)
         case .endDelivered(let summary):
@@ -529,13 +532,11 @@ final class HouseholdPulseCoordinator {
             if let primary {
                 let state = DeliveryActivityAttributes.ContentState(
                     summary, thumbnailKeys: cached.keys, now: now)
-                registry.retire(primary.id)
+                registry.retire(activityID: primary.id, sessionID: primary.sessionID)
+                flushNewRegistration()
                 // A delivered summary stays on the Lock Screen briefly; cleared deliveries leave at once.
                 await DeliveryActivityAttributes.end(
                     primary.id, state: state, until: state.dismissalDate(at: .now))
-                if let client = model?.client {
-                    _ = try? await client.clearDeliveryLiveActivity(.init(sessionId: primary.sessionID))
-                }
             }
         case .update(let summary):
             pendingDeliverySnapshot = nil
@@ -590,7 +591,7 @@ final class HouseholdPulseCoordinator {
             let outcome = await Self.startActivity(sessionID: sessionID, state: state, now: now)
             guard isCurrent(session) else {
                 if case .started(let id) = outcome {
-                    registry.retire(id)
+                    registry.discard(id)
                     await DeliveryActivityAttributes.end(id)
                 }
                 return
@@ -855,7 +856,11 @@ final class HouseholdPulseCoordinator {
 ///
 /// ActivityKit events arrive late and out of order, and a push-started Activity can briefly
 /// coexist with a local one. Every event updates this value, and `pendingReport` compares the
-/// result with what the server acknowledged. Only the active Activity is ever reported.
+/// result with what the server acknowledged. Only the active Activity is ever registered.
+///
+/// Every session that ends is reported, either as ended or as dismissed, and stays pending until
+/// acknowledged. Ended sessions go first, so the server has retired a session before it hears
+/// about its successor and can ignore anything that session sent late.
 nonisolated struct DeliveryActivityRegistry {
     struct Registration: Equatable {
         let sessionID: String
@@ -863,6 +868,7 @@ nonisolated struct DeliveryActivityRegistry {
     }
 
     enum Report: Equatable {
+        case ended(sessionID: String)
         case active(Registration)
         case dismissed(sessionID: String)
     }
@@ -876,16 +882,22 @@ nonisolated struct DeliveryActivityRegistry {
     /// Live Activities in the order they were seen. Each keeps its latest token because ActivityKit
     /// does not emit it again when that Activity later becomes the active one.
     private var live: [Entry] = []
+    /// Activities ActivityKit no longer lists but whose end event is still due. They can never
+    /// become active again; the event only decides whether the member dismissed them.
+    private var vanished: [Entry] = []
     /// Activities that ended, so a late event cannot bring one back.
     private var retired: Set<String> = []
     private var acknowledged: Registration?
+    private var endedSessionIDs: [String] = []
     private var dismissedSessionID: String?
     private(set) var activeActivityID: String?
 
     private var active: Entry? { live.first { $0.activityID == activeActivityID } }
+    var attachedActivityIDs: Set<String> { Set(live.map(\.activityID)) }
 
-    /// The active Activity's token outranks an older dismissal, so one request never carries both.
+    /// The one thing to tell the server next. A pending dismissal never travels with a token.
     var pendingReport: Report? {
+        if let ended = endedSessionIDs.first { return .ended(sessionID: ended) }
         if let active, let token = active.token {
             let registration = Registration(sessionID: active.sessionID, token: token)
             return registration == acknowledged ? nil : .active(registration)
@@ -896,7 +908,9 @@ nonisolated struct DeliveryActivityRegistry {
     /// Returns `false` for an Activity that already ended.
     @discardableResult
     mutating func attach(activityID: String, sessionID: String) -> Bool {
-        guard !retired.contains(activityID) else { return false }
+        guard !retired.contains(activityID),
+            !vanished.contains(where: { $0.activityID == activityID })
+        else { return false }
         if !live.contains(where: { $0.activityID == activityID }) {
             live.append(Entry(activityID: activityID, sessionID: sessionID))
         }
@@ -907,30 +921,105 @@ nonisolated struct DeliveryActivityRegistry {
     mutating func recordToken(_ token: String, for activityID: String) {
         guard let index = live.firstIndex(where: { $0.activityID == activityID }) else { return }
         live[index].token = token
-        if activityID == activeActivityID { dismissedSessionID = nil }
+        if activityID == activeActivityID { supersedeDismissal() }
     }
 
-    /// Keeps the active Activity if it still runs, otherwise adopts the first one that does, and
-    /// retires the rest. Returns the survivor's id. Collapsing a duplicate forgets the
-    /// acknowledgement so the survivor's token is registered again.
-    mutating func settle(running: [(activityID: String, sessionID: String)]) -> String? {
+    /// Reconciles with the Activities ActivityKit lists. Keeps the active one if it still runs,
+    /// otherwise adopts the first that does, and retires every other Activity, listed or not.
+    /// Returns the survivor's id. Retiring any forgets the acknowledgement so the survivor's token
+    /// is registered again.
+    ///
+    /// `attachedBefore` holds the Activities attached before `running` was read; one attached since
+    /// is missing from the list only because the list is older.
+    mutating func settle(
+        running: [(activityID: String, sessionID: String)], attachedBefore: Set<String>? = nil
+    ) -> String? {
         let candidates = running.filter { !retired.contains($0.activityID) }
+        let listed = Set(candidates.map(\.activityID))
+        let known = attachedBefore ?? attachedActivityIDs
+        let missing = live.filter {
+            known.contains($0.activityID) && !listed.contains($0.activityID)
+        }
         guard
             let survivor = candidates.first(where: { $0.activityID == activeActivityID })
                 ?? candidates.first
-        else { return nil }
+        else {
+            // Nothing replaced them, so their end events may still turn out to be a dismissal.
+            for entry in missing { remove(entry.activityID) }
+            vanished += missing
+            return nil
+        }
         attach(activityID: survivor.activityID, sessionID: survivor.sessionID)
         activate(survivor.activityID)
-        for duplicate in candidates where duplicate.activityID != survivor.activityID {
-            retire(duplicate.activityID)
+        let others =
+            candidates.filter { $0.activityID != survivor.activityID }
+            + missing.map { ($0.activityID, $0.sessionID) }
+        for other in others {
+            retire(activityID: other.activityID, sessionID: other.sessionID)
             acknowledged = nil
         }
         return survivor.activityID
     }
 
     /// Call before the app itself ends an Activity, so its end is never read as a dismissal.
-    mutating func retire(_ activityID: String) {
+    mutating func retire(activityID: String, sessionID: String) {
+        guard !retired.contains(activityID) else { return }
+        discard(activityID)
+        endedSessionIDs.append(sessionID)
+    }
+
+    /// Forgets an Activity without reporting it, for a sign-out that deletes the registration.
+    mutating func discard(_ activityID: String) {
         retired.insert(activityID)
+        vanished.removeAll { $0.activityID == activityID }
+        remove(activityID)
+    }
+
+    /// Records an end reported by ActivityKit. Returns `true` when the member dismissed the last
+    /// delivery Activity; dismissing one of several leaves the other active.
+    mutating func end(_ activityID: String, dismissed: Bool) -> Bool {
+        guard let entry = (live + vanished).first(where: { $0.activityID == activityID }) else {
+            return false
+        }
+        discard(activityID)
+        guard dismissed, live.isEmpty else {
+            endedSessionIDs.append(entry.sessionID)
+            return false
+        }
+        supersedeDismissal()
+        dismissedSessionID = entry.sessionID
+        return true
+    }
+
+    /// Records that the server accepted `report`. A token whose Activity ended while it was in
+    /// flight is not recorded; that session's own end is already pending.
+    mutating func acknowledge(_ report: Report) {
+        switch report {
+        case .ended(let sessionID):
+            endedSessionIDs.removeAll { $0 == sessionID }
+        case .active(let registration):
+            if live.contains(where: { $0.sessionID == registration.sessionID }) {
+                acknowledged = registration
+            }
+        case .dismissed(let sessionID):
+            if dismissedSessionID == sessionID { dismissedSessionID = nil }
+        }
+    }
+
+    /// Forgets everything known about the previous member's Activities and registrations.
+    mutating func signedOut() {
+        for entry in live + vanished { discard(entry.activityID) }
+        acknowledged = nil
+        endedSessionIDs = []
+        dismissedSessionID = nil
+    }
+
+    private mutating func activate(_ activityID: String) {
+        activeActivityID = activityID
+        if active?.token != nil { supersedeDismissal() }
+    }
+
+    private mutating func remove(_ activityID: String) {
         guard let index = live.firstIndex(where: { $0.activityID == activityID }) else { return }
         let entry = live.remove(at: index)
         if acknowledged?.sessionID == entry.sessionID { acknowledged = nil }
@@ -939,44 +1028,11 @@ nonisolated struct DeliveryActivityRegistry {
         if let next = live.first { activate(next.activityID) }
     }
 
-    /// Records an end reported by ActivityKit. Returns `true` when the member dismissed the last
-    /// delivery Activity; dismissing one of several leaves the other active.
-    mutating func end(_ activityID: String, dismissed: Bool) -> Bool {
-        guard let entry = live.first(where: { $0.activityID == activityID }) else { return false }
-        retire(activityID)
-        guard dismissed, live.isEmpty else { return false }
-        dismissedSessionID = entry.sessionID
-        return true
-    }
-
-    /// Records that the server accepted `report`. Returns `false` when it no longer describes a
-    /// live Activity or the dismissal still waiting to be sent.
-    mutating func acknowledge(_ report: Report) -> Bool {
-        switch report {
-        case .active(let registration):
-            guard live.contains(where: { $0.sessionID == registration.sessionID }) else {
-                return dismissedSessionID == registration.sessionID
-            }
-            acknowledged = registration
-        case .dismissed(let sessionID):
-            guard dismissedSessionID == sessionID else { return false }
-            dismissedSessionID = nil
-        }
-        return true
-    }
-
-    /// Forgets everything known about the previous member's Activities and registrations.
-    mutating func signedOut() {
-        retired.formUnion(live.map(\.activityID))
-        live = []
-        activeActivityID = nil
-        acknowledged = nil
+    /// A newer Activity makes an unsent dismissal moot, but its session is still over.
+    private mutating func supersedeDismissal() {
+        guard let sessionID = dismissedSessionID else { return }
         dismissedSessionID = nil
-    }
-
-    private mutating func activate(_ activityID: String) {
-        activeActivityID = activityID
-        if active?.token != nil { dismissedSessionID = nil }
+        endedSessionIDs.append(sessionID)
     }
 }
 

@@ -2,7 +2,7 @@
   "type": "diff",
   "version": "10",
   "dialect": "postgres",
-  "id": "d4f93f85-0196-4635-8147-d9ce3f815529",
+  "id": "bd9be0b1-64f0-45d6-9152-076c049fccf2",
   "prevIds": [
     "36ea4c5f-3799-4633-a59c-2215d527b388"
   ],
@@ -271,6 +271,22 @@
         "notNull": true,
         "dimensions": 0,
         "default": "'idle'",
+        "generated": null,
+        "identity": null,
+        "entityType": "columns"
+      }
+    },
+    {
+      "op": "create",
+      "row": {
+        "schema": "public",
+        "table": "DeliveryLiveActivityRegistration",
+        "name": "retiredSessionIds",
+        "type": "text",
+        "typeSchema": null,
+        "notNull": true,
+        "dimensions": 1,
+        "default": "'{}'",
         "generated": null,
         "identity": null,
         "entityType": "columns"

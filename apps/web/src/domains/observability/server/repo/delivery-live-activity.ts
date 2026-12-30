@@ -13,7 +13,7 @@ import type {
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
 import type { HouseholdPulse } from "@cubby/schemas/observability";
 import { APPLE_APP_IDENTITIES } from "@cubby/schemas/values/apple-app-identity";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 
 import { formatCalendarDay, formatInstant } from "~/lib/date-format";
@@ -720,6 +720,23 @@ export async function syncDeliveryLiveActivities(
   return { sent, nextWakeAt };
 }
 
+/**
+ * Matches the registration only while it still holds the session this pass read, so a
+ * slow APNs result never lands on a later Activity.
+ */
+function stillHeld(reg: LiveRegistrationRow) {
+  return and(
+    eq(deliveryLiveActivityRegistration.id, reg.id),
+    eq(deliveryLiveActivityRegistration.generation, reg.generation),
+    reg.activitySessionId === null
+      ? isNull(deliveryLiveActivityRegistration.activitySessionId)
+      : eq(
+          deliveryLiveActivityRegistration.activitySessionId,
+          reg.activitySessionId,
+        ),
+  );
+}
+
 async function reconcileInstallActivity(
   db: Database,
   reg: LiveRegistrationRow,
@@ -757,12 +774,7 @@ async function reconcileInstallActivity(
           nextAttemptAt: null,
           updatedAt: now,
         })
-        .where(
-          and(
-            eq(deliveryLiveActivityRegistration.id, reg.id),
-            eq(deliveryLiveActivityRegistration.generation, reg.generation),
-          ),
-        );
+        .where(stillHeld(reg));
     }
     return { sent: false, nextWakeAt: null };
   }
@@ -775,12 +787,7 @@ async function reconcileInstallActivity(
     await getDb(db)
       .update(deliveryLiveActivityRegistration)
       .set({ nextAttemptAt: retryAt, updatedAt: now })
-      .where(
-        and(
-          eq(deliveryLiveActivityRegistration.id, reg.id),
-          eq(deliveryLiveActivityRegistration.generation, reg.generation),
-        ),
-      );
+      .where(stillHeld(reg));
     return { sent: false, nextWakeAt: retryAt };
   }
 
@@ -843,12 +850,7 @@ async function reconcileInstallActivity(
     await getDb(db)
       .update(deliveryLiveActivityRegistration)
       .set({ nextAttemptAt: quietUntil, updatedAt: now })
-      .where(
-        and(
-          eq(deliveryLiveActivityRegistration.id, reg.id),
-          eq(deliveryLiveActivityRegistration.generation, reg.generation),
-        ),
-      );
+      .where(stillHeld(reg));
     return { sent: false, nextWakeAt: quietUntil };
   }
 
@@ -921,10 +923,19 @@ async function reconcileInstallActivity(
 
   // Atomically claim a new start session before calling APNs so concurrent jobs cannot double-start.
   const claimedSessionId = crypto.randomUUID();
+  const claimedReg: LiveRegistrationRow = {
+    ...reg,
+    generation: crypto.randomUUID(),
+    activityState: "starting",
+    activitySessionId: claimedSessionId,
+    startRequestedAt: now,
+    lastStateKey: null,
+  };
   const claimed = await withTransactionDatabase(db, async (tx) => {
     const updated = await getDb(tx)
       .update(deliveryLiveActivityRegistration)
       .set({
+        generation: claimedReg.generation,
         activityState: "starting",
         activitySessionId: claimedSessionId,
         startRequestedAt: now,
@@ -935,8 +946,7 @@ async function reconcileInstallActivity(
       })
       .where(
         and(
-          eq(deliveryLiveActivityRegistration.id, reg.id),
-          eq(deliveryLiveActivityRegistration.generation, reg.generation),
+          stillHeld(reg),
           sql`${deliveryLiveActivityRegistration.activityToken} IS NULL`,
           sql`(${deliveryLiveActivityRegistration.activityState} <> ${deliveryActivityState.enum.starting} OR ${deliveryLiveActivityRegistration.startRequestedAt} IS NULL OR (${deliveryLiveActivityRegistration.startRequestedAt} <= ${new Date(now.getTime() - START_PENDING_GRACE_MS)} AND ${deliveryLiveActivityRegistration.lastStateKey} IS DISTINCT FROM ${plan.semanticKey}))`,
         ),
@@ -975,13 +985,12 @@ async function reconcileInstallActivity(
     plan.state,
   );
 
-  return deliverAndRecord(db, reg, {
+  return deliverAndRecord(db, claimedReg, {
     mode: "start",
     token: reg.pushToStartToken,
     priority: "10",
     body,
     semanticKey: plan.semanticKey,
-    claimedSessionId,
     now,
     credentials,
     transport,
@@ -997,7 +1006,6 @@ async function deliverAndRecord(
     priority: "5" | "10";
     body: string;
     semanticKey: string | null;
-    claimedSessionId?: string;
     now: Date;
     credentials: ApnsCredentials;
     transport: ApnsTransport;
@@ -1048,12 +1056,7 @@ async function deliverAndRecord(
           : {}),
         updatedAt: params.now,
       })
-      .where(
-        and(
-          eq(deliveryLiveActivityRegistration.id, reg.id),
-          eq(deliveryLiveActivityRegistration.generation, reg.generation),
-        ),
-      );
+      .where(stillHeld(reg));
     return {
       sent: true,
       nextWakeAt: null,
@@ -1086,12 +1089,7 @@ async function deliverAndRecord(
             }),
         updatedAt: params.now,
       })
-      .where(
-        and(
-          eq(deliveryLiveActivityRegistration.id, reg.id),
-          eq(deliveryLiveActivityRegistration.generation, reg.generation),
-        ),
-      );
+      .where(stillHeld(reg));
     return { sent: false, nextWakeAt: null };
   }
 
@@ -1111,12 +1109,7 @@ async function deliverAndRecord(
         : {}),
       updatedAt: params.now,
     })
-    .where(
-      and(
-        eq(deliveryLiveActivityRegistration.id, reg.id),
-        eq(deliveryLiveActivityRegistration.generation, reg.generation),
-      ),
-    );
+    .where(stillHeld(reg));
   return { sent: false, nextWakeAt: retryAt };
 }
 
@@ -1130,10 +1123,5 @@ async function recordError(
   await getDb(db)
     .update(deliveryLiveActivityRegistration)
     .set({ lastError: message, nextAttemptAt, updatedAt: now })
-    .where(
-      and(
-        eq(deliveryLiveActivityRegistration.id, reg.id),
-        eq(deliveryLiveActivityRegistration.generation, reg.generation),
-      ),
-    );
+    .where(stillHeld(reg));
 }

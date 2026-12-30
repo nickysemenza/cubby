@@ -10,6 +10,7 @@ CREATE TABLE "DeliveryLiveActivityRegistration" (
 	"activityToken" text,
 	"activitySessionId" text,
 	"activityState" text DEFAULT 'idle' NOT NULL,
+	"retiredSessionIds" text[] DEFAULT '{}'::text[] NOT NULL,
 	"startRequestedAt" timestamp,
 	"dismissedStateKey" text,
 	"lastStateKey" text,

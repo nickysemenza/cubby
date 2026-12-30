@@ -576,6 +576,11 @@ export const deliveryLiveActivityRegistration = pgTable(
       .notNull()
       .$type<DeliveryActivityState>()
       .default("idle"),
+    /** Recent sessions the device reported over, newest last; their late reports are ignored. */
+    retiredSessionIds: text("retiredSessionIds")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     startRequestedAt: timestamp("startRequestedAt", { mode: "date" }),
     dismissedStateKey: text("dismissedStateKey"),
     lastStateKey: text("lastStateKey"),
