@@ -1,17 +1,21 @@
 import { setColorInput } from "@cubby/schemas/color";
-import { systemActor } from "@cubby/schemas/context";
+import { actorInRun, systemActor } from "@cubby/schemas/context";
 import {
   parseShortcodeFor,
   type ProductId,
   type VendorId,
 } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { z } from "zod";
 
-import { fillProductColors } from "~/domains/color/server/service/fill-product-colors";
+import {
+  fillProductColors,
+  undoColorFill,
+} from "~/domains/color/server/service/fill-product-colors";
 import { updateProduct } from "~/domains/product/server/repo/crud";
+import { ensureRun } from "~/domains/run/server/repo/ensure-run";
 import { mergeVendors } from "~/domains/vendor/server/repo/vendor";
 import {
   createColor,
@@ -19,15 +23,24 @@ import {
   type ColorPorts,
 } from "~/server/ai/fields/color-names";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
+import { runFieldFillJob } from "~/server/ai/fields/fill-job";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import { getDb, withTransaction } from "~/server/db/helpers/core";
-import { auditLog, product, productCategory, vendor } from "~/server/db/schema";
+import {
+  auditLog,
+  product,
+  productCategory,
+  vendor,
+  run,
+} from "~/server/db/schema";
 import { color } from "~/server/db/tables/color";
 import { decision } from "~/server/db/tables/field-provenance";
+import { WorkDeferredError } from "~/server/errors/work-errors";
 
 import { deleteColor, setColor, undoColorChange } from "./color";
 import { readColorTree, readProductColor, setProductColor } from "./color-read";
-import { clearFilledColor } from "./product-color-write";
+import * as colorWrites from "./product-color-write";
+import { fillTitleColor } from "./product-color-write";
 
 describe("Colors", () => {
   const ctx = withTestDb();
@@ -176,6 +189,28 @@ describe("Colors", () => {
       ]);
     });
 
+    it("lets only a person undo what a person did", async () => {
+      const brand = await brandNamed("Synthetic Person");
+      const guess = await save({
+        name: "Moss",
+        brandId: brand.shortcode,
+        family: "Green",
+        source: "ai",
+      });
+      // The row was never a person's, but its delete is.
+      await deleteColor(ctx.db, guess.id, ctx.actor);
+      for (const actor of [agent(), systemActor()])
+        await expect(
+          undoColorChange(ctx.db, guess.id, actor),
+        ).rejects.toMatchObject({
+          message: expect.stringContaining("only a person"),
+        });
+      expect((await rowOf(guess.id)).deletedAt).not.toBeNull();
+      expect(await undoColorChange(ctx.db, guess.id, ctx.actor)).toMatchObject({
+        family: "Green",
+      });
+    });
+
     it("refuses once the color changed or its name was taken", async () => {
       const brand = await brandNamed("Synthetic Refusal");
       const base = { name: "Clay", brandId: brand.shortcode };
@@ -310,6 +345,196 @@ describe("Colors", () => {
       expect(meaning).toHaveBeenCalledTimes(2);
     });
 
+    it("learns a name again after an undo or a merge, not after a delete", async () => {
+      const brand = await brandNamed("Synthetic Relearn");
+      const other = await brandNamed("Synthetic Relearn Twin");
+      const plan = (name: string, brandId = brand.id) => ({
+        brandId,
+        values: {
+          name,
+          family: "Blue" as const,
+          hex: null,
+          source: "ai" as const,
+        },
+      });
+      const code = (saved: Awaited<ReturnType<typeof createColor>>) =>
+        saved!.row.shortcode;
+      const learn = (name: string, brandId = brand.id) =>
+        createColor(ctx.db, plan(name, brandId), systemActor());
+
+      const undone = code(await learn("Tide"));
+      await undoColorChange(ctx.db, undone, systemActor());
+      const again = code(await learn("Tide"));
+      expect(again).not.toBe(undone);
+      await deleteColor(ctx.db, again, ctx.actor);
+      expect(await learn("Tide")).toBeNull();
+      // A person can still bring it back, and Cubby then uses that entry.
+      const back = await save({
+        name: "Tide",
+        brandId: brand.shortcode,
+        family: "Navy",
+      });
+      expect(code(await learn("Tide"))).toBe(back.id);
+
+      const twin = code(await learn("Reef"));
+      await learn("Reef", other.id);
+      await mergeVendors(
+        ctx.db,
+        { keepId: brand.shortcode, mergeIds: [other.shortcode] },
+        ctx.actor,
+      );
+      await undoColorChange(ctx.db, twin, systemActor());
+      expect(await learn("Reef")).not.toBeNull();
+    });
+
+    it("keeps a brandless made-up name and an overlong one out of Colors", async () => {
+      const brand = await brandNamed("Synthetic Limits");
+      const meaning = vi.fn<ColorPorts["meaning"]>(async () => ({
+        family: "Blue",
+        common: false,
+        hex: null,
+      }));
+      const make = (color: string, brandId: VendorId | null) =>
+        insertFieldsFixture(ctx.db, "product", {
+          name: `Synthetic ${crypto.randomUUID()}`,
+          brandId,
+          color,
+        });
+      const loose = await make("Quiet Harbor", null);
+      const long = await make("Quiet Harbor ".repeat(10).trim(), brand.id);
+      const options = { actor: systemActor(), ports: ports({ meaning }) };
+      for (const { id } of [loose, long])
+        await learnProductColor(ctx.db, id, options);
+      expect(meaning).toHaveBeenCalledTimes(1);
+      expect(
+        await fillProductColors(
+          ctx.db,
+          {
+            productIds: [parseShortcodeFor("product", long.shortcode)],
+            dryRun: false,
+          },
+          ctx.actor,
+          options.ports,
+        ),
+      ).toMatchObject({
+        createdColorIds: [],
+        products: [
+          { colors: [], error: expect.stringContaining("at most 120") },
+        ],
+      });
+      expect(await getDb(ctx.db).select().from(color)).toEqual([]);
+    });
+
+    it("writes nothing once its run is cancelled", async () => {
+      const brand = await brandNamed("Synthetic Cancelled");
+      const [apparel] = await getDb(ctx.db)
+        .select({ id: productCategory.id })
+        .from(productCategory)
+        .where(eq(productCategory.feature, "apparel"));
+      const attempt = async (stopAt: "title" | "meaning") => {
+        const runId = await ensureRun(ctx.db, ctx.actor, {
+          purpose: "ai_suggest",
+        });
+        const stop = () =>
+          getDb(ctx.db)
+            .update(run)
+            .set({ status: "cancelled", failureCode: "user_cancelled" })
+            .where(eq(run.id, runId));
+        const item = await insertFieldsFixture(ctx.db, "product", {
+          name: `Trail Sock Quiet Harbor ${stopAt}`,
+          brandId: brand.id,
+          categoryId: apparel!.id,
+          color: stopAt === "meaning" ? "Quiet Harbor" : null,
+        });
+        const meaning = vi.fn<ColorPorts["meaning"]>(async () => {
+          await stop();
+          return { family: "Blue", common: false, hex: null };
+        });
+        const actor = actorInRun(systemActor(), runId);
+        await expect(
+          learnProductColor(ctx.db, item.id, {
+            actor,
+            ports: ports({
+              meaning,
+              titleColor: async () => {
+                await stop();
+                return { color: "Quiet Harbor", answerHash: "title" };
+              },
+            }),
+          }),
+        ).rejects.toThrow("cancelled");
+        expect(meaning).toHaveBeenCalledTimes(stopAt === "meaning" ? 1 : 0);
+        return { item, actor };
+      };
+      const { item, actor } = await attempt("title");
+      await attempt("meaning");
+      // The write transactions check again by themselves.
+      expect(
+        await fillTitleColor(
+          ctx.db,
+          item.id,
+          { name: item.name, color: "Quiet Harbor", answerHash: "title" },
+          actor,
+        ),
+      ).toBe(false);
+      expect(
+        await createColor(
+          ctx.db,
+          {
+            brandId: brand.id,
+            values: {
+              name: "Quiet Harbor",
+              family: "Blue",
+              hex: null,
+              source: "ai",
+            },
+          },
+          actor,
+        ),
+      ).toBeNull();
+      expect((await productRow(item.id)).color).toBeNull();
+      expect(await rowsOf(brand.id)).toEqual([]);
+    });
+
+    it("waits for funding only while its run is live", async () => {
+      const brand = await brandNamed("Synthetic Waiting");
+      const runId = await ensureRun(ctx.db, ctx.actor, {
+        purpose: "ai_suggest",
+      });
+      const item = await insertFieldsFixture(ctx.db, "product", {
+        name: "Synthetic Waiting Sock",
+        brandId: brand.id,
+        color: "Quiet Harbor",
+      });
+      const enqueue = vi.fn(async () => true);
+      const attempt = (stop: boolean) =>
+        runFieldFillJob(
+          ctx.db,
+          { entity: "product", recordId: item.id, fields: ["color"], runId },
+          {
+            enqueue,
+            color: ports({
+              meaning: async () => {
+                if (stop)
+                  await getDb(ctx.db)
+                    .update(run)
+                    .set({ status: "cancelled", failureCode: "user_cancelled" })
+                    .where(eq(run.id, runId));
+                throw new WorkDeferredError(
+                  "Synthetic wait",
+                  new Date(Date.now() + 60_000),
+                  "ai_funding_window",
+                );
+              },
+            }),
+          },
+        );
+      await attempt(false);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      await attempt(true);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+    });
+
     it("leaves a stock code unknown unless the product's name states its color", async () => {
       const [apparel] = await getDb(ctx.db)
         .select({ id: productCategory.id })
@@ -367,8 +592,8 @@ describe("Colors", () => {
       );
       const rows = await rowsOf(brand.id);
       expect(rows).toHaveLength(1);
-      expect(saved.filter(({ written }) => written)).toHaveLength(1);
-      expect(new Set(saved.map(({ row }) => row.family)).size).toBe(1);
+      expect(saved.filter((entry) => entry!.written)).toHaveLength(1);
+      expect(new Set(saved.map((entry) => entry!.row.family)).size).toBe(1);
       await createColor(ctx.db, plan("Green"), systemActor());
       expect(await rowsOf(brand.id)).toEqual(rows);
     });
@@ -431,11 +656,6 @@ describe("Colors", () => {
         colorFamily: { to: "Blue" },
         colorSwatchHex: { to: "#FFCC00" },
       });
-      // The name resolves, but a person's own color outlasts it.
-      expect(await clearFilledColor(ctx.db, item.id, systemActor())).toBe(
-        false,
-      );
-
       expect(
         await setProductColor(
           ctx.db,
@@ -453,6 +673,26 @@ describe("Colors", () => {
       });
     });
 
+    it("draws a held family in the brand's shade of it", async () => {
+      const { brand, code } = await seed();
+      await save({
+        name: "Fog",
+        brandId: brand.shortcode,
+        family: "Blue",
+        hex: "#6688AA",
+      });
+      expect(
+        await setProductColor(
+          ctx.db,
+          {
+            productId: code,
+            own: { family: "Blue", secondaryFamily: null, hex: null },
+          },
+          ctx.actor,
+        ),
+      ).toMatchObject({ color: { hexes: ["#6688AA"], from: "brand" } });
+    });
+
     it("drops a shade when only its family is corrected", async () => {
       const { item, code } = await seed();
       await setProductColor(
@@ -466,20 +706,6 @@ describe("Colors", () => {
       await updateProduct(ctx.db, item.id, { colorFamily: "Red" }, ctx.actor);
       expect(await productRow(item.id)).toMatchObject({
         colorFamily: "Red",
-        colorSwatchHex: null,
-      });
-    });
-
-    it("gives way to a color name when Cubby filled it in", async () => {
-      const { item } = await seed({ color: "Navy" });
-      await getDb(ctx.db)
-        .update(product)
-        .set({ colorFamily: "Blue", colorSwatchHex: "#3874D1" })
-        .where(eq(product.id, item.id));
-      expect(await clearFilledColor(ctx.db, item.id, systemActor())).toBe(true);
-      expect(await productRow(item.id)).toMatchObject({
-        color: "Navy",
-        colorFamily: null,
         colorSwatchHex: null,
       });
     });
@@ -631,16 +857,113 @@ describe("Colors", () => {
     expect(applied.filledProductIds).toEqual([blank.shortcode]);
     expect((await productRow(blank.id)).color).toBe("Quiet Harbor");
     expect((await productRow(cleared.id)).color).toBeNull();
-    const [created] = applied.createdColorIds;
-    await deleteColor(ctx.db, created!, ctx.actor);
-    await updateProduct(ctx.db, blank.id, { color: null }, ctx.actor);
-    expect(
-      await fillProductColors(
+
+    const receipt = {
+      productIds: applied.filledProductIds,
+      colorIds: applied.createdColorIds,
+    };
+    expect(await undoColorFill(ctx.db, receipt, ctx.actor)).toEqual({
+      undone: receipt,
+      skipped: [],
+    });
+    expect((await productRow(blank.id)).color).toBeNull();
+    // Undone work can be done again, with the same result.
+    const second = await fillProductColors(
+      ctx.db,
+      { productIds, dryRun: false },
+      ctx.actor,
+      fake,
+    );
+    const facts = (out: typeof applied) =>
+      out.products.map(({ colors, ...rest }) => ({
+        ...rest,
+        colors: colors.map(({ id: _id, ...color }) => color),
+      }));
+    expect(facts(second)).toEqual(facts(applied));
+    expect(second.filledProductIds).toEqual(applied.filledProductIds);
+
+    // Anything touched since stays, and says why.
+    await updateProduct(ctx.db, blank.id, { color: "Red" }, ctx.actor);
+    await save({
+      name: "Quiet Harbor",
+      brandId: brand.shortcode,
+      family: "Navy",
+    });
+    const colorIds = second.createdColorIds;
+    const refused = await undoColorFill(
+      ctx.db,
+      { productIds: second.filledProductIds, colorIds },
+      ctx.actor,
+    );
+    expect(refused).toMatchObject({
+      undone: { productIds: [], colorIds: [] },
+      skipped: [
+        { id: blank.shortcode, reason: expect.any(String) },
+        { id: colorIds[0], reason: expect.stringContaining("first filled") },
+      ],
+    });
+    expect((await productRow(blank.id)).color).toBe("Red");
+    expect(await rowOf(colorIds[0]!)).toMatchObject({
+      family: "Navy",
+      deletedAt: null,
+    });
+  });
+
+  it("lists only what a failed fill really wrote", async () => {
+    const [apparel] = await getDb(ctx.db)
+      .select({ id: productCategory.id })
+      .from(productCategory)
+      .where(eq(productCategory.feature, "apparel"));
+    const brand = await brandNamed("Synthetic Receipt");
+    const make = async (facts: Partial<typeof product.$inferInsert>) =>
+      parseShortcodeFor(
+        "product",
+        (
+          await insertFieldsFixture(ctx.db, "product", {
+            name: `Synthetic ${crypto.randomUUID()}`,
+            brandId: brand.id,
+            categoryId: apparel!.id,
+            ...facts,
+          })
+        ).shortcode,
+      );
+    const fill = (id: Awaited<ReturnType<typeof make>>) =>
+      fillProductColors(
         ctx.db,
-        { productIds: [productIds[0]!], dryRun: true },
+        { productIds: [id], dryRun: false },
         ctx.actor,
-        fake,
-      ),
-    ).toMatchObject({ products: [{ proposedColor: null, colors: [] }] });
+        ports({
+          meaning: async () => ({ family: "Blue", common: false, hex: null }),
+          titleColor: async () => ({ color: "Tide", answerHash: "title" }),
+        }),
+      );
+
+    const failing = vi
+      .spyOn(colorWrites, "fillTitleColor")
+      .mockRejectedValueOnce(new Error("Synthetic outage"));
+    const blank = await make({ name: "Trail Sock Tide" });
+    expect(await fill(blank)).toMatchObject({
+      products: [{ error: "Synthetic outage" }],
+      filledProductIds: [],
+      createdColorIds: [],
+    });
+    failing.mockRestore();
+
+    // The second name's entry cannot be saved; the first one's was.
+    await getDb(ctx.db).execute(
+      sql`ALTER TABLE "Color" ADD CONSTRAINT synthetic_outage CHECK (name <> 'Reef') NOT VALID`,
+    );
+    try {
+      const out = await fill(await make({ color: "Tide / Reef" }));
+      expect(out.products[0]?.error).toEqual(expect.any(String));
+      expect(out.createdColorIds).toEqual(
+        (await rowsOf(brand.id)).map(({ shortcode }) => shortcode),
+      );
+      expect(out.createdColorIds).toHaveLength(1);
+    } finally {
+      await getDb(ctx.db).execute(
+        sql`ALTER TABLE "Color" DROP CONSTRAINT synthetic_outage`,
+      );
+    }
   });
 });

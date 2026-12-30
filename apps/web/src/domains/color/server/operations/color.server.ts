@@ -9,7 +9,10 @@ import {
   readProductColor,
   setProductColor,
 } from "~/domains/color/server/repo/color-read";
-import { fillProductColors } from "~/domains/color/server/service/fill-product-colors";
+import {
+  fillProductColors,
+  undoColorFill,
+} from "~/domains/color/server/service/fill-product-colors";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 export const colorHandlers = implementOperationDomain(colorContract, {
@@ -25,6 +28,8 @@ export const colorHandlers = implementOperationDomain(colorContract, {
   }),
   fillProductColors: (context, input) =>
     fillProductColors(context.db, input, context.actorContext),
+  undoColorFill: (context, input) =>
+    undoColorFill(context.db, input, context.actorContext),
   setProductColor: (context, input) =>
     setProductColor(context.db, input, context.actorContext),
 });

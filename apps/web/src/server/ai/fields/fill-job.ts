@@ -10,7 +10,6 @@ import { getErrorMessage } from "@cubby/schemas/values/error-utils";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
-import { clearFilledColor } from "~/domains/color/server/repo/product-color-write";
 import {
   garmentEvidenceValue,
   isGarmentDecisionField,
@@ -648,8 +647,8 @@ async function writeFieldValue(
 
 /**
  * A Product's color name comes before its photos: describe a new name once,
- * let it replace what Cubby filled in, and give a measured shade to the brand's
- * color, where every Product with that name shows it.
+ * then give a measured shade to the brand's color, where every Product with
+ * that name shows it.
  */
 async function settleColorName(
   db: Database,
@@ -664,6 +663,7 @@ async function settleColorName(
   try {
     await learnProductColor(db, id, { actor, ports: ports.color });
   } catch (error) {
+    if (owner && (await fieldWorkStopped(db, owner))) return null;
     const wait = findFundingWait(error);
     if (wait)
       await deferPrediction(
@@ -692,7 +692,6 @@ async function settleColorName(
     // The other fields do not wait for a color; the queue retries this one.
     else return error instanceof Error ? error : new Error(String(error));
   }
-  await clearFilledColor(db, id, actor);
   await savePhotoShade(db, id, actor);
   return null;
 }

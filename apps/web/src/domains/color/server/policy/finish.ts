@@ -22,12 +22,11 @@ function finishNamed(text: string | null): ProductFinish | null {
   return patterns.find(([, pattern]) => pattern.test(text))?.[0] ?? null;
 }
 
+const everyFinish = whole(FINISHES.map(([, words]) => words).join("|"), "giu");
+
 /** "Matte Black" is black: a finish never changes which color it is. */
 export function withoutFinish(name: string): string {
-  return patterns
-    .reduce((text, [, pattern]) => text.replace(pattern, " "), name)
-    .replace(/\s+/gu, " ")
-    .trim();
+  return name.replace(everyFinish, " ").replace(/\s+/gu, " ").trim();
 }
 
 /** Goods sold by finish, with the finish words that mean something else there. */

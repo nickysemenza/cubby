@@ -11,6 +11,7 @@ import { groupBy } from "es-toolkit";
 import type { z } from "zod";
 
 import {
+  mainColorName,
   resolveProductColor,
   type ProductColorInputs,
 } from "~/domains/color/server/policy/resolve-color";
@@ -225,7 +226,12 @@ export async function readWardrobeColors(
           family: fact.families[0] ?? null,
           words: held?.noColor
             ? fact.families.join(" and ") || null
-            : colorWords(fact, row.colorFamily !== null),
+            : colorWords(
+                held?.noSecondColor
+                  ? { ...fact, name: mainColorName(book, row) }
+                  : fact,
+                row.colorFamily !== null,
+              ),
         },
       ] as const;
     }),

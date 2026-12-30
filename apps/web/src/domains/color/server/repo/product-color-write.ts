@@ -1,12 +1,12 @@
 /**
- * Cubby's own writes to a product's color columns. A person's edits go through
- * the ordinary product update; these refuse whatever a person holds.
+ * Cubby's own writes to a product's color text. A person's edits go through the
+ * ordinary product update; these refuse whatever a person holds.
  */
 import type { ActorContext } from "@cubby/schemas/context";
 import type { ProductId } from "@cubby/schemas/identifiers";
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 
-import { resolveNamedColor } from "~/domains/color/server/policy/resolve-color";
+import { fieldWorkStopped } from "~/domains/run/server/repo/execution-read";
 import { assignmentsInForce } from "~/server/ai/fields/repo/field-decisions";
 import {
   FIELDS_SCOPE,
@@ -19,38 +19,25 @@ import { withEntityWrite } from "~/server/db/money-lock";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
 import { auditLog, product } from "~/server/db/schema";
 
-import { loadColorBook } from "./color";
-import { hasOwnColor } from "./color-inputs";
-
 const PROVENANCE_VERSION = 1;
 
-type ColorPatch = Partial<
-  Pick<
-    typeof product.$inferInsert,
-    "color" | "colorFamily" | "secondaryColorFamily" | "colorSwatchHex"
-  >
->;
+/** Marks the audit row of a color read from the product's name. */
+const TITLE_RULE = "title-color";
 
-async function writeAudited(
+async function writeColorText(
   tx: Database,
   actor: ActorContext,
   before: typeof product.$inferSelect,
-  patch: ColorPatch,
+  color: string | null,
   provenance: Pick<FieldAuditProvenance, "inputs" | "rule">,
 ) {
-  const fields = Object.keys(patch) as (keyof ColorPatch)[];
   const q = repositoryQueries(tx);
-  await q.update(product).set(patch).where(eq(product.id, before.id));
+  await q.update(product).set({ color }).where(eq(product.id, before.id));
   await q.insert(auditLog).values({
     entityKind: "product",
     entityId: before.id,
     action: "update",
-    changes: Object.fromEntries(
-      fields.map((field) => [
-        field,
-        { from: before[field], to: patch[field] ?? null },
-      ]),
-    ),
+    changes: { color: { from: before.color, to: color } },
     userId: actor.userId,
     channel: actor.channel,
     oauthClientId: actor.oauthClientId,
@@ -63,6 +50,13 @@ async function writeAudited(
     },
   });
 }
+
+/** Whether the Run this work belongs to was cancelled or retired. */
+export const actorStopped = async (
+  db: Database,
+  { runId }: ActorContext,
+  lock = false,
+) => runId !== null && (await fieldWorkStopped(db, runId, lock));
 
 const lockProduct = async (tx: Database, id: ProductId) =>
   (
@@ -81,56 +75,58 @@ export function fillTitleColor(
   actor: ActorContext,
 ): Promise<boolean> {
   return withEntityWrite(db, "product", async (tx) => {
+    if (await actorStopped(tx, actor, true)) return false;
     const row = await lockProduct(tx, id);
     if (!row || row.name !== filled.name || row.color?.trim()) return false;
     // A person who cleared the color keeps it empty.
     if ((await assignmentsInForce(tx, "product", id, ["color"])).size)
       return false;
-    await writeAudited(
-      tx,
-      actor,
-      row,
-      { color: filled.color },
-      { inputs: [{ kind: "answer", inputHash: filled.answerHash }] },
-    );
+    await writeColorText(tx, actor, row, filled.color, {
+      inputs: [{ kind: "answer", inputHash: filled.answerHash }],
+      rule: TITLE_RULE,
+    });
     return true;
   });
 }
 
 /**
- * Once a product's color name says what it looks like, the family and shade
- * Cubby filled in before give way to it. A person's stay.
+ * Blank a color Cubby filled in, while nobody has touched it since. It leaves
+ * no decision behind, so a later fill can write it again. Returns why not.
  */
-export function clearFilledColor(
+export function undoTitleColor(
   db: Database,
   id: ProductId,
   actor: ActorContext,
-): Promise<boolean> {
+): Promise<string | null> {
   return withEntityWrite(db, "product", async (tx) => {
     const row = await lockProduct(tx, id);
-    if (!row?.color?.trim() || !hasOwnColor(row)) return false;
-    const book = await loadColorBook(tx);
-    if (resolveNamedColor(book, row).pattern === "unknown") return false;
-    const held = await assignmentsInForce(tx, "product", id, [
-      "colorFamily",
-      "secondaryColorFamily",
-      "colorSwatchHex",
-    ]);
-    const patch: ColorPatch = {
-      ...(row.colorFamily !== null &&
-        !held.has("colorFamily") && { colorFamily: null }),
-      ...(row.secondaryColorFamily !== null &&
-        !held.has("secondaryColorFamily") && { secondaryColorFamily: null }),
-      // A shade belongs to the family a person chose.
-      ...(row.colorSwatchHex !== null &&
-        !held.has("colorSwatchHex") &&
-        !held.has("colorFamily") && { colorSwatchHex: null }),
-    };
-    if (Object.keys(patch).length === 0) return false;
-    await writeAudited(tx, actor, row, patch, {
+    if (!row) return "The product is gone.";
+    const [latest] = await repositoryQueries(tx)
+      .select({
+        changes: auditLog.changes,
+        rule: sql<string | null>`${auditLog.provenance}->>'rule'`,
+      })
+      .from(auditLog)
+      .where(
+        and(
+          eq(auditLog.entityKind, "product"),
+          eq(auditLog.entityId, id),
+          sql`${auditLog.changes} ? ${"color"}::text`,
+        ),
+      )
+      .orderBy(desc(auditLog.createdAt), desc(auditLog.id))
+      .limit(1);
+    if (latest?.rule !== TITLE_RULE) return "Cubby did not fill this color.";
+    if (
+      row.color === null ||
+      latest.changes?.color?.to !== row.color ||
+      (await assignmentsInForce(tx, "product", id, ["color"])).size
+    )
+      return "The color changed since.";
+    await writeColorText(tx, actor, row, null, {
       inputs: [],
-      rule: "color-name",
+      rule: `${TITLE_RULE}-undo`,
     });
-    return true;
+    return null;
   });
 }

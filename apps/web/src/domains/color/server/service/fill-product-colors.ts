@@ -7,11 +7,19 @@ import type { z } from "zod";
 import type {
   fillProductColorsInput,
   fillProductColorsOut,
+  undoColorFillInput,
+  undoColorFillOut,
 } from "~/domains/color/color.contract";
 import { colorRowsFor } from "~/domains/color/server/policy/resolve-color";
-import { loadColorBook } from "~/domains/color/server/repo/color";
+import {
+  loadColorBook,
+  undoColorChange,
+} from "~/domains/color/server/repo/color";
 import { hasOwnColor } from "~/domains/color/server/repo/color-inputs";
-import { fillTitleColor } from "~/domains/color/server/repo/product-color-write";
+import {
+  fillTitleColor,
+  undoTitleColor,
+} from "~/domains/color/server/repo/product-color-write";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
 import {
   askTitleColor,
@@ -23,7 +31,10 @@ import {
   type ColorPorts,
 } from "~/server/ai/fields/color-names";
 import type { Database } from "~/server/db";
-import { resolveAllOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import {
+  resolveAllOrThrow,
+  resolveOrThrow,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const MODEL_CONCURRENCY = 4;
 /** One call stops asking after this; saved answers make the next one quick. */
@@ -69,8 +80,9 @@ export async function fillProductColors(
     loadColorProducts(db, ids),
     loadColorBook(db),
   ]);
-  const options = { actor, ports: askingOnce(ports), recreate: true };
+  const options = { actor, ports: askingOnce(ports) };
   const deadline = Date.now() + ASK_FOR_MS;
+  const filled = new Set<string>();
   const products = await mapConcurrently(
     items,
     MODEL_CONCURRENCY,
@@ -89,7 +101,13 @@ export async function fillProductColors(
       try {
         const titled = await askTitleColor(db, book, item, options);
         const color = titled?.color ?? item.color;
-        const plans = await planColors(db, book, { ...item, color }, options);
+        const { plans, left } = await planColors(
+          db,
+          book,
+          { ...item, color },
+          options,
+        );
+        result.error = left.join(" ") || null;
         result.proposedColor = titled?.color ?? null;
         const used = color
           ? colorRowsFor(book, item.brandId, color)[0]
@@ -108,23 +126,31 @@ export async function fillProductColors(
             ]
           : plans.map(planned);
         if (dryRun) return result;
-        if (
-          titled &&
-          !(await fillTitleColor(
-            db,
-            item.id,
-            { name: item.name, ...titled },
-            actor,
-          ))
-        )
-          return {
-            ...result,
-            proposedColor: null,
-            colors: [],
-            error: "The product changed. Nothing was written.",
-          };
+        if (titled) {
+          if (
+            !(await fillTitleColor(
+              db,
+              item.id,
+              { name: item.name, ...titled },
+              actor,
+            ))
+          )
+            return {
+              ...result,
+              proposedColor: null,
+              colors: [],
+              error: "The product changed. Nothing was written.",
+            };
+          filled.add(result.productId);
+        }
         for (const [index, plan] of plans.entries()) {
-          const { row, written } = await createColor(db, plan, actor);
+          const saved = await createColor(db, plan, actor);
+          if (!saved)
+            return {
+              ...result,
+              error: `${plan.values.name} was deleted meanwhile, or the run was stopped.`,
+            };
+          const { row, written } = saved;
           result.colors[index] = {
             ...planned(plan),
             id: colorShortcode.parse(row.shortcode),
@@ -150,10 +176,43 @@ export async function fillProductColors(
         id && action === "create" ? [id] : [],
       ),
     ),
-    filledProductIds: dryRun
-      ? []
-      : products.flatMap(({ productId, proposedColor }) =>
-          proposedColor === null ? [] : [productId],
-        ),
+    filledProductIds: products.flatMap(({ productId }) =>
+      filled.has(productId) ? [productId] : [],
+    ),
   };
+}
+
+/**
+ * Take back what a fill wrote, as if it never ran: a later one can write it
+ * again. Whatever changed since is left alone and named.
+ */
+export async function undoColorFill(
+  db: Database,
+  { productIds, colorIds }: z.output<typeof undoColorFillInput>,
+  actor: ActorContext,
+): Promise<z.output<typeof undoColorFillOut>> {
+  const undone: z.output<typeof undoColorFillOut>["undone"] = {
+    productIds: [],
+    colorIds: [],
+  };
+  const skipped: { id: string; reason: string }[] = [];
+  const attempt = async <Id extends string>(
+    ids: readonly Id[],
+    done: Id[],
+    undo: (id: Id) => Promise<string | null>,
+  ) => {
+    for (const id of new Set(ids)) {
+      const reason = await undo(id).catch(getErrorMessage);
+      if (reason === null) done.push(id);
+      else skipped.push({ id, reason });
+    }
+  };
+  await attempt(productIds, undone.productIds, async (id) =>
+    undoTitleColor(db, await resolveOrThrow(db, "product", id), actor),
+  );
+  await attempt(colorIds, undone.colorIds, async (id) => {
+    await undoColorChange(db, id, actor, "fill");
+    return null;
+  });
+  return { undone, skipped };
 }

@@ -65,10 +65,28 @@ export const fillProductColorsOut = z.object({
   ),
   /** How many of these products keep a family or shade of their own. */
   withOwnColor: z.number().int().nonnegative(),
-  /** Undo with `deleteColor`. */
+  /** What was written. `undoColorFill` takes both lists back. */
   createdColorIds: z.array(colorShortcode),
-  /** Undo with a product update that clears `color`. */
   filledProductIds: z.array(productShortcode),
+});
+
+export const undoColorFillInput = z.strictObject({
+  productIds: z
+    .array(productShortcode)
+    .max(50)
+    .describe("Products a fill gave a color, as PRD-… codes."),
+  colorIds: z
+    .array(colorShortcode)
+    .max(50)
+    .describe("Colors a fill created, as CLR-… codes."),
+});
+export const undoColorFillOut = z.object({
+  undone: z.object({
+    productIds: z.array(productShortcode),
+    colorIds: z.array(colorShortcode),
+  }),
+  /** Left as they are, each with the reason. */
+  skipped: z.array(z.object({ id: z.string(), reason: z.string() })),
 });
 
 export const colorContract = defineContract(
@@ -114,9 +132,16 @@ export const colorContract = defineContract(
     }),
     fillProductColors: mutation({
       description:
-        "Read missing colors from product names (clothing, filament and paint) and describe color names that have no entry yet. Proposes by default; with dryRun false it writes them and returns what it created, so deleteColor and a product update can undo it.",
+        "Read missing colors from product names (clothing, filament and paint) and describe color names that have no entry yet. Proposes by default; with dryRun false it writes them and returns what it created, which undoColorFill takes back. It never brings back a deleted color.",
       input: fillProductColorsInput,
       output: fillProductColorsOut,
+      invalidates: COLOR_INVALIDATES,
+    }),
+    undoColorFill: mutation({
+      description:
+        "Take back what fillProductColors wrote: blank each product's color and remove each color, but only where nothing changed since. A later fill can write them again. Returns what it undid and what it skipped, with reasons.",
+      input: undoColorFillInput,
+      output: undoColorFillOut,
       invalidates: COLOR_INVALIDATES,
     }),
     setProductColor: mutation({

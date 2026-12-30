@@ -18,7 +18,8 @@ export const colorShortcode = z
 export const colorSource = z.enum(["manufacturer", "photo", "ai", "member"]);
 export type ColorSource = z.infer<typeof colorSource>;
 
-const colorName = z.string().trim().min(1).max(120);
+export const COLOR_NAME_MAX = 120;
+const colorName = z.string().trim().min(1).max(COLOR_NAME_MAX);
 
 /** The finished color every client draws (ADR 0040). */
 export const productColorFact = z

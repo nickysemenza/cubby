@@ -33,32 +33,38 @@ import type {
 import { liveAliasSql } from "~/server/lib/live-row";
 import { wasm, wasmServerFormat } from "~/server/wasm";
 
+/** From the first separator on: the second color of "Olive / White". */
+const SECOND_COLOR = String.raw`\s*(\mw/|[/&+,]|\m(and|with)\M).*$`;
 const FAMILY_WORDS = String.raw`\m(${[...productColorFamily.options, "Grey"].join("|")})\M`;
 
 // A maker's color name stays searchable. Once somebody decided what color the
-// garment is, only the family words in the name stop matching. Probe the latest
-// assignment by slot so a release restores them.
+// garment is, only the family words in the name stop matching. A cleared second
+// color drops out of the name. Probe the latest assignment by slot so a release
+// restores them.
 function searchableColorwaySql(row: {
   id: SQLWrapper;
   categoryId: SQLWrapper;
   color: SQLWrapper;
   colorFamily: SQLWrapper;
+  secondaryColorFamily: SQLWrapper;
 }) {
-  const subjectPrefix = recordScopeKey("product", "");
+  const decided = (slot: "colorFamily" | "secondaryColorFamily") => sql`(
+    SELECT d.kind FROM "Decision" d
+    WHERE d.subject = ${recordScopeKey("product", "")} || ${row.id}::text
+      AND d.channel = ${"assignment"} AND d.slot = ${slot}
+    ORDER BY d.at DESC, d.id DESC
+    LIMIT 1
+  ) IN (${"set"}, ${"none"})`;
+  const kept = sql`CASE
+    WHEN ${row.secondaryColorFamily} IS NULL AND ${decided("secondaryColorFamily")}
+    THEN NULLIF(btrim(regexp_replace(${row.color}, ${SECOND_COLOR}, '', 'i')), '')
+    ELSE ${row.color}
+  END`;
   return sql<string | null>`CASE
     WHEN ${row.color} IS NOT NULL AND ${categoryFeatureSql(sql`${row.categoryId}`, "apparel")}
-    THEN CASE
-      WHEN ${row.colorFamily} IS NOT NULL OR (
-        SELECT d.kind FROM "Decision" d
-        WHERE d.subject = ${subjectPrefix} || ${row.id}::text
-          AND d.channel = ${"assignment"} AND d.slot = ${"colorFamily"}
-        ORDER BY d.at DESC, d.id DESC
-        LIMIT 1
-      ) IN (${"set"}, ${"none"})
-      THEN NULLIF(btrim(regexp_replace(${row.color}, ${FAMILY_WORDS}, ' ', 'gi'), ' /&+,-'), '')
-      ELSE ${row.color}
-    END
-    ELSE ${row.color}
+      AND (${row.colorFamily} IS NOT NULL OR ${decided("colorFamily")})
+    THEN NULLIF(btrim(regexp_replace(${kept}, ${FAMILY_WORDS}, ' ', 'gi'), ' /&+,-'), '')
+    ELSE ${kept}
   END`;
 }
 

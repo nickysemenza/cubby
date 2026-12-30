@@ -7,7 +7,17 @@ import {
 import type { ActorContext } from "@cubby/schemas/context";
 import { parseShortcodeFor, type VendorId } from "@cubby/schemas/identifiers";
 import { productColorFamily } from "@cubby/schemas/product-color";
-import { and, desc, eq, inArray, isNotNull, isNull, ne, or } from "drizzle-orm";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNull,
+  ne,
+  or,
+  sql,
+  type SQL,
+} from "drizzle-orm";
 import { z } from "zod";
 
 import {
@@ -216,29 +226,48 @@ export async function writeColor(
   });
 }
 
+/** Each color's recorded changes, newest first. */
+const newestChange = [desc(decision.at), desc(decision.id)] as const;
+const changesOf = (subject: SQL) =>
+  and(
+    eq(decision.subject, subject),
+    eq(decision.channel, "assignment"),
+    eq(decision.slot, "color"),
+  );
+
 /**
- * Whether somebody deleted this brand's color or the shared word. Cubby does
- * not bring such a name back by itself.
+ * Whether somebody deleted this brand's color or the shared word, and nothing
+ * happened to it since. Cubby does not bring such a name back by itself. An
+ * undone fill or a duplicate a merge retired was never rejected.
  */
 export async function colorWasRemoved(
   db: Database,
   brandId: VendorId | null,
   name: string,
 ): Promise<boolean> {
-  const [row] = await repositoryQueries(db)
-    .select({ id: color.id })
+  const changes = await repositoryQueries(db)
+    .select({
+      brandId: color.brandId,
+      deletedAt: color.deletedAt,
+      action: sql<string>`${decision.value}->>'action'`,
+    })
     .from(color)
+    .innerJoin(decision, changesOf(sql`${"color:"} || ${color.id}::text`))
     .where(
       and(
         eq(color.nameKey, colorNameKey(name)),
-        isNotNull(color.deletedAt),
         brandId
           ? or(eq(color.brandId, brandId), isNull(color.brandId))
           : isNull(color.brandId),
       ),
     )
-    .limit(1);
-  return row !== undefined;
+    .orderBy(...newestChange);
+  if (changes.some((row) => row.brandId === brandId && !row.deletedAt))
+    return false;
+  return [brandId, null].some(
+    (owner) =>
+      changes.find((row) => row.brandId === owner)?.action === "delete",
+  );
 }
 
 /** Create or correct one color by brand and name. Weaker sources never win. */
@@ -315,12 +344,14 @@ export async function deleteColor(
 /**
  * Put a color back as it was before its last recorded change: a created one is
  * removed, a changed or deleted one gets its earlier values. Its brand stays
- * where a later merge moved it.
+ * where a later merge moved it. `only: "fill"` accepts nothing but an entry
+ * Cubby created and nobody has changed.
  */
 export async function undoColorChange(
   db: Database,
   id: string,
   actor: ActorContext,
+  only?: "fill",
 ): Promise<ColorRecord | null> {
   return repositoryTransactionDatabase(db, async (tx) => {
     const q = repositoryQueries(tx);
@@ -332,18 +363,25 @@ export async function undoColorChange(
       );
     assertMayReplace(existing, actor);
     const [latest] = await q
-      .select({ value: decision.value })
+      .select({ value: decision.value, actorKind: decision.actorKind })
       .from(decision)
-      .where(
-        and(
-          eq(decision.subject, colorSubject(existing)),
-          eq(decision.channel, "assignment"),
-          eq(decision.slot, "color"),
-        ),
-      )
-      .orderBy(desc(decision.at), desc(decision.id))
+      .where(changesOf(sql`${colorSubject(existing)}`))
+      .orderBy(...newestChange)
       .limit(1);
+    if (latest?.actorKind === "member" && !isPerson(actor))
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "A person made this change, so only a person can undo it.",
+      );
     const change = colorChange.safeParse(latest?.value).data;
+    if (
+      only === "fill" &&
+      (change?.action !== "create" || change.after?.source !== "ai")
+    )
+      throw createAppError(
+        "CONSTRAINT_VIOLATION",
+        "This color is not as Cubby first filled it in.",
+      );
     if (!change || change.action === "undo")
       throw createAppError(
         "CONSTRAINT_VIOLATION",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { productFinish } from "./finish";
+import { productFinish, withoutFinish } from "./finish";
 
 const finish = (
   name: string,
@@ -57,5 +57,13 @@ describe("productFinish", () => {
       "Matte",
     );
     expect(finish("Flat Washer", { filedUnder: ["Hardware"] })).toBeNull();
+  });
+});
+
+describe("withoutFinish", () => {
+  it("drops every finish word", () => {
+    expect(withoutFinish("Matte Flat Black")).toBe("Black");
+    expect(withoutFinish("Satin Clear Matte Gold")).toBe("Gold");
+    expect(withoutFinish("Flatiron Gray")).toBe("Flatiron Gray");
   });
 });

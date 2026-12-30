@@ -17,6 +17,7 @@ import {
 } from "~/domains/image/server/repo/image";
 import { mergeLedgerParties } from "~/domains/ledger-party/server/repo/ledger-party";
 import { setMemberLoginParty } from "~/domains/ledger-party/server/repo/member-login-write";
+import { updateProduct } from "~/domains/product/server/repo/crud";
 import { mergeProducts } from "~/domains/product/server/repo/merge";
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
@@ -475,6 +476,23 @@ describe("authored wardrobe looks and styling", () => {
         cut: "Relaxed",
       },
     ]);
+    // A cleared second color is gone from what the stylist reads.
+    await updateProduct(
+      ctx.db,
+      shirt.id,
+      { color: "Indigo / White" },
+      ctx.actor,
+    );
+    await updateProduct(
+      ctx.db,
+      shirt.id,
+      { secondaryColorFamily: null },
+      ctx.actor,
+    );
+    expect(
+      (await previewWardrobeStyle(ctx.db, ctx.actor, selected)).candidates,
+    ).toMatchObject([{ color: "Indigo" }]);
+    await updateProduct(ctx.db, shirt.id, { color: "Indigo" }, ctx.actor);
     const input = styleWardrobeInput.parse({
       ...selected,
       request: "Dinner outdoors",

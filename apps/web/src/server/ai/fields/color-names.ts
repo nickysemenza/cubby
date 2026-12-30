@@ -2,6 +2,7 @@
  * Describing color names nobody has described yet, once each: the answer
  * becomes a Color entry, so the next product with that name only looks it up.
  */
+import { COLOR_NAME_MAX } from "@cubby/schemas/color";
 import type { ActorContext } from "@cubby/schemas/context";
 import { type ProductId, type VendorId } from "@cubby/schemas/identifiers";
 import {
@@ -30,7 +31,10 @@ import {
   type ColorValues,
 } from "~/domains/color/server/repo/color";
 import { productColorColumns } from "~/domains/color/server/repo/color-inputs";
-import { fillTitleColor } from "~/domains/color/server/repo/product-color-write";
+import {
+  actorStopped,
+  fillTitleColor,
+} from "~/domains/color/server/repo/product-color-write";
 import {
   loadGarmentPhotoEvidence,
   measureGarmentSwatch,
@@ -174,7 +178,8 @@ function planFromMeaning(
   name: string,
   { family, common, hex }: ColorNameMeaning,
 ): ColorPlan | null {
-  if (!family) return null;
+  // Without a brand, a made-up name is nobody's to keep.
+  if (!family || (!common && !brandId)) return null;
   const typical = common ? productSwatchHex.safeParse(hex).data : undefined;
   const measured = typical && measuredProductColorFamily(typical);
   const plausible =
@@ -195,8 +200,18 @@ function planFromMeaning(
 export interface LearnOptions {
   actor: ActorContext;
   ports?: ColorPorts;
-  /** Bring back a name somebody deleted; only when a person asks. */
-  recreate?: boolean;
+}
+
+/** A model's answer, unless the Run that asked was stopped meanwhile. */
+async function answered<T>(
+  db: Database,
+  actor: ActorContext,
+  answer: Promise<T>,
+): Promise<T> {
+  const value = await answer;
+  if (await actorStopped(db, actor))
+    throw new Error("The requesting run was cancelled or retired.");
+  return value;
 }
 
 /** The color a product's name states. A stock code there states none. */
@@ -207,7 +222,11 @@ async function readTitleColor(
   { actor, ports = colorPorts }: LearnOptions,
 ): Promise<{ color: string; answerHash: string } | null> {
   if (!item.statesColor) return null;
-  const { color, answerHash } = await ports.titleColor(db, item, actor);
+  const { color, answerHash } = await answered(
+    db,
+    actor,
+    ports.titleColor(db, item, actor),
+  );
   const copied = copiedColorName(item.name, color);
   return copied &&
     (!isColorCode(copied) || wholeNameFamily(book, item.brandId, copied))
@@ -241,8 +260,13 @@ async function planCode(
   const { actor, ports = colorPorts } = options;
   const family =
     wholeNameFamily(book, item.brandId, stated.color) ??
-    (await ports.meaning(db, { brand: item.brand, name: stated.color }, actor))
-      .family;
+    (
+      await answered(
+        db,
+        actor,
+        ports.meaning(db, { brand: item.brand, name: stated.color }, actor),
+      )
+    ).family;
   return (
     family && {
       brandId: item.brandId,
@@ -251,44 +275,75 @@ async function planCode(
   );
 }
 
-/** What each unknown name in a color text would become. Writes nothing. */
+/**
+ * What each unknown name in a color text would become, and why Cubby leaves
+ * some alone. Writes nothing.
+ */
 export async function planColors(
   db: Database,
   book: ColorBook,
   item: ColorProduct,
   options: LearnOptions,
-): Promise<ColorPlan[]> {
-  const { actor, ports = colorPorts, recreate } = options;
+): Promise<{ plans: ColorPlan[]; left: string[] }> {
+  const { actor, ports = colorPorts } = options;
   const plans: ColorPlan[] = [];
+  const left: string[] = [];
   for (const name of unknownColorNames(book, item)) {
-    if (!recreate && (await colorWasRemoved(db, item.brandId, name))) continue;
+    if (name.length > COLOR_NAME_MAX) {
+      left.push(`A color name can have at most ${COLOR_NAME_MAX} characters.`);
+      continue;
+    }
+    if (await colorWasRemoved(db, item.brandId, name)) {
+      left.push(`Somebody deleted ${name}. Add it by hand to bring it back.`);
+      continue;
+    }
     const plan = isColorCode(name)
       ? await planCode(db, book, item, name, options)
       : planFromMeaning(
           item.brandId,
           name,
-          await ports.meaning(db, { brand: item.brand, name }, actor),
+          await answered(
+            db,
+            actor,
+            ports.meaning(db, { brand: item.brand, name }, actor),
+          ),
         );
     if (plan) plans.push(plan);
   }
-  return plans;
+  return { plans, left };
 }
 
+/**
+ * Cubby's own write of a color. Null when the Run was stopped, the evidence no
+ * longer holds, or somebody deleted the name in the meantime.
+ */
+const writeLearned = (
+  db: Database,
+  target: { brandId: VendorId | null; name: string },
+  next: Parameters<typeof writeColor>[2],
+  actor: ActorContext,
+  holds: (tx: Database) => Promise<boolean> = async () => true,
+) =>
+  withTransactionDatabase(db, async (tx) =>
+    (await actorStopped(tx, actor, true)) ||
+    !(await holds(tx)) ||
+    (await colorWasRemoved(tx, target.brandId, target.name))
+      ? null
+      : writeColor(tx, target, next, actor),
+  );
+
 /** Create a planned entry; one that exists by now is left as it is. */
-export async function createColor(
+export const createColor = (
   db: Database,
   { brandId, values }: ColorPlan,
   actor: ActorContext,
-) {
-  const saved = await writeColor(
+) =>
+  writeLearned(
     db,
     { brandId, name: values.name },
     (existing) => (existing ? null : values),
     actor,
   );
-  if (!saved) throw new Error("A new color was neither found nor created.");
-  return saved;
-}
 
 /** Background first sight for one product: its title's color, then its names. */
 export async function learnProductColor(
@@ -311,8 +366,8 @@ export async function learnProductColor(
     item.color = titled.color;
   }
   if (!item.color?.trim()) return;
-  for (const plan of await planColors(db, book, item, options))
-    await createColor(db, plan, options.actor);
+  const { plans } = await planColors(db, book, item, options);
+  for (const plan of plans) await createColor(db, plan, options.actor);
 }
 
 /** Light and metal make these unreadable from a photo. */
@@ -351,32 +406,32 @@ export async function savePhotoShade(
   const shade = await measureGarmentSwatch(family, { ...row }, photos);
   if (!shade) return false;
   const target = own?.name ?? (plainColorName(name) || name);
-  return withTransactionDatabase(db, async (tx) => {
-    const [[still], current] = await Promise.all([
-      loadColorProducts(tx, [id]),
-      loadGarmentPhotoEvidence(tx, id, true),
-    ]);
-    if (
-      still?.brandId !== brandId ||
-      still.color !== item.color ||
-      canonicalJson(current) !== canonicalJson(photos)
-    )
-      return false;
-    const saved = await writeColor(
-      tx,
-      { brandId, name: target },
-      (existing) =>
-        takesPhotoShade(existing ?? undefined) &&
-        (existing?.family ?? family) === family
-          ? {
-              name: existing?.name ?? target,
-              family,
-              hex: shade.toUpperCase(),
-              source: "photo",
-            }
-          : null,
-      actor,
-    );
-    return saved?.written ?? false;
-  });
+  if (target.length > COLOR_NAME_MAX) return false;
+  const saved = await writeLearned(
+    db,
+    { brandId, name: target },
+    (existing) =>
+      takesPhotoShade(existing ?? undefined) &&
+      (existing?.family ?? family) === family
+        ? {
+            name: existing?.name ?? target,
+            family,
+            hex: shade.toUpperCase(),
+            source: "photo",
+          }
+        : null,
+    actor,
+    async (tx) => {
+      const [[still], current] = await Promise.all([
+        loadColorProducts(tx, [id]),
+        loadGarmentPhotoEvidence(tx, id, true),
+      ]);
+      return (
+        still?.brandId === brandId &&
+        still.color === item.color &&
+        canonicalJson(current) === canonicalJson(photos)
+      );
+    },
+  );
+  return saved?.written ?? false;
 }

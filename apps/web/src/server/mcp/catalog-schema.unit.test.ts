@@ -643,6 +643,7 @@ describe("MCP catalog schemas", () => {
       // code is validated by `colorShortcode`.
       "machinery.delete_color.id",
       "machinery.undo_color_change.id",
+      "machinery.undo_color_fill.colorIds",
       // An Ask row has no public shortcode; activity_read.diagnostics returns
       // this opaque handle for activity.retry.
       "activity.retry.id",

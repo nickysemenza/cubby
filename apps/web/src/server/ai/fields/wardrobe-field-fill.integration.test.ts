@@ -11,7 +11,7 @@ import { eq } from "drizzle-orm";
 import { withTestDb } from "tooling/test/test-setup";
 import { describe, expect, it, vi } from "vite-plus/test";
 
-import { setColor } from "~/domains/color/server/repo/color";
+import { deleteColor, setColor } from "~/domains/color/server/repo/color";
 import { setProductColor } from "~/domains/color/server/repo/color-read";
 import { queueGarmentPhotoFields } from "~/domains/image-processing/server/repo/image-processing";
 import { IMAGE_SUBJECT_LIFT_PROCESSOR_REVISION } from "~/domains/image-processing/server/repo/processor-policy";
@@ -320,12 +320,13 @@ describe("Wardrobe photo field fills", () => {
           .from(color)
           .where(eq(color.brandId, brand.id))
       ).map(({ name, family, hex, source }) => ({ name, family, hex, source }));
-    const [guessed, stated, differs, dark, held] = [
+    const [guessed, stated, differs, dark, held, deleted] = [
       await brandNamed("Synthetic Guessed"),
       await brandNamed("Synthetic Stated"),
       await brandNamed("Synthetic Differs"),
       await brandNamed("Synthetic Dark"),
       await brandNamed("Synthetic Held"),
+      await brandNamed("Synthetic Deleted"),
     ];
     const named = (brand: { id: VendorId }) =>
       apparelProduct({ brandId: brand.id, color: "Quiet Harbor" });
@@ -349,12 +350,15 @@ describe("Wardrobe photo field fills", () => {
     await save(differs, "Green", "ai");
     await save(dark, "Black", "ai");
 
-    // Cubby filled this one in before the name was known.
     const filled = await named(guessed);
+    // Nobody is on record for this shade, which is no reason to erase it.
     await getDb(ctx.db)
       .update(product)
-      .set({ colorFamily: "Navy", colorSwatchHex: "#000080" })
+      .set({ colorSwatchHex: "#000080" })
       .where(eq(product.id, filled.id));
+    // Somebody deleted this one; photos do not bring it back.
+    const { id: rejected } = await save(deleted, "Blue", "ai");
+    await deleteColor(ctx.db, rejected, ctx.actor);
     const personal = await named(held);
     await setProductColor(
       ctx.db,
@@ -368,6 +372,7 @@ describe("Wardrobe photo field fills", () => {
       await named(stated),
       await named(differs),
       await named(dark),
+      await named(deleted),
     ];
     await fillFromPhotos([
       filled.id,
@@ -392,7 +397,9 @@ describe("Wardrobe photo field fills", () => {
       { family: "Green", hex: null, source: "ai" },
     ]);
     expect(await colorsOf(dark)).toMatchObject([{ hex: null, source: "ai" }]);
-    for (const item of [filled, ...others])
+    expect(await colorsOf(deleted)).toHaveLength(1);
+    expect(await read(filled.id)).toMatchObject({ colorSwatchHex: "#000080" });
+    for (const item of others)
       expect(await read(item.id)).toMatchObject({
         color: "Quiet Harbor",
         ...noOwnColor,

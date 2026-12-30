@@ -230,6 +230,43 @@ const cases: Case[] = [
     undrawn("unknown"),
   ],
   [
+    "a cleared second color never stands in for an unknown first",
+    [],
+    "Playa / Gold",
+    { noSecondColor: true },
+    undrawn("unknown"),
+  ],
+  [
+    "a lone own shade leaves the unknown second half unknown",
+    [],
+    "Black / Playa",
+    { colorSwatchHex: "#101010" },
+    undrawn("unknown", "Black"),
+  ],
+  [
+    "a lone own shade is the first half's",
+    [],
+    "Playa / Gold",
+    { colorSwatchHex: "#0000FF" },
+    split(["Blue", "Gold"], ["#0000FF", std("Gold")], null),
+  ],
+  // 11. A held family is a color, so the brand's shade of it still counts.
+  [
+    "a held own family keeps the name's shade of that family",
+    [entry("Tide", "Blue", "#123ABC")],
+    "Tide",
+    { colorFamily: "Blue", noColor: true },
+    solid("Blue", "#123ABC", "brand"),
+  ],
+  // 15. One shade from two places has no single source.
+  [
+    "a brand and a word with the same shade",
+    [entry("Fog", "Gray", "#777777"), word("Storm", "Gray", "#777777")],
+    "Fog / Storm",
+    {},
+    { ...solid("Gray", "#777777"), from: null },
+  ],
+  [
     "no color, with a second family left behind",
     [],
     "Navy",
