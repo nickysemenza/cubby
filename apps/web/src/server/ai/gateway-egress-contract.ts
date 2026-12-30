@@ -35,7 +35,7 @@ export const GATEWAY_EGRESS_LIMITS = {
   requestDeadlineMs: 10 * 60_000,
 } as const;
 
-export const gatewayPrioritySchema = z.enum(["interactive", "background"]);
+const gatewayPrioritySchema = z.enum(["interactive", "background"]);
 export type GatewayPriority = z.infer<typeof gatewayPrioritySchema>;
 
 // TypeSafe's organization-specific request/token rates are enforced upstream.

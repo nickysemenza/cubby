@@ -104,10 +104,7 @@ const pageRelations = (page: ResolvedRecordPage): string[] => [
   ),
 ];
 
-export const outputSuffixes = (
-  outputs: Iterable<OutputKey>,
-  prefix: string,
-) => [
+const outputSuffixes = (outputs: Iterable<OutputKey>, prefix: string) => [
   ...new Set(
     [...outputs].flatMap((output) =>
       output.startsWith(prefix) ? [output.slice(prefix.length)] : [],
@@ -123,7 +120,7 @@ export function chunkReportSlots(slots: readonly ReportSlot[]): ReportSlot[][] {
   return chunk(batchable, REPORT_BATCH_LIMIT);
 }
 
-export interface PlannedReportBatch {
+interface PlannedReportBatch {
   slots: ReportSlot[];
   first: boolean;
   onOpening: boolean;

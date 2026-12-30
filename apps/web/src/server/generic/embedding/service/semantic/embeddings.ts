@@ -123,7 +123,7 @@ function parseEmbeddingsResponse(json: unknown) {
   };
 }
 
-export interface EmbeddingFetchOptions {
+interface EmbeddingFetchOptions {
   readonly priority?: GatewayPriority;
 }
 
