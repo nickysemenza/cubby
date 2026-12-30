@@ -425,7 +425,7 @@ describe("cross-member household settings operations", () => {
     }
   });
 
-  it("allows cross-member controlled mail import and resume for direct sessions, stamps Run with owner, and refuses MCP/API-key/Run callers", async () => {
+  it("allows cross-member controlled mail import and resume for the member and their agent, stamps the Run with the owner, and refuses Runs and Cubby agents", async () => {
     const { otherUserId, otherPartyId, otherShortcode } =
       await seedTwoLinkedMembers();
     const db = getDb(ctx.db);
@@ -446,35 +446,38 @@ describe("cross-member household settings operations", () => {
       website: "https://controlled-vendor.example",
     });
 
-    // mailCoverage reports isSelf: false and canControl: true only for direct member sessions.
-    const directCoverage = await purchaseImportHandlers.operations.mailCoverage(
-      opReq({}),
-    );
-    expect(directCoverage.ok).toBe(true);
-    if (!directCoverage.ok) throw new Error("expected ok");
-    expect(
-      directCoverage.data.mailboxes.find((m) => m.mailboxId === otherMailboxId),
-    ).toMatchObject({
-      memberId: otherShortcode,
-      isSelf: false,
-      canControl: true,
-    });
-
     const base = memberContext();
+    const memberAgent = {
+      ...base,
+      auth: { ...base.auth, sessionId: null },
+      actorContext: {
+        ...base.actorContext,
+        agentId: "member-session:synthetic-credential",
+        channel: "mcp" as const,
+      },
+    };
+    for (const asMember of [base, memberAgent]) {
+      const coverage = await purchaseImportHandlers.operations.mailCoverage(
+        opReq({}, asMember),
+      );
+      expect(coverage.ok).toBe(true);
+      if (!coverage.ok) throw new Error("expected ok");
+      expect(
+        coverage.data.mailboxes.find((m) => m.mailboxId === otherMailboxId),
+      ).toMatchObject({
+        memberId: otherShortcode,
+        isSelf: false,
+        canControl: true,
+      });
+    }
+
     const blockedContexts = [
       {
         ...base,
         actorContext: {
           ...base.actorContext,
+          agentId: "pi:synthetic",
           channel: "mcp" as const,
-        },
-      },
-      {
-        ...base,
-        auth: { ...base.auth, sessionId: null },
-        actorContext: {
-          ...base.actorContext,
-          channel: "api" as const,
         },
       },
       {
