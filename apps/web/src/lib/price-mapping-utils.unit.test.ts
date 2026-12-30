@@ -9,6 +9,7 @@ import {
   computePerUnitPrices,
   ingredientUnitPrices,
   isMoneyMapping,
+  partitionMoneyMappings,
 } from "./price-mapping-utils";
 import { getAllUnitMappingsFromProduct } from "./unit-mapping-utils";
 
@@ -86,6 +87,99 @@ describe("isMoneyMapping", () => {
 
   it.each(CASES)("$name", ({ mapping, expected }) => {
     expect(isMoneyMapping(mapping)).toBe(expected);
+  });
+});
+
+describe("partitionMoneyMappings", () => {
+  const moneyRow = {
+    id: "00000000-0000-4000-8000-000000000001",
+    a: { value: 1, unit: "lb" },
+    b: { value: 4, unit: "dollar" },
+  };
+  const physicalRow = {
+    id: "00000000-0000-4000-8000-000000000002",
+    a: { value: 1, unit: "serving" },
+    b: { value: 40, unit: "g" },
+  };
+
+  it("freezes matching stored money rows by id regardless of source and allows new physical rows", () => {
+    expect(
+      partitionMoneyMappings(
+        [moneyRow, { ...physicalRow, id: undefined }],
+        [moneyRow],
+      ),
+    ).toEqual({ frozenIds: new Set([moneyRow.id]), rejected: [] });
+  });
+
+  it("allows omitting a stored money row or editing it into a physical conversion", () => {
+    expect(partitionMoneyMappings([], [moneyRow])).toEqual({
+      frozenIds: new Set(),
+      rejected: [],
+    });
+    expect(
+      partitionMoneyMappings(
+        [{ ...moneyRow, b: { value: 454, unit: "g" } }],
+        [moneyRow],
+      ),
+    ).toEqual({ frozenIds: new Set(), rejected: [] });
+  });
+
+  it("rejects new, altered, duplicated, or physical-turned-money rows", () => {
+    const cases = [
+      // create with money row
+      { next: [{ a: moneyRow.a, b: moneyRow.b }], stored: [], rejected: [0] },
+      // new money row with unknown id
+      {
+        next: [{ ...moneyRow, id: "00000000-0000-4000-8000-000000000099" }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // new money row with stray whitespace in unit
+      {
+        next: [{ a: moneyRow.a, b: { value: 4, unit: "dollar " } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // changed amount or unit on stored money row
+      {
+        next: [{ ...moneyRow, b: { value: 5, unit: "dollar" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, b: { value: 400, unit: "cents" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, a: { value: 1, unit: "oz" } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      {
+        next: [{ ...moneyRow, b: { value: 4, unit: "dollar " } }],
+        stored: [moneyRow],
+        rejected: [0],
+      },
+      // stored physical row changed into money
+      {
+        next: [{ ...physicalRow, b: { value: 2, unit: "dollar" } }],
+        stored: [physicalRow],
+        rejected: [0],
+      },
+      // duplicate id for a stored money row
+      {
+        next: [moneyRow, moneyRow],
+        stored: [moneyRow],
+        rejected: [0, 1],
+      },
+    ];
+    for (const { next, stored, rejected } of cases) {
+      expect(partitionMoneyMappings(next, stored)).toEqual({
+        frozenIds: new Set(),
+        rejected,
+      });
+    }
   });
 });
 

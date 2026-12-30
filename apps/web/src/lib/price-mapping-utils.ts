@@ -18,41 +18,53 @@ export const isMoneyUnit = (unit: string): boolean =>
  *
  * Product unit mappings are physical conversions only; per-each, by-weight, and
  * by-volume prices belong in saved Price records (or Expenses). See
- * {@link addedMoneyMappings} for what a write refuses.
+ * {@link partitionMoneyMappings} for what a write freezes or refuses.
  */
 export const isMoneyMapping = (mapping: {
   a: Pick<Amount, "unit">;
   b: Pick<Amount, "unit">;
 }): boolean => isMoneyUnit(mapping.a.unit) || isMoneyUnit(mapping.b.unit);
 
-type MappingPair = Pick<UnitMapping, "a" | "b" | "source"> & { id?: string };
+type MappingPair = Pick<UnitMapping, "a" | "b"> & { id?: string };
 
 const sameAmount = (left: Amount, right: Amount): boolean =>
-  left.value === right.value && left.unit === right.unit;
+  left.value === right.value &&
+  left.unit === right.unit &&
+  left.upperValue === right.upperValue;
 
 /**
- * Indexes of the money mappings a write would add or change. Updates send the
- * whole set, and a restored or merged product can still hold an old money row,
- * so an untouched one passes or no other conversion could be edited. `source`
- * counts as a change: a label-nutrition source stops the row from pricing.
+ * Partition submitted unit mappings against stored rows under the physical-only
+ * rule. Stored money rows are frozen (matched by unique `id` with identical
+ * amounts and units): the server keeps them untouched without writing submitted
+ * fields like `source`, or deletes them when omitted. Any other money row is
+ * rejected; editing a stored money row into a physical one is allowed.
  */
-export const addedMoneyMappings = (
+export const partitionMoneyMappings = (
   next: readonly MappingPair[],
   stored: readonly MappingPair[],
-): number[] =>
-  next.flatMap((mapping, index) =>
-    isMoneyMapping(mapping) &&
-    !stored.some(
-      (row) =>
-        row.id !== undefined &&
-        row.id === mapping.id &&
-        row.source === mapping.source &&
-        sameAmount(row.a, mapping.a) &&
-        sameAmount(row.b, mapping.b),
-    )
-      ? [index]
-      : [],
+): { frozenIds: Set<string>; rejected: number[] } => {
+  const storedById = new Map(
+    stored.flatMap((row) => (row.id ? [[row.id, row] as const] : [])),
   );
+  const idCount = new Map<string, number>();
+  for (const row of next)
+    if (row.id) idCount.set(row.id, (idCount.get(row.id) ?? 0) + 1);
+  const frozenIds = new Set<string>();
+  const rejected: number[] = [];
+  for (const [index, mapping] of next.entries()) {
+    if (!isMoneyMapping(mapping)) continue;
+    const existing = mapping.id ? storedById.get(mapping.id) : undefined;
+    if (
+      existing?.id &&
+      idCount.get(existing.id) === 1 &&
+      sameAmount(existing.a, mapping.a) &&
+      sameAmount(existing.b, mapping.b)
+    )
+      frozenIds.add(existing.id);
+    else rejected.push(index);
+  }
+  return { frozenIds, rejected };
+};
 
 /**
  * Cents-rounded money, or `null` for a value the `real` valuation column must

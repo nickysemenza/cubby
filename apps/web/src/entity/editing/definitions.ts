@@ -23,7 +23,7 @@ import type {
 } from "~/entity/editing/value-schema";
 import { entityMetadata } from "~/entity/metadata";
 import { householdLocalDate } from "~/lib/household-date";
-import { addedMoneyMappings, isMoneyUnit } from "~/lib/price-mapping-utils";
+import { isMoneyUnit, partitionMoneyMappings } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 
 import { readRecordField, readReferenceField } from "../entity-references";
@@ -1058,7 +1058,7 @@ const productUnitMappingsValidate: NonNullable<
   const rows = z.array(unitMappingInput).catch([]);
   const mappings = rows.parse(value);
   const stored = record ? readRecordField(record, "unitMappings", rows) : [];
-  return addedMoneyMappings(mappings, stored).flatMap((index) =>
+  return partitionMoneyMappings(mappings, stored).rejected.flatMap((index) =>
     (["a", "b"] as const)
       .filter((side) => isMoneyUnit(mappings[index]?.[side].unit ?? ""))
       .map((side) => ({

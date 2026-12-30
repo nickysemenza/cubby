@@ -12,8 +12,11 @@ import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { detachImagesFromEntity } from "~/domains/image/server/repo/image";
 import { lockProductIdentifierParents } from "~/domains/product/server/repo/identifier-locks";
 import { assertProductIdentifierIssuerSources } from "~/domains/product/server/repo/product-identifier-source";
-import { unitMappingColumns } from "~/domains/product/server/repo/unit-mappings";
-import { addedMoneyMappings } from "~/lib/price-mapping-utils";
+import {
+  unitMappingColumns,
+  unitMappingSides,
+} from "~/domains/product/server/repo/unit-mappings";
+import { partitionMoneyMappings } from "~/lib/price-mapping-utils";
 import { wasm } from "~/lib/wasm";
 import type { DrizzleTransaction } from "~/server/db";
 import {
@@ -75,32 +78,33 @@ export function productGalleryIntent(
 }
 
 /**
- * Reject any added or changed unit mapping with a money unit on either side.
+ * Reject any added or changed unit mapping with a money unit on either side,
+ * returning stored money row ids that remain frozen and must not be updated.
  *
  * Product unit mappings are physical conversions only. Per-each, by-weight, and
  * by-volume prices belong in saved Price records (or Expenses), which feed
- * recipe costing and inventory valuation directly. Reject outright rather than
- * silently relocating so submitted shape matches stored shape. Applies to every
- * write path: form, MCP tools, imports.
+ * recipe costing and inventory valuation directly. Applies to every write path:
+ * form, MCP tools, bulk patches, imports.
  */
 export function assertNoMoneyMapping(
   unitMappings: readonly UnitMappingInput[],
-  stored: Parameters<typeof addedMoneyMappings>[1] = [],
-): void {
-  if (addedMoneyMappings(unitMappings, stored).length > 0) {
+  stored: Parameters<typeof partitionMoneyMappings>[1] = [],
+): Set<string> {
+  const { frozenIds, rejected } = partitionMoneyMappings(unitMappings, stored);
+  if (rejected.length > 0) {
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "Unit conversions are physical only and cannot include money. Record a Price for this Product instead.",
     );
   }
+  return frozenIds;
 }
 
 /**
  * Reconcile a product's unit mappings against the desired set.
- * Mappings with no `id` are created, existing-but-absent ones are hard-deleted, and
- * matching ones are updated. Mappings stay physical-only — prices (per-each,
- * by-weight, or by-volume) live in Expenses or Price records and are never
- * written here.
+ * Mappings with no `id` are created, existing-but-absent ones are hard-deleted,
+ * frozen stored money rows stay untouched (ignoring any submitted fields), and
+ * remaining matching physical rows are updated.
  *
  * It does NOT follow that mappings are valuation-neutral: inventory valuation
  * routes the amount to money THROUGH this graph, so a mapping edit changes
@@ -115,14 +119,17 @@ export async function syncProductUnitMappings(
   const existingMappings = await tx
     .select()
     .from(productUnitMappings)
-    .where(eq(productUnitMappings.productId, productId));
-  assertNoMoneyMapping(
+    .where(
+      and(
+        eq(productUnitMappings.productId, productId),
+        notDeleted(productUnitMappings),
+      ),
+    );
+  const frozenIds = assertNoMoneyMapping(
     unitMappings,
     existingMappings.map((row) => ({
       id: row.id,
-      a: { value: row.aValue, unit: row.aUnit },
-      b: { value: row.bValue, unit: row.bUnit },
-      source: row.source,
+      ...unitMappingSides(row),
     })),
   );
 
@@ -131,7 +138,8 @@ export async function syncProductUnitMappings(
   );
   const toCreate = unitMappings.filter((m) => m.id === undefined);
   const toUpdate = unitMappings.filter(
-    (m): m is UnitMappingInput & { id: string } => m.id !== undefined,
+    (m): m is UnitMappingInput & { id: string } =>
+      m.id !== undefined && !frozenIds.has(m.id),
   );
 
   if (toDelete.length > 0) {
@@ -159,7 +167,13 @@ export async function syncProductUnitMappings(
         ...unitMappingColumns(mapping),
         source: mapping.source,
       })
-      .where(eq(productUnitMappings.id, mapping.id));
+      .where(
+        and(
+          eq(productUnitMappings.id, mapping.id),
+          eq(productUnitMappings.productId, productId),
+          notDeleted(productUnitMappings),
+        ),
+      );
   }
 }
 
