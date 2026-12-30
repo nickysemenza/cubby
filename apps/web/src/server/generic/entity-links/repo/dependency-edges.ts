@@ -5,6 +5,7 @@
  * entity, `to` the blocker. Removal soft-deletes the link.
  */
 
+import { entityRefKey } from "@cubby/schemas/entity";
 import { ENTITY_LINK_KINDS } from "@cubby/schemas/entity-link-catalog";
 import {
   localRelationshipByKey,
@@ -20,7 +21,9 @@ import { and, inArray } from "drizzle-orm";
 import type { AnyPgColumn, AnyPgTable } from "drizzle-orm/pg-core";
 import { uniq } from "es-toolkit";
 
+import type { DrizzleTransaction as OpenTransaction } from "~/server/db";
 import { type Database } from "~/server/db/database";
+import { databaseForTransaction } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { type RepositoryQueryTransaction as DrizzleTransaction } from "~/server/db/repository-access.boundary";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
@@ -32,8 +35,12 @@ import {
   parseLinkEdgeKey,
   replaceLinkSet,
 } from "~/server/generic/entity-links/repo/entity-links";
+import {
+  type EntityRef,
+  lookupShortcodes,
+} from "~/server/generic/shortcode/repo/shortcode-resolver";
 
-type DependencyEntity = Extract<ShortcodeEntity, "project" | "task">;
+export type DependencyEntity = Extract<ShortcodeEntity, "project" | "task">;
 
 function dependencyKind(entity: DependencyEntity) {
   const relation = localRelationshipByKey(entity, "blocked-by");
@@ -181,3 +188,74 @@ export async function dependencyIdsFor<E extends DependencyEntity>(
   }
   return { blockedBy, blocking };
 }
+
+/**
+ * {@link dependencyIdsFor} with every edge value as a public shortcode, the
+ * form reads and audit entries carry. The keys stay the caller's own ids.
+ */
+export async function dependencyCodesFor(
+  db: Database,
+  entity: DependencyEntity,
+  ids: readonly string[],
+): Promise<Record<"blockedBy" | "blocking", Map<string, string[]>>> {
+  const raw = await dependencyIdsFor(
+    db,
+    entity,
+    ids.map((id) => parseEntityId(entity, id)),
+  );
+  const targets = uniq(
+    [...raw.blockedBy.values(), ...raw.blocking.values()].flat(),
+  );
+  const codes = await lookupShortcodes(
+    db,
+    // SAFETY: every edge of a dependency kind joins two records of `entity`.
+    targets.map((id) => ({ entity, id }) as EntityRef),
+  );
+  const coded = (edges: ReadonlyMap<string, readonly string[]>) =>
+    new Map(
+      [...edges].map(([id, linked]) => [
+        id,
+        linked.map((target) => {
+          const code = codes.get(entityRefKey(entity, target));
+          if (!code)
+            throw new Error(`${entity} link ${target} has no shortcode`);
+          return code;
+        }),
+      ]),
+    );
+  return { blockedBy: coded(raw.blockedBy), blocking: coded(raw.blocking) };
+}
+
+/** `blockedByIds` as the audited relation an ordinary update replaces. */
+export const dependencyRelations = <E extends DependencyEntity>(
+  entity: E,
+  entityTable: Parameters<typeof replaceDependencyEdges>[1]["entityTable"],
+) => ({
+  read: async (
+    tx: OpenTransaction,
+    id: EntityId<E>,
+    data: { blockedByIds?: EntityId<E>[] },
+  ) =>
+    data.blockedByIds === undefined
+      ? {}
+      : {
+          blockedByIds: (
+            (
+              await dependencyCodesFor(databaseForTransaction(tx), entity, [id])
+            ).blockedBy.get(id) ?? []
+          ).toSorted(),
+        },
+  write: async (
+    tx: OpenTransaction,
+    id: EntityId<E>,
+    data: { blockedByIds?: EntityId<E>[] },
+  ) => {
+    if (data.blockedByIds !== undefined)
+      await replaceDependencyEdges(
+        tx,
+        { entityTable, entity },
+        id,
+        data.blockedByIds,
+      );
+  },
+});

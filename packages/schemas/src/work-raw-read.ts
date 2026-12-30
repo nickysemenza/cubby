@@ -49,12 +49,6 @@ export type RawProjectDashboardSummaryOut = Omit<
   nextTasks: RawTaskOut[];
 };
 
-export type RawTaskTimelineOut = Omit<
-  import("./project").TaskTimelineOut,
-  "tasks"
-> & {
-  tasks: RawTaskOut[];
-};
 export type RawCalendarScheduleOut = Omit<
   import("./calendar").CalendarScheduleOut,
   "tasks" | "plantings"

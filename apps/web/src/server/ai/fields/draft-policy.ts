@@ -1,3 +1,4 @@
+import type { TaskCreateInput } from "@cubby/schemas/entities/task";
 import { resolveExpenseLineKind } from "@cubby/schemas/expense-line-kind";
 import type { FieldResolutions } from "@cubby/schemas/field-resolution";
 import { z } from "zod";
@@ -5,20 +6,24 @@ import { z } from "zod";
 import { isStandaloneExpenseDiscard } from "~/domains/expense/server/policy/expense-discard";
 import { resolveDraftExpenseFields } from "~/domains/expense/server/repo/expense-inheritance";
 import { resolveDraftEvidenceFields } from "~/domains/purchase/server/repo/purchase-evidence-policy";
-import { resolveDraftTaskFields } from "~/domains/task/server/repo/task-project-inheritance";
 import type { Database } from "~/server/db";
+import { resolveDraftInheritedFields } from "~/server/generic/derived/repo/inherited-resolution";
+
+type Draft = Record<string, z.infer<typeof z.json>>;
 
 export interface DraftSuggestionResolvers {
   resolveExpense: typeof resolveDraftExpenseFields;
-  resolveTask: typeof resolveDraftTaskFields;
+  resolveTask: (
+    db: Database,
+    draft: Partial<TaskCreateInput>,
+  ) => Promise<FieldResolutions>;
 }
 
 export const draftSuggestionResolvers: DraftSuggestionResolvers = {
   resolveExpense: resolveDraftExpenseFields,
-  resolveTask: resolveDraftTaskFields,
+  resolveTask: (db, draft) => resolveDraftInheritedFields(db, "task", draft),
 };
 
-type Draft = Record<string, z.infer<typeof z.json>>;
 type SuggestionBasis = Readonly<Record<string, string | null>>;
 
 function numberFromBasis(value: string | null | undefined): number | null {
@@ -77,11 +82,7 @@ const policies = {
     requiresTrade: () => true,
     normalize: (draft) => draft,
     // SAFETY: callers validate draft values before entering the resolver.
-    resolve: (db, draft, ports) =>
-      ports.resolveTask(
-        db,
-        draft as Parameters<typeof resolveDraftTaskFields>[1],
-      ),
+    resolve: (db, draft, ports) => ports.resolveTask(db, draft),
     previewTarget: () => true,
   },
 } satisfies Record<string, DraftPolicy>;

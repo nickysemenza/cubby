@@ -5,26 +5,37 @@ import {
   generatedEntityListFields,
   type GeneratedInherit,
 } from "@cubby/schemas/entity-list-fields";
+import {
+  entityManifest,
+  shortcodeEntities,
+  type ShortcodeEntity,
+} from "@cubby/schemas/entity-manifest";
 import { entitySummary } from "@cubby/schemas/entity-summary";
 import { fieldEmptyReason } from "@cubby/schemas/field-envelope";
 import {
+  type FieldResolutions,
   fieldResolutionsSchema,
   fieldResolutionSchema,
   fieldResolutionSourceSchema,
 } from "@cubby/schemas/field-resolution";
-import { type SQL, sql } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
+import { type AnyColumn, inArray, type SQL, sql } from "drizzle-orm";
+import { alias, type PgTable } from "drizzle-orm/pg-core";
+import { z } from "zod";
 
+import type { Database, DrizzleTransaction } from "~/server/db";
 import {
   effectiveFieldSql,
   inheritedFieldDecisionSchema,
   inheritedFieldDecisionSql,
   inheritedOwnAssignmentSql,
 } from "~/server/db/computed/effective-field";
+import { unwrapDb } from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
+import { inheritedWrite } from "~/server/entity-kernel/repo/stored-writes";
 import { SHORTCODE_TABLE } from "~/server/generated/shortcode-tables.gen";
 import { labelSql } from "~/server/generic/entity-graph/repo/record-label";
+import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
 
 const resolutionKeys = fieldResolutionSchema.keyof().enum;
 const sourceKeys = fieldResolutionSourceSchema.keyof().enum;
@@ -138,10 +149,7 @@ async function resolutionSql(
 }
 
 /** No per-entity roster: every declared inherited field participates. */
-export async function inheritedFieldResolutionsSql(
-  entity: Entity,
-  alias: string,
-) {
+async function inheritedFieldResolutionsSql(entity: Entity, alias: string) {
   const entries = Object.entries(generatedEntityListFields[entity].inherit);
   const values = await Promise.all(
     entries.map(async ([field, chain]) => [
@@ -152,4 +160,92 @@ export async function inheritedFieldResolutionsSql(
   return sql`jsonb_build_object(${sql.join(values.flat(), sql`, `)})`.mapWith(
     (value: unknown) => fieldResolutionsSchema.parse(value),
   );
+}
+
+const namesSchema = z.record(z.string(), z.string().nullable());
+
+/**
+ * Every inherited field's resolution, for saved records by id, and the names
+ * of the records its references resolve to.
+ */
+export async function loadInheritedFieldResolutions(
+  db: Database | DrizzleTransaction,
+  entity: ShortcodeEntity,
+  ids: readonly string[],
+): Promise<
+  Map<
+    string,
+    { resolutions: FieldResolutions; names: z.infer<typeof namesSchema> }
+  >
+> {
+  if (!ids.length) return new Map();
+  const { dbTable } = entityManifest[entity];
+  const table: PgTable & { id: AnyColumn } = SHORTCODE_TABLE[entity];
+  const names = Object.entries(
+    generatedEntityListFields[entity].inherit,
+  ).flatMap(([field, { reference, empty }]) => {
+    if (reference === null || empty === "array") return [];
+    const { table: target, from } = referenceTable(reference);
+    return [
+      sql`${field}::text`,
+      sql`(SELECT ${column("r", "name")} FROM ${from} WHERE ${target.shortcode} = own.resolutions->${field}::text->>${resolutionKeys.value}::text)`,
+    ];
+  });
+  // Materialized, so naming a reference does not resolve it again.
+  const rows = await unwrapDb(db).execute(
+    sql`WITH own AS MATERIALIZED (
+      SELECT ${table.id} AS id, ${await inheritedFieldResolutionsSql(entity, dbTable!)} AS resolutions
+      FROM ${table} WHERE ${inArray(table.id, [...ids])}
+    ) SELECT own.id, own.resolutions, jsonb_build_object(${sql.join(names, sql`, `)}) AS names FROM own`,
+    "objects",
+  );
+  return new Map(
+    rows.map((row) => [
+      String(row.id),
+      {
+        resolutions: fieldResolutionsSchema.parse(row.resolutions),
+        names: namesSchema.parse(row.names),
+      },
+    ]),
+  );
+}
+
+/** The same resolutions for a draft that has no row yet. */
+export async function resolveDraftInheritedFields(
+  db: Database | DrizzleTransaction,
+  entity: ShortcodeEntity,
+  draft: Readonly<Record<string, unknown>>,
+): Promise<FieldResolutions> {
+  const { inherit, hierarchy } = generatedEntityListFields[entity];
+  const columns = [sql`NULL::uuid AS "id"`];
+  const add = (key: string, type: "uuid" | "text", value: unknown) =>
+    columns.push(
+      sql`${value ?? null}::${sql.raw(type)} AS ${sql.identifier(key)}`,
+    );
+  const idOf = async (target: Entity, value: unknown) => {
+    const coded = shortcodeEntities.find((key) => key === target);
+    return coded && typeof value === "string"
+      ? resolveOrThrow(db, coded, value)
+      : null;
+  };
+  if (hierarchy)
+    add(
+      hierarchy.column,
+      "uuid",
+      await idOf(entity, draft[hierarchy.parentField]),
+    );
+  for (const [field, { column, mode, reference }] of Object.entries(inherit)) {
+    const decided =
+      mode && inheritedWrite(mode, draft[field], draft[mode.column], "create");
+    const value = decided?.cleared ? null : draft[field];
+    if (mode) add(mode.column, "text", decided?.mode);
+    if (reference) add(column, "uuid", await idOf(reference, value));
+    else add(column, "text", value);
+  }
+  const [row] = await unwrapDb(db).execute(
+    sql`WITH candidate AS (SELECT ${sql.join(columns, sql`, `)})
+      SELECT ${await inheritedFieldResolutionsSql(entity, "candidate")} AS resolutions FROM candidate`,
+    "objects",
+  );
+  return fieldResolutionsSchema.parse(row?.resolutions);
 }

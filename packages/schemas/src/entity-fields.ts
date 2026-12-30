@@ -1,4 +1,5 @@
 import { generatedEntityFieldModels } from "./generated/entity-field-model.gen";
+import type { GeneratedDateRangeFieldMap } from "./generated/entity-literal-types.gen";
 export {
   entityFieldAssignmentKeys,
   entityFieldEnvelopeKeys,
@@ -17,6 +18,10 @@ export {
   type GeneratedEntityFieldProvenance as EntityFieldProvenance,
   type GeneratedSuggestFieldKey,
 } from "./generated/entity-field-model.gen";
+
+/** The fields of `E` stored as two date columns. */
+export type DateRangeField<E extends FieldModelEntity> =
+  GeneratedDateRangeFieldMap[E];
 
 type FieldModelEntity = keyof typeof generatedEntityFieldModels;
 type AnyEntityField =

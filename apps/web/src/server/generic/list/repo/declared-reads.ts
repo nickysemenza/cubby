@@ -1,8 +1,10 @@
 /**
- * Read bindings a declaration already implies. A scaffold adds the ones its
- * read schema carries instead of loading each by hand.
+ * Read bindings a declaration already implies: effective values with their
+ * provenance, blocked-by links, and an entity's own photos. A scaffold spreads
+ * the ones its read schema carries instead of loading each by hand.
  */
 import { entityFieldModels } from "@cubby/schemas/entity-fields";
+import { generatedEntityListFields } from "@cubby/schemas/entity-list-fields";
 import {
   entityManifest,
   type ShortcodeEntity,
@@ -11,12 +13,22 @@ import { and, asc, eq, getTableColumns, inArray } from "drizzle-orm";
 import { groupBy } from "es-toolkit";
 import { z } from "zod";
 
+import type { Database, DrizzleTransaction } from "~/server/db";
 import { ENTITY_EDGE_SEMANTICS } from "~/server/db/entity-edge-semantics";
 import { EDGE_KEY_TARGET_ENTITY } from "~/server/db/entity-incoming-edges";
-import { unwrapDb } from "~/server/db/helpers/core";
+import {
+  databaseForTransaction,
+  isTransaction,
+  unwrapDb,
+} from "~/server/db/helpers/core";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { mapImages } from "~/server/db/helpers/transform";
 import { entityAttachment, image } from "~/server/db/schema";
+import { loadInheritedFieldResolutions } from "~/server/generic/derived/repo/inherited-resolution";
+import {
+  dependencyCodesFor,
+  type DependencyEntity,
+} from "~/server/generic/entity-links/repo/dependency-edges";
 
 import type { ListReadOptions } from "./list-projection";
 
@@ -24,9 +36,59 @@ type Row = { id: string };
 type Bindings<R extends Row> = NonNullable<ListReadOptions<R>["bindings"]>;
 type Bind<R extends Row> = Parameters<Bindings<R>>[0];
 
+const readDatabase = (db: Database | DrizzleTransaction): Database =>
+  isTransaction(db) ? databaseForTransaction(db) : db;
+
 /** The part of `schema` holding `keys`, for a value whose keys are data. */
 const picked = (schema: z.ZodObject, keys: readonly string[]) =>
   z.object(Object.fromEntries(keys.map((key) => [key, schema.shape[key]!])));
+
+const nameKeyOf = (field: string) => field.replace(/Id$/, "Name");
+
+/** `fieldResolutions`, each inherited value, and its name when it is a reference. */
+export const inheritedReads = <R extends Row>(
+  bind: Bind<R>,
+  entity: ShortcodeEntity,
+  schema: z.ZodObject,
+) => {
+  const values = Object.keys(generatedEntityListFields[entity].inherit);
+  const named = values.filter(
+    (field) => field.endsWith("Id") && nameKeyOf(field) in schema.shape,
+  );
+  return bind
+    .ids(({ db, ids }) => loadInheritedFieldResolutions(db, entity, ids))
+    .fields(
+      picked(schema, [...values, ...named.map(nameKeyOf), "fieldResolutions"]),
+      (row, loaded) => {
+        const inherited = loaded.get(row.id);
+        if (!inherited)
+          throw new Error(`${entity} ${row.id} has no inherited values`);
+        const { resolutions, names } = inherited;
+        return {
+          ...Object.fromEntries(
+            named.map((field) => [nameKeyOf(field), names[field] ?? null]),
+          ),
+          ...Object.fromEntries(
+            values.map((field) => [field, resolutions[field]?.value ?? null]),
+          ),
+          fieldResolutions: resolutions,
+        };
+      },
+    );
+};
+
+/** `blockedByIds` and `blockingIds`. */
+export const dependencyReads = <R extends Row>(
+  bind: Bind<R>,
+  entity: DependencyEntity,
+  schema: z.ZodObject,
+) =>
+  bind
+    .ids(({ db, ids }) => dependencyCodesFor(readDatabase(db), entity, ids))
+    .fields(picked(schema, ["blockedByIds", "blockingIds"]), (row, loaded) => ({
+      blockedByIds: loaded.blockedBy.get(row.id) ?? [],
+      blockingIds: loaded.blocking.get(row.id) ?? [],
+    }));
 
 /** The photos an entity stores in its own gallery, in their saved order. */
 export const galleryReads = <R extends Row>(
@@ -75,8 +137,9 @@ const targetMayBeDeleted = (entity: ShortcodeEntity, column: string) => {
 
 /**
  * Lookups for every reference published beside its name (`plantId` with
- * `plantName`). A deleted target is still named where its edge allows one, and
- * where the field cannot read as empty.
+ * `plantName`), except the ones `inheritedReads` loads. A deleted target is
+ * still named where its edge allows one, and where the field cannot read as
+ * empty.
  */
 export const namedReferences = (
   entity: ShortcodeEntity,
@@ -84,8 +147,13 @@ export const namedReferences = (
 ): NonNullable<ListReadOptions<Row>["references"]> =>
   Object.fromEntries(
     entityFieldModels[entity].fields.flatMap(({ key, reference }) => {
-      const name = key.replace(/Id$/, "Name");
-      if (!reference || reference.multiple || !(name in schema.shape))
+      const name = nameKeyOf(key);
+      if (
+        !reference ||
+        reference.multiple ||
+        !(name in schema.shape) ||
+        key in generatedEntityListFields[entity].inherit
+      )
         return [];
       const includeDeleted =
         targetMayBeDeleted(entity, key) ||
