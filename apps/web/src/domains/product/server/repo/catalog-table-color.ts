@@ -38,9 +38,10 @@ export function catalogColor(
   color: string | null,
 ): ProductColorFact | null {
   const fact = resolveProductColor(book, {
+    // First: a caller's row also carries the product's own, blank color text.
+    ...shade,
     brandId,
     color,
-    ...shade,
   });
   return fact.name || fact.families.length ? fact : null;
 }
