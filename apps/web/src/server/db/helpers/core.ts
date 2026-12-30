@@ -199,6 +199,23 @@ const flushBeforeCommitQueue = async (
 };
 
 /**
+ * Run a savepoint's pending validations now rather than at the outermost
+ * commit, so a failure rolls back only that savepoint.
+ */
+export async function validateSavepoint(savepoint: Database): Promise<void> {
+  const tx = boundTransaction(savepoint);
+  const pending = beforeCommitQueues.get(savepoint);
+  if (!tx || !pending) return;
+  const due = pending.filter((entry) => entry.phase === "validation");
+  pending.splice(
+    0,
+    pending.length,
+    ...pending.filter((entry) => entry.phase !== "validation"),
+  );
+  await flushBeforeCommitQueue(tx, due);
+}
+
+/**
  * Run a native Drizzle transaction or savepoint with its own child before-commit
  * queue so deferred validations behave identically to `withTransaction`:
  * - Inside an enclosing `withTransaction` (or outer `repositorySavepoint`),
