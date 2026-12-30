@@ -1,4 +1,5 @@
 import {
+  RETRY_IMAGE_PROCESSING_MAX_ADDITIONAL_IMAGES,
   imageAnalysisHistoryInput,
   imageAnalysisHistoryOutput,
   retryImageProcessingInput,
@@ -72,8 +73,7 @@ export const imageProcessingContract = defineContract(
     retry: mutation({
       native: { method: "retryImageProcessing" },
       exposure: "capability",
-      description:
-        "Retry failed current steps for the specified images as one submission. Supply up to 99 additional images to retry a group and a stable operationId to replay its receipt.",
+      description: `Retry failed current steps for the specified images as one submission. Supply up to ${RETRY_IMAGE_PROCESSING_MAX_ADDITIONAL_IMAGES} additional images to retry a group and a stable operationId to replay its receipt.`,
       command: { label: "Retry failed image processing", confirmation: null },
       input: retryImageProcessingInput,
       output: retryImageProcessingOutput,

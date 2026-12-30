@@ -148,11 +148,14 @@ export const productGroupOut = z.object({
 });
 export type ProductGroupOut = z.infer<typeof productGroupOut>;
 
+/** Maximum Product ids loaded per `product_enrichment_read.group` batch call. */
+export const PRODUCT_GROUP_MAX_IDS = 200;
+
 /** One Product (`{ id }`) or a set of Products (`{ ids }`, up to 200). */
 export const productGroupInput = z.union([
   z.object({ id: productShortcode, ids: z.never().optional() }),
   z.object({
-    ids: z.array(productShortcode).min(1).max(200),
+    ids: z.array(productShortcode).min(1).max(PRODUCT_GROUP_MAX_IDS),
     id: z.never().optional(),
   }),
 ]);

@@ -32,6 +32,18 @@ export const statementDecisionOut = z.object({
 });
 export type StatementDecisionOut = z.infer<typeof statementDecisionOut>;
 
+/** Default candidate heads per statement history page (preview and non-AI drain). */
+export const STATEMENT_HISTORY_PAGE_SIZE = 100;
+/** Candidate heads per synchronous AI-triaged history apply page. */
+export const STATEMENT_HISTORY_APPLY_PAGE_SIZE = 25;
+/**
+ * Heads per AI-assisted drain page: one parallel wave of the page's questions
+ * plus the apply finish well inside a Worker invocation.
+ */
+export const STATEMENT_HISTORY_AI_DRAIN_PAGE_SIZE = 25;
+/** Per-run AI spend ceiling for a historical drain: $2.00 of cached fast-tier calls. */
+export const DEFAULT_TRIAGE_MAX_COST_MICROS = 2_000_000;
+
 const orderedDates = ({ from, to }: { from?: string; to?: string }) =>
   !from || !to || from <= to;
 

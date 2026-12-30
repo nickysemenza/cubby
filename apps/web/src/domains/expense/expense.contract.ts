@@ -9,6 +9,7 @@ import {
   vendorAttributionDefaultsOut,
 } from "@cubby/schemas/inventory-ownership";
 import * as schemas from "@cubby/schemas/project";
+import { countLabel } from "@cubby/schemas/values/pluralize";
 import { z } from "zod";
 
 import { defineContract, mutation, query } from "~/contracts/define";
@@ -36,8 +37,7 @@ export const expenseContract = defineContract(
     }),
     analyze: query({
       exposure: "capability",
-      description:
-        'Complete server-side pivot of the expense ledger: `filters` takes the same fields as entity_read.list(expense); `rowDimension` is spendingCategory, trade, costType, month, project, or vendor, with an optional different `columnDimension` (spendingCategory, trade, costType, month). Money is allocation shares: tax, shipping, and fees follow the items they were charged on, and filters never change which item receives an adjustment cent. `spendingCategoryRollup: "root"` buckets a spendingCategory axis by root Spending Category plus `uncategorized` (no category resolved) and `unclassified` (receipt role unresolved), so its buckets reconcile to totals.scope; otherwise rows without a live category fall into reconciliation.tail. `comparison: "previousPeriod"` (needs dateFrom and dateTo, no month axis) adds the immediately preceding equal-length window. Each bucket carries `filter`, the Ledger URL params that select its rows. Returns `status: "too_large"` instead of a grid past 200 rows, 24 month columns, or 1,000 cells. Credits are signed: net = actual + committed − credits.',
+      description: `Complete server-side pivot of the expense ledger: \`filters\` takes the same fields as entity_read.list(expense); \`rowDimension\` is spendingCategory, trade, costType, month, project, or vendor, with an optional different \`columnDimension\` (spendingCategory, trade, costType, month). Money is allocation shares: tax, shipping, and fees follow the items they were charged on, and filters never change which item receives an adjustment cent. \`spendingCategoryRollup: "root"\` buckets a spendingCategory axis by root Spending Category plus \`uncategorized\` (no category resolved) and \`unclassified\` (receipt role unresolved), so its buckets reconcile to totals.scope; otherwise rows without a live category fall into reconciliation.tail. \`comparison: "previousPeriod"\` (needs dateFrom and dateTo, no month axis) adds the immediately preceding equal-length window. Each bucket carries \`filter\`, the Ledger URL params that select its rows. Returns \`status: "too_large"\` instead of a grid past ${schemas.EXPENSE_ANALYZE_ROW_LIMIT} rows, ${schemas.EXPENSE_ANALYZE_MONTH_COLUMN_LIMIT} month columns, or ${countLabel(schemas.EXPENSE_ANALYZE_CELL_LIMIT, "cell", { formatted: true })}. Credits are signed: net = actual + committed − credits.`,
       input: schemas.expenseAnalyzeInput,
       output: schemas.expenseAnalyzeOut,
     }),
@@ -88,8 +88,8 @@ export const expenseContract = defineContract(
     match: query({
       exposure: "capability",
       description:
-        "Rank existing ledger rows as candidate matches for lines of a vendor export (an Amazon takeout row, an eBay OrdersReport line, a receipt). Pass up to 200 rows, each with your own `key` plus `date` and a SIGNED `amount`, optionally `label`, `orderId` and `vendor`. Returns, per key, up to `maxCandidatesPerRow` candidates carrying expenseId/name/cost/date/vendorName/orderId/projectName/productId/productName plus the evidence to judge them: `matchedOn` (order_id | amount_date), `dayDelta`, `amountDelta`, `ratio`, `ratioLabel` and `tokenOverlap`; also `unmatched` keys and a summary. " +
-        "It RANKS candidates, it does not VERIFY them, and it never writes. Run it BEFORE proposing any new expense, and again over each row you did create (same amount, ±30 days) to catch what slipped through; confirm every match with the user before entity.update(expense) or entity.create(expense). " +
+        `Rank existing ledger rows as candidate matches for lines of a vendor export (an Amazon takeout row, an eBay OrdersReport line, a receipt). Pass up to ${schemas.EXPENSE_MATCH_MAX_ROWS} rows, each with your own \`key\` plus \`date\` and a SIGNED \`amount\`, optionally \`label\`, \`orderId\` and \`vendor\`. Returns, per key, up to \`maxCandidatesPerRow\` candidates carrying expenseId/name/cost/date/vendorName/orderId/projectName/productId/productName plus the evidence to judge them: \`matchedOn\` (order_id | amount_date), \`dayDelta\`, \`amountDelta\`, \`ratio\`, \`ratioLabel\` and \`tokenOverlap\`; also \`unmatched\` keys and a summary. ` +
+        `It RANKS candidates, it does not VERIFY them, and it never writes. Run it BEFORE proposing any new expense, and again over each row you did create (same amount, ±${schemas.EXPENSE_MATCH_DEFAULT_DAY_WINDOW} days) to catch what slipped through; confirm every match with the user before entity.update(expense) or entity.create(expense). ` +
         "Read `tokenOverlap` as a hint and NOTHING more: zero overlap is routine on TRUE matches because this ledger names the THING, not the product (a Festool vacuum is booked as `dust extractor`), and tokenizers miss compound words (`labelmaker` vs 'label maker'). High overlap on a coincidental amount is not evidence either. " +
         "**Below about $20, READ the line descriptions before accepting anything** — small amounts are inside any usable band by construction. Genuine matches cluster at `dayDelta` 0–1; candidates scattered across a ±14d window are usually coincidences. " +
         "`ratioLabel` classifies cost/amount against `taxRate` as exact | plus_tax | pre_tax | other; it LABELS, it does not match. Read the raw `amountDelta` on an `other` — a residual of exactly 9.99 or 12.50 is shipping. " +

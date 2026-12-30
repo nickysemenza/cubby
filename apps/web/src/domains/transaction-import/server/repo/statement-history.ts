@@ -9,6 +9,7 @@ import {
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import { sourceTransactionRecordProviderStatus } from "@cubby/schemas/source-transaction-record-fields";
 import {
+  STATEMENT_HISTORY_PAGE_SIZE,
   statementHistorySelector,
   statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
@@ -66,8 +67,6 @@ import {
   statementRejected,
 } from "./source-observation-state";
 
-/** Candidate heads per page. */
-const PAGE_SIZE = 100;
 /** Raw occurrences read per query while filling a page. */
 const SCAN_BATCH = 256;
 /** Raw occurrences one call may scan before returning a cursor. */
@@ -182,7 +181,7 @@ export async function scanHistoryPage<R extends { shortcode: string }>(
   visit: (row: R) => boolean,
   after: string | null,
   {
-    pageSize = PAGE_SIZE,
+    pageSize = STATEMENT_HISTORY_PAGE_SIZE,
     batchSize = SCAN_BATCH,
     scanCap = SCAN_CAP,
   }: { pageSize?: number; batchSize?: number; scanCap?: number } = {},

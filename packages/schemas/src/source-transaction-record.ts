@@ -58,7 +58,7 @@ export type SourceTransactionRecordLegacyFilters = z.infer<
   typeof sourceTransactionRecordLegacyFilters
 >;
 
-const STATEMENT_ROW_RECORD_MAX_ROWS = 500;
+export const STATEMENT_ROW_RECORD_MAX_ROWS = 500;
 
 const transactionImportInput = z.strictObject({
   source: externalIdSource,
@@ -211,6 +211,13 @@ export const recordSourceTransactionRecordsOut = z.object({
   /** One entry per touched event left in review, including on an unchanged replay. */
   conflicts: z.array(sourceTransactionRecordConflict),
 });
+
+/** A posted twin of a hold lands up to this many days later. */
+export const PENDING_POSTED_DRIFT_DAYS = 7;
+/** Relative amount tolerance for pending/posted drift pairs. */
+export const PENDING_POSTED_DRIFT_RATIO = 0.25;
+/** Minimum absolute USD tolerance for pending/posted drift pairs. */
+export const PENDING_POSTED_DRIFT_DOLLARS = 20;
 
 /**
  * Possible duplicate source evidence. Similar amount/date/description is a review

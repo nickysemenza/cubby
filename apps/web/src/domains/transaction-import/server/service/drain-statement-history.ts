@@ -8,9 +8,11 @@ import {
   parseShortcodeFor,
   type RunId,
 } from "@cubby/schemas/identifiers";
-import type {
-  DrainStatementHistoryInput,
-  statementHistoryOut,
+import {
+  DEFAULT_TRIAGE_MAX_COST_MICROS,
+  STATEMENT_HISTORY_AI_DRAIN_PAGE_SIZE,
+  type DrainStatementHistoryInput,
+  type statementHistoryOut,
 } from "@cubby/schemas/statement-decision";
 import type { z } from "zod";
 
@@ -41,7 +43,6 @@ import {
   type DrainStopReason,
   type LedgerSnapshot,
 } from "~/domains/transaction-import/server/repo/statement-history-drain-run";
-import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
 import { runChargedMicros } from "~/server/ai/repo/ai-usage";
 import {
   createBankTriageJudge,
@@ -258,12 +259,6 @@ export async function startStatementHistoryDrain(
   };
 }
 
-/**
- * Heads per AI-assisted page: one parallel wave of the page's questions plus
- * the apply finish well inside a Worker invocation.
- */
-const AI_DRAIN_PAGE_SIZE = 25;
-
 class PriorExpensesChanged extends Error {}
 
 /** The page's history selector, shared by Phase 1 planning and Phase 2 apply. */
@@ -318,7 +313,7 @@ async function resolveDrainPageAi(
   const prompts = await deps.planAiPrompts(
     db,
     drainPageSelector(input, progress),
-    { pageSize: AI_DRAIN_PAGE_SIZE },
+    { pageSize: STATEMENT_HISTORY_AI_DRAIN_PAGE_SIZE },
   );
   const preloaded = await deps.resolveAiPrompts(db, prompts, {
     maxCostMicros: input.maxCostMicros,
@@ -369,7 +364,7 @@ export async function executeDrainStatementHistoryPage(
         tally,
         ...(input.ai
           ? {
-              pageSize: AI_DRAIN_PAGE_SIZE,
+              pageSize: STATEMENT_HISTORY_AI_DRAIN_PAGE_SIZE,
               aiTriage: {
                 judge: deps.judge(db, {
                   runId,

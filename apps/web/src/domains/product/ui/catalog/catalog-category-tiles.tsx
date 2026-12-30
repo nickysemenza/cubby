@@ -1,3 +1,4 @@
+import { CATALOG_HOME_MAX_COVERS } from "@cubby/schemas/catalog-table";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 
@@ -53,7 +54,7 @@ function TilePhotoPlaceholder({ emoji }: { readonly emoji: string | null }) {
 }
 
 function TileCover({ category }: { readonly category: CatalogHomeNode }) {
-  const covers = category.coverUrls.slice(0, 4);
+  const covers = category.coverUrls.slice(0, CATALOG_HOME_MAX_COVERS);
 
   if (covers.length === 0) {
     return (

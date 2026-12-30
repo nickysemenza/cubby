@@ -1,3 +1,4 @@
+import { MAX_LIST_FILTER_IDS } from "@cubby/schemas/pagination";
 import type { ParseableSchema } from "@cubby/schemas/parseable-schema";
 import {
   RELATIVE_DATE_TODAY,
@@ -80,7 +81,7 @@ export async function resolveFilterTokens<T>(
 }
 
 const listIdsSchema = z
-  .object({ ids: z.array(z.string()).max(500).optional() })
+  .object({ ids: z.array(z.string()).max(MAX_LIST_FILTER_IDS).optional() })
   .passthrough();
 
 /**

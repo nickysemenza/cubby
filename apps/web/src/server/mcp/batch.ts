@@ -1,3 +1,4 @@
+import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
 import {
   attachableImageEntity,
   attachmentRoleForEntity,
@@ -48,7 +49,6 @@ import {
  * while it can still answer and reports them as not started.
  */
 
-const DEFAULT_BATCH_MAX_ITEMS = 50;
 const BATCH_START_MARGIN_MS = 30_000;
 /** Default serialized response size cap for read batches, matching paged reads. */
 export const MCP_BATCH_MAX_BYTES = 100_000;
@@ -205,7 +205,7 @@ export function itemsBatchInputSchema<TItemInput extends z.ZodType>(config: {
     items: z
       .array(config.itemInput)
       .min(1)
-      .max(config.maxItems ?? DEFAULT_BATCH_MAX_ITEMS),
+      .max(config.maxItems ?? MCP_DEFAULT_BATCH_MAX_ITEMS),
     resultDetail: mcpResultDetail
       .default(fallback)
       .describe(
@@ -225,7 +225,7 @@ export function batchInputSchema<TItemInput extends z.ZodType>(
     [config.key]: z
       .array(config.itemInput)
       .min(1)
-      .max(config.maxItems ?? DEFAULT_BATCH_MAX_ITEMS),
+      .max(config.maxItems ?? MCP_DEFAULT_BATCH_MAX_ITEMS),
     resultDetail: mcpResultDetail
       .default(fallback)
       .describe(

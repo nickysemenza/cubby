@@ -1,5 +1,7 @@
 import inlineDesignCss from "@cubby/design-tokens/inline-css.json";
+import { MCP_DEFAULT_BATCH_MAX_ITEMS } from "@cubby/schemas/batch";
 import { WAYFINDING_DOMAINS } from "@cubby/schemas/entity-definitions/definition-constants";
+import { MAX_LIST_FILTER_IDS } from "@cubby/schemas/pagination";
 import { SHORTCODE_PREFIX } from "@cubby/schemas/values/shortcode";
 import { Client } from "@modelcontextprotocol/client";
 import {
@@ -11,7 +13,10 @@ import {
 } from "@modelcontextprotocol/server";
 import { type JSONType, z } from "zod";
 
-import { ENTITY_PREVIEW_RESOURCE } from "~/contracts/mcp.contract";
+import {
+  ENTITY_PREVIEW_MAX_CARDS,
+  ENTITY_PREVIEW_RESOURCE,
+} from "~/contracts/mcp.contract";
 import { env } from "~/env";
 import { APP_ORIGIN } from "~/lib/auth-constants";
 import { MCP_TOOL_DECLARATIONS } from "~/server/generated/mcp-tool-data.gen";
@@ -94,9 +99,9 @@ Public outputs omit storage-only child-row and diagnostic ids when no shortcode 
 
 Workflow tips:
 - For household workflows, use the MCP Skills extension (\`skills/list\`, \`skills/get\`, \`skill://\` resources) or call playbook.list and playbook.get on clients without Skills support.
-- For visual record cards in MCP Apps clients, call entity_preview.show with 1–20 shortcodes; ordinary data reads stay on entity_read.
+- For visual record cards in MCP Apps clients, call entity_preview.show with 1–${ENTITY_PREVIEW_MAX_CARDS} shortcodes; ordinary data reads stay on entity_read.
 - Reads go through entity_read ({action:"list", input:{entity:"product"}} or {action:"get", input:{entity:"product", id:"PRD-…"}}), writes through entity ({action:"create", input:{entity:"product", data:{…}}}); consult entity({action:"describe", input:{actions:["create"], entity:"recipe"}}) or entity_read({action:"describe", input:{actions:["list"], entity:"product"}}) when an entity/action schema is unclear. search_read.global searches every indexed entity at once. Project, task, and expense records use the same two tools; a project's markdown notes come back from entity_read.get(project).
-- For known shortcodes of one kind, use entity_read.list with \`filters: { ids: [...] }\` (up to 500 ids) and follow nextCursor, or entity_read.get with \`{ items: [...] }\` (up to 50 gets, including mixed entities or per-item error/missing handling; same-entity gets with matching fields and detail execute as one set-based read).
+- For known shortcodes of one kind, use entity_read.list with \`filters: { ids: [...] }\` (up to ${MAX_LIST_FILTER_IDS} ids) and follow nextCursor, or entity_read.get with \`{ items: [...] }\` (up to ${MCP_DEFAULT_BATCH_MAX_ITEMS} gets, including mixed entities or per-item error/missing handling; same-entity gets with matching fields and detail execute as one set-based read).
 - Ingredients and plants: batch-resolve names with entity.resolve ({entity:"ingredient", names} or {entity:"plant", plants}) instead of one search+create per name. A Planting names its Plant, never free-text variety. entity_read.resolve {entity:"vendor", names} reads a merchant name's Vendor by name or alias, reports a name Vendors share as ambiguous, and never creates one.
 - Meals: nutrition.plan_recipe returns \`mealRecipeId\`; use that occurrence id (not recipeId) with nutrition.update_recipe or nutrition.remove_recipe. Entity meal reads return the same ids as \`recipes[].id\`, and food entry ids as \`foodEntries[].id\`.
 - Diary: log one eating event with nutrition.log_meal, all eaters, foods and recipe portions together, with one \`idempotencyKey\` per event that you reuse only to retry it. Put what the person said in a food's \`evidence\`. To correct past entries, find them with nutrition_read.intake_range, review nutrition_read.preview_entry_change with the member, then pass its \`fingerprint\` to nutrition.apply_entry_change. Never merge look-alike entries unasked.

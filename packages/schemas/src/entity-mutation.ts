@@ -2,6 +2,9 @@ import { z } from "zod";
 import type { ShortcodeEntity } from "./entity-manifest";
 import { shortcodeSchema } from "./identifiers";
 
+/** Maximum unique record ids accepted by bulk delete and bulk update commands. */
+export const ENTITY_BULK_MUTATION_MAX_IDS = 500;
+
 /** Canonical saved scalars only; expanded records are a separate read. */
 export const entityMutationItem = z
   .object({ id: z.string() })

@@ -5,6 +5,7 @@ import {
   listGroupFoldSchema,
   listResultMembership,
   listChildCountSchema,
+  MAX_LIST_FILTER_IDS,
   sortDirection,
 } from "@cubby/schemas/pagination";
 import { buildPaginatedResponse } from "@cubby/schemas/pagination";
@@ -125,7 +126,9 @@ export function defineListOperations<
   S extends EntityBindingSchemas,
 >(binding: EntityKernelReadBinding<E, S>) {
   const filterIdsSchema = z
-    .object({ ids: z.array(binding.schemas.id).max(500).optional() })
+    .object({
+      ids: z.array(binding.schemas.id).max(MAX_LIST_FILTER_IDS).optional(),
+    })
     .passthrough();
   const parseFilters = (input: z.output<typeof inputSchema>["filters"]) => {
     const { ids, ...rest } = parseSchema(filterIdsSchema, input);

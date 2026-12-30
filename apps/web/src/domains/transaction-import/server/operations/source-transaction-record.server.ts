@@ -1,4 +1,9 @@
 import {
+  DEFAULT_TRIAGE_MAX_COST_MICROS,
+  STATEMENT_HISTORY_APPLY_PAGE_SIZE,
+} from "@cubby/schemas/statement-decision";
+
+import {
   findSourceTransactionRecordDrift,
   getSourceTransactionRecordSummary,
   recordSourceTransactionRecords,
@@ -10,7 +15,6 @@ import {
 } from "~/domains/transaction-import/server/repo/statement-history";
 import { startStatementHistoryDrain } from "~/domains/transaction-import/server/service/drain-statement-history";
 import { sourceTransactionRecordContract } from "~/domains/transaction-import/source-transaction-record.contract";
-import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "~/server/ai/policy/triage-features";
 import {
   createBankTriageJudge,
   previewFinanceDrainAiCost,
@@ -24,9 +28,6 @@ import {
 } from "~/server/generic/shortcode/repo/shortcode-resolver";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
-
-/** Candidate heads per synchronous AI-triaged history apply page. */
-const APPLY_HISTORY_AI_PAGE_SIZE = 25;
 
 async function requireStatementHistoryMember(
   context: Pick<AuthenticatedOperationContext, "actorContext" | "currentParty">,
@@ -58,7 +59,7 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
         const prompts = await planStatementHistoryAiPrompts(
           context.db,
           input.history,
-          { pageSize: APPLY_HISTORY_AI_PAGE_SIZE },
+          { pageSize: STATEMENT_HISTORY_APPLY_PAGE_SIZE },
         );
         const hasPrompts =
           prompts.kindSubjects.length > 0 ||
@@ -86,7 +87,7 @@ export const sourceTransactionRecordHandlers = implementOperationDomain(
           input.history,
           {
             bookAlways: true,
-            pageSize: APPLY_HISTORY_AI_PAGE_SIZE,
+            pageSize: STATEMENT_HISTORY_APPLY_PAGE_SIZE,
             ...(preloaded
               ? {
                   aiTriage: {

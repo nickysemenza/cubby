@@ -1,4 +1,5 @@
 import {
+  EMAIL_IMPORT_LIMIT,
   emailAtChecksum,
   emailImportInput,
   emailPurchaseDecisionInput,
@@ -28,11 +29,14 @@ import {
   mailImportOutcomesOut,
 } from "@cubby/schemas/mail-import-outcome";
 import {
+  MAIL_BACKFILL_MAX_QUERIES,
   mailImportStatus,
   setMailImportInput,
   historicalMailImportInput,
 } from "@cubby/schemas/mail-import-settings";
 import {
+  EMAIL_RECLASSIFY_LIMIT,
+  MAIL_ATTACHMENT_MAX_BYTES,
   mailboxDiscoveryStartOutput,
   mailClassificationQueueInput,
   mailClassificationQueueOut,
@@ -95,8 +99,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["email"],
     }),
     emailImport: mutation({
-      description:
-        "Start Luna import for up to 50 selected Emails, each by its `id` (EML- code) and exact checksum as purchase_import.mail_search and purchase_import_read.mail_read return them, without a dollar allowance. An Email already linked to exactly one Purchase imports into that Purchase. Ownership, evidence and review gates still apply. An existing automatic admission retains its original authority. Automatic import admission follows the mailbox switch; selected imports do not enable it. Other paid models need their own authorization.",
+      description: `Start Luna import for up to ${EMAIL_IMPORT_LIMIT} selected Emails, each by its \`id\` (EML- code) and exact checksum as purchase_import.mail_search and purchase_import_read.mail_read return them, without a dollar allowance. An Email already linked to exactly one Purchase imports into that Purchase. Ownership, evidence and review gates still apply. An existing automatic admission retains its original authority. Automatic import admission follows the mailbox switch; selected imports do not enable it. Other paid models need their own authorization.`,
       command: {
         label: "Import Email",
         confirmation: null,
@@ -118,8 +121,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["email"],
     }),
     emailReclassify: mutation({
-      description:
-        "Rerun Relevance for at most 200 owned Emails from their originals. For mailbox history use fallback:true only when a Member session cannot classify the selected Emails. Submit the remaining IDs in one selection. Fallback skips live session assignments, keeps originals and quotes the selected work once when cumulative paid fallback for the mailbox reaches $1. Runs are per mailbox. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.",
+      description: `Rerun Relevance for at most ${EMAIL_RECLASSIFY_LIMIT} owned Emails from their originals. For mailbox history use fallback:true only when a Member session cannot classify the selected Emails. Submit the remaining IDs in one selection. Fallback skips live session assignments, keeps originals and quotes the selected work once when cumulative paid fallback for the mailbox reaches $1. Runs are per mailbox. Ordinary reruns preserve accepted evidence and member decisions. Never admits import.`,
       command: {
         label: "Reclassify Email",
         confirmation: null,
@@ -218,8 +220,7 @@ export const purchaseImportContract = defineContract(
       invalidates: ["email"],
     }),
     mailRead: query({
-      description:
-        "Read one retained Email: addressing, subject and date headers, body as compact text (HTML converted when richer than the text part; `compacted`, `truncated`, `htmlBytes` report it), preheader, cue-first links and content images within size bounds (`linksOmitted`/`imagesOmitted` count the rest), structured data, attachments and checksum. A long compact body continues from each page's nextByteOffset as byteOffset (null at the end); `truncated` means evidence is missing from the compact text. Compare optional image rowText with the purchased item and variant before copying src. Image position alone cannot establish a match. Raw HTML is never returned by default; includeHtml returns one raw HTML page instead, for interactive sessions only (a Run's coordinator is refused). acceptedSourceOrders supplies owned accepted-order handles and source identities for Product attachment, separately from lifecycle Purchase links. Pass attachmentId for original PDF/image bytes (at most 3 MiB). Start research from this original and its links.",
+      description: `Read one retained Email: addressing, subject and date headers, body as compact text (HTML converted when richer than the text part; \`compacted\`, \`truncated\`, \`htmlBytes\` report it), preheader, cue-first links and content images within size bounds (\`linksOmitted\`/\`imagesOmitted\` count the rest), structured data, attachments and checksum. A long compact body continues from each page's nextByteOffset as byteOffset (null at the end); \`truncated\` means evidence is missing from the compact text. Compare optional image rowText with the purchased item and variant before copying src. Image position alone cannot establish a match. Raw HTML is never returned by default; includeHtml returns one raw HTML page instead, for interactive sessions only (a Run's coordinator is refused). acceptedSourceOrders supplies owned accepted-order handles and source identities for Product attachment, separately from lifecycle Purchase links. Pass attachmentId for original PDF/image bytes (at most ${MAIL_ATTACHMENT_MAX_BYTES / (1024 * 1024)} MiB). Start research from this original and its links.`,
       input: mailReadInput,
       output: mailReadOut,
     }),
@@ -322,11 +323,10 @@ export const purchaseImportContract = defineContract(
       invalidates: ["runOnly"],
     }),
     advanceMailBackfill: mutation({
-      description:
-        "Advance Gmail historical backfill by 1 to 5 pending vendor or charge searches without enabling continuous historical crawling.",
+      description: `Advance Gmail historical backfill by 1 to ${MAIL_BACKFILL_MAX_QUERIES} pending vendor or charge searches without enabling continuous historical crawling.`,
       openWorld: true,
       input: setMailImportInput.pick({ mailboxId: true, member: true }).extend({
-        maxQueries: z.int().min(1).max(5).default(1),
+        maxQueries: z.int().min(1).max(MAIL_BACKFILL_MAX_QUERIES).default(1),
       }),
       output: mailboxDiscoveryStartOutput.extend({
         selectedQueries: z.array(z.string()),

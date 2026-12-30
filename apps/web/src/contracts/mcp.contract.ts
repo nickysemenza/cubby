@@ -18,8 +18,13 @@ const entityPreviewShortcode = anyShortcodeSchema(
   nonEmptyTuple(shortcodeEntities),
 );
 
+export const ENTITY_PREVIEW_MAX_CARDS = 20;
+
 export const entityCardsInput = z.strictObject({
-  shortcodes: z.array(entityPreviewShortcode).min(1).max(20),
+  shortcodes: z
+    .array(entityPreviewShortcode)
+    .min(1)
+    .max(ENTITY_PREVIEW_MAX_CARDS),
 });
 
 const previewFactSchema = z.object({

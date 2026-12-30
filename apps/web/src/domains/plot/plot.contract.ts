@@ -1,4 +1,5 @@
 import {
+  PLOT_SPARKLINES_MAX_IDS,
   plotCatalogInputSchema,
   plotCatalogOutputSchema,
   plotOutingsInputSchema,
@@ -154,8 +155,7 @@ export const plotContract = defineContract(
       input: plotSparklinesInputSchema,
       output: plotSparklinesOutputSchema,
       native: { method: "plotSparklines" },
-      description:
-        "Read up to 100 aligned sparklines by record or purpose, with one shared time spine.",
+      description: `Read up to ${PLOT_SPARKLINES_MAX_IDS} aligned sparklines by record or purpose, with one shared time spine.`,
       cache: { tags: [...metricTags], profile: "live-status" },
     }),
   },

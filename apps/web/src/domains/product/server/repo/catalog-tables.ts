@@ -4,6 +4,7 @@
  * projections; writes hold the money lock (`groupWrite`) with no model call inside.
  */
 import {
+  CATALOG_HOME_MAX_COVERS,
   catalogCellsSchema,
   catalogGroupingTableSchema,
   catalogTableColumnSchema,
@@ -924,7 +925,7 @@ export async function readProductCatalogHome(
         WHERE ${notDeleted("p")} AND p."categoryId" IS NOT NULL
           AND ${productHasDisplayableImageSql(sql`p.id`)}
       )
-      SELECT "categoryId", "productId" FROM ranked WHERE rn <= 4 ORDER BY "categoryId", rn`),
+      SELECT "categoryId", "productId" FROM ranked WHERE rn <= ${CATALOG_HOME_MAX_COVERS} ORDER BY "categoryId", rn`),
   ]);
 
   const rows = z.array(homeCategoryRow).parse(catRes.rows);
@@ -972,7 +973,11 @@ export async function readProductCatalogHome(
     const coverUrls = [...(coversByCat.get(r.id) ?? [])];
     for (const c of children)
       for (const u of c.coverUrls)
-        if (coverUrls.length < 4 && !coverUrls.includes(u)) coverUrls.push(u);
+        if (
+          coverUrls.length < CATALOG_HOME_MAX_COVERS &&
+          !coverUrls.includes(u)
+        )
+          coverUrls.push(u);
     return {
       id: r.shortcode,
       name: r.name,

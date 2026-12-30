@@ -17,6 +17,7 @@ import {
   detailActivityOutputSchema,
 } from "@cubby/schemas/entity-detail-data";
 import {
+  ENTITY_GRAPH_MAX_ROOTS,
   entityGraphExploreInputSchema,
   entityGraphExploreOutputSchema,
   entityGraphPathsInputSchema,
@@ -87,8 +88,7 @@ export const entityGraphContract = defineContract(
     graph: query({
       native: true,
       exposure: "capability",
-      description:
-        "Declared relations of up to 25 records, one hop per relation: `roots` are `{entity, id}` shortcodes, `relationshipKeys` narrows to the relations the kind declares, and `cursor`/`pageSize` page each branch. A relation an entity declares needs no other tool.",
+      description: `Declared relations of up to ${ENTITY_GRAPH_MAX_ROOTS} records, one hop per relation: \`roots\` are \`{entity, id}\` shortcodes, \`relationshipKeys\` narrows to the relations the kind declares, and \`cursor\`/\`pageSize\` page each branch. A relation an entity declares needs no other tool.`,
       input: entityGraphInputSchema,
       output: entityGraphOutputSchema,
       cache: { tags: [["relatedData"], ...ENTITY_ROOT_TAGS] },

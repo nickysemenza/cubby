@@ -1,3 +1,4 @@
+import { DEFAULT_TRIAGE_MAX_COST_MICROS } from "@cubby/schemas/statement-decision";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -15,7 +16,6 @@ import {
   createBankTriageJudge,
   createTriageCallLimiter,
   DEFAULT_TRIAGE_CONCURRENCY,
-  DEFAULT_TRIAGE_MAX_COST_MICROS,
   isAutoApplyEligible,
   NON_SPENDING_AUTO_APPLY_CAP_MINOR,
   previewFinanceDrainAiCost,

@@ -7,6 +7,7 @@ import {
   type RunId,
 } from "@cubby/schemas/identifiers";
 import { parseEntityId } from "@cubby/schemas/identifiers";
+import { MAIL_BACKFILL_MAX_QUERIES } from "@cubby/schemas/mail-import-settings";
 import {
   mailboxDiscoveryInput,
   mergeMailboxQueries,
@@ -853,7 +854,10 @@ export async function advanceMailBackfill(
     maxQueries?: number;
   },
 ): Promise<MailboxDiscoveryStartOutput & { selectedQueries: string[] }> {
-  const limit = Math.max(1, Math.min(5, options.maxQueries ?? 1));
+  const limit = Math.max(
+    1,
+    Math.min(MAIL_BACKFILL_MAX_QUERIES, options.maxQueries ?? 1),
+  );
   const target = (await listGmailSyncTargets(db)).find(
     (row) =>
       row.ledgerPartyId === options.target.ledgerPartyId &&

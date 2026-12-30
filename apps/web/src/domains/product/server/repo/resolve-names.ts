@@ -1,5 +1,8 @@
 import { parseShortcodeFor } from "@cubby/schemas/identifiers";
-import { productResolveCandidateOut } from "@cubby/schemas/product";
+import {
+  PRODUCT_RESOLVE_MAX_LINES,
+  productResolveCandidateOut,
+} from "@cubby/schemas/product";
 import type {
   ProductResolveCandidateOut,
   ProductResolveLineInput,
@@ -29,8 +32,6 @@ export {
   findProductIdentityReviewCandidates,
   findProductNameCandidatesByName,
 } from "./identity-guard";
-
-const MAX_LINES = 200;
 
 const toCandidate = (
   item: RawProductPickerItem,
@@ -74,10 +75,10 @@ export const resolveProductNames = async (
   const lines = [...fromNames, ...(input.lines ?? [])];
   if (lines.length === 0) return [];
   // The two arrays are each capped in the schema; the sum is capped here.
-  if (lines.length > MAX_LINES)
+  if (lines.length > PRODUCT_RESOLVE_MAX_LINES)
     throw createAppError(
       "CONSTRAINT_VIOLATION",
-      `Resolve takes at most ${MAX_LINES} names and lines together (got ${lines.length}).`,
+      `Resolve takes at most ${PRODUCT_RESOLVE_MAX_LINES} names and lines together (got ${lines.length}).`,
     );
   // resolveNames answers every request in order (names here are non-blank).
   const requested = lines.map(({ name }) => ({ name }));

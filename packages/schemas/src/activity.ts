@@ -144,9 +144,13 @@ export const imageAnalysisHistoryOutput = z.object({
   nextCursor: z.string().nullable(),
   total: z.int().nonnegative(),
 });
+export const RETRY_IMAGE_PROCESSING_MAX_ADDITIONAL_IMAGES = 99;
 export const retryImageProcessingInput = z.object({
   id: imageShortcode,
-  additionalImages: z.array(imageShortcode).max(99).optional(),
+  additionalImages: z
+    .array(imageShortcode)
+    .max(RETRY_IMAGE_PROCESSING_MAX_ADDITIONAL_IMAGES)
+    .optional(),
   operationId: z.uuid().optional(),
 });
 export const retryImageProcessingOutput = z.object({

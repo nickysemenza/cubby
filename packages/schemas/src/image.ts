@@ -185,6 +185,9 @@ export type UpdateInputImages = z.infer<typeof updateInputImages>;
 // Max image upload size (~50MB) — server refuses presigned URLs for absurd sizes.
 export const MAX_IMAGE_UPLOAD_BYTES = 50 * 1024 * 1024;
 
+/** Maximum Markdown characters extracted from an uploaded PDF. */
+export const PDF_MARKDOWN_MAX_CHARS = 30_000;
+
 const initiateUploadFields = {
   filename: z.string(),
   size: z.int().positive().max(MAX_IMAGE_UPLOAD_BYTES),

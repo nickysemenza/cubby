@@ -1,5 +1,6 @@
 import { operationEffectSchema } from "@cubby/schemas/entity-integrity";
 import {
+  ENTITY_BULK_MUTATION_MAX_IDS,
   entityMutationItem,
   entityMutationAppliedFields,
 } from "@cubby/schemas/entity-mutation";
@@ -16,6 +17,7 @@ import {
   listGroupByDimensionsSchema,
   listNestingSchema,
   listResultMembership,
+  MAX_LIST_FILTER_IDS,
   MAX_PAGE_SIZE,
   MAX_SORTS,
 } from "@cubby/schemas/pagination";
@@ -125,7 +127,7 @@ const mcpListCommandCases = generatedMcpEntityActionEntities.list.map(
     const entityFilters: z.ZodObject = binding.filters;
     // One id or several, like every list filter.
     const ids = z
-      .union([binding.id, z.array(binding.id).min(1).max(500)])
+      .union([binding.id, z.array(binding.id).min(1).max(MAX_LIST_FILTER_IDS)])
       .transform((value) => (Array.isArray(value) ? value : [value]));
     const filters = entityFilters
       .extend({ ids: ids.optional() })
@@ -188,7 +190,7 @@ const mergeableEntitySchema = z.enum(generatedMergeEntityKernelEntities);
 const uniqueEntityIdsSchema = z
   .array(z.string().min(1))
   .min(1)
-  .max(500)
+  .max(ENTITY_BULK_MUTATION_MAX_IDS)
   .refine((ids) => new Set(ids).size === ids.length, {
     message: "entity IDs must be unique",
   });

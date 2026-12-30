@@ -15,6 +15,7 @@ import { selectImageDescriptionEvidence } from "@cubby/schemas/image-processing"
 import type { ProductImagePurpose } from "@cubby/schemas/image-summary";
 import { inventoryOwnershipMode } from "@cubby/schemas/inventory-ownership";
 import {
+  APPROVAL_GROUPS_PER_REQUEST,
   storedPhotoRunInput,
   type PhotoRunDefaults,
   photoGroupReview,
@@ -3056,7 +3057,6 @@ async function approveRow(
   }
 }
 
-const APPROVAL_GROUPS_PER_REQUEST = 8;
 const APPROVAL_REQUEST_BUDGET_MS = 8_000;
 const APPROVAL_RESPONSE_RESERVE_MS = 2_000;
 

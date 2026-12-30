@@ -124,6 +124,9 @@ export const productCatalogOutSchema = z.object({
 });
 export type ProductCatalogOut = z.infer<typeof productCatalogOutSchema>;
 
+/** Maximum cover photos returned per category on Catalog home. */
+export const CATALOG_HOME_MAX_COVERS = 4;
+
 const homeNodeBase = z.object({
   id: productCategoryShortcode,
   name: z.string(),
@@ -148,6 +151,12 @@ export const productCatalogHomeOutSchema = z.object({
   categories: z.array(catalogHomeCategorySchema),
 });
 export type ProductCatalogHomeOut = z.infer<typeof productCatalogHomeOutSchema>;
+
+/** Maximum catalog tables laid out for one ProductCategory. */
+export const CATALOG_LAYOUT_MAX_TABLES = 16;
+
+/** Maximum spec columns per catalog table. */
+export const CATALOG_LAYOUT_MAX_SPEC_COLUMNS = 6;
 
 export const layoutCatalogInputSchema = z.object({
   dryRun: z.boolean().default(true),
