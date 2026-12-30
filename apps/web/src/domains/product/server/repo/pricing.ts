@@ -460,9 +460,9 @@ export const loadMeasuredPrices = async (
   );
   if (ids.length === 0) return result;
 
-  const [paidRaw, savedRaw] = await Promise.all([
-    unwrapDb(db).execute(
-      sql`
+  // One at a time: a write transaction calls this on a single connection.
+  const paidRaw = await unwrapDb(db).execute(
+    sql`
       SELECT kpe."productId",
              kpe."productQuantityUnit" AS unit,
              sum(kpe."costMinor")::double precision AS "costMinor",
@@ -472,10 +472,10 @@ export const loadMeasuredPrices = async (
        WHERE kpe."productId" = ANY(${uuidArrayParam(ids)})
          AND ${sql.raw(PRICING_MEASURED_PREDICATES)}
        GROUP BY kpe."productId", kpe."productQuantityUnit"`,
-      "objects",
-    ),
-    unwrapDb(db).execute(
-      sql`
+    "objects",
+  );
+  const savedRaw = await unwrapDb(db).execute(
+    sql`
       SELECT best."productId", best.id, best.price, best."amountValue",
              best."amountUnit", best."estimated", best."seenOn", best.seller
         FROM (
@@ -499,9 +499,8 @@ export const loadMeasuredPrices = async (
            ORDER BY spr."productId", spr."amountUnit", ${sql.raw(SAVED_PRICE_ORDER)}
         ) best
        ORDER BY best."productId", best."estimated", best."seenOn" DESC, best."rowId"`,
-      "objects",
-    ),
-  ]);
+    "objects",
+  );
 
   const paidTotals = new Map<
     ProductId,
@@ -560,11 +559,11 @@ export const loadProductPriceFacts = async (
   products: ReadonlyArray<{ id: ProductId }>,
 ): Promise<ReadonlyMap<ProductId, z.output<typeof productPriceFacts>>> => {
   const ids = products.map((row) => row.id);
-  const [aggregates, saved, measured] = await Promise.all([
+  const [aggregates, saved] = await Promise.all([
     loadPricingAggregates(db, ids, {}),
     loadSavedPrices(db, ids),
-    loadMeasuredPrices(db, ids),
   ]);
+  const measured = await loadMeasuredPrices(db, ids);
   return new Map(
     products.map((row) => {
       const { derivedPrice, ...aggregate } = aggregates.get(row.id) ?? {

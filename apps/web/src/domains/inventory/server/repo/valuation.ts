@@ -292,14 +292,14 @@ export const loadInventoryValuationFacts = async (
   const directlyPriced = new Set(
     paidLines.filter(positivePaidLine).map((line) => line.productId),
   );
-  const [kitShares, savedPrices, measuredPrices] = await Promise.all([
+  const [kitShares, savedPrices] = await Promise.all([
     loadExactPaidPrices(
       db,
       ids.filter((id) => !directlyPriced.has(id)),
     ),
     loadSavedPrices(db, ids),
-    loadMeasuredPrices(db, ids),
   ]);
+  const measuredPrices = await loadMeasuredPrices(db, ids);
   const mappings = await getProductUnitMappingsByProductIds(db, ids);
   const gtins =
     usdaClient && !isTransaction(db) ? await loadPrimaryGtins(db, ids) : null;
