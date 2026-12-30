@@ -162,14 +162,13 @@ export async function ensureRun(
     trigger === "manual" ||
     trigger === "foreground";
   const snapshot = await actorSnapshot(database, actor.userId);
+  const resolvedLedgerPartyId = input.ledgerPartyId ?? snapshot.ledgerPartyId;
   const ownedLedgerPartyId =
-    trigger === "ephemeral"
-      ? null
-      : (input.ledgerPartyId ?? snapshot.ledgerPartyId);
+    trigger === "ephemeral" ? null : resolvedLedgerPartyId;
   if (input.parentRunId) {
     await assertRunParent(database, input.parentRunId, {
       actorUserId: actor.userId,
-      ledgerPartyId: ownedLedgerPartyId,
+      ledgerPartyId: resolvedLedgerPartyId,
     });
   }
   const existingProgress = asProgressObject(input.progress);
