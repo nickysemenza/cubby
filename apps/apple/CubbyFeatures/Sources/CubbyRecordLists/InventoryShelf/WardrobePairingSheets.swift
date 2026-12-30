@@ -11,10 +11,10 @@
                 Thumb(url: piece.imageURL, size: 44, symbol: .apparel)
                 VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                     Text(piece.title).font(.subheadline.weight(.semibold))
-                    let colors = [piece.color, piece.secondaryColor].compactMap { $0?.capitalized }
-                        .joined(separator: " · ")
-                    if !colors.isEmpty {
-                        Text(colors).font(.caption).foregroundStyle(.secondary)
+                    if let shade = piece.shade, shade.displayName != nil {
+                        ColorLabel(shade, size: .small)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }

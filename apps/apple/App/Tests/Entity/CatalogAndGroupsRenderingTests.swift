@@ -40,6 +40,9 @@ struct CatalogAndGroupsRenderingTests {
               "id": "t-0-fittings",
               "title": "Press Fittings",
               "showSizeColumn": false,
+              "showColorColumn": false,
+              "showFinishColumn": false,
+              "colorFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "fittingType", "label": "Fitting Type", "kind": "text", "align": "start" },
@@ -59,6 +62,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C01",
                   "name": "1/2\\" Press Copper Coupling - No Stop",
                   "brand": "Alder",
+                  "color": null,
+                  "finish": null,
                   "size": "1/2\\"",
                   "sizeSortValue": 0.5,
                   "lastPrice": 8.40,
@@ -79,6 +84,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C02",
                   "name": "3/4\\" Press Copper Coupling - No Stop",
                   "brand": "Alder",
+                  "color": null,
+                  "finish": null,
                   "size": "3/4\\"",
                   "sizeSortValue": 0.75,
                   "lastPrice": 10.60,
@@ -99,6 +106,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C03",
                   "name": "1/2\\" Press Copper End Cap",
                   "brand": "Alder",
+                  "color": null,
+                  "finish": null,
                   "size": "1/2\\"",
                   "sizeSortValue": 0.5,
                   "lastPrice": 7.20,
@@ -119,6 +128,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C04",
                   "name": "3/4\\" Press Copper End Cap",
                   "brand": "Alder",
+                  "color": null,
+                  "finish": null,
                   "size": "3/4\\"",
                   "sizeSortValue": 0.75,
                   "lastPrice": 11.40,
@@ -139,6 +150,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C05",
                   "name": "1/2\\" FTG x Press Copper 45-Degree Street Elbow",
                   "brand": "Cedar",
+                  "color": null,
+                  "finish": null,
                   "size": "1/2\\"",
                   "sizeSortValue": 0.5,
                   "lastPrice": 2.45,
@@ -159,6 +172,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2C06",
                   "name": "3/4\\" Press Brass 90-Degree Elbow",
                   "brand": "Cedar",
+                  "color": null,
+                  "finish": null,
                   "size": "3/4\\"",
                   "sizeSortValue": 0.75,
                   "lastPrice": 5.80,
@@ -176,6 +191,79 @@ struct CatalogAndGroupsRenderingTests {
                   "group": null
                 }
               ]
+            }
+            """
+        return try JSONDecoder.cubby().decode(
+            ProductCatalogOutTablesItem.self, from: Data(json.utf8))
+    }
+
+    /// Synthetic filament rolls covering every way a catalog row states its color and finish.
+    private static func syntheticColorTable() throws -> ProductCatalogOutTablesItem {
+        func row(
+            _ id: Int, _ name: String, color: String, finish: String?, material: String
+        ) -> String {
+            """
+            {
+              "id": "PRD-2K0\(id)", "name": "\(name)", "brand": "Bramble",
+              "color": \(color), "finish": \(finish.map { "\"\($0)\"" } ?? "null"),
+              "size": null, "sizeSortValue": null, "lastPrice": \(14 + id), "lastPriceDate": "2026-04-10",
+              "onHandUnits": \(id % 3), "photoUrl": null,
+              "specs": {
+                "material": { "text": "\(material)", "sortValue": null, "filterOption": "\(material)" }
+              },
+              "group": null
+            }
+            """
+        }
+        func color(_ name: String, _ pattern: String, _ families: [String], _ hexes: [String]) -> String {
+            let list = { (values: [String]) in values.map { "\"\($0)\"" }.joined(separator: ", ") }
+            return """
+                { "name": "\(name)", "families": [\(list(families))], "pattern": "\(pattern)",
+                  "hexes": [\(list(hexes))], "from": \(hexes.isEmpty ? "null" : "\"brand\"") }
+                """
+        }
+        let rows = [
+            row(
+                1, "PLA Matte, Ash Gray", color: color("Ash Gray", "solid", ["Gray"], ["#9B9EA0"]),
+                finish: "Matte", material: "PLA"),
+            row(
+                2, "PLA Matte, Marine Blue", color: color("Marine Blue", "solid", ["Blue"], ["#0078BF"]),
+                finish: "Matte", material: "PLA"),
+            row(
+                3, "PLA-CF, Black", color: color("Black", "solid", ["Black"], ["#242428"]),
+                finish: nil, material: "PLA-CF"),
+            row(
+                4, "Two-color PLA, Black / Gold",
+                color: color("Black / Gold", "split", ["Black", "Gold"], ["#242428", "#B69542"]),
+                finish: "Metallic", material: "PLA"),
+            row(
+                5, "PETG, White", color: color("White", "solid", ["White"], ["#F5F5F3"]),
+                finish: nil, material: "PETG"),
+            row(
+                6, "PLA, Red / White / Blue",
+                color: color("Red / White / Blue", "many", ["Red", "White", "Blue"], []),
+                finish: nil, material: "PLA"),
+            row(
+                7, "PLA, Moonrise", color: color("Moonrise", "unknown", [], []),
+                finish: nil, material: "PLA"),
+            row(8, "PETG Sampler", color: "null", finish: nil, material: "PETG"),
+        ].joined(separator: ",")
+        let json = """
+            {
+              "id": "t-1-filament", "title": "Filament", "showSizeColumn": false,
+              "showColorColumn": true, "showFinishColumn": true,
+              "colorFilter": [
+                { "family": "Black", "hex": "#242428" }, { "family": "Gray", "hex": "#808087" },
+                { "family": "White", "hex": "#F5F5F3" }, { "family": "Red", "hex": "#B9323B" },
+                { "family": "Blue", "hex": "#4779AB" }, { "family": "Gold", "hex": "#B69542" }
+              ],
+              "specColumns": [
+                { "key": "material", "label": "Material", "kind": "text", "align": "start" }
+              ],
+              "filterColumns": [
+                { "key": "material", "label": "Material", "options": ["PLA", "PETG"] }
+              ],
+              "rows": [\(rows)]
             }
             """
         return try JSONDecoder.cubby().decode(
@@ -401,6 +489,8 @@ struct CatalogAndGroupsRenderingTests {
                   "id": "PRD-2L\(String(format: "%02d", index))",
                   "name": "\(size) Press \(material) Fitting #\(index + 1)",
                   "brand": "Alder",
+                  "color": null,
+                  "finish": null,
                   "size": "\(size)",
                   "sizeSortValue": \(index % 2 == 0 ? 0.5 : 0.75),
                   "lastPrice": \(Double(index % 20) + 1.5),
@@ -420,6 +510,9 @@ struct CatalogAndGroupsRenderingTests {
               "id": "t-large",
               "title": "Large Synthetic Table",
               "showSizeColumn": false,
+              "showColorColumn": false,
+              "showFinishColumn": false,
+              "colorFilter": [],
               "specColumns": [
                 { "key": "size", "label": "Size", "kind": "length", "align": "end" },
                 { "key": "material", "label": "Material", "kind": "text", "align": "start" }
@@ -440,6 +533,30 @@ struct CatalogAndGroupsRenderingTests {
         )
         #expect(largeProcessed.totalRowCount == 150)
         #expect(largeProcessed.matchingRowCount == 50)
+    }
+
+    @Test func rendersCatalogColorsOnPhoneAndMac() throws {
+        let table = try Self.syntheticColorTable()
+
+        for scheme in [ColorScheme.light, .dark] {
+            let suffix = scheme == .dark ? "dark" : "light"
+            for (layout, width, name) in [
+                (CatalogTablesView.LayoutMode.stacked, CGFloat(390), "iphone"), (.table, 1040, "mac"),
+            ] {
+                try Self.render(name: "catalog-colors-\(name)-\(suffix)", width: width, scheme: scheme) {
+                    CatalogTablesView(tables: [table], forceLayout: layout) { _ in }
+                }
+                try Self.render(
+                    name: "catalog-colors-grouped-\(name)-\(suffix)", width: width, scheme: scheme
+                ) {
+                    CatalogTablesView(
+                        tables: [table],
+                        initialFilters: [table.id: .init(colorFamilies: [.black, .blue])],
+                        initiallyGroupedByColor: true, forceLayout: layout
+                    ) { _ in }
+                }
+            }
+        }
     }
 
     @Test func rendersCatalogHomeAndProductsSwitch() throws {

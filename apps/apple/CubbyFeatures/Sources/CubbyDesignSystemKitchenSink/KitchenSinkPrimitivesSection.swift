@@ -3,7 +3,7 @@ import CubbyKitCore
 import SwiftUI
 
 /// Layer 2 — Primitives specimens (`CubbyButton`, `StatusPill`, `ActionChip`, `ChipCluster`,
-/// `ChoiceStrip`, `NativeCountBadge`, `ProductFamilyIndicator`, `cubbyField`).
+/// `ChoiceStrip`, `NativeCountBadge`, `ProductFamilyIndicator`, `ColorSwatch`, `cubbyField`).
 enum KitchenSinkPrimitivesSection {
     static let entries: [DesignSystemCatalogEntry] = [
         .rendered(
@@ -74,6 +74,14 @@ enum KitchenSinkPrimitivesSection {
             files: ["Primitives/ProductFamilyIndicator.swift"],
             summary: "A folded product family's count capsule and chevron; the parent owns the tap."
         ) { ProductFamilyIndicatorSpecimen(config: $0) },
+        .rendered(
+            "colorSwatch",
+            layer: .primitives,
+            title: "ColorSwatch & ColorLabel",
+            files: ["Primitives/ColorSwatch.swift"],
+            summary:
+                "A product color's shade beside its own name: solid, split in two, dashed when unknown, and text only for three or more colors."
+        ) { ColorSwatchSpecimen(config: $0) },
         .nonVisual(
             "cubbyIcon",
             layer: .primitives,
@@ -387,6 +395,67 @@ private struct ProductFamilyIndicatorSpecimen: View {
         WellInset {
             ProductFamilyIndicator(label: config.worstCase ? "128 versions" : "3 sizes", expanded: false)
             ProductFamilyIndicator(label: config.worstCase ? "128 versions" : "3 sizes", expanded: true)
+        }
+    }
+}
+
+private struct ColorSwatchSpecimen: View {
+    let config: KitchenSinkConfig
+
+    private struct Sample: Decodable, Identifiable {
+        let id: String
+        let color: ProductColorFact
+    }
+
+    /// Facts only arrive decoded, so the samples are written as the server sends them.
+    private static let samples: [Sample] = {
+        func sample(_ id: String, _ pattern: String, _ families: String, _ hexes: String, from: String)
+            -> String
+        {
+            """
+            { "id": "\(id)", "color": { "name": "\(id)", "families": [\(families)],
+              "pattern": "\(pattern)", "hexes": [\(hexes)], "from": \(from) } }
+            """
+        }
+        let json = [
+            sample("Marine Blue", "solid", #""Blue""#, ##""#0078BF""##, from: #""brand""#),
+            sample("Chalk", "solid", #""White""#, ##""#F5F5F3""##, from: #""family""#),
+            sample("True Black", "solid", #""Black""#, ##""#1A1A1D""##, from: #""brand""#),
+            sample(
+                "Black / Gold", "split", #""Black", "Gold""#, ##""#242428", "#B69542""##,
+                from: #""word""#),
+            sample("Driftwood", "unknown", "", "", from: "null"),
+            sample("Red / White / Blue", "many", #""Red", "White", "Blue""#, "", from: "null"),
+            sample(
+                "Heathered Dusty Rose With Undyed Cream Stripes", "split", #""Pink", "Cream""#,
+                ##""#CF7596", "#F4E7CE""##, from: #""product""#),
+        ]
+        let data = Data("[\(json.joined(separator: ","))]".utf8)
+        return (try? JSONDecoder.cubby().decode([Sample].self, from: data)) ?? []
+    }()
+
+    private var samples: ArraySlice<Sample> {
+        config.worstCase ? Self.samples[...] : Self.samples.dropLast()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.md) {
+            ForEach(samples) { sample in
+                HStack(spacing: CubbyTokens.Space.lg) {
+                    ColorLabel(sample.color)
+                        .font(.subheadline)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    ColorLabel(sample.color, size: .small)
+                        .font(.caption)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            HStack(spacing: CubbyTokens.Space.sm) {
+                ForEach(samples) { ColorSwatch($0.color, size: .large) }
+            }
+            Text("Tile · dot · large")
+                .font(.caption2)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
         }
     }
 }

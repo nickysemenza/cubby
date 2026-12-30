@@ -184,8 +184,6 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             var title: String
             var type: String?
             var maker: EntityPick?
-            var primary: String?
-            var secondary: String?
             var size: String
             var notes: String
             var tags: InventoryShelfMarkerSelection
@@ -199,8 +197,6 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                 title = item.title
                 type = item.type?.rawValue
                 maker = item.maker.map { EntityPick(id: $0.id, title: $0.name) }
-                primary = item.colorFamily?.rawValue
-                secondary = item.secondaryColorFamily?.rawValue
                 size = item.size ?? ""
                 notes = item.care.notes ?? ""
                 tags = InventoryShelfMarkerSelection(groups: item.care.groups, stock: item.quantity)
@@ -252,16 +248,13 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
             return switch section {
             case .identity: draft.title != request.item.title || draft.type != request.item.type?.rawValue
             case .maker: draft.maker?.id != request.item.maker?.id
-            case .color:
-                draft.primary != request.item.colorFamily?.rawValue
-                    || draft.secondary != request.item.secondaryColorFamily?.rawValue
             case .size: draft.size != (request.item.size ?? "")
             case .notes: draft.notes != (request.item.care.notes ?? "")
             case .tags: draft.tags != tags(of: current) || !customTag.isEmpty
             case .reminder:
                 draft.hasReminder != (linkedReminder != nil)
                     || (draft.hasReminder && canSetReminderDate && reminderDay != linkedReminder?.dueDate)
-            case .discard: false
+            case .color, .discard: false
             }
         }
         private var reminderDay: PlainDate {
@@ -269,6 +262,19 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
         }
 
         var body: some View {
+            if section == .color {
+                ProductColorEditorSheet(
+                    productID: request.item.productId,
+                    productNote: hasSharedImpact ? impactText : nil
+                ) {
+                    writes.colorSaved(for: request.item.id, app: appModel)
+                }
+            } else {
+                stockEditor
+            }
+        }
+
+        private var stockEditor: some View {
             NavigationStack {
                 Form {
                     if let failure { failureSection(failure) }
@@ -369,26 +375,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                     }
                 }
             case .color:
-                Section {
-                    let colors =
-                        choices?.colors.map(\.rawValue) ?? InventoryShelfColorFamily.allCases.map(\.rawValue)
-                    Picker("Main color", selection: $draft.primary) {
-                        options(colors, selected: draft.primary, emptyLabel: "Unknown")
-                    }
-                    .onChange(of: draft.primary) { _, color in
-                        if color == nil || color == draft.secondary { draft.secondary = nil }
-                    }
-                    if draft.primary != nil {
-                        Picker("Secondary color", selection: $draft.secondary) {
-                            options(
-                                colors.filter { $0 != draft.primary }, selected: draft.secondary,
-                                emptyLabel: "None")
-                        }
-                    }
-                    if let original = request.item.colorway {
-                        LabeledContent("Original colorway", value: original)
-                    }
-                }
+                EmptyView()
             case .size:
                 Section {
                     TextField("Size on the garment", text: $draft.size)
@@ -634,8 +621,7 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                 case .maker:
                     LabeledContent("Maker", value: current.maker?.name ?? "Unknown")
                 case .color:
-                    LabeledContent("Main color", value: current.colorFamily?.rawValue ?? "Unknown")
-                    LabeledContent("Secondary color", value: current.secondaryColorFamily?.rawValue ?? "None")
+                    EmptyView()
                 case .size:
                     LabeledContent("Size", value: current.size ?? "Unknown")
                 case .notes:
@@ -726,22 +712,6 @@ nonisolated struct InventoryShelfEditorRequest: Identifiable {
                     draft.maker?.id != current.maker?.id || draft.separate
                 {
                     correction.makerId = .value(draft.maker?.id)
-                    modified = true
-                }
-            case .color:
-                if draft.primary != original.colorFamily?.rawValue,
-                    draft.primary != current.colorFamily?.rawValue || draft.separate
-                {
-                    correction.colorFamily = .value(
-                        draft.primary.map(InventoryShelfColorFamily.init(rawValue:)))
-                    if draft.primary == nil { correction.secondaryColorFamily = .value(nil) }
-                    modified = true
-                }
-                if draft.secondary != original.secondaryColorFamily?.rawValue,
-                    draft.secondary != current.secondaryColorFamily?.rawValue || draft.separate
-                {
-                    correction.secondaryColorFamily = .value(
-                        draft.secondary.map(InventoryShelfColorFamily.init(rawValue:)))
                     modified = true
                 }
             case .size:

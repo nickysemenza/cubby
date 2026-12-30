@@ -14,7 +14,7 @@ struct InventoryReminderRefreshTests {
                   "id": "INV-SAMPLE", "canEdit": true, "isPieceStock": true, "isApparel": false,
                   "productId": "PRD-SAMPLE", "version": "sample", "title": "Sample stock",
                   "category": null, "type": null, "maker": null, "size": null, "colorway": null,
-                  "colorFamily": null, "secondaryColorFamily": null, "colorSwatchHex": null, "cover": null,
+                  "colorFamily": null, "secondaryColorFamily": null, "color": { "name": null, "families": [], "pattern": "unknown", "hexes": [], "from": null }, "cover": null,
                   "location": { "id": "LOC-SAMPLE", "name": "Example shelf" }, "owner": null,
                   "sharedImpact": { "otherOwners": [], "otherOwnerQuantity": 0 },
                   "quantity": 1, "unit": "each", "tagPresets": [], "hiddenTagPresets": [],

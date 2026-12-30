@@ -677,6 +677,11 @@ struct FieldsSectionView: View {
                     ProductOwnerButton(productID: ProductCode(row.id))
                         .padding(.top, CubbyTokens.Space.xs)
                 }
+                if exactKeys && descriptor.key == .product
+                    && field.key == ProductColorSlot.hostField(in: row.raw)
+                {
+                    ProductColorSlot(productID: ProductCode(row.id))
+                }
             }
             .frame(
                 minHeight: exactKeys
@@ -799,7 +804,7 @@ struct FieldsSectionView: View {
 
     private var candidateFields: [FieldDescriptor] {
         if exactKeys {
-            return keys.compactMap { descriptor.field($0) }
+            return keys.filter { !isShownByColorSlot($0) }.compactMap { descriptor.field($0) }
         }
         // The hero, header and summary have their own slots.
         let placed =
@@ -810,6 +815,11 @@ struct FieldsSectionView: View {
             guard key != descriptor.titleField, key != "id", !placed.contains(key) else { return nil }
             return descriptor.field(key)
         }
+    }
+
+    private func isShownByColorSlot(_ key: String) -> Bool {
+        descriptor.key == .product && ProductColorSlot.overrideFields.contains(key)
+            && key != ProductColorSlot.hostField(in: row.raw) && missingFieldChecks[key] == nil
     }
 
     var visibleFields: [FieldDescriptor] {

@@ -43,6 +43,7 @@ package struct CatalogTablesView: View {
     package let initialExpandedRowIDs: Set<String>
     package let initialFilters: [String: CatalogFilterState]
     package let initialSort: [String: CatalogSortState]
+    package let initiallyGroupedByColor: Bool
     package let forceLayout: LayoutMode?
     /// Overview cap on total rows drawn across tables; nil draws every row.
     package let rowLimit: Int?
@@ -63,6 +64,7 @@ package struct CatalogTablesView: View {
         initialExpandedRowIDs: Set<String> = [],
         initialFilters: [String: CatalogFilterState] = [:],
         initialSort: [String: CatalogSortState] = [:],
+        initiallyGroupedByColor: Bool = false,
         forceLayout: LayoutMode? = nil,
         rowLimit: Int? = nil,
         onOpenAll: (() -> Void)? = nil,
@@ -72,6 +74,7 @@ package struct CatalogTablesView: View {
         self.initialExpandedRowIDs = initialExpandedRowIDs
         self.initialFilters = initialFilters
         self.initialSort = initialSort
+        self.initiallyGroupedByColor = initiallyGroupedByColor
         self.forceLayout = forceLayout
         self.rowLimit = rowLimit
         self.onOpenAll = onOpenAll
@@ -126,6 +129,7 @@ package struct CatalogTablesView: View {
                         initialExpandedRowIDs: initialExpandedRowIDs,
                         initialFilter: initialFilters[table.id] ?? CatalogFilterState(),
                         initialSort: initialSort[table.id],
+                        initiallyGroupedByColor: initiallyGroupedByColor,
                         onOpenProduct: onOpenProduct
                     )
                 }
@@ -160,6 +164,7 @@ private struct CatalogTableSectionView: View {
 
     @State private var filters: CatalogFilterState
     @State private var sort: CatalogSortState?
+    @State private var groupsByColor: Bool
     @State private var expandedRowIDs: Set<String>
 
     init(
@@ -172,6 +177,7 @@ private struct CatalogTableSectionView: View {
         initialExpandedRowIDs: Set<String>,
         initialFilter: CatalogFilterState,
         initialSort: CatalogSortState?,
+        initiallyGroupedByColor: Bool,
         onOpenProduct: @escaping (ProductCode) -> Void
     ) {
         self.table = table
@@ -183,6 +189,7 @@ private struct CatalogTableSectionView: View {
         self.onOpenProduct = onOpenProduct
         _filters = State(initialValue: initialFilter)  // state-init-ok: section initial filter
         _sort = State(initialValue: initialSort)  // state-init-ok: section initial sort
+        _groupsByColor = State(initialValue: initiallyGroupedByColor)  // state-init-ok: initial grouping
         _expandedRowIDs = State(initialValue: initialExpandedRowIDs)  // state-init-ok: initial expand
     }
 
@@ -213,12 +220,14 @@ private struct CatalogTableSectionView: View {
     }
 
     var body: some View {
-        let processed = CatalogTableModel.filterAndSort(table: table, filters: filters, sort: sort)
+        let processed = CatalogTableModel.filterAndSort(
+            table: table, filters: filters, sort: sort,
+            groupByColor: table.showColorColumn && groupsByColor)
         let shownEntries = cappedEntries(processed.entries)
         VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
             sectionHeader(processed: processed)
 
-            if !table.filterColumns.isEmpty {
+            if !table.filterColumns.isEmpty || table.showColorColumn {
                 filterBar(processed: processed)
             }
 
@@ -329,6 +338,12 @@ private struct CatalogTableSectionView: View {
             Divider()
             sortOption("Name", key: .name)
             sortOption("Brand", key: .brand)
+            if table.showColorColumn {
+                sortOption("Color", key: .color)
+            }
+            if table.showFinishColumn {
+                sortOption("Finish", key: .finish)
+            }
             if table.showSizeColumn {
                 sortOption("Size", key: .size)
             }
@@ -371,6 +386,8 @@ private struct CatalogTableSectionView: View {
         switch key {
         case .name: "Name"
         case .brand: "Brand"
+        case .color: "Color"
+        case .finish: "Finish"
         case .size: "Size"
         case .lastPrice: "Last price"
         case .spec(let specKey):
@@ -414,12 +431,12 @@ private struct CatalogTableSectionView: View {
                     ) {
                         filters.clear()
                     }
+                    if table.showColorColumn {
+                        stackedFilterLabel("Color")
+                        colorFilterChips
+                    }
                     ForEach(table.filterColumns, id: \.key) { column in
-                        Text(column.label)
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .padding(.leading, CubbyTokens.Space.xs)
-                            .accessibilityHidden(true)
+                        stackedFilterLabel(column.label)
                         ForEach(column.options, id: \.self) { option in
                             let isOn = filters.isSelected(option, in: column.key)
                             filterChipButton(
@@ -437,22 +454,19 @@ private struct CatalogTableSectionView: View {
             .scrollIndicators(.hidden)
         } else {
             VStack(alignment: .leading, spacing: CubbyTokens.Space.sm) {
+                if table.showColorColumn {
+                    filterRow("Color") { colorFilterChips }
+                }
                 ForEach(table.filterColumns, id: \.key) { column in
-                    HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
-                        Text(column.label)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(CubbyTokens.graphiteSecondary)
-                            .frame(minWidth: 72, alignment: .leading)
-                        WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
-                            ForEach(column.options, id: \.self) { option in
-                                let isOn = filters.isSelected(option, in: column.key)
-                                filterChipButton(
-                                    label: option,
-                                    selected: isOn,
-                                    accessibilityLabel: "\(column.label): \(option)"
-                                ) {
-                                    filters.toggle(columnKey: column.key, value: option)
-                                }
+                    filterRow(column.label) {
+                        ForEach(column.options, id: \.self) { option in
+                            let isOn = filters.isSelected(option, in: column.key)
+                            filterChipButton(
+                                label: option,
+                                selected: isOn,
+                                accessibilityLabel: "\(column.label): \(option)"
+                            ) {
+                                filters.toggle(columnKey: column.key, value: option)
                             }
                         }
                     }
@@ -476,14 +490,58 @@ private struct CatalogTableSectionView: View {
         }
     }
 
+    private func stackedFilterLabel(_ label: String) -> some View {
+        Text(label)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(CubbyTokens.graphiteSecondary)
+            .padding(.leading, CubbyTokens.Space.xs)
+            .accessibilityHidden(true)
+    }
+
+    private func filterRow(
+        _ label: String, @ViewBuilder chips: () -> some View
+    ) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: CubbyTokens.Space.sm) {
+            Text(label)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                .frame(minWidth: 72, alignment: .leading)
+            WrappingFactsLayout(spacing: CubbyTokens.Space.xs) { chips() }
+        }
+    }
+
+    @ViewBuilder
+    private var colorFilterChips: some View {
+        ForEach(table.colorFilter, id: \.family) { choice in
+            filterChipButton(
+                label: choice.family.rawValue,
+                swatch: choice.hex,
+                selected: filters.colorFamilies.contains(choice.family),
+                accessibilityLabel: "Color: \(choice.family.rawValue)"
+            ) {
+                filters.toggle(colorFamily: choice.family)
+            }
+        }
+        filterChipButton(
+            label: "Group by color", selected: groupsByColor, accessibilityLabel: "Group by color"
+        ) {
+            groupsByColor.toggle()
+        }
+        .accessibilityIdentifier("catalog.groupByColor.\(table.id)")
+    }
+
     private func filterChipButton(
         label: String,
+        swatch: ProductSwatchHex? = nil,
         selected: Bool,
         accessibilityLabel: String,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            Text(label)
+            HStack(spacing: CubbyTokens.Space.xs) {
+                if let swatch { ColorSwatch(hexes: [swatch], size: .small) }
+                Text(label)
+            }
                 .font(.caption.weight(selected ? .semibold : .medium))
                 .foregroundStyle(selected ? CubbyTokens.onAccent : CubbyTokens.foreground)
                 .padding(.horizontal, CubbyTokens.Space.md)
@@ -612,7 +670,7 @@ private struct CatalogTableSectionView: View {
         let promoted = CatalogTableModel.promotedSpecColumns(
             for: table, row: row, filters: filters, sort: sort, limit: 3)
         let hasExpandableDetails =
-            !table.specColumns.isEmpty || table.showSizeColumn
+            !table.specColumns.isEmpty || table.showSizeColumn || row.color != nil || row.finish != nil
             || row.lastPrice != nil || row.onHandUnits != nil
 
         return VStack(alignment: .leading, spacing: 0) {
@@ -725,8 +783,18 @@ private struct CatalogTableSectionView: View {
         let sizePill: String? =
             table.showSizeColumn ? row.size?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
         let hasSize = !(sizePill?.isEmpty ?? true)
-        if hasSize || !promoted.isEmpty {
+        let color = table.showColorColumn ? row.color : nil
+        let finish = table.showFinishColumn ? finishText(row) : nil
+        if hasSize || color?.displayName != nil || finish != nil || !promoted.isEmpty {
             WrappingFactsLayout(spacing: CubbyTokens.Space.xs) {
+                if let color, let name = color.displayName {
+                    specPill(
+                        text: name, color: color,
+                        emphasized: !filters.colorFamilies.isEmpty || sort?.key == .color)
+                }
+                if let finish {
+                    specPill(text: finish, emphasized: sort?.key == .finish)
+                }
                 if let sizePill, !sizePill.isEmpty {
                     specPill(text: sizePill, emphasized: true)
                 }
@@ -747,8 +815,18 @@ private struct CatalogTableSectionView: View {
         }
     }
 
-    private func specPill(text: String, emphasized: Bool) -> some View {
-        Text(text)
+    private func finishText(_ row: ProductCatalogOutTablesItemRowsItem) -> String? {
+        let finish = row.finish?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return finish.isEmpty ? nil : finish
+    }
+
+    private func specPill(
+        text: String, color: ProductColorFact? = nil, emphasized: Bool
+    ) -> some View {
+        HStack(spacing: CubbyTokens.Space.xs) {
+            if let color { ColorSwatch(color, size: .small) }
+            Text(text)
+        }
             .font(.caption2.weight(.medium))
             .foregroundStyle(emphasized ? CubbyTokens.interaction : CubbyTokens.foregroundSecondary)
             .padding(.horizontal, CubbyTokens.Space.sm)
@@ -806,6 +884,12 @@ private struct CatalogTableSectionView: View {
 
     private func detailSpecCells(for row: ProductCatalogOutTablesItemRowsItem) -> [SpecDetailItem] {
         var items: [SpecDetailItem] = []
+        if table.showColorColumn, let color = row.color?.displayName {
+            items.append(SpecDetailItem(id: "color", label: "Color", value: color))
+        }
+        if table.showFinishColumn, let finish = finishText(row) {
+            items.append(SpecDetailItem(id: "finish", label: "Finish", value: finish))
+        }
         if table.showSizeColumn,
             let size = row.size?.trimmingCharacters(in: .whitespacesAndNewlines),
             !size.isEmpty
@@ -885,6 +969,12 @@ private struct CatalogTableSectionView: View {
             Color.clear.frame(width: thumbWidth, height: 1)
             sortableHeaderCell("Name", key: .name, width: scaledColumnWidth(240), alignment: .leading)
             sortableHeaderCell("Brand", key: .brand, width: scaledColumnWidth(120), alignment: .leading)
+            if table.showColorColumn {
+                sortableHeaderCell("Color", key: .color, width: scaledColumnWidth(152), alignment: .leading)
+            }
+            if table.showFinishColumn {
+                sortableHeaderCell("Finish", key: .finish, width: scaledColumnWidth(96), alignment: .leading)
+            }
             if table.showSizeColumn {
                 sortableHeaderCell("Size", key: .size, width: scaledColumnWidth(96), alignment: .leading)
             }
@@ -939,6 +1029,20 @@ private struct CatalogTableSectionView: View {
         )
     }
 
+    @ViewBuilder
+    private func colorCell(_ color: ProductColorFact?) -> some View {
+        if let color, let name = color.displayName {
+            ColorLabel(color)
+                .font(.subheadline)
+                .foregroundStyle(CubbyTokens.foreground)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .multilineTextAlignment(.leading)
+                .accessibilityLabel("Color: \(name)")
+        } else {
+            Text("").accessibilityLabel("Color: not known")
+        }
+    }
+
     private func tableDataRow(
         row: ProductCatalogOutTablesItemRowsItem,
         inGroup: Bool,
@@ -965,6 +1069,19 @@ private struct CatalogTableSectionView: View {
                     .foregroundStyle(CubbyTokens.foregroundSecondary)
                     .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
                     .frame(width: scaledColumnWidth(120), alignment: .leading)
+                if table.showColorColumn {
+                    colorCell(row.color)
+                        .frame(width: scaledColumnWidth(152), alignment: .leading)
+                }
+                if table.showFinishColumn {
+                    let finish = finishText(row)
+                    Text(finish ?? "")
+                        .font(.subheadline)
+                        .foregroundStyle(CubbyTokens.foreground)
+                        .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                        .frame(width: scaledColumnWidth(96), alignment: .leading)
+                        .accessibilityLabel("Finish: \(finish ?? "not known")")
+                }
                 if table.showSizeColumn {
                     Text(row.size?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
                         .font(.subheadline.monospacedDigit())

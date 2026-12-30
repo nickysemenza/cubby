@@ -1,0 +1,290 @@
+import CubbyAppCore
+import CubbyDesignSystem
+import CubbyKit
+import SwiftUI
+
+/// Corrects a product's color from the Closet or its record. The brand's color is the default, so
+/// one correction reaches every product in it; the other choice sets this product apart.
+package struct ProductColorEditorSheet: View {
+    private let productID: ProductCode
+    private let productNote: String?
+    private let onSaved: @MainActor () -> Void
+
+    @Environment(AppModel.self) private var appModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: ProductColorDraft?
+    @State private var loadFailure: ErrorDiagnostic?
+    @State private var saveFailure: ErrorDiagnostic?
+    @State private var isLoading = false
+    @State private var isSaving = false
+    @State private var dismissal = DraftDismissalState()
+
+    /// - Parameters:
+    ///   - initial: Color facts the caller already read; the sheet loads them when nil.
+    ///   - productNote: Who else a change to only this product reaches.
+    package init(
+        productID: ProductCode,
+        initial: ProductColorOut? = nil,
+        productNote: String? = nil,
+        onSaved: @escaping @MainActor () -> Void
+    ) {
+        self.productID = productID
+        self.productNote = productNote
+        self.onSaved = onSaved
+        _draft = State(initialValue: initial.map(ProductColorDraft.init))  // state-init-ok: sheet draft
+    }
+
+    private var isDirty: Bool { draft?.isDirty == true }
+
+    package var body: some View {
+        NavigationStack {
+            Group {
+                if let draft {
+                    ProductColorForm(
+                        draft: Binding(get: { self.draft ?? draft }, set: { self.draft = $0 }),
+                        productNote: productNote, failure: saveFailure,
+                        clearOwn: { Task { await clearOwn() } }
+                    )
+                    .disabled(isSaving)
+                } else if let loadFailure {
+                    LoadFailureView(title: "Could not load color", diagnostic: loadFailure) {
+                        await load()
+                    }
+                } else {
+                    LoadingIndicator(label: "Loading color")
+                }
+            }
+            .navigationTitle("Color")
+            #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        dismissal.request(isDirty: isDirty, isSaving: isSaving, dismiss: dismiss)
+                    }
+                    .disabled(isSaving)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isSaving {
+                        LoadingIndicator.spinner(label: "Saving color")
+                    } else {
+                        Button("Save") { Task { await save() } }
+                            .disabled(draft?.change == nil)
+                            .accessibilityIdentifier("productColor.save")
+                    }
+                }
+            }
+            .draftDismissal(
+                $dismissal, isDirty: isDirty, isSaving: isSaving, confirmInteractiveDismissal: true
+            ) { dismiss() }
+        }
+        .nativeSheet(.editor)
+        .task { if draft == nil { await load() } }
+        .accessibilityIdentifier("productColor.editor")
+    }
+
+    private func load() async {
+        guard !isLoading else { return }
+        isLoading = true
+        defer { isLoading = false }
+        do {
+            draft = ProductColorDraft(try await appModel.client.productColor(of: productID))
+            loadFailure = nil
+        } catch {
+            loadFailure = appModel.handleInlineError(error, context: "Load product color")
+        }
+    }
+
+    private func save() async {
+        guard let change = draft?.change else { return }
+        await write { client in
+            switch change {
+            case .shared(let input): try await client.setColor(input)
+            case .product(let input): try await client.setProductColor(input)
+            }
+        }
+    }
+
+    private func clearOwn() async {
+        guard let input = draft?.clearOwn else { return }
+        await write { client in try await client.setProductColor(input) }
+    }
+
+    private func write(_ operation: (CubbyClient) async throws -> Void) async {
+        guard !isSaving else { return }
+        isSaving = true
+        saveFailure = nil
+        defer { isSaving = false }
+        do {
+            try await operation(appModel.client)
+            onSaved()
+            dismiss()
+        } catch {
+            saveFailure = appModel.handleInlineError(error, context: "Save product color")
+        }
+    }
+}
+
+/// The editor's fields, apart from loading and saving so previews can show every state.
+package struct ProductColorForm: View {
+    @Binding var draft: ProductColorDraft
+    let productNote: String?
+    let failure: ErrorDiagnostic?
+    let clearOwn: () -> Void
+
+    @Environment(\.self) private var environment
+
+    package init(
+        draft: Binding<ProductColorDraft>, productNote: String? = nil,
+        failure: ErrorDiagnostic? = nil, clearOwn: @escaping () -> Void
+    ) {
+        _draft = draft
+        self.productNote = productNote
+        self.failure = failure
+        self.clearOwn = clearOwn
+    }
+
+    private var saved: ProductColorOut { draft.saved }
+
+    package var body: some View {
+        Form {
+            if let failure {
+                Section {
+                    Label("Couldn’t save color", icon: .warning)
+                        .foregroundStyle(CubbyTokens.warningInk)
+                    DiagnosticMessage(diagnostic: failure)
+                }
+            }
+            Section {
+                HStack(spacing: CubbyTokens.Space.md) {
+                    ColorSwatch(hexes: draft.shownHexes, size: .large)
+                    VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+                        Text(saved.color.displayName ?? "No color yet")
+                            .font(.headline)
+                        if let source = saved.shadeSource {
+                            Text("Shade from: \(source)")
+                                .font(.footnote)
+                                .foregroundStyle(CubbyTokens.graphiteSecondary)
+                        }
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+            scopeSection
+            shadeSection
+            if saved.own != nil {
+                Section {
+                    Button(saved.brand == nil ? "Use shared color" : "Use brand color", action: clearOwn)
+                        .accessibilityIdentifier("productColor.clearOwn")
+                } footer: {
+                    Text("Removes this product’s own shade.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var scopeSection: some View {
+        if draft.canShare, let title = saved.sharedColorTitle {
+            Section {
+                Picker(
+                    "Change it for",
+                    selection: Binding(get: { draft.scope }, set: { draft.select($0) })
+                ) {
+                    scopeChoice(title, detail: sharedDetail).tag(ProductColorDraft.Scope.shared)
+                    scopeChoice("Only this product", detail: "Faded, dyed or mislabeled")
+                        .tag(ProductColorDraft.Scope.product)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            } header: {
+                Text("Change it for")
+            } footer: {
+                if let scopeNote { Text(scopeNote) }
+            }
+        }
+    }
+
+    private var sharedDetail: String {
+        let count = saved.productCount == 1 ? "1 product" : "\(saved.productCount) products"
+        return saved.brand == nil
+            ? "\(count), plus brands without their own shade"
+            : "\(count) in this color"
+    }
+
+    private var scopeNote: String? {
+        switch draft.scope {
+        case .shared: saved.own == nil ? nil : "This product keeps its own shade."
+        case .product: productNote
+        }
+    }
+
+    private func scopeChoice(_ title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
+            Text(title)
+            Text(detail)
+                .font(.footnote)
+                .foregroundStyle(CubbyTokens.graphiteSecondary)
+        }
+    }
+
+    private var shadeSection: some View {
+        Section {
+            familyPicker(
+                "Family", emptyLabel: "Not set",
+                selection: Binding(get: { draft.family }, set: { draft.setFamily($0) }))
+            if draft.family != nil {
+                shadePicker("Shade", at: 0)
+                familyPicker(
+                    "Second family", emptyLabel: "None",
+                    selection: Binding(
+                        get: { draft.secondaryFamily }, set: { draft.setSecondaryFamily($0) }))
+                if draft.shownHexes.count > 1 { shadePicker("Second shade", at: 1) }
+            }
+        } footer: {
+            if !draft.canShare {
+                Text("Add a color name to share this shade with the brand’s other products.")
+            }
+        }
+    }
+
+    private func familyPicker(
+        _ title: String, emptyLabel: String, selection: Binding<ProductColorFamily?>
+    ) -> some View {
+        Picker(title, selection: selection) {
+            Text(emptyLabel).tag(ProductColorFamily?.none)
+            ForEach(saved.families, id: \.family) { choice in
+                HStack(spacing: CubbyTokens.Space.sm) {
+                    ColorSwatch(hexes: [choice.hex], size: .small)
+                    Text(choice.family.rawValue)
+                }
+                .tag(ProductColorFamily?.some(choice.family))
+            }
+        }
+        #if os(iOS)
+            .pickerStyle(.navigationLink)
+        #endif
+    }
+
+    private func shadePicker(_ title: String, at index: Int) -> some View {
+        ColorPicker(
+            title,
+            selection: Binding(
+                get: {
+                    let hexes = draft.shownHexes
+                    guard hexes.indices.contains(index) else { return CubbyTokens.well }
+                    return Color(swatchHex: hexes[index]) ?? CubbyTokens.well
+                },
+                set: { color in
+                    let hex = color.swatchHex(in: environment)
+                    let hexes = draft.shownHexes
+                    // The system picker reports the color it opened on; that is not a choice.
+                    guard !hexes.indices.contains(index) || hexes[index] != hex else { return }
+                    draft.setHex(hex, at: index)
+                }
+            ),
+            supportsOpacity: false)
+    }
+}
