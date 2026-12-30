@@ -112,6 +112,7 @@ final class SearchModel {
     var query = "" {
         didSet {
             guard query != oldValue else { return }
+            lastInputAt = .now
             invalidateCurrentWork()
             debouncer.send(query)
         }
@@ -119,6 +120,7 @@ final class SearchModel {
     var scope: EntityKey? {
         didSet {
             guard scope != oldValue else { return }
+            lastInputAt = .now
             invalidateCurrentWork()
             debouncer.send(query)
         }
@@ -135,8 +137,20 @@ final class SearchModel {
         }
     }
 
+    /// Extra groups (`search.photos` + `search.documents`) wait this long after typing stops,
+    /// matching web's `RELATED_FALLBACK_DEBOUNCE_MS = 350`.
+    static let defaultExtraGroupsDelay: Duration = .milliseconds(350)
+    /// Minimum trimmed query length before running extra media/document lookups.
+    static let extraGroupsMinimumQueryLength = 3
+    /// Skip extra lookups when unscoped lexical search already returned enough direct hits.
+    static let extraGroupsSkipGroupThreshold = 4
+
     private let client: CubbyClient
-    private let debouncer = SearchDebouncer()
+    private let debouncer: SearchDebouncer
+    private let extraGroupsDelay: Duration
+    private let extraGroupsSleeper: @Sendable (Duration) async throws -> Void
+    private let recentIDs: () -> [String]
+    private var lastInputAt: ContinuousClock.Instant = .now
     private var watchTask: Task<Void, Never>?
     /// The search in flight; `nil` once it publishes (tests await it).
     private(set) var searchTask: Task<Void, Never>?
@@ -145,8 +159,18 @@ final class SearchModel {
     private var lookupGeneration = 0
     private var hasStarted = false
 
-    init(client: CubbyClient) {
+    init(
+        client: CubbyClient,
+        debounceInterval: Duration = SearchDebouncer.defaultInterval,
+        extraGroupsDelay: Duration = defaultExtraGroupsDelay,
+        extraGroupsSleeper: (@Sendable (Duration) async throws -> Void)? = nil,
+        recentIDs: @escaping () -> [String] = { RecentEntities.ids() }
+    ) {
         self.client = client
+        self.debouncer = SearchDebouncer(interval: debounceInterval)
+        self.extraGroupsDelay = extraGroupsDelay
+        self.extraGroupsSleeper = extraGroupsSleeper ?? { try await Task.sleep(for: $0) }
+        self.recentIDs = recentIDs
     }
 
     isolated deinit {
@@ -183,6 +207,7 @@ final class SearchModel {
 
     /// Retries the current query immediately instead of waiting for another edit/debounce cycle.
     func retry() {
+        lastInputAt = .now
         invalidateSearch()
         scheduleSearch(query)
     }
@@ -232,24 +257,44 @@ final class SearchModel {
         guard !trimmed.isEmpty, text == query else { return }
         let requestedScope = scope
         let generation = searchGeneration
+        let inputAt = lastInputAt
         searchTask?.cancel()
         searchTask = Task { [weak self] in
-            await self?.runSearch(trimmed, scope: requestedScope, generation: generation)
+            await self?.runSearch(trimmed, scope: requestedScope, generation: generation, inputAt: inputAt)
         }
     }
 
-    private func runSearch(_ text: String, scope: EntityKey?, generation: Int) async {
+    private func runSearch(
+        _ text: String, scope: EntityKey?, generation: Int, inputAt: ContinuousClock.Instant
+    ) async {
         let query = String(text.prefix(SearchHit.maxQueryLength))
         let includeMedia = scope == nil || scope == .image
-        async let photos = mediaGroup(query, documents: false, enabled: includeMedia)
-        async let documents = mediaGroup(query, documents: true, enabled: includeMedia)
         do {
             let response = try await client.searchGrouped(text, kinds: scope.map { [$0] }, limit: 30)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
             var groups = Self.group(response.groups)
+            // Don't start extra media/document lookups for short queries or when unscoped
+            // lexical search already fills the results with direct hits (#6281).
+            let enoughMatches =
+                scope == nil && response.groups.count >= Self.extraGroupsSkipGroupThreshold
+            let runExtraGroups =
+                includeMedia && query.count >= Self.extraGroupsMinimumQueryLength && !enoughMatches
+            if !runExtraGroups {
+                phase = groups.isEmpty ? .empty : .results(groups)
+                searchTask = nil
+                return
+            }
             if !groups.isEmpty { phase = .results(groups) }
-            let supplementary = await [photos, documents].compactMap { $0 }
+            if extraGroupsDelay > .zero {
+                let remaining = extraGroupsDelay - (ContinuousClock.now - inputAt)
+                if remaining > .zero {
+                    try await extraGroupsSleeper(remaining)
+                    try Task.checkCancellation()
+                    guard generation == searchGeneration else { return }
+                }
+            }
+            let supplementary = await mediaGroups(query)
             try Task.checkCancellation()
             guard generation == searchGeneration else { return }
             groups.append(contentsOf: supplementary)
@@ -265,27 +310,48 @@ final class SearchModel {
         }
     }
 
-    private func mediaGroup(_ query: String, documents: Bool, enabled: Bool) async -> ResultGroup? {
-        guard enabled else { return nil }
+    private func mediaGroups(_ query: String) async -> [ResultGroup] {
         do {
-            let hits: [SearchHit]
-            if documents {
-                let response = try await client.searchDocuments(.init(query: query, limit: 6))
-                hits = response.results.map { document in
+            let items = [
+                try CubbyClient.batchItem("search.photos", body: MediaSearchInput(query: query, limit: 6)),
+                try CubbyClient.batchItem(
+                    "search.documents",
+                    body: DocumentSearchInput(query: query, limit: 6, mode: .keyword)
+                ),
+            ]
+            let outcomes = try await client.sendBatch(items)
+            try Task.checkCancellation()
+            guard outcomes.count == 2 else { return [] }
+            var groups: [ResultGroup] = []
+            switch CubbyClient.decodeBatchOutcome(outcomes[0], as: RelatedSearchOut.self) {
+            case .success(let response):
+                if !response.results.isEmpty {
+                    groups.append(ResultGroup(key: .image, hits: response.results, heading: "Photos"))
+                }
+            case .failure(let error):
+                if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
+            }
+            switch CubbyClient.decodeBatchOutcome(outcomes[1], as: DocumentSearchOut.self) {
+            case .success(let response):
+                let hits = response.results.map { document in
                     SearchHit(
                         id: document.id, entityKind: "image", title: document.filename,
                         subtitle: document.snippet, typeHint: "PDF", imageUrl: nil, facts: [],
                         matchKind: .semantic, matchField: .body, matchReason: "Document text",
                         matchTerms: [])
                 }
-            } else {
-                hits = try await client.searchPhotos(.init(query: query, limit: 6)).results
+                if !hits.isEmpty {
+                    groups.append(ResultGroup(key: .image, hits: hits, heading: "Documents"))
+                }
+            case .failure(let error):
+                if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
             }
-            return hits.isEmpty
-                ? nil : ResultGroup(key: .image, hits: hits, heading: documents ? "Documents" : "Photos")
+            return groups
         } catch {
-            if !Task.isCancelled { Diagnostics.report(error, context: "search.media") }
-            return nil
+            if !Task.isCancelled, !(error is CancellationError) {
+                Diagnostics.report(error, context: "search.media")
+            }
+            return []
         }
     }
 
@@ -379,12 +445,38 @@ final class SearchModel {
 
     private func loadRecents() async {
         do {
+            try Task.checkCancellation()
+            let entries: [(descriptor: EntityDescriptor, id: String, item: OperationBatchItem)] =
+                try recentIDs().prefix(10).compactMap { id in
+                    guard let descriptor = EntityCatalog.descriptor(forShortcode: id),
+                        descriptor.key.nativeReadKind == .kernel,
+                        descriptor.key.httpActions.contains(.get)
+                    else { return nil }
+                    let body: JSONValue = [
+                        "entity": .string(descriptor.key.rawValue),
+                        "shortcode": .string(id),
+                    ]
+                    let item = try CubbyClient.batchItem("entity.detail", body: body)
+                    return (descriptor, id, item)
+                }
+            guard !entries.isEmpty else {
+                recents = []
+                return
+            }
+            let outcomes = try await client.sendBatch(entries.map(\.item))
+            try Task.checkCancellation()
             var rows: [RecentRow] = []
-            for id in RecentEntities.ids().prefix(10) {
-                try Task.checkCancellation()
-                guard let descriptor = EntityCatalog.descriptor(forShortcode: id) else { continue }
-                if let row = try await client.row(descriptor, id: id) {
-                    rows.append(RecentRow(key: descriptor.key, row: row))
+            for (entry, outcome) in zip(entries, outcomes) {
+                switch CubbyClient.decodeBatchOutcome(outcome, as: JSONValue.self) {
+                case .success(let raw):
+                    if let row = entry.descriptor.row(from: raw) {
+                        rows.append(RecentRow(key: entry.descriptor.key, row: row))
+                    }
+                case .failure(let error):
+                    let missing = (error as? CubbyAPIError)?.status == 404
+                    if !missing, !Task.isCancelled, !(error is CancellationError) {
+                        Diagnostics.report(error, context: "search.recents")
+                    }
                 }
             }
             try Task.checkCancellation()

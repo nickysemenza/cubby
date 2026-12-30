@@ -316,8 +316,13 @@ struct PhotoEntityChooser: View {
                         "No matching \(descriptor.plural)", systemImage: CubbyIcon.search.systemName)
                 }
             } else {
+                let isReplacing = search.isShowingPreviousRows
                 List {
-                    ForEach(ordered(search.rows)) { row in destinationRow(row) }
+                    ForEach(ordered(search.rows)) { row in
+                        destinationRow(row)
+                            .disabled(isReplacing)
+                            .opacity(isReplacing ? 0.55 : 1)
+                    }
                     if let error = search.nextPageError {
                         InlineLoadFailure(message: error, isRetrying: search.phase != .loaded) {
                             await search.loadNextPage()
@@ -336,6 +341,12 @@ struct PhotoEntityChooser: View {
                     }
                 }
                 .recordListStyle()
+                .overlay(alignment: .top) {
+                    if isReplacing {
+                        LoadingIndicator(label: "Searching \(descriptor.plural)")
+                            .padding(.top, CubbyTokens.Space.xs)
+                    }
+                }
             }
         } else {
             ContentUnavailableView("Search unavailable", systemImage: CubbyIcon.search.systemName)

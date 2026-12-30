@@ -64,6 +64,8 @@ final class RecordPageLoadStore {
     /// The store the page's report slots share with its figures. Nil on a Run.
     let reportBatches: ReportBatchStore?
     private let slotPlan: ReportSlotPlan
+    @ObservationIgnored private var initialLoadKey: [String]?
+    @ObservationIgnored private var initialLoadTask: Task<Void, Never>?
 
     private static let bookkeepingFields: Set<String> = ["createdAt", "updatedAt"]
     /// Custom sections that read their first output themselves and report it back.
@@ -201,6 +203,39 @@ final class RecordPageLoadStore {
         await list.loadInitial()
     }
 
+    /// Preloads all row-independent page reads concurrently with `entity.detail`:
+    /// secondary sections/counts/charts/timeline/activity, the eager report batch, and the
+    /// closed-evidence report batch. Deferred (`loadOnOpen`) sections stay untouched.
+    func preload(
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) async {
+        attach(client: client, currentMutationRevision: currentMutationRevision)
+        await withDiscardingTaskGroup { group in
+            group.addTask {
+                await self.loadSecondary(
+                    client: client,
+                    relationSections: relationSections,
+                    replacing: true)
+            }
+            if let reportBatch {
+                group.addTask {
+                    await reportBatch.loadOnce()
+                }
+            }
+            if let closedEvidenceBatch {
+                group.addTask {
+                    await closedEvidenceBatch.loadOnce()
+                }
+            }
+        }
+    }
+
+    private func secondaryLoadKey(relationSections: [RelationSectionModel]) -> [String] {
+        [recordID] + relationSections.map { "\($0.recordID):\($0.id)" }
+    }
+
     /// Loads everything the page declares. `replacing` is the first load (or returning to the
     /// screen), when the page's report read is started by whoever holds `reportBatch` and already
     /// loaded activity pages are preserved; a refresh reads everything again.
@@ -211,6 +246,54 @@ final class RecordPageLoadStore {
         reportMutationRevision: Int? = nil
     ) async {
         attach(client: client)
+        if replacing {
+            let key = secondaryLoadKey(relationSections: relationSections)
+            if initialLoadKey == key {
+                if let active = initialLoadTask {
+                    await active.waitUnlessCancelled()
+                }
+                return
+            }
+            initialLoadTask?.cancel()
+            initialLoadKey = key
+            let task = Task { [weak self] in
+                guard let self else { return }
+                await self.runSecondaryLoad(
+                    client: client,
+                    relationSections: relationSections,
+                    replacing: true,
+                    reportMutationRevision: reportMutationRevision
+                )
+            }
+            initialLoadTask = task
+            await withTaskCancellationHandler {
+                await task.waitUnlessCancelled()
+            } onCancel: {
+                Task { @MainActor [weak self] in
+                    guard let self, self.initialLoadTask == task else { return }
+                    task.cancel()
+                }
+            }
+            if initialLoadTask == task {
+                initialLoadTask = nil
+                if Task.isCancelled { initialLoadKey = nil }
+            }
+            return
+        }
+        await runSecondaryLoad(
+            client: client,
+            relationSections: relationSections,
+            replacing: false,
+            reportMutationRevision: reportMutationRevision
+        )
+    }
+
+    private func runSecondaryLoad(
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        replacing: Bool,
+        reportMutationRevision: Int?
+    ) async {
         if !replacing {
             // Hidden while empty, such a section has no view to read it again: draw it so it can.
             customLoads = customLoads.filter { $0.value.state == .ready && $0.value.count != 0 }

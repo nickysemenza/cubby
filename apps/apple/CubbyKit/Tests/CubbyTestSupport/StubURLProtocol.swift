@@ -158,7 +158,9 @@ public nonisolated enum StubNetworking {
 
     /// Malformed JSON passes through unchanged, so a test can send it to the transport.
     static func operationResponseData(request: URLRequest, status: Int, data: Data) -> Data {
-        guard request.url?.path.hasPrefix("/api/operations/") == true, (200..<300).contains(status)
+        guard request.url?.path.hasPrefix("/api/operations/") == true,
+            request.url?.lastPathComponent.hasPrefix("batch~") != true,
+            (200..<300).contains(status)
         else { return data }
         let payload =
             data.isEmpty

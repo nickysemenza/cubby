@@ -22,6 +22,7 @@ package struct EntityDetailView: View {
     @State private var relationSections: [RelationSectionModel] = []
     @State private var connectedRecords: ConnectedRecordsPreviewModel?
     @State private var quality: DetailQualityModel?
+    @State private var pageLoads: RecordPageLoadStore?
     @State private var attachingPhotos: PhotoPickerRequest?
     private struct EditorRequest: Identifiable {
         let id = UUID()
@@ -308,19 +309,26 @@ package struct EntityDetailView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(CubbyTokens.Space.md)
                 }
+                let matchingRelations =
+                    relationSections.first?.recordID == row.id ? relationSections : []
+                let matchingConnected =
+                    connectedRecords?.source.id == row.id ? connectedRecords : nil
+                let matchingQuality = quality?.subject.id == row.id ? quality : nil
+                let matchingLoads = pageLoads?.recordID == row.id ? pageLoads : nil
                 RecordPageContent(
                     descriptor: descriptor,
                     row: row,
-                    relationSections: relationSections,
-                    connectedRecords: connectedRecords,
-                    quality: quality,
+                    relationSections: matchingRelations,
+                    connectedRecords: matchingConnected,
+                    quality: matchingQuality,
                     onChanged: { Task { await refresh() } },
                     onAction: perform,
                     actionsBusy: actions?.isBusy ?? false,
                     onAddPhoto: key.acceptsImageAttach ? { addPhoto(row) } : nil,
                     onEdit: key.nativeActions.contains(.update) ? { editing = EditorRequest() } : nil,
                     onOpenConnections: { openConnections(row: row) },
-                    menu: pageMenu
+                    menu: pageMenu,
+                    preloadedLoads: matchingLoads
                 )
                 // The page's loads and open tab belong to one record.
                 .id(row.id)
@@ -370,15 +378,41 @@ package struct EntityDetailView: View {
         if model == nil { model = GenericEntityDetailModel(descriptor: descriptor, client: appModel.client) }
         if actions == nil { actions = RecordActionPresenter(entity: key) }
         guard let model else { return }
-        await model.loadInitial(id: id)
-        guard let row = model.row else { return }
+        prepareRowIndependentSidecars(for: id)
+        guard let pageLoads else { return }
+        let row = await EntityDetailConcurrency.loadInitialWave(
+            id: id,
+            model: model,
+            client: appModel.client,
+            relationSections: relationSections,
+            connectedRecords: connectedRecords,
+            pageLoads: pageLoads,
+            currentMutationRevision: { [appModel] in appModel.entityMutationRevision }
+        )
+        guard let row, !Task.isCancelled else { return }
         let survivorID = row.id
-        if relationSections.isEmpty || (setUpID != nil && relationSections.first?.recordID != survivorID) {
-            relationSections = RelationSectionModel.pageSections(
-                of: descriptor, recordID: survivorID, client: appModel.client)
+        if survivorID != id {
+            // Merged alias redirected to another shortcode: rebuild for the survivor so
+            // `RecordPageContent` and `.task(id: model?.row?.id)` load it cleanly once.
+            sidecarLoadState = FullRecordSidecarState()
+            prepareRowIndependentSidecars(for: survivorID)
         }
-        ensureFullRecordSidecars(for: survivorID)
         if !Task.isCancelled { setUpID = id }
+    }
+
+    /// Instantiates the row-independent sidecar models (`relationSections`, `connectedRecords`,
+    /// `quality`, `pageLoads`) for `recordID` without waiting for `entity.detail`.
+    private func prepareRowIndependentSidecars(for recordID: String) {
+        if relationSections.isEmpty || relationSections.first?.recordID != recordID {
+            relationSections = RelationSectionModel.pageSections(
+                of: descriptor, recordID: recordID, client: appModel.client)
+        }
+        ensureFullRecordSidecars(for: recordID)
+        if pageLoads?.recordID != recordID {
+            let store = RecordPageLoadStore(descriptor: descriptor, recordID: recordID)
+            store.attach(client: appModel.client) { [appModel] in appModel.entityMutationRevision }
+            pageLoads = store
+        }
     }
 
     /// Instantiates the Full Record sidecar models without issuing network reads.
@@ -526,6 +560,68 @@ struct FullRecordSidecarState: Equatable {
 
 /// Structured concurrency helpers for `EntityDetailView`.
 enum EntityDetailConcurrency {
+    /// Preloads all row-independent sidecars (`connectedRecords`, relation tables, secondary page
+    /// reads, eager report batch, and closed-evidence report batch) concurrently.
+    static func preloadRowIndependentSidecars(
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        connectedRecords: ConnectedRecordsPreviewModel?,
+        pageLoads: RecordPageLoadStore,
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) async {
+        await withDiscardingTaskGroup { group in
+            if let connectedRecords {
+                group.addTask { await connectedRecords.loadInitial() }
+            }
+            group.addTask {
+                await pageLoads.preload(
+                    client: client,
+                    relationSections: relationSections,
+                    currentMutationRevision: currentMutationRevision)
+            }
+        }
+    }
+
+    /// Runs `model.loadInitial(id:)` concurrently with row-independent sidecars in one wave so
+    /// slow detail screens skip the 2-wave waterfall. Cancels speculative preloads immediately if
+    /// `entity.detail` fails, is cancelled, or resolves to a merged survivor (`row.id != id`).
+    @discardableResult
+    static func loadInitialWave(
+        id: String,
+        model: GenericEntityDetailModel,
+        client: CubbyClient,
+        relationSections: [RelationSectionModel],
+        connectedRecords: ConnectedRecordsPreviewModel?,
+        pageLoads: RecordPageLoadStore,
+        currentMutationRevision: (@MainActor () -> Int)? = nil
+    ) async -> EntityRow? {
+        let preload = Task { @MainActor in
+            await preloadRowIndependentSidecars(
+                client: client,
+                relationSections: relationSections,
+                connectedRecords: connectedRecords,
+                pageLoads: pageLoads,
+                currentMutationRevision: currentMutationRevision)
+        }
+        return await withTaskCancellationHandler {
+            await model.loadInitial(id: id)
+            guard !Task.isCancelled, let row = model.row else {
+                preload.cancel()
+                _ = await preload.value
+                return nil
+            }
+            if row.id != id {
+                preload.cancel()
+                _ = await preload.value
+                return row
+            }
+            await preload.value
+            return row
+        } onCancel: {
+            preload.cancel()
+        }
+    }
+
     /// Loads or refreshes `connectedRecords` and `quality` in one parallel wave.
     static func loadFullRecordSidecars(
         connectedRecords: ConnectedRecordsPreviewModel?,

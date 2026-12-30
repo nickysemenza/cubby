@@ -18,6 +18,10 @@ public final class EntityListSearchModel {
         case failed(String)
     }
 
+    /// Matches web's `TYPING_PAUSE_MS = 120` (#6279) so list search feels responsive without
+    /// firing on every keystroke.
+    public static let defaultDebounceNanoseconds: UInt64 = 120_000_000
+
     public typealias PageLoader =
         @Sendable (_ query: String, _ page: Int) async throws
         -> ListPage<EntityRow>
@@ -28,6 +32,8 @@ public final class EntityListSearchModel {
             if query.isEmpty, !oldValue.isEmpty { onSearchCleared?() }
         }
     }
+    /// The query whose rows are currently held in `rows`, or `nil` when empty.
+    public private(set) var loadedQuery: String?
     public private(set) var rows: [EntityRow] = []
     public private(set) var meta: ListPageMeta?
     public private(set) var page = 1
@@ -37,15 +43,22 @@ public final class EntityListSearchModel {
     public private(set) var refreshError: String?
     public private(set) var nextPageError: String?
 
+    /// True while `rows` still belong to an older query as a newer search debounces or loads.
+    /// Views keep these rows visible (dimmed and non-interactive) instead of blanking the list.
+    public var isShowingPreviousRows: Bool {
+        !rows.isEmpty && loadedQuery != query && (phase == .debouncing || phase == .loading)
+    }
+
     public var hasMore: Bool {
         guard let meta else { return false }
         return meta.hasNextPage
     }
 
     /// The last loaded totals, held through a reload of the same query; see
-    /// `GenericEntityListModel.summaryMeta`.
+    /// `GenericEntityListModel.summaryMeta`. Never totals an older query's rows.
     public var summaryMeta: ListPageMeta? {
         if case .failed = phase { return nil }
+        if isShowingPreviousRows { return nil }
         return refreshError == nil ? meta : nil
     }
 
@@ -60,7 +73,7 @@ public final class EntityListSearchModel {
     var hasActiveReread: Bool { changes.isRunning }
 
     public init(
-        debounceNanoseconds: UInt64 = 250_000_000,
+        debounceNanoseconds: UInt64 = defaultDebounceNanoseconds,
         sleeper: @escaping Sleeper = { nanoseconds in
             try await Task.sleep(nanoseconds: nanoseconds)
         },
@@ -101,16 +114,15 @@ public final class EntityListSearchModel {
 
         guard !normalized.isEmpty else {
             rows = []
+            loadedQuery = nil
             meta = nil
             page = 1
             phase = .idle
             return
         }
 
-        // The screen identifies the visible list as this query's result. Do not leave an older
-        // query's rows visible during debounce/loading, especially for chooser flows where a tap
-        // has a side effect.
-        rows = []
+        // Keep previous rows on screen while the newer query debounces and loads (#6279);
+        // `isShowingPreviousRows` lets surfaces dim and disable stale rows until new ones land.
         meta = nil
         page = 1
         startSearch(query: normalized)
@@ -139,7 +151,10 @@ public final class EntityListSearchModel {
         requestTask?.cancel()
         requestGeneration += 1
         changes.reset()
-        if discardingRows { rows = [] }
+        if discardingRows {
+            rows = []
+            loadedQuery = nil
+        }
         refreshError = nil
         nextPageError = nil
         startSearch(query: query)
@@ -159,7 +174,7 @@ public final class EntityListSearchModel {
             } catch is CancellationError {
                 // Leave superseded queries alone, but never leave an active query stuck debouncing.
                 guard let self, self.requestGeneration == generation else { return }
-                self.phase = self.rows.isEmpty ? .idle : .loaded
+                self.restoreOrClearAfterCancellation()
             } catch {
                 guard let self else { return }
                 self.failInitial(error, generation: generation)
@@ -201,12 +216,13 @@ public final class EntityListSearchModel {
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
             rows = pages.uniqueRows
+            loadedQuery = query
             meta = pages.last?.meta.preservingTotals(from: pages.first?.meta)
             page = pages.count
             phase = .loaded
         } catch is CancellationError {
             guard generation == requestGeneration else { return }
-            phase = rows.isEmpty ? .idle : .loaded
+            restoreOrClearAfterCancellation()
         } catch {
             failInitial(error, generation: generation)
         }
@@ -250,25 +266,38 @@ public final class EntityListSearchModel {
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
             rows = result.items
+            loadedQuery = query
             meta = result.meta
             page = 1
             phase = .loaded
         } catch is CancellationError {
             guard generation == requestGeneration else { return }
-            phase = rows.isEmpty ? .idle : .loaded
+            restoreOrClearAfterCancellation()
         } catch {
             failInitial(error, generation: generation)
         }
     }
 
+    private func restoreOrClearAfterCancellation() {
+        if loadedQuery == query, !rows.isEmpty {
+            phase = .loaded
+        } else {
+            rows = []
+            loadedQuery = nil
+            phase = .idle
+        }
+    }
+
     private func failInitial(_ error: Error, generation: Int) {
         guard generation == requestGeneration else { return }
-        guard rows.isEmpty else {
-            // A replay kept the previous rows, so they stay usable beside the error.
+        if loadedQuery == query, !rows.isEmpty {
+            // A refresh or filter replay kept this query's rows, so they stay usable beside the error.
             refreshError = error.userMessage
             phase = .loaded
             return
         }
+        rows = []
+        loadedQuery = nil
         phase = .failed(error.userMessage)
     }
 }

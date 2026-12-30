@@ -167,4 +167,138 @@ struct EntityDetailConcurrencyTests {
         #expect(recordedOps.contains("entity.connectedRecordsPreview"))
         #expect(recordedOps.contains("fieldExplanation.explain"))
     }
+
+    @Test func initialWaveOverlapsDetailWithRowIndependentSidecarsWithoutDuplicateFetches() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let waveGate = Gate()
+        defer { waveGate.open() }
+        let operations = Mutex<[String]>([])
+        let previewData = Self.emptyConnectedPreviewData()
+
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                operations.withLock { $0.append(op) }
+                if op == "entity.detail" || op == "entity.connectedRecordsPreview"
+                    || op == "entityReport.getMany"
+                {
+                    waveGate.holdBlocking()
+                }
+                switch op {
+                case "entity.detail":
+                    return (200, Data(#"{"id":"VEN-4K7M","name":"Synthetic vendor"}"#.utf8))
+                case "entity.connectedRecordsPreview":
+                    return (200, previewData)
+                case "entityReport.getMany":
+                    let slots = StubNetworking.operationInput(of: request)?["slots"]?.arrayValue ?? []
+                    let reports = slots.map { slot -> [String: Any] in
+                        [
+                            "slot": slot.stringValue ?? "",
+                            "report": ["blocks": [["kind": "note", "text": "Synthetic"]], "live": false],
+                        ]
+                    }
+                    let data = try! JSONSerialization.data(withJSONObject: ["reports": reports])
+                    return (200, data)
+                case "entity.connectedRecords":
+                    return (200, Data(#"{"targetEntity":"purchase","totalCount":0,"items":[]}"#.utf8))
+                case "entity.monthlyExpenseSpend":
+                    return (200, Data("[]".utf8))
+                case "entity.detailActivity":
+                    return (200, Data(#"{"items":[],"nextCursor":null}"#.utf8))
+                default:
+                    return (200, Self.listPageData(totalCount: 0))
+                }
+            }
+        }
+
+        let client = try makeClient()
+        let descriptor = EntityCatalog[.vendor]
+        let model = GenericEntityDetailModel(descriptor: descriptor, client: client)
+        let relations = RelationSectionModel.pageSections(
+            of: descriptor, recordID: "VEN-4K7M", client: client)
+        let connected = ConnectedRecordsPreviewModel(
+            source: EntityRef(entity: .vendor, id: "VEN-4K7M"),
+            client: client,
+            allowedDirectRelations: descriptor.nativeConnectedDirectRelations)
+        let pageLoads = RecordPageLoadStore(descriptor: descriptor, recordID: "VEN-4K7M")
+        pageLoads.attach(client: client)
+
+        let waveTask = Task {
+            await EntityDetailConcurrency.loadInitialWave(
+                id: "VEN-4K7M",
+                model: model,
+                client: client,
+                relationSections: relations,
+                connectedRecords: connected,
+                pageLoads: pageLoads
+            )
+        }
+
+        // All three row-independent waves (detail, connected preview, eager/closed reports) arrive
+        // concurrently in Wave 1 before `entity.detail` finishes.
+        await waveGate.arrivals(3)
+        let inFlightOps = Set(operations.withLock { $0 })
+        #expect(inFlightOps.contains("entity.detail"))
+        #expect(inFlightOps.contains("entity.connectedRecordsPreview"))
+        #expect(inFlightOps.contains("entityReport.getMany"))
+
+        waveGate.open()
+        let row = await waveTask.value
+        #expect(row?.id == "VEN-4K7M")
+        #expect(connected.preview != nil)
+        #expect(pageLoads.reportBatch?.isLoaded == true)
+        #expect(pageLoads.closedEvidenceBatch?.isLoaded == true)
+
+        // Mounting `RecordPageContent` after preload must issue zero duplicate requests.
+        let countAfterPreload = operations.withLock { $0.count }
+        await pageLoads.loadSecondary(client: client, relationSections: relations, replacing: true)
+        await connected.loadInitial()
+        await pageLoads.closedEvidenceBatch?.loadOnce()
+        let holdTask = Task { await pageLoads.reportBatch?.hold(preloaded: true) }
+        await Task.yield()
+        holdTask.cancel()
+        await holdTask.value
+
+        #expect(operations.withLock { $0.count } == countAfterPreload)
+    }
+
+    @Test func initialWaveReturnsSurvivorAndCancelsOldPreloadOnMergedRedirect() async throws {
+        defer { DetailStub.handler.withLock { $0 = nil } }
+
+        let sidecarGate = Gate()
+        defer { sidecarGate.open() }
+        DetailStub.handler.withLock { handler in
+            handler = { request in
+                let op = request.url?.lastPathComponent ?? ""
+                if op == "entity.detail" {
+                    return (200, Data(#"{"id":"VEN-NEW1","name":"Survivor vendor"}"#.utf8))
+                }
+                sidecarGate.holdBlocking()
+                return (200, Self.listPageData(totalCount: 0))
+            }
+        }
+
+        let client = try makeClient()
+        let descriptor = EntityCatalog[.vendor]
+        let model = GenericEntityDetailModel(descriptor: descriptor, client: client)
+        let connected = ConnectedRecordsPreviewModel(
+            source: EntityRef(entity: .vendor, id: "VEN-OLD1"), client: client)
+        let pageLoads = RecordPageLoadStore(descriptor: descriptor, recordID: "VEN-OLD1")
+
+        let waveTask = Task {
+            await EntityDetailConcurrency.loadInitialWave(
+                id: "VEN-OLD1",
+                model: model,
+                client: client,
+                relationSections: [],
+                connectedRecords: connected,
+                pageLoads: pageLoads
+            )
+        }
+        sidecarGate.open()
+        let row = await waveTask.value
+        #expect(row?.id == "VEN-NEW1")
+        #expect(model.row?.id == "VEN-NEW1")
+    }
 }

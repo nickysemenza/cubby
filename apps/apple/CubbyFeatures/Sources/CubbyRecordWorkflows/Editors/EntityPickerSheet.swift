@@ -283,6 +283,8 @@ package struct EntityPickerSheet: View {
         }
         ForEach(search.rows, id: \.entityPickerResultIdentity) { row in
             pickRow(row)
+                .disabled(search.isShowingPreviousRows)
+                .opacity(search.isShowingPreviousRows ? 0.55 : 1)
         }
         if let message = search.refreshError {
             InlineLoadFailure(message: message) { await search.refresh() }

@@ -18,13 +18,16 @@ struct SearchModelTests {
         defer { first.open() }
         SearchModelStub.handler.withLock { handler in
             handler = { request in
+                guard request.url?.lastPathComponent == "search.grouped" else {
+                    return (200, Self.emptyMediaBatchPayload())
+                }
                 let query = StubNetworking.operationFields(of: request)["query"]?.stringValue ?? ""
                 requestedQueries.withLock { $0.append(query) }
                 if query == "first" { first.holdBlocking() }
                 return (200, Self.searchPayload(title: query))
             }
         }
-        let model = SearchModel(client: try makeClient())
+        let model = SearchModel(client: try makeClient(), extraGroupsDelay: .zero)
 
         model.query = "first"
         model.retry()
@@ -363,6 +366,228 @@ struct SearchModelTests {
                 "totalMs": 2.0,
                 "readPolicy": "cached",
                 "returnedCount": 1,
+                "stages": [],
+            ],
+        ]
+        return try! JSONSerialization.data(withJSONObject: object)
+    }
+
+    @Test
+    func loadRecentsBatchesUpToTenRecordsInOneRequestPreservingOrderAndSkippingMissing() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let requests = Mutex<[String]>([])
+        let batchSizes = Mutex<[Int]>([])
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                let path = request.url?.lastPathComponent ?? ""
+                requests.withLock { $0.append(path) }
+                let body = (try? StubNetworking.requestBody(request)) ?? Data()
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let batch = (json["batch"] as? [[String: Any]]) ?? []
+                batchSizes.withLock { $0.append(batch.count) }
+                var lines: [String] = []
+                for (index, entry) in batch.enumerated() {
+                    let input = entry["input"] as? [String: Any]
+                    let shortcode = input?["shortcode"] as? String ?? ""
+                    if shortcode == "PRD-GONE" {
+                        lines.append(
+                            #"{"i":\#(index),"r":{"ok":true,"value":{"ok":false,"error":{"code":"NOT_FOUND","message":"Gone"}}}}"#
+                        )
+                    } else if shortcode == "PRD-NULL" {
+                        lines.append(#"{"i":\#(index),"r":{"ok":true,"value":{"ok":true,"data":null}}}"#)
+                    } else {
+                        lines.append(
+                            #"{"i":\#(index),"r":{"ok":true,"value":{"ok":true,"data":{"id":"\#(shortcode)","name":"Item \#(shortcode)"}}}}"#
+                        )
+                    }
+                }
+                return (200, Data((lines.joined(separator: "\n") + "\n").utf8))
+            }
+        }
+        let ids = [
+            "PRD-0001", "PRD-GONE", "LOC-0002", "PRD-NULL", "VEN-0003",
+            "PRD-0004", "PRD-0005", "PRD-0006", "PRD-0007", "PRD-0008",
+            "PRD-0009", "PRD-0010",
+        ]
+        let model = SearchModel(client: try makeClient(), extraGroupsDelay: .zero, recentIDs: { ids })
+        await model.refreshRecents()
+
+        #expect(requests.withLock { $0 }.count == 1)
+        #expect(requests.withLock { $0 }.first?.hasPrefix("batch~entity.detail") == true)
+        #expect(batchSizes.withLock { $0 } == [10])
+        #expect(
+            model.recents.map(\.id) == [
+                "PRD-0001", "LOC-0002", "VEN-0003", "PRD-0004",
+                "PRD-0005", "PRD-0006", "PRD-0007", "PRD-0008",
+            ])
+        #expect(model.recents.first?.key == .product)
+        #expect(model.recents[1].key == .location)
+        #expect(model.recents[2].key == .vendor)
+    }
+
+    @Test
+    func extraGroupsBatchPhotosAndKeywordDocumentsAfterStagger() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let paths = Mutex<[String]>([])
+        let documentModes = Mutex<[String?]>([])
+        let staggerGate = Gate()
+        defer { staggerGate.open() }
+        let recordedDelays = Mutex<[Duration]>([])
+
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                let path = request.url?.lastPathComponent ?? ""
+                paths.withLock { $0.append(path) }
+                if path == "search.grouped" {
+                    return (200, Self.searchPayload(title: "espresso"))
+                }
+                let body = (try? StubNetworking.requestBody(request)) ?? Data()
+                let json = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+                let batch = (json["batch"] as? [[String: Any]]) ?? []
+                for entry in batch where (entry["operation"] as? String) == "search.documents" {
+                    let input = entry["input"] as? [String: Any]
+                    documentModes.withLock { $0.append(input?["mode"] as? String) }
+                }
+                let lines = [
+                    #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-1001","entityKind":"image","title":"Espresso shot","subtitle":null,"typeHint":null,"imageUrl":null,"matchKind":"semantic","matchField":"title","matchReason":"Photo","matchTerms":[],"facts":[]}]}}}}"#,
+                    #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[{"id":"IMG-2002","filename":"espresso-manual.pdf","url":"https://example.test/manual.pdf","snippet":"descale steps","score":0.9,"owner":null}]}}}}"#,
+                ]
+                return (200, Data((lines.joined(separator: "\n") + "\n").utf8))
+            }
+        }
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { duration in
+                recordedDelays.withLock { $0.append(duration) }
+                try await staggerGate.pass()
+            }
+        )
+        model.query = "espresso"
+        model.retry()
+        await staggerGate.arrivals(1)
+
+        // Lexical results publish immediately while extra groups wait behind the stagger.
+        #expect(Self.resultTitle(in: model.phase) == "espresso")
+        #expect(paths.withLock { $0 } == ["search.grouped"])
+        #expect(recordedDelays.withLock { $0 }.count == 1)
+
+        staggerGate.open()
+        await model.searchTask?.waitUnlessCancelled()
+
+        #expect(paths.withLock { $0 } == ["search.grouped", "batch~search.photos,search.documents"])
+        #expect(documentModes.withLock { $0 } == ["keyword"])
+        guard case .results(let groups) = model.phase else {
+            Issue.record("Expected combined lexical and media groups")
+            return
+        }
+        #expect(groups.map { $0.heading ?? $0.key.rawValue } == ["product", "Photos", "Documents"])
+    }
+
+    @Test
+    func extraGroupsSkippedForShortQueryAndEnoughLexicalMatchesButRunForImageScope() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let paths = Mutex<[String]>([])
+        let groupCount = Mutex(1)
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                let path = request.url?.lastPathComponent ?? ""
+                paths.withLock { $0.append(path) }
+                if path == "search.grouped" {
+                    return (200, Self.multiGroupSearchPayload(count: groupCount.withLock { $0 }))
+                }
+                return (200, Self.emptyMediaBatchPayload())
+            }
+        }
+        let model = SearchModel(client: try makeClient(), extraGroupsDelay: .zero)
+
+        // Query length < 3 skips extra groups.
+        model.query = "ab"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        #expect(paths.withLock { $0 } == ["search.grouped"])
+
+        // Unscoped lexical search with >= 4 groups skips extra groups.
+        paths.withLock { $0.removeAll() }
+        groupCount.withLock { $0 = 4 }
+        model.query = "milk"
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        #expect(paths.withLock { $0 } == ["search.grouped"])
+
+        // Explicit `.image` scope still runs batched extra groups even with >= 4 lexical hits.
+        paths.withLock { $0.removeAll() }
+        model.scope = .image
+        model.retry()
+        await model.searchTask?.waitUnlessCancelled()
+        #expect(paths.withLock { $0 } == ["search.grouped", "batch~search.photos,search.documents"])
+    }
+
+    @Test
+    func typingDuringStaggerCancelsBeforeSendingExtraGroups() async throws {
+        defer { SearchModelStub.handler.withLock { $0 = nil } }
+        let paths = Mutex<[String]>([])
+        let staggerGate = Gate()
+        defer { staggerGate.open() }
+        SearchModelStub.handler.withLock { handler in
+            handler = { request in
+                let path = request.url?.lastPathComponent ?? ""
+                paths.withLock { $0.append(path) }
+                if path == "search.grouped" {
+                    return (200, Self.searchPayload(title: "first"))
+                }
+                return (200, Self.emptyMediaBatchPayload())
+            }
+        }
+        let model = SearchModel(
+            client: try makeClient(),
+            extraGroupsDelay: .milliseconds(350),
+            extraGroupsSleeper: { _ in try await staggerGate.pass() }
+        )
+        model.query = "first"
+        model.retry()
+        let firstTask = model.searchTask
+        await staggerGate.arrivals(1)
+
+        // Editing the query cancels the stagger before any media batch is issued.
+        model.query = "second"
+        staggerGate.open()
+        await firstTask?.waitUnlessCancelled()
+        #expect(paths.withLock { $0 } == ["search.grouped"])
+    }
+
+    nonisolated private static func emptyMediaBatchPayload() -> Data {
+        let lines = [
+            #"{"i":0,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[]}}}}"#,
+            #"{"i":1,"r":{"ok":true,"value":{"ok":true,"data":{"status":"ready","results":[]}}}}"#,
+        ]
+        return Data((lines.joined(separator: "\n") + "\n").utf8)
+    }
+
+    nonisolated private static func multiGroupSearchPayload(count: Int) -> Data {
+        let groups: [[String: Any]] = (1...count).map { index in
+            let id = "PRD-000\(index)"
+            let hit: [String: Any] = [
+                "id": id, "entityKind": "product", "title": "Item \(index)",
+                "subtitle": NSNull(), "typeHint": NSNull(), "imageUrl": NSNull(),
+                "matchKind": "prefix", "matchField": "title", "matchReason": "",
+                "matchTerms": ["milk"], "facts": [],
+            ]
+            return [
+                "kind": "entity",
+                "key": "product:\(id)",
+                "primary": hit,
+                "linkedProduct": NSNull(),
+            ]
+        }
+        let object: [String: Any] = [
+            "groups": groups,
+            "countsByKind": ["product": count],
+            "cappedKinds": [String](),
+            "diagnostics": [
+                "totalMs": 1.0,
+                "readPolicy": "cached",
+                "returnedCount": count,
                 "stages": [],
             ],
         ]

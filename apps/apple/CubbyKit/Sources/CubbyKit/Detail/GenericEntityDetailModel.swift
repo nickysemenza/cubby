@@ -104,13 +104,18 @@ public final class GenericEntityDetailModel {
         let generation = requestGeneration
         let client = client
         let descriptor = descriptor
-        requestTask = Task {
+        let task = Task {
             try Task.checkCancellation()
             return try await client.row(descriptor, id: id)
         }
+        requestTask = task
 
         do {
-            let result = try await requestTask!.value
+            let result = try await withTaskCancellationHandler {
+                try await task.value
+            } onCancel: {
+                task.cancel()
+            }
             guard generation == requestGeneration else { return }
             if let result {
                 row = result

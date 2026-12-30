@@ -1397,7 +1397,17 @@ package struct EntityListView: View {
                     }
                 }
             } else {
+                let isReplacing = search.isShowingPreviousRows
                 populatedList(model)
+                    .opacity(isReplacing ? 0.55 : 1)
+                    .allowsHitTesting(!isReplacing)
+                    .animation(.easeOut(duration: 0.15), value: isReplacing)
+                    .overlay(alignment: .top) {
+                        if isReplacing {
+                            LoadingIndicator(label: "Searching \(descriptor.plural)")
+                                .padding(.top, CubbyTokens.Space.xs)
+                        }
+                    }
             }
         } else {
             ContentUnavailableView("Search unavailable", systemImage: CubbyIcon.search.systemName)
