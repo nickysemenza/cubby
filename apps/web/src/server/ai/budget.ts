@@ -11,7 +11,6 @@ import { and, gte, inArray, sql } from "drizzle-orm";
 
 import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
-import { paidFundingRefusal } from "~/server/ai/funding-refusal";
 import type { Database } from "~/server/db";
 import { getDb } from "~/server/db/helpers/core";
 import { aiUsage } from "~/server/db/schema";
@@ -21,9 +20,9 @@ import { aiBudgetWindow, fundingResumeAt } from "./budget-window";
 import { planPauseRefusal } from "./funding-sources";
 
 /**
- * The funding ladder is exhausted: every source refused, the paid rung
- * included. It is the one funding wait every Job, drain and Run step
- * recognizes, resuming at {@link fundingResumeAt} without spending an attempt.
+ * The funding ladder is exhausted: every included funding source refused. It
+ * is the one funding wait every Job, drain and Run step recognizes, resuming
+ * at {@link fundingResumeAt} without spending an attempt.
  */
 export class AiBudgetExhaustedError extends WorkDeferredError {
   constructor(
@@ -52,7 +51,7 @@ const billingReason = aiCostEvidenceSchema.shape.billingReason.enum;
 const creditUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.subscriber_credit}`;
 const planUsageRow = sql`${aiUsage.costEvidence}->>'billingReason' = ${billingReason.plan}`;
 
-/** Chat-model spend from the `AiUsage` ledger for the six-hour window (ADR 0027). */
+/** Chat-model spend from the `AiUsage` ledger for the six-hour window (ADR 0045). */
 export async function readAiBudget(
   db: Database,
   now = new Date(),
@@ -66,7 +65,6 @@ export async function readAiBudget(
           sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${creditUsageRow} AND ${aiUsage.provider} = ${creditProvider(id)}), 0)::double precision`,
       ),
       plan: sql<number>`COALESCE(sum(${aiUsage.standardCost}) FILTER (WHERE ${planUsageRow}), 0)::double precision`,
-      paid: sql<number>`COALESCE(sum(COALESCE(${aiUsage.chargedCost}, ${aiUsage.standardCost}, 0)) FILTER (WHERE (${creditUsageRow}) IS NOT TRUE), 0)::double precision`,
     })
     .from(aiUsage)
     .where(
@@ -82,25 +80,15 @@ export async function readAiBudget(
       spentUsd: Math.max(0, row?.[id] ?? 0),
     })),
     plan: { spentUsd: Math.max(0, row?.plan ?? 0) },
-    paid: { spentUsd: Math.max(0, row?.paid ?? 0) },
   };
 }
 
 /**
- * A funding stop names its source, why it refused and when the Run retries,
- * keeping the provider's raw text. `<why>` is a missing BYOK credential or an
- * empty AI Gateway balance; a stop the paid rung did not refuse is the
- * provider credit that ended the ladder.
+ * A funding stop preserves the terminal refusal text and reports when the
+ * waiting Run or Job retries.
  */
-export function paidFundingStopMessage(raw: string, windowEnd: Date) {
-  const kind = paidFundingRefusal(raw)?.kind;
-  const why =
-    kind === "byok_missing"
-      ? "the AI Gateway has no BYOK credential"
-      : kind === "gateway_balance_empty"
-        ? "AI Gateway balance empty"
-        : "exhausted provider credit balance";
-  return `Paid models unavailable: ${why} (${raw.trim()}); retrying at ${fundingResumeAt(windowEnd).toISOString()}.`;
+export function fundingStopMessage(raw: string, windowEnd: Date) {
+  return `AI funding unavailable: every eligible funding source refused (${raw.trim()}); retrying at ${fundingResumeAt(windowEnd).toISOString()}.`;
 }
 
 /**

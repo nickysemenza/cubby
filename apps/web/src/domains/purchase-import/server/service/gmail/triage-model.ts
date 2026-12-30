@@ -4,6 +4,7 @@ import type { SupportedDecisionModel } from "@cubby/schemas/values/ai/models";
 import type { z } from "zod";
 
 import { paidRunPreflight } from "~/domains/purchase-import/server/service/execution-transport";
+import { assertRunExecutable } from "~/domains/run/server/repo/execution-context";
 import {
   decisionChoiceFitsContext,
   decisionModelFor,
@@ -48,20 +49,29 @@ export const productionMailTriage =
   async (subject) => {
     const prompt = MAILBOX_TRIAGE_FEATURE.prompt(subject);
     if (!decisionChoiceFitsContext(prompt)) return "uncertain";
+    const executionRunId = runEntityId.parse(runId);
     const question = {
       ...prompt,
       feature: MAILBOX_TRIAGE_FEATURE,
       decisionModel,
       usage: {
         db,
-        runId: runEntityId.parse(runId),
+        runId: executionRunId,
         operation: "mailbox-triage",
         entity: emailEntity(emailId),
-        beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
+        beforeIncludedRequest: async () => {
+          await assertRunExecutable(db, executionRunId);
+        },
+        beforePaidRequest: paidRunPreflight(db, executionRunId),
       },
     };
-    const model = decisionModelFor(question);
-    const result = await runDecisionChoice(question);
+    let model = decisionModelFor(question);
+    const result = await runDecisionChoice({
+      ...question,
+      onAnswered: (answered) => {
+        model = answered;
+      },
+    });
     onCall?.({
       model,
       promptVersion: MAILBOX_TRIAGE_FEATURE.promptVersion,
@@ -91,16 +101,20 @@ export const productionMailRelevance =
       throw new Error(
         "Classification-only Gmail Runs cannot use the relevance model.",
       );
+    const executionRunId = runEntityId.parse(runId);
     let answeredModel: string = MAILBOX_RELEVANCE_FEATURE.model;
     const result = await runStructuredFeature(
       MAILBOX_RELEVANCE_FEATURE,
       request,
       {
         db,
-        runId: runEntityId.parse(runId),
+        runId: executionRunId,
         operation: "mailbox-relevance",
         entity: emailEntity(emailId),
-        beforePaidRequest: paidRunPreflight(db, runEntityId.parse(runId)),
+        beforeIncludedRequest: async () => {
+          await assertRunExecutable(db, executionRunId);
+        },
+        beforePaidRequest: paidRunPreflight(db, executionRunId),
         onAnswered: (model) => {
           answeredModel = model;
         },

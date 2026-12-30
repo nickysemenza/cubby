@@ -1,6 +1,6 @@
 # ADR 0027: Tier-routed models on a funding-first ladder
 
-Status: Accepted. Supersedes [ADR 0017](0017-subscription-funded-model-fallback.md).
+Status: Superseded by [ADR 0045](0045-included-only-funding-and-unified-decision-ladders.md) (tier-ceiling escalation remains in force). Supersedes [ADR 0017](0017-subscription-funded-model-fallback.md).
 
 ## Context
 

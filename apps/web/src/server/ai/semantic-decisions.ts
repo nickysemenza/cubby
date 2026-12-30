@@ -34,6 +34,7 @@ const choice = async <Value extends string>(args: {
   values: readonly Value[];
   usage: AiRunContext;
   port?: DecisionPort;
+  onAnswered?: Parameters<typeof runDecisionChoice>[0]["onAnswered"];
 }): Promise<{ value: Value | null; result: DecisionChoiceResult }> => {
   if (
     !decisionChoiceFitsContext({
@@ -58,6 +59,7 @@ const choice = async <Value extends string>(args: {
     usage: args.usage,
     allowNone: false,
     port: args.port,
+    onAnswered: args.onAnswered,
   });
   const selected =
     result.confidence === "high" && result.selectedIndex !== null
@@ -98,8 +100,9 @@ export async function decideImageProvenanceWithEvidence(args: {
     ...prompt,
     allowNone: false,
     port: args.port,
+    usage: args.usage,
   };
-  const model = decisionModelFor(question);
+  let model = decisionModelFor(question);
   if (!imageProvenanceInputIsComplete(args.input)) {
     return {
       value: "unknown" as const,
@@ -116,6 +119,9 @@ export async function decideImageProvenanceWithEvidence(args: {
     values: IMAGE_PROVENANCE_CHOICES,
     usage: args.usage,
     port: args.port,
+    onAnswered: (answered) => {
+      model = answered;
+    },
   });
   return {
     value: result.value ?? "unknown",

@@ -1,6 +1,7 @@
 import {
   AI_FUNDING_SOURCES,
   CREDIT_SOURCE_IDS,
+  FUNDING_SOURCE_IDS,
   isCreditFunding,
   type CreditFunding,
   type InferenceFunding,
@@ -8,9 +9,10 @@ import {
 import { z } from "zod";
 
 /**
- * Why one funding source refused a request (ADR 0027). Only capacity and
- * funding refusals classify; bad keys, invalid prompts, outages and plain rate
- * limits on paid or credit routes stay ordinary failures.
+ * Why one funding source refused a request (ADR 0045). Only capacity and
+ * funding refusals classify; bad keys, missing BYOK credentials, invalid
+ * prompts, outages and plain rate limits on credit routes stay ordinary or
+ * configuration failures.
  */
 type FundingRefusalKind =
   /** A provider credit balance or spend limit. */
@@ -20,11 +22,7 @@ type FundingRefusalKind =
   /** A request the plan cannot carry, or a plan that is unavailable. */
   | "plan_unsupported"
   /** Cubby's own plan window budget. */
-  | "plan_budget"
-  /** The AI Gateway account has no Unified Billing balance. */
-  | "gateway_balance_empty"
-  /** The gateway has no BYOK credential for a paid provider. */
-  | "byok_missing";
+  | "plan_budget";
 
 export interface FundingRefusal {
   funding: InferenceFunding;
@@ -59,9 +57,8 @@ const GOOGLE_BILLING =
 const CLAUDE_BILLING =
   /credit balance is too low|enforced_spend_limit_reached/iu;
 const CLAUDE_WINDOW = /reached your specified[^\n]*API usage limits/iu;
-const GATEWAY_BALANCE_EMPTY =
-  /Insufficient unified billing balance|Insufficient balance; add money to your gateway or use BYOK/u;
-const BYOK_MISSING = /has no BYOK credential/u;
+const BYOK_MISSING =
+  /has no BYOK credential|BYOK(?:-only)?(?:\s+is)?\s+required|no stored key|Unified Billing is disabled/iu;
 const PLAN_QUOTA =
   /\b(?:usage_limit_reached|rate_limit_exceeded|subscription_sharing_usage_limit_exceeded)\b/u;
 const PLAN_UNSUPPORTED_CODE = "subscription_sharing_unsupported_capability";
@@ -141,7 +138,6 @@ export function fundingRefusalStatus(
   funding: InferenceFunding,
 ) {
   if (status === undefined) return true;
-  if (funding === "paid") return [400, 402, 403].includes(status);
   if (funding === "subscription") return [400, 429].includes(status);
   return [400, 402, 429].includes(status);
 }
@@ -188,13 +184,6 @@ function classifyFields(
       true,
       creditHold.until && creditHold.until > now ? creditHold.until : null,
     );
-  }
-  if (funding === "paid") {
-    if (messages.some((message) => GATEWAY_BALANCE_EMPTY.test(message)))
-      return result("gateway_balance_empty");
-    return messages.some((message) => BYOK_MISSING.test(message))
-      ? result("byok_missing")
-      : null;
   }
   if (funding === "subscription") {
     if (!http || status === 429) {
@@ -300,15 +289,28 @@ export function readFundingErrorBody(response: Response): Promise<string> {
   return readGatewayErrorBody(response, 16_384, true);
 }
 
+/** Whether a gateway error body indicates a missing BYOK credential (configuration error). */
+export function isByokMissingError(text: string): boolean {
+  return BYOK_MISSING.test(text);
+}
+
 /**
- * The paid rung itself cannot answer — no balance or no credential — whatever
- * wraps the gateway's text. No later attempt answers until someone changes it.
+ * Classify a failure against every declared included funding source when the
+ * caller does not know which specific rung produced it.
  */
-export const paidFundingRefusal = (
-  text: string,
+export function anyFundingRefusal(
+  failure: Omit<FundingFailure, "funding">,
   now = Date.now(),
-  status?: number,
-) => classifyFundingRefusal({ status, text, funding: "paid" }, now);
+): FundingRefusal | null {
+  for (const id of FUNDING_SOURCE_IDS) {
+    const refusal = classifyFundingRefusal(
+      { ...failure, funding: AI_FUNDING_SOURCES[id].funding },
+      now,
+    );
+    if (refusal) return refusal;
+  }
+  return null;
+}
 
 /** A gateway failure whose funding route is unknown. */
 export function gatewayFundingRefused(
@@ -317,14 +319,12 @@ export function gatewayFundingRefused(
 ) {
   return (
     status === 402 ||
-    classifyFundingRefusal({ status, text, funding: "paid" }) !== null ||
     CREDIT_FUNDINGS.some((funding) =>
       classifyFundingRefusal({ status, text, funding }),
     )
   );
 }
 
-/** HTTP statuses that could carry a gateway refusal, across all gateway sources. */
+/** HTTP statuses that could carry a gateway refusal, across all gateway credit sources. */
 export const gatewayFundingRefusalStatus = (status: number) =>
-  fundingRefusalStatus(status, "paid") ||
   CREDIT_FUNDINGS.some((funding) => fundingRefusalStatus(status, funding));

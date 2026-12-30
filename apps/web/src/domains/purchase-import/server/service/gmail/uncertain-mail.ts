@@ -33,7 +33,6 @@ import {
   unreadableMailImages,
 } from "~/domains/purchase-import/server/service/gmail/triage";
 import { mapConcurrently } from "~/lib/concurrency-limiter";
-import { fundingResumeAt } from "~/server/ai/budget-window";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import { readGatewayRefusals } from "~/server/ai/funding-sources";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
@@ -199,10 +198,6 @@ function classificationEvidence(
   return { text: body, unavailableEvidence };
 }
 
-function classificationWait(message: string) {
-  return new WorkDeferredError(message, fundingResumeAt(), "ai_funding_window");
-}
-
 export const uncertainMailAsk = {
   feature: uncertainMailFeature.feature,
   promptVersion: uncertainMailFeature.promptVersion,
@@ -341,12 +336,6 @@ function makeUncertainMailProduceSpec(
               ...(includedRoute === "openai_credit" && {
                 funding: "openai_credit" as const,
               }),
-              beforePaidRequest: async () => {
-                if (includedRoute !== null)
-                  throw classificationWait(
-                    "Waiting for OpenAI credit for uncertain mail classification.",
-                  );
-              },
               entity: current
                 ? { entityKind: "email", entityId: current.id }
                 : null,

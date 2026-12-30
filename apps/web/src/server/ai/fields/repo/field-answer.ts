@@ -2,8 +2,7 @@
 import { financeReviewContext } from "@cubby/schemas/field-suggestion-policy";
 import { parseEntityId } from "@cubby/schemas/identifiers";
 import {
-  CHAT_CLASSIFIER_MODEL,
-  INCLUDED_DECISION_MODEL,
+  INCLUDED_TEXT_DECISION_MODELS,
   type SupportedDecisionModel,
 } from "@cubby/schemas/values/ai/models";
 import { and, eq, inArray, isNull } from "drizzle-orm";
@@ -172,10 +171,8 @@ export async function fieldQuestionInput(
 
 // Included background predictions. Only a funding refusal may advance
 // to the other provider. Neither route grants permission to edit a field.
-export const fieldPredictionModels = [
-  INCLUDED_DECISION_MODEL,
-  CHAT_CLASSIFIER_MODEL,
-] as const satisfies readonly SupportedDecisionModel[];
+export const fieldPredictionModels: readonly SupportedDecisionModel[] =
+  INCLUDED_TEXT_DECISION_MODELS;
 
 function usesBestGuess(entity: string, field: string): boolean {
   const decision = fieldSuggestDecisionFor(entity, field);

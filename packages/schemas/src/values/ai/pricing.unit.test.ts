@@ -1,13 +1,13 @@
 import {
   CHAT_PROVIDERS,
-  DECISION_MODEL,
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
-  FAST_VISION_DECISION_MODEL,
   INCLUDED_DECISION_MODEL,
   QUALITY_MODEL,
   RETIRED_EMBEDDING_MODEL,
+  RETIRED_FAST_VISION_DECISION_MODEL,
   RETIRED_INCLUDED_DECISION_MODEL,
+  TYPESAFE_DECISION_MODEL as DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "./models";
 import type {
@@ -148,7 +148,7 @@ describe("projectAiModelPricing", () => {
   });
 
   it("falls back to verified Workers AI rates for newly added Cloudflare slugs absent from models.dev", () => {
-    expect(pricing[FAST_VISION_DECISION_MODEL]).toEqual({
+    expect(pricing[RETIRED_FAST_VISION_DECISION_MODEL]).toEqual({
       provider: "cloudflare",
       fallback: "provider_list",
       cost: { input: 0.038, output: 0 },
@@ -167,10 +167,15 @@ describe("projectAiModelPricing", () => {
       limit: null,
     });
     expect(
-      estimateAiUsageCost(pricing, "cloudflare", FAST_VISION_DECISION_MODEL, {
-        inputTokens: 1_000_000,
-        outputTokens: 0,
-      }),
+      estimateAiUsageCost(
+        pricing,
+        "cloudflare",
+        RETIRED_FAST_VISION_DECISION_MODEL,
+        {
+          inputTokens: 1_000_000,
+          outputTokens: 0,
+        },
+      ),
     ).toBeCloseTo(0.038, 8);
     expect(
       estimateAiUsageCost(pricing, "cloudflare", EXTRACTION_MODEL, {

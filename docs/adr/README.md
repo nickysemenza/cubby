@@ -37,7 +37,7 @@ live contract details in place.
 | [0024](0024-repository-read-declaration.md)                           | Every entity reads through one declared scaffold port                              |
 | [0025](0025-radical-simplification-of-background-work.md)             | Shrink Cubby's machinery in place on Workers and Neon (partly superseded by 0034)  |
 | [0026](0026-source-occurrence-and-accepted-evidence.md)               | Source occurrence owns accepted bank evidence                                      |
-| [0027](0027-tier-routed-models-on-a-funding-first-ladder.md)          | Tier-routed models on a funding-first ladder                                       |
+| [0027](0027-tier-routed-models-on-a-funding-first-ladder.md)          | Tier-routed models on a funding-first ladder (superseded by 0045)                  |
 | [0028](0028-cubby-acts-first.md)                                      | Cubby acts first; members correct                                                  |
 | [0029](0029-evidence-facts-and-reconcilers.md)                        | Records are reconciled from evidence, answers and decisions                        |
 | [0030](0030-bounded-windows-for-routine-background-work.md)           | Bounded windows for routine background work                                        |
@@ -55,3 +55,4 @@ live contract details in place.
 | [0042](0042-pi-works-the-members-browser.md)                          | Pi works the member's browser through thin glue                                    |
 | [0043](0043-authored-wardrobe-records.md)                             | Wardrobe fit, wear and authored variant sets                                       |
 | [0044](0044-one-permission-set-per-member.md)                         | One permission set per member, in the app or through an agent                      |
+| [0045](0045-included-only-funding-and-unified-decision-ladders.md)    | Included-only chat funding and unified decision ladders                            |

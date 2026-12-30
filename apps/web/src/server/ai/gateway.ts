@@ -148,11 +148,11 @@ async function admission<T>(admit: () => Promise<T>): Promise<T> {
  * The one AI Gateway transport: a `fetch` any provider SDK can be handed.
  *
  * Every request goes through the coordinated egress Durable Object, which
- * runs Workers AI models with `AI.run` scoped to the `cubby` gateway. Credit
- * uses native passthrough with its named alias and no-wholesale control.
- * Paid OpenAI/Anthropic chat uses Unified Billing `/ai/v1` and paid OpenAI
- * embeddings `/ai/run`, both with explicit Cloudflare catalog ids. Other
- * provider protocols retain native routing.
+ * runs postpaid Workers AI models with `AI.run` scoped to the `cubby` gateway
+ * and TypeSafe BYOK through `/ai/run` with `cf-aig-no-wholesale`. Third-party
+ * providers (OpenAI, Anthropic, Google AI Studio) use native passthrough with
+ * their named `subscriber-credit` BYOK alias and `cf-aig-no-wholesale: true`
+ * (ADR 0045).
  *
  * Every branch returns the gateway's `Response` untouched, so streaming bodies
  * pass straight through to the SDK.

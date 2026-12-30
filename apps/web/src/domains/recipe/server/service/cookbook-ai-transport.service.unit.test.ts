@@ -7,9 +7,7 @@ import {
   userId,
 } from "@cubby/schemas/identifiers";
 import {
-  DECISION_MODEL,
   FAST_MODEL,
-  FAST_VISION_DECISION_MODEL,
   STANDARD_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
@@ -177,7 +175,7 @@ describe("cookbook-ai-transport.service", () => {
       preview: "Serves 4\n2 lb carrots\n2 tbsp olive oil",
     };
 
-    it("uses DECISION_MODEL without escalating when confidence is above 0.85", async () => {
+    it("uses the shared text decision ladder without escalating when confidence is above 0.85", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -194,12 +192,12 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "section", class: "single_recipe" });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.decisionModel).toBe(DECISION_MODEL);
+      expect(calls[0]?.decisionModel).toBeUndefined();
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
       expect(calls[0]?.usage.interactive).toBe(false);
     });
 
-    it("escalates probabilities in [0.40, 0.85] from DECISION_MODEL to VISION_DECISION_MODEL", async () => {
+    it("escalates probabilities in [0.40, 0.85] from the shared text decision ladder to VISION_DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -217,7 +215,7 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "section", class: "multi_recipe" });
       expect(calls).toHaveLength(2);
-      expect(calls[0]?.decisionModel).toBe(DECISION_MODEL);
+      expect(calls[0]?.decisionModel).toBeUndefined();
       expect(calls[1]?.decisionModel).toBe(VISION_DECISION_MODEL);
       expect(calls[1]?.usage.operation).toBe(
         "cookbook.triage_section.escalate",
@@ -253,7 +251,7 @@ describe("cookbook-ai-transport.service", () => {
       imageMime: "image/jpeg",
     };
 
-    it("routes to the vision primary with the embedded image", async () => {
+    it("routes directly to VISION_DECISION_MODEL with the embedded image", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -270,58 +268,29 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "image", class: "finished_dish" });
       expect(calls).toHaveLength(1);
-      expect(calls[0]?.decisionModel).toBe(COOKBOOK_IMAGE_PRIMARY_MODEL);
+      expect(calls[0]?.decisionModel).toBe(VISION_DECISION_MODEL);
+      expect(COOKBOOK_IMAGE_PRIMARY_MODEL).toBe(VISION_DECISION_MODEL);
       expect(calls[0]?.images).toEqual([
         { content_type: "image/jpeg", base64: baseImage.imageBase64 },
       ]);
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);
     });
 
-    it("falls back to the fast vision classifier when the primary fails", async () => {
-      const calls: DecisionChoiceArgs[] = [];
-      const ports = createPorts({
-        runDecisionChoice: vi.fn(async (args) => {
-          calls.push(args);
-          if (args.decisionModel === COOKBOOK_IMAGE_PRIMARY_MODEL) {
-            throw new Error("synthetic openai decision outage");
-          }
-          if (args.decisionModel === FAST_VISION_DECISION_MODEL) {
-            return makeChoiceResult(1, 0.89);
-          }
-          return makeChoiceResult(2, 0.88);
-        }),
-      });
-
-      const out = await runCookbookDecision(
-        { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
-        baseImage,
-        ports,
-      );
-
-      expect(out).toEqual({ kind: "image", class: "process_step" });
-      expect(calls.map((c) => c.decisionModel)).toEqual([
-        COOKBOOK_IMAGE_PRIMARY_MODEL,
-        FAST_VISION_DECISION_MODEL,
-      ]);
-    });
-
-    it("takes the third vision result when the earlier rungs abstain", async () => {
+    it("throws when Clef-2 abstains on image triage", async () => {
       const runDecisionChoice = vi
         .fn()
-        .mockResolvedValueOnce(makeChoiceResult(null, 0))
-        .mockResolvedValueOnce(makeChoiceResult(null, 0))
-        .mockResolvedValueOnce(makeChoiceResult(2, 0.97));
+        .mockResolvedValueOnce(makeChoiceResult(null, 0));
       await expect(
         runCookbookDecision(
           { db: SYNTHETIC_DB, actorContext: SYNTHETIC_ACTOR },
           baseImage,
           createPorts({ runDecisionChoice }),
         ),
-      ).resolves.toEqual({ kind: "image", class: "decorative_or_logo" });
-      expect(runDecisionChoice).toHaveBeenCalledTimes(3);
+      ).rejects.toThrow("Vision decision did not select an image class");
+      expect(runDecisionChoice).toHaveBeenCalledTimes(1);
     });
 
-    it("still uses CHAT_CLASSIFIER_MODEL (never DECISION_MODEL) when imageBase64 is omitted", async () => {
+    it("still uses VISION_DECISION_MODEL when imageBase64 is omitted", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -390,7 +359,7 @@ describe("cookbook-ai-transport.service", () => {
       titles: ["Roasted Carrots", "Herb Oil"],
     };
 
-    it("escalates ambiguous QA scores in [0.40, 0.85] from DECISION_MODEL to VISION_DECISION_MODEL", async () => {
+    it("escalates ambiguous QA scores in [0.40, 0.85] from the shared text decision ladder to VISION_DECISION_MODEL", async () => {
       const calls: DecisionChoiceArgs[] = [];
       const ports = createPorts({
         runDecisionChoice: vi.fn(async (args) => {
@@ -408,7 +377,7 @@ describe("cookbook-ai-transport.service", () => {
 
       expect(out).toEqual({ kind: "qa", verdict: "escalate" });
       expect(calls.map((c) => c.decisionModel)).toEqual([
-        DECISION_MODEL,
+        undefined,
         VISION_DECISION_MODEL,
       ]);
       expect(calls[0]?.usage.runId).toBe(SYNTHETIC_RUN_ID);

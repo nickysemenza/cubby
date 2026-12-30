@@ -458,9 +458,8 @@ export function getPiModelStandardCost(
 
 /**
  * Cubby's decision models as pi-ai classifier providers, one per AI Gateway
- * route: Workers AI System One (`DECISION_MODEL`, `VISION_DECISION_MODEL`,
- * `FAST_VISION_DECISION_MODEL`) and OpenAI Decisions (`FAST_MODEL`, API-key
- * route only, never ChatGPT plan).
+ * route: Workers AI System One (`TYPESAFE_DECISION_MODEL`, `VISION_DECISION_MODEL`)
+ * and OpenAI Decisions (`FAST_MODEL`, API-key route only, never ChatGPT plan).
  */
 export function cubbyPiClassifierProviders(
   fetchFor: ClassifierGatewayFetchFor,
@@ -566,7 +565,7 @@ interface RouteCatalog {
   route: ChatGatewayProvider;
   declaration: ReturnType<typeof getChatProvider>;
   adapter: ChatAdapterConfig;
-  defaultFunding: InferenceFunding | undefined;
+  defaultFunding: InferenceFunding;
   streams: ProviderStreams;
   models: Model<Api>[];
   modelById: Map<string, Model<Api>>;
@@ -575,10 +574,8 @@ interface RouteCatalog {
 function buildRouteCatalog(route: ChatGatewayProvider): RouteCatalog {
   const declaration = getChatProvider(route);
   const adapter = chatAdapters[declaration.protocol];
-  const defaultFunding = declaration.paidEndpoint
-    ? undefined
-    : creditFundingFor(route);
-  if (!declaration.paidEndpoint && !defaultFunding)
+  const defaultFunding = creditFundingFor(route);
+  if (!defaultFunding)
     throw new Error(`No funding source registered for ${route}`);
   const models = catalogModels(
     adapter.catalog(),
@@ -599,18 +596,13 @@ function buildRouteCatalog(route: ChatGatewayProvider): RouteCatalog {
 function directFundingForRoute(
   routeBase: RouteCatalog,
   explicitFunding: InferenceFunding | undefined,
-): InferenceFunding | undefined {
+): InferenceFunding {
   if (explicitFunding === undefined) return routeBase.defaultFunding;
   if (explicitFunding === "subscription") {
     if (routeBase.route !== "openai")
       throw new Error(
         `Subscription funding is not supported on ${routeBase.route}`,
       );
-    return explicitFunding;
-  }
-  if (explicitFunding === "paid") {
-    if (!routeBase.declaration.paidEndpoint)
-      throw new Error(`Paid funding is not supported on ${routeBase.route}`);
     return explicitFunding;
   }
   const routeCredit = creditFundingFor(routeBase.route);
@@ -632,14 +624,8 @@ function fundedChatAttempts(requested: SupportedChatModel, tier?: ChatTier) {
       : undefined;
   return FUNDING_SOURCE_IDS.flatMap((id) => {
     const source = AI_FUNDING_SOURCES[id];
-    const provider =
-      "provider" in source
-        ? source.provider
-        : id === "paid"
-          ? (pinned ?? "openai")
-          : "openai";
+    const provider = "provider" in source ? source.provider : "openai";
     if (pinned && pinned !== provider) return [];
-    if (id === "paid" && !getChatProvider(provider).paidEndpoint) return [];
     return [
       {
         provider,
@@ -734,7 +720,7 @@ function syntheticDispatchError(
  * and routes every generation through a single chat executor driven by
  * {@link ChatRoutingPolicy}:
  * - `direct`: preserves SDK retries and live streaming on the requested route
- *   (implicit plan/paid on OpenAI, own credit on credit-only routes, or explicit funding)
+ *   (the route's own provider credit, or an explicit funding source)
  * - `pinned` / `tier`: evaluates dynamic funding once per generation, walks
  *   {@link AI_FUNDING_SOURCES} in order without SDK retries, stages events
  *   until settled, enforces single-tool truncation when requested, and records
@@ -820,9 +806,7 @@ export function cubbyPiProviders(
         attemptFunding ??
         (lastTransport === "chatgpt"
           ? "subscription"
-          : routeBase.declaration.paidEndpoint
-            ? "paid"
-            : (routeBase.defaultFunding ?? null));
+          : routeBase.defaultFunding);
       const failed =
         message.stopReason === "error" &&
         message.rawStopReason?.split(".", 1)[0] !== "incomplete" &&

@@ -5,9 +5,11 @@
  * validation, writer, and audit code all run unmodified.
  */
 import {
-  DECISION_MODEL,
+  CHAT_CLASSIFIER_MODEL,
   FAST_MODEL,
+  INCLUDED_DECISION_MODEL,
   QUALITY_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
@@ -159,6 +161,26 @@ const decisionRequest = z.object({
   ),
 });
 
+const geminiDecisionRequest = z.object({
+  model: z.string(),
+  input: z.string(),
+  questions: decisionRequest.shape.questions,
+});
+
+const openAiDecisionRequest = z.object({
+  model: z.string(),
+  input: z.union([z.string(), z.array(z.unknown())]),
+  questions: z.array(
+    z.object({
+      name: z.string(),
+      instructions: z.string().default(""),
+      choices: z.array(
+        z.object({ value: z.string(), description: z.string() }),
+      ),
+    }),
+  ),
+});
+
 function jevChoice(feature: string, body: unknown) {
   const input = decisionRequest.parse(body);
   const selected = Object.entries(input.questions).map(([id, question]) => {
@@ -234,11 +256,21 @@ export default {
             ]),
           ),
         },
+        google: {
+          id: "google",
+          models: {
+            [INCLUDED_DECISION_MODEL]: {
+              id: INCLUDED_DECISION_MODEL,
+              cost: { input: 0.1, output: 0 },
+              limit: { context: 10_000, input: 9_000, output: 0 },
+            },
+          },
+        },
         "cloudflare-ai-gateway": {
           id: "cloudflare-ai-gateway",
           models: {
-            [DECISION_MODEL]: {
-              id: DECISION_MODEL,
+            [TYPESAFE_DECISION_MODEL]: {
+              id: TYPESAFE_DECISION_MODEL,
               cost: { input: 0.5, output: 0 },
               limit: { context: 10_000, input: 9_000, output: 0 },
             },
@@ -270,8 +302,62 @@ export default {
     }
     if (url.pathname === "/calls") return Response.json(calls);
     const feature = requestFeature(request);
+    if (url.pathname === "/google-ai-studio/v1beta/decisions") {
+      const parsed = geminiDecisionRequest.parse(await request.json());
+      const choice = jevChoice(feature, {
+        state: parsed.input,
+        questions: parsed.questions,
+      });
+      calls.push({
+        feature,
+        matched: choice.label,
+        model: parsed.model,
+      });
+      return Response.json({
+        answers: choice.response.answers,
+        usage: { total_input_tokens: 1, total_output_tokens: 1 },
+      });
+    }
+    if (url.pathname === "/openai/decisions") {
+      const parsed = openAiDecisionRequest.parse(await request.json());
+      const state =
+        typeof parsed.input === "string"
+          ? parsed.input
+          : JSON.stringify(parsed.input);
+      const questions = Object.fromEntries(
+        parsed.questions.map((question) => [
+          question.name,
+          {
+            instructions: question.instructions,
+            criteria: Object.fromEntries(
+              question.choices.map((entry) => [entry.value, entry.description]),
+            ),
+          },
+        ]),
+      );
+      const choice = jevChoice(feature, { state, questions });
+      calls.push({
+        feature,
+        matched: choice.label,
+        model: CHAT_CLASSIFIER_MODEL,
+      });
+      return Response.json({
+        answers: Object.entries(choice.response.answers).map(
+          ([name, answer]) => ({
+            name,
+            type: "choice",
+            choice: answer.choice,
+            confidence: answer.confidence,
+            probabilities: Object.entries(answer.probabilities).map(
+              ([value, probability]) => ({ value, probability }),
+            ),
+          }),
+        ),
+        usage: { input_tokens: 1, output_tokens: 0 },
+      });
+    }
     if (
-      url.pathname === `/workers-ai/run/${DECISION_MODEL}` ||
+      url.pathname === `/workers-ai/run/${TYPESAFE_DECISION_MODEL}` ||
       url.pathname === `/workers-ai/run/${VISION_DECISION_MODEL}`
     ) {
       const choice = jevChoice(feature, await request.json());

@@ -134,7 +134,9 @@ export const resolveFieldReferenceLabels: LabelResolverPort = async (
 export interface SuggestFieldsPorts {
   savedContext?: SavedSuggestionContext;
   funding?: AiRunContext["funding"];
+  beforeIncludedRequest?: AiRunContext["beforeIncludedRequest"];
   onAnswered?: AiRunContext["onAnswered"];
+  onDecisionAnswered?: AiRunContext["onDecisionAnswered"];
   /** The caller already resolved this saved subject in its finite batch. */
   recordId?: string;
   /** False replays a question without household precedents. */
@@ -190,8 +192,10 @@ function suggestionUsage(
       ? { entityKind: input.entity, entityId: ports.recordId }
       : null,
     cacheStatus: "none",
-    funding: ports?.funding,
+    funding: ports?.funding ?? (ports?.decisionModel ? undefined : "included"),
+    beforeIncludedRequest: ports?.beforeIncludedRequest,
     onAnswered: ports?.onAnswered,
+    onDecisionAnswered: ports?.onDecisionAnswered,
     force: ports?.force,
     applicationCache: ports?.applicationCache,
   };

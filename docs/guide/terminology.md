@@ -551,8 +551,20 @@ The incremental amount attributable to AI work after plan coverage, response cac
 _Avoid_: standard cost, subscription fee, confirmed bill when only estimated
 
 **Frontier model**:
-Any chat model reached through the AI funding ladder, at every tier, including the fast tier. Distinct from the Decision model, which answers closed-set questions and is not funded by the ladder.
-_Avoid_: small model (for a fast-tier frontier model), big model
+Any chat model reached through the included AI funding ladder (`openai_credit` → `subscriber_credit` → `subscription` → `google_credit`), at every tier (`fast`, `standard`, `quality`). Never billed to Cloudflare AI Gateway Unified Billing.
+_Avoid_: small model (for a fast-tier frontier model), big model, paid chat rung
+
+**Text decision ladder**:
+Closed-set text classification (`decision-model.ts`) routed across included provider credits first (`gemini-decision-2` → `classifier:gpt-6-luna`), falling back to TypeSafe BYOK (`typesafe/jev`) only on a classified funding refusal when prepaid BYOK inference is permitted (`funding: "included"` stops after the two credit rungs). Distinct from the Frontier model ladder, which handles open-ended and structured chat turns.
+_Avoid_: Jev-only routing, paid fallback, chat ladder
+
+**Vision decision model**:
+The sole active closed-set visual classifier (`@cf/cloudflare/clef-2`, Clef-2) running on postpaid Cloudflare Workers AI (sharing the daily free neuron allowance before overage). Handles all closed-set image verification, hero picking, identification, and cookbook image triage.
+_Avoid_: vision ladder, Clef Flash routing
+
+**Typed extraction model**:
+Slot-filling structured extraction on postpaid Cloudflare Workers AI (`@cf/cloudflare/clairic-flash` escalating to `@cf/cloudflare/clairic`), separate from chat structured output and closed-set decision models.
+_Avoid_: decision model, frontier model
 
 **Image job**:
 One durable unit of image processing (subject lift, description, or identification) for one Image source and processor revision, identified by `IPR-`. AI Gateway or an Apple device claims it in attempts, each with its own diagnostics and events. A Run that requested it may already include its cost. The stored `ready` state displays as Completed. Skipped jobs retain the reason they were skipped.

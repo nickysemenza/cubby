@@ -114,6 +114,5 @@ export async function readAiFundingSources(ports: FundingStatusPorts = {}) {
       ...plan,
       availability: planBlocker ? blocked(planBlocker, plan.until) : USABLE,
     },
-    paid: refusalAvailability(refusals.paid, "gateway_balance_empty"),
   };
 }

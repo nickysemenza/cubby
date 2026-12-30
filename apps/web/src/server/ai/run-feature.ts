@@ -1,5 +1,4 @@
 import type { AiUsageTransport } from "@cubby/schemas/telemetry";
-import { allowsFunding } from "@cubby/schemas/values/ai/funding";
 import type { ChatTier, OpenAiEffort } from "@cubby/schemas/values/ai/models";
 import {
   getChatModelConfig,
@@ -40,6 +39,7 @@ import { z } from "zod";
 import { getVerifiedImageRendition } from "~/domains/image/server/repo/image-identification";
 import { inspectImageFile } from "~/domains/image/server/repo/image-integrity";
 import { prepareEmbeddingText } from "~/lib/embedding-input";
+import { findErrorCause } from "~/lib/error-diagnostics";
 import type { UnparsedError } from "~/lib/error-utils";
 import { nextMailCheck } from "~/lib/household-schedule";
 import { analysisImageUrl, originalImageUrl } from "~/lib/image-url";
@@ -47,8 +47,8 @@ import { piCallTarget, type PiCallTarget } from "~/server/ai/adapters";
 import { withPlanAvailability } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
 import {
+  anyFundingRefusal,
   classifyFundingRefusal,
-  paidFundingRefusal,
 } from "~/server/ai/funding-refusal";
 import { stopForFunding } from "~/server/ai/funding-wait";
 import {
@@ -80,7 +80,7 @@ import type {
   AiChatFeature,
   AiStructuredFeature,
 } from "~/server/ai/policy/features";
-import { insideProduce } from "~/server/ai/produce-ledger";
+import { declaredRefusal, insideProduce } from "~/server/ai/produce-ledger";
 import {
   AiResponseCacheBatch,
   type AiResponseCacheKeyInput,
@@ -108,7 +108,11 @@ import {
 import { call, traced, Wave } from "~/server/lib/effect-runtime";
 
 import { captureAiInput, preparingAiInputs } from "./evaluation-inputs";
-import { isGatewayAdmissionWait } from "./gateway-egress-client";
+import {
+  GatewayProviderStopError,
+  gatewayProviderStop,
+  isGatewayAdmissionWait,
+} from "./gateway-egress-client";
 import { modelAskSpecFor, structuredModelInput } from "./model-ask-spec";
 import {
   mediaBase64,
@@ -856,6 +860,53 @@ function traceStructured<T>(
   });
 }
 
+function terminalConfigurationStop(
+  responseFailure: GatewayResponseFailure | undefined,
+): GatewayProviderStopError | undefined {
+  if (responseFailure) {
+    const stop = gatewayProviderStop(
+      responseFailure.status,
+      responseFailure.body,
+    );
+    return stop?.kind === "configuration" ? stop : undefined;
+  }
+  return findErrorCause(
+    declaredRefusal(),
+    (cause): cause is GatewayProviderStopError =>
+      cause instanceof GatewayProviderStopError &&
+      cause.kind === "configuration",
+  );
+}
+
+function terminalFundingRefusalFor(input: {
+  funding: AiRunContext["funding"];
+  attemptOutcome: ReturnType<typeof chatAttemptOutcome> | undefined;
+  responseFailure: GatewayResponseFailure | undefined;
+  responseWire: GatewayResponseWire | undefined;
+  error: unknown;
+}) {
+  if (input.attemptOutcome !== undefined) return input.attemptOutcome.refusal;
+  const specificFunding =
+    input.funding && input.funding !== "included" ? input.funding : undefined;
+  if (input.responseFailure !== undefined) {
+    return specificFunding
+      ? classifyFundingRefusal({
+          funding: specificFunding,
+          status: input.responseFailure.status,
+          text: input.responseFailure.body,
+        })
+      : anyFundingRefusal({
+          status: input.responseFailure.status,
+          text: input.responseFailure.body,
+        });
+  }
+  if (input.responseWire !== undefined) return null;
+  const text = getErrorMessage(input.error);
+  return specificFunding
+    ? classifyFundingRefusal({ funding: specificFunding, text })
+    : anyFundingRefusal({ text });
+}
+
 async function structuredFeature<T>(
   spec: AiStructuredFeature<T>,
   request: AiChatRequest,
@@ -1083,8 +1134,9 @@ async function structuredFeature<T>(
         );
       const answered = attemptOutcome?.model ?? answeredBy(response);
       const model = getChatModelConfig(answered);
+      const configurationStop = terminalConfigurationStop(responseFailure);
       const failure = wrapAiGatewayError(
-        error,
+        configurationStop ?? error,
         {
           model: answered,
           provider: model.provider,
@@ -1097,24 +1149,27 @@ async function structuredFeature<T>(
         },
         responseFailure,
       );
-      // ADR 0027: a paid rung with no balance or no key waits for the next
-      // window. Authoritative attempt/wire verdicts prevent 500/401 quota prose
-      // or recovered earlier rungs from pausing the Run for funding.
-      const terminalPaidRefusal =
-        attemptOutcome !== undefined
-          ? attemptOutcome.refusal?.funding === "paid"
-            ? attemptOutcome.refusal
-            : null
-          : responseFailure !== undefined
-            ? classifyFundingRefusal({
-                funding: "paid",
-                status: responseFailure.status,
-                text: responseFailure.body,
-              })
-            : responseWire !== undefined
-              ? null
-              : paidFundingRefusal(getErrorMessage(error));
-      if (ctx.db && allowsFunding(ctx.funding, "paid") && terminalPaidRefusal)
+      // ADR 0045: when every eligible funding source refuses, pause background
+      // work for the next window. Authoritative attempt/wire verdicts prevent
+      // 500/401 quota prose or recovered earlier rungs from pausing the Run.
+      const terminalFundingRefusal = terminalFundingRefusalFor({
+        funding: ctx.funding,
+        attemptOutcome,
+        responseFailure,
+        responseWire,
+        error,
+      });
+      // Only pause the household Run/work when the full eligible ladder was
+      // exhausted — a caller pinned to one specific source (such as cloud
+      // image description retrying across sources) handles its own fallback.
+      const ladderExhausted =
+        ctx.funding === undefined || ctx.funding === "included";
+      if (
+        ctx.db &&
+        ladderExhausted &&
+        terminalFundingRefusal &&
+        !ctx.softFundingFailure
+      )
         throw await stopForFunding(
           ctx.db,
           ctx.runId,

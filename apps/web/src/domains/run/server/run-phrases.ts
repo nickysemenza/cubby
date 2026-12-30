@@ -523,7 +523,8 @@ export function runOpenItems(
       entity: null,
       id: null,
       title: "Waiting for AI funding",
-      subtitle: "Resume with paid funding, or wait for the next window",
+      subtitle:
+        "Wait for the next funding window, or reconnect an included credit source",
       trailing: null,
     });
   if (context.stalled)

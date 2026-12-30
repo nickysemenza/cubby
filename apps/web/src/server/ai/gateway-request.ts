@@ -5,11 +5,6 @@ import {
   type CreditFunding,
   type InferenceFunding,
 } from "@cubby/schemas/values/ai/funding";
-import {
-  getChatModelConfig,
-  paidChatEndpoint,
-  supportedChatModelSchema,
-} from "@cubby/schemas/values/ai/models";
 import { createParser, type EventSourceMessage } from "eventsource-parser";
 import { z } from "zod";
 
@@ -545,21 +540,6 @@ export function creditRefusedResponse(
   );
 }
 
-/**
- * The egress Durable Object's answer while a recorded paid-gateway funding
- * refusal holds: the gateway's own raw body, so every paid caller pauses for
- * funding exactly as it does on the gateway's refusal (`paidFundingRefusal`).
- */
-export function paidRefusedResponse(refusal: { reason: string }): Response {
-  return new Response(refusal.reason, {
-    status: 402,
-    headers: {
-      "content-type": "application/json",
-      [LOCAL_FUNDING_REFUSAL_HEADER]: "1",
-    },
-  });
-}
-
 export type ChatGptInference = (
   body: GatewayQuery,
   options?: {
@@ -596,7 +576,10 @@ export interface GatewayFetchRoutes extends GatewayResponseObservers {
   chatGpt?: ChatGptInference;
   /** Hosted tools can incur fees on a credit or plan route. */
   beforeHostedSearchRequest?: (request: GatewayFetchRequest) => Promise<void>;
-  /** Admission completes before each actual paid or synthetic-peer transmission. */
+  /**
+   * Execution fence before metered/postpaid gateway routes (Workers AI,
+   * TypeSafe BYOK) or unladdered synthetic peers.
+   */
   beforePaidRequest?: (request: GatewayFetchRequest) => Promise<void>;
   /**
    * ChatGPT plan admission: a returned reason refuses the plan attempt as a
@@ -916,7 +899,7 @@ export function subscriberCreditSource(provider: string, headers: Headers) {
     : undefined;
 }
 
-/** Preserve provider wire formats while selecting the funded gateway transport. */
+/** Preserve provider wire formats over native BYOK AI Gateway routes. */
 export async function runProviderGateway(args: {
   accountId: string;
   gatewayId: string;
@@ -927,34 +910,9 @@ export async function runProviderGateway(args: {
   fetcher?: typeof fetch;
 }): Promise<Response> {
   const headers = strippedHeaders({ headers: args.request.headers });
-  const endpoint = new URL(`https://gateway.internal/${args.request.endpoint}`);
-  const path = endpoint.pathname.slice(1);
-  // Native and Universal routes can reject paid fallback when named BYOK keys
-  // exist. Dedicated /ai routes consult only default BYOK. Never erase explicit
-  // alias or no-wholesale intent to make a request eligible for paid routing.
-  const paidPath =
-    !headers.has("cf-aig-byok-alias") && !headers.has("cf-aig-no-wholesale")
-      ? paidChatEndpoint(args.provider, path)
-      : undefined;
   const query = await args.request.query();
-  let body = query;
-  let url = gatewayProviderUrl({ ...args, endpoint: args.request.endpoint });
-  if (paidPath !== undefined) {
-    const model = getChatModelConfig(
-      supportedChatModelSchema.parse(query.model),
-    );
-    if (model.gatewayProvider !== args.provider)
-      throw new Error(
-        "Paid gateway model does not match its declared provider",
-      );
-    body = { ...query, model: model.unifiedModelId };
-    url = `https://api.cloudflare.com/client/v4/accounts/${args.accountId}/ai/v1/${paidPath}${endpoint.search}`;
-    headers.delete("cf-aig-authorization");
-    headers.set("authorization", `Bearer ${args.token}`);
-    headers.set("cf-aig-gateway-id", args.gatewayId);
-  } else {
-    headers.set("cf-aig-authorization", `Bearer ${args.token}`);
-  }
+  const url = gatewayProviderUrl({ ...args, endpoint: args.request.endpoint });
+  headers.set("cf-aig-authorization", `Bearer ${args.token}`);
   for (const [name, value] of Object.entries(
     gatewayControlHeaders(args.controls),
   ))
@@ -962,7 +920,7 @@ export async function runProviderGateway(args: {
   return (args.fetcher ?? fetch)(url, {
     method: args.request.init?.method ?? "POST",
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(query),
     signal: args.request.signal,
   });
 }

@@ -2,13 +2,13 @@ import {
   CHAT_PROVIDERS,
   FAST_MODEL,
   QUALITY_MODEL,
-  getChatModelConfig,
 } from "@cubby/schemas/values/ai/models";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   classifyFundingRefusal,
   gatewayFundingRefused,
+  isByokMissingError,
 } from "./funding-refusal";
 import {
   type GatewayQuery,
@@ -66,10 +66,8 @@ describe("inference funding", () => {
   it.each([
     { provider: "anthropic", funding: "subscriber_credit" },
     { provider: "openai", funding: "openai_credit" },
-    { provider: "anthropic", funding: "paid" },
-    { provider: "openai", funding: "paid" },
   ] satisfies { provider: string; funding: InferenceFunding }[])(
-    "sends $provider $funding controls on the funded transport",
+    "sends $provider $funding controls on the native BYOK gateway transport",
     async ({ provider, funding }) => {
       let sent: Request | undefined;
       const endpoint = provider === "openai" ? "responses" : "v1/messages";
@@ -115,42 +113,16 @@ describe("inference funding", () => {
         },
       });
       expect(sent?.url).toBe(
-        funding === "paid"
-          ? `https://api.cloudflare.com/client/v4/accounts/example-account/ai/v1/${provider === "openai" ? "responses" : "messages"}`
-          : `https://gateway.ai.cloudflare.com/v1/example-account/cubby/${provider}/${endpoint}`,
+        `https://gateway.ai.cloudflare.com/v1/example-account/cubby/${provider}/${endpoint}`,
       );
-      expect(sent?.headers.get("cf-aig-byok-alias")).toBe(
-        funding === "paid" ? null : "subscriber-credit",
-      );
-      expect(sent?.headers.get("cf-aig-no-wholesale")).toBe(
-        funding === "paid" ? null : "true",
-      );
+      expect(sent?.headers.get("cf-aig-byok-alias")).toBe("subscriber-credit");
+      expect(sent?.headers.get("cf-aig-no-wholesale")).toBe("true");
       expect(sent?.headers.get("cf-aig-authorization")).toBe(
-        funding === "paid" ? null : "Bearer example-token",
+        "Bearer example-token",
       );
-      expect(sent?.headers.get("authorization")).toBe(
-        funding === "paid" ? "Bearer example-token" : null,
-      );
-      expect(sent?.headers.get("cf-aig-gateway-id")).toBe(
-        funding === "paid" ? "cubby" : null,
-      );
-      expect(query.model).toBe(
-        provider === "openai"
-          ? QUALITY_MODEL
-          : CHAT_PROVIDERS.anthropic.models.standard,
-      );
-      expect(await sent?.json()).toEqual(
-        funding === "paid"
-          ? {
-              ...query,
-              model:
-                provider === "openai"
-                  ? getChatModelConfig(QUALITY_MODEL).unifiedModelId
-                  : getChatModelConfig(CHAT_PROVIDERS.anthropic.models.standard)
-                      .unifiedModelId,
-            }
-          : query,
-      );
+      expect(sent?.headers.get("authorization")).toBeNull();
+      expect(sent?.headers.get("cf-aig-gateway-id")).toBeNull();
+      expect(await sent?.json()).toEqual(query);
     },
   );
 
@@ -401,12 +373,12 @@ describe("inference funding", () => {
     expect(sent).toEqual(["paid"]);
   });
 
-  it("requires the named credit key and leaves paid requests unaliased", () => {
+  it("requires the named credit key and leaves subscription requests unaliased", () => {
     expect(inferenceFundingHeaders("subscriber_credit")).toEqual({
       "cf-aig-byok-alias": "subscriber-credit",
       "cf-aig-no-wholesale": "true",
     });
-    expect(inferenceFundingHeaders("paid")).toEqual({});
+    expect(inferenceFundingHeaders("subscription")).toEqual({});
   });
 
   it.each([
@@ -456,19 +428,13 @@ describe("inference funding", () => {
         funding: "subscription",
       }),
     ).toMatchObject({ kind: "plan_budget", local: true });
-    expect(
-      classifyFundingRefusal({
-        text: "Insufficient unified billing balance",
-        funding: "paid",
-      }),
-    ).toMatchObject({ kind: "gateway_balance_empty", local: false });
   });
 
-  it("recognizes subscription exhaustion without retrying the paid stage", () => {
+  it("recognizes subscription exhaustion only on eligible statuses", () => {
     const body = '{"error":{"code":"usage_limit_reached"}}';
     expect(fundingRefused(429, body, "subscription")).toBe(true);
     expect(fundingRefused(402, body, "subscription")).toBe(false);
-    expect(fundingRefused(429, body, "paid")).toBe(false);
+    expect(fundingRefused(429, body, "openai_credit")).toBe(false);
   });
 
   it.each([
@@ -519,46 +485,11 @@ describe("inference funding", () => {
     ).toMatchObject({ kind: "plan_unsupported", local: true });
   });
 
-  it.each([
-    {
-      status: 403,
-      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
-      expected: "gateway_balance_empty",
-    },
-    {
-      status: 402,
-      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
-      expected: "gateway_balance_empty",
-    },
-    {
-      status: 400,
-      text: "Provider 'openai' has no BYOK credential named 'default'.",
-      expected: "byok_missing",
-    },
-    {
-      status: 500,
-      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"}',
-      expected: null,
-    },
-    {
-      status: 401,
-      text: "Provider 'openai' has no BYOK credential named 'default'.",
-      expected: null,
-    },
-    {
-      status: 429,
-      text: "Insufficient unified billing balance",
-      expected: null,
-    },
-  ] as const)(
-    "enforces paid status rules for HTTP $status ($expected)",
-    ({ status, text, expected }) => {
-      expect(
-        classifyFundingRefusal({ status, text, funding: "paid" })?.kind ?? null,
-      ).toBe(expected);
-      expect(gatewayFundingRefused(status, text)).toBe(expected !== null);
-    },
-  );
+  it("classifies missing BYOK credentials as configuration errors, not funding refusals", () => {
+    const text = "Provider 'openai' has no BYOK credential named 'default'.";
+    expect(isByokMissingError(text)).toBe(true);
+    expect(gatewayFundingRefused(400, text)).toBe(false);
+  });
 
   it.each([
     {
@@ -577,26 +508,11 @@ describe("inference funding", () => {
       text: '{"error":{"message":"Your credit balance is too low"',
     },
     {
-      funding: "paid" as const,
-      status: 403,
-      text: '{"code":"invalid_prompt","message":"Insufficient balance; add money to your gateway or use BYOK"',
-    },
-    {
       funding: "subscription" as const,
       status: 429,
       text: JSON.stringify({
         input: [{ content: '{"code":"usage_limit_reached"}' }],
         error: { code: "server_error", message: "Upstream fault" },
-      }),
-    },
-    {
-      funding: "paid" as const,
-      status: 403,
-      text: JSON.stringify({
-        error: {
-          type: "cubby_admission_refused",
-          message: "Insufficient unified billing balance",
-        },
       }),
     },
   ])(

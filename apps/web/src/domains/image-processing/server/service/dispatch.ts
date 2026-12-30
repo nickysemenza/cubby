@@ -37,6 +37,7 @@ import {
   gatewayFundingRefused,
 } from "~/server/ai/funding-refusal";
 import { readAiFundingSources } from "~/server/ai/funding-sources";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { aiGatewayRateLimitDelayMs } from "~/server/ai/gateway-error";
 import type { InferenceFunding } from "~/server/ai/gateway-request";
 import { IMAGE_DESCRIPTION_FEATURE } from "~/server/ai/policy/features";
@@ -231,12 +232,21 @@ async function runClaimedCloudImageJob(
                   funding,
                 }) !== null),
           ));
+      const configurationStop =
+        !anyProviderCallReturned &&
+        findErrorCause(
+          error,
+          (cause): cause is GatewayProviderStopError =>
+            cause instanceof GatewayProviderStopError &&
+            cause.kind === "configuration",
+        ) !== undefined;
       // Never release an attempt whose provider call returned (including a
       // partly successful identification or adoption failure after a paid
-      // result), nor a metered describe send without a definite funding refusal.
+      // result), nor a metered describe send without a definite funding or
+      // configuration refusal.
       if (
         meteredSent
-          ? anyProviderCallReturned || !refusal
+          ? anyProviderCallReturned || (!refusal && !configurationStop)
           : anyProviderCallReturned
       )
         return "failed";
@@ -257,11 +267,13 @@ async function runClaimedCloudImageJob(
       );
       const rateLimitDelay = aiGatewayRateLimitDelayMs(error);
       if (paused || deferred || refusal || rateLimitDelay !== null) {
+        const lastFunding =
+          AI_FUNDING_SOURCES[FUNDING_SOURCE_IDS.at(-1)!].funding;
         const until =
           fundingWait?.until ??
           deferred?.until ??
           (refusal
-            ? funding && funding !== "paid"
+            ? funding && funding !== lastFunding
               ? new Date(Date.now() + 1_000)
               : fundingResumeAt()
             : new Date(Date.now() + (rateLimitDelay ?? 0)));

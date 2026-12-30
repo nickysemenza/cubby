@@ -99,6 +99,9 @@ export async function produceFieldAnswer(
   db: Database,
   input: FieldAskInput,
   runId: string | null,
+  options?: {
+    beforeIncludedRequest?: SuggestFieldsPorts["beforeIncludedRequest"];
+  },
 ): Promise<Produced<FieldAnswer>> {
   if (!input.questions)
     throw refusedBeforeSending(
@@ -117,7 +120,10 @@ export async function produceFieldAnswer(
         "The record or its field result is unavailable",
       ),
     );
-  return evaluateField(db, input, runId, prepared, { prepareOnly: false });
+  return evaluateField(db, input, runId, prepared, {
+    prepareOnly: false,
+    beforeIncludedRequest: options?.beforeIncludedRequest,
+  });
 }
 
 /** Prepare tracked rows together; admission is checked again before a producer call. */
@@ -192,11 +198,13 @@ async function evaluateField(
     resolveLabels,
     classification,
     categoryOptions,
+    beforeIncludedRequest,
   }: {
     prepareOnly: boolean;
     resolveLabels?: SuggestFieldsPorts["resolveLabels"];
     classification?: SuggestFieldsPorts["classification"];
     categoryOptions?: SuggestFieldsPorts["categoryOptions"];
+    beforeIncludedRequest?: SuggestFieldsPorts["beforeIncludedRequest"];
   },
 ): Promise<Produced<FieldAnswer & Partial<PreparedFieldQuestions>>> {
   const plan = fieldPlan(input.entity, input.field);
@@ -210,9 +218,10 @@ async function evaluateField(
   );
   const evidence = input.itemization;
   const operation = `suggestFields.${prepared.entity}.${input.field}`;
-  // A structured overflow can use a different included model than the one
-  // named by the prepared question. Preserve the actual answering model.
+  // Preserve the actual answering model across included decision fallbacks
+  // and structured overflows.
   let overflowModel: string | undefined;
+  let decisionAnsweredModel: string | undefined;
   const captured = await withAiInputs(
     prepareOnly,
     () =>
@@ -229,10 +238,14 @@ async function evaluateField(
         {
           savedContext: input.savedContext,
           applicationCache: false,
-          decisionModel: input.includedModel ?? FIELD_SUGGESTION_FEATURE.model,
+          decisionModel: input.includedModel,
           funding: "included",
+          beforeIncludedRequest,
           onAnswered: (answered) => {
             overflowModel = answered;
+          },
+          onDecisionAnswered: (answered) => {
+            decisionAnsweredModel = answered;
           },
           recordId: input.recordId,
           precedentText,
@@ -268,6 +281,7 @@ async function evaluateField(
     );
   const model =
     overflowModel ??
+    decisionAnsweredModel ??
     [...inputs].reverse().find((call) => call.operation === operation)?.model ??
     null;
   const suggestion = evaluated.suggestions[input.field] ?? null;

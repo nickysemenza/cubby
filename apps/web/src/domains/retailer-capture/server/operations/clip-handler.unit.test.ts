@@ -2800,7 +2800,7 @@ describe("round 2 containment", () => {
     });
   });
 
-  describe("cheap-AI clip pipeline (Jev + Clef-flash)", () => {
+  describe("cheap-AI clip pipeline (text decision ladder + Clef-2)", () => {
     it.each([
       ["error_or_404", /error or 404 page/i],
       ["login_or_challenge", /sign-in or challenge screen/i],
@@ -2875,7 +2875,7 @@ describe("round 2 containment", () => {
       expect(attachStaged).toHaveBeenCalledTimes(1);
     });
 
-    it("attaches only the Clef-flash chosen hero image when multiple staged candidates are sent", async () => {
+    it("attaches only the Clef-2 chosen hero image when multiple staged candidates are sent", async () => {
       const first = parseShortcodeFor("image", "IMG-AAAA");
       const winner = parseShortcodeFor("image", "IMG-BBBB");
       const p = ports({

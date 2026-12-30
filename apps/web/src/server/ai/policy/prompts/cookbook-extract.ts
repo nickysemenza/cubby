@@ -64,7 +64,7 @@ export function cookbookSectionTriagePrompt(
 }
 
 // ---------------------------------------------------------------------------
-// 2. Image triage (`CHAT_CLASSIFIER_MODEL` -> `FAST_VISION_DECISION_MODEL` -> `VISION_DECISION_MODEL`)
+// 2. Image triage (`VISION_DECISION_MODEL`, Clef-2)
 // ---------------------------------------------------------------------------
 
 export const COOKBOOK_IMAGE_CLASSES = cookbookImageClassSchema.options;

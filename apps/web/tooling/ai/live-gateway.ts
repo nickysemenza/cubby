@@ -1,5 +1,6 @@
 import { AI_FUNDING_SOURCES } from "@cubby/schemas/values/ai/funding";
 import {
+  AI_MODELS,
   getChatProvider,
   isChatGatewayProvider,
 } from "@cubby/schemas/values/ai/models";
@@ -40,8 +41,6 @@ type Env = {
   RESPONSES_EFFORT?: string;
   /** Restrict forwarding to this provider's included credit route, with payload logging off. */
   CREDIT_ONLY_ROUTE?: string;
-  /** Explicitly authorized, budget-guarded OpenAI paid evaluation. */
-  ALLOW_PAID?: string;
   /** Synthetic orchestration benchmark; supplied only to the agent peer. */
   READ_FANOUT_NAMES?: string;
   READ_FANOUT_MODE?: string;
@@ -62,7 +61,9 @@ type RouteUsage = {
   codeOfferedRequests?: number;
 };
 let usage: Record<string, RouteUsage> = {};
-const decisionBody = z.object({ questions: z.record(z.string(), z.unknown()) });
+const decisionBody = z.object({
+  questions: z.union([z.record(z.string(), z.unknown()), z.array(z.unknown())]),
+});
 const reservation = z.object({ id: z.string() });
 
 const EVALUATION_FUNDING_REFUSED = "evaluation_funding_refused";
@@ -86,20 +87,6 @@ function fundingRefusedResponse(message: string): Response {
   return Response.json(
     { error: { code: EVALUATION_FUNDING_REFUSED, message } },
     { status: 403 },
-  );
-}
-
-function isAuthorizedPaidRequest(
-  env: Env,
-  route: string,
-  headers: Headers,
-): boolean {
-  return (
-    Boolean(env.EVAL_BUDGET_URL) &&
-    env.CREDIT_ONLY_ROUTE === undefined &&
-    env.ALLOW_PAID === "1" &&
-    route === "openai" &&
-    headers.get("x-cubby-inference-funding") === "paid"
   );
 }
 
@@ -127,12 +114,10 @@ function fundingRefusal(
       );
     return undefined;
   }
-  if (isAuthorizedPaidRequest(env, route, request.headers)) return undefined;
   const frontier = isChatGatewayProvider(route);
   if (
-    claimed === "paid" ||
-    (frontier &&
-      (!creditFunding || (claimed !== null && claimed !== creditFunding)))
+    frontier &&
+    (!creditFunding || (claimed !== null && claimed !== creditFunding))
   )
     return fundingRefusedResponse(
       "Replay requires credit-only frontier routing",
@@ -148,8 +133,8 @@ function precheckFunding(
 ): Response | undefined {
   if (env.CREDIT_ONLY_ROUTE !== undefined)
     return fundingRefusal(env, request, url, route);
-  // This Worker has only a Unified Billing token, never a ChatGPT session.
-  // Preserve the funding ladder by letting its owner choose the paid stage.
+  // This Worker never carries a ChatGPT session. Return a plan-unavailable
+  // refusal so the funding ladder advances to the next credit route.
   if (request.headers.get("x-cubby-inference-funding") === "subscription")
     return Response.json(
       {
@@ -161,40 +146,58 @@ function precheckFunding(
       },
       { status: 429 },
     );
-  // Let the funding ladder select its real paid stage, with accurate paid
-  // usage attribution, rather than buying a credit/subscription attempt.
-  if (
-    env.EVAL_BUDGET_URL &&
-    env.ALLOW_PAID === "1" &&
-    route === "openai" &&
-    request.headers.get("x-cubby-inference-funding") !== "paid"
-  )
-    return Response.json(
-      {
-        error: {
-          code: "insufficient_quota",
-          message:
-            "Credit routing is disabled for this authorized paid evaluation",
-        },
-      },
-      { status: 429 },
-    );
   return fundingRefusal(env, request, url, route);
+}
+
+function isDecisionRoute(route: string, pathname: string): boolean {
+  return (
+    route === "workers-ai" ||
+    pathname === "/google-ai-studio/v1beta/decisions" ||
+    pathname === "/openai/decisions"
+  );
+}
+
+function decisionQuestionCount(body: ArrayBuffer | undefined): number | null {
+  if (!body) return null;
+  try {
+    const parsed = decisionBody.safeParse(
+      JSON.parse(new TextDecoder().decode(body)),
+    );
+    if (!parsed.success) return null;
+    const { questions } = parsed.data;
+    return Array.isArray(questions)
+      ? questions.length
+      : Object.keys(questions).length;
+  } catch {
+    return null;
+  }
+}
+
+function openAiDecisionModelId(wire: string | undefined): string | undefined {
+  if (!wire) return undefined;
+  return (
+    Object.entries(AI_MODELS).find(
+      ([, row]) =>
+        row.role === "decision" &&
+        row.gatewayProvider === "openai" &&
+        "piModelId" in row &&
+        row.piModelId === wire,
+    )?.[0] ?? wire
+  );
 }
 
 async function reserveEvaluation(
   env: Env,
   route: string,
+  pathname: string,
   body: ArrayBuffer | undefined,
   model: string | undefined,
   resolveWorkersModel: () => string,
 ) {
   if (!env.EVAL_BUDGET_URL) return undefined;
-  const questions =
-    route === "workers-ai" && body
-      ? decisionBody.safeParse(JSON.parse(new TextDecoder().decode(body)))
-      : null;
-  if (route === "workers-ai" && !questions?.success)
+  const decision = isDecisionRoute(route, pathname);
+  const count = decision ? decisionQuestionCount(body) : 1;
+  if (decision && (count === null || count < 1))
     return new Response("Unquotable decision input", { status: 403 });
   const response = await fetch(env.EVAL_BUDGET_URL, {
     method: "POST",
@@ -203,9 +206,7 @@ async function reserveEvaluation(
       action: "reserve",
       model: route === "workers-ai" ? resolveWorkersModel() : model,
       route,
-      count: questions?.success
-        ? Object.keys(questions.data.questions).length
-        : 1,
+      count,
     }),
   });
   if (!response.ok)
@@ -335,10 +336,6 @@ function forward(
     return fetch(run.url, run.init);
   }
   const headers = strippedHeaders({ headers: request.headers });
-  if (isAuthorizedPaidRequest(env, route, request.headers)) {
-    headers.delete("cf-aig-byok-alias");
-    headers.delete("cf-aig-no-wholesale");
-  }
   if (env.CREDIT_ONLY_ROUTE !== undefined)
     headers.set("cf-aig-collect-log-payload", "false");
   headers.delete("x-cubby-inference-funding");
@@ -430,14 +427,20 @@ export default {
       (cachedWorkersModel ??= workersAiModel(
         url.pathname.slice("/workers-ai/".length),
       ));
-    const model =
+    const rawModel =
       isChatGatewayProvider(route) &&
       getChatProvider(route).protocol === "generate-content"
-        ? /\/models\/([^:]+):/u.exec(url.pathname)?.[1]
+        ? (/\/models\/([^:]+):/u.exec(url.pathname)?.[1] ??
+          (body && wireModel(body)))
         : body && wireModel(body);
+    const model =
+      url.pathname === "/openai/decisions"
+        ? openAiDecisionModelId(rawModel)
+        : rawModel;
     const admission = await reserveEvaluation(
       env,
       route,
+      url.pathname,
       body,
       model,
       resolveWorkersModel,

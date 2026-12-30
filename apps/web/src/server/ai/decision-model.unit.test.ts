@@ -5,9 +5,10 @@ import {
   EXTRACTION_ESCALATION_MODEL,
   EXTRACTION_MODEL,
   FAST_MODEL,
-  FAST_VISION_DECISION_MODEL,
   INCLUDED_DECISION_MODEL,
+  RETIRED_FAST_VISION_DECISION_MODEL,
   RETIRED_INCLUDED_DECISION_MODEL,
+  TYPESAFE_DECISION_MODEL,
   VISION_DECISION_MODEL,
 } from "@cubby/schemas/values/ai/models";
 import { fromPartial } from "@total-typescript/shoehorn";
@@ -32,7 +33,10 @@ import {
 } from "~/server/ai/decision-model";
 import { runProviderGateway } from "~/server/ai/gateway-request";
 import { type DecisionImage } from "~/server/ai/policy/decision-choice";
+import * as modelAnswer from "~/server/ai/repo/model-answer";
+import * as usageModule from "~/server/ai/usage";
 import * as cfEnv from "~/server/cf-env";
+import type { Database } from "~/server/db";
 
 import { gatewayEgressInput } from "./gateway-egress-contract";
 import { FIELD_SUGGESTION_FEATURE } from "./policy/features";
@@ -272,11 +276,7 @@ describe("runDecisionChoice", () => {
           }),
         )
         .mockResolvedValueOnce(
-          new Response(
-            JSON.stringify({
-              result: answerFor("c0", { c0: 0.9, none: 0.1 }),
-            }),
-          ),
+          new Response(JSON.stringify(answerFor("c0", { c0: 0.9, none: 0.1 }))),
         );
       vi.stubGlobal("fetch", fetch);
       let callsBeforeRetry: number | null = null;
@@ -372,7 +372,11 @@ describe("runDecisionChoice", () => {
           }),
         ),
     );
-    const failure = runDecisionChoice({ ...base, choices: ["one"] });
+    const failure = runDecisionChoice({
+      ...base,
+      decisionModel: TYPESAFE_DECISION_MODEL,
+      choices: ["one"],
+    });
     await expect(failure).rejects.toThrow(/Failed/);
     await expect(failure).rejects.toThrow(/synthetic run failure/);
   });
@@ -549,9 +553,9 @@ describe("runDecisionChoice", () => {
   });
 
   it.each([
-    { model: DECISION_MODEL, selector: undefined },
+    { model: TYPESAFE_DECISION_MODEL, selector: undefined },
     { model: VISION_DECISION_MODEL, selector: "clef-2" },
-    { model: FAST_VISION_DECISION_MODEL, selector: "clef-flash" },
+    { model: RETIRED_FAST_VISION_DECISION_MODEL, selector: "clef-flash" },
   ])(
     "passes the selected $model through shared egress",
     async ({ model, selector }) => {
@@ -599,9 +603,9 @@ describe("runDecisionChoice", () => {
   );
 
   it.each([
-    DECISION_MODEL,
+    TYPESAFE_DECISION_MODEL,
     VISION_DECISION_MODEL,
-    FAST_VISION_DECISION_MODEL,
+    RETIRED_FAST_VISION_DECISION_MODEL,
   ] as const)(
     "refuses an included-only %s request before gateway transmission",
     async (decisionModel) => {
@@ -850,9 +854,7 @@ describe("runDecisionChoice", () => {
     const sent: string[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
       sent.push(sentModel(init));
-      return Response.json({
-        result: answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 }),
-      });
+      return Response.json(answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 }));
     });
     const input = {
       ...base,
@@ -874,7 +876,7 @@ describe("runDecisionChoice", () => {
       return Response.json(
         clef
           ? answerFor("c1", { c0: 0.05, c1: 0.9, none: 0.05 })
-          : { result: answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 }) },
+          : answerFor("c0", { c0: 0.9, c1: 0.05, none: 0.05 }),
       );
     });
     const input = {
@@ -945,28 +947,29 @@ describe("runDecisionChoices", () => {
       questions: Record<string, { criteria: Record<string, string> }>;
     }[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const input = JSON.parse(String(init?.body)).input;
-      requests.push(input);
+      const body = JSON.parse(String(init?.body));
+      const questions = body.questions ?? body.input.questions;
+      const state =
+        typeof body.input === "string" ? body.input : body.input.state;
+      requests.push({ state, questions });
       return Response.json({
-        result: {
-          usage: { input_tokens: 9, output_tokens: 2 },
-          // Questions arrive after independent cache preparation; insertion order
-          // does not identify the original question. Return reversed keyed answers.
-          answers: Object.fromEntries(
-            Object.keys(input.questions)
-              .reverse()
-              .map((id) => [
-                id,
-                {
-                  type: "choice",
-                  choice: id === "q1" ? "c1" : "c0",
-                  confidence: 0.9,
-                  probabilities:
-                    id === "q1" ? { c0: 0.1, c1: 0.9 } : { c0: 0.9, c1: 0.1 },
-                },
-              ]),
-          ),
-        },
+        usage: { total_input_tokens: 9, total_output_tokens: 2 },
+        // Questions arrive after independent cache preparation; insertion order
+        // does not identify the original question. Return reversed keyed answers.
+        answers: Object.fromEntries(
+          Object.keys(questions)
+            .reverse()
+            .map((id) => [
+              id,
+              {
+                type: "choice",
+                choice: id === "q1" ? "c1" : "c0",
+                confidence: 0.9,
+                probabilities:
+                  id === "q1" ? { c0: 0.1, c1: 0.9 } : { c0: 0.9, c1: 0.1 },
+              },
+            ]),
+        ),
       });
     });
     const inputs = ["first", "second"].map((label) => ({
@@ -996,10 +999,11 @@ describe("runDecisionChoices", () => {
   it("batches prepared list misses and reuses answers across singleton entry points", async () => {
     const requests: number[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const input = JSON.parse(String(init?.body)).input;
-      requests.push(Object.keys(input.questions).length);
+      const body = JSON.parse(String(init?.body));
+      const questions = body.questions ?? body.input.questions;
+      requests.push(Object.keys(questions).length);
       return Response.json({
-        result: { answers: keyedC0Answers(Object.keys(input.questions)) },
+        answers: keyedC0Answers(Object.keys(questions)),
       });
     });
     const inputs = ["warm", "cold-a", "cold-b"].map((label) => ({
@@ -1053,23 +1057,21 @@ describe("runDecisionChoices", () => {
   it("keeps nested pair work in its owning page's request batch", async () => {
     const sizes: number[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const input = JSON.parse(String(init?.body)).input;
-      const ids = Object.keys(input.questions);
+      const body = JSON.parse(String(init?.body));
+      const ids = Object.keys(body.questions ?? body.input.questions);
       sizes.push(ids.length);
       return Response.json({
-        result: {
-          answers: Object.fromEntries(
-            ids.map((id) => [
-              id,
-              {
-                type: "choice",
-                choice: "c0",
-                confidence: 0.9,
-                probabilities: { c0: 0.9, c1: 0.1 },
-              },
-            ]),
-          ),
-        },
+        answers: Object.fromEntries(
+          ids.map((id) => [
+            id,
+            {
+              type: "choice",
+              choice: "c0",
+              confidence: 0.9,
+              probabilities: { c0: 0.9, c1: 0.1 },
+            },
+          ]),
+        ),
       });
     });
     const results = await settleDecisionWorkItems(
@@ -1111,14 +1113,19 @@ describe("runDecisionChoices", () => {
     let count = 0;
     let calls = 0;
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const input = JSON.parse(String(init?.body)).input;
+      const body = JSON.parse(String(init?.body));
+      const questions = body.questions ?? body.input.questions;
+      const payload =
+        body.questions !== undefined
+          ? { state: body.input, questions: body.questions }
+          : body.input;
       expect(
-        new TextEncoder().encode(JSON.stringify(input)).byteLength,
+        new TextEncoder().encode(JSON.stringify(payload)).byteLength,
       ).toBeLessThanOrEqual(32_000);
       calls++;
-      count += Object.keys(input.questions).length;
+      count += Object.keys(questions).length;
       return Response.json({
-        result: { answers: keyedC0Answers(Object.keys(input.questions)) },
+        answers: keyedC0Answers(Object.keys(questions)),
       });
     });
     const results = await runDecisionChoices(
@@ -1135,9 +1142,7 @@ describe("runDecisionChoices", () => {
   });
 
   it("coalesces duplicate cold questions without a cache-lease deadlock", async () => {
-    const fetch = vi.fn(async () =>
-      Response.json({ result: answerFor("c0", { c0: 1 }) }),
-    );
+    const fetch = vi.fn(async () => Response.json(answerFor("c0", { c0: 1 })));
     vi.stubGlobal("fetch", fetch);
     const input = {
       ...base,
@@ -1161,13 +1166,14 @@ describe("runDecisionChoices", () => {
       allowNone: false,
     }));
     vi.stubGlobal("fetch", async () =>
-      Response.json({ result: answerFor("c0", { c0: 1 }) }),
+      Response.json(answerFor("c0", { c0: 1 })),
     );
     await expect(runDecisionChoices(inputs)).rejects.toThrow(/question/);
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const input = JSON.parse(String(init?.body)).input;
+      const body = JSON.parse(String(init?.body));
+      const questions = body.questions ?? body.input.questions;
       return Response.json({
-        answers: keyedC0Answers(Object.keys(input.questions)),
+        answers: keyedC0Answers(Object.keys(questions)),
       });
     });
     expect(
@@ -1178,9 +1184,9 @@ describe("runDecisionChoices", () => {
   it("bounds question counts and keeps sampled models in separate requests", async () => {
     const requests: { model: string; count: number }[] = [];
     vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
-      const { model, input } = JSON.parse(String(init?.body));
-      const ids = Object.keys(input.questions);
-      requests.push({ model, count: ids.length });
+      const body = JSON.parse(String(init?.body));
+      const ids = Object.keys(body.questions ?? body.input.questions);
+      requests.push({ model: body.model, count: ids.length });
       return Response.json({ answers: keyedC0Answers(ids) });
     });
     const inputs = Array.from({ length: 66 }, (_, index) => ({
@@ -1546,5 +1552,242 @@ describe("Clairic enum decision path", () => {
         port: decisionPortFor("c0", { c0: 0.9, none: 0.1 }),
       }),
     ).rejects.toThrow(/does not use DecisionPort/);
+  });
+});
+
+describe("unified text decision ladder", () => {
+  const unpinned = { ...base, decisionModel: undefined };
+
+  it("walks Gemini -> OpenAI Decisions -> Jev on funding refusals and reports the answering model", async () => {
+    const modelsSeen: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const model = String(body.model);
+      modelsSeen.push(model);
+      if (String(url).includes("/google-ai-studio/")) {
+        return new Response(
+          '{"error":{"message":"Your prepayment credits are depleted."}}',
+          { status: 402 },
+        );
+      }
+      if (String(url).includes("/openai/")) {
+        return new Response('{"error":{"code":"credit_balance_exhausted"}}', {
+          status: 429,
+        });
+      }
+      return Response.json({
+        state: "Completed",
+        result: answerFor("c1", { c0: 0.05, c1: 0.9, none: 0.05 }),
+      });
+    });
+    const answered: string[] = [];
+    const usageAnswered: string[] = [];
+    const result = await runDecisionChoice({
+      ...unpinned,
+      subject: `synthetic fallback ${crypto.randomUUID()}`,
+      choices: ["red", "blue"],
+      onAnswered: (model) => answered.push(model),
+      usage: {
+        ...unpinned.usage,
+        onDecisionAnswered: (model) => usageAnswered.push(model),
+      },
+    });
+    expect(result.selectedIndex).toBe(1);
+    expect(modelsSeen).toEqual([
+      INCLUDED_DECISION_MODEL,
+      FAST_MODEL,
+      TYPESAFE_DECISION_MODEL,
+    ]);
+    expect(answered).toEqual([TYPESAFE_DECISION_MODEL]);
+    expect(usageAnswered).toEqual([TYPESAFE_DECISION_MODEL]);
+  });
+
+  it("caps funding: 'included' text decisions after OpenAI Decisions without calling Jev", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      if (String(url).includes("/google-ai-studio/")) {
+        return new Response(
+          '{"error":{"message":"Your prepayment credits are depleted."}}',
+          { status: 402 },
+        );
+      }
+      return new Response('{"error":{"code":"credit_balance_exhausted"}}', {
+        status: 429,
+      });
+    });
+    await expect(
+      runDecisionChoice({
+        ...unpinned,
+        subject: `synthetic included cap ${crypto.randomUUID()}`,
+        choices: ["red", "blue"],
+        usage: { ...unpinned.usage, funding: "included" },
+      }),
+    ).rejects.toMatchObject({ reason: "ai_funding_window" });
+    expect(urls).toHaveLength(2);
+    expect(urls[0]).toContain("/google-ai-studio/");
+    expect(urls[1]).toContain("/openai/decisions");
+  });
+
+  it("preserves the primary funding retry when a fallback rung is misconfigured", async () => {
+    vi.stubGlobal("fetch", async (url: string) => {
+      if (String(url).includes("/google-ai-studio/")) {
+        return new Response(
+          '{"error":{"message":"Your prepayment credits are depleted."}}',
+          { status: 402 },
+        );
+      }
+      return new Response(
+        "Provider 'openai' has no BYOK credential named 'subscriber-credit'.",
+        { status: 400 },
+      );
+    });
+    await expect(
+      runDecisionChoice({
+        ...unpinned,
+        subject: `synthetic config after funding ${crypto.randomUUID()}`,
+        choices: ["red", "blue"],
+        usage: { ...unpinned.usage, funding: "included" },
+      }),
+    ).rejects.toMatchObject({ reason: "ai_funding_window" });
+  });
+
+  it("batches funding-refused questions together in a fresh fallback wave", async () => {
+    const waves: Array<{ url: string; count: number }> = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      const count = Array.isArray(body.questions)
+        ? body.questions.length
+        : Object.keys(body.questions ?? body.input.questions).length;
+      waves.push({ url: String(url), count });
+      if (String(url).includes("/google-ai-studio/")) {
+        return new Response(
+          '{"error":{"message":"Your prepayment credits are depleted."}}',
+          { status: 402 },
+        );
+      }
+      return Response.json({
+        answers: body.questions.map((question: { name: string }) => ({
+          name: question.name,
+          type: "choice",
+          choice: "c0",
+          confidence: 0.95,
+          probabilities: [
+            { value: "c0", probability: 0.95 },
+            { value: "c1", probability: 0.05 },
+          ],
+        })),
+        usage: { input_tokens: 100, output_tokens: 0 },
+      });
+    });
+    const answered: string[] = [];
+    const results = await runDecisionChoices(
+      ["alpha", "beta"].map((label) => ({
+        ...unpinned,
+        subject: `synthetic wave ${label} ${crypto.randomUUID()}`,
+        choices: ["one", "two"],
+        allowNone: false,
+        onAnswered: (model) => answered.push(model),
+      })),
+    );
+    expect(results.map((r) => r.selectedIndex)).toEqual([0, 0]);
+    expect(answered).toEqual([CHAT_CLASSIFIER_MODEL, CHAT_CLASSIFIER_MODEL]);
+    expect(waves).toEqual([
+      {
+        url: expect.stringContaining("/google-ai-studio/v1beta/decisions"),
+        count: 2,
+      },
+      {
+        url: expect.stringContaining("/openai/decisions"),
+        count: 2,
+      },
+    ]);
+  });
+
+  it("checks beforeIncludedRequest before every credit rung in the decision ladder", async () => {
+    let checks = 0;
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      return new Response(
+        '{"error":{"message":"Your prepayment credits are depleted."}}',
+        { status: 402 },
+      );
+    });
+    await expect(
+      runDecisionChoice({
+        ...unpinned,
+        subject: `synthetic preflight ${crypto.randomUUID()}`,
+        choices: ["red", "blue"],
+        usage: {
+          ...unpinned.usage,
+          funding: "included",
+          beforeIncludedRequest: async () => {
+            checks += 1;
+            if (checks === 2) throw new Error("Synthetic superseded");
+          },
+        },
+      }),
+    ).rejects.toThrow("Synthetic superseded");
+    expect(checks).toBe(2);
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain("/google-ai-studio/");
+  });
+
+  it("rejects a stored Jev direct Answer when a caller only allows included models", async () => {
+    const storedJev = {
+      id: "00000000-0000-4000-8000-000000000099",
+      output: {
+        value: {
+          selectedIndex: 0,
+          confidence: "high",
+          probability: 0.9,
+          ranked: [{ index: 0, probability: 0.9 }],
+        },
+        model: TYPESAFE_DECISION_MODEL,
+      },
+    };
+    const readSpy = vi
+      .spyOn(modelAnswer, "readNewestAnswer")
+      .mockResolvedValue(fromPartial(storedJev));
+    const insertSpy = vi
+      .spyOn(modelAnswer, "insertAnswer")
+      .mockResolvedValue(true);
+    const usageSpy = vi
+      .spyOn(usageModule, "recordFeatureUsage")
+      .mockResolvedValue(undefined);
+    const urls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(String(url));
+      return Response.json(answerFor("c1", { c0: 0.1, c1: 0.9, none: 0 }));
+    });
+    try {
+      const db = fromPartial<Database>({});
+      // An unrestricted ladder accepts the stored Jev fallback answer without calling upstream.
+      const unrestricted = await runDecisionChoice({
+        ...unpinned,
+        subject: "synthetic direct answer",
+        choices: ["red", "blue"],
+        usage: { ...unpinned.usage, db },
+      });
+      expect(unrestricted.selectedIndex).toBe(0);
+      expect(urls).toHaveLength(0);
+
+      // An included-only or Gemini-pinned caller rejects the Jev answer and asks Gemini.
+      const included = await runDecisionChoice({
+        ...unpinned,
+        subject: "synthetic direct answer",
+        choices: ["red", "blue"],
+        usage: { ...unpinned.usage, db, funding: "included" },
+      });
+      expect(included.selectedIndex).toBe(1);
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).toContain("/google-ai-studio/v1beta/decisions");
+      expect(insertSpy).toHaveBeenCalledOnce();
+    } finally {
+      readSpy.mockRestore();
+      insertSpy.mockRestore();
+      usageSpy.mockRestore();
+    }
   });
 });

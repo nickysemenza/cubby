@@ -1,16 +1,21 @@
 /**
- * The decision-tier runner: closed-set questions placed with Jev (text),
- * Clef (images), Clairic / Clairic Flash (enum extraction), OpenAI Decisions
- * or Gemini Decisions through shared egress. The chat-tier counterpart is
+ * The decision-tier runner: closed-set text questions on the shared funding
+ * ladder (`TEXT_DECISION_MODELS`, or `INCLUDED_TEXT_DECISION_MODELS` when
+ * `funding: "included"`), vision questions on `VISION_DECISION_MODEL`, and
+ * explicit enum extraction overrides on Clairic. The chat-tier counterpart is
  * `run-feature.ts`.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { type Confidence, decisionConfidence } from "@cubby/schemas/ai";
+import { creditFundingFor } from "@cubby/schemas/values/ai/funding";
 import {
   getDecisionModelConfig,
+  INCLUDED_TEXT_DECISION_MODELS,
   isExtractionModel,
   DECISION_MODEL,
+  supportedDecisionModelSchema,
+  TEXT_DECISION_MODELS,
   VISION_DECISION_MODEL,
   type SupportedDecisionModel,
   type SupportedExtractionModel,
@@ -25,7 +30,10 @@ import {
 } from "@earendil-works/pi-ai";
 import { z } from "zod";
 
+import { findErrorCause } from "~/lib/error-diagnostics";
+import { findFundingWait } from "~/server/ai/budget";
 import { withDirectAnswer } from "~/server/ai/direct-answer";
+import { GatewayProviderStopError } from "~/server/ai/gateway-egress-client";
 import { gatewayBaseURL } from "~/server/ai/gateway-request";
 import {
   cubbyPiClassifierProviders,
@@ -661,28 +669,65 @@ async function settleDecisionChoices<T>(
   } = {},
 ): Promise<(PromiseSettledResult<DecisionChoiceResult> & { item: T })[]> {
   const args = items.map(questionFor);
-  const batch = new DecisionRequestBatch(args.length);
-  const cache = new AiResponseCacheBatch(args.length);
   const usages = new Map<AiRunContext, number>();
-  const settled = await Promise.allSettled(
-    args.map((item, index) => {
-      if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
-      const execute = () =>
-        runDecisionChoiceInternal(item, {
-          batch,
-          cache,
-          index,
-          usageGroup: usages.get(item.usage)!,
-        }).finally(() => {
-          cache.ready(index);
-          batch.ready(index);
-        });
-      return options.runInContext
-        ? options.runInContext(items[index]!, execute)
-        : execute();
-    }),
-  );
-  return settled.map((result, index) => ({ ...result, item: items[index]! }));
+  for (const item of args) {
+    if (!usages.has(item.usage)) usages.set(item.usage, usages.size);
+  }
+  const results = Array.from<
+    PromiseSettledResult<DecisionChoiceResult> & { item: T }
+  >({ length: items.length });
+  const fundingWaits = new Map<number, ReturnType<typeof findFundingWait>>();
+  let active = items.map((_, index) => index);
+
+  for (let rung = 0; active.length > 0; rung += 1) {
+    const batch = new DecisionRequestBatch(active.length);
+    const cache = new AiResponseCacheBatch(active.length);
+    const wave = await Promise.allSettled(
+      active.map((itemIndex, waveIndex) => {
+        const item = args[itemIndex]!;
+        const execute = () =>
+          runDecisionChoiceAtRung(item, rung, {
+            batch,
+            cache,
+            index: waveIndex,
+            usageGroup: usages.get(item.usage)!,
+          }).finally(() => {
+            cache.ready(waveIndex);
+            batch.ready(waveIndex);
+          });
+        return options.runInContext
+          ? options.runInContext(items[itemIndex]!, execute)
+          : execute();
+      }),
+    );
+    const nextWave: number[] = [];
+    for (const [waveIndex, settled] of wave.entries()) {
+      const itemIndex = active[waveIndex]!;
+      const item = items[itemIndex]!;
+      if (settled.status === "fulfilled") {
+        results[itemIndex] = { ...settled, item };
+        continue;
+      }
+      const fallback = nextDecisionRungError(
+        args[itemIndex]!,
+        rung,
+        settled.reason,
+        fundingWaits.get(itemIndex),
+      );
+      if (fallback.kind === "advance") {
+        fundingWaits.set(itemIndex, fallback.fundingWait);
+        nextWave.push(itemIndex);
+      } else {
+        results[itemIndex] = {
+          status: "rejected",
+          reason: fallback.error,
+          item,
+        };
+      }
+    }
+    active = nextWave;
+  }
+  return results;
 }
 
 export type DecisionChoiceArgs = {
@@ -703,29 +748,97 @@ export type DecisionChoiceArgs = {
     inputTokens: number | null;
     outputTokens: number | null;
   }) => void;
+  /** Receives the actual model that answered (including fallback or stored hits). */
+  onAnswered?: (model: SupportedDecisionModel) => void;
   /** Explicit grading/replay override; production routing uses the full question. */
   decisionModel?: SupportedDecisionModel;
 };
 
-/** The runner and provenance callers share exactly one pre-cache routing rule. */
-export function decisionModelFor(
+/**
+ * The ordered decision models eligible for a question. Vision questions stay
+ * pinned to a single vision model (Clef-2 by default); text questions walk
+ * `TEXT_DECISION_MODELS` (or `INCLUDED_TEXT_DECISION_MODELS` when
+ * `usage.funding === "included"`) advancing only on classified funding refusals.
+ */
+export function decisionModelsFor(
   args: Pick<DecisionChoiceArgs, "feature" | "decisionModel" | "port"> &
-    DecisionChoicePrompt,
+    DecisionChoicePrompt & {
+      usage?: Partial<AiRunContext>;
+    },
   input = buildChoiceInput(args),
-): SupportedDecisionModel {
+): readonly SupportedDecisionModel[] {
   // Media requires vision even with a text-only override; an explicit vision
-  // override (Clef, Clef Flash, Clairic, Clairic Flash, or Luna Decisions) or
-  // vision feature model stays pinned.
+  // override (Clef, Clairic, Clairic Flash, or Luna Decisions) or vision
+  // feature model stays pinned.
   if (input.images?.length) {
     if (args.decisionModel && getDecisionModelConfig(args.decisionModel).vision)
-      return args.decisionModel;
+      return [args.decisionModel];
     if (getDecisionModelConfig(args.feature.model).vision)
-      return args.feature.model;
-    return VISION_DECISION_MODEL;
+      return [args.feature.model];
+    return [VISION_DECISION_MODEL];
   }
+  if (args.decisionModel) return [args.decisionModel];
+  if (args.port) return [args.feature.model];
+  // Vision features (e.g. cookbook image triage when an image is omitted or
+  // oversized) stay pinned to their declared vision model.
+  if (getDecisionModelConfig(args.feature.model).vision)
+    return [args.feature.model];
+  const funding = args.usage?.funding;
+  if (funding === "included") return INCLUDED_TEXT_DECISION_MODELS;
+  if (funding !== undefined) {
+    const matching = TEXT_DECISION_MODELS.filter(
+      (model) =>
+        creditFundingFor(getDecisionModelConfig(model).gatewayProvider) ===
+        funding,
+    );
+    return matching.length ? matching : [DECISION_MODEL];
+  }
+  return TEXT_DECISION_MODELS;
+}
+
+/** The runner and provenance callers share exactly one pre-cache routing rule. */
+export function decisionModelFor(
+  args: Parameters<typeof decisionModelsFor>[0],
+  input = buildChoiceInput(args),
+): SupportedDecisionModel {
+  return decisionModelsFor(args, input)[0]!;
+}
+
+function isConfigurationStop(error: unknown) {
   return (
-    args.decisionModel ?? (args.port ? args.feature.model : DECISION_MODEL)
+    findErrorCause(
+      error,
+      (cause): cause is GatewayProviderStopError =>
+        cause instanceof GatewayProviderStopError &&
+        cause.kind === "configuration",
+    ) !== undefined
   );
+}
+
+function nextDecisionRungError(
+  args: DecisionChoiceArgs,
+  rung: number,
+  error: unknown,
+  priorWait: ReturnType<typeof findFundingWait>,
+):
+  | {
+      kind: "advance";
+      fundingWait: NonNullable<ReturnType<typeof findFundingWait>>;
+    }
+  | { kind: "stop"; error: unknown } {
+  const models = decisionModelsFor(args);
+  const wait = findFundingWait(error);
+  if (wait) {
+    const earliest =
+      !priorWait || wait.until < priorWait.until ? wait : priorWait;
+    if (rung + 1 < models.length)
+      return { kind: "advance", fundingWait: earliest };
+    return { kind: "stop", error: earliest };
+  }
+  // An unavailable fallback must not discard the primary route's funding retry.
+  if (priorWait && isConfigurationStop(error))
+    return { kind: "stop", error: priorWait };
+  return { kind: "stop", error };
 }
 
 function buildClairicEnumFields(
@@ -799,10 +912,7 @@ async function runClairicEnumDecision(
   };
 }
 
-async function runDecisionChoiceInternal(
-  args: DecisionChoiceArgs,
-  pending?: PendingDecision,
-): Promise<DecisionChoiceResult> {
+function prepareDecisionChoice(args: DecisionChoiceArgs) {
   if (args.choices.length > DECISION_MAX_CANDIDATES) {
     throw new Error(
       `The decision model supports at most ${DECISION_MAX_CANDIDATES} choices, got ${args.choices.length}.`,
@@ -856,9 +966,145 @@ async function runDecisionChoiceInternal(
           : decisionConfidence(result.probability),
     };
   };
-  const model = decisionModelFor(args, input);
-  const extractionModel = isExtractionModel(model) ? model : null;
-  const feature = { ...args.feature, model };
+  const models = decisionModelsFor(args, input);
+  return { input, validate, models, primaryModel: models[0]! };
+}
+
+async function runDecisionChoiceWithDirectAnswer(
+  args: DecisionChoiceArgs,
+  models: readonly SupportedDecisionModel[],
+  primaryModel: SupportedDecisionModel,
+  validate: (value: unknown) => DecisionChoiceResult,
+  produceAnswer: () => Promise<{
+    value: DecisionChoiceResult;
+    model: SupportedDecisionModel;
+  }>,
+): Promise<DecisionChoiceResult> {
+  const feature = { ...args.feature, model: primaryModel };
+  const kind = modelAskSpecFor(feature);
+  const result = await withDirectAnswer(
+    args.usage.db!,
+    {
+      ...kind,
+      async produce() {
+        const answered = await produceAnswer();
+        return {
+          output: {
+            value: z.json().parse(answered.value),
+            model: answered.model,
+          },
+          model: answered.model,
+          tier: isExtractionModel(answered.model) ? "extraction" : feature.tier,
+        };
+      },
+    },
+    await retainModelMedia({
+      kind: "choice",
+      model: primaryModel,
+      subject: args.subject,
+      rules: args.rules,
+      choices: [...args.choices],
+      allowNone: args.allowNone ?? true,
+      images: args.images ? [...args.images] : undefined,
+    }),
+    {
+      runId: args.usage.runId,
+      record: args.usage.entity
+        ? {
+            entity: args.usage.entity.entityKind,
+            id: args.usage.entity.entityId,
+          }
+        : undefined,
+      force: args.usage.force,
+      accepts: (stored) => {
+        const storedModel = supportedDecisionModelSchema.safeParse(
+          stored.model,
+        ).data;
+        if (!storedModel || !models.includes(storedModel)) return false;
+        try {
+          validate(stored.value);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    },
+  );
+  const answeredModel =
+    supportedDecisionModelSchema.safeParse(result.model).data ?? primaryModel;
+  args.onAnswered?.(answeredModel);
+  args.usage.onDecisionAnswered?.(answeredModel);
+  return validate(result.value);
+}
+
+async function runDecisionChoiceAtRung(
+  args: DecisionChoiceArgs,
+  rung: number,
+  pending: PendingDecision,
+): Promise<DecisionChoiceResult> {
+  const { input, validate, models, primaryModel } = prepareDecisionChoice(args);
+  const model = models[rung]!;
+  if (rung === 0) {
+    const extractionModel = isExtractionModel(primaryModel)
+      ? primaryModel
+      : null;
+    const feature = { ...args.feature, model: primaryModel };
+    const capturedInput = extractionModel
+      ? buildClairicRequest({
+          state: args.subject,
+          fields: buildClairicEnumFields(args),
+          images: args.images,
+        })
+      : input;
+    await captureAiInput(
+      extractionModel ? { ...feature, tier: "extraction" } : feature,
+      args.usage.operation,
+      capturedInput,
+    );
+    if (preparingAiInputs())
+      return {
+        selectedIndex: null,
+        confidence: "low",
+        probability: null,
+        ranked: [],
+      };
+  }
+  if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
+    return runDecisionChoiceWithDirectAnswer(
+      args,
+      models,
+      primaryModel,
+      validate,
+      async () => ({
+        value: await executeDecisionChoice(
+          { ...args, usage: { ...args.usage, applicationCache: false } },
+          input,
+          model,
+          validate,
+          pending,
+        ),
+        model,
+      }),
+    );
+  }
+  const value = await executeDecisionChoice(
+    args,
+    input,
+    model,
+    validate,
+    pending,
+  );
+  args.onAnswered?.(model);
+  args.usage.onDecisionAnswered?.(model);
+  return value;
+}
+
+async function runDecisionChoiceInternal(
+  args: DecisionChoiceArgs,
+): Promise<DecisionChoiceResult> {
+  const { input, validate, models, primaryModel } = prepareDecisionChoice(args);
+  const extractionModel = isExtractionModel(primaryModel) ? primaryModel : null;
+  const feature = { ...args.feature, model: primaryModel };
   const capturedInput = extractionModel
     ? buildClairicRequest({
         state: args.subject,
@@ -878,58 +1124,56 @@ async function runDecisionChoiceInternal(
       probability: null,
       ranked: [],
     };
+  const executeLadder = async (
+    runArgs: DecisionChoiceArgs,
+  ): Promise<{
+    value: DecisionChoiceResult;
+    model: SupportedDecisionModel;
+  }> => {
+    let fundingWait: ReturnType<typeof findFundingWait>;
+    for (let rung = 0; rung < models.length; rung += 1) {
+      const candidateModel = models[rung]!;
+      try {
+        const value = await executeDecisionChoice(
+          runArgs,
+          input,
+          candidateModel,
+          validate,
+        );
+        return { value, model: candidateModel };
+      } catch (error) {
+        const fallback = nextDecisionRungError(
+          runArgs,
+          rung,
+          error,
+          fundingWait,
+        );
+        if (fallback.kind === "advance") {
+          fundingWait = fallback.fundingWait;
+          continue;
+        }
+        throw fallback.error;
+      }
+    }
+    throw fundingWait ?? new Error("Decision question has no eligible model.");
+  };
   if (args.usage.db && !args.usage.ownAsk && !insideProduce() && !args.port) {
-    const kind = modelAskSpecFor(feature);
-    const result = await withDirectAnswer(
-      args.usage.db,
-      {
-        ...kind,
-        async produce() {
-          const value = await executeDecisionChoice(
-            { ...args, usage: { ...args.usage, applicationCache: false } },
-            input,
-            model,
-            validate,
-            pending,
-          );
-          return {
-            output: { value: z.json().parse(value), model: feature.model },
-            model: feature.model,
-            tier: extractionModel ? "extraction" : feature.tier,
-          };
-        },
-      },
-      await retainModelMedia({
-        kind: "choice",
-        model: feature.model,
-        subject: args.subject,
-        rules: args.rules,
-        choices: [...args.choices],
-        allowNone: args.allowNone ?? true,
-        images: args.images ? [...args.images] : undefined,
-      }),
-      {
-        runId: args.usage.runId,
-        record: args.usage.entity
-          ? {
-              entity: args.usage.entity.entityKind,
-              id: args.usage.entity.entityId,
-            }
-          : undefined,
-        force: args.usage.force,
-        accepts: (stored) => {
-          try {
-            validate(stored.value);
-            return true;
-          } catch {
-            return false;
-          }
-        },
-      },
+    return runDecisionChoiceWithDirectAnswer(
+      args,
+      models,
+      primaryModel,
+      validate,
+      () =>
+        executeLadder({
+          ...args,
+          usage: { ...args.usage, applicationCache: false },
+        }),
     );
-    return validate(result.value);
   }
-  return executeDecisionChoice(args, input, model, validate, pending);
+  const answered = await executeLadder(args);
+  args.onAnswered?.(answered.model);
+  args.usage.onDecisionAnswered?.(answered.model);
+  return answered.value;
 }
 
 async function executeDecisionChoice(

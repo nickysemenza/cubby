@@ -1,22 +1,19 @@
 import type { FundingRefusalSource } from "@cubby/schemas/mail-import-settings";
 import type { ProviderGateState } from "@cubby/schemas/provider-gate";
 import {
-  DECISION_MODEL,
+  TYPESAFE_DECISION_MODEL,
   gatewayProviderSchema,
 } from "@cubby/schemas/values/ai/models";
 import { z } from "zod";
 
 import { aiGatewayMetadataSchema } from "~/server/ai/gateway-metadata";
 
-// Checked 2026-10-20: Unified Billing is 200 requests/60s/gateway (BYOK
-// excluded); Cubby reserves 20 for other clients. Workers AI defaults are
-// 300 RPM text generation / 2,000 classification, with no published fixed
-// concurrency ceiling. 64 unified permits leave >2x the 30 needed at 10s.
-// https://developers.cloudflare.com/ai-gateway/reference/limits/
+// Checked 2026-10-20: Workers AI defaults are 300 RPM text generation /
+// 2,000 classification, with no published fixed concurrency ceiling. 64
+// Workers AI permits and 180 req/min guard shared household fan-out.
 // https://developers.cloudflare.com/workers-ai/platform/limits/
-// Anthropic BYOK has organization/model RPM and token limits, not one universal
-// concurrency number: honor its 429 Retry-After without inventing a flat cap.
-// https://platform.claude.com/docs/en/api/rate-limits
+// Anthropic/OpenAI/Gemini BYOK enforce organization/model RPM and token limits:
+// honor their 429 Retry-After without inventing a flat cap.
 // ChatGPT plan transport bypasses AI Gateway; its plan-dependent usage limits
 // publish no fixed concurrency allowance and it has no local fan-out cap.
 // https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan
@@ -32,7 +29,7 @@ export const GATEWAY_EGRESS_LIMITS = {
 // Share its 429 cooldown, not speculative concurrency or JSON-byte token caps.
 // https://docs.typesafe.ai/models#rate-limits
 export const isByokJevEndpoint = (provider: string, endpoint: string) =>
-  provider === "workers-ai" && endpoint === `run/${DECISION_MODEL}`;
+  provider === "workers-ai" && endpoint === `run/${TYPESAFE_DECISION_MODEL}`;
 
 export const gatewayEgressInput = z.object({
   provider: gatewayProviderSchema,

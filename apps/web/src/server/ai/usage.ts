@@ -8,6 +8,7 @@ import {
   type ChatTier,
   providerFor,
   type SupportedChatModel,
+  type SupportedDecisionModel,
   workersAiNeuronsPerMillionInputTokens,
 } from "@cubby/schemas/values/ai/models";
 import {
@@ -105,6 +106,8 @@ export interface AiRunContext<T = unknown> extends Pick<
   requestDeadlineMs?: number;
   /** Restrict which funding sources can answer this call. */
   funding?: FundingPolicy;
+  /** Keep the owning Run running when this optional call hits exhausted funding. */
+  softFundingFailure?: true;
   /** Saved artifact metadata covered by the model Ask envelope. */
   answerRevision?: z.infer<ReturnType<typeof z.json>>;
   /**
@@ -136,6 +139,11 @@ export interface AiRunContext<T = unknown> extends Pick<
    * ladder changes.
    */
   onAnswered?: (model: SupportedChatModel) => void;
+  /**
+   * Receives the actual decision model that answered (including text-decision
+   * fallback or stored Answer hits).
+   */
+  onDecisionAnswered?: (model: SupportedDecisionModel) => void;
   /**
    * Receives the answering call's token counts — both for fresh compute
    * answers and for application-cache replays that retained `avoidedUsage`.
@@ -212,7 +220,7 @@ export async function recordFeatureUsage(
           : outcome.transport === "chatgpt"
             ? "subscription"
             : outcome.transport === "gateway"
-              ? "paid"
+              ? "postpaid"
               : "unknown"),
       rateLimited:
         outcome.status === "failed" &&

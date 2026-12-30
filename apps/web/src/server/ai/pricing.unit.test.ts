@@ -1,7 +1,10 @@
 import { DatabaseSync } from "node:sqlite";
 
 import type { SqlStorage } from "@cloudflare/workers-types";
-import { DECISION_MODEL, QUALITY_MODEL } from "@cubby/schemas/values/ai/models";
+import {
+  QUALITY_MODEL,
+  TYPESAFE_DECISION_MODEL as DECISION_MODEL,
+} from "@cubby/schemas/values/ai/models";
 import {
   AI_MODEL_PRICING_SET_HASH,
   createAiModelPricingSnapshot,
