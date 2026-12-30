@@ -10,11 +10,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { insertFieldsFixture } from "~/server/ai/fields/fields.fixtures";
 import { getDb } from "~/server/db/helpers/core";
-import {
-  auditLog,
-  shipment,
-  shipmentPackageObservation,
-} from "~/server/db/schema";
+import { auditLog, shipment } from "~/server/db/schema";
 import { decision } from "~/server/db/tables/field-provenance";
 
 import { applyRecognizedCarriers } from "./recognized-carriers";
@@ -65,9 +61,7 @@ describe("applyRecognizedCarriers", () => {
           ctx.db,
           ids.map((id) => ({ id, carrierId: carrier.id })),
         ),
-      // Constant O(1) across the page (includes the 4 app-owned guard statements:
-      // coarse lock, FOR NO KEY UPDATE capture, ShipmentIdentityLock bump, and
-      // deferred beforeCommit identity validation).
+      // Constant O(1) across the page.
       { statements: 12, parameters: 20 },
     );
 
@@ -84,19 +78,6 @@ describe("applyRecognizedCarriers", () => {
     expect(carriers.get(extra.id)).toBe(carrier.id);
     expect(carriers.get(rejected.id)).toBeNull();
     expect(carriers.get(decided.id)).toBeNull();
-
-    const observed = await getDb(ctx.db)
-      .select({ scopeKey: shipmentPackageObservation.scopeKey })
-      .from(shipmentPackageObservation)
-      .where(
-        inArray(
-          shipmentPackageObservation.scopeKey,
-          ids.map((id) => `shipment:${id}`),
-        ),
-      );
-    expect(observed.map((row) => row.scopeKey).sort()).toEqual(
-      [open.id, decided.id, extra.id].map((id) => `shipment:${id}`).sort(),
-    );
 
     const audits = await getDb(ctx.db)
       .select({ entityId: auditLog.entityId, changes: auditLog.changes })

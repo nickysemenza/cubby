@@ -14,7 +14,6 @@ import {
   recordShipmentEvidence,
 } from "~/domains/shipment/server/repo/evidence";
 import { recordRepeatedParcelDeliveries } from "~/domains/shipment/server/repo/parcel-repeats";
-import { reconcileShipment } from "~/domains/shipment/server/repo/reconcile-shipment";
 import { syncShipmentTrackingKeys } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import { updateShipmentWhere } from "~/domains/shipment/server/repo/shipment-mutations";
 import {
@@ -32,7 +31,6 @@ import {
   shipment,
   shipmentObservation,
   shipmentObservationCapture,
-  shipmentPackageObservation,
   shipmentSourceCapture,
   shipmentSourcePackage,
   shipmentTrackingRegistration,
@@ -288,8 +286,6 @@ describe("Repeated Parcel polls", () => {
       { ...world.ports, recordRepeats: fullWrites },
       "burst",
     );
-    const headers = () => getDb(ctx.db).$count(shipmentPackageObservation);
-    const kept = await headers();
     for (const mode of ["burst", "hourly"] as const) {
       const repeat = await measured(world.ports, mode);
       expect(repeat.summary).toMatchObject({
@@ -304,7 +300,6 @@ describe("Repeated Parcel polls", () => {
       expect(repeat.queries).toBeLessThan(100);
       expect(repeat.queries * 10).toBeLessThan(full.queries);
     }
-    expect(await headers()).toBe(kept);
     await expectNothingLeft(world);
     const seen = await getDb(ctx.db).select().from(shipmentObservation);
     expect(new Set(seen.map((row) => row.lastSeenAt.getTime()))).toEqual(
@@ -563,7 +558,7 @@ describe("Repeated Parcel polls", () => {
       .update(shipment)
       .set({ trackingNumber: UPS })
       .where(eq(shipment.id, rival.id));
-    await syncShipmentTrackingKeys(getDb(ctx.db), [rival.id]);
+    await syncShipmentTrackingKeys(ctx.db, [rival.id]);
     expect(await poll(world)).toMatchObject({ error: null });
     expect(world.repeated).toEqual([USPS]);
     expect(await registration(row.id)).toEqual(before);
@@ -630,8 +625,9 @@ describe("Repeated Parcel polls", () => {
       eq(shipment.id, row.id),
       ctx.actor,
     );
+    // The member's own link leaves this delivery nothing to write.
     await poll(world);
-    expect(world.repeated).toEqual([]);
+    expect(world.repeated).toEqual([UPS]);
     const order = await insertWithShortcode(ctx.db, "shopOrder", {
       ledgerPartyId: party.id,
       shopOrderId: "synthetic-shop-order",
@@ -732,7 +728,7 @@ describe("Repeated Parcel polls", () => {
       .set({ name: "Package" })
       .where(amazonRow);
     await poll(world);
-    expect(world.repeated).toEqual([]);
+    expect(world.repeated).toEqual([UPS]);
     const [renamed] = await getDb(ctx.db)
       .select()
       .from(shipment)
@@ -769,22 +765,8 @@ describe("Repeated Parcel polls", () => {
       .from(shipment)
       .where(eq(shipment.orderId, ORDER));
     expect(box?.purchaseId).toBe(bought.id);
-    const packageHeader = () =>
-      getDb(ctx.db).$count(
-        shipmentPackageObservation,
-        and(
-          eq(shipmentPackageObservation.scopeKey, `shipment:${box!.id}`),
-          like(shipmentPackageObservation.sourceKey, "carrier_api:parcel:%"),
-          sql`${shipmentPackageObservation.values}->>'purchaseId' = ${bought.id}`,
-        ),
-      );
-    expect(await packageHeader()).toBe(0);
-    await poll(world);
-    expect(world.repeated).toEqual([UPS]);
-    expect(await packageHeader()).toBe(1);
     await poll(world);
     expect(world.repeated).toHaveLength(2);
-    expect(await packageHeader()).toBe(1);
     await expectNothingLeft(world);
   });
 
@@ -1158,7 +1140,7 @@ describe("Repeated Parcel polls", () => {
     }
   });
 
-  it("retains the package's observed Purchase before a member releases their override", async () => {
+  it("keeps the Purchase a member chose after they release the choice", async () => {
     await seedVendors();
     const world = parcelWorld([carrier("ups", UPS)]);
     await poll(world);
@@ -1193,12 +1175,9 @@ describe("Repeated Parcel polls", () => {
       actorId: ctx.actor.userId,
       at: new Date(Date.now() + 60_000),
     });
-    await reconcileShipment(ctx.db, `shipment:${row.id}`, {
-      existingShipmentId: row.id,
-    });
-    expect((await byNumber(UPS)).purchaseId).toBe(bought.id);
     await poll(world);
     expect(world.repeated).toEqual([UPS]);
+    expect((await byNumber(UPS)).purchaseId).toBe(bought.id);
   });
 
   it.each([0, 1])(

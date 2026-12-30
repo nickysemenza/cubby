@@ -31,9 +31,8 @@ import {
 import { trackingIdentityNumber } from "~/domains/shipment/server/repo/carrier-recognition";
 import {
   insertShipmentObservationWithIdentity,
-  reassignShipmentObservationsByShipmentWithIdentity,
-  reassignShipmentObservationsBySourcePackageWithIdentity,
-  supersedeShipmentObservationByIdWithIdentity,
+  lockShipmentWrites,
+  updateShipmentObservationsWithIdentity,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import {
   updateShipmentRows,
@@ -84,7 +83,6 @@ import {
   constraintViolation,
   createAppError,
 } from "~/server/errors/app-error";
-import { findPgError } from "~/server/errors/db-errors";
 import { logAuditEntries } from "~/server/generic/audit-log/repo/audit-log";
 import { recordChange } from "~/server/generic/changes/repo/change";
 import { setShipmentItemMemberships } from "~/server/generic/entity-links/repo/entity-media";
@@ -111,14 +109,12 @@ import {
   canonicalDigest,
   carrierReference,
   linkShipmentFromSources,
-  lockShipmentWrites,
   processShipmentPacket,
   prepareSourceCapture,
   purchaseReference,
   readShipmentEmailOrderKeys,
   retainedRecordInput,
   retainSourceCapture,
-  ShipmentLockSetChangedError,
   shipmentPurposesDisagree,
   type PacketState,
   type ShipmentWriterInput,
@@ -208,18 +204,6 @@ export async function prepareShipmentEvidenceCapture(
   }
 }
 
-const MAX_PER_KEY_LOCK_RETRIES = 2;
-
-function missingShipmentLockKeys(error: unknown): string[] | null {
-  if (error instanceof ShipmentLockSetChangedError) {
-    return [...error.missingKeys];
-  }
-  const pg = findPgError(error);
-  if (pg?.code !== "P0001" || pg.constraint !== "Shipment_lock_set_incomplete")
-    return null;
-  return (pg.detail ?? "").split("\n").filter((key) => key.length > 0);
-}
-
 async function writeShipmentEvidence(
   db: Database,
   input: ShipmentWriterInput,
@@ -233,32 +217,28 @@ async function writeShipmentEvidence(
   await prepareShipmentEvidenceCapture(db, input, actor);
   const inCallerTransaction =
     isTransaction(db) || boundTransaction(db) !== undefined;
-  const packetTrackingKeys = input.shipments.map((submitted) =>
-    [
-      submitted.trackingNumber ?? "",
-      ...submitted.extraTrackingNumbers.map((extra) => extra.trackingNumber),
-      ...submitted.observations.map((obs) => obs.trackingNumber ?? ""),
-      ...(input.source.kind === "carrier_api"
-        ? [input.source.trackingNumber]
-        : []),
-    ]
-      .map((value) => trackingIdentityNumber(value))
-      .filter((value) => value.length > 0),
-  );
-  const allPacketsKeyed =
-    packetTrackingKeys.length > 0 &&
-    packetTrackingKeys.every((keys) => keys.length > 0) &&
-    input.shipments.every((submitted) => !submitted.shipmentId);
-  const trackingKeys = new Set(
-    allPacketsKeyed ? packetTrackingKeys.flat() : [],
-  );
-  let usePerKeyLock = trackingKeys.size > 0 && !inCallerTransaction;
+  // New evidence that numbers every parcel touches no other money record, so it
+  // shares the money lock and leaves delivered mail until after its commit.
+  const sharesMoney =
+    !inCallerTransaction &&
+    input.shipments.length > 0 &&
+    input.shipments.every(
+      (submitted) =>
+        !submitted.shipmentId &&
+        [
+          submitted.trackingNumber,
+          ...submitted.extraTrackingNumbers.map(
+            (extra) => extra.trackingNumber,
+          ),
+          ...submitted.observations.map((seen) => seen.trackingNumber),
+          input.source.kind === "carrier_api"
+            ? input.source.trackingNumber
+            : null,
+        ].some((number) => trackingIdentityNumber(number ?? "")),
+    );
 
   const runBody = async (tdb: Database) => {
-    await lockShipmentWrites(
-      tdb,
-      usePerKeyLock ? [...trackingKeys] : undefined,
-    );
+    await lockShipmentWrites(tdb);
     if (options.trackingPage)
       await verifyTrackingPageBinding(
         tdb,
@@ -353,9 +333,9 @@ async function writeShipmentEvidence(
       options.convergeDelivered && uniqueShortcodes.length > 0
         ? await shipmentPurchaseIds(tdb, uniqueShortcodes)
         : [];
-    // When running inside a caller transaction, converge delivered mail in-tx;
-    // for standalone per-key intakes, run after commit to avoid lock upgrades.
-    if (deliverPurchaseIds.length > 0 && !usePerKeyLock)
+    // Delivered mail needs the exclusive money lock, which a shared holder must
+    // not upgrade to.
+    if (deliverPurchaseIds.length > 0 && !sharesMoney)
       await convergeDeliveredOrderMail(tdb, {
         purchaseIds: deliverPurchaseIds,
       });
@@ -366,34 +346,13 @@ async function writeShipmentEvidence(
         repeatedObservations: state.repeatedObservations,
         unresolvedPackages: state.unresolvedPackages,
       },
-      deliverPurchaseIds: usePerKeyLock ? deliverPurchaseIds : [],
+      deliverPurchaseIds: sharesMoney ? deliverPurchaseIds : [],
     };
   };
 
-  let attempt = 0;
-  let outcome: Awaited<ReturnType<typeof runBody>>;
-  while (true) {
-    try {
-      outcome = usePerKeyLock
-        ? await withMoneyScope(db, [], runBody)
-        : await withMoneyLock(db, runBody);
-      break;
-    } catch (error) {
-      const missing = usePerKeyLock ? missingShipmentLockKeys(error) : null;
-      if (!missing) throw error;
-      attempt += 1;
-      if (
-        attempt > MAX_PER_KEY_LOCK_RETRIES ||
-        missing.length === 0 ||
-        missing.some((key) => key.startsWith("shipment:"))
-      ) {
-        usePerKeyLock = false;
-      } else {
-        for (const key of missing) trackingKeys.add(key);
-      }
-    }
-  }
-  const { result, deliverPurchaseIds } = outcome;
+  const { result, deliverPurchaseIds } = sharesMoney
+    ? await withMoneyScope(db, [], runBody)
+    : await withMoneyLock(db, runBody);
 
   if (deliverPurchaseIds.length > 0) {
     try {
@@ -1054,10 +1013,10 @@ export async function editShipmentObservation(
       firstSeenAt: now,
       lastSeenAt: now,
     });
-    await supersedeShipmentObservationByIdWithIdentity(
+    await updateShipmentObservationsWithIdentity(
       tdb,
-      original.id,
-      revision.id,
+      eq(shipmentObservation.id, original.id),
+      { supersededById: revision.id },
     );
     const memberships = await database
       .select()
@@ -1543,10 +1502,10 @@ export async function mergeShipment(
       eq(shipment.id, target.id),
       actor,
     );
-    await reassignShipmentObservationsByShipmentWithIdentity(
+    await updateShipmentObservationsWithIdentity(
       tdb,
-      source.id,
-      target.id,
+      eq(shipmentObservation.shipmentId, source.id),
+      { shipmentId: target.id },
     );
     await getDb(tdb)
       .update(shipmentSourcePackage)
@@ -1619,10 +1578,10 @@ export async function reassignShipmentEvidence(
       .update(shipmentSourcePackage)
       .set({ shipmentId: target.id })
       .where(eq(shipmentSourcePackage.id, binding.id));
-    await reassignShipmentObservationsBySourcePackageWithIdentity(
+    await updateShipmentObservationsWithIdentity(
       tdb,
-      binding.id,
-      target.id,
+      eq(shipmentObservation.sourcePackageId, binding.id),
+      { shipmentId: target.id },
     );
     const [remaining] = await getDb(tdb)
       .select({ id: shipmentObservation.id })

@@ -46,16 +46,11 @@ export async function insertFieldsFixture<T extends ShortcodeType>(
     } as ShortcodeRowFor<T>;
   }
   if (entity === "shipment") {
-    const { appendShipmentHeader } =
+    const { acceptShipmentEvidence } =
       await import("~/domains/shipment/server/repo/shipment-mutations");
     // SAFETY: this entity literal selects the Shipment insert model and result.
     const data = values as ShortcodeInsertValues<"shipment">;
-    const row = await appendShipmentHeader(db, {
-      values: data,
-      sourceKey: "manual",
-      packageKey: crypto.randomUUID(),
-      manual: true,
-    });
+    const row = await acceptShipmentEvidence(db, undefined, data);
     // SAFETY: the entity literal selects the same output model as the generic caller.
     return {
       ...row,

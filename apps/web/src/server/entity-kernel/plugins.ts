@@ -878,20 +878,7 @@ export async function loadPurchaseOrderIdentityGuard() {
 }
 
 export async function loadShipmentIdentityGuard() {
-  const {
-    assertMutatedIdsWithinCaptured,
-    finalizeShipmentObservationRowsWriteGuard,
-    finalizeShipmentRowsWriteGuard,
-    prepareShipmentInsertGuard,
-    prepareShipmentObservationRowsWriteGuard,
-    prepareShipmentRowsWriteGuard,
-  } = await import("~/domains/shipment/server/repo/shipment-identity-writer");
-  return {
-    assertMutatedIdsWithinCaptured,
-    finalizeShipmentObservationRowsWriteGuard,
-    finalizeShipmentRowsWriteGuard,
-    prepareShipmentInsertGuard,
-    prepareShipmentObservationRowsWriteGuard,
-    prepareShipmentRowsWriteGuard,
-  };
+  const { lockShipmentWrites, settleShipmentRows, writeShipmentIdentityRows } =
+    await import("~/domains/shipment/server/repo/shipment-identity-writer");
+  return { lockShipmentWrites, settleShipmentRows, writeShipmentIdentityRows };
 }

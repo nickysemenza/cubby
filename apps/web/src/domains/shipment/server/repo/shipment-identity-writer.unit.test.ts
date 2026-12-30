@@ -1,15 +1,11 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  createShipmentLockSetIncompleteError,
   createShipmentTrackingPeriodCheckError,
   createShipmentTrackingPeriodUniqueError,
-  SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
+  patchTouchesShipmentIdentity,
   SHIPMENT_TRACKING_PERIOD_CHECK_CONSTRAINT,
   SHIPMENT_TRACKING_PERIOD_UNIQUE_CONSTRAINT,
-  shipmentObservationPatchTouchesIdentity,
-  shipmentPatchTouchesIdentity,
-  shipmentPatchTouchesTrackingKeys,
 } from "~/domains/shipment/server/repo/shipment-identity-writer";
 import {
   findPgError,
@@ -20,14 +16,6 @@ import {
 
 describe("Shipment identity errors", () => {
   it("emits PG-compatible errors matching legacy trigger shapes for evidence.ts and db-errors.ts", () => {
-    const lockErr = createShipmentLockSetIncompleteError(["A-KEY", "Z-KEY"]);
-    const lockPg = findPgError(lockErr);
-    expect(lockPg).toMatchObject({
-      code: "P0001",
-      constraint: SHIPMENT_LOCK_SET_INCOMPLETE_CONSTRAINT,
-      detail: "A-KEY\nZ-KEY",
-    });
-
     const periodErr = createShipmentTrackingPeriodCheckError();
     expect(findPgError(periodErr)).toMatchObject({
       code: "23514",
@@ -53,36 +41,47 @@ describe("Shipment identity errors", () => {
       message: expect.stringContaining("SHIP-TEST01"),
     });
 
-    expect(shipmentPatchTouchesIdentity({ notes: "only notes" })).toBe(false);
-    expect(shipmentPatchTouchesIdentity({ resolvedSellerVendorId: null })).toBe(
-      false,
-    );
-    expect(shipmentPatchTouchesIdentity({ carrierId: "v1" })).toBe(true);
-    expect(shipmentPatchTouchesIdentity({ trackingNumber: "1Z1" })).toBe(true);
-    expect(shipmentPatchTouchesIdentity({ extraTrackingNumbers: [] })).toBe(
-      true,
-    );
-    expect(shipmentPatchTouchesIdentity({ deletedAt: null })).toBe(true);
-    expect(shipmentPatchTouchesTrackingKeys({ carrierId: "v1" })).toBe(false);
-    expect(shipmentPatchTouchesTrackingKeys({ deletedAt: new Date() })).toBe(
-      true,
-    );
-
     expect(
-      shipmentObservationPatchTouchesIdentity({
+      patchTouchesShipmentIdentity("Shipment", { notes: "only notes" }),
+    ).toBe(false);
+    expect(
+      patchTouchesShipmentIdentity("Shipment", {
+        resolvedSellerVendorId: null,
+      }),
+    ).toBe(false);
+    expect(patchTouchesShipmentIdentity("Shipment", { carrierId: "v1" })).toBe(
+      true,
+    );
+    expect(
+      patchTouchesShipmentIdentity("Shipment", { trackingNumber: "1Z1" }),
+    ).toBe(true);
+    expect(
+      patchTouchesShipmentIdentity("Shipment", { extraTrackingNumbers: [] }),
+    ).toBe(true);
+    expect(patchTouchesShipmentIdentity("Shipment", { deletedAt: null })).toBe(
+      true,
+    );
+    expect(
+      patchTouchesShipmentIdentity("ShipmentObservation", {
         firstSeenAt: new Date(),
         lastSeenAt: new Date(),
       }),
     ).toBe(false);
-    expect(shipmentObservationPatchTouchesIdentity({ event: {} })).toBe(true);
-    expect(shipmentObservationPatchTouchesIdentity({ shipmentId: "s1" })).toBe(
-      true,
-    );
     expect(
-      shipmentObservationPatchTouchesIdentity({ supersededById: "o2" }),
+      patchTouchesShipmentIdentity("ShipmentObservation", { event: {} }),
     ).toBe(true);
     expect(
-      shipmentObservationPatchTouchesIdentity({ sourceCaptureId: "c1" }),
+      patchTouchesShipmentIdentity("ShipmentObservation", { shipmentId: "s1" }),
+    ).toBe(true);
+    expect(
+      patchTouchesShipmentIdentity("ShipmentObservation", {
+        supersededById: "o2",
+      }),
+    ).toBe(true);
+    expect(
+      patchTouchesShipmentIdentity("ShipmentObservation", {
+        sourceCaptureId: "c1",
+      }),
     ).toBe(true);
   });
 });

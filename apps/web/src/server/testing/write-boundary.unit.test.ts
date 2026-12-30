@@ -128,22 +128,14 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
   {
     file: SHARED_ROW_WRITE,
     fn: ROW_WRITE,
-    steps: [
-      "loadGuards",
-      "prepareShipmentRowsWriteGuard",
-      "prepareShipmentObservationRowsWriteGuard",
-      "write",
-      "assertMutatedIdsWithinCaptured",
-      "finalizeShipmentObservationRowsWriteGuard",
-      "finalizeShipmentRowsWriteGuard",
-    ],
+    steps: ["loadGuards", "writeShipmentIdentityRows"],
   },
   {
     file: SHORTCODES,
     fn: "insertManyWithShortcode",
     steps: [
       "loadShipmentIdentityGuard",
-      "prepareShipmentInsertGuard",
+      "lockShipmentWrites",
       "insertPayloadsWithIdentities",
       "finalizeInsertedEntityGuards",
     ],
@@ -153,7 +145,7 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
     fn: "insert",
     steps: [
       "loadShipmentIdentityGuard",
-      "prepareShipmentInsertGuard",
+      "lockShipmentWrites",
       "insert",
       "finalizeInsertedEntityGuards",
     ],
@@ -161,11 +153,7 @@ const GUARD_STEPS: readonly { file: string; fn: string; steps: string[] }[] = [
   {
     file: SHORTCODES,
     fn: "finalizeInsertedEntityGuards",
-    steps: [
-      "loadPurchaseOrderIdentityGuard",
-      DEFER,
-      "finalizeShipmentRowsWriteGuard",
-    ],
+    steps: ["loadPurchaseOrderIdentityGuard", DEFER, "settleShipmentRows"],
   },
   {
     file: EVENTS,

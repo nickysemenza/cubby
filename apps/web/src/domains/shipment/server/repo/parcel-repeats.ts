@@ -45,16 +45,17 @@ import {
   assertCarrierApiCaptureTime,
   assertObservedTimesPast,
   carrierApiSourceKey,
-  lockShipmentWrites,
   resolveObservationIdentities,
   retainObservationCaptures,
   selectObservationRevision,
-  ShipmentLockSetChangedError,
   withinIdentityPeriod,
 } from "./evidence-intake";
-import { settledShipmentHeaders } from "./reconcile-shipment";
 import { shipmentIdentityWindowSql } from "./shipment-identity-sql";
-import { touchShipmentObservationsSeenAt } from "./shipment-identity-writer";
+import {
+  lockShipmentWrites,
+  touchShipmentObservationsSeenAt,
+} from "./shipment-identity-writer";
+import { shipmentRulings } from "./shipment-mutations";
 import { refreshShipmentSellers } from "./shipment-vendor";
 import {
   amazonShipmentPatch,
@@ -386,8 +387,11 @@ async function admittedCandidates(
   bound: readonly Bound[],
 ): Promise<Bound[]> {
   if (!bound.length) return [];
-  const settled = await settledShipmentHeaders(db, bound);
-  const open = bound.filter(({ row }) => settled.has(row.id));
+  const { rejected } = await shipmentRulings(
+    db,
+    bound.map(({ row }) => row.id),
+  );
+  const open = bound.filter(({ row }) => !rejected.has(row.id));
   const numbered = open.filter((item) => item.reference !== null);
   const windows = new Map(
     numbered.length
@@ -511,9 +515,7 @@ async function recordRepeatPrefix(
 ) {
   const trackingKeys = page.flatMap(({ trackingKey }) => trackingKey ?? []);
   const write = async (tx: Database) => {
-    // Box intake uses the exclusive Shipment lock, as its order number is not
-    // necessarily one of the Shipment's tracking keys.
-    await lockShipmentWrites(tx, trackingKeys);
+    await lockShipmentWrites(tx);
     const settled = await withoutPendingConvergence(
       tx,
       await admittedCandidates(tx, await boundCandidates(tx, page, account.at)),
@@ -633,7 +635,6 @@ export async function recordRepeatedParcelDeliveries(
 }
 
 function logRepeatFailure(error: unknown) {
-  if (error instanceof ShipmentLockSetChangedError) return;
   // Only the error kind is safe to log, as failed SQL can include parameters.
   log.warn("parcel_repeats_failed", {
     kind: error instanceof Error ? error.name : "unknown",

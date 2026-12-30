@@ -216,11 +216,7 @@ async function finalizeInsertedEntityGuards(
     );
   }
   if (shipmentGuard) {
-    await shipmentGuard.finalizeShipmentRowsWriteGuard(tx, {
-      changedIds: [...insertedIds],
-      syncTrackingKeys: true,
-      validate: true,
-    });
+    await shipmentGuard.settleShipmentRows(tx, insertedIds);
   }
 }
 
@@ -245,34 +241,13 @@ export async function insertManyWithShortcode<T extends ShortcodeType>(
     const created = await repositorySavepoint(db, async (tx) => {
       const shipmentGuard =
         entity === "shipment" ? await loadShipmentIdentityGuard() : null;
-      let rowsToInsert: readonly EntityPayloadValues<ShortcodeTable>[] = values;
-      if (shipmentGuard) {
-        const shipmentRows = values.map((row) => ({
-          ...row,
-          id:
-            "id" in row && typeof row.id === "string"
-              ? row.id
-              : crypto.randomUUID(),
-        }));
-        rowsToInsert = shipmentRows;
-        await shipmentGuard.prepareShipmentInsertGuard(
-          tx,
-          shipmentRows.map((row) => ({
-            id: row.id,
-            trackingNumber:
-              "trackingNumber" in row && typeof row.trackingNumber === "string"
-                ? row.trackingNumber
-                : null,
-            extraTrackingNumbers:
-              "extraTrackingNumbers" in row ? row.extraTrackingNumbers : [],
-          })),
-        );
-      }
+      await shipmentGuard?.lockShipmentWrites(tx);
       const inserted = await insertPayloadsWithIdentities(
         tx,
         table,
         entity,
-        rowsToInsert,
+        // SAFETY: one entity kind keys both its values and its table.
+        values as readonly EntityPayloadValues<ShortcodeTable>[],
         generator,
       );
       await finalizeInsertedEntityGuards(
@@ -363,23 +338,7 @@ export class EntityInsertLayer {
     const values = rows as never[];
     const shipmentGuard =
       entity === "shipment" ? await loadShipmentIdentityGuard() : null;
-    if (shipmentGuard) {
-      await shipmentGuard.prepareShipmentInsertGuard(
-        this.tx,
-        rows.map((row) => {
-          const rec = row as {
-            id: string;
-            trackingNumber?: string | null;
-            extraTrackingNumbers?: unknown;
-          };
-          return {
-            id: rec.id,
-            trackingNumber: rec.trackingNumber ?? null,
-            extraTrackingNumbers: rec.extraTrackingNumbers ?? [],
-          };
-        }),
-      );
-    }
+    await shipmentGuard?.lockShipmentWrites(this.tx);
     const created = await unwrapDb(this.tx)
       .insert(table)
       .values(values)
