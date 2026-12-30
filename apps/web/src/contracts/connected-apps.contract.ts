@@ -1,3 +1,4 @@
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import {
   connectedAppsOut,
   orphanedOAuthClientsOut,
@@ -14,7 +15,10 @@ export const oauthContract = defineContract(
   {
     listConnectedApps: query({
       exposure: "internal",
-      input: z.null(),
+      input: z
+        .strictObject({ member: ledgerPartyShortcode.optional() })
+        .nullable()
+        .optional(),
       output: connectedAppsOut,
       cache: { tags: [["oauth", "connectedApps"]] },
     }),

@@ -2,6 +2,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 
 import {
+  type SettingsMemberTarget,
+  UnlinkedMemberNotice,
+} from "~/domains/account/ui/settings-member-scope";
+import {
   SourceSyncStrip,
   type SourceSyncState,
 } from "~/domains/account/ui/source-sync-strip";
@@ -44,36 +48,69 @@ function NeedsYouLink() {
 }
 
 /** Discovery spends within the household AI funding budgets. */
-export function MailImportSettings() {
+export function MailImportSettings({
+  target,
+  showHistoryCrawl = true,
+  showFooterLinks = true,
+}: {
+  target?: SettingsMemberTarget;
+  showHistoryCrawl?: boolean;
+  showFooterLinks?: boolean;
+} = {}) {
+  const isOther = Boolean(target && !target.isSelf);
+  if (isOther && target && !target.userId) {
+    return <UnlinkedMemberNotice member={target} />;
+  }
+  return (
+    <MailImportSettingsBody
+      target={target}
+      showHistoryCrawl={showHistoryCrawl}
+      showFooterLinks={showFooterLinks}
+    />
+  );
+}
+
+function MailImportSettingsBody({
+  target,
+  showHistoryCrawl,
+  showFooterLinks,
+}: {
+  target?: SettingsMemberTarget;
+  showHistoryCrawl: boolean;
+  showFooterLinks: boolean;
+}) {
   const queryClient = useQueryClient();
   const displayNow = useDisplayNow();
+  const isOther = Boolean(target && !target.isSelf);
+  const memberParam = isOther && target ? { member: target.shortcode } : {};
+  const statusOptions = purchaseImport.mailImport.queryOptions(memberParam);
   const status = useQuery({
-    ...purchaseImport.mailImport.queryOptions({}),
+    ...statusOptions,
     refetchOnMount: true,
     refetchOnWindowFocus: true,
   });
   const pulse = useQuery(observability.householdPulse.queryOptions({}));
   const toggle = useActionMutation({
     mutationFn: () => purchaseImport.setMailImport.mutationOptions(),
-    success: "Daily mail import updated",
+    success:
+      isOther && target
+        ? `Updated ${target.name}'s daily mail import`
+        : "Daily mail import updated",
     error: "Couldn't update daily mail import",
     onSuccess: (data) => {
-      queryClient.setQueryData(
-        purchaseImport.mailImport.queryOptions({}).queryKey,
-        data,
-      );
+      queryClient.setQueryData(statusOptions.queryKey, data);
     },
   });
   const householdLookupToggle = useActionMutation({
     mutationFn: () =>
       purchaseImport.setHouseholdReceiptLookup.mutationOptions(),
-    success: "Household receipt lookup updated",
+    success:
+      isOther && target
+        ? `Updated ${target.name}'s household receipt lookup`
+        : "Household receipt lookup updated",
     error: "Couldn't update household receipt lookup",
     onSuccess: (data) => {
-      queryClient.setQueryData(
-        purchaseImport.mailImport.queryOptions({}).queryKey,
-        data,
-      );
+      queryClient.setQueryData(statusOptions.queryKey, data);
     },
   });
   const historicalToggle = useActionMutation({
@@ -81,20 +118,23 @@ export function MailImportSettings() {
     success: "Continuous history crawl updated",
     error: "Couldn't update history crawl",
     onSuccess: (data) => {
-      queryClient.setQueryData(
-        purchaseImport.mailImport.queryOptions({}).queryKey,
-        data,
-      );
+      queryClient.setQueryData(statusOptions.queryKey, data);
     },
   });
   const syncNow = useActionMutation({
     mutationFn: () => purchaseImport.discoverMail.mutationOptions(),
-    success: "Started Gmail sync",
+    success:
+      isOther && target
+        ? `Started Gmail sync for ${target.name}`
+        : "Started Gmail sync",
     error: "Couldn't start Gmail sync",
   });
   const advanceBackfill = useActionMutation({
     mutationFn: () => purchaseImport.advanceMailBackfill.mutationOptions(),
-    success: "Started Gmail backfill step",
+    success:
+      isOther && target
+        ? `Started Gmail backfill for ${target.name}`
+        : "Started Gmail backfill step",
     error: "Couldn't advance Gmail backfill",
   });
 
@@ -111,7 +151,9 @@ export function MailImportSettings() {
       {status.error ? <ErrorDisplay error={status.error} /> : null}
       {status.data && mailboxes.length === 0 ? (
         <Description size="xs">
-          Connect Google &amp; Gmail above to turn on Mail import.
+          {isOther && target
+            ? `${target.name} has no connected Google mailbox yet.`
+            : "Connect Google & Gmail above to turn on Mail import."}
         </Description>
       ) : null}
 
@@ -182,7 +224,11 @@ export function MailImportSettings() {
                   checked={mailbox.enabled}
                   disabled={toggle.isPending}
                   onCheckedChange={(enabled) =>
-                    toggle.mutate({ mailboxId: mailbox.mailboxId, enabled })
+                    toggle.mutate({
+                      mailboxId: mailbox.mailboxId,
+                      enabled,
+                      ...memberParam,
+                    })
                   }
                 />
               </label>
@@ -207,6 +253,7 @@ export function MailImportSettings() {
                     householdLookupToggle.mutate({
                       mailboxId: mailbox.mailboxId,
                       enabled,
+                      ...memberParam,
                     })
                   }
                 />
@@ -224,7 +271,10 @@ export function MailImportSettings() {
                     size="sm"
                     disabled={syncNow.isPending}
                     onClick={() =>
-                      syncNow.mutate({ mailboxId: mailbox.mailboxId })
+                      syncNow.mutate({
+                        mailboxId: mailbox.mailboxId,
+                        ...memberParam,
+                      })
                     }
                   >
                     {syncNow.isPending ? "Syncing…" : "Sync now"}
@@ -239,6 +289,7 @@ export function MailImportSettings() {
                       advanceBackfill.mutate({
                         mailboxId: mailbox.mailboxId,
                         maxQueries: 1,
+                        ...memberParam,
                       })
                     }
                   >
@@ -253,7 +304,7 @@ export function MailImportSettings() {
         );
       })}
 
-      {status.data ? (
+      {showHistoryCrawl && status.data ? (
         <div className="border-t border-border/60 pt-3">
           <label
             htmlFor="historical-mail-import"
@@ -280,7 +331,7 @@ export function MailImportSettings() {
         </div>
       ) : null}
 
-      {mailboxes.length > 0 ? (
+      {showFooterLinks && mailboxes.length > 0 ? (
         <Row align="center" gap="md" wrap>
           <NeedsYouLink />
           <Link
@@ -292,6 +343,64 @@ export function MailImportSettings() {
           </Link>
         </Row>
       ) : null}
+    </Stack>
+  );
+}
+
+/** Shared household continuous-history crawl toggle for the side-by-side layout. */
+export function HouseholdHistoryCrawlSettings() {
+  const queryClient = useQueryClient();
+  const statusOptions = purchaseImport.mailImport.queryOptions({});
+  const status = useQuery({
+    ...statusOptions,
+    refetchOnMount: true,
+  });
+  const historicalToggle = useActionMutation({
+    mutationFn: () => purchaseImport.setMailHistory.mutationOptions(),
+    success: "Continuous history crawl updated",
+    error: "Couldn't update history crawl",
+    onSuccess: (data) => {
+      queryClient.setQueryData(statusOptions.queryKey, data);
+    },
+  });
+
+  if (status.isLoading) {
+    return <StatusText>Loading history crawl setting…</StatusText>;
+  }
+  if (status.error) {
+    return <ErrorDisplay error={status.error} />;
+  }
+
+  return (
+    <Stack gap="sm">
+      <label
+        htmlFor="household-historical-mail-import"
+        className="flex min-h-11 items-center justify-between gap-4 text-sm"
+      >
+        <span className="min-w-0">
+          <span className="block font-medium">Continuous history crawl</span>
+          <span className="block text-xs text-muted-foreground">
+            Automatically crawls older mailbox history across enabled household
+            mailboxes in the background. Progress is saved when off.
+          </span>
+        </span>
+        <Switch
+          id="household-historical-mail-import"
+          checked={status.data?.historicalEnabled ?? false}
+          disabled={historicalToggle.isPending}
+          onCheckedChange={(enabled) => historicalToggle.mutate({ enabled })}
+        />
+      </label>
+      <Row align="center" gap="md" wrap>
+        <NeedsYouLink />
+        <Link
+          to="/system/pipelines"
+          search={{ view: "queue" }}
+          className="text-xs underline underline-offset-2"
+        >
+          Background queue
+        </Link>
+      </Row>
     </Stack>
   );
 }

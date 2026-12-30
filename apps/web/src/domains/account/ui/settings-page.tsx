@@ -9,8 +9,15 @@ import { getRouteApi } from "@tanstack/react-router";
 import { useMemo } from "react";
 import { toast } from "sonner";
 
+import {
+  ConnectedAppsSettings,
+  MemberApiKeySettings,
+  MemberSessionSettings,
+} from "~/domains/account/ui/account-access";
 import { authAccountsQuery } from "~/domains/account/ui/account-queries";
 import {
+  ProfileSettings,
+  SignInSettings,
   useAccountSettingsGroups,
   useUnlinkGoogle,
 } from "~/domains/account/ui/account-settings";
@@ -18,16 +25,32 @@ import { AppearanceSettings } from "~/domains/account/ui/appearance-settings";
 import { ChatGptPlanSettings } from "~/domains/account/ui/chatgpt-plan-card";
 import { ParcelConnection } from "~/domains/account/ui/parcel-connection";
 import { PurchaseImportAgentConnection } from "~/domains/account/ui/purchase-import-agent-connection";
+import {
+  type SettingsMemberTarget,
+  SettingsMemberViewToggle,
+  type SettingsSplitBand,
+  SettingsSplitSections,
+  UnlinkedMemberNotice,
+  useSettingsHouseholdMembers,
+  useSettingsMemberView,
+} from "~/domains/account/ui/settings-member-scope";
 import { ShopConnection } from "~/domains/account/ui/shop-connection";
 import { BrowserCompanionSettings } from "~/domains/browser-companion/ui/browser-companion-settings";
-import { CalendarConnectDialog } from "~/domains/calendar/ui/calendar-connect-dialog";
+import {
+  CalendarConnectDialog,
+  HouseholdCalendarFeedsDialog,
+} from "~/domains/calendar/ui/calendar-connect-dialog";
 import { useGrantGoogleCalendar } from "~/domains/calendar/ui/google-calendar-picker";
-import { MailImportSettings } from "~/domains/email/ui/mail-import-card";
+import {
+  HouseholdHistoryCrawlSettings,
+  MailImportSettings,
+} from "~/domains/email/ui/mail-import-card";
 import { MaintenanceSettings } from "~/domains/maintenance/ui/maintenance-settings";
 import { useEntityMetadata } from "~/entity/metadata";
 import { Page } from "~/entity/page/page";
 import { buildRecordComboboxItem } from "~/entity/picker/combobox-builders";
 import { Picker } from "~/entity/picker/picker";
+import { account as accountOps } from "~/integrations/tanstack-query/generated/domains/account.gen";
 import { ledgerParty } from "~/integrations/tanstack-query/generated/domains/ledgerParty.gen";
 import {
   hasGmailReadonlyScope,
@@ -64,22 +87,195 @@ const sectionTitles: Record<SettingsSection, string> = {
   maintenance: "Maintenance",
 };
 
-function SettingsPage({
+type MemberScopedSettingsSection =
+  | "account"
+  | "access"
+  | "connections"
+  | "purchases";
+
+const isMemberScopedSection = (
+  section: SettingsSection,
+): section is MemberScopedSettingsSection =>
+  section === "account" ||
+  section === "access" ||
+  section === "connections" ||
+  section === "purchases";
+
+export function SettingsPage({
   section,
   purchaseAgent,
 }: {
   section: SettingsSection;
   purchaseAgent?: PurchaseAgentConnectionStatus;
 }) {
+  const memberScoped = isMemberScopedSection(section);
+  const [memberView, setMemberView] = useSettingsMemberView();
+  const { members, showToggle } = useSettingsHouseholdMembers();
+  const splitActive = memberScoped && showToggle && memberView === "both";
+
   return (
-    <Page variant="list" title={sectionTitles[section]} canvas>
-      {section === "account" || section === "access" ? (
+    <Page
+      variant="list"
+      title={sectionTitles[section]}
+      actions={
+        memberScoped && showToggle ? (
+          <SettingsMemberViewToggle
+            view={memberView}
+            onChange={setMemberView}
+          />
+        ) : undefined
+      }
+      canvas
+    >
+      {splitActive ? (
+        <SettingsSplitSections
+          members={members}
+          bands={settingsSplitBands(section, purchaseAgent)}
+        />
+      ) : section === "account" || section === "access" ? (
         <AccountSections section={section} />
       ) : (
         <IndexedSections groups={settingsGroups(section, purchaseAgent)} />
       )}
     </Page>
   );
+}
+
+function settingsSplitBands(
+  section: MemberScopedSettingsSection,
+  purchaseAgent: PurchaseAgentConnectionStatus | undefined,
+): SettingsSplitBand[] {
+  switch (section) {
+    case "account":
+      return [
+        {
+          kind: "member",
+          id: "profile",
+          title: "Profile",
+          renderMember: (member) => <ProfileSettings target={member} />,
+        },
+        {
+          kind: "member",
+          id: "sign-in",
+          title: "Sign-in",
+          description:
+            "How each member proves it's them and their Google calendars.",
+          renderMember: (member) => <SignInSettings target={member} compact />,
+        },
+      ];
+    case "access":
+      return [
+        {
+          kind: "member",
+          id: "sessions",
+          title: "Sessions",
+          description: "Active browsers and apps.",
+          renderMember: (member) => <MemberSessionSettings target={member} />,
+        },
+        {
+          kind: "member",
+          id: "connected-apps",
+          title: "Connected apps",
+          description: "Authorized OAuth MCP clients.",
+          renderMember: (member) => <ConnectedAppsSettings target={member} />,
+        },
+        {
+          kind: "member",
+          id: "api-keys",
+          title: "API keys",
+          description: "Keys for scripts and the HTTP API.",
+          renderMember: (member) => <MemberApiKeySettings target={member} />,
+        },
+      ];
+    case "connections":
+      return [
+        {
+          kind: "member",
+          id: "calendar",
+          title: "Calendar",
+          description: "Editable CalDAV app password & Google calendars.",
+          renderMember: (member) => (
+            <CalendarConnectDialog target={member} includeFeeds={false} />
+          ),
+        },
+        {
+          kind: "member",
+          id: "chatgpt",
+          title: "ChatGPT plan",
+          description:
+            "Use each member's ChatGPT plan for OpenAI tasks before paid billing.",
+          renderMember: (member) => (
+            <ChatGptPlanSettings target={member} compact />
+          ),
+        },
+        {
+          kind: "member",
+          id: "shop",
+          title: "Shop",
+          renderMember: (member) => <ShopConnection target={member} />,
+        },
+        {
+          kind: "member",
+          id: "parcel",
+          title: "Parcel",
+          renderMember: (member) => <ParcelConnection target={member} />,
+        },
+        {
+          kind: "member",
+          id: "browser-companion",
+          title: "Browser Companion",
+          description: "Connected Chrome browsers.",
+          renderMember: (member) => (
+            <BrowserCompanionSettings target={member} compact />
+          ),
+        },
+        {
+          kind: "shared",
+          id: "calendar-feeds",
+          title: "Calendar feeds",
+          content: <HouseholdCalendarFeedsDialog />,
+        },
+      ];
+    case "purchases":
+      return [
+        {
+          kind: "member",
+          id: "purchase-email",
+          title: "Purchase email",
+          renderMember: (member) => <GmailAccessSettings target={member} />,
+        },
+        {
+          kind: "member",
+          id: "mail-import",
+          title: "Mail import",
+          renderMember: (member) => (
+            <MailImportSettings
+              target={member}
+              showHistoryCrawl={false}
+              showFooterLinks={false}
+            />
+          ),
+        },
+        {
+          kind: "member",
+          id: "purchase-agent",
+          title: "Purchase and photo import agent",
+          renderMember: (member) => (
+            <PurchaseImportAgentConnection
+              feedback={purchaseAgent}
+              target={member}
+              compact
+            />
+          ),
+        },
+        {
+          kind: "shared",
+          id: "history-crawl",
+          title: "History crawl",
+          content: <HouseholdHistoryCrawlSettings />,
+        },
+      ];
+  }
 }
 
 function AccountSections({ section }: { section: "account" | "access" }) {
@@ -316,7 +512,53 @@ function MemberLoginPicker({
   );
 }
 
-export function GmailAccessSettings() {
+export function GmailAccessSettings({
+  target,
+}: {
+  target?: SettingsMemberTarget;
+} = {}) {
+  if (target && !target.isSelf) {
+    return <OtherMemberGmailAccessSettings target={target} />;
+  }
+  return <SelfGmailAccessSettings />;
+}
+
+function OtherMemberGmailAccessSettings({
+  target,
+}: {
+  target: SettingsMemberTarget;
+}) {
+  const details = useQuery({
+    ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
+    enabled: target.userId !== null,
+  });
+  if (!target.userId) return <UnlinkedMemberNotice member={target} />;
+  if (details.isError) {
+    return (
+      <QueryError query={details} title={`${target.name}'s Google access`} />
+    );
+  }
+  if (details.isPending) {
+    return <StatusText>Loading Google access…</StatusText>;
+  }
+  const google = details.data.google;
+  return (
+    <Stack gap="xs">
+      <p className="text-xs text-muted-foreground">
+        {google
+          ? `Read-only Gmail ${google.gmail ? "connected" : "access not granted"}. Google Calendar ${google.calendar ? "connected" : "access not granted"}.`
+          : `Google is not connected for ${target.name}.`}
+      </p>
+      {(!google || !google.gmail || !google.calendar) && (
+        <StatusText>
+          Sign in as {target.name} to connect Google or grant OAuth scopes.
+        </StatusText>
+      )}
+    </Stack>
+  );
+}
+
+function SelfGmailAccessSettings() {
   const accounts = useQuery(authAccountsQuery);
   const googleAccount = accounts.data?.find(
     (account) => account.providerId === "google",

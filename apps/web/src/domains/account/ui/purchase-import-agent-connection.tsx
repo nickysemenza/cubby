@@ -6,6 +6,10 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 
+import {
+  type SettingsMemberTarget,
+  UnlinkedMemberNotice,
+} from "~/domains/account/ui/settings-member-scope";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -17,28 +21,38 @@ import { Row } from "~/ui/surfaces/row";
 
 export function PurchaseImportAgentConnection({
   feedback,
+  target,
+  compact = false,
 }: {
   feedback?: PurchaseAgentConnectionStatus;
+  target?: SettingsMemberTarget;
+  compact?: boolean;
 }) {
+  const isOther = Boolean(target && !target.isSelf);
+  if (isOther && target && !target.userId) {
+    return <UnlinkedMemberNotice member={target} />;
+  }
   return (
     <div className="space-y-3">
-      <Description size="xs">
-        The private import agent can finish interactive vendor imports and group
-        photos into items for your review.
-      </Description>
+      {!compact ? (
+        <Description size="xs">
+          The private import agent can finish interactive vendor imports and
+          group photos into items for your review.
+        </Description>
+      ) : null}
 
-      {feedback === "authorized" ? (
+      {!isOther && feedback === "authorized" ? (
         <StatusText tone="positive">Import agent authorized.</StatusText>
-      ) : feedback === "denied" ? (
+      ) : !isOther && feedback === "denied" ? (
         <StatusText tone="destructive">
           Import agent authorization was not completed.
         </StatusText>
-      ) : feedback === "failed" ? (
+      ) : !isOther && feedback === "failed" ? (
         <StatusText tone="destructive">
           Authorization expired or could not be completed. Authorize the agent
           again.
         </StatusText>
-      ) : feedback === "dispatch_failed" ? (
+      ) : !isOther && feedback === "dispatch_failed" ? (
         <StatusText tone="destructive">
           The agent is authorized, but some work could not be dispatched. Open
           the affected run and retry dispatch.
@@ -59,21 +73,28 @@ export function PurchaseImportAgentConnection({
           </Row>
         }
       >
-        <AgentAccess />
+        <AgentAccess target={target} />
       </QuerySection>
     </div>
   );
 }
 
-function AgentAccess() {
+function AgentAccess({ target }: { target?: SettingsMemberTarget }) {
   const queryClient = useQueryClient();
-  const accessQuery = run.agentConnection.queryOptions();
+  const isOther = Boolean(target && !target.isSelf);
+  const memberInput =
+    isOther && target ? { member: target.shortcode } : undefined;
+  const accessQuery = run.agentConnection.queryOptions(memberInput);
   const { data: access } = useSuspenseQuery(accessQuery);
   const disconnect = useMutation(
     run.disconnectAgent.mutationOptions({
-      onSuccess: (access) => {
-        queryClient.setQueryData(accessQuery.queryKey, access);
-        toast.success("Import agent disconnected");
+      onSuccess: (next) => {
+        queryClient.setQueryData(accessQuery.queryKey, next);
+        toast.success(
+          isOther && target
+            ? `Disconnected ${target.name}'s import agent`
+            : "Import agent disconnected",
+        );
       },
     }),
   );
@@ -82,17 +103,24 @@ function AgentAccess() {
       {access.authorized ? (
         <Row align="center" justify="between" gap="sm" wrap>
           <span className="text-sm text-muted-foreground">
-            Authorized until you disconnect it.
+            {isOther
+              ? "Authorized until disconnected."
+              : "Authorized until you disconnect it."}
           </span>
           <Button
             type="button"
             variant="outline"
-            onClick={() => disconnect.mutate()}
+            onClick={() => disconnect.mutate(memberInput)}
             disabled={disconnect.isPending}
           >
             Disconnect agent
           </Button>
         </Row>
+      ) : isOther && target ? (
+        <StatusText>
+          Not authorized. Sign in as {target.name} to authorize their import
+          agent.
+        </StatusText>
       ) : (
         <Row align="center" justify="between" gap="sm" wrap>
           <span className="text-sm text-muted-foreground">Not authorized.</span>

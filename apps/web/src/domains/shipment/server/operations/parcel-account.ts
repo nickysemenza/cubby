@@ -8,6 +8,7 @@ import {
 } from "@cubby/schemas/parcel";
 import { sql } from "drizzle-orm";
 
+import { resolveTargetMemberParty } from "~/domains/ledger-party/server/repo/target-member";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import { releaseTrackingRegistrationsForAccount } from "~/domains/shipment/server/repo/tracking-registrations";
 import {
@@ -55,17 +56,13 @@ export function parcelAccount(ledgerPartyId: string) {
   return externalAccountStub("parcel", ledgerPartyId);
 }
 
-/** The calling member and their Parcel account object. */
+/** A household member (default: caller) and their Parcel account object. */
 export async function memberParcelAccount(
   context: AuthenticatedRequestContext,
+  targetMember?: LedgerPartyShortcode,
 ) {
   requireMemberControl(context.actorContext);
-  const party = await context.currentParty();
-  if (!party)
-    throw createAppError(
-      "HOUSEHOLD_MEMBER_REQUIRED",
-      "Link this login to a household member in Settings first.",
-    );
+  const { party } = await resolveTargetMemberParty(context, targetMember);
   const account = parcelAccount(party.id);
   if (!account)
     throw createAppError(

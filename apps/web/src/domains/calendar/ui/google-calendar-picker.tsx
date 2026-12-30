@@ -1,5 +1,8 @@
 import type { GoogleCalendarSourceOut } from "@cubby/schemas/calendar";
-import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
+import {
+  type LedgerPartyShortcode,
+  ledgerPartyShortcode,
+} from "@cubby/schemas/identifiers";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -66,7 +69,7 @@ export function useGrantGoogleCalendar(
   });
 }
 
-const listOptions = calendar.listGoogleCalendars.queryOptions();
+const listOptions = calendar.listEditableGoogleCalendars.queryOptions();
 export const useGoogleCalendars = () => useQuery(listOptions);
 
 type CalendarRow = {
@@ -111,14 +114,22 @@ export function GoogleCalendarPicker({
   callbackURL,
   showGrant = true,
   compact = false,
+  member,
+  memberName,
 }: {
   callbackURL: "/calendar" | "/settings/account#sign-in";
   showGrant?: boolean;
   /** Compact table for modal dialogs (hides Sync column and caps height). */
   compact?: boolean;
+  /** Scope the list and refresh action to one household member's Google accounts. */
+  member?: LedgerPartyShortcode;
+  memberName?: string;
 }) {
   const query = useGoogleCalendars();
-  const accounts = useQuery(authAccountsQuery);
+  const accounts = useQuery({
+    ...authAccountsQuery,
+    enabled: !memberName,
+  });
   const members = useCachedHouseholdMembers();
   const grant = useGrantGoogleCalendar(callbackURL);
   const queryClient = useQueryClient();
@@ -131,12 +142,28 @@ export function GoogleCalendarPicker({
     onSuccess: setSourceList,
     error: "Could not refresh the Google calendar list",
   });
+  const memberConnections = useMemo(() => {
+    const connections = query.data?.connections ?? [];
+    if (!member) return connections;
+    return connections.filter(
+      (connection) => connection.ledgerPartyShortcode === member,
+    );
+  }, [query.data, member]);
+  const canEditConnection = (connection: {
+    canManage: boolean;
+    canEdit?: boolean;
+  }) =>
+    member
+      ? (connection.canEdit ?? connection.canManage)
+      : connection.canManage;
   const autoDiscovered = useRef<string | null>(null);
   const needsInitialDiscovery =
-    query.data?.connections
+    memberConnections
       .filter(
-        ({ canManage, calendarScopeGranted, sources }) =>
-          canManage && calendarScopeGranted && sources.length === 0,
+        (connection) =>
+          canEditConnection(connection) &&
+          connection.calendarScopeGranted &&
+          connection.sources.length === 0,
       )
       .map(({ accountId }) => accountId)
       .join(",") ?? "";
@@ -148,8 +175,8 @@ export function GoogleCalendarPicker({
     )
       return;
     autoDiscovered.current = needsInitialDiscovery;
-    discover.mutate(undefined);
-  }, [discover, needsInitialDiscovery, query.isSuccess]);
+    discover.mutate(member ? { member } : undefined);
+  }, [discover, member, needsInitialDiscovery, query.isSuccess]);
   const update = useActionMutation({
     mutationFn: calendar.updateGoogleCalendar.mutationOptions,
     onSuccess: setSourceList,
@@ -160,32 +187,44 @@ export function GoogleCalendarPicker({
   const gmail = googleAccounts.some(({ scopes }) =>
     hasGmailReadonlyScope(scopes),
   );
-  const calendarAccess = googleAccounts.some(({ scopes }) =>
-    hasGoogleCalendarReadonlyScope(scopes),
-  );
+  const calendarAccess =
+    !memberName &&
+    googleAccounts.some(({ scopes }) => hasGoogleCalendarReadonlyScope(scopes));
   const connected =
     calendarAccess ||
-    query.data?.connections.some(
-      ({ canManage, calendarScopeGranted }) =>
-        canManage && calendarScopeGranted,
+    memberConnections.some(
+      (connection) =>
+        canEditConnection(connection) && connection.calendarScopeGranted,
     );
-  const accessReady = accounts.isSuccess && query.isSuccess;
+  const accessReady =
+    (memberName ? true : accounts.isSuccess) && query.isSuccess;
   const busy = discover.isPending || update.isPending;
 
   const visibleConnections = useMemo(
     () =>
-      (query.data?.connections ?? []).filter(
-        (connection) =>
-          connection.calendarScopeGranted || connection.sources.length > 0,
-      ),
-    [query.data],
+      memberConnections.filter((connection) => {
+        if (member) {
+          return (
+            connection.calendarScopeGranted || connection.sources.length > 0
+          );
+        }
+        return (
+          (connection.canManage && connection.calendarScopeGranted) ||
+          connection.sources.some((source) =>
+            connection.canManage ? true : source.enabled,
+          )
+        );
+      }),
+    [member, memberConnections],
   );
   const allRows = useMemo<CalendarRow[]>(() => {
+    // Compute duplicate-import hints across all household connections so split
+    // member columns still warn when the same calendar is enabled elsewhere.
     const enabledByRemoteId = new Map<
       string,
       Array<{ accountId: string; label: string }>
     >();
-    for (const connection of visibleConnections) {
+    for (const connection of query.data?.connections ?? []) {
       for (const source of connection.sources) {
         // Birthdays calendars share one Google ID across accounts but hold
         // each person's own contacts, so they are distinct calendars.
@@ -198,8 +237,16 @@ export function GoogleCalendarPicker({
         enabledByRemoteId.set(source.remoteCalendarId, list);
       }
     }
-    return visibleConnections.flatMap((connection) =>
-      connection.sources.map((source) => {
+    return visibleConnections.flatMap((connection) => {
+      const editable = member
+        ? (connection.canEdit ?? connection.canManage)
+        : connection.canManage;
+      const visibleSources = member
+        ? connection.sources
+        : connection.canManage
+          ? connection.sources
+          : connection.sources.filter((source) => source.enabled);
+      return visibleSources.map((source) => {
         const other =
           source.kind === "birthdays"
             ? undefined
@@ -208,14 +255,14 @@ export function GoogleCalendarPicker({
                 ?.find((entry) => entry.accountId !== connection.accountId);
         return {
           source,
-          editable: connection.canManage,
+          editable,
           accountEmail: connection.email,
           blocked: source.isCubbySubscription || Boolean(source.unavailableAt),
           importedElsewhere: other?.label ?? null,
         };
-      }),
-    );
-  }, [visibleConnections]);
+      });
+    });
+  }, [member, query.data, visibleConnections]);
   const normalizedFilter = filter.trim().toLowerCase();
   const rows = useMemo(
     () =>
@@ -285,7 +332,7 @@ export function GoogleCalendarPicker({
               variant="outline"
               size="xs"
               disabled={busy}
-              onClick={() => discover.mutate(undefined)}
+              onClick={() => discover.mutate(member ? { member } : undefined)}
             >
               <SyncIcon
                 aria-hidden
@@ -297,7 +344,7 @@ export function GoogleCalendarPicker({
         </div>
       </div>
 
-      {showGrant && accessReady && !connected && (
+      {showGrant && accessReady && !connected && !memberName && (
         <p className="text-xs text-muted-foreground">
           Gmail {gmail ? "connected" : "access not granted"} · Calendar access
           not granted.
@@ -306,8 +353,9 @@ export function GoogleCalendarPicker({
 
       {!showGrant && accessReady && !connected && (
         <p className="text-xs text-muted-foreground">
-          Grant Calendar access above to choose which Google calendars to
-          import.
+          {memberName
+            ? `Sign in as ${memberName} to grant Google Calendar access.`
+            : "Grant Calendar access above to choose which Google calendars to import."}
         </p>
       )}
 

@@ -129,6 +129,7 @@ export const parcelStatusOut = z.object({
 export type ParcelStatusOut = z.infer<typeof parcelStatusOut>;
 
 export const parcelConnectInput = z.strictObject({
+  ledgerPartyId: ledgerPartyShortcode.optional(),
   apiKey: z
     .string()
     .trim()

@@ -1,9 +1,11 @@
+import type { LedgerPartyShortcode } from "@cubby/schemas/identifiers";
+
+import { resolveTargetMemberParty } from "~/domains/ledger-party/server/repo/target-member";
 import { requireMemberControl } from "~/domains/run/server/repo/agent-capabilities";
 import type {
   ShopConnectionStatus,
   ShopStatus,
 } from "~/domains/shop/shop.contract";
-import { createAppError } from "~/server/errors/app-error";
 import { externalAccountStub } from "~/server/generic/external-account/client";
 import type { ExternalAccountRpc } from "~/server/generic/external-account/rpc";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
@@ -14,14 +16,12 @@ import {
   readMemberShopSyncWindows,
 } from "../repo/sync-health";
 
-export async function memberShopAccount(context: AuthenticatedRequestContext) {
+export async function memberShopAccount(
+  context: AuthenticatedRequestContext,
+  targetMember?: LedgerPartyShortcode,
+) {
   requireMemberControl(context.actorContext);
-  const party = await context.currentParty();
-  if (!party)
-    throw createAppError(
-      "HOUSEHOLD_MEMBER_REQUIRED",
-      "Link this login to a household member in Settings first.",
-    );
+  const { party } = await resolveTargetMemberParty(context, targetMember);
   const account = externalAccountStub("shop", party.id);
   if (!account) throw new Error("Shop storage is unavailable.");
   return { party, account };
@@ -40,8 +40,9 @@ export async function memberShopConnectionStatus(
     account: ExternalAccountRpc,
     party: Awaited<ReturnType<typeof memberShopAccount>>["party"],
   ) => Promise<ShopStatus> = (account) => account.status(),
+  targetMember?: LedgerPartyShortcode,
 ): Promise<ShopConnectionStatus> {
-  const { party, account } = await memberShopAccount(context);
+  const { party, account } = await memberShopAccount(context, targetMember);
   const status = await action(account, party);
   if (!status.connected) {
     if (status.device) return { ...status, syncHealth: null };
