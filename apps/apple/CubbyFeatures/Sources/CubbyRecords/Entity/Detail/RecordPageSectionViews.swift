@@ -760,10 +760,19 @@ struct RecordPageSectionView: View {
                 EmptyView()
             } content: {
                 if let timeline = loads.timeline.value {
-                    if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty {
+                    if timeline.groups.isEmpty && (timeline.rows ?? []).isEmpty
+                        && loads.timelineQuery.from == nil && loads.timelineQuery.to == nil
+                        && loads.timelineQuery.pageIndex == 0
+                    {
                         if loads.timeline.error == nil { emptyLine("No timeline events yet.") }
                     } else {
-                        EntityTimelineView(timeline: timeline)
+                        EntityTimelineView(
+                            timeline: timeline,
+                            query: loads.timelineQuery,
+                            isLoading: loads.isLoadingTimeline
+                        ) { next in
+                            Task { await loads.updateTimelineQuery(next, client: appModel.client) }
+                        }
                     }
                 } else if loads.timeline.error == nil {
                     LoadingIndicator(label: "Loading timeline")

@@ -1,3 +1,4 @@
+import { SHARED_COPY } from "@cubby/schemas/values/shared-copy";
 import { useId, useMemo, useState } from "react";
 
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -31,7 +32,8 @@ export function RawEvidence({ input }: { input: unknown }) {
 function RawEvidenceBody({ input }: { input: unknown }) {
   const searchId = useId();
   const [query, setQuery] = useState("");
-  const [copied, setCopied] = useCopiedFlag();
+  const [copiedJson, setCopiedJson] = useCopiedFlag();
+  const [copiedMatches, setCopiedMatches] = useCopiedFlag();
   const plain = useMemo(() => JSON.stringify(input, null, 2), [input]);
   const lines = useMemo(() => evidenceLines(JSON.parse(plain)), [plain]);
   const needle = query.trim().toLowerCase();
@@ -40,9 +42,12 @@ function RawEvidenceBody({ input }: { input: unknown }) {
         `${line.path}: ${line.value}`.toLowerCase().includes(needle),
       )
     : null;
+  const matchedText = matches
+    ? matches.map((line) => `${line.path}: ${line.value}`).join("\n")
+    : "";
   return (
     <div className="grid gap-2">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <label htmlFor={searchId} className="sr-only">
           Search raw evidence
         </label>
@@ -54,15 +59,30 @@ function RawEvidenceBody({ input }: { input: unknown }) {
           className="h-7 min-w-0 flex-1 text-xs"
           onChange={(event) => setQuery(event.target.value)}
         />
+        {matches !== null ? (
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={matches.length === 0}
+            onClick={async () => {
+              if (
+                await copyTextWithToast(matchedText, "Copied matching evidence")
+              )
+                setCopiedMatches(true);
+            }}
+          >
+            {copiedMatches ? "Copied" : SHARED_COPY.rawEvidence.copyMatches}
+          </Button>
+        ) : null}
         <Button
           size="xs"
           variant="outline"
           onClick={async () => {
-            if (await copyTextWithToast(plain, "Copied raw evidence"))
-              setCopied(true);
+            if (await copyTextWithToast(plain, "Copied raw evidence JSON"))
+              setCopiedJson(true);
           }}
         >
-          {copied ? "Copied" : "Copy"}
+          {copiedJson ? "Copied" : SHARED_COPY.rawEvidence.copyJson}
         </Button>
       </div>
       <output className="sr-only">
@@ -77,7 +97,7 @@ function RawEvidenceBody({ input }: { input: unknown }) {
         {matches === null
           ? plain
           : matches.length > 0
-            ? matches.map((line) => `${line.path}: ${line.value}`).join("\n")
+            ? matchedText
             : "No matching evidence."}
       </pre>
     </div>

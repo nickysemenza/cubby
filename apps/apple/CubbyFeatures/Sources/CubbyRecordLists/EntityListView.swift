@@ -1450,7 +1450,13 @@ package struct EntityListView: View {
                     InlineLoadFailure(message: error) { await model.loadTimeline() }
                 }
             } else if let timeline = model.timeline {
-                EntityTimelineView(timeline: timeline)
+                EntityTimelineView(
+                    timeline: timeline,
+                    query: model.timelineQuery,
+                    isLoading: model.isLoadingTimeline
+                ) { next in
+                    Task { await model.updateTimelineQuery(next) }
+                }
             } else {
                 LoadingIndicator(label: "Loading timeline")
             }

@@ -1,6 +1,41 @@
 import CubbyAPI
 import Foundation
 
+/// Date bounds, sort direction, and page cursor for `entity.timeline`.
+public struct EntityTimelineQuery: Hashable, Sendable {
+    public enum Order: String, CaseIterable, Hashable, Sendable {
+        case desc
+        case asc
+
+        public var label: String {
+            switch self {
+            case .desc: "Newest first"
+            case .asc: "Oldest first"
+            }
+        }
+    }
+
+    public var from: String?
+    public var to: String?
+    public var order: Order?
+    public var pageIndex: Int
+    public var pageSize: Int?
+
+    public init(
+        from: String? = nil,
+        to: String? = nil,
+        order: Order? = nil,
+        pageIndex: Int = 0,
+        pageSize: Int? = nil
+    ) {
+        self.from = from
+        self.to = to
+        self.order = order
+        self.pageIndex = pageIndex
+        self.pageSize = pageSize
+    }
+}
+
 /// Thrown when a catalog entity does not support the requested kernel action.
 public enum EntityOperationError: Error, Sendable, Hashable {
     case unsupported(EntityKey, EntityAction)
@@ -153,15 +188,27 @@ extension EntityDescriptor {
         return try await client.native_entity_list(body: .object(body))["items"]?.arrayValue ?? []
     }
 
-    /// `entity.timeline` over the same filter state as `listPage`, plus `ids`, `from`, `to` and
-    /// `order` under their own names.
-    func timeline(client: CubbyClient, filters: EntityFilterState) async throws -> EntityTimelineOut {
+    /// `entity.timeline` over the same filter state as `listPage`, plus `ids`, `from`, `to`,
+    /// `order`, and pagination (`pageIndex`, `pageSize`).
+    func timeline(
+        client: CubbyClient,
+        filters: EntityFilterState,
+        query: EntityTimelineQuery = EntityTimelineQuery()
+    ) async throws -> EntityTimelineOut {
         try require(.timeline)
         var body = try filterBody(filters, includeWindow: true)
-        let window = body.removeValue(forKey: "window") ?? .object([:])
+        var windowObj = body.removeValue(forKey: "window")?.objectValue ?? [:]
+        if let from = query.from, !from.isEmpty { windowObj["from"] = .string(from) }
+        if let to = query.to, !to.isEmpty { windowObj["to"] = .string(to) }
+        if let order = query.order { windowObj["order"] = .string(order.rawValue) }
+        var paginationObj: [String: JSONValue] = [:]
+        if query.pageIndex > 0 { paginationObj["pageIndex"] = .number(Double(query.pageIndex)) }
+        if let pageSize = query.pageSize { paginationObj["pageSize"] = .number(Double(pageSize)) }
         let input: JSONValue = .object([
-            "entity": .string(key.rawValue), "filters": .object(body), "window": window,
-            "pagination": .object([:]),
+            "entity": .string(key.rawValue),
+            "filters": .object(body),
+            "window": .object(windowObj),
+            "pagination": .object(paginationObj),
         ])
         return try await client.native_entity_timeline(body: input)
     }
