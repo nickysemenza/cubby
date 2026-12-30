@@ -4,7 +4,7 @@ import { signJWT, verifyJWT } from "better-auth/crypto";
 import { and, desc, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 
-import { APP_ORIGIN, MCP_RESOURCE, OAUTH_ISSUER } from "~/lib/auth-constants";
+import { APP_ORIGIN, MCP_RESOURCE } from "~/lib/auth-constants";
 import {
   oauthClient,
   oauthClientResource,
@@ -19,13 +19,20 @@ import {
 } from "~/server/db/repository-access.boundary";
 import { ledgerParty } from "~/server/db/schema";
 
-export const PURCHASE_AGENT_OAUTH_CLIENT_ID = "cubby-purchase-agent";
+import { PURCHASE_AGENT_OAUTH_CLIENT_ID } from "./agent-delegation-token";
+
+export {
+  PURCHASE_AGENT_OAUTH_CLIENT_ID,
+  issuePurchaseAgentDelegation,
+  verifyPurchaseAgentDelegation,
+  type PurchaseAgentDelegationClaims,
+} from "./agent-delegation-token";
+
 const PURCHASE_AGENT_OAUTH_SOFTWARE_ID = "cubby-purchase-agent-v1";
 export const PURCHASE_AGENT_OAUTH_COOKIE = "cubby_purchase_agent_oauth";
 export const PURCHASE_AGENT_OAUTH_CALLBACK = `${APP_ORIGIN}/api/import/agent/oauth/callback`;
 
 const OAUTH_STATE_TTL_SECONDS = 10 * 60;
-const DELEGATION_TTL_SECONDS = 5 * 60;
 
 const oauthStateClaims = z.object({
   typ: z.literal("purchase-agent-oauth-state"),
@@ -33,24 +40,6 @@ const oauthStateClaims = z.object({
   verifier: z.string().min(43),
   userId: z.string().min(1),
 });
-
-const delegationClaims = z.object({
-  typ: z.literal("purchase-agent-delegation"),
-  sub: z.string().min(1),
-  azp: z.literal(PURCHASE_AGENT_OAUTH_CLIENT_ID),
-  aud: z.literal(MCP_RESOURCE),
-  iss: z.literal(`${OAUTH_ISSUER}/purchase-agent`),
-  run_id: z.string().uuid(),
-  grant_id: z.string().min(1),
-  /** The coordinator generation of the tool call this bearer was minted for. */
-  generation: z.string().min(1).optional(),
-  pass_token: z.uuid(),
-  model: z.string().min(1),
-  iat: z.number(),
-  exp: z.number(),
-});
-
-export type PurchaseAgentDelegationClaims = z.infer<typeof delegationClaims>;
 
 export async function ensurePurchaseAgentOAuthClient(database: Database) {
   const now = new Date();
@@ -207,42 +196,6 @@ export async function verifyPurchaseAgentOAuthState(
 ) {
   const claims = await verifyJWT(token, secret);
   const parsed = oauthStateClaims.safeParse(claims);
-  return parsed.success ? parsed.data : null;
-}
-
-export async function issuePurchaseAgentDelegation(input: {
-  runId: string;
-  userId: string;
-  grantId: string;
-  generation?: string | undefined;
-  model: string;
-  passToken: string;
-  secret: string;
-}) {
-  return await signJWT(
-    {
-      typ: "purchase-agent-delegation",
-      sub: input.userId,
-      azp: PURCHASE_AGENT_OAUTH_CLIENT_ID,
-      aud: MCP_RESOURCE,
-      iss: `${OAUTH_ISSUER}/purchase-agent`,
-      run_id: input.runId,
-      grant_id: input.grantId,
-      pass_token: input.passToken,
-      model: input.model,
-      ...(input.generation ? { generation: input.generation } : {}),
-    },
-    input.secret,
-    DELEGATION_TTL_SECONDS,
-  );
-}
-
-export async function verifyPurchaseAgentDelegation(
-  token: string,
-  secret: string,
-): Promise<PurchaseAgentDelegationClaims | null> {
-  const claims = await verifyJWT(token, secret);
-  const parsed = delegationClaims.safeParse(claims);
   return parsed.success ? parsed.data : null;
 }
 

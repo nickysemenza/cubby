@@ -6,7 +6,6 @@ import { sha256Hex } from "@cubby/schemas/values/sha256";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 
-import { prepareShipmentEvidenceCapture } from "~/domains/shipment/server/repo/evidence";
 import type { Database } from "~/server/db";
 import { getDb, withTransactionDatabase } from "~/server/db/helpers/core";
 import { withRetriedMoneyLock } from "~/server/db/money-lock";
@@ -225,6 +224,9 @@ export async function executePurchaseAgentMutation<T>(input: {
     }
     if (prepareAuthorized) {
       // Its R2 read and upload must not run under the transaction's money lock.
+      const { prepareShipmentEvidenceCapture } =
+        // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- shipment evidence capture loads only for delegated shipments.record calls.
+        await import("~/domains/shipment/server/repo/evidence");
       await prepareShipmentEvidenceCapture(
         input.principal.context.db,
         input.args,

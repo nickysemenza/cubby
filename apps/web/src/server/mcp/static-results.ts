@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { mcpServerVersion } from "~/server/mcp/server-card";
 
-import { staticMcpResults } from "./static-results-data";
+import { staticMcpResults, type StaticMcpResults } from "./static-results-data";
 
 /**
  * Catalog answers that are the same for every caller of a deploy: discovery,
@@ -76,55 +76,109 @@ async function unpack(base64: string): Promise<Uint8Array<ArrayBuffer>> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** The prebuilt `result` for `method`, as the parts of one JSON text. */
-async function staticResultParts(
-  surface: McpServerSurface,
-  method: string,
-): Promise<(string | Uint8Array<ArrayBuffer>)[] | null> {
-  const results = staticMcpResults?.surfaces[surface];
-  if (!results || !Object.hasOwn(results, method)) return null;
-  const result = results[method];
-  if (!result) return null;
-  let head: string | Uint8Array<ArrayBuffer> | null = result.head;
-  if (head === null) {
+interface StaticCatalogDependencies {
+  readonly results: StaticMcpResults | undefined;
+  readonly loadPackedToolList: () => Promise<string | undefined>;
+  readonly unpack?: (base64: string) => Promise<Uint8Array<ArrayBuffer>>;
+  readonly version?: () => string;
+}
+
+/**
+ * Build a static catalog responder that memoizes the unpacked `tool-list-data`
+ * bytes across concurrent and repeated `tools/list` calls while preserving
+ * per-request JSON-RPC `id` and `mcpServerVersion()` substitution.
+ */
+export function createStaticCatalog({
+  results,
+  loadPackedToolList,
+  unpack: unpackImpl = unpack,
+  version = mcpServerVersion,
+}: StaticCatalogDependencies) {
+  let unpackedToolList: Promise<Uint8Array<ArrayBuffer> | null> | undefined;
+
+  function loadUnpackedToolList(): Promise<Uint8Array<ArrayBuffer> | null> {
+    if (!unpackedToolList) {
+      unpackedToolList = (async () => {
+        const packed = await loadPackedToolList();
+        if (!packed) {
+          unpackedToolList = undefined;
+          return null;
+        }
+        return await unpackImpl(packed);
+      })().catch((error) => {
+        unpackedToolList = undefined;
+        throw error;
+      });
+    }
+    return unpackedToolList;
+  }
+
+  /** The prebuilt `result` for `method`, as the parts of one JSON text. */
+  async function staticResultParts(
+    surface: McpServerSurface,
+    method: string,
+  ): Promise<(string | Uint8Array<ArrayBuffer>)[] | null> {
+    const surfaceResults = results?.surfaces[surface];
+    if (!surfaceResults || !Object.hasOwn(surfaceResults, method)) return null;
+    const result = surfaceResults[method];
+    if (!result) return null;
+    let head: string | Uint8Array<ArrayBuffer> | null = result.head;
+    if (head === null) {
+      head = await loadUnpackedToolList();
+      if (!head) return null;
+    }
+    return [head, JSON.stringify(version()), result.tail];
+  }
+
+  /** The prebuilt `tools/list` tools, for a request the SDK has to answer. */
+  async function staticToolList(
+    surface: McpServerSurface,
+  ): Promise<string | null> {
+    const parts = await staticResultParts(surface, "tools/list");
+    return parts && new Blob(parts).text();
+  }
+
+  /** Answer a catalog request from the build, or null to let the SDK answer. */
+  async function staticCatalogResponse(
+    request: Request,
+    message: JSONType | undefined,
+  ): Promise<Response | null> {
+    if (!results) return null;
+    const asked = parseCatalogRequest(
+      request,
+      message,
+      results.protocolVersion,
+    );
+    const parts =
+      asked &&
+      (await staticResultParts(mcpServerSurface(request), asked.method));
+    if (!asked || !parts) return null;
+    // Buffered: the private Worker binding closes its database client when fetch
+    // returns, so a response must not stream past dispatch.
+    const body = await new Blob([
+      '{"result":',
+      ...parts,
+      `,"jsonrpc":"2.0","id":${JSON.stringify(asked.id)}}`,
+    ]).arrayBuffer();
+    return new Response(body, {
+      headers: { "content-type": "application/json" },
+    });
+  }
+
+  return { staticToolList, staticCatalogResponse };
+}
+
+const defaultStaticCatalog = createStaticCatalog({
+  results: staticMcpResults,
+  loadPackedToolList: async () => {
     // oxlint-disable-next-line cubby/no-arbitrary-dynamic-import -- the packed tool list is over 100 kB and only `tools/list` reads it.
     const { packedToolList } = await import("./tools/tool-list-data");
-    if (!packedToolList) return null;
-    head = await unpack(packedToolList);
-  }
-  return [head, JSON.stringify(mcpServerVersion()), result.tail];
-}
+    return packedToolList;
+  },
+});
 
 /** The prebuilt `tools/list` tools, for a request the SDK has to answer. */
-export async function staticToolList(
-  surface: McpServerSurface,
-): Promise<string | null> {
-  const parts = await staticResultParts(surface, "tools/list");
-  return parts && new Blob(parts).text();
-}
+export const staticToolList = defaultStaticCatalog.staticToolList;
 
 /** Answer a catalog request from the build, or null to let the SDK answer. */
-export async function staticCatalogResponse(
-  request: Request,
-  message: JSONType | undefined,
-): Promise<Response | null> {
-  if (!staticMcpResults) return null;
-  const asked = parseCatalogRequest(
-    request,
-    message,
-    staticMcpResults.protocolVersion,
-  );
-  const parts =
-    asked && (await staticResultParts(mcpServerSurface(request), asked.method));
-  if (!asked || !parts) return null;
-  // Buffered: the private Worker binding closes its database client when fetch
-  // returns, so a response must not stream past dispatch.
-  const body = await new Blob([
-    '{"result":',
-    ...parts,
-    `,"jsonrpc":"2.0","id":${JSON.stringify(asked.id)}}`,
-  ]).arrayBuffer();
-  return new Response(body, {
-    headers: { "content-type": "application/json" },
-  });
-}
+export const staticCatalogResponse = defaultStaticCatalog.staticCatalogResponse;
