@@ -142,7 +142,7 @@ type QueueDelivery = Omit<BackgroundQueueBatch, "queue"> & {
 // The placed callee settles each message and returns a correlated receipt; the
 // caller verifies correlation before applying outcomes and never resends inline.
 async function forwardBackgroundQueue(batch: QueueDelivery, env: Env) {
-  const event: Extract<PlacedEvent, { event: "queue" }> = {
+  const event: PlacedEvent = {
     event: "queue",
     queue: batch.queue,
     messages: batch.messages.map((message) => ({

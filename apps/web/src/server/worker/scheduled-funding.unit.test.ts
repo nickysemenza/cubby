@@ -35,8 +35,6 @@ it.each([
     await runScheduledInvocation(
       { cron: CRON_SCHEDULES.mailCheck, scheduledTime: +now },
       env,
-      false,
-      undefined,
       {
         loadFundingDiscovery: async () => ({
           db,

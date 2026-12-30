@@ -340,7 +340,6 @@ async function workerdHarnessOptions(
           INSECURE_AUTH_COOKIES: "true",
           E2E_AUTH_TEST_MODE: "true",
           // The single-worker harness omits BACKGROUND_WORKER and serves MCP in place.
-          FORWARD_MCP_TO_BACKGROUND: "false",
 
           DATABASE_URL: options.databaseUrl,
           R2_PUBLIC_URL: storage.publicUrl,

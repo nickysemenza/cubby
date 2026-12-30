@@ -32,10 +32,7 @@ import {
   withErrorReporting,
 } from "~/server/errors/report-error";
 import { withUnhandledErrorBody } from "~/server/errors/unhandled-error-body";
-import {
-  appleClientUpdateError,
-  appleClientUpdateRequired,
-} from "~/server/http/apple-client-gate";
+import { appleClientUpdateRequired } from "~/server/http/apple-client-gate";
 import {
   isMaintenanceMode,
   maintenanceResponse,
@@ -62,15 +59,10 @@ import {
 import { recordWorkerDbOperationMetric } from "~/server/worker/db-operation-metric";
 import {
   FORWARD_ID_HEADER,
-  forwardMcpRequest,
-  isForwardedMcpRequest,
   isPlacedRequest,
-  MCP_PATH,
   PLACED_PATH,
   placedEventCorrelation,
   placedEventSchema,
-  shouldForwardMcp,
-  stripInternalMcpHeaders,
   withPlacement,
 } from "~/server/worker/placed";
 import { runPlacedQueue } from "~/server/worker/queue";
@@ -79,7 +71,6 @@ import {
   withHtmlNoCache,
   withResponseDiagnostics,
 } from "~/server/worker/response-headers";
-import { runPlacedScheduled } from "~/server/worker/scheduled";
 import { resolveWorkerName } from "~/server/worker/worker-name";
 import { withPlacedRunServices } from "~/server/workflows/runs/hosted-coordinator";
 
@@ -219,7 +210,6 @@ async function dispatchHttp(
   request: Request,
   env: Env,
   url: URL,
-  invokeApp: (request: Request, url: URL) => Promise<Response>,
 ): Promise<Response> {
   if (url.pathname === "/api/uploads")
     return withTrace("cf.r2UploadGrant", async () =>
@@ -259,24 +249,6 @@ async function dispatchHttp(
         request,
       });
     });
-  if (url.pathname === MCP_PATH && shouldForwardMcp(request, env)) {
-    const outdated = appleClientUpdateRequired(request.headers);
-    if (outdated) {
-      return new Response(JSON.stringify(appleClientUpdateError(outdated)), {
-        status: 426,
-        headers: {
-          "Content-Type": "application/json",
-          "Cache-Control": "private, no-store",
-        },
-      });
-    }
-    return withTrace("cf.mcpForward", () => forwardMcpRequest(request, env));
-  }
-  const forwardedMcp =
-    url.pathname === MCP_PATH && isForwardedMcpRequest(request, env);
-  const dispatchedRequest = forwardedMcp
-    ? stripInternalMcpHeaders(request)
-    : request;
   return withRequestDb(
     {
       mcp: classifyHttpWorkload(url.pathname) === "mcp",
@@ -295,7 +267,7 @@ async function dispatchHttp(
     () =>
       withMemberFreshness(() =>
         withRequestMemo(async () => {
-          const response = await invokeApp(dispatchedRequest, url);
+          const response = await invokeApplication(request, url);
           const cookie = await memberWriteCookie();
           if (!cookie || response.status === 101) return response;
           const marked = new Response(response.body, response);
@@ -350,11 +322,6 @@ async function finishResponse(
       workerVersion: env.CF_VERSION_METADATA.id,
     },
   );
-  if (
-    new URL(request.url).pathname === MCP_PATH &&
-    isForwardedMcpRequest(request, env)
-  )
-    withPlacement(request, correlatedResponse, env);
   span.setAttribute(
     "cubby.response.prepare.duration_ms",
     Math.round(performance.now() - responsePreparationStartedAt),
@@ -426,9 +393,7 @@ async function runPlacedEvent(request: Request, env: Env) {
         // so afterResponse() awaits successor wakes before recovery tokens ack.
         const response = withPlacement(
           request,
-          event.event === "queue"
-            ? await runPlacedQueue(event.queue, event.messages, env, forwardId)
-            : await runPlacedScheduled(event, env, forwardId),
+          await runPlacedQueue(event.queue, event.messages, env, forwardId),
           env,
         );
         const durationMs = Math.round(performance.now() - startedAt);
@@ -475,9 +440,6 @@ export async function handleHttpRequest(
   request: Request,
   env: Env,
   ctx: HttpContext,
-  options?: {
-    invokeApp?: (request: Request, url: URL) => Promise<Response>;
-  },
 ): Promise<Response> {
   if (new URL(request.url).pathname === PLACED_PATH)
     return isPlacedRequest(request, env)
@@ -488,11 +450,6 @@ export async function handleHttpRequest(
   const url = new URL(request.url);
   const requestId = getRequestId(request.headers);
   const workerName = resolveWorkerName(env);
-  const forwardedMcp =
-    url.pathname === MCP_PATH && isForwardedMcpRequest(request, env);
-  const forwardId = forwardedMcp
-    ? (request.headers.get(FORWARD_ID_HEADER) ?? undefined)
-    : undefined;
   const startTraceContext =
     url.pathname.startsWith("/_serverFn/") &&
     request.headers.has(OPERATION_HEADER)
@@ -509,7 +466,6 @@ export async function handleHttpRequest(
     {
       worker: workerName,
       ...(requestId ? { requestId } : {}),
-      ...(forwardId ? { forwardId } : {}),
       route: routeTemplate,
       workload,
     },
@@ -535,7 +491,6 @@ export async function handleHttpRequest(
                     Sentry.setTags({
                       worker: workerName,
                       ...(requestId ? { request_id: requestId } : {}),
-                      ...(forwardId ? { forward_id: forwardId } : {}),
                       route: routeTemplate,
                       workload,
                     });
@@ -561,13 +516,7 @@ export async function handleHttpRequest(
                                 const handlerStartedAt = performance.now();
                                 const response = await withTrace(
                                   "cf.handler",
-                                  () =>
-                                    dispatchHttp(
-                                      request,
-                                      env,
-                                      url,
-                                      options?.invokeApp ?? invokeApplication,
-                                    ),
+                                  () => dispatchHttp(request, env, url),
                                 );
                                 return finishResponse(
                                   response,
@@ -592,31 +541,12 @@ export async function handleHttpRequest(
                                   TELEMETRY_SCHEMA_VERSION,
                                 "cubby.worker": workerName,
                                 "cubby.workload": workload,
-                                ...(forwardId
-                                  ? { "cubby.forward.id": forwardId }
-                                  : {}),
                                 "cloudflare.ray_id": requestId,
                                 ...operationTraceAttributes(startTraceContext),
                               },
                             ),
                         );
                       } catch (error) {
-                        if (
-                          url.pathname === MCP_PATH &&
-                          request.signal.aborted
-                        ) {
-                          return withResponseDiagnostics(
-                            new Response(null, {
-                              status: 499,
-                              headers: { "cache-control": "no-store" },
-                            }),
-                            {
-                              requestId: getRequestId(request.headers),
-                              workerName,
-                              workerVersion: env.CF_VERSION_METADATA.id,
-                            },
-                          );
-                        }
                         const eventId = reportServerError(error, {
                           requestId: getRequestId(request.headers),
                         });
@@ -689,7 +619,6 @@ export async function handleHttpRequest(
                 "service.version": env.CF_VERSION_METADATA.id,
                 "cubby.telemetry.schema_version": TELEMETRY_SCHEMA_VERSION,
                 "cubby.workload": workload,
-                ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
               },
             ),
           url.origin,

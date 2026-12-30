@@ -28,12 +28,7 @@ const pacificHour = new Intl.DateTimeFormat("en-US", {
 });
 
 const HOUR_MS = 3_600_000;
-const QUEUE_WORKLOADS = [
-  "queue",
-  "queue.placed",
-  "scheduled",
-  "scheduled.placed",
-];
+const QUEUE_WORKLOADS = ["queue", "queue.placed", "scheduled"];
 
 const isQuietPacificHour = (at: Date) => {
   const hour = Number(pacificHour.format(at));

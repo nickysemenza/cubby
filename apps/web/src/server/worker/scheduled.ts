@@ -56,40 +56,26 @@ export async function handleScheduledInvocation(
   controller: ScheduledController,
   env: Env,
 ) {
-  return runScheduledInvocation(controller, env, false);
-}
-
-/** The placed side of a forwarded tick; a failure answers 500 to the caller. */
-export async function runPlacedScheduled(
-  controller: ScheduledController,
-  env: Env,
-  forwardId?: string,
-) {
-  await runScheduledInvocation(controller, env, true, forwardId);
-  return new Response(null, { status: 204 });
+  return runScheduledInvocation(controller, env);
 }
 
 export async function runScheduledInvocation(
   controller: ScheduledController,
   env: Env,
-  placed: boolean,
-  forwardId?: string,
   services: ScheduledServices = scheduledServices,
 ) {
-  const workload = placed ? "scheduled.placed" : "scheduled";
+  const workload = "scheduled";
   const workerName = resolveWorkerName(env);
   Sentry.setTags({
     worker: workerName,
     workload,
     cron: controller.cron,
-    ...(forwardId ? { forward_id: forwardId } : {}),
   });
   return withLogContext(
     {
       worker: workerName,
       workload,
       cron: controller.cron,
-      ...(forwardId ? { forwardId } : {}),
     },
     () =>
       withCfEnv(env, () =>
@@ -173,8 +159,7 @@ export async function runScheduledInvocation(
           },
           {
             "cubby.worker": workerName,
-            "cubby.workload": placed ? "scheduled.placed" : "scheduled",
-            ...(forwardId ? { "cubby.forward.id": forwardId } : {}),
+            "cubby.workload": workload,
             "cloudflare.cron": controller.cron,
             "cloudflare.scheduled_time": controller.scheduledTime,
             "service.version": env.CF_VERSION_METADATA.id,
