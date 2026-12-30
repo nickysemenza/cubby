@@ -1016,7 +1016,7 @@ it("retires a session cleared before any registration row exists", async () => {
   expect((await heldRegistration(alex.install)).activityState).toBe("idle");
 });
 
-it("does not retire a session whose dismissal it ignored for a live one", async () => {
+it("retires a dismissed session even while another is live so a delayed token cannot revive it", async () => {
   const alex = await createMemberInstall("Alex IgnoredDismiss");
   const [a, b] = [randomUUID(), randomUUID()];
   const register = (
@@ -1034,13 +1034,13 @@ it("does not retire a session whose dismissal it ignored for a live one", async 
   await register({ dismissedSessionId: b });
   const held = await heldRegistration(alex.install);
   expect(held.activitySessionId).toBe(a);
-  expect(held.retiredSessionIds).toEqual([]);
+  expect(held.retiredSessionIds).toEqual([b]);
 
-  await register({ activityToken: null, activitySessionId: a });
-  await register({ dismissedSessionId: b });
-  const dismissed = await heldRegistration(alex.install);
-  expect(dismissed.activityState).toBe("dismissed");
-  expect(dismissed.retiredSessionIds).toEqual([a, b]);
+  // A delayed token for dismissed session B must never overwrite live session A.
+  await register({ activityToken: "b9".repeat(32), activitySessionId: b });
+  const stillA = await heldRegistration(alex.install);
+  expect(stillA.activitySessionId).toBe(a);
+  expect(stillA.activityToken).toBe("a9".repeat(32));
 });
 
 it.each([

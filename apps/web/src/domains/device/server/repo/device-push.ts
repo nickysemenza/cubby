@@ -238,9 +238,10 @@ function applyDeliveryActivityReport(
     const anotherIsLive =
       !sameSession &&
       (held.activityState === "starting" || held.activityState === "active");
-    // Not accepted, so not retired either.
-    if (anotherIsLive) return unchanged;
     const nextRetired = retireSession(retired, input.dismissedSessionId);
+    // Keep the live session intact, and retire the dismissed one so a delayed
+    // token for it can never revive and overwrite the live session.
+    if (anotherIsLive) return { lifecycle: held, retired: nextRetired };
     // An earlier dismissal keeps the state it captured.
     if (held.activityState === "dismissed")
       return { lifecycle: held, retired: nextRetired };

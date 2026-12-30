@@ -244,11 +244,15 @@ final class HouseholdPulseCoordinator {
         let running = await Self.runningActivities()
         guard isCurrent(session) else { return nil }
         let reported = registry.pendingReport
+        let wasDismissed = registry.hasPendingDismissal
         let primaryID = registry.settle(
             running: running.map { ($0.id, $0.sessionID) }, attachedBefore: attached)
         let primary = running.first { $0.id == primaryID }
         if let primary {
             attachActivityObserver(activityID: primary.id, sessionID: primary.sessionID)
+        }
+        if !wasDismissed, registry.hasPendingDismissal {
+            dismissedSemanticState = lastActiveSemanticState
         }
         if registry.pendingReport != reported { flushNewRegistration() }
         for duplicate in running where duplicate.id != primaryID {
@@ -895,10 +899,14 @@ nonisolated struct DeliveryActivityRegistry {
     private var acknowledged: Registration?
     private var endedSessionIDs: [String] = []
     private var dismissedSessionID: String?
+    /// A dismissal observed while another entry was still in `live`, promoted if settlement finds
+    /// those other entries had already vanished from ActivityKit.
+    private var dismissedWhileNonEmpty: String?
     private(set) var activeActivityID: String?
 
     private var active: Entry? { live.first { $0.activityID == activeActivityID } }
     var attachedActivityIDs: Set<String> { Set(live.map(\.activityID)) }
+    var hasPendingDismissal: Bool { dismissedSessionID != nil }
 
     /// The one thing to tell the server next. A pending dismissal never travels with a token.
     var pendingReport: Report? {
@@ -918,6 +926,7 @@ nonisolated struct DeliveryActivityRegistry {
         else { return false }
         if !live.contains(where: { $0.activityID == activityID }) {
             live.append(Entry(activityID: activityID, sessionID: sessionID))
+            dismissedWhileNonEmpty = nil
             for entry in vanished {
                 retire(activityID: entry.activityID, sessionID: entry.sessionID)
             }
@@ -954,8 +963,18 @@ nonisolated struct DeliveryActivityRegistry {
         else {
             for entry in missing { remove(entry.activityID) }
             if live.isEmpty {
-                // Nothing replaced them, so their end events may still turn out to be a dismissal.
-                vanished += missing
+                if let pending = dismissedWhileNonEmpty {
+                    dismissedWhileNonEmpty = nil
+                    for entry in missing {
+                        retire(activityID: entry.activityID, sessionID: entry.sessionID)
+                    }
+                    endedSessionIDs.removeAll { $0 == pending }
+                    supersedeDismissal()
+                    dismissedSessionID = pending
+                } else {
+                    // Nothing replaced them, so their end events may still turn out to be a dismissal.
+                    vanished += missing
+                }
             } else {
                 for entry in missing {
                     retire(activityID: entry.activityID, sessionID: entry.sessionID)
@@ -997,9 +1016,11 @@ nonisolated struct DeliveryActivityRegistry {
         }
         discard(activityID)
         guard dismissed, live.isEmpty else {
+            if dismissed { dismissedWhileNonEmpty = entry.sessionID }
             endedSessionIDs.append(entry.sessionID)
             return false
         }
+        dismissedWhileNonEmpty = nil
         supersedeDismissal()
         dismissedSessionID = entry.sessionID
         return true
@@ -1011,6 +1032,7 @@ nonisolated struct DeliveryActivityRegistry {
         switch report {
         case .ended(let sessionID):
             endedSessionIDs.removeAll { $0 == sessionID }
+            if dismissedWhileNonEmpty == sessionID { dismissedWhileNonEmpty = nil }
         case .active(let registration):
             if live.contains(where: { $0.sessionID == registration.sessionID }) {
                 acknowledged = registration
@@ -1026,10 +1048,12 @@ nonisolated struct DeliveryActivityRegistry {
         acknowledged = nil
         endedSessionIDs = []
         dismissedSessionID = nil
+        dismissedWhileNonEmpty = nil
     }
 
     private mutating func activate(_ activityID: String) {
         activeActivityID = activityID
+        dismissedWhileNonEmpty = nil
         if active?.token != nil { supersedeDismissal() }
     }
 

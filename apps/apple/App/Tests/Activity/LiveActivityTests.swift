@@ -390,6 +390,23 @@ struct LiveActivityTests {
             #expect(registry.pendingReport == .ended(sessionID: "s1"))
         }
 
+        @Test func aSuccessorDismissedDuringAnEmptyReadKeepsItsDismissal() {
+            var registry = DeliveryActivityRegistry()
+            registry.attach(activityID: "a1", sessionID: "s1")
+            let attached = registry.attachedActivityIDs
+            registry.attach(activityID: "a2", sessionID: "s2")
+            let dismissedEarly = registry.end("a2", dismissed: true)
+            #expect(!dismissedEarly)
+
+            let kept = registry.settle(running: [], attachedBefore: attached)
+            #expect(kept == nil)
+            #expect(registry.pendingReport == .ended(sessionID: "s1"))
+            registry.acknowledge(.ended(sessionID: "s1"))
+            #expect(registry.pendingReport == .dismissed(sessionID: "s2"))
+            registry.acknowledge(.dismissed(sessionID: "s2"))
+            #expect(registry.pendingReport == nil)
+        }
+
         @Test func anActivityAttachedAfterTheListWasReadIsNotMissing() {
             var registry = DeliveryActivityRegistry()
             registry.attach(activityID: "a1", sessionID: "s1")
