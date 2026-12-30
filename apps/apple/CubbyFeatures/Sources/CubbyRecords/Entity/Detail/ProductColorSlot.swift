@@ -9,10 +9,6 @@ import SwiftUI
 /// A product's shade under its color field: the swatch, where the shade comes from and the editor
 /// that corrects the brand's color or only this product.
 struct ProductColorSlot: View {
-    /// The product's stored color overrides. The slot shows what they resolve to and its editor
-    /// sets them, so the record does not list them again as raw fields.
-    static let overrideFields: Set<String> = ["colorFamily", "secondaryColorFamily", "colorSwatchHex"]
-
     let productID: ProductCode
 
     @Environment(AppModel.self) private var appModel
@@ -24,22 +20,17 @@ struct ProductColorSlot: View {
         _saved = State(initialValue: initial)  // state-init-ok: previews start loaded
     }
 
-    /// The field this slot sits under: the color name, or the family when there is no name.
-    static func hostField(in raw: JSONValue) -> String {
-        let name = raw["color"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return name.isEmpty ? "colorFamily" : "color"
-    }
-
     var body: some View {
         HStack(spacing: CubbyTokens.Space.sm) {
             if let saved {
                 HStack(spacing: CubbyTokens.Space.sm) {
                     ColorSwatch(saved.color)
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
-                        if !saved.color.families.isEmpty {
-                            Text(saved.color.families.map(\.rawValue).joined(separator: " · "))
-                        }
-                        Text(saved.shadeSource.map { "Shade from: \($0)" } ?? "Shade not known")
+                        Text(
+                            saved.color.families.isEmpty
+                                ? "No family"
+                                : saved.color.families.map(\.rawValue).formatted(.list(type: .and)))
+                        Text(saved.shadeSource)
                             .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                     .font(.caption)
@@ -48,7 +39,7 @@ struct ProductColorSlot: View {
                 .accessibilityElement(children: .combine)
             }
             Spacer(minLength: CubbyTokens.Space.sm)
-            Button("Edit color") { isEditing = true }
+            Button("Edit shade") { isEditing = true }
                 .buttonStyle(.borderless)
                 .frame(minHeight: CubbyTokens.hitTarget)
                 .accessibilityIdentifier("detail.product.color.editShade")

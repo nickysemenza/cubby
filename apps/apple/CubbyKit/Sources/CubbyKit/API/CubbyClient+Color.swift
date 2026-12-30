@@ -1,5 +1,11 @@
 import CubbyAPI
 
+extension ProductColorOut {
+    /// The product columns behind `own`. Only the shade editor sets them, so the product form and
+    /// record leave them out.
+    public static let storedKeys: Set<String> = ["colorFamily", "secondaryColorFamily", "colorSwatchHex"]
+}
+
 extension CubbyClient {
     /// One product's color, the brand or shared color behind it and the shades it can move to.
     public func productColor(of product: ProductCode) async throws -> ProductColorOut {

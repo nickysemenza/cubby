@@ -54,7 +54,7 @@ package struct ProductColorEditorSheet: View {
                     LoadingIndicator(label: "Loading color")
                 }
             }
-            .navigationTitle("Color")
+            .navigationTitle("Edit shade")
             #if os(iOS)
                 .navigationBarTitleDisplayMode(.inline)
             #endif
@@ -100,7 +100,9 @@ package struct ProductColorEditorSheet: View {
         guard let change = draft?.change else { return }
         await write { client in
             switch change {
-            case .shared(let input): try await client.setColor(input)
+            case .shared(let input, let clearsOwn):
+                try await client.setColor(input)
+                if let clearsOwn { try await client.setProductColor(clearsOwn) }
             case .product(let input): try await client.setProductColor(input)
             }
         }
@@ -167,11 +169,9 @@ package struct ProductColorForm: View {
                     VStack(alignment: .leading, spacing: CubbyTokens.Space.xs) {
                         Text(saved.color.displayName ?? "No color yet")
                             .font(.headline)
-                        if let source = saved.shadeSource {
-                            Text("Shade from: \(source)")
-                                .font(.footnote)
-                                .foregroundStyle(CubbyTokens.graphiteSecondary)
-                        }
+                        Text(saved.shadeSource)
+                            .font(.footnote)
+                            .foregroundStyle(CubbyTokens.graphiteSecondary)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -192,7 +192,7 @@ package struct ProductColorForm: View {
 
     @ViewBuilder
     private var scopeSection: some View {
-        if saved.canShareColor, let title = saved.sharedColorTitle {
+        if let title = saved.sharedColorTitle {
             Section {
                 Picker(
                     "Change it for",
@@ -221,7 +221,7 @@ package struct ProductColorForm: View {
 
     private var scopeNote: String? {
         switch draft.scope {
-        case .shared: saved.own == nil ? nil : "This product keeps its own shade."
+        case .shared: saved.own == nil ? nil : "This product will use this color again."
         case .product: productNote
         }
     }
@@ -251,8 +251,8 @@ package struct ProductColorForm: View {
         } footer: {
             if saved.colorName == nil {
                 Text("Add a color name to share this shade with other products.")
-            } else if !saved.canShareColor {
-                Text("This name covers more than one color, so changes stay on this product.")
+            } else if draft.scope == .shared, saved.mixesNamedColors {
+                Text("Each color in this name has its own shade. Saving gives the name one shade.")
             }
         }
     }

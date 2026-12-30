@@ -13,7 +13,8 @@ nonisolated package struct ProductColorDraft: Equatable {
     }
 
     package enum Change: Equatable {
-        case shared(SetColorInput)
+        /// Choosing the shared color also returns a product with its own shade to it.
+        case shared(SetColorInput, clearsOwn: SetProductColorInput?)
         case product(SetProductColorInput)
     }
 
@@ -29,7 +30,7 @@ nonisolated package struct ProductColorDraft: Equatable {
 
     package init(_ saved: ProductColorOut) {
         self.saved = saved
-        let scope: Scope = saved.own == nil && saved.canShareColor ? .shared : .product
+        let scope: Scope = saved.own == nil && saved.colorName != nil ? .shared : .product
         self.scope = scope
         shade = Self.savedShade(in: saved, scope: scope)
     }
@@ -54,6 +55,7 @@ nonisolated package struct ProductColorDraft: Equatable {
 
     /// The shades to draw: the exact one, else what each family already shows.
     package var shownHexes: [ProductSwatchHex] {
+        if scope == .shared, saved.mixesNamedColors, !isDirty { return saved.color.hexes }
         let main = shade.hex ?? shade.family.flatMap { inheritedHex($0, at: 0) }
         guard let main else { return [] }
         let second = shade.secondaryFamily.flatMap { inheritedHex($0, at: 1) }
@@ -62,7 +64,7 @@ nonisolated package struct ProductColorDraft: Equatable {
 
     /// Each level keeps its own values, so switching starts from what that level has saved.
     package mutating func select(_ scope: Scope) {
-        guard scope != self.scope, scope == .product || saved.canShareColor else { return }
+        guard scope != self.scope, scope == .product || saved.colorName != nil else { return }
         self.scope = scope
         shade = Self.savedShade(in: saved, scope: scope)
     }
@@ -71,10 +73,11 @@ nonisolated package struct ProductColorDraft: Equatable {
         guard isDirty, let family = shade.family else { return nil }
         switch scope {
         case .shared:
-            guard let name = saved.colorName else { return nil }
+            guard let name = saved.sharedRecord?.name ?? saved.colorName else { return nil }
             return .shared(
                 SetColorInput(
-                    name: name, brandId: saved.brand?.id, family: family, hex: .value(shade.hex)))
+                    name: name, brandId: saved.brand?.id, family: family, hex: .value(shade.hex)),
+                clearsOwn: saved.own == nil ? nil : clearOwn)
         case .product:
             return .product(
                 SetProductColorInput(
@@ -120,8 +123,7 @@ nonisolated package struct ProductColorDraft: Equatable {
                 return Shade(family: saved.own == nil ? shown.first : nil)
             }
             // A shared word standing in for the brand lends its family, not an exact shade.
-            let isThisLevel = record.brand?.id == saved.brand?.id
-            return Shade(family: record.family, hex: isThisLevel ? record.hex : nil)
+            return Shade(family: record.family, hex: saved.sharedRecord?.hex)
         }
     }
 }
@@ -131,11 +133,15 @@ nonisolated package extension ProductColorOut {
         color.name.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    /// Whether one shade can stand for every product in this color. A name such as "Black / Gold"
-    /// looks up each half, so saving one shade for it would lose the other.
-    var canShareColor: Bool {
-        let looksUpHalves = record == nil && own == nil && [.split, .many].contains(color.pattern)
-        return colorName != nil && !looksUpHalves
+    /// The brand's own color, or the shared word when the product has no brand. A word behind a
+    /// branded product is only its fallback.
+    var sharedRecord: ColorRecord? {
+        record.flatMap { ($0.brand == nil) == (brand == nil) ? $0 : nil }
+    }
+
+    /// A name such as "Black / Gold" that has no entry and draws each color in it.
+    var mixesNamedColors: Bool {
+        own == nil && sharedRecord == nil && [.split, .many].contains(color.pattern)
     }
 
     /// The color as its brand sells it: "Bramble Marine Blue", or the name alone without a brand.
@@ -143,16 +149,17 @@ nonisolated package extension ProductColorOut {
         colorName.map { name in brand.map { "\($0.name) \(name)" } ?? name }
     }
 
-    /// Where the shown shade comes from, in a member's words. Nil when no shade is known.
-    var shadeSource: String? {
-        switch color.from {
+    /// Where the shown shade comes from, in a member's words.
+    var shadeSource: String {
+        if own != nil { return "This product only" }
+        return switch color.from {
         case .product: "This product only"
         case .brand:
             [sharedColorTitle, record.flatMap(\.sourcePhrase)].compactMap(\.self)
                 .joined(separator: ", ")
-        case .word: colorName.map { "Typical \($0)" }
-        case .family: color.families.first.map { "Typical \($0.rawValue.lowercased())" }
-        case .unrecognized, nil: nil
+        case .word: "Typical \(record?.name ?? colorName ?? "shade")"
+        case .family: "Uses the family’s standard shade"
+        case .unrecognized, nil: color.pattern == .many ? "Several colors" : "No shade yet"
         }
     }
 }
@@ -161,9 +168,9 @@ nonisolated private extension ColorRecord {
     var sourcePhrase: String? {
         switch source {
         case .manufacturer: "from the maker"
-        case .photo: "from photo"
-        case .ai: "estimated"
-        case .member: "set by hand"
+        case .photo: "from a photo"
+        case .ai: "suggested"
+        case .member: "set by you"
         case .unrecognized: nil
         }
     }

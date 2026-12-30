@@ -1,3 +1,4 @@
+import CubbyAPI
 import CubbyAppCore
 import CubbyDesignSystem
 import CubbyFinance
@@ -677,9 +678,7 @@ struct FieldsSectionView: View {
                     ProductOwnerButton(productID: ProductCode(row.id))
                         .padding(.top, CubbyTokens.Space.xs)
                 }
-                if exactKeys && descriptor.key == .product
-                    && field.key == ProductColorSlot.hostField(in: row.raw)
-                {
+                if !summary, field.detailRenderer == .productColor, hasProductColor {
                     ProductColorSlot(productID: ProductCode(row.id))
                 }
             }
@@ -818,8 +817,14 @@ struct FieldsSectionView: View {
     }
 
     private func isShownByColorSlot(_ key: String) -> Bool {
-        descriptor.key == .product && ProductColorSlot.overrideFields.contains(key)
-            && key != ProductColorSlot.hostField(in: row.raw) && missingFieldChecks[key] == nil
+        descriptor.key == .product && ProductColorOut.storedKeys.contains(key)
+            && missingFieldChecks[key] == nil
+    }
+
+    /// A product can keep its own shade without naming a color.
+    private var hasProductColor: Bool {
+        ProductColorOut.storedKeys.union(["color"])
+            .contains { key in descriptor.field(key).flatMap(displayText) != nil }
     }
 
     var visibleFields: [FieldDescriptor] {
@@ -833,6 +838,7 @@ struct FieldsSectionView: View {
             {
                 return true
             }
+            if field.detailRenderer == .productColor { return hasProductColor }
             if field.detailRenderer == .recipeSource {
                 return RecipeSourcePresentation.parse(row.raw.recordValue(field.key)) != nil
             }
@@ -1047,6 +1053,14 @@ struct FieldsSectionView: View {
                     .foregroundStyle(CubbyTokens.warningInk)
                     .help(gap.detail)
                     .accessibilityLabel("\(field.label): Missing. \(gap.detail)")
+            } label: {
+                FieldExplanationLabel(
+                    field: field,
+                    subject: EntityRef(entity: descriptor.key, id: row.id), raw: row.raw)
+            }
+        } else if field.detailRenderer == .productColor, hasProductColor {
+            LabeledContent {
+                Text("No name").foregroundStyle(.secondary)
             } label: {
                 FieldExplanationLabel(
                     field: field,

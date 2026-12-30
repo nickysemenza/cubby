@@ -622,8 +622,9 @@ struct GenericEntityEditModelTests {
         let sections = model.sections
         #expect(sections.first?.id == "identity")
         let clothing = try #require(sections.first { $0.id == "clothing" })
-        let garmentFields: Set<String> = ["colorFamily", "secondaryColorFamily", "garmentType"]
-        #expect(garmentFields.isSubset(of: clothing.fields))
+        #expect(clothing.fields.contains("garmentType"))
+        // The color row's shade editor sets these, so the form leaves them out.
+        #expect(Set(["colorFamily", "secondaryColorFamily"]).isDisjoint(with: clothing.fields))
         let placed = sections.flatMap(\.fields)
         #expect(placed.count == Set(placed).count)
         #expect(Set(placed) == Set(model.visibleFields.map(\.key)))

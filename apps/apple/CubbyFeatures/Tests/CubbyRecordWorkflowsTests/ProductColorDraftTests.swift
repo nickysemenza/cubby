@@ -49,7 +49,8 @@ struct ProductColorDraftTests {
             draft.change
                 == .shared(
                     SetColorInput(
-                        name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value("#3F6B45"))))
+                        name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value("#3F6B45")),
+                    clearsOwn: nil))
     }
 
     @Test func aSharedWordLendsItsFamilyButNotItsShadeToTheBrand() throws {
@@ -62,7 +63,8 @@ struct ProductColorDraftTests {
         #expect(
             draft.change
                 == .shared(
-                    SetColorInput(name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value(nil))))
+                    SetColorInput(name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value(nil)),
+                    clearsOwn: nil))
     }
 
     @Test func withoutABrandTheFirstChoiceEditsTheSharedWord() throws {
@@ -72,7 +74,8 @@ struct ProductColorDraftTests {
         #expect(
             draft.change
                 == .shared(
-                    SetColorInput(name: "Fern", brandId: nil, family: .green, hex: .value("#446F4A"))))
+                    SetColorInput(name: "Fern", brandId: nil, family: .green, hex: .value("#446F4A")),
+                    clearsOwn: nil))
     }
 
     @Test func opensOnAProductsOwnShadeAndSwitchingLevelsDropsUnsavedValues() throws {
@@ -95,13 +98,27 @@ struct ProductColorDraftTests {
         #expect(draft.hex == "#3F6B45")
         #expect(draft.secondaryFamily == nil)
         #expect(draft.change == nil)
+        draft.family = .blue
+        #expect(
+            draft.change
+                == .shared(
+                    SetColorInput(
+                        name: "Fern", brandId: "VEN-2B01", family: .blue, hex: .value("#3F6B45")),
+                    clearsOwn: draft.clearOwn))
     }
 
-    @Test func aNameThatLooksUpTwoColorsStaysOnTheProduct() throws {
+    @Test func aNameWithTwoColorsKeepsBothOnTheProductAndOneWhenShared() throws {
         var draft = ProductColorDraft(try facts(color: Self.halves))
-        #expect(draft.scope == .product)
+        #expect(draft.saved.mixesNamedColors)
+        #expect(draft.scope == .shared)
+        #expect(draft.secondaryFamily == nil)
+        #expect(draft.change == nil)
+        #expect(draft.shownHexes == ["#242428", "#B69542"])
+        draft.hex = "#3F6B45"
+        #expect(draft.shownHexes == ["#3F6B45"])
+
+        draft.select(.product)
         #expect(draft.secondaryFamily == .gold)
-        draft.select(.shared)
-        #expect(draft.scope == .product)
+        #expect(draft.shownHexes == ["#242428", "#B69542"])
     }
 }
