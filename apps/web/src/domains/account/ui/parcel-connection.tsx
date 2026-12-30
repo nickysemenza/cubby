@@ -8,7 +8,6 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useId, useState } from "react";
 
-import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
   instantFigure,
   SourceSyncCard,
@@ -16,6 +15,7 @@ import {
   type SyncJob,
   type SyncJobState,
 } from "~/domains/account/ui/source-sync-card";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import {
   formatCountdown,
   useSecondClock,
@@ -150,7 +150,7 @@ function ParcelKeyForm({
 export function ParcelConnection({
   target,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 } = {}) {
   const client = useQueryClient();
   const defaultId = useId();

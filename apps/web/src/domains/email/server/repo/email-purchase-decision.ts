@@ -86,6 +86,7 @@ import {
 } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 type OrderedMailOutcome = {
   checksum: string;
@@ -315,7 +316,8 @@ export async function reopenAmbiguousAgentLink(
     input.expected.outcome !== "linked"
   )
     return false;
-  if (!input.actor.agentId)
+  // A member's recorded session carries its own Run, so it is not "direct".
+  if (!input.actor.agentId && !isDirectMember(input.actor))
     throw createAppError(
       "MAIL_REQUEST_REFUSED",
       "Only an authenticated member session can correct an Agent-created Email link.",

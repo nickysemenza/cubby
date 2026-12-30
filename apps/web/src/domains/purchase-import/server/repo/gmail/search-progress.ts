@@ -1,5 +1,6 @@
 import {
   summarizeMailSearchProgress,
+  type MailboxCoverage,
   type MailSearchProgress,
 } from "@cubby/schemas/mailbox-research";
 import type { SyncActivityDay } from "@cubby/schemas/sync-activity";
@@ -9,6 +10,20 @@ import { listGmailSyncTargets } from "~/domains/purchase-import/server/repo/gmai
 import { householdLocalDate } from "~/lib/household-date";
 import { denseSyncDays } from "~/lib/sync-activity";
 import type { Database } from "~/server/db";
+
+/** Targeted searches finished per household day over the last SYNC_ACTIVITY_DAYS. */
+export function mailSearchDaysFromCoverage(
+  coverage: MailboxCoverage | null | undefined,
+  today?: string,
+): SyncActivityDay[] {
+  const byDay = new Map<string, number>();
+  for (const entry of coverage?.scoped ?? []) {
+    if (!entry.completed || !entry.completedAt) continue;
+    const day = householdLocalDate(new Date(entry.completedAt));
+    byDay.set(day, (byDay.get(day) ?? 0) + 1);
+  }
+  return denseSyncDays(byDay, today);
+}
 
 /** Each mailbox with its targeted-search progress, counted over today's targets. */
 export async function withMailSearchProgress<T extends { mailboxId: string }>(
@@ -37,14 +52,9 @@ export async function withMailSearchProgress<T extends { mailboxId: string }>(
         ({ completed, completedAt }) =>
           completed && completedAt ? [completedAt] : [],
       );
-      const byDay = new Map<string, number>();
-      for (const at of finished) {
-        const day = householdLocalDate(new Date(at));
-        byDay.set(day, (byDay.get(day) ?? 0) + 1);
-      }
       return {
         ...mailbox,
-        searchDays: denseSyncDays(byDay),
+        searchDays: mailSearchDaysFromCoverage(coverage),
         lastSearchAt: finished.sort().at(-1) ?? null,
         lastCheckedAt: lastPolledAt?.toISOString() ?? null,
         searches: summarizeMailSearchProgress(

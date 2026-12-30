@@ -46,3 +46,27 @@ export const sessionSeededFetch: typeof fetch = (input, init) => {
   seed = null;
   return fetch(input, init);
 };
+
+/** Who is signed in, before the client session resolves. */
+export function parseSeededUserId(
+  sessionSeed: SessionSeed | null,
+): string | null {
+  if (!sessionSeed) return null;
+  try {
+    const parsed: unknown = JSON.parse(sessionSeed);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "user" in parsed &&
+      typeof parsed.user === "object" &&
+      parsed.user !== null &&
+      "id" in parsed.user &&
+      typeof parsed.user.id === "string"
+    ) {
+      return parsed.user.id;
+    }
+  } catch {
+    // SILENT: malformed seed falls back to the live session.
+  }
+  return null;
+}

@@ -9,7 +9,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { z } from "zod";
 
-import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { copyTextWithToast } from "~/lib/clipboard";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 import { Button } from "~/ui/primitives/button";
@@ -42,7 +42,7 @@ export function ChatGptPlanSettings({
   target,
   compact = false,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact?: boolean;
 } = {}) {
   const hydrated = useHydrated();

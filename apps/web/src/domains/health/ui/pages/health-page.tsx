@@ -57,17 +57,11 @@ export function HealthPage() {
             })
           }
         >
-          <div className="max-w-full overflow-x-auto">
-            <TabsList
-              variant="line"
-              aria-label="Health"
-              className="min-w-full justify-start [&>[data-slot=tabs-trigger]]:flex-none [&>[data-slot=tabs-trigger]]:shrink-0"
-            >
-              <TabsTrigger value="trends">Sleep &amp; trends</TabsTrigger>
-              <TabsTrigger value="measurements">Measurements</TabsTrigger>
-              <TabsTrigger value="coaching">Nutrition trends</TabsTrigger>
-            </TabsList>
-          </div>
+          <TabsList variant="line" aria-label="Health" className="w-full">
+            <TabsTrigger value="trends">Sleep &amp; trends</TabsTrigger>
+            <TabsTrigger value="measurements">Measurements</TabsTrigger>
+            <TabsTrigger value="coaching">Nutrition trends</TabsTrigger>
+          </TabsList>
           <TabsContent value="trends" className="mt-4">
             <HealthSleepTrends member={member} hideMemberPicker />
           </TabsContent>

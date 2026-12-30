@@ -279,7 +279,7 @@ export const purchaseImportContract = defineContract(
     resumeControlledMailImport: mutation({
       description:
         "Release a mailbox's controlled-import pause and restore its previous automatic-import setting. A mailbox that was off stays off; already queued work may continue after the active controlled scope finishes.",
-      input: setMailImportInput.pick({ mailboxId: true }),
+      input: setMailImportInput.pick({ mailboxId: true, member: true }),
       output: mailImportStatus,
       invalidates: ["runOnly"],
     }),

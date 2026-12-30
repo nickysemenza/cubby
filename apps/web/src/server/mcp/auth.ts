@@ -72,11 +72,11 @@ const verifyStandardMcpToken = createMcpTokenVerifier({
 
 /** Verify either a normal OAuth access token or a private, run-bound delegation. */
 export const verifyMcpToken = async (request: Request) => {
+  const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
+    await loadMcpAuthHooks();
   const authorization = request.headers.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
     const token = authorization.slice("Bearer ".length).trim();
-    const { PURCHASE_AGENT_OAUTH_CLIENT_ID, verifyPurchaseAgentDelegation } =
-      await loadMcpAuthHooks();
     const delegation = token
       ? await verifyPurchaseAgentDelegation(token, getAuthSecret())
       : null;
@@ -93,7 +93,10 @@ export const verifyMcpToken = async (request: Request) => {
       };
     }
   }
-  return await verifyStandardMcpToken(request);
+  const member = await verifyStandardMcpToken(request);
+  // The purchase agent acts only under a Run's delegation. Its plain sign-in
+  // token would otherwise read as the member.
+  return member?.clientId === PURCHASE_AGENT_OAUTH_CLIENT_ID ? null : member;
 };
 
 /**

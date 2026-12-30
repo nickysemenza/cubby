@@ -1,7 +1,3 @@
-import {
-  emailStatus,
-  mailboxClassification,
-} from "@cubby/schemas/mailbox-research";
 import { sourcesOverviewData } from "@cubby/schemas/observability";
 import { runStatus } from "@cubby/schemas/run-fields";
 import { and, eq, gte, sql } from "drizzle-orm";
@@ -10,25 +6,46 @@ import { readMailImportQueue } from "~/domains/purchase-import/server/repo/mail-
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
 import { repositoryQueries } from "~/server/db/repository-access.boundary";
-import { email, run } from "~/server/db/retained-tables";
+import { run } from "~/server/db/retained-tables";
 
 const HOUR_MS = 60 * 60 * 1000;
+
+type MailQueueStates = {
+  waitingClassification: number;
+  researching: number;
+  byMember: ReadonlyMap<
+    string,
+    { waitingClassification: number; researching: number }
+  >;
+};
+
+type MemberMailQueueCounts = {
+  readyToImport: number;
+  waitingClassification: number;
+  researching: number;
+  activeRuns: number;
+};
 
 /**
  * `/system/sources`' Mail import queue strip: what waits for first admission
  * (and how old it is), what waits upstream on classification, what Runs
- * research now, and the last hour's completed Mail import throughput.
+ * research now, and the last hour's completed Mail import throughput, plus a
+ * per-member breakdown keyed by LedgerParty shortcode.
  */
-export async function readMailImportQueueStats(db: Database, now = new Date()) {
+export async function readMailImportQueueStats(
+  db: Database,
+  now: Date,
+  states: MailQueueStates,
+) {
   const q = repositoryQueries(db);
   const queue = await readMailImportQueue(db);
-  const [states] = await q
-    .select({
-      waitingClassification: sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.pending} AND (${email.classification} IS NULL OR ${email.classification} = ${mailboxClassification.enum.uncertain}))::int`,
-      researching: sql<number>`count(*) FILTER (WHERE ${email.status} = ${emailStatus.enum.researching})::int`,
-    })
-    .from(email)
-    .where(notDeleted(email));
+
+  const {
+    waitingClassification,
+    researching,
+    byMember: stateByMember,
+  } = states;
+
   const [throughput] = await q
     .select({
       runs: sql<number>`count(*)::int`,
@@ -50,21 +67,41 @@ export async function readMailImportQueueStats(db: Database, now = new Date()) {
   const emails = throughput?.emails ?? 0;
   const median =
     throughput?.medianSec == null ? null : Number(throughput.medianSec);
-  return sourcesOverviewData.shape.mailImportQueue.parse({
-    readyToImport: queue.readyToImport,
-    waitingClassification: states?.waitingClassification ?? 0,
-    researching: states?.researching ?? 0,
-    activeRuns: queue.activeRuns,
-    maxActiveRuns: queue.maxActiveRuns,
-    oldestReadyReceivedAt: queue.oldestReadyReceivedAt?.toISOString() ?? null,
-    newestReadyReceivedAt: queue.newestReadyReceivedAt?.toISOString() ?? null,
-    lastHourCompletedRuns: runs,
-    lastHourCompletedEmails: emails,
-    lastHourAvgEmailsPerRun:
-      runs > 0 ? Math.round((emails / runs) * 10) / 10 : null,
-    lastHourMedianDurationSec:
-      runs > 0 && median !== null && Number.isFinite(median)
-        ? Math.round(median)
-        : null,
-  });
+
+  const byMember = new Map<string, MemberMailQueueCounts>();
+  const memberCodes = new Set([
+    ...queue.byMember.keys(),
+    ...stateByMember.keys(),
+  ]);
+  for (const code of memberCodes) {
+    const qCounts = queue.byMember.get(code);
+    const sCounts = stateByMember.get(code);
+    byMember.set(code, {
+      readyToImport: qCounts?.readyToImport ?? 0,
+      waitingClassification: sCounts?.waitingClassification ?? 0,
+      researching: sCounts?.researching ?? 0,
+      activeRuns: qCounts?.activeRuns ?? 0,
+    });
+  }
+
+  return {
+    mailImportQueue: sourcesOverviewData.shape.mailImportQueue.parse({
+      readyToImport: queue.readyToImport,
+      waitingClassification,
+      researching,
+      activeRuns: queue.activeRuns,
+      maxActiveRuns: queue.maxActiveRuns,
+      oldestReadyReceivedAt: queue.oldestReadyReceivedAt?.toISOString() ?? null,
+      newestReadyReceivedAt: queue.newestReadyReceivedAt?.toISOString() ?? null,
+      lastHourCompletedRuns: runs,
+      lastHourCompletedEmails: emails,
+      lastHourAvgEmailsPerRun:
+        runs > 0 ? Math.round((emails / runs) * 10) / 10 : null,
+      lastHourMedianDurationSec:
+        runs > 0 && median !== null && Number.isFinite(median)
+          ? Math.round(median)
+          : null,
+    }),
+    byMember,
+  };
 }

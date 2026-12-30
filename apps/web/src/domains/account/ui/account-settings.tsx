@@ -15,14 +15,12 @@ import {
   authSessionsQuery,
   unwrapAuth,
 } from "~/domains/account/ui/account-queries";
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
 import {
   GoogleCalendarPicker,
   useGrantGoogleCalendar,
 } from "~/domains/calendar/ui/google-calendar-picker";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { MemberAvatar } from "~/entity/components/member-avatar";
 import { rippleFor } from "~/integrations/tanstack-query/cache-tags";
 import { account as accountOps } from "~/integrations/tanstack-query/generated/domains/account.gen";
@@ -134,7 +132,7 @@ export function useAccountSettingsGroups(section: "account" | "access") {
 export function ProfileSettings({
   target,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 } = {}) {
   if (target && !target.isSelf) {
     return <OtherMemberProfileSettings target={target} />;
@@ -203,11 +201,7 @@ function SelfProfileSettings() {
   );
 }
 
-function OtherMemberProfileSettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+function OtherMemberProfileSettings({ target }: { target: MemberTarget }) {
   const details = useQuery({
     ...accountOps.memberSettings.queryOptions({ member: target.shortcode }),
     enabled: target.userId !== null,
@@ -287,7 +281,7 @@ export function SignInSettings({
   target,
   compact = false,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact?: boolean;
 } = {}) {
   if (target && !target.isSelf) {
@@ -300,7 +294,7 @@ function SelfSignInSettings({
   target,
   compact,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact: boolean;
 }) {
   const accounts = useQuery(authAccountsQuery);
@@ -355,7 +349,7 @@ function OtherMemberSignInSettings({
   target,
   compact,
 }: {
-  target: SettingsMemberTarget;
+  target: MemberTarget;
   compact: boolean;
 }) {
   const details = useQuery({

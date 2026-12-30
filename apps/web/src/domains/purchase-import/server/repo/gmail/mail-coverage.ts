@@ -56,7 +56,11 @@ import {
   SENDER_EVIDENCE_PREVIEW_LIMIT,
   type SenderEvidenceSummaryRow,
 } from "~/domains/purchase-money/server/repo/sender-attribution-read";
-import { householdLocalDate } from "~/lib/household-date";
+import {
+  householdDateTime,
+  householdLocalDate,
+  shiftPlainDate,
+} from "~/lib/household-date";
 import {
   broadcastSender,
   distinctSenderDomain,
@@ -67,7 +71,7 @@ import {
 import { vendorAccountLabelSql } from "~/server/db/computed/vendor-account-label";
 import type { Database } from "~/server/db/database";
 import { notDeleted } from "~/server/db/helpers/predicates";
-import { textArrayParam } from "~/server/db/helpers/query";
+import { householdDaySql, textArrayParam } from "~/server/db/helpers/query";
 import { senderAddressSql } from "~/server/db/helpers/sender-address";
 import { repositoryQueries as getDb } from "~/server/db/repository-access.boundary";
 import {
@@ -80,6 +84,7 @@ import {
 } from "~/server/db/retained-tables";
 import { sqlEnumConstant } from "~/server/db/sql-enum";
 
+import { mailSearchDaysFromCoverage } from "./search-progress";
 import {
   chargeSearchKey,
   listGmailSyncTargets,
@@ -104,6 +109,7 @@ type ObservedCoverageRow = {
   scanned: number;
   classified: number;
   retained: number;
+  weeklyMail: number[] | null;
 };
 
 type MailboxTotalsRow = {
@@ -128,6 +134,7 @@ type LinkedCoverageRow = {
   retained: number;
   emails: number;
   purchaseIds: string[];
+  weeklyMail: number[] | null;
 };
 
 type UnresolvedCoverageEmailRow = {
@@ -164,6 +171,7 @@ type CoverageEvidenceRows = {
 async function loadCoverageEvidenceAndCounts(
   db: Database,
   options: {
+    today: string;
     mailboxId?: string;
     scopedVendorId?: string;
     scopedVendorDomains: readonly string[];
@@ -174,6 +182,31 @@ async function loadCoverageEvidenceAndCounts(
     includeUnresolvedEmails: boolean;
   },
 ): Promise<CoverageEvidenceRows> {
+  const weekWindowStartDay = shiftPlainDate(options.today, -83);
+  const weekWindowStartUtc =
+    householdDateTime(weekWindowStartDay).toISOString();
+  const weekWindowEndUtc = householdDateTime(
+    shiftPlainDate(options.today, 1),
+  ).toISOString();
+  const weekIdxSql = (receivedAtExpr: SQL) => sql`CASE
+    WHEN ${receivedAtExpr} IS NOT NULL
+      AND ${receivedAtExpr} >= (${weekWindowStartUtc}::timestamptz AT TIME ZONE 'UTC')
+      AND ${receivedAtExpr} < (${weekWindowEndUtc}::timestamptz AT TIME ZONE 'UTC')
+    THEN ((${householdDaySql(receivedAtExpr)} - ${weekWindowStartDay}::date) / 7)
+  END`;
+  const weeklyMailArraySql = (countExpr: SQL, weekIdxExpr: SQL) => sql`CASE
+    WHEN count(${countExpr}) FILTER (WHERE ${weekIdxExpr} IS NOT NULL) = 0 THEN NULL
+    ELSE ARRAY[
+      ${sql.join(
+        Array.from(
+          { length: 12 },
+          (_, idx) =>
+            sql`count(${countExpr}) FILTER (WHERE ${weekIdxExpr} = ${sql.raw(String(idx))})::int`,
+        ),
+        sql`, `,
+      )}
+    ]
+  END`;
   const mailboxFilter = options.mailboxId
     ? sql`AND e."mailboxId" = ${options.mailboxId}`
     : sql``;
@@ -437,6 +470,7 @@ async function loadCoverageEvidenceAndCounts(
         e."ledgerPartyId" AS "memberId",
         e.sender AS sender,
         ${senderAddressSql(sql`e.sender`)} AS "senderAddress",
+        e."receivedAt" AS "receivedAt",
         e.classification AS classification,
         e."contentClearedAt" AS "contentClearedAt",
         e."orderMailId" AS "orderMailId",
@@ -504,6 +538,7 @@ async function loadCoverageEvidenceAndCounts(
         holder."mailboxId" AS "mailboxId",
         holder."ledgerPartyId" AS "memberId",
         holder.sender AS sender,
+        holder."receivedAt" AS "receivedAt",
         holder.classification AS classification,
         holder."contentClearedAt" AS "contentClearedAt",
         holder."orderMailId" AS "orderMailId",
@@ -572,6 +607,7 @@ async function loadCoverageEvidenceAndCounts(
         "mailboxId",
         "memberId",
         sender,
+        "receivedAt",
         classification,
         "contentClearedAt",
         "orderMailId",
@@ -586,6 +622,7 @@ async function loadCoverageEvidenceAndCounts(
           a."mailboxId",
           a."memberId",
           a.sender,
+          a."receivedAt",
           a.classification,
           a."contentClearedAt",
           a."orderMailId",
@@ -602,6 +639,7 @@ async function loadCoverageEvidenceAndCounts(
           coalesce(alt_e."mailboxId", ld."mailboxId") AS "mailboxId",
           coalesce(alt_e."ledgerPartyId", ld."memberId") AS "memberId",
           CASE WHEN alt_e.id IS NOT NULL THEN alt_e.sender ELSE ld.sender END AS sender,
+          CASE WHEN alt_e.id IS NOT NULL THEN alt_e."receivedAt" ELSE ld."receivedAt" END AS "receivedAt",
           CASE WHEN alt_e.id IS NOT NULL THEN alt_e.classification ELSE ld.classification END AS classification,
           CASE WHEN alt_e.id IS NOT NULL THEN alt_e."contentClearedAt" ELSE ld."contentClearedAt" END AS "contentClearedAt",
           coalesce(alt_e."orderMailId", ld."orderMailId") AS "orderMailId",
@@ -633,6 +671,7 @@ async function loadCoverageEvidenceAndCounts(
         "mailboxId",
         "memberId",
         sender,
+        "receivedAt",
         classification,
         "contentClearedAt",
         "orderMailId",
@@ -685,7 +724,8 @@ async function loadCoverageEvidenceAndCounts(
         ${observedEvidenceCols}
         count(*)::int AS scanned,
         count(*) FILTER (WHERE em.classification IS NOT NULL)::int AS classified,
-        count(*) FILTER (WHERE em."omId" IS NOT NULL AND em."contentClearedAt" IS NULL)::int AS retained
+        count(*) FILTER (WHERE em."omId" IS NOT NULL AND em."contentClearedAt" IS NULL)::int AS retained,
+        ${weeklyMailArraySql(sql`*`, sql`em."weekIdx"`)} AS "weeklyMail"
       FROM (
         SELECT
           e.id,
@@ -694,6 +734,7 @@ async function loadCoverageEvidenceAndCounts(
           e.sender,
           e.classification,
           e."contentClearedAt",
+          ${weekIdxSql(sql`e."receivedAt"`)} AS "weekIdx",
           om.id AS "omId",
           om."vendorId" AS "omVendorId",
           CASE
@@ -724,7 +765,8 @@ async function loadCoverageEvidenceAndCounts(
         count(DISTINCT ev."emailId") FILTER (WHERE ev.classification IS NOT NULL)::int AS classified,
         count(DISTINCT ev."emailId") FILTER (WHERE ev."orderMailId" IS NOT NULL AND ev."contentClearedAt" IS NULL)::int AS retained,
         count(DISTINCT ev."emailId")::int AS emails,
-        array_agg(DISTINCT ev."purchaseShortcode") AS "purchaseIds"
+        array_agg(DISTINCT ev."purchaseShortcode") AS "purchaseIds",
+        ${weeklyMailArraySql(sql`DISTINCT ev."emailId"`, weekIdxSql(sql`ev."receivedAt"`))} AS "weeklyMail"
       FROM evidence ev
       GROUP BY ev."mailboxId", ev."memberId", ev."purchaseVendorId", ev.sender, ev."omVendorId"
     )
@@ -827,12 +869,14 @@ export async function readMailCoverage(
   viewerUserId: string,
   resolveVendorNames: VendorNameResolver,
   rawInput?: MailCoverageInput,
+  options?: { canControlOtherMembers?: boolean; now?: Date },
 ): Promise<MailCoverage> {
   const input = mailCoverageInput.parse(rawInput ?? {});
   return projectMailCoverage(
-    await loadMailCoverage(db, resolveVendorNames, input),
+    await loadMailCoverage(db, resolveVendorNames, input, options?.now),
     viewerUserId,
     input,
+    options?.canControlOtherMembers ?? false,
   );
 }
 
@@ -960,6 +1004,7 @@ async function loadMailCoverage(
   db: Database,
   resolveVendorNames: VendorNameResolver,
   input: MailCoverageInput,
+  now?: Date,
 ) {
   const allSections = input.include === undefined;
   const includeSet = new Set<MailCoverageSection>(input.include ?? []);
@@ -967,7 +1012,7 @@ async function loadMailCoverage(
     allSections || includeSet.has(section);
   const needFullSenderAttributions =
     includeSection("senderAttributions") || includeSection("senderCoverage");
-  const today = householdLocalDate();
+  const today = householdLocalDate(now);
 
   // Run coverage reads sequentially so MCP's 1-connection bounded-stale pool
   // (3s acquire timeout) never queues parallel scans into connection timeouts.
@@ -1012,6 +1057,7 @@ async function loadMailCoverage(
 
   const { mailboxTotals, observed, linked, unresolvedEmails, senderEvidence } =
     await loadCoverageEvidenceAndCounts(db, {
+      today,
       mailboxId: input.mailboxId,
       scopedVendorId:
         input.vendorId && scopedVendors.length === 1
@@ -1192,6 +1238,7 @@ async function loadMailCoverage(
     detailLimit: input.detailLimit,
   });
   return {
+    today,
     includeSection,
     needFullSenderAttributions,
     senderAttributions,
@@ -1495,6 +1542,7 @@ function activeDiscoveryRun(
 }
 
 function projectDiscoverySection(params: {
+  today: string;
   members: LoadedMailCoverage["members"];
   cursorRowsByMailbox: Map<string, LoadedMailCoverage["cursorRows"][number]>;
   cursors: Map<string, ReturnType<typeof mailboxCoverage.parse> | null>;
@@ -1504,6 +1552,7 @@ function projectDiscoverySection(params: {
   mailboxTotalsByMailbox: Map<string, MailboxTotalsRow>;
 }) {
   const {
+    today,
     members,
     cursorRowsByMailbox,
     cursors,
@@ -1536,6 +1585,7 @@ function projectDiscoverySection(params: {
       runStatus: active?.status ?? null,
       searchesCompleted,
       searchesTotal: scopedQueries.length,
+      searchDays: mailSearchDaysFromCoverage(coverage, today),
       scanned: totals?.scanned ?? 0,
       classified: totals?.classified ?? 0,
       retained: totals?.retained ?? 0,
@@ -1641,9 +1691,24 @@ function aggregateObservedAndLinked(
     return Boolean(domain && identities.get(domain)?.has(vendorId));
   };
 
+  const addWeeklyMail = (
+    target: number[] | null,
+    incoming: number[] | null,
+  ): number[] | null => {
+    if (!incoming) return target;
+    const next = target ?? Array.from({ length: 12 }, () => 0);
+    for (let i = 0; i < 12; i++) next[i] = (next[i] ?? 0) + (incoming[i] ?? 0);
+    return next;
+  };
+
   const observedCounts = new Map<
     string,
-    { scanned: number; classified: number; retained: number }
+    {
+      scanned: number;
+      classified: number;
+      retained: number;
+      weeklyMail: number[] | null;
+    }
   >();
   for (const row of observed) {
     if (row.sender === null && row.vendorId === null) continue;
@@ -1653,10 +1718,12 @@ function aggregateObservedAndLinked(
         scanned: 0,
         classified: 0,
         retained: 0,
+        weeklyMail: null,
       };
       current.scanned += row.scanned;
       current.classified += row.classified;
       current.retained += row.retained;
+      current.weeklyMail = addWeeklyMail(current.weeklyMail, row.weeklyMail);
       observedCounts.set(id, current);
     }
   }
@@ -1683,10 +1750,12 @@ function aggregateObservedAndLinked(
         scanned: 0,
         classified: 0,
         retained: 0,
+        weeklyMail: null,
       };
       counts.scanned += row.emails;
       counts.classified += row.classified;
       counts.retained += row.retained;
+      counts.weeklyMail = addWeeklyMail(counts.weeklyMail, row.weeklyMail);
       observedCounts.set(id, counts);
     }
   }
@@ -1768,6 +1837,7 @@ function buildMailboxesSection(
   members: LoadedMailCoverage["members"],
   settings: LoadedMailCoverage["settings"],
   viewerUserId: string,
+  canControlOtherMembers: boolean,
 ) {
   const memberMailboxCounts = new Map<string, number>();
   for (const member of members) {
@@ -1780,6 +1850,7 @@ function buildMailboxesSection(
   return members.map((member) => {
     const ordinal = (memberMailboxOrdinal.get(member.ledgerPartyId) ?? 0) + 1;
     memberMailboxOrdinal.set(member.ledgerPartyId, ordinal);
+    const isSelf = member.userId === viewerUserId;
     return {
       mailboxId: member.mailboxId,
       memberId: member.memberShortcode,
@@ -1794,7 +1865,8 @@ function buildMailboxesSection(
         settings.controlledPauses.find(
           (pause) => pause.mailboxId === member.mailboxId,
         )?.enabledBefore ?? null,
-      canControl: member.userId === viewerUserId,
+      isSelf,
+      canControl: isSelf || canControlOtherMembers,
     };
   });
 }
@@ -1815,7 +1887,12 @@ type CoverageRowShell = {
   queries: ReturnType<typeof vendorMailQueries>;
   searched: ReturnType<typeof currentScopedPositionFromIndex>[];
   complete: number;
-  counts: { scanned: number; classified: number; retained: number };
+  counts: {
+    scanned: number;
+    classified: number;
+    retained: number;
+    weeklyMail: number[] | null;
+  };
   associated:
     | { emails: number; retained: number; purchases: Set<string> }
     | undefined;
@@ -1835,7 +1912,12 @@ function buildCoverageRowShells(params: {
   completedSearches: ReturnType<typeof completedControlledSearches>;
   observedCounts: Map<
     string,
-    { scanned: number; classified: number; retained: number }
+    {
+      scanned: number;
+      classified: number;
+      retained: number;
+      weeklyMail: number[] | null;
+    }
   >;
   links: Map<
     string,
@@ -1923,6 +2005,7 @@ function buildCoverageRowShells(params: {
         scanned: 0,
         classified: 0,
         retained: 0,
+        weeklyMail: null,
       };
       const associated = links.get(rowKey);
       const state: MailCoverageRow["state"] =
@@ -2061,7 +2144,9 @@ function hydrateCoverageRows(
       queue: shell.queue,
       lastSearchedAt,
       controlledRun: shell.controlledRun,
-      ...counts,
+      scanned: counts.scanned,
+      classified: counts.classified,
+      retained: counts.retained,
       linkedEmails: associated?.emails ?? 0,
       linkedRetainedEmails: associated?.retained ?? 0,
       unlinkedOrderEmails: shell.unlinkedOrderEmails,
@@ -2071,6 +2156,9 @@ function hydrateCoverageRows(
           ? sortedPurchases.slice(0, detailLimit)
           : sortedPurchases,
       unallocatedCharges: shell.unallocatedCharges,
+      ...(counts.weeklyMail && counts.weeklyMail.some((n) => n > 0)
+        ? { weeklyMail: counts.weeklyMail }
+        : {}),
     };
   });
 }
@@ -2079,8 +2167,10 @@ function projectMailCoverage(
   state: LoadedMailCoverage,
   viewerUserId: string,
   input: MailCoverageInput,
+  canControlOtherMembers: boolean,
 ): MailCoverage {
   const {
+    today,
     includeSection,
     needFullSenderAttributions,
     senderAttributions,
@@ -2169,7 +2259,12 @@ function projectMailCoverage(
       entry,
     ]),
   );
-  const mailboxes = buildMailboxesSection(members, settings, viewerUserId);
+  const mailboxes = buildMailboxesSection(
+    members,
+    settings,
+    viewerUserId,
+    canControlOtherMembers,
+  );
   const firstMailboxByParty = new Map<string, string>();
   for (const member of allMembers) {
     if (!firstMailboxByParty.has(member.ledgerPartyId))
@@ -2223,6 +2318,7 @@ function projectMailCoverage(
       };
 
   const discovery = projectDiscoverySection({
+    today,
     members,
     cursorRowsByMailbox,
     cursors,

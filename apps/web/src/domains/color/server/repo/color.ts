@@ -40,6 +40,7 @@ import { decision } from "~/server/db/tables/field-provenance";
 import { createAppError } from "~/server/errors/app-error";
 import { generateCode } from "~/server/generic/shortcode/generate-code";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 const CODE_ATTEMPTS = 6;
 
@@ -75,12 +76,9 @@ export function toColorRecord(
 /** A person's value stands; a manufacturer's outranks a photo's or a guess. */
 const SOURCE_RANK = { ai: 0, photo: 1, manufacturer: 2, member: 3 } as const;
 
-const isPerson = (actor: ActorContext) =>
-  actor.channel !== "system" && !actor.agentId;
-
 /** Only a person's own write may claim to be a person's. */
 const sourceFrom = (actor: ActorContext, source: ColorSource): ColorSource =>
-  source === "member" && !isPerson(actor) ? "manufacturer" : source;
+  source === "member" && !isDirectMember(actor) ? "manufacturer" : source;
 
 const colorValues = z.object({
   name: z.string(),
@@ -319,7 +317,7 @@ async function lockColor(
 }
 
 function assertMayReplace(row: ColorRow, actor: ActorContext) {
-  if (row.source === "member" && !row.deletedAt && !isPerson(actor))
+  if (row.source === "member" && !row.deletedAt && !isDirectMember(actor))
     throw createAppError(
       "CONSTRAINT_VIOLATION",
       "A person set this color, so only a person can remove or undo it.",
@@ -375,7 +373,7 @@ export async function undoColorChange(
       .where(changesOf(sql`${colorSubject(existing)}`))
       .orderBy(...newestChange)
       .limit(1);
-    if (latest?.actorKind === "member" && !isPerson(actor))
+    if (latest?.actorKind === "member" && !isDirectMember(actor))
       throw createAppError(
         "CONSTRAINT_VIOLATION",
         "A person made this change, so only a person can undo it.",

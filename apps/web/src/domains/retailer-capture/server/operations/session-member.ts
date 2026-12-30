@@ -1,4 +1,5 @@
 import { createAppError } from "~/server/errors/app-error";
+import { isDirectMember } from "~/server/lib/member-actor";
 import type { AuthenticatedOperationContext } from "~/server/operation-runtime/operation.server";
 
 import type { CaptureMember } from "../repo/grants";
@@ -22,15 +23,15 @@ export async function readCaptureMember(
 }
 
 /**
- * The member making a Browser Companion write themselves: keys, consent,
- * handoffs and held receipts are never changed by an Agent, a Run or the
- * system on the member's behalf.
+ * The member making a Browser Companion write (`isDirectMember`): keys,
+ * consent, handoffs and held receipts are never changed by a Run, a Cubby
+ * agent or the system.
  */
 export async function directCaptureMember(
   context: MemberContext,
 ): Promise<CaptureMember> {
   const actor = context.actorContext;
-  if (actor.runId || actor.agentId || actor.channel === "system")
+  if (!isDirectMember(actor))
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must make this change directly.",

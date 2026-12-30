@@ -118,6 +118,10 @@ export function useMemberToneLookup() {
   };
 }
 
+/** "Alex Rivera" → "Alex", for cells and filters with little room. */
+export const firstNameOf = (fullName: string): string =>
+  fullName.trim().split(/\s+/u)[0] || fullName;
+
 export type CachedHouseholdMember = {
   shortcode: string;
   label: string;
@@ -133,7 +137,7 @@ export function useCachedHouseholdMembers(): CachedHouseholdMember[] {
     .map(([shortcode, user]) => {
       const fullName =
         user.ledgerParty?.name?.trim() || user.name.trim() || user.email.trim();
-      const label = fullName.split(/\s+/u)[0] || fullName;
+      const label = firstNameOf(fullName);
       return { shortcode, label, fullName, image: user.image ?? null };
     })
     .sort((a, b) => a.label.localeCompare(b.label));

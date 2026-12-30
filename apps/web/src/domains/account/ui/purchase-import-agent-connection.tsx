@@ -6,10 +6,8 @@ import {
 } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { run } from "~/integrations/tanstack-query/generated/domains/run.gen";
 import { Button } from "~/ui/primitives/button";
 import { Description } from "~/ui/primitives/description";
@@ -25,7 +23,7 @@ export function PurchaseImportAgentConnection({
   compact = false,
 }: {
   feedback?: PurchaseAgentConnectionStatus;
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   compact?: boolean;
 }) {
   const isOther = Boolean(target && !target.isSelf);
@@ -79,7 +77,7 @@ export function PurchaseImportAgentConnection({
   );
 }
 
-function AgentAccess({ target }: { target?: SettingsMemberTarget }) {
+function AgentAccess({ target }: { target?: MemberTarget }) {
   const queryClient = useQueryClient();
   const isOther = Boolean(target && !target.isSelf);
   const memberInput =

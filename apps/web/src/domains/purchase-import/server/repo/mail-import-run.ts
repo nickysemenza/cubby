@@ -2597,11 +2597,13 @@ export async function hasEmailReadyForMailImport(
 
 /**
  * The Mail import queue as the newest-first pass sees it: Emails ready for
- * first admission with their received-time span, and live Run slots.
+ * first admission with their received-time span, live Run slots, and per-member
+ * breakdown keyed by LedgerParty shortcode.
  */
 export async function readMailImportQueue(db: Database) {
-  const [ready] = await getDb(db)
+  const readyRows = await getDb(db)
     .select({
+      ledgerPartyId: ledgerParty.shortcode,
       count: sql<number>`count(*)::int`,
       oldest: sql<Date | null>`min(${emailTable.receivedAt})`.mapWith(
         emailTable.receivedAt,
@@ -2612,14 +2614,71 @@ export async function readMailImportQueue(db: Database) {
     })
     .from(emailTable)
     .innerJoin(orderMail, readyOrderMailJoin)
+    .innerJoin(ledgerParty, eq(ledgerParty.id, emailTable.ledgerPartyId))
     .leftJoin(run, eq(run.id, emailTable.runId))
-    .where(readyForMailImport());
+    .where(readyForMailImport())
+    .groupBy(ledgerParty.shortcode);
+  const activeRows = await getDb(db)
+    .select({
+      ledgerPartyId: ledgerParty.shortcode,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(run)
+    .leftJoin(ledgerParty, eq(ledgerParty.id, run.ledgerPartyId))
+    .where(
+      and(
+        eq(run.purpose, "mail_import"),
+        eq(run.status, "running"),
+        notDeleted(run),
+        isNull(run.retiredAt),
+      ),
+    )
+    .groupBy(ledgerParty.shortcode);
+  let readyToImport = 0;
+  let oldestReadyReceivedAt: Date | null = null;
+  let newestReadyReceivedAt: Date | null = null;
+  const byMember = new Map<
+    string,
+    { readyToImport: number; activeRuns: number }
+  >();
+  for (const row of readyRows) {
+    readyToImport += row.count;
+    if (
+      row.oldest &&
+      (!oldestReadyReceivedAt || row.oldest < oldestReadyReceivedAt)
+    ) {
+      oldestReadyReceivedAt = row.oldest;
+    }
+    if (
+      row.newest &&
+      (!newestReadyReceivedAt || row.newest > newestReadyReceivedAt)
+    ) {
+      newestReadyReceivedAt = row.newest;
+    }
+    byMember.set(row.ledgerPartyId, {
+      readyToImport: row.count,
+      activeRuns: 0,
+    });
+  }
+  let activeRuns = 0;
+  for (const row of activeRows) {
+    activeRuns += row.count;
+    if (row.ledgerPartyId) {
+      const existing = byMember.get(row.ledgerPartyId) ?? {
+        readyToImport: 0,
+        activeRuns: 0,
+      };
+      existing.activeRuns += row.count;
+      byMember.set(row.ledgerPartyId, existing);
+    }
+  }
   return {
-    readyToImport: ready?.count ?? 0,
-    oldestReadyReceivedAt: ready?.oldest ?? null,
-    newestReadyReceivedAt: ready?.newest ?? null,
-    activeRuns: await activeMailImportRunCount(db),
+    readyToImport,
+    oldestReadyReceivedAt,
+    newestReadyReceivedAt,
+    activeRuns,
     maxActiveRuns: MAX_ACTIVE_MAIL_IMPORT_RUNS,
+    byMember,
   };
 }
 

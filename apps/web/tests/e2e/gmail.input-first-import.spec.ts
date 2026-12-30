@@ -244,22 +244,21 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
     page.getByRole("heading", { name: "Sources", exact: true }),
   ).toBeVisible();
   const coverage = page.getByRole("table", {
-    name: "Mail coverage by Vendor and mailbox",
-  });
-  await expect(
-    page.getByRole("list", { name: "Mailbox health", exact: true }),
-  ).toBeVisible();
-  await page
-    .getByRole("button", { name: /^Unattributed senders/ })
-    .first()
-    .click();
-  const needingAttribution = page.getByRole("region", {
-    name: "Senders needing attribution",
+    name: "Mail coverage by Vendor",
     exact: true,
   });
-  await needingAttribution
-    .getByRole("button", { name: sharedSender, exact: true })
-    .click();
+  await expect(
+    page.getByRole("region", { name: "Mailbox health", exact: true }),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: /^Unknown senders/ }).click();
+  const unknownSenders = page.getByRole("table", {
+    name: "Unknown email senders",
+    exact: true,
+  });
+  const senderRow = unknownSenders
+    .getByRole("row")
+    .filter({ hasText: sharedSender });
+  await senderRow.getByRole("cell").first().click();
   await expect(
     page
       .getByText(`from:"${sharedSender}"`, { exact: true })
@@ -277,30 +276,26 @@ test("connects Google and retains Gmail MIME evidence without economic writes", 
   await page
     .getByRole("button", { name: "Confirm Vendor", exact: true })
     .click();
+  // Saving closes the inspector and the sender leaves the list.
   await expect(
-    page.getByRole("button", { name: "All senders", exact: true }),
+    page.getByRole("region", { name: "Sender attribution", exact: true }),
   ).toHaveCount(0);
-  await expect(needingAttribution).toBeVisible();
-  await expect(
-    needingAttribution.getByRole("button", { name: sharedSender, exact: true }),
-  ).toHaveCount(0);
+  await expect(senderRow).toHaveCount(0);
   const [mappedVendor] = await database
     .select({ senders: schema.vendor.orderEmailSenders })
     .from(schema.vendor)
     .where(eq(schema.vendor.shortcode, seededVendor.id));
   expect(mappedVendor?.senders).toEqual(expect.arrayContaining([sharedSender]));
-  await page
-    .getByRole("button", { name: "Close inspector", exact: true })
-    .click();
   const row = coverage.getByRole("row").filter({ hasText: vendorName });
+  await page.getByRole("tab", { name: /All Vendors/ }).click();
   await expect(row).toBeVisible();
   // The confirmed sender gives the Vendor a search, so it leaves Can't search.
   await page.getByRole("tab", { name: /Can't search/ }).click();
   await expect(page).toHaveURL(/mailView=cant_search/);
   await expect(row).toBeHidden();
   await page.getByRole("tab", { name: /All Vendors/ }).click();
-  // The State cell opens the inspector; the Vendor cell holds record links.
-  const cell = row.getByRole("cell").nth(1);
+  // The searches cell opens the inspector; the Vendor cell holds record links.
+  const cell = row.getByRole("cell").last();
   await cell.click();
   const searches = page.getByRole("region", { name: "Searches", exact: true });
   await expect(

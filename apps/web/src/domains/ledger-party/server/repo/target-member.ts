@@ -1,3 +1,4 @@
+import type { ActorContext } from "@cubby/schemas/context";
 import type { LedgerPartyShortcode, UserId } from "@cubby/schemas/identifiers";
 import {
   parseEntityId,
@@ -15,6 +16,7 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 import { ledgerParty } from "~/server/db/schema";
 import { createAppError } from "~/server/errors/app-error";
 import type { AuthenticatedRequestContext } from "~/server/http/request-context";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 export type ResolvedTargetMemberParty = {
   party: CurrentParty;
@@ -34,31 +36,12 @@ export type TargetMemberContext = Pick<
 >;
 
 /**
- * Whether the request comes from a direct signed-in human member session
- * (cookie or native bearer session), never an API key, OAuth/MCP connector,
- * Agent, Run or system task.
+ * Only a household member, in the app or through their own agent or API key,
+ * may inspect or modify another member's settings.
  */
-export function isDirectMemberSession(
-  context: Pick<TargetMemberContext, "auth" | "actorContext">,
-): boolean {
-  if (context.auth.sessionId === null) return false;
-  const { runId, agentId, channel } = context.actorContext;
-  if (runId || agentId || channel === "system" || channel === "mcp") {
-    return false;
-  }
-  return true;
-}
-
-/**
- * Only a direct human member session (never an API key, OAuth/MCP connector,
- * Agent, Run or system task) may inspect or modify another household member's
- * settings.
- */
-export function assertDirectMemberSession(
-  context: Pick<TargetMemberContext, "auth" | "actorContext">,
-) {
-  requireMemberControl(context.actorContext);
-  if (!isDirectMemberSession(context)) {
+export function assertDirectMember(actor: ActorContext) {
+  requireMemberControl(actor);
+  if (!isDirectMember(actor)) {
     throw createAppError(
       "HOUSEHOLD_MEMBER_REQUIRED",
       "A household member must make this change directly.",
@@ -101,7 +84,7 @@ async function loadMemberPartyByShortcode(
  * Resolves the target household member party for settings reads and writes.
  * When `targetMember` is omitted (or names the signed-in member), returns the
  * caller's own party without extra queries. When it names another member in
- * the household, requires a direct linked household-member session.
+ * the household, the caller must be a linked member (`isDirectMember`).
  */
 export async function resolveTargetMemberParty(
   context: TargetMemberContext,
@@ -121,7 +104,7 @@ export async function resolveTargetMemberParty(
       isSelf: true,
     };
   }
-  assertDirectMemberSession(context);
+  assertDirectMember(context.actorContext);
   const resolved = await loadMemberPartyByShortcode(context.db, targetMember);
   if (!resolved) {
     throw createAppError(

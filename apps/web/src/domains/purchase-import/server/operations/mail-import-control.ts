@@ -1,7 +1,10 @@
-import type {
-  LedgerPartyShortcode,
-  runShortcode,
+import { buildActorContext } from "@cubby/schemas/context";
+import {
+  parseShortcodeFor,
+  type LedgerPartyShortcode,
+  type runShortcode,
 } from "@cubby/schemas/identifiers";
+import type { ControlledMailImportInput } from "@cubby/schemas/mail-coverage-control";
 import type {
   MailImportStatus,
   SetMailImportInput,
@@ -11,10 +14,15 @@ import type { z } from "zod";
 
 import { resolveTargetMemberLogin } from "~/domains/ledger-party/server/repo/target-member";
 import {
+  previewControlledMailMatches,
+  startControlledMailImport,
+} from "~/domains/purchase-import/server/operations/gmail/controlled-import";
+import {
   advanceMailBackfill,
   startMailDiscovery,
 } from "~/domains/purchase-import/server/operations/gmail/discovery";
 import { withMailSearchProgress } from "~/domains/purchase-import/server/repo/gmail/search-progress";
+import { listMemberMailboxes } from "~/domains/purchase-import/server/repo/gmail/targets";
 import {
   readMailImportSettings,
   receiptLookupConnections,
@@ -30,7 +38,7 @@ import { publishBackgroundTasks } from "~/server/workflows/background-tasks/publ
 import { promoteMailDiscovery } from "~/server/workflows/runs/control";
 
 /** Mail import belongs to a household member's ledger party. */
-export async function memberParty(context: AuthenticatedRequestContext) {
+async function memberParty(context: AuthenticatedRequestContext) {
   const party = await context.currentParty();
   if (!party)
     throw new Error("This login is not linked to a member ledger party yet.");
@@ -68,13 +76,51 @@ export async function mailImportStatusFor(
   };
 }
 
+/**
+ * Resolves the owning household member for a mailbox through the single
+ * Settings authorization path (`resolveTargetMemberLogin`). When `member` is
+ * omitted, looks up the connected mailbox's owner so a member can act on
+ * another member's mailbox. Runs, Cubby agents and the system stay own-only.
+ */
+async function resolveMailboxTargetMember(
+  context: AuthenticatedRequestContext,
+  mailboxId: string,
+  member?: LedgerPartyShortcode,
+) {
+  if (member) {
+    return resolveTargetMemberLogin(context, member);
+  }
+  const mailboxes = await listMemberMailboxes(context.db);
+  const matches = mailboxes.filter((row) => row.mailboxId === mailboxId);
+  const own = matches.find((row) => row.userId === context.auth.userId);
+  const matched = own ?? (matches.length === 1 ? matches[0] : undefined);
+  if (!matched) {
+    await resolveTargetMemberLogin(context);
+    throw new Error(`Mailbox ${mailboxId} is not connected to this member.`);
+  }
+  return resolveTargetMemberLogin(
+    context,
+    parseShortcodeFor("ledgerParty", matched.memberShortcode),
+  );
+}
+
 export async function changeMailImport(
   context: AuthenticatedRequestContext,
   change:
     | ({ kind: "switch" } & SetMailImportInput)
     | ({ kind: "resume" } & Pick<SetMailImportInput, "mailboxId" | "member">),
 ): Promise<MailImportStatus> {
-  const { mailboxes } = await mailImportStatusFor(context, change.member);
+  const targetMember =
+    change.kind === "resume"
+      ? (
+          await resolveMailboxTargetMember(
+            context,
+            change.mailboxId,
+            change.member,
+          )
+        ).party.shortcode
+      : change.member;
+  const { mailboxes } = await mailImportStatusFor(context, targetMember);
   if (!mailboxes.some((mailbox) => mailbox.mailboxId === change.mailboxId))
     throw new Error(
       `Mailbox ${change.mailboxId} is not connected to this member.`,
@@ -95,7 +141,34 @@ export async function changeMailImport(
       },
     ]);
   });
-  return mailImportStatusFor(context, change.member);
+  return mailImportStatusFor(context, targetMember);
+}
+
+/** Preview matching Gmail messages for a Vendor/VendorAccount under the Settings member rule. */
+export async function previewMemberControlledMailMatches(
+  context: AuthenticatedRequestContext,
+  input: ControlledMailImportInput,
+) {
+  const target = await resolveMailboxTargetMember(context, input.mailboxId);
+  const targetActor =
+    target.userId !== context.actorContext.userId
+      ? buildActorContext(target.userId, context.actorContext.channel)
+      : context.actorContext;
+  return previewControlledMailMatches(context.db, targetActor, input);
+}
+
+/** Start a Vendor-scoped controlled mail import; Run and actor belong to the mailbox owner. */
+export async function startMemberControlledMailImport(
+  context: AuthenticatedRequestContext,
+  input: ControlledMailImportInput,
+) {
+  requireMemberControl(context.actorContext);
+  const target = await resolveMailboxTargetMember(context, input.mailboxId);
+  const runActor =
+    target.userId !== context.actorContext.userId
+      ? buildActorContext(target.userId, context.actorContext.channel)
+      : { ...context.actorContext, runId: null };
+  return startControlledMailImport(context.db, runActor, input);
 }
 
 export async function changeHouseholdReceiptLookup(

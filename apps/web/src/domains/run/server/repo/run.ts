@@ -67,6 +67,7 @@ import {
   type ListReadOptions,
 } from "~/server/generic/list/repo/list-projection";
 import { lookupEntityReferences } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 
 import {
   runOpenItems,
@@ -424,19 +425,12 @@ const runRead = {
         ),
       };
     });
-    // Keep browser payloads out of the shared projection. Only the member's
-    // web session gets a receipt hint, never a delegated Run or API client.
+    // Keep browser payloads out of the shared projection. Only the member
+    // gets a receipt hint, never a delegated Run.
     const browserResults = bind.batch(async ({ db, rows, context }) => {
       const viewer = context.actor;
       const hints = new Map<string, string>();
-      if (
-        !viewer ||
-        viewer.channel !== "web" ||
-        viewer.runId ||
-        viewer.agentId ||
-        viewer.oauthClientId
-      )
-        return hints;
+      if (!viewer || !isDirectMember(viewer)) return hints;
       const ids = rows
         .filter(
           (row) =>

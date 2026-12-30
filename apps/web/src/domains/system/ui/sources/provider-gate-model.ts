@@ -28,12 +28,6 @@ export function futureTimestampMs(
   return Number.isFinite(until) && until > nowMs ? until : null;
 }
 
-/** Whether any gate still has an unblock time ahead, so a clock should tick. */
-export const hasFutureUnblock = (
-  gates: readonly ProviderGateState[],
-  nowMs: number,
-) => gates.some((gate) => futureTimestampMs(gate.blockedUntil, nowMs) !== null);
-
 /** `+4 min 12 s` while the gate is closed ahead of now; null otherwise. */
 export function gateCountdown(
   gate: ProviderGateState,

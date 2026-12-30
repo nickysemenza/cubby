@@ -1,7 +1,4 @@
-import {
-  ledgerPartyShortcode,
-  vendorShortcode,
-} from "@cubby/schemas/identifiers";
+import { ledgerPartyShortcode } from "@cubby/schemas/identifiers";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import {
   fireEvent,
@@ -108,31 +105,6 @@ const populated = {
       lastHourAvgEmailsPerRun: 10,
       lastHourMedianDurationSec: 125,
     },
-    vendorFunnels: [
-      {
-        vendorShortcode: vendorShortcode.parse("VEN-AAAA"),
-        vendorName: "Fixture Grocer",
-        known: 60,
-        related: 40,
-        disregarded: 20,
-        previewReady: 38,
-        accepted: 36,
-        linked: 35,
-        failed: 1,
-        unattributedCount: 0,
-      },
-    ],
-    vendorOverlapNote: "Synthetic overlap note.",
-    templateDriftAlerts: [
-      {
-        vendorShortcode: vendorShortcode.parse("VEN-BBBB"),
-        vendorName: "Fixture Hardware",
-        recentSkipRate: 0.4,
-        baselineSkipRate: 0.05,
-        independentOrderCount: 7,
-        reason: "receipt template changed",
-      },
-    ],
     coverageCalendar: [
       {
         month: "2026-03",
@@ -347,7 +319,6 @@ const populated = {
 const healthyData: NonNullable<SourcesOverview["data"]> = {
   ...populated.data,
   globalEmailFunnel: { ...populated.data.globalEmailFunnel, failed: 0 },
-  templateDriftAlerts: [],
   shopTimeline: {
     connectedMembers: 0,
     activeRetryAt: null,
@@ -495,8 +466,16 @@ function sourceRowNames(table: HTMLElement) {
     .map((button) => button.textContent?.trim());
 }
 
+/** Open a source's row and return its detail. */
+async function openSource(name: string) {
+  const table = await screen.findByRole("table", { name: "Sources" });
+  const toggle = within(table).getByRole("button", { name });
+  if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+  return screen.findByRole("region", { name: `${name} detail` });
+}
+
 describe("SourcesObservability", () => {
-  it("renders one unified Sources list and auto-expands failures, drift, cap warnings, and rate-limited delays with enforced limits", async () => {
+  it("renders one unified Sources list led by failures, cap warnings, and rate-limited delays, with their evidence one click away", async () => {
     serve(populated);
     renderConsole("overview");
 
@@ -515,8 +494,19 @@ describe("SourcesObservability", () => {
       screen.queryByRole("table", { name: "Provider gates" }),
     ).not.toBeInTheDocument();
 
-    // Shop is auto-expanded with its gate evidence, countdown, enforced rate limit, and private Settings link.
-    const shopDetail = screen.getByRole("region", { name: "Shop detail" });
+    // Problems lead, and say what is wrong without being opened.
+    expect(sourceRowNames(table).slice(0, 6).toSorted()).toEqual([
+      "Attachment search",
+      "Bank & card imports",
+      "Gmail",
+      "Messages",
+      "Parcel",
+      "Shop",
+    ]);
+    expect(screen.queryByRole("region", { name: /detail$/ })).toBeNull();
+
+    // Shop opens with its gate evidence, countdown, enforced rate limit, and private Settings link.
+    const shopDetail = await openSource("Shop");
     expect(shopDetail).toHaveTextContent("Shop · Fixture Member");
     expect(shopDetail).toHaveTextContent("Rate limited");
     expect(shopDetail.textContent).toMatch(/\(\+1[12] min( \d+ s)?\)/);
@@ -537,21 +527,16 @@ describe("SourcesObservability", () => {
       }),
     ).toBeInTheDocument();
 
-    // Gmail is auto-expanded with template drift & processing evidence without asking for a new login.
-    const gmailDetail = screen.getByRole("region", { name: "Gmail detail" });
-    expect(
-      within(gmailDetail).getByRole("region", {
-        name: "Template drift alerts",
-      }),
-    ).toHaveTextContent("Fixture Hardware");
+    // Gmail opens with processing evidence without asking for a new login.
+    const gmailDetail = await openSource("Gmail");
     expect(gmailDetail).toHaveTextContent("Gmail · Fixture Member");
     expect(gmailDetail).toHaveTextContent("Authorized");
     expect(
       within(gmailDetail).queryByRole("link", { name: /Reconnect Google/i }),
     ).toBeNull();
 
-    // Parcel is auto-expanded with cap warning and separate sync receipts.
-    const parcelDetail = screen.getByRole("region", { name: "Parcel detail" });
+    // Parcel opens with cap warning and separate sync receipts.
+    const parcelDetail = await openSource("Parcel");
     expect(parcelDetail).toHaveTextContent("holds 172 of 200 deliveries");
     expect(
       within(parcelDetail).getByRole("table", { name: "Recent Parcel syncs" }),
@@ -590,12 +575,10 @@ describe("SourcesObservability", () => {
     );
     renderConsole("overview");
 
-    const mail = await screen.findByRole("region", { name: "Gmail detail" });
+    const mail = await openSource("Gmail");
     expect(mail).toHaveTextContent("Processing failed");
     expect(mail).not.toHaveTextContent("0 failed");
-    const calendar = screen.getByRole("region", {
-      name: "Google Calendar detail",
-    });
+    const calendar = await openSource("Google Calendar");
     expect(calendar).toHaveTextContent("Google authorization required");
     expect(calendar).not.toHaveTextContent("0 calendars need");
   });
@@ -704,10 +687,8 @@ describe("SourcesObservability", () => {
     serve(calendarOnlyFailure, diagnostics);
     renderConsole("overview");
 
-    // Gmail auto-expands with affected Run links, verbatim diagnostic, and member boundary for other member's auth.
-    const gmailDetail = await screen.findByRole("region", {
-      name: "Gmail detail",
-    });
+    // Gmail opens with affected Run links, verbatim diagnostic, and member boundary for other member's auth.
+    const gmailDetail = await openSource("Gmail");
     expect(
       within(gmailDetail).getByRole("link", { name: "mail import run" }),
     ).toHaveAttribute("href", "/runs/RUN-MAIL1");
@@ -719,10 +700,8 @@ describe("SourcesObservability", () => {
       within(gmailDetail).queryByRole("link", { name: "Authorize agent" }),
     ).toBeNull();
 
-    // Google Calendar auto-expands with calendar-only failure and keeps Google auth intact.
-    const gcalDetail = screen.getByRole("region", {
-      name: "Google Calendar detail",
-    });
+    // Google Calendar opens with calendar-only failure and keeps Google auth intact.
+    const gcalDetail = await openSource("Google Calendar");
     expect(gcalDetail).toHaveTextContent(
       "Calendar sync hit a calendar-only error",
     );
@@ -816,7 +795,7 @@ describe("SourcesObservability", () => {
     });
 
     // Expired rate-limit block exposes Clear expired block.
-    const shopDetail = screen.getByRole("region", { name: "Shop detail" });
+    const shopDetail = await openSource("Shop");
     fireEvent.click(
       within(shopDetail).getByRole("button", { name: "Clear expired block" }),
     );
@@ -833,28 +812,17 @@ describe("SourcesObservability", () => {
     expect(markup).not.toContain("newest");
   });
 
-  it("renders the mail intake funnel, import queue, coverage slot, and per-vendor table", async () => {
+  it("renders only the mail coverage slot on the mail view without fetching live diagnostics", async () => {
     const { operations } = serve(populated);
     renderConsole("mail");
 
+    expect(await screen.findByText("Mail coverage slot")).toBeInTheDocument();
     expect(
-      await screen.findByRole("heading", { name: "Email intake" }),
-    ).toBeInTheDocument();
-    expect(screen.getByText("Mail coverage slot")).toBeInTheDocument();
-    const importQueue = screen
-      .getByRole("heading", { name: "Import queue" })
-      .closest("section");
-    expect(importQueue).toHaveTextContent(
-      "14 (newest 5 min ago · oldest 3d ago)",
-    );
-    expect(importQueue).toHaveTextContent("Waiting classification3");
-    expect(importQueue).toHaveTextContent("4 / 4");
-    expect(importQueue).toHaveTextContent(
-      "30 emails · 3 runs · 10/run · 2m 5s median",
-    );
+      screen.queryByRole("heading", { name: "Email intake" }),
+    ).not.toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "Fixture Grocer" }),
-    ).toHaveAttribute("href", "/vendors/VEN-AAAA");
+      screen.queryByRole("heading", { name: "Import queue" }),
+    ).not.toBeInTheDocument();
     // Non-overview tabs do not fetch live diagnostics.
     expect(operations).not.toContain("workQueue.diagnostics");
   });
@@ -866,18 +834,18 @@ describe("SourcesObservability", () => {
     expect(
       await screen.findByRole("link", { name: "Fixture Hardware · May 1" }),
     ).toHaveAttribute("href", "/purchases/PUR-AAAA");
-    expect(screen.getByText("≈ Email mirror")).toBeInTheDocument();
+    expect(screen.getByText("From email")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Review charges" }),
     ).toHaveAttribute("href", "/financial-transactions?filters=none");
     expect(
       screen.getByRole("table", { name: "Bank import balance sheet" }),
-    ).toHaveTextContent("Declared CSV rows");
+    ).toHaveTextContent("Rows in the files");
   });
 
-  it("renders historical coverage calendar, Shop/Parcel syncs, and attachment search in history view", async () => {
+  it("renders one source's syncs at a time above the coverage calendar in history view", async () => {
     serve(populated);
-    renderConsole("history");
+    const { unmount } = renderConsole("history");
 
     expect(
       await screen.findByText(
@@ -887,21 +855,30 @@ describe("SourcesObservability", () => {
     expect(
       screen.getByRole("table", { name: "Recent Shop sync windows" }),
     ).toBeInTheDocument();
-    const parcelSyncs = screen.getByRole("table", {
+    expect(
+      screen.queryByRole("table", { name: "Recent Parcel syncs" }),
+    ).toBeNull();
+    unmount();
+
+    const history = renderConsole("history", { historySource: "parcel" });
+    const parcelSyncs = await screen.findByRole("table", {
       name: "Recent Parcel syncs",
     });
-    expect(parcelSyncs).toHaveTextContent("Burst");
-    expect(parcelSyncs).toHaveTextContent("Cap");
+    expect(parcelSyncs).toHaveTextContent("Delivery due");
+    expect(parcelSyncs).toHaveTextContent("Nearly full");
     const parcel = screen
-      .getByRole("heading", { name: /^Parcel sync/u })
+      .getByRole("heading", { name: /^Parcel syncs/u })
       .closest("section");
     expect(parcel).toHaveTextContent("4/18 reads · 3/15 adds");
     expect(parcel).toHaveTextContent("holds 172 of 200 deliveries");
-    const attachmentSearch = screen
-      .getByRole("heading", { name: "Attachment search" })
-      .closest("section");
-    expect(attachmentSearch).toHaveTextContent("40 of 50 photos embedded");
-    expect(attachmentSearch).not.toHaveTextContent("of 60 photos embedded");
+    history.unmount();
+
+    renderConsole("history", { historySource: "attachments" });
+    const attachmentSearch = (
+      await screen.findByRole("heading", { name: "Attachment search" })
+    ).closest("section");
+    expect(attachmentSearch).toHaveTextContent("40 of 50 photos searchable");
+    expect(attachmentSearch).not.toHaveTextContent("of 60 photos");
   });
 
   it("keeps Mail coverage and explains the cold night without querying diagnostics", async () => {
@@ -1036,11 +1013,11 @@ describe("SourcesObservability", () => {
       names.indexOf("Apple Health"),
     );
 
-    // Monarch is overdue and automatically expanded.
+    // Monarch is overdue and says so while closed.
     const monarchToggle = within(table).getByRole("button", {
       name: "Monarch",
     });
-    expect(monarchToggle).toHaveAttribute("aria-expanded", "true");
+    expect(monarchToggle).toHaveAttribute("aria-expanded", "false");
     const monarchRow = monarchToggle.closest("tr")!;
     const monarchCells = within(monarchRow).getAllByRole("cell");
     expect(monarchCells[0]).toHaveTextContent("Overdue by 3 days");

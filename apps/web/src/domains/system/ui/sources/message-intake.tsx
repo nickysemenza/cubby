@@ -6,16 +6,20 @@ import type {
 } from "@cubby/schemas/message-intake";
 import type { SourcesOverview } from "@cubby/schemas/observability";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
+import { type MemberScope } from "~/domains/ledger-party/ui/member-scope";
 import { EntityRefLink } from "~/entity/components/entity-ref-link";
 import { ripple } from "~/integrations/tanstack-query/cache-tags";
 import { imports } from "~/integrations/tanstack-query/generated/domains/imports.gen";
 import { invalidateOperationTags } from "~/integrations/tanstack-query/operation-cache";
 import { formatInstant } from "~/lib/date-format";
 import { formatCount } from "~/lib/number-format";
-import { StaticTable } from "~/ui/data-ink/table/static-table";
-import { Facts } from "~/ui/domain/facts";
+import {
+  createCubbyColumnCollection,
+  createCubbyColumnHelper,
+} from "~/ui/data-ink/table/table-features";
+import { attachCubbyColumnMeta } from "~/ui/data-ink/table/table-meta";
 import { Button } from "~/ui/primitives/button";
 import { showErrorToast } from "~/ui/primitives/error-details";
 import { Input } from "~/ui/primitives/input";
@@ -26,9 +30,10 @@ import { Disclosure } from "~/ui/surfaces/disclosure";
 import { Section } from "~/ui/surfaces/section";
 import { Stack } from "~/ui/surfaces/stack";
 
-type Timeline = NonNullable<SourcesOverview["data"]>["messageIntakeTimeline"];
+import { HouseholdFacts, OwnedValue, PagedTable } from "./paged-table";
+import { SourceDaysChart } from "./source-days-chart";
 
-const MONO = "font-mono tabular-nums whitespace-nowrap";
+type Data = NonNullable<SourcesOverview["data"]>;
 
 const STATUS = {
   queued: { label: "Queued", tone: "muted" },
@@ -211,21 +216,127 @@ function TestMessage() {
   );
 }
 
+const helper = createCubbyColumnHelper<MessageIntakeReceiptView>();
+
+const messageColumns = (scope: MemberScope) =>
+  createCubbyColumnCollection<MessageIntakeReceiptView>((add) => {
+    add(
+      helper.accessor("receivedAt", {
+        id: "received",
+        header: "Received",
+        size: 140,
+        meta: attachCubbyColumnMeta<MessageIntakeReceiptView>({
+          entityColumnRole: "identity",
+          valueKind: "date",
+          mono: true,
+        }),
+        cell: ({ row }) => (
+          <span
+            title={formatInstant(row.original.receivedAt, "timestampExact")}
+          >
+            {formatInstant(row.original.receivedAt, "monthDayTime")}
+          </span>
+        ),
+      }),
+    );
+    add(
+      helper.accessor("sender", {
+        id: "sender",
+        header: "From",
+        size: 130,
+        meta: attachCubbyColumnMeta<MessageIntakeReceiptView>({ mono: true }),
+      }),
+    );
+    add(
+      helper.accessor((row) => STATUS[row.status].label, {
+        id: "status",
+        header: "Result",
+        size: 110,
+        meta: attachCubbyColumnMeta<MessageIntakeReceiptView>({
+          valueKind: "enum",
+        }),
+        cell: ({ row }) => (
+          <OwnedValue scope={scope} owners={row.original.ledgerPartyId}>
+            <Status
+              status={row.original.status}
+              title={row.original.error ?? undefined}
+            />
+          </OwnedValue>
+        ),
+      }),
+    );
+    add(
+      helper.accessor((row) => row.summary ?? "", {
+        id: "summary",
+        header: "What happened",
+        size: 360,
+        meta: attachCubbyColumnMeta<MessageIntakeReceiptView>({ prose: true }),
+        cell: ({ row }) => (
+          <span
+            className="truncate"
+            title={
+              row.original.retainedSnippet ?? row.original.summary ?? undefined
+            }
+          >
+            {row.original.summary ?? "—"}
+          </span>
+        ),
+      }),
+    );
+    add(
+      helper.display({
+        id: "records",
+        header: "Records",
+        size: 220,
+        cell: ({ row }) => <Refs refs={row.original.entityRefs} />,
+      }),
+    );
+    add(
+      helper.display({
+        id: "retry",
+        header: "Try again",
+        size: 120,
+        cell: ({ row: { original } }) =>
+          (original.status === "failed" || original.status === "unmatched") &&
+          original.retainedSnippet ? (
+            <RetryButton receipt={original} />
+          ) : null,
+      }),
+    );
+  });
+
+const ownerOf = (row: MessageIntakeReceiptView) => row.ledgerPartyId;
+const rowId = (row: MessageIntakeReceiptView) => row.receiptId;
+
 /**
  * Texts forwarded from members' phones: what each became, what missed, and a
  * sandbox to try one. Verification codes never reach here; the phone drops them.
  */
-export function MessageIntakePanel({ timeline }: { timeline: Timeline }) {
+export function MessageIntakePanel({
+  timeline,
+  scope,
+  days,
+}: {
+  timeline: Data["messageIntakeTimeline"];
+  scope: MemberScope;
+  /** Draws the daily chart; omit where only the receipts fit. */
+  days?: Data["sourceDaysByMember"];
+}) {
+  const columns = useMemo(() => messageColumns(scope), [scope]);
   return (
     <Section
       headingAs="h2"
-      title="Message intake"
-      count={timeline.recent.length}
-      caption="Carrier texts and Toast receipt links forwarded by the Send Message to Cubby automation. Unmatched and failed texts keep their wording for 30 days so they can be retried."
+      title="Forwarded messages"
+      caption="Carrier texts and Toast receipt links your phone sends to Cubby. Unmatched and failed ones can be tried again while Cubby still has their wording."
     >
       <Stack gap="md">
-        <Facts
-          layout="inline"
+        <SourceDaysChart
+          entries={days}
+          source="messages"
+          noun={{ one: "message", many: "messages" }}
+          scope={scope}
+        />
+        <HouseholdFacts
           facts={[
             {
               label: "Last 7 days",
@@ -240,51 +351,16 @@ export function MessageIntakePanel({ timeline }: { timeline: Timeline }) {
             },
           ]}
         />
-        <StaticTable
+        <PagedTable
           rows={timeline.recent}
-          rowKey={(row) => row.receiptId}
-          aria-label="Recent forwarded messages"
-          className="min-w-3xl"
-          emptyMessage="No message has been forwarded yet."
-          columns={(col) => [
-            {
-              id: "received",
-              header: "Received",
-              rowHeader: true,
-              cellClassName: MONO,
-              cell: (row) => (
-                <span title={formatInstant(row.receivedAt, "timestampExact")}>
-                  {formatInstant(row.receivedAt, "monthDayTime")}
-                </span>
-              ),
-            },
-            col.text("Member", (row) =>
-              row.ledgerPartyId ? (
-                <EntityRefLink entity="ledgerParty" id={row.ledgerPartyId} />
-              ) : (
-                <span className="text-muted-foreground">—</span>
-              ),
-            ),
-            col.text("Sender", (row) => row.sender, { cellClassName: MONO }),
-            col.text("Status", (row) => (
-              <Status status={row.status} title={row.error ?? undefined} />
-            )),
-            col.text("Result", (row) => (
-              <span title={row.retainedSnippet ?? undefined}>
-                {row.summary ?? "—"}
-              </span>
-            )),
-            col.text("Records", (row) => <Refs refs={row.entityRefs} />),
-            {
-              id: "retry",
-              header: "",
-              cell: (row) =>
-                (row.status === "failed" || row.status === "unmatched") &&
-                row.retainedSnippet ? (
-                  <RetryButton receipt={row} />
-                ) : null,
-            },
-          ]}
+          columns={columns}
+          scope={scope}
+          ownersOf={ownerOf}
+          getRowId={rowId}
+          initialSorting={[{ id: "received", desc: true }]}
+          ariaLabel="Recent forwarded messages"
+          emptyState="No message has been forwarded yet."
+          withoutImages="Rows are forwarded texts, not records."
         />
         <TestMessage />
       </Stack>

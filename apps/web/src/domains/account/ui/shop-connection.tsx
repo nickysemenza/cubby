@@ -2,7 +2,6 @@ import { countLabel } from "@cubby/schemas/values/pluralize";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo } from "react";
 
-import type { SettingsMemberTarget } from "~/domains/account/ui/settings-member-scope";
 import {
   instantFigure,
   isStalledSince,
@@ -14,6 +13,7 @@ import {
   type SyncJobState,
   SyncLiveLine,
 } from "~/domains/account/ui/source-sync-card";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import {
   formatCountdown,
   useSecondClock,
@@ -436,7 +436,7 @@ function ShopSyncSection({
 export function ShopConnection({
   target,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 } = {}) {
   const client = useQueryClient();
   const isOther = Boolean(target && !target.isSelf);

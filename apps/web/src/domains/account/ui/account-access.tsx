@@ -15,10 +15,8 @@ import {
   authSessionsQuery,
   unwrapAuth,
 } from "~/domains/account/ui/account-queries";
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { account as accountOps } from "~/integrations/tanstack-query/generated/domains/account.gen";
 import { oauth } from "~/integrations/tanstack-query/generated/domains/oauth.gen";
@@ -234,11 +232,7 @@ function hostOf(uri: string | null) {
   }
 }
 
-export function MemberSessionSettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+export function MemberSessionSettings({ target }: { target: MemberTarget }) {
   if (target.isSelf) {
     return <SelfMemberSessionSettings />;
   }
@@ -251,11 +245,7 @@ function SelfMemberSessionSettings() {
   return <SessionSettings sessions={sessions} />;
 }
 
-function OtherMemberSessionSettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+function OtherMemberSessionSettings({ target }: { target: MemberTarget }) {
   const sessions = useQuery(
     accountOps.listSessions.queryOptions({ member: target.shortcode }),
   );
@@ -384,7 +374,7 @@ function OtherMemberSessionSettings({
 export function ConnectedAppsSettings({
   target,
 }: {
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 } = {}) {
   if (target && !target.isSelf && !target.userId) {
     return <UnlinkedMemberNotice member={target} />;
@@ -401,7 +391,7 @@ export function ConnectedAppsSettings({
   );
 }
 
-function ConnectedAppsList({ target }: { target?: SettingsMemberTarget }) {
+function ConnectedAppsList({ target }: { target?: MemberTarget }) {
   const memberParam =
     target && !target.isSelf ? { member: target.shortcode } : null;
   const { data: apps } = useSuspenseQuery(
@@ -612,11 +602,7 @@ export function ApiKeySettings({
   );
 }
 
-export function MemberApiKeySettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+export function MemberApiKeySettings({ target }: { target: MemberTarget }) {
   if (target.isSelf) {
     return <SelfMemberApiKeySettings />;
   }
@@ -640,11 +626,7 @@ function SelfMemberApiKeySettings() {
   );
 }
 
-function OtherMemberApiKeySettings({
-  target,
-}: {
-  target: SettingsMemberTarget;
-}) {
+function OtherMemberApiKeySettings({ target }: { target: MemberTarget }) {
   const apiKeys = useQuery(
     accountOps.listApiKeys.queryOptions({ member: target.shortcode }),
   );
@@ -759,7 +741,7 @@ export function NewApiKeyAction({
   target,
 }: {
   onCreated: () => Promise<void>;
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
 }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");

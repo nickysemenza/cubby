@@ -2,6 +2,11 @@ import type { SourcesOverview } from "@cubby/schemas/observability";
 import { cn } from "cn";
 import { useMemo, useState } from "react";
 
+import {
+  HouseholdTag,
+  type MemberScope,
+  useMemberScope,
+} from "~/domains/ledger-party/ui/member-scope";
 import { formatCount } from "~/lib/number-format";
 import { StaticTable } from "~/ui/data-ink/table/static-table";
 import { Button } from "~/ui/primitives/button";
@@ -9,8 +14,14 @@ import { Section } from "~/ui/surfaces/section";
 
 type Month = NonNullable<SourcesOverview["data"]>["coverageCalendar"][number];
 type CoverageState = Month["mailState"];
+/** One month as the reader sees it: a member's own, or the household's. */
+type ShownMonth = Omit<Month, "byMember">;
 type Source = "mail" | "shop";
-type CalendarRow = { year: string; source: Source; months: Map<number, Month> };
+type CalendarRow = {
+  year: string;
+  source: Source;
+  months: Map<number, ShownMonth>;
+};
 
 const MONTHS = [
   "Jan",
@@ -61,7 +72,7 @@ function Mark({ state }: { state: CoverageState }) {
 }
 
 function cellInfo(
-  month: Month | undefined,
+  month: ShownMonth | undefined,
   source: Source,
   name: string,
 ): { state: CoverageState | null; label: string } {
@@ -77,71 +88,95 @@ function cellInfo(
   };
 }
 
-function yearHasActivity(entry: Map<number, Month>): boolean {
-  for (const month of entry.values()) {
-    if (month.mailState !== "unknown" || month.shopState !== "unknown") {
-      return true;
-    }
-  }
-  return false;
+const RECENT_YEARS = 3;
+
+/**
+ * On Mine, the member's own months. A snapshot kept from before months were
+ * split by member only knows the household's, so those show under its tag.
+ */
+function monthsInScope(
+  months: readonly Month[],
+  scope: Pick<MemberScope, "shown">,
+): { months: readonly ShownMonth[]; household: boolean } {
+  const only = scope.shown.length === 1 ? scope.shown[0] : undefined;
+  if (!only || months.some(({ byMember }) => byMember === undefined))
+    return { months, household: scope.shown.length < 2 };
+  return {
+    household: false,
+    months: months.map(({ month, byMember }) => {
+      const own = byMember?.find(
+        ({ ledgerPartyId }) => ledgerPartyId === only.shortcode,
+      );
+      return {
+        month,
+        mailState: own?.mailState ?? "unknown",
+        shopState: own?.shopState ?? "unknown",
+        emailCount: own?.emailCount ?? 0,
+        shopOrderCount: own?.shopOrderCount ?? 0,
+      };
+    }),
+  };
 }
 
-/** Month-by-year history of what each source has searched, found, or only seen. */
-export function CoverageCalendar({ months }: { months: readonly Month[] }) {
+/** Month-by-month history of what Mail and Shop have searched, found, or only seen. */
+export function CoverageCalendar({
+  months: allMonths,
+}: {
+  months: readonly Month[];
+}) {
+  const scope = useMemberScope();
   const [showAllYears, setShowAllYears] = useState(false);
 
-  const { activeRows, allRows, hiddenYearCount } = useMemo(() => {
-    const byYear = new Map<string, Map<number, Month>>();
+  const { rows, household } = useMemo(() => {
+    const { months, household } = monthsInScope(allMonths, scope);
+    const byYear = new Map<string, Map<number, ShownMonth>>();
     for (const month of months) {
       const [year, index] = month.month.split("-");
       if (!year || !index) continue;
-      const entry = byYear.get(year) ?? new Map<number, Month>();
+      const entry = byYear.get(year) ?? new Map<number, ShownMonth>();
       entry.set(Number(index) - 1, month);
       byYear.set(year, entry);
     }
-    const sortedYears = [...byYear.entries()].sort(([a], [b]) =>
-      b.localeCompare(a),
-    );
-    const toRows = (
-      entries: readonly (readonly [string, Map<number, Month>])[],
-    ) =>
-      entries.flatMap(([year, entry]) =>
+    const rows = [...byYear.entries()]
+      .sort(([a], [b]) => b.localeCompare(a))
+      .flatMap(([year, entry]) =>
         (["mail", "shop"] as const).map((source) => ({
           year,
           source,
           months: entry,
         })),
       );
-    // Keep the most recent 2 years plus every year that has non-unknown coverage.
-    const visibleYears = sortedYears.filter(
-      ([, entry], index) => index < 2 || yearHasActivity(entry),
-    );
-    return {
-      activeRows: toRows(visibleYears),
-      allRows: toRows(sortedYears),
-      hiddenYearCount: sortedYears.length - visibleYears.length,
-    };
-  }, [months]);
+    return { rows, household };
+  }, [allMonths, scope]);
 
-  const calendar = showAllYears ? allRows : activeRows;
+  // Each year is a Mail row and a Shop row.
+  const recentRows = RECENT_YEARS * 2;
+  const earlierYears = Math.max(0, rows.length - recentRows) / 2;
+  const calendar = showAllYears ? rows : rows.slice(0, recentRows);
 
   return (
     <Section
       headingAs="h2"
-      title="Historical coverage"
-      caption="Mail and Shop by month. Searched months record what was scanned; seen-only months hold evidence no search has confirmed."
+      title="Months searched"
+      caption="Months of mail and Shop orders Cubby has searched. A month seen but never searched holds something Cubby came across, and may hold more."
       actions={
-        hiddenYearCount > 0 ? (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setShowAllYears((prev) => !prev)}
-          >
-            {showAllYears
-              ? "Hide earlier unknown years"
-              : `Show ${formatCount(hiddenYearCount)} earlier unknown ${hiddenYearCount === 1 ? "year" : "years"}`}
-          </Button>
+        household || earlierYears > 0 ? (
+          <>
+            {household ? <HouseholdTag /> : null}
+            {earlierYears > 0 ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-expanded={showAllYears}
+                onClick={() => setShowAllYears((prev) => !prev)}
+              >
+                {showAllYears
+                  ? "Hide earlier years"
+                  : `Show ${formatCount(earlierYears)} earlier ${earlierYears === 1 ? "year" : "years"}`}
+              </Button>
+            ) : null}
+          </>
         ) : null
       }
     >

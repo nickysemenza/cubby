@@ -44,6 +44,7 @@ import { enumeratePlainDates } from "~/lib/coaching-algorithm";
 import { shiftPlainDate } from "~/lib/household-date";
 import { aggregateTotals } from "~/lib/nutrition-estimates";
 import { AppError, createAppError } from "~/server/errors/app-error";
+import { memberSessionAgent } from "~/server/lib/member-actor";
 
 const MEMBER_A_ID = parseEntityId(
   "ledgerParty",
@@ -676,9 +677,11 @@ describe("coaching service, check-ins, access control, and historical MCP replay
     const partnerB = buildActorContext(USER_B_ID, "web");
     const mcpOwnerA = buildActorContext(USER_A_ID, "mcp", {
       oauthClientId: "mcp-client",
+      agentId: memberSessionAgent("mcp-client"),
     });
     const mcpPartnerB = buildActorContext(USER_B_ID, "mcp", {
       oauthClientId: "mcp-client",
+      agentId: memberSessionAgent("mcp-client"),
     });
 
     // Owner A configures their independent goal
@@ -777,12 +780,17 @@ describe("coaching service, check-ins, access control, and historical MCP replay
       "history",
     );
 
-    // MCP client CANNOT call interactive UI program mutation
+    // Owner A's connected agent changes the program as Owner A; a Cubby agent cannot
+    const viaAgent = await service.saveProgram(mcpOwnerA, {
+      memberId: MEMBER_A_CODE,
+      ...MAINTAIN_PROGRAM,
+    });
+    expect(viaAgent.program.memberId).toBe(MEMBER_A_CODE);
     await expect(
-      service.saveProgram(mcpOwnerA, {
-        memberId: MEMBER_A_CODE,
-        ...MAINTAIN_PROGRAM,
-      }),
+      service.saveProgram(
+        { ...ownerA, agentId: "pi:synthetic" },
+        { memberId: MEMBER_A_CODE, ...MAINTAIN_PROGRAM },
+      ),
     ).rejects.toBeInstanceOf(AppError);
   });
 
@@ -957,6 +965,7 @@ describe("coaching service, check-ins, access control, and historical MCP replay
 
     const mcpOwnerA = buildActorContext(USER_A_ID, "mcp", {
       oauthClientId: "mcp-history",
+      agentId: memberSessionAgent("mcp-history"),
     });
 
     const batchInput = {

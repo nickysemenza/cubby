@@ -7,10 +7,8 @@ import { useQuery } from "@tanstack/react-query";
 import { cn } from "cn";
 import { useRef, useState } from "react";
 
-import {
-  type SettingsMemberTarget,
-  UnlinkedMemberNotice,
-} from "~/domains/account/ui/settings-member-scope";
+import { UnlinkedMemberNotice } from "~/domains/account/ui/settings-member-scope";
+import type { MemberTarget } from "~/domains/ledger-party/ui/member-scope";
 import { useActionMutation } from "~/entity/hooks/use-action-mutation";
 import { calendar } from "~/integrations/tanstack-query/generated/domains/calendar.gen";
 import { copyTextWithToast } from "~/lib/clipboard";
@@ -352,7 +350,7 @@ export function CalendarConnectDialog({
 }: {
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
-  target?: SettingsMemberTarget;
+  target?: MemberTarget;
   includeFeeds?: boolean;
   includeGoogleCalendars?: boolean;
 } = {}) {

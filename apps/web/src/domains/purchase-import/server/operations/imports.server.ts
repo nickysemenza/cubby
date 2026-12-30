@@ -1,3 +1,5 @@
+import type { ActorContext } from "@cubby/schemas/context";
+
 import { ingestMessage } from "~/domains/message-intake/server/operations/ingest-message";
 import { retryMessageIntake } from "~/domains/message-intake/server/operations/process-message-job";
 import { parseSettlementNotice } from "~/domains/message-intake/server/policy/settlement-notice";
@@ -6,17 +8,15 @@ import { importsContract } from "~/domains/purchase-import/imports.contract";
 import { readMailFinancialSource } from "~/domains/purchase-money/server/repo/mail-financial-event";
 import { createAppError } from "~/server/errors/app-error";
 import { resolveOrThrow } from "~/server/generic/shortcode/repo/shortcode-resolver";
+import { isDirectMember } from "~/server/lib/member-actor";
 import { implementOperationDomain } from "~/server/operation-runtime/operation-domain.server";
 
 import { mailJudgmentEvidence } from "../service/mail-source-judgment";
 import { ingestAndSettleRetailerCaptures } from "./ingest-and-settle-captures";
 import { commitOrderExport, previewOrderExport } from "./order-export-import";
 
-function assertDirectMember(actor: {
-  agentId?: string | null;
-  runId?: string | null;
-}) {
-  if (actor.agentId || actor.runId)
+function assertDirectMember(actor: ActorContext) {
+  if (!isDirectMember(actor))
     throw createAppError(
       "RUN_CONTROL_REFUSED",
       "This action requires a member session.",

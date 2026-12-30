@@ -6,6 +6,18 @@ import { notDeleted } from "~/server/db/helpers/predicates";
 export type PurchaseOwnerMatchMode = "allowUnowned" | "requireKnownOwner";
 
 /**
+ * Canonical SQL expression for a Purchase's effective owner
+ * (`COALESCE(purchase.purchaserOverrideId, vendorAccount.ledgerPartyId)`).
+ * Null means household / unowned.
+ */
+export function effectivePurchaseOwnerSql(input: {
+  purchaserOverrideId: SQL | AnyPgColumn;
+  accountPartyId: SQL | AnyPgColumn;
+}): SQL {
+  return sql`coalesce(${input.purchaserOverrideId}, ${input.accountPartyId})`;
+}
+
+/**
  * Canonical SQL predicate checking whether a Purchase's effective owner
  * (`COALESCE(purchase.purchaserOverrideId, vendorAccount.ledgerPartyId)`)
  * matches a target household member `LedgerParty`.
@@ -21,7 +33,7 @@ export function purchaseOwnerMatchesPartySql(input: {
   partyId: SQL | AnyPgColumn;
   mode?: PurchaseOwnerMatchMode;
 }): SQL {
-  const effectiveOwner = sql`coalesce(${input.purchaserOverrideId}, ${input.accountPartyId})`;
+  const effectiveOwner = effectivePurchaseOwnerSql(input);
   if (input.mode === "requireKnownOwner") {
     return sql`(${effectiveOwner} = ${input.partyId})`;
   }

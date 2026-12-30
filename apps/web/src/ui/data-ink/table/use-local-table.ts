@@ -34,10 +34,11 @@ export function useLocalTable<T extends RowData>({
   selection,
   initialVisibility,
   initialSorting,
+  pageSize,
 }: {
   rows: readonly T[];
   columns: CubbyColumnCollection<T>;
-  getRowId: (row: T) => string;
+  getRowId: (row: T, index: number) => string;
   getSubRows?: (row: T) => T[] | undefined;
   expanded?: ExpandedState;
   onExpandedChange?: OnChangeFn<ExpandedState>;
@@ -50,6 +51,8 @@ export function useLocalTable<T extends RowData>({
   totalCount?: number;
   initialVisibility?: ColumnVisibilityState;
   initialSorting?: SortingState;
+  /** Rows on each page; the table default when omitted. */
+  pageSize?: number;
   selection?: {
     rowSelection: RowSelectionState;
     canSelect?: (row: T) => boolean;
@@ -115,6 +118,9 @@ export function useLocalTable<T extends RowData>({
       columnVisibility: defaultLayout.columnVisibility,
       ...(initialExpanded !== undefined ? { expanded: initialExpanded } : {}),
       ...(initialSorting !== undefined ? { sorting: initialSorting } : {}),
+      ...(pageSize !== undefined
+        ? { pagination: { pageIndex: 0, pageSize } }
+        : {}),
     },
     state: {
       ...(columnFilters ? { columnFilters } : {}),
