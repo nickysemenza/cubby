@@ -13,7 +13,7 @@ import {
   loadPublishedInventoryValuations,
 } from "~/domains/inventory/server/repo/valuation";
 import { getRecipesForCosting } from "~/domains/recipe/server/repo/crud";
-import { loadRecipeCostingData } from "~/entity/hooks/use-recipe-costing-data";
+import { loadRecipeCostingData } from "~/entity/hooks/load-recipe-costing-data";
 import { ingredient as ingredientOps } from "~/integrations/tanstack-query/generated/domains/ingredient.gen";
 import { computeRecipeCosting } from "~/lib/recipe-costing";
 import { getRecipeIngredientName } from "~/lib/recipe-graph";
