@@ -705,7 +705,7 @@ describe("data quality: list filters, sort and hydration agree", () => {
     const zero = await make("DQ catalog zero", { categoryId, price: 0 });
     const refunded = await make("DQ refunded only", { categoryId });
     const stocked = await make("DQ stocked unpriced", { categoryId });
-    const uncategorized = await make("DQ uncategorized", { price: 4 });
+    const uncategorized = await make("DQ uncategorized", {});
     const blank = await make("DQ blank name", { categoryId });
     await createInventoryFixture(
       ctx.db,

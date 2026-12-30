@@ -229,7 +229,7 @@ describe("Product valuation price resolution on canonical reads", () => {
     expect(savedExplanation.sources).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
-          label: "Saved price",
+          label: "Best saved Price",
           value: expect.objectContaining({ id: saved.output.id, price: 8 }),
         }),
       ]),
