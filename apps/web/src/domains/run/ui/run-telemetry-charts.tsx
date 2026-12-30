@@ -347,7 +347,7 @@ export function RunTelemetryCharts({
               key: "context",
               label: "Context tokens",
               color: "var(--chart-1)",
-              swatch: "line",
+              mark: "line",
             },
             {
               key: "latency",

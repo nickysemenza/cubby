@@ -327,7 +327,7 @@ const SPECIMEN_SPECS = {
       undefined,
       { files: ["ui/data-ink/table/indexed-sections.tsx"] },
     ],
-    ["chart-card", "ChartCard, ChartRows, ChartSwatch and LineSwatch"],
+    ["chart-card", "ChartCard, ChartRows and ChartSwatch"],
     ["chart-kit", "Chart kit", { files: ["ui/data-ink/kit.tsx"] }],
     ["waffle-chart", "WaffleChart (10×10 unit grid)", { compact: true }],
     [
@@ -370,6 +370,7 @@ const SPECIMEN_SPECS = {
       },
     ],
     "meter-bar",
+    "allocation-bar",
     "nutrition-bars",
     [
       "hierarchical-sheet",

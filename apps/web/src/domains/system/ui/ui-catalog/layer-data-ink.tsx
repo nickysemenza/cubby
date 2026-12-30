@@ -20,6 +20,7 @@ import {
 import { toggleInSet } from "~/lib/toggle-in-set";
 import { ActivityCalendarCard } from "~/ui/data-ink/activity-calendar-card";
 import { AiCost } from "~/ui/data-ink/ai-cost";
+import { AllocationBar } from "~/ui/data-ink/allocation-bar";
 import { Calendar } from "~/ui/data-ink/calendar";
 import {
   ChartCard,
@@ -27,7 +28,6 @@ import {
   ChartRows,
   type ChartRowsDatum,
   ChartSwatch,
-  LineSwatch,
 } from "~/ui/data-ink/chart-card";
 import { ChartSkeleton } from "~/ui/data-ink/chart-skeleton";
 import { CopyableShortcode } from "~/ui/data-ink/copyable-shortcode";
@@ -795,13 +795,14 @@ function ChartCardSpecimen() {
             />
           </div>
         </Demo>
-        <Demo label="LineSwatch, ChartSwatch and empty ChartRows" stack>
+        <Demo label="ChartSwatch marks and empty ChartRows" stack>
           <div className="flex flex-wrap items-center gap-4 text-xs">
             <span className="inline-flex items-center gap-1.5">
-              <LineSwatch color="var(--chart-1)" /> Actual
+              <ChartSwatch color="var(--chart-1)" mark="line" /> Actual
             </span>
             <span className="inline-flex items-center gap-1.5">
-              <LineSwatch color="var(--chart-2)" dashed /> Projected
+              <ChartSwatch color="var(--chart-2)" mark="dashed-line" />{" "}
+              Projected
             </span>
             <span className="inline-flex items-center gap-1.5">
               <ChartSwatch color="var(--chart-3)" pattern="hatch" /> Hatched
@@ -817,15 +818,14 @@ function ChartCardSpecimen() {
                 label: "Rolling avg",
                 value: formatCurrency(482),
                 color: "var(--chart-1)",
-                swatch: "line",
+                mark: "line",
               },
               {
                 key: "budget",
                 label: "Target",
                 value: formatCurrency(500),
                 color: "var(--chart-5)",
-                swatch: "line",
-                dashed: true,
+                mark: "dashed-line",
               },
             ]}
           />
@@ -1232,6 +1232,42 @@ function LivelineSpecimen() {
       data={data}
       value={data.at(-1)?.value ?? 0}
     />
+  );
+}
+
+function AllocationBarSpecimen() {
+  const parts = [
+    { id: "labor", value: 40, color: "var(--chart-1)" },
+    { id: "labor", value: 12, color: "var(--chart-1)", faded: true },
+    { id: "materials", value: 24, color: "var(--chart-2)" },
+    { id: "fees", value: 1, color: "var(--chart-3)" },
+  ];
+  return (
+    <div className="grid max-w-md gap-4">
+      <AllocationBar segments={parts} scale={100} marker={84} />
+      <AllocationBar segments={parts} scale={100} activeId="labor" />
+      <AllocationBar
+        track={false}
+        className="h-5"
+        scale={100}
+        segments={[
+          { id: "paid", value: 45, color: "var(--chart-1)" },
+          {
+            id: "extra",
+            value: 20,
+            color: "var(--chart-4)",
+            pattern: "dots",
+          },
+          {
+            id: "markup",
+            value: 10,
+            color: "var(--chart-4)",
+            pattern: "hatch",
+          },
+        ]}
+      />
+      <AllocationBar segments={[]} scale={0} />
+    </div>
   );
 }
 
@@ -1977,6 +2013,7 @@ export const dataInkSpecimens: SpecimenRenderers<"data-ink"> = {
   visualization: VisualizationSpecimen,
   "spark-bars": SparkBarsSpecimen,
   "meter-bar": MeterBarSpecimen,
+  "allocation-bar": AllocationBarSpecimen,
   "nutrition-bars": NutritionBarsSpecimen,
   "hierarchical-sheet": HierarchicalSheetSpecimen,
   "relational-matrix": RelationalMatrixSpecimen,

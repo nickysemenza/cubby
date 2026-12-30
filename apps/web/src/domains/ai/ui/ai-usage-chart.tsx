@@ -28,7 +28,6 @@ import {
   type ChartInlineLegendItem,
   type ChartRowsDatum,
   ChartSwatch,
-  LineSwatch,
 } from "~/ui/data-ink/chart-card";
 import { LiveReadout } from "~/ui/data-ink/live-readout";
 import { PeriodChart, type PeriodChartPanel } from "~/ui/data-ink/period-chart";
@@ -341,7 +340,7 @@ function UsageLegend({
       >
         {hasCache ? (
           <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <LineSwatch color="var(--chart-6)" />
+            <ChartSwatch color="var(--chart-6)" mark="line" />
             Cache read share
           </span>
         ) : null}
@@ -358,7 +357,7 @@ function UsageLegend({
     >
       {hasCache ? (
         <li className="inline-flex items-center gap-1.5 text-muted-foreground">
-          <LineSwatch color="var(--chart-6)" />
+          <ChartSwatch color="var(--chart-6)" mark="line" />
           Cache read share
         </li>
       ) : null}
