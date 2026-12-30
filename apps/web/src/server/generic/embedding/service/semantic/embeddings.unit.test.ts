@@ -289,4 +289,58 @@ describe("embedTexts over the AI Gateway (Workers AI EmbeddingGemma 2)", () => {
     ).toHaveLength(1);
     expect(readSpy).not.toHaveBeenCalled();
   });
+
+  it("tags interactive query embeddings with interactive priority and background batches with background priority", async () => {
+    vi.spyOn(cfEnv, "getVectorIndex").mockReturnValue(
+      fromPartial<NonNullable<ReturnType<typeof cfEnv.getVectorIndex>>>({}),
+    );
+    const priorities: Array<string | undefined> = [];
+    const baseEgress = gatewayEgressEnv("test-gateway-key");
+    cfEnv.setCfEnv(
+      fromPartial<Env>({
+        AI_GATEWAY_EGRESS: {
+          getByName: () => {
+            const inner = baseEgress.AI_GATEWAY_EGRESS.getByName();
+            return fromPartial<
+              ReturnType<Env["AI_GATEWAY_EGRESS"]["getByName"]>
+            >({
+              ...inner,
+              fetch: async (request: Request) => {
+                const clone = request.clone();
+                const parsed = z
+                  .object({
+                    controls: z.object({
+                      priority: z.string().optional(),
+                    }),
+                  })
+                  .parse(await clone.json());
+                priorities.push(parsed.controls.priority);
+                return inner.fetch(request);
+              },
+            });
+          },
+        },
+      }),
+    );
+    stubEmbeddingGateway(workersAiEmbeddingsResponse(1));
+    const db = createDatabase(() => {
+      throw new Error("Stubbed direct answer should not hit Postgres");
+    });
+    vi.spyOn(directAnswer, "withDirectAnswer").mockImplementationOnce(
+      async (_db, spec, input) =>
+        (await spec.produce(spec.input.parse(input), { runId: null })).output,
+    );
+
+    await embedQueryWithMeta(`priority-${crypto.randomUUID()}`, {
+      db,
+      interactive: true,
+    });
+    await embedTexts([`background-${crypto.randomUUID()}`], {
+      feature: "entity-embedding",
+      operation: "embeddingSync",
+      cache: false,
+    });
+
+    expect(priorities).toEqual(["interactive", "background"]);
+  });
 });

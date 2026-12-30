@@ -5,21 +5,17 @@ import {
 } from "@cubby/schemas/data-quality";
 import type { EntityFieldModel } from "@cubby/schemas/entity-fields";
 import {
-  REPORT_BATCH_LIMIT,
   reportSlot,
   type ReportSetting,
   type ReportSlot,
 } from "@cubby/schemas/entity-report";
 import { fieldValueOf } from "@cubby/schemas/field-envelope";
 import {
-  isPagedReport,
   isPageRead,
   type OutputKey,
   type PageSurface,
   type ResolvedRecordPage,
   type ResolvedSection,
-  sectionShows,
-  sectionsOn,
 } from "@cubby/schemas/record-page";
 import {
   type UseQueryResult,
@@ -27,17 +23,20 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { chunk, partition } from "es-toolkit";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { entityMetadata } from "~/entity/metadata";
 import { useEntityWebPlugin } from "~/entity/plugin-registry";
 import {
+  chunkReportSlots,
+  connectedRecordsSidecarQueryOptions,
   countedDetailRelations,
+  detailPageSidecarPlan,
+  monthlyExpenseSpendSidecarQueryOptions,
   relationCountsQueryOptions,
+  reportBatchSidecarQueryOptions,
 } from "~/entity/routing/detail-loader";
 import { entityGraph } from "~/integrations/tanstack-query/generated/domains/entityGraph.gen";
-import { entityReport } from "~/integrations/tanstack-query/generated/domains/entityReport.gen";
 import { useHydrated } from "~/lib/hooks/use-hydrated";
 
 import { supportsEntityGraph } from "../../relationships/entity-relations";
@@ -67,13 +66,7 @@ const useNoReportSetting = (): ReportSetting | undefined => undefined;
 /** Bookkeeping "How Cubby knows this" always shows, so Details leaves it out. */
 const BOOKKEEPING: ReadonlySet<string> = new Set(["createdAt", "updatedAt"]);
 
-/** Deduplicate, sort, drop paged slots (they load through their own section), and chunk to the server's batch limit (16). */
-export function chunkReportSlots(slots: readonly ReportSlot[]): ReportSlot[][] {
-  const batchable = [
-    ...new Set(slots.filter((slot) => !isPagedReport(slot))),
-  ].sort();
-  return chunk(batchable, REPORT_BATCH_LIMIT);
-}
+export { chunkReportSlots };
 
 /** The outputs an open quality check asks about: they stay visible while empty. */
 function gapOutputs(
@@ -96,14 +89,6 @@ function gapOutputs(
     }),
   );
 }
-
-const suffixes = (outputs: Iterable<OutputKey>, prefix: string) => [
-  ...new Set(
-    [...outputs].flatMap((output) =>
-      output.startsWith(prefix) ? [output.slice(prefix.length)] : [],
-    ),
-  ),
-];
 
 /**
  * A read's progress, with what its data says about being empty.
@@ -232,20 +217,13 @@ export function usePageLoads<E extends GenericDetailEntity>({
   const { id } = record;
   const metadata = entityMetadata(queryClient, entity);
   const graph = operations.graph ?? entityGraph;
-  const sections = sectionsOn(page, surface);
-  const connected = sections.find(({ body }) => body.kind === "connected");
-  // Everything a section shows or declares in `reads` is loaded, drawn or not.
-  const outputsOf = (section: ResolvedSection): OutputKey[] => [
-    ...sectionShows(page, section, surface),
-    ...section.reads,
-  ];
-  const wanted = new Set(sections.flatMap(outputsOf));
-  // One filtered preview answers for all of Connected, direct links included,
-  // because it is the read the section draws.
-  const viaPreview = new Set<OutputKey>(
-    connected ? sectionShows(page, connected, surface) : [],
-  );
-  const owned = [...wanted].filter((output) => !viaPreview.has(output));
+  const {
+    sections,
+    viaPreview,
+    recordViews,
+    chartViews,
+    reportBatches: plannedReportBatches,
+  } = detailPageSidecarPlan(page, surface);
 
   // Map each drawn output back to its owning section so self-reporting bodies
   // (custom `view:` sections, uncounted relations, paged reports) feed the plan.
@@ -288,72 +266,27 @@ export function usePageLoads<E extends GenericDetailEntity>({
     ),
     enabled: hydrated && viaPreview.size > 0 && supportsEntityGraph(entity),
   });
-  const source = { entityKind: entity, entityId: id };
-  const recordViews = suffixes(owned, "records:");
   const records = useQueries({
     queries: recordViews.map((viewKey) => ({
-      ...entityGraph.connectedRecords.queryOptions({
-        source,
-        viewKey,
-        limit: 2,
-      }),
+      ...connectedRecordsSidecarQueryOptions(entity, id, viewKey),
       enabled: hydrated,
     })),
   });
-  const chartViews = suffixes(owned, "chart:");
   const charts = useQueries({
     queries: chartViews.map((viewKey) => ({
-      ...entityGraph.monthlyExpenseSpend.queryOptions({ source, viewKey }),
+      ...monthlyExpenseSpendSidecarQueryOptions(entity, id, viewKey),
       enabled: hydrated,
     })),
   });
 
-  // Closed evidence loads beside the rest, so a slow report there holds
-  // nothing up. What grows with the record's history waits to be opened.
-  const [onOpening, withPage] = partition(
-    sections,
-    ({ loadOnOpen }) => loadOnOpen !== null,
-  );
-  const [aside, first] = partition(
-    withPage,
-    ({ weight, folded, tab }) => weight === "evidence" && (folded || tab),
-  );
-  const groups = [first, aside, ...onOpening.map((section) => [section])];
-  const consumers = new Map<ReportSlot, Set<number>>();
-  groups.forEach((group, index) => {
-    for (const key of suffixes(group.flatMap(outputsOf), "report:")) {
-      const slot = reportSlot.parse(key);
-      const indexes = consumers.get(slot) ?? new Set<number>();
-      indexes.add(index);
-      consumers.set(slot, indexes);
-    }
-  });
-
-  // Batch slots with identical consumers to keep keys stable as folds open.
-  // An eager consumer keeps the slot eager even if it is also drawn lazily.
-  const slotsByConsumers = new Map<string, ReportSlot[]>();
-  for (const [slot, indexes] of consumers) {
-    const key = [...indexes].join(",");
-    const slots = slotsByConsumers.get(key) ?? [];
-    slots.push(slot);
-    slotsByConsumers.set(key, slots);
-  }
-  const reportBatches = [...slotsByConsumers.values()].flatMap((slots) => {
-    const indexes = consumers.get(slots[0]!)!;
-    const first = indexes.has(0);
-    const onOpening = !first && !indexes.has(1);
+  const reportBatches = plannedReportBatches.map((batch) => {
     const polls =
-      first ||
-      [...indexes].some((index) =>
-        groups[index]?.some((section) => isOpen(section.id)),
-      );
-    return chunkReportSlots(slots).map((slots) => ({
-      slots,
-      reads: !onOpening || polls,
+      batch.first || batch.sectionIds.some((sectionId) => isOpen(sectionId));
+    return {
+      ...batch,
+      reads: !batch.onOpening || polls,
       polls,
-      first,
-      onOpening,
-    }));
+    };
   });
   const useReportSetting =
     useEntityWebPlugin(entity)?.useReportSetting ?? useNoReportSetting;
@@ -362,7 +295,7 @@ export function usePageLoads<E extends GenericDetailEntity>({
   const pollReports = entity === "run";
   const reportBatchQueries = useQueries({
     queries: reportBatches.map(({ slots, reads, polls }) => ({
-      ...entityReport.getMany.queryOptions({ id, slots, setting }),
+      ...reportBatchSidecarQueryOptions(id, slots, setting),
       enabled: hydrated && reads,
       refetchInterval:
         pollReports && polls

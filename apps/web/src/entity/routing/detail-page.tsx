@@ -1,16 +1,28 @@
 import type { BrowserRoutedEntity } from "@cubby/schemas/entity-manifest";
 import { entityRoster } from "@cubby/schemas/entity-roster";
-import type { UseSuspenseQueryOptions } from "@tanstack/react-query";
-import { useSuspenseQuery } from "@tanstack/react-query";
-import { Link, notFound, useParams } from "@tanstack/react-router";
-import { type ReactNode } from "react";
+import { parseShortcode } from "@cubby/schemas/values/shortcode";
+import type { UseQueryOptions } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  Link,
+  notFound,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "@tanstack/react-router";
+import { type ReactNode, useEffect } from "react";
 import { z } from "zod";
 
 import { entities } from "~/entity/entities";
 import { type GenericDetailEntity } from "~/entity/entity-detail/detail-record";
-import { GenericEntityDetail } from "~/entity/entity-detail/generic-entity-detail";
+import {
+  GenericEntityDetail,
+  ProvisionalEntityDetail,
+} from "~/entity/entity-detail/generic-entity-detail";
 import { readRecordField } from "~/entity/entity-references";
+import { DetailPagePending } from "~/entity/navigation/route-pending";
 import { Page } from "~/entity/page/page";
+import { findCachedListRow } from "~/entity/routing/detail-loader";
 import { useDetailTitle } from "~/lib/hooks/use-document-title";
 import { QueryRefreshStatus } from "~/ui/primitives/background-refresh-status";
 import { Button } from "~/ui/primitives/button";
@@ -42,7 +54,7 @@ import { EmptyState } from "~/ui/primitives/empty-state";
  * Structural view of an entity detail `queryOptions()` result.
  *
  * The concrete transport query options are not assignable to react-query's
- * `UseSuspenseQueryOptions`, so the read below takes a cast — the same boundary
+ * `UseQueryOptions`, so the read below takes a cast — the same boundary
  * technique as `entity-contracts.ts`'s standard contract. The record's own type
  * is still recovered exactly, by resolving `queryFn` on the concrete return
  * type rather than inferring through it: React Query hides that signature behind an
@@ -66,7 +78,8 @@ interface DetailPageOptions<TQuery extends DetailQueryFactory> {
   entity?: BrowserRoutedEntity;
   /**
    * The record's query — the same one the route's loader prefetches, so this
-   * suspense read is always a cache hit.
+   * read is a cache hit on SSR and streams behind a provisional hero on client
+   * navigation when a cached list row is available.
    */
   query: TQuery;
   /**
@@ -87,8 +100,9 @@ interface DetailPageOptions<TQuery extends DetailQueryFactory> {
 }
 
 const recordTitle = z.string().nullish();
+const identifiedRecord = z.object({ id: z.string() });
 
-/** The `$shortcode` detail body: suspense-read the loader's record, render it. */
+/** The `$shortcode` detail body: render a provisional hero while pending on client, or the authoritative record. */
 export function detailPage<TQuery extends DetailQueryFactory>({
   entity,
   query,
@@ -110,6 +124,9 @@ export function detailPage<TQuery extends DetailQueryFactory>({
       : readRecordField(data, entityRoster[entity].titleField, recordTitle),
 }: DetailPageOptions<TQuery>) {
   return function EntityDetailPage() {
+    const queryClient = useQueryClient();
+    const navigate = useNavigate();
+    const href = useLocation({ select: (location) => location.href });
     // `useParams({ strict: false })` because this component is built before any
     // route object exists to read the literal path from. Every caller is a
     // `$shortcode` route, which is what makes the narrowing safe.
@@ -119,20 +136,66 @@ export function detailPage<TQuery extends DetailQueryFactory>({
     });
     if (shortcode === undefined)
       throw new Error("detailPage is installed only on `$shortcode` routes");
+    const canonicalShortcode =
+      parseShortcode(shortcode)?.shortcode ?? shortcode;
     // SAFETY: the route factory's query options resolve to the page's
     // schema-derived record, while the router library hides that correlation
     // behind conditional generic overloads.
-    const detailQuery = useSuspenseQuery(
-      query(shortcode) as UseSuspenseQueryOptions<DetailRecord<TQuery> | null>,
+    const detailQuery = useQuery(
+      query(shortcode) as UseQueryOptions<DetailRecord<TQuery> | null>,
     );
 
     const data = detailQuery.data;
+    const provisional =
+      detailQuery.isPending && data === undefined && entity !== undefined
+        ? findCachedListRow(queryClient, entity, canonicalShortcode)
+        : undefined;
+    const provisionalTitle =
+      provisional && entity !== undefined
+        ? readRecordField(
+            provisional,
+            entityRoster[entity].titleField,
+            recordTitle,
+          )
+        : undefined;
 
-    useDetailTitle(shortcode, (data ? title(data) : undefined) ?? undefined);
+    useDetailTitle(
+      shortcode,
+      (data ? title(data) : provisionalTitle) ?? undefined,
+    );
 
-    // The loader covers the initial request. Focus/reconnect refetches can
-    // still observe a record deleted since navigation, which is a real
-    // not-found transition rather than a blank successful detail page.
+    const resolvedId = data
+      ? identifiedRecord.safeParse(data).data?.id
+      : undefined;
+    useEffect(() => {
+      if (resolvedId && resolvedId !== shortcode) {
+        void navigate({
+          href: href.replace(shortcode, resolvedId),
+          replace: true,
+        });
+      }
+    }, [href, navigate, resolvedId, shortcode]);
+
+    if (detailQuery.isError && data === undefined) {
+      throw detailQuery.error;
+    }
+
+    if (detailQuery.isPending && data === undefined) {
+      if (provisional && entity !== undefined) {
+        return (
+          <ProvisionalEntityDetail
+            entity={entity as GenericDetailEntity}
+            provisional={provisional}
+            shortcode={canonicalShortcode}
+          />
+        );
+      }
+      return <DetailPagePending />;
+    }
+
+    // The loader covers the initial request. Focus/reconnect refetches or a
+    // provisional client navigation can still observe a deleted record, which
+    // is a real not-found transition rather than a blank detail page.
     // oxlint-disable-next-line typescript/only-throw-error -- TanStack Router redirect/notFound control flow
     if (!data) throw notFound();
 

@@ -180,12 +180,13 @@ const renderDetailRoute = (entity: RoutedEntity): string => {
     generatedHeader +
     `${imports.join("\n")}\n\n` +
     `export const Route = createFileRoute(${JSON.stringify(`/_authenticated/(generated)/${basePath}/$${detailParam}`)})({\n` +
-    "  loader: async ({ params, context, location }) => {\n" +
+    "  loader: async ({ params, context, location, abortController }) => {\n" +
     "    await Promise.all([\n" +
     `      ensureDetailRecord(context.queryClient, ${detailQuery(entity.key, `params.${detailParam}`)}, {\n` +
     `        entity: ${JSON.stringify(entity.key)},\n` +
     `        shortcode: params.${detailParam},\n` +
     "        href: location.href,\n" +
+    "        signal: abortController.signal,\n" +
     "      }),\n" +
     `      ensureEntityMetadata(context.queryClient, ${JSON.stringify(entity.key)}),\n` +
     "    ]);\n" +

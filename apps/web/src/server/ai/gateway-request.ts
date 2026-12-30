@@ -94,6 +94,8 @@ export function workersAiModel(endpoint: string): string {
  */
 export interface GatewayControls {
   metadata: AiGatewayMetadata;
+  /** Interactive user-facing calls get dedicated admission headroom ahead of background waves. */
+  priority?: "interactive" | "background";
   skipCache?: boolean;
   cacheTtl?: number;
   requestTimeoutMs?: number;

@@ -1,6 +1,7 @@
 import {
   CHAT_PROVIDERS,
   DECISION_MODEL,
+  DEFAULT_EMBEDDING_MODEL,
   getChatModelConfig,
 } from "@cubby/schemas/values/ai/models";
 import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
@@ -798,6 +799,179 @@ describe("Jev BYOK egress", () => {
     expect((await first.admit("byok:typesafe", now + 2_000)).kind).toBe(
       "admitted",
     );
+  });
+});
+
+describe("interactive priority admission lane", () => {
+  it("admits interactive requests immediately when background in-flight and window slots are saturated", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const now = Date.now();
+    const backgroundTokens: string[] = [];
+
+    // Saturate all 64 background in-flight slots.
+    for (let i = 0; i < 64; i++) {
+      const admitted = await stub.admit(
+        "unified",
+        now,
+        undefined,
+        "background",
+      );
+      expect(admitted.kind).toBe("admitted");
+      if (admitted.kind === "admitted") backgroundTokens.push(admitted.token);
+    }
+    expect(
+      await stub.admit("unified", now, undefined, "background"),
+    ).toMatchObject({ kind: "wait" });
+
+    // Interactive draws from dedicated headroom and admits immediately.
+    const interactiveTokens: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const admitted = await stub.admit(
+        "unified",
+        now,
+        undefined,
+        "interactive",
+      );
+      expect(admitted.kind).toBe("admitted");
+      if (admitted.kind === "admitted") interactiveTokens.push(admitted.token);
+    }
+    // Interactive is still bounded once its 8-slot in-flight reserve fills.
+    expect(
+      await stub.admit("unified", now, undefined, "interactive"),
+    ).toMatchObject({ kind: "wait" });
+
+    for (const token of [...backgroundTokens, ...interactiveTokens]) {
+      await stub.finish(token, 200, null, now);
+    }
+
+    // Now saturate the 180 starts/60s background window (72 already started).
+    for (let i = 0; i < 108; i++) {
+      const admitted = await stub.admit(
+        "unified",
+        now,
+        undefined,
+        "background",
+      );
+      expect(admitted.kind).toBe("admitted");
+      if (admitted.kind === "admitted")
+        await stub.finish(admitted.token, 200, null, now);
+    }
+    expect(
+      await stub.admit("unified", now + 1, undefined, "background"),
+    ).toEqual({ kind: "wait", until: now + 60_000 });
+
+    // Interactive still gets 16 dedicated window starts above the 180 background cap.
+    for (let i = 0; i < 16; i++) {
+      const admitted = await stub.admit(
+        "unified",
+        now + 1,
+        undefined,
+        "interactive",
+      );
+      expect(admitted.kind).toBe("admitted");
+      if (admitted.kind === "admitted")
+        await stub.finish(admitted.token, 200, null, now + 1);
+    }
+    expect(
+      await stub.admit("unified", now + 1, undefined, "interactive"),
+    ).toEqual({ kind: "wait", until: now + 60_000 });
+  });
+
+  it("still enforces funding refusals, provider 429 cooldowns, and emits timing headers for interactive requests", async () => {
+    const stub = env.AI_GATEWAY_EGRESS.getByName(crypto.randomUUID());
+    const now = Date.now();
+
+    // Paid funding refusal blocks interactive paid requests too.
+    await stub.noteFundingResponse("paid", 403, GATEWAY_EMPTY, now);
+    expect(
+      await stub.admit("unified", now + 1, "paid:gateway", "interactive"),
+    ).toMatchObject({ kind: "refused" });
+    await stub.resetFundingRefusal("paid");
+
+    // Provider 429 cooldown blocks interactive requests too.
+    const admitted = await stub.admit(
+      "unified",
+      now + 2,
+      undefined,
+      "background",
+    );
+    expect(admitted.kind).toBe("admitted");
+    if (admitted.kind === "admitted") {
+      await stub.finish(admitted.token, 429, "30", now + 2);
+    }
+    expect(
+      await stub.admit("unified", now + 3, undefined, "interactive"),
+    ).toEqual({
+      kind: "wait",
+      until: now + 30_002,
+      providerRateLimit: true,
+    });
+    await stub.clearCooldowns(now + 4);
+
+    // Fetch with priority: "interactive" succeeds even when 64 background permits are held
+    // and emits admission/provider timing headers.
+    await runInDurableObject(stub, async (instance) => {
+      Object.defineProperty(instance, "env", {
+        value: {
+          AI_GATEWAY_API_KEY: "synthetic-gateway-token",
+          AI: {
+            run: vi.fn(
+              async () =>
+                new Response(
+                  JSON.stringify({
+                    result: { data: [[0.1, 0.2]] },
+                  }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+            ),
+          },
+        },
+      });
+      const held: string[] = [];
+      for (let i = 0; i < 64; i++) {
+        const permit = await instance.admit(
+          "unified",
+          Date.now(),
+          undefined,
+          "background",
+        );
+        if (permit.kind === "admitted") held.push(permit.token);
+      }
+      const response = await instance.fetch(
+        new Request("https://gateway.internal/egress", {
+          method: "POST",
+          body: JSON.stringify({
+            provider: "workers-ai",
+            endpoint: `run/${DEFAULT_EMBEDDING_MODEL}`,
+            query: { input: ["search query"], dimensions: 512 },
+            headers: { "content-type": "application/json" },
+            controls: {
+              priority: "interactive",
+              metadata: {
+                environment: "production",
+                feature: "semantic-query",
+                operation: "queryEmbedding",
+              },
+            },
+          }),
+        }),
+      );
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-cubby-egress-priority")).toBe(
+        "interactive",
+      );
+      expect(
+        Number(response.headers.get("x-cubby-egress-admit-ms")),
+      ).toBeGreaterThanOrEqual(0);
+      expect(
+        Number(response.headers.get("x-cubby-egress-provider-ms")),
+      ).toBeGreaterThanOrEqual(0);
+      await response.text();
+      for (const token of held) await instance.finish(token, 200, null);
+    });
   });
 });
 

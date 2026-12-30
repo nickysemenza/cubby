@@ -17,6 +17,7 @@ import {
   gatewayFetch,
   type GatewayMetadata,
 } from "~/server/ai/gateway";
+import type { GatewayPriority } from "~/server/ai/gateway-egress-contract";
 import {
   gatewayBaseURL,
   type GatewayResponseInfo,
@@ -122,6 +123,10 @@ function parseEmbeddingsResponse(json: unknown) {
   };
 }
 
+export interface EmbeddingFetchOptions {
+  readonly priority?: GatewayPriority;
+}
+
 export interface EmbeddingPorts {
   /**
    * One fetch per call: the gateway's request metadata is fixed when the
@@ -130,6 +135,7 @@ export interface EmbeddingPorts {
   readonly fetchFor: (
     metadata: GatewayMetadata,
     observers: EmbeddingObservers,
+    options?: EmbeddingFetchOptions,
   ) => typeof fetch;
   /** Provider reachability only; `embedTexts` guards on this alone. */
   readonly configured: () => boolean;
@@ -140,10 +146,11 @@ export interface EmbeddingPorts {
 const productionEmbeddingPorts: EmbeddingPorts = {
   // The gateway keys its cache on the request body, so changed text always
   // misses; caching only short-circuits an identical (model, input) pair.
-  fetchFor: (metadata, observers) =>
+  fetchFor: (metadata, observers, options) =>
     gatewayFetch("workers-ai", {
       ...cachedCall({ metadata }),
       ...observers,
+      priority: options?.priority,
     }),
   configured: gatewayConfigured,
   vectorStore: productionVectorStore,
@@ -209,11 +216,15 @@ export async function embedTexts(
 
   return withTrace(TraceNames.api("embeddings", operation), async (span) => {
     const config = opts?.config ?? ports.config();
+    const priority: GatewayPriority = opts?.interactive
+      ? "interactive"
+      : "background";
     span.setAttributes({
       "ai.provider": config.provider,
       "ai.model": config.model,
       "ai.dimensions": config.dimensions,
       "ai.input_count": texts.length,
+      "ai.priority": priority,
     });
     const metadata: GatewayMetadata = { feature, operation };
     return runEmbeddingFeature(
@@ -223,17 +234,16 @@ export async function embedTexts(
         dimensions: config.dimensions,
         cache: ports === productionEmbeddingPorts && opts?.cache !== false,
         embed: async (batch, observers) => {
-          const response = await ports.fetchFor(metadata, observers)(
-            `${gatewayBaseURL("workers-ai")}/run/${config.model}`,
-            {
-              method: "POST",
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify({
-                input: batch,
-                dimensions: config.dimensions,
-              }),
-            },
-          );
+          const response = await ports.fetchFor(metadata, observers, {
+            priority,
+          })(`${gatewayBaseURL("workers-ai")}/run/${config.model}`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              input: batch,
+              dimensions: config.dimensions,
+            }),
+          });
           if (!response.ok) {
             const body = await response.text();
             throw new AiUpstreamError(response.status, body);
@@ -316,87 +326,164 @@ export async function embedQueryWithMeta(
     interactive: opts?.interactive,
   });
   const normalized = input.text;
-  // Preparation may consume a stored vector, but cannot claim or produce it.
-  if (preparingWithoutProviders()) {
-    const vector = opts?.db
-      ? ((await readModelAnswer(opts.db, queryEmbeddingSpec, input))?.output ??
-        null)
-      : null;
-    if (!vector) markPreparationIncomplete();
-    return vector ? { vector, cacheStatus: "ask" } : null;
-  }
-  if (!semanticEmbeddingsConfigured()) return null;
+  const priority: GatewayPriority = input.interactive
+    ? "interactive"
+    : "background";
   const { model, dimensions } = queryEmbeddingConfig;
-  const key = JSON.stringify([model, dimensions, normalized]);
-  const cached = queryEmbeddingCache.get(key);
-  if (cached) return { vector: cached, cacheStatus: "memory" };
-  const pending = pendingQueryEmbeddings.get(key);
-  if (pending) return pending;
-
-  async function load(): Promise<QueryEmbeddingResult | null> {
-    // SAFETY: Workers exposes its default Cache on CacheStorage. Browsers omit this property.
-    const edge =
-      typeof caches !== "undefined" && "default" in caches
-        ? (caches.default as Cache)
-        : undefined;
-    const url = edge
-      ? `https://query-embeddings.invalid/${encodeURIComponent(model)}/${dimensions}/${await sha256Hex(normalized)}`
-      : undefined;
-    if (edge && url) {
-      try {
-        const response = await edge.match(url);
-        if (response) {
-          const vector = queryEmbeddingSpec.output.parse(await response.json());
-          queryEmbeddingCache.set(key, vector);
-          return { vector, cacheStatus: "edge" };
-        }
-      } catch (error) {
-        log.warn("Query embedding edge cache read failed", {
-          message: getErrorMessage(error),
+  return withTrace(
+    TraceNames.service("embeddings", "embedQuery"),
+    async (span) => {
+      span.setAttributes({
+        "ai.model": model,
+        "ai.dimensions": dimensions,
+        "ai.interactive": input.interactive,
+        "ai.priority": priority,
+      });
+      // Preparation may consume a stored vector, but cannot claim or produce it.
+      if (preparingWithoutProviders()) {
+        const answerStartedAt = performance.now();
+        const vector = opts?.db
+          ? ((await readModelAnswer(opts.db, queryEmbeddingSpec, input))
+              ?.output ?? null)
+          : null;
+        span.setAttributes({
+          "ai.cache_status": vector ? "ask" : "miss",
+          "ai.answer_lookup_ms": Math.round(
+            performance.now() - answerStartedAt,
+          ),
+          "ai.provider_ms": 0,
         });
+        if (!vector) markPreparationIncomplete();
+        return vector ? { vector, cacheStatus: "ask" } : null;
       }
-    }
-    const db = opts?.db;
-    if (!db) return null;
-    let produced = false;
-    const vector = await withDirectAnswer(
-      db,
-      {
-        ...queryEmbeddingSpec,
-        produce: (request, owner) => {
-          produced = true;
-          return produceQueryEmbedding(db, request, owner.runId);
-        },
-      },
-      input,
-      { runId: opts?.runId ?? null },
-    );
-    const cacheStatus: QueryEmbeddingResult["cacheStatus"] = produced
-      ? "provider"
-      : "ask";
-    queryEmbeddingCache.set(key, vector);
-    if (edge && url) {
-      await afterResponse(async () => {
-        try {
-          await edge.put(
-            url,
-            Response.json(vector, {
-              headers: { "Cache-Control": "max-age=86400" },
-            }),
+      if (!semanticEmbeddingsConfigured()) {
+        span.setAttribute("ai.cache_status", "unconfigured");
+        return null;
+      }
+      const key = JSON.stringify([model, dimensions, normalized]);
+      const cached = queryEmbeddingCache.get(key);
+      if (cached) {
+        span.setAttributes({
+          "ai.cache_status": "memory",
+          "ai.answer_lookup_ms": 0,
+          "ai.provider_ms": 0,
+        });
+        return { vector: cached, cacheStatus: "memory" };
+      }
+      const pending = pendingQueryEmbeddings.get(key);
+      if (pending) {
+        const result = await pending;
+        span.setAttributes({
+          "ai.cache_status": result?.cacheStatus ?? "miss",
+          "ai.deduped": true,
+        });
+        return result;
+      }
+
+      async function load(): Promise<QueryEmbeddingResult | null> {
+        // SAFETY: Workers exposes its default Cache on CacheStorage. Browsers omit this property.
+        const edge =
+          typeof caches !== "undefined" && "default" in caches
+            ? (caches.default as Cache)
+            : undefined;
+        const url = edge
+          ? `https://query-embeddings.invalid/${encodeURIComponent(model)}/${dimensions}/${await sha256Hex(normalized)}`
+          : undefined;
+        if (edge && url) {
+          const edgeStartedAt = performance.now();
+          try {
+            const response = await edge.match(url);
+            if (response) {
+              const vector = queryEmbeddingSpec.output.parse(
+                await response.json(),
+              );
+              queryEmbeddingCache.set(key, vector);
+              span.setAttributes({
+                "ai.cache_status": "edge",
+                "ai.edge_lookup_ms": Math.round(
+                  performance.now() - edgeStartedAt,
+                ),
+                "ai.answer_lookup_ms": 0,
+                "ai.provider_ms": 0,
+              });
+              return { vector, cacheStatus: "edge" };
+            }
+          } catch (error) {
+            log.warn("Query embedding edge cache read failed", {
+              message: getErrorMessage(error),
+            });
+          }
+          span.setAttribute(
+            "ai.edge_lookup_ms",
+            Math.round(performance.now() - edgeStartedAt),
           );
-        } catch (error) {
-          log.warn("Query embedding edge cache write failed", {
-            message: getErrorMessage(error),
+        }
+        const db = opts?.db;
+        if (!db) {
+          span.setAttribute("ai.cache_status", "miss");
+          return null;
+        }
+        let produced = false;
+        let answerLookupMs = 0;
+        let providerMs = 0;
+        const answerStartedAt = performance.now();
+        const vector = await withDirectAnswer(
+          db,
+          {
+            ...queryEmbeddingSpec,
+            produce: async (request, owner) => {
+              produced = true;
+              answerLookupMs = Math.round(performance.now() - answerStartedAt);
+              const providerStartedAt = performance.now();
+              try {
+                return await produceQueryEmbedding(db, request, owner.runId);
+              } finally {
+                providerMs = Math.round(performance.now() - providerStartedAt);
+              }
+            },
+          },
+          input,
+          { runId: opts?.runId ?? null },
+        );
+        const answerTotalMs = Math.round(performance.now() - answerStartedAt);
+        if (!produced) answerLookupMs = answerTotalMs;
+        const answerPersistMs = produced
+          ? Math.max(0, answerTotalMs - answerLookupMs - providerMs)
+          : 0;
+        const cacheStatus: QueryEmbeddingResult["cacheStatus"] = produced
+          ? "provider"
+          : "ask";
+        span.setAttributes({
+          "ai.cache_status": cacheStatus,
+          "ai.answer_lookup_ms": answerLookupMs,
+          "ai.provider_ms": providerMs,
+          "ai.answer_persist_ms": answerPersistMs,
+        });
+        queryEmbeddingCache.set(key, vector);
+        if (edge && url) {
+          await afterResponse(async () => {
+            try {
+              await edge.put(
+                url,
+                Response.json(vector, {
+                  headers: { "Cache-Control": "max-age=86400" },
+                }),
+              );
+            } catch (error) {
+              log.warn("Query embedding edge cache write failed", {
+                message: getErrorMessage(error),
+              });
+            }
           });
         }
-      });
-    }
-    return { vector, cacheStatus };
-  }
-  if (!opts?.db) return load();
-  const request = load().finally(() => pendingQueryEmbeddings.delete(key));
-  pendingQueryEmbeddings.set(key, request);
-  return request;
+        return { vector, cacheStatus };
+      }
+      if (!opts?.db) return load();
+      const request = load().finally(() => pendingQueryEmbeddings.delete(key));
+      pendingQueryEmbeddings.set(key, request);
+      return request;
+    },
+  );
 }
 
 export async function embedQuery(

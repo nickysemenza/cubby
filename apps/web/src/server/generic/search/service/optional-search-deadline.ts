@@ -1,3 +1,5 @@
+import { annotateActiveSpan } from "~/server/observability/tracing";
+
 export function abortError(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
@@ -40,19 +42,27 @@ export async function withOptionalSearchDeadline<T, U>(
   request: AbortSignal,
   run: (signal: AbortSignal) => Promise<T>,
   unavailable: U,
+  timeoutMs = 6_000,
 ): Promise<T | U> {
   request.throwIfAborted();
+  const startedAt = performance.now();
   const deadline = new AbortController();
   const signal = AbortSignal.any([request, deadline.signal]);
   const timer = setTimeout(
     () => deadline.abort(new Error("Search timed out.")),
-    6_000,
+    timeoutMs,
   );
   try {
     return await raceWithSignal(run(signal), signal);
   } catch (error) {
     if (request.aborted) throw request.reason;
-    if (deadline.signal.aborted) return unavailable;
+    if (deadline.signal.aborted) {
+      annotateActiveSpan({
+        "search.optional_deadline_exceeded": true,
+        "search.optional_elapsed_ms": Math.round(performance.now() - startedAt),
+      });
+      return unavailable;
+    }
     throw error;
   } finally {
     clearTimeout(timer);

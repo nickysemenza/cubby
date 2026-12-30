@@ -21,6 +21,7 @@ import type {
 } from "~/server/ai/gateway-request";
 import { refusedBeforeSending } from "~/server/ai/produce-ledger";
 import { WorkDeferredError } from "~/server/errors/work-errors";
+import { TraceNames, withTrace } from "~/server/observability/tracing";
 
 import { fundingResumeAt } from "./budget-window";
 import type { AiGatewayEgressRpc } from "./gateway-egress-contract";
@@ -107,43 +108,102 @@ export function gatewayProviderStop(status: number, body: string) {
   return null;
 }
 
+const parsedHeaderMs = (headers: Headers, name: string): number | undefined => {
+  const raw = headers.get(name);
+  if (raw === null) return undefined;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+};
+
 export async function coordinatedGatewayRequest(
   stub: Pick<AiGatewayEgressRpc, "fetch">,
   provider: GatewayProvider,
   request: GatewayFetchRequest,
   controls: GatewayControls,
 ) {
-  const deadline =
-    Date.now() + Math.min(controls.requestTimeoutMs ?? 30_000, 30_000);
-  const query = await request.query();
-  for (;;) {
-    request.signal?.throwIfAborted();
-    const response = await stub.fetch(
-      new Request("https://gateway.internal/egress", {
-        method: "POST",
-        body: JSON.stringify({
-          provider,
-          endpoint: request.endpoint,
-          headers: Object.fromEntries(request.headers),
-          query,
-          controls,
-        }),
-        signal: request.signal,
-      }),
-    );
-    const wait = response.headers.get("x-cubby-admission-wait");
-    if (wait !== "true" && wait !== "rate_limit") return response;
-    await response.body?.cancel();
-    const delay = Math.max(
-      1_000,
-      retryAfterMs(response.headers.get("retry-after")) ?? 1_000,
-    );
-    const retryAt = Date.now() + delay;
-    const reason = wait === "rate_limit" ? "rate_limit" : "provider_capacity";
-    if (retryAt >= deadline)
-      throw new GatewayAdmissionWaitError(retryAt, reason);
-    await sleep(delay, request.signal);
-  }
+  const priority = controls.priority ?? "background";
+  return withTrace(
+    TraceNames.api("gatewayEgress", controls.metadata.operation),
+    async (span) => {
+      span.setAttributes({
+        "ai.provider": provider,
+        "ai.priority": priority,
+        "ai.feature": controls.metadata.feature,
+        "ai.operation": controls.metadata.operation,
+      });
+      const deadline =
+        Date.now() + Math.min(controls.requestTimeoutMs ?? 30_000, 30_000);
+      const query = await request.query();
+      let attempts = 0;
+      let admissionWaitMs = 0;
+      let lastWaitReason: "rate_limit" | "provider_capacity" | undefined;
+      for (;;) {
+        request.signal?.throwIfAborted();
+        attempts += 1;
+        const attemptStartedAt = performance.now();
+        const response = await stub.fetch(
+          new Request("https://gateway.internal/egress", {
+            method: "POST",
+            body: JSON.stringify({
+              provider,
+              endpoint: request.endpoint,
+              headers: Object.fromEntries(request.headers),
+              query,
+              controls,
+            }),
+            signal: request.signal,
+          }),
+        );
+        const attemptMs = Math.round(performance.now() - attemptStartedAt);
+        const wait = response.headers.get("x-cubby-admission-wait");
+        if (wait !== "true" && wait !== "rate_limit") {
+          const admitMs = parsedHeaderMs(
+            response.headers,
+            "x-cubby-egress-admit-ms",
+          );
+          const providerMs = parsedHeaderMs(
+            response.headers,
+            "x-cubby-egress-provider-ms",
+          );
+          span.setAttributes({
+            "ai.egress.admission_attempts": attempts,
+            "ai.egress.admission_wait_ms": admissionWaitMs,
+            "ai.egress.round_trip_ms": attemptMs,
+            ...(admitMs !== undefined ? { "ai.egress.admit_ms": admitMs } : {}),
+            ...(providerMs !== undefined
+              ? { "ai.egress.provider_ms": providerMs }
+              : {}),
+            ...(lastWaitReason
+              ? { "ai.egress.wait_reason": lastWaitReason }
+              : {}),
+          });
+          return response;
+        }
+        await response.body?.cancel();
+        const delay = Math.max(
+          1_000,
+          retryAfterMs(response.headers.get("retry-after")) ?? 1_000,
+        );
+        const retryAt = Date.now() + delay;
+        const reason =
+          wait === "rate_limit" ? "rate_limit" : "provider_capacity";
+        lastWaitReason = reason;
+        if (retryAt >= deadline) {
+          admissionWaitMs += attemptMs;
+          span.setAttributes({
+            "ai.egress.admission_attempts": attempts,
+            "ai.egress.admission_wait_ms": admissionWaitMs,
+            "ai.egress.wait_reason": reason,
+          });
+          throw new GatewayAdmissionWaitError(retryAt, reason);
+        }
+        const sleepStartedAt = performance.now();
+        await sleep(delay, request.signal);
+        admissionWaitMs +=
+          attemptMs + Math.round(performance.now() - sleepStartedAt);
+      }
+    },
+  );
 }
 
 /**

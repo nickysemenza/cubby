@@ -55,6 +55,7 @@ export interface GatewayCallOptions
   /** Recheck a private Run for every credit or connected plan attempt. */
   beforeIncludedRequest?: () => Promise<void>;
   metadata: GatewayMetadata;
+  priority?: GatewayControls["priority"];
   collectPayload?: boolean;
   /** Suppress Cubby's own model completion payload tracing. */
   privatePayload?: boolean;
@@ -165,6 +166,7 @@ export function gatewayFetch(
     skipCache: opts.skipCache,
     cacheTtl: validatedCacheTtlSeconds(opts.cacheTtlSeconds),
     metadata: outboundMetadata(opts.metadata),
+    priority: opts.priority,
     requestTimeoutMs: opts.requestTimeoutMs,
     collectPayload: opts.collectPayload,
     privatePayload: opts.privatePayload,
